@@ -1,5 +1,9 @@
 # Changelog
 
+## [3.3.8] - Unreleased
+
+- Do not wait for browser chat attribution before standalone Core reads with absolute paths and non-interactive commands with an explicit absolute working directory. Approved roots, protected worker runs, and terminal session ownership are unchanged.
+
 ## [3.3.7] - Unreleased
 
 - Ship read-only command status for verified same-chat terminal owners. Status does not send input or consume output. Unattributed chats remain unsupported.

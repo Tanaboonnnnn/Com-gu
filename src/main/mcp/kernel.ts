@@ -422,20 +422,15 @@ async function dispatchTracked(
   surfaceToolCallAt.set(surface, Date.now());
   const isFinish = isFinishCall(name, args);
   const startedAt = context.startedAt;
-  // Cheap, non-blocking ingress identity. When the page has already reported this exact
-  // request id, identity-sensitive handlers (workspace/session/agents) see it before they
-  // touch state. If the page is one tick late this stays null; only handlers that actually
-  // require identity wait for their own exact mate. Ordinary absolute reads/execs never wait.
+  // Prefer exact evidence when it is already available. A standalone absolute read or
+  // non-interactive exec uses only enabled roots; its missing chat label need not delay it.
   context.caller.conversationId = callerConversation(name, startedAt, requestId);
-  // Only calls that need an *existing* per-chat workspace before the handler runs are
-  // identity-sensitive here. An absolute read or an exec with an explicit absolute workdir is
-  // self-contained and must stay fast; if its exact page mate is late, workspace.ts simply
-  // declines to learn a guessed workspace. Relative paths, omitted exec workdir and a patch with
-  // no explicit base really do consume caller state, so they wait for their exact request-id
-  // mate while a swarm is active. Use the full exact-id window, not the shorter prime window:
-  // the live worker failure that motivated IDENTITY_EVIDENCE_MS arrived ~8 seconds late.
-  const identitySensitive = needsWorkspaceIdentity(name, args);
-  if (!context.caller.conversationId && identitySensitive && requestId) {
+  const identitySensitive = needsWorkspaceIdentity(name);
+  // Keep identity mandatory for every filesystem/terminal action in a Run. Keep the
+  // retired/dormant checks below independent so a stale worker cannot use the fast path.
+  const needsIngressIdentity = identitySensitive &&
+    (swarmRunning() || !isStandaloneAttributionOptional(name, args));
+  if (!context.caller.conversationId && needsIngressIdentity && requestId) {
     context.caller.conversationId = await awaitFreshCallOrigin(name, startedAt, IDENTITY_EVIDENCE_MS, { requestId });
   }
   // A run that ended leaves an explicit short-lived lease tombstone for each open worker
@@ -624,30 +619,24 @@ async function dispatchTracked(
   return delivered;
 }
 
-/** Whether this handler must know which chat it is before resolving its paths. */
-function needsWorkspaceIdentity(name: string, args: unknown): boolean {
+/** Whether an active Run requires the exact caller for this tool, even on absolute paths. */
+function needsWorkspaceIdentity(name: string): boolean {
+  return ['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin'].includes(name);
+}
+
+/** Outside a Run, only skip ingress waiting for these explicitly located operations. */
+function isStandaloneAttributionOptional(name: string, args: unknown): boolean {
   const input = args && typeof args === 'object' ? (args as Record<string, unknown>) : {};
-  const relative = (value: unknown): boolean =>
-    typeof value === 'string' && !isAbsoluteVirtualPath(value) && !isNativeWindowsPath(value);
-  // Every filesystem/terminal operation is chat-scoped, including absolute paths. Absolute
-  // spelling proves location, never identity/authority.
-  if (['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin'].includes(name)) return true;
+  const absolute = (value: unknown): boolean =>
+    typeof value === 'string' && (isAbsoluteVirtualPath(value) || isNativeWindowsPath(value));
   if (name === 'read') {
     const paths = Array.isArray(input['paths']) ? input['paths'] : [];
-    return paths.some(relative);
-  }
-  if (name === 'view_image') return relative(input['path']);
-  if (name === 'find') return relative(input['path']);
-  if (name === 'apply_patch') {
-    // Codex's apply_patch surface has no cwd argument. Relative patch paths therefore always
-    // consume the turn/chat cwd analogue maintained by this connector.
-    return true;
+    return paths.length > 0 && paths.every(absolute);
   }
   if (name === 'exec_command') {
-    // Every exec in a swarm also needs caller identity so a long-running session can be
-    // owned by the right chat even when the cwd itself was explicit.
-    const workdir = input['workdir'];
-    return swarmRunning() || workdir === undefined || relative(workdir);
+    // If the process actually yields, exec_command still resolves session ownership
+    // before returning its session; write_stdin's identity checks are unchanged.
+    return input['tty'] !== true && absolute(input['workdir']);
   }
   return false;
 }

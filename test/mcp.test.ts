@@ -46,6 +46,7 @@ import {
   spawnWithWorkspaceScope
 } from '../src/main/agents.js';
 import { installOptionalAgentsRuntime } from '../src/main/mcp/optional-runtime.js';
+import * as optionalRuntime from '../src/main/mcp/optional-runtime.js';
 import * as agentsRuntime from '../src/main/agents.js';
 import { IS_WINDOWS, makeTempDir, removeTempDir, writeTree } from './helpers.js';
 import { resetChatWorkspaceScopesForTests, setChatWorkspaceScopeForTests } from '../src/main/chat-workspace-scope.js';
@@ -326,6 +327,28 @@ beforeEach(async () => {
 // ------------------------------------------------------------------- tests
 
 describe('enabled folder authority', () => {
+  it('does not wait for optional page attribution before an explicit standalone read or one-shot command', async () => {
+    ctx.caps = withCaps({ read: true, command: true });
+    const wait = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin').mockResolvedValue(null);
+    try {
+      const calls = [
+        { name: 'read', arguments: { paths: ['/workspace/notes.txt'] }, expected: 'note line 1' },
+        { name: 'exec_command', arguments: { cmd: 'echo standalone-command-ok', workdir: '/workspace', login: false }, expected: 'standalone-command-ok' }
+      ];
+      for (const { name, arguments: args, expected } of calls) {
+        const reply = await rawPost(endpoint.urls.core, JSON.stringify({
+          jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args }
+        }), { 'x-request-id': `wfr_standalone_${name}_no_page/att1` });
+        const result = { status: reply.status, body: decode(reply) };
+        expect(failed(result), textOf(result)).toBe(false);
+        expect(textOf(result)).toContain(expected);
+      }
+      expect(wait).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
   it('allows unidentified file calls through enabled roots without a Desktop fallback choice', async () => {
     resetChatWorkspaceScopesForTests();
     ctx.caps = withCaps({ read: true });
