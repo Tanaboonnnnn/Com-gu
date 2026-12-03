@@ -1,5 +1,9 @@
 # Changelog
 
+## [3.3.9] - Unreleased
+
+- Add an opt-in Windows Gemini connectivity preview packaged independently of the existing OpenAI Tunnel. The preview exposes one synthetic, read-only fixture and never creates a public service automatically.
+
 ## [3.3.8] - Unreleased
 
 - Do not wait for browser chat attribution before standalone Core reads with absolute paths and non-interactive commands with an explicit absolute working directory. Approved roots, protected worker runs, and terminal session ownership are unchanged.
