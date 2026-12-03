@@ -993,23 +993,30 @@ const SURFACE_STATE_KEYS: Record<SurfaceStatus['state'], MessageKey> = {
 };
 
 /** One copyable value with its own button, so nothing has to be retyped by hand. */
-function copyRow(label: string, value: string, what: string): HTMLElement {
+function copyRow(label: string, value: string, what: string, options: { id?: string; privateValue?: boolean } = {}): HTMLElement {
   const field = el('div', 'field');
   const input = document.createElement('input');
-  input.type = 'text';
+  input.type = options.privateValue ? 'password' : 'text';
   input.readOnly = true;
+  input.autocomplete = 'off';
   input.spellcheck = false;
+  input.setAttribute('aria-label', label);
+  if (options.id) input.id = options.id;
   input.value = value;
   const button = el('button', 'btn btn-solid');
   (button as HTMLButtonElement).type = 'button';
   button.append(icon('i-copy'), document.createTextNode(tr('connector.copy')));
+  button.setAttribute('aria-label', tr('connector.copyField', { what }));
   button.addEventListener('click', async () => {
-    const copied = await run(api.writeClipboard(value));
+    if (!input.value) return;
+    const copied = await run(api.writeClipboard(input.value));
     if (copied) toast(tr('connector.copied', { what }));
   });
   const row = el('div', 'row-inline');
   row.append(input, button);
-  field.append(el('label', '', label), row);
+  const caption = el('label', '', label);
+  if (options.id) caption.setAttribute('for', options.id);
+  field.append(caption, row);
   return field;
 }
 
@@ -1469,6 +1476,56 @@ $('wizExpand').addEventListener('click', () => {
 });
 $('connectBtn').addEventListener('click', () => void toggleConnection());
 $('wizConnect').addEventListener('click', () => void toggleConnection());
+const geminiFields = ['geminiMcpUrl', 'geminiClientId', 'geminiClientSecret', 'geminiPin'] as const;
+const geminiPairButton = $<HTMLButtonElement>('geminiPair');
+let geminiClearTimer: number | undefined;
+function clearGeminiCandidateDetails(): void {
+  window.clearTimeout(geminiClearTimer);
+  for (const id of geminiFields) {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    if (input) input.value = '';
+  }
+  $('geminiCopyFields').replaceChildren();
+  $('geminiPinField').replaceChildren();
+  $('geminiCandidateWorkspace').textContent = '';
+  $('geminiCandidateDetails').hidden = true;
+  geminiPairButton.disabled = false;
+}
+$('geminiClear').addEventListener('click', clearGeminiCandidateDetails);
+void run(api.getGeminiCandidateSetup()).then((available) => {
+  $('geminiCandidateSetup').hidden = available !== true;
+});
+geminiPairButton.addEventListener('click', async () => {
+  geminiPairButton.disabled = true;
+  const next = await run(api.beginGeminiCandidateSetup());
+  if (!next) {
+    clearGeminiCandidateDetails();
+    return;
+  }
+  const reused = next.reused === true;
+  $('geminiReuseHint').hidden = !reused;
+  $('geminiNewClientHint').hidden = reused;
+  $('geminiNewPinHint').hidden = reused;
+  $('geminiCandidateWorkspace').textContent = next.workspaceLabel;
+  $('geminiCandidateDetails').hidden = false;
+  if (reused) {
+    const label = tr('setup.geminiUrl');
+    $('geminiCopyFields').replaceChildren(copyRow(label, next.mcpUrl, label, { id: 'geminiMcpUrl' }));
+    $('geminiPinField').replaceChildren();
+    return;
+  }
+  const values = [next.mcpUrl, next.clientId, next.clientSecret, next.pin];
+  const names: MessageKey[] = ['setup.geminiUrl', 'setup.geminiClientId', 'setup.geminiClientSecret', 'setup.geminiPin'];
+  const rows = geminiFields.map((id, index) => {
+    const label = tr(names[index]!);
+    return copyRow(label, values[index] ?? '', label, {
+      id, privateValue: id === 'geminiClientSecret' || id === 'geminiPin'
+    });
+  });
+  $('geminiCopyFields').replaceChildren(...rows.slice(0,3));
+  $('geminiPinField').replaceChildren(rows[3]!);
+  geminiClearTimer = window.setTimeout(clearGeminiCandidateDetails, 300_000);
+});
 
 $('pickBinary').addEventListener('click', async () => {
   const next = await run(api.pickBinary());

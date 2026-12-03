@@ -5,12 +5,13 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {once} from 'node:events';
-test('Gemini shaped HTTP discovery, dynamic registration, consent, token and MCP',async(t)=>{
+for(const mode of ['fixture','workspace']) test('Gemini shaped OAuth and MCP: '+mode,async(t)=>{
  const {createGateway}=await import('./gateway.mjs');
  const dir=await mkdtemp(join(tmpdir(),'comgu-gateway-test-'));
  const issuer='https://bridge.example.test';
  const redirect='https://oauth-redirect.googleusercontent.com/r/test-app';
- const {app,pairing}=await createGateway({issuer,db:join(dir,'db.json'),readFixture:async()=>'fixture'});
+ const core={listTools:async()=>[{name:'read',inputSchema:{type:'object'}},{name:'computer',inputSchema:{type:'object'}}],callTool:async name=>({content:[{type:'text',text:name}]})};
+ const {app,pairing}=await createGateway({issuer,db:join(dir,'db.json'),readFixture:async()=>'fixture',...(mode==='workspace'?{workspaceCore:core}:{})});
  app.listen(0,'127.0.0.1');
  await once(app,'listening');
  t.after(async()=>{app.close();await rm(dir,{recursive:true,force:true})});
@@ -48,9 +49,9 @@ test('Gemini shaped HTTP discovery, dynamic registration, consent, token and MCP
  const tokenResp=await post('/token',new URLSearchParams(fields));
  assert.equal(tokenResp.status,200);
  const {access_token}=await tokenResp.json();
- const rpc={jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'read_fixture'}};
+ const rpc={jsonrpc:'2.0',id:3,method:'tools/call',params:{name:mode==='workspace'?'read':'read_fixture'}};
  assert.equal((await post('/mcp',rpc)).status,401);
  assert.equal((await post('/mcp',rpc,{authorization:'Bearer '+'z'.repeat(43)})).status,401);
  const ok=await post('/mcp',rpc,{authorization:'Bearer '+access_token});
- assert.equal((await ok.json()).result.content[0].text,'fixture');
+ assert.equal((await ok.json()).result.content[0].text,mode==='workspace'?'read':'fixture');
 });

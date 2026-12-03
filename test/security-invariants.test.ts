@@ -78,6 +78,9 @@ describe('security invariants', () => {
         const host = parsed.hostname.toLowerCase();
         if (host === '127.0.0.1' || host === 'localhost') continue;
         if (NON_NETWORK_NAMESPACE_HOSTS.has(host)) continue;
+        // This exact link is opened by the user via the fixed Settings link handler,
+        // not used for app-originated requests and not a host-wide egress exception.
+        if ([path.join('src', 'main', 'ipc.ts'), path.join('src', 'renderer', 'index.html')].includes(file) && normalized === 'https://gemini.google.com/apps') continue;
         const approved = PROGRAMMATIC_OR_RECOVERY_HOSTS.has(host) || USER_FACING_HOSTS.has(host);
         expect(approved, `${file}: unexpected runtime URL host ${host} from ${value}`).toBe(true);
       }

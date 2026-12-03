@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.3.10] - Unreleased
+
+- Add an opt-in Windows Gemini workspace connector in Setup. It offers text reading, file search, and patches only within one approved folder. Image viewing, terminal, and computer control stay out of the Gemini connector. The existing ChatGPT Core connection and browser protocol are unchanged.
+- Reuse an existing Gemini pairing for the same HTTPS origin and workspace when its authorization is still valid.
+
 ## [3.3.9] - Unreleased
 
 - Add an opt-in Windows Gemini connectivity preview packaged independently of the existing OpenAI Tunnel. The preview exposes one synthetic, read-only fixture and never creates a public service automatically.

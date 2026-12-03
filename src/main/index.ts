@@ -3,9 +3,10 @@
  */
 
 import path from 'node:path';
-import { app, BrowserWindow, Menu, Tray, clipboard, nativeImage, nativeTheme, screen, session } from 'electron';
+import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
-import { checkForUpdatesInBackground, registerIpc } from './ipc.js';
+import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
+import { loadGeminiSetup } from './gemini-setup.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
 import { unifiedExecManager } from './codex/manager.js';
@@ -89,6 +90,7 @@ configureComputerClipboard({
 });
 
 let window: BrowserWindow | null = null;
+let geminiSetup: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
 let tray: Tray | null = null;
 let quitting = false;
 let shutdownStarted = false;
@@ -445,6 +447,22 @@ void app.whenReady().then(async () => {
 
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
+  if (process.platform === 'win32') {
+    geminiSetup = await loadGeminiSetup(app.getPath('userData'), async (route) => {
+      const root = getConfig().roots.find(item => item.name === route.selectedRoot && item.enabled !== false);
+      if (!root || !window || window.isDestroyed()) return false;
+      const result = await dialog.showMessageBox(window, {
+        type: 'warning', buttons: ['Cancel', 'Allow Gemini'], defaultId: 0, cancelId: 0,
+        message: 'Allow Gemini to use this workspace?',
+        detail: root.path + '\n\nPublic HTTPS endpoint: ' + route.issuer + '\nGemini can read text, search, and apply patches only if permitted for this folder. No image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
+      });
+      return result.response === 1 && getConfig().roots.some(item =>
+        item.name === root.name && item.path === root.path && item.enabled !== false
+      );
+    });
+    if (windowActivation.isDisabled()) return;
+    setGeminiCandidateSetup(geminiSetup?.begin ?? null);
+  }
   registerIpc(() => window);
   windowActivation.enable();
   windowActivation.request();
@@ -528,7 +546,7 @@ app.on('will-quit', (event) => {
       // The budget has to clear the drains it contains, or it would silently defeat them:
       // the bridge force-closes wedged localhost sockets at 15s and the MCP endpoint forces
       // its own drain at 30s. This is the outer bound on both, not a competing one.
-      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), shutdownBridge()] },
+      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), shutdownBridge(), geminiSetup?.close() ?? Promise.resolve()] },
       // Phase 2: only after request handlers are done may their owned child processes go.
       {
         name: 'process cleanup',

@@ -29,9 +29,14 @@ function googleCallback(v){
  try{const u=new URL(v);return u.protocol==='https:'&&googleCallbackHosts.has(u.host)&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/(a|r)\/[A-Za-z0-9._~/-]+$/.test(u.pathname)&&u.href===v;}catch{return false;}
 }
 const policy={'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; form-action 'self' "+[...googleCallbackHosts].map(h=>'https://'+h).join(' ')+"; base-uri 'none'; frame-ancestors 'none'",'X-Frame-Options':'DENY','Referrer-Policy':'same-origin'};
-export async function createGateway({issuer,db,readFixture}){
- const pairing=await createPairing({issuer,db,acceptRedirect:googleCallback});
+export async function createGateway({issuer,db,readFixture,workspaceCore,workspaceGrant,pinStyle}){
+ const pairing=await createPairing({issuer,db,acceptRedirect:googleCallback,pinStyle});
  const resource=issuer+'/mcp';
+ const consentText=workspaceGrant?.root?.name
+   ? '<h1>Connect Gemini to your approved ComGu workspace</h1><p>Workspace: <strong>'+escape(workspaceGrant.root.name)+'</strong></p><p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>'
+   : workspaceCore
+   ? '<h1>Connect the isolated ComGu test workspace</h1><p>This allows Gemini to read and edit files, open images, and, if enabled, run confined PowerShell in the test workspace only. It does not grant access to your other folders or control of your computer.</p>'
+   : '<h1>Connect your ComGu test fixture</h1><p>This grants read-only access to one synthetic fixture.</p>';
  const metadata=issuer+'/.well-known/oauth-protected-resource/mcp';
  const methods=['client_secret_post','client_secret_basic','none'];
  const formKey=randomBytes(32);
@@ -49,7 +54,14 @@ export async function createGateway({issuer,db,readFixture}){
   }catch{}
  };
  const toRequest=x=>({client:x.client_id,redirect:x.redirect_uri,challenge:x.code_challenge,method:x.code_challenge_method,state:x.state,resource:x.resource??resource});
- const app=makeServer({verify:pairing.verify,readFixture,resourceMetadata:metadata,otherRoute:async(req,res)=>{
+ const approvalForm=(x,retry=false)=>{
+   const hidden=authFields.filter(k=>x[k]!=null).map(k=>'<input type="hidden" name="'+k+'" value="'+escape(x[k])+'">').join('');
+   const hint=retry?'<p role="alert">ComGu could not approve this request. Paste the Pairing code, not the Client Secret. If the code expired, start again in Setup.</p>':'';
+   return '<!doctype html><html lang="en"><meta charset="utf-8"><title>ComGu pairing</title>'+consentText+hint+
+     '<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method="post" action="/authorize">'+hidden+
+     '<input type="hidden" name="confirmation" value="'+confirmation(x)+'"><label>Pairing code <input type="password" name="pin" autocomplete="off" required></label><button>Approve once</button></form></html>';
+ };
+ const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,resourceMetadata:metadata,otherRoute:async(req,res)=>{
   let phase='unknown';
   try{
    if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>4096)return output(res,404,{error:'not_found'});
@@ -73,8 +85,7 @@ export async function createGateway({issuer,db,readFixture}){
     const x=Object.fromEntries(u.searchParams);
     report(phase,{hasClient:!!x.client_id,hasState:!!x.state,hasChallenge:!!x.code_challenge,callbackAllowed:googleCallback(x.redirect_uri),hasResource:!!x.resource,pkceS256:x.code_challenge_method==='S256',responseCode:x.response_type==='code',...await pairing.inspectAuthorization(toRequest(x))});
     if(x.response_type!=='code'||!googleCallback(x.redirect_uri)||x.code_challenge_method!=='S256'||(x.resource&&x.resource!==resource))throw Error('not valid');
-    const hidden=authFields.filter(k=>x[k]!=null).map(k=>'<input type="hidden" name="'+k+'" value="'+escape(x[k])+'">').join('');
-    return output(res,200,'<!doctype html><html lang="en"><meta charset="utf-8"><title>ComGu pairing</title><h1>Connect your ComGu test fixture</h1><p>Enter the pairing code shown on your Windows computer. This grants read-only access to one synthetic fixture.</p><form method="post" action="/authorize">'+hidden+'<input type="hidden" name="confirmation" value="'+confirmation(x)+'"><label>Pairing code <input type="password" name="pin" autocomplete="off" required></label><button>Approve once</button></form></html>',policy);
+    return output(res,200,approvalForm(x),policy);
    }
    if(req.method==='POST'&&path==='/authorize'&&!u.search){
     const origin=req.headers.origin;
@@ -84,7 +95,13 @@ export async function createGateway({issuer,db,readFixture}){
     const confirmationValid=verified(x);
     report(phase,{hasClient:!!x.client_id,hasState:!!x.state,hasChallenge:!!x.code_challenge,callbackAllowed:googleCallback(x.redirect_uri),hasPin:!!x.pin,confirmationPresent:!!x.confirmation,confirmationValid,responseCode:x.response_type==='code',...await pairing.inspectAuthorization(toRequest(x))});
     if(!confirmationValid||x.response_type!=='code'||!googleCallback(x.redirect_uri))throw Error('not valid');
-    const code=await pairing.authorize(toRequest(x),x.pin);
+    let code;
+    try { code=await pairing.authorize(toRequest(x),x.pin); }
+    catch(error){
+      if(pinStyle!=='grouped')throw error;
+      report(phase,{accepted:false});
+      return output(res,400,approvalForm(x,true),policy);
+    }
     report(phase,{accepted:true});
     const next=new URL(x.redirect_uri);
     next.searchParams.set('code',code);next.searchParams.set('state',x.state);

@@ -3,12 +3,22 @@ import {readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs';
 
 const ttl={pair:300000,code:90000,access:900000,refresh:30*86400000};
 const opaque=()=>randomBytes(32).toString('base64url');
+const pinAlphabet='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+// 12 independent base32 characters = 60 bits; separate from OAuth credentials.
+const groupedPin=()=>Array.from(randomBytes(12),b=>pinAlphabet[b&31]).join('').match(/.{4}/g).join('-');
+const normalizeGroupedPin=x=>{
+  if(typeof x!=='string'||x.length>48||!/^[A-Za-z2-9\s-]+$/.test(x))return null;
+  const code=x.toUpperCase().replace(/[\s-]/g,'');
+  return /^[23456789A-HJ-NP-Z]{12}$/.test(code)?code:null;
+};
 const digest=x=>typeof x==='string'&&x.length<=512?createHash('sha256').update(x).digest('base64url'):'';
 const match=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===43&&b.length===43&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const safe=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
 const validState=x=>typeof x==='string'&&x.length>0&&x.length<=4096&&/^[ -~]+$/.test(x);
 const deny=()=>{throw Error('request denied');};
-export async function createPairing({db,issuer,redirect=null,acceptRedirect}){
+export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinStyle='opaque'}){
+  if(!['opaque','grouped'].includes(pinStyle))deny();
+  const pinDigest = pin => digest(pinStyle==='grouped'?normalizeGroupedPin(pin):pin);
   const u=new URL(issuer);
   const c=redirect?new URL(redirect):null;
   if(u.protocol!=='https:'||u.origin!==issuer||!db||(c?(c.protocol!=='https:'||c.username||c.password||c.hash):typeof acceptRedirect!=='function'))deny();
@@ -34,9 +44,14 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect}){
     return {token_type:'Bearer',access_token:access,refresh_token:refresh,expires_in:ttl.access/1000,scope:'mcp'};
   }
   return Object.freeze({
+    async canResume(){
+      const s=load();
+      return s.paired===true&&safe(s.client?.id)&&safe(s.tokens?.refresh)&&
+        Number.isSafeInteger(s.tokens?.refreshUntil)&&Date.now()<s.tokens.refreshUntil;
+    },
     async arm({manual=false}={}){
       const s=load();if(s.paired)deny();
-      const pin=opaque(), next={...blank(),pair:{pin:digest(pin),until:Date.now()+ttl.pair,tries:0}};
+      const pin=pinStyle==='grouped'?groupedPin():opaque(), next={...blank(),pair:{pin:pinDigest(pin),until:Date.now()+ttl.pair,tries:0}};
       if(manual){
         const client=opaque(), secret=opaque();
         next.client={id:client,secret:digest(secret),authMethod:'client_secret_basic',manual:true,redirects:[]};
@@ -58,7 +73,7 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect}){
       const redirects=s.client.redirects??[s.client.redirect];
       const allowed=redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)));
       if(!allowed)deny();
-      if(!match(s.pair.pin,digest(pin))){s.pair.tries++;save(s);deny();}
+      if(!match(s.pair.pin,pinDigest(pin))){s.pair.tries++;save(s);deny();}
       if(s.client.manual)s.client.redirects=[x.redirect];
       delete s.pair;
       const code=opaque();

@@ -329,6 +329,33 @@
                 dark without it — which made "buried in a settings pane behind a gear" exactly
                 the wrong place for the one-time instructions.
               -->
+              <li class="step" id="geminiCandidateSetup" hidden>
+                <div class="step-mark"><svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg></div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.geminiConnect">Connect Gemini</h3>
+                  <p data-i18n="setup.geminiIntro"></p>
+                  <div class="step-actions">
+                    <button class="btn btn-solid" id="geminiPair" type="button" data-i18n="setup.geminiConnect">Connect Gemini</button>
+                  </div>
+                  <div class="connector" id="geminiCandidateDetails" hidden>
+                    <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>
+                    <p class="hint" id="geminiNewClientHint" data-i18n="setup.geminiClientHint"></p>
+                    <p class="hint" id="geminiReuseHint" data-i18n="setup.geminiReuseHint" hidden></p>
+                    <div id="geminiCopyFields"></div>
+                    <div class="step-actions">
+                      <button class="btn btn-solid" type="button" data-link="https://gemini.google.com/apps">
+                        <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.geminiOpen">Open Gemini</span>
+                      </button>
+                    </div>
+                    <p class="hint" id="geminiNewPinHint" data-i18n="setup.geminiPinHint"></p>
+                    <div id="geminiPinField"></div>
+                    <div class="step-actions">
+                      <button class="btn" type="button" id="geminiClear" data-i18n="setup.geminiClear">Clear setup details</button>
+                    </div>
+                  </div>
+                </div>
+              </li>
+
               <li class="step" data-step="browser">
                 <div class="step-mark">
                   <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>

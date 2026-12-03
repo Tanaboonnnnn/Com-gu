@@ -12,7 +12,7 @@
  * extension does nothing" into a diagnosable mismatch.
  */
 
-export const APP_VERSION = '3.3.9';
+export const APP_VERSION = '3.3.10';
 
 /**
  * Standalone extension recovery must stay on the app's own release. Using GitHub's moving

@@ -120,6 +120,7 @@ export async function checkForUpdatesInBackground(): Promise<void> {
 
 /** The only URLs the renderer may ask the OS to open. */
 const ALLOWED_LINKS = new Set([
+  'https://gemini.google.com/apps',
   // ChatGPT renamed this page from Connectors to Apps and the button followed it; the
   // allowlist did not, so "Open Apps" had been refused here ever since.
   'https://chatgpt.com/#settings/Apps',
@@ -355,9 +356,10 @@ async function buildState(): Promise<AppState> {
 }
 
 /** Wraps a handler so a thrown error becomes a message the UI can show. */
-function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>): void {
-  ipcMain.handle(channel, async (_event, payload: unknown) => {
+function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>, authorize?: (event: Electron.IpcMainInvokeEvent) => boolean): void {
+  ipcMain.handle(channel, async (event, payload: unknown) => {
     try {
+      if (authorize && !authorize(event)) throw new Error('This action is only available in the main window');
       return { ok: true as const, data: await fn(payload) };
     } catch (err) {
       const message =
@@ -377,7 +379,28 @@ function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>): void 
   });
 }
 
+type LocalGeminiSetup = () => Promise<{
+  mcpUrl: string;
+  workspaceLabel: string;
+  clientId?: string;
+  clientSecret?: string;
+  pin?: string;
+  reused?: boolean;
+}>;
+let geminiCandidateSetup: LocalGeminiSetup | null = null;
+
+/** Main-process lifecycle only. The renderer cannot supply endpoints or capabilities. */
+export function setGeminiCandidateSetup(setup: LocalGeminiSetup | null): void {
+  geminiCandidateSetup = setup;
+}
+
 export function registerIpc(getWindow: () => BrowserWindow | null): void {
+  const geminiSender = (event: Electron.IpcMainInvokeEvent): boolean => {
+    const target = getWindow();
+    return !!target && !target.isDestroyed() && event.sender === target.webContents &&
+      event.senderFrame === target.webContents.mainFrame;
+  };
+
   const push = (channel: string, ...args: unknown[]): void => {
     const target = getWindow();
     if (!target || target.isDestroyed()) return;
@@ -709,6 +732,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     clipboard.writeText(text);
     return true;
   });
+
+  handle('gemini-candidate:status', async () => geminiCandidateSetup !== null, geminiSender);
+  handle('gemini-candidate:begin', async () => {
+    if (!geminiCandidateSetup) throw new Error('The separate Gemini connection is not configured');
+    return geminiCandidateSetup();
+  }, geminiSender);
 
   handle('link:open', async (payload) => {
     const { url } = z.object({ url: z.string().max(500) }).parse(payload);
