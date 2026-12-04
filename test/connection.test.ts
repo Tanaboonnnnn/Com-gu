@@ -177,6 +177,32 @@ describe('connection surface state', () => {
     }
   });
 
+  it.runIf(process.platform === 'linux')('retries a failed shared Desktop settings reconnect, but never a manual disconnect', async () => {
+    const connection = await import('../src/main/connection.js');
+    mocks.config.tunnel.kind = 'openai';
+    mocks.config.tunnel.linuxDesktopOnCore = true;
+    await connection.connect();
+    try {
+      expect(mocks.starts).toBe(1);
+      mocks.config.tunnel.linuxDesktopOnCore = false;
+      mocks.tunnelStartError = new Error('transient connection failure');
+      await connection.applySettings();
+      expect(connection.isServerRunning()).toBe(false);
+      mocks.config.tunnel.linuxDesktopOnCore = true;
+      mocks.tunnelStartError = null;
+      await connection.applySettings();
+      expect(connection.getStatus().state).toBe('connected');
+      expect(connection.getStatus().surfaces.map((s) => s.id)).toEqual(['core']);
+      await connection.disconnect();
+      mocks.config.tunnel.linuxDesktopOnCore = false;
+      await connection.applySettings();
+      expect(connection.isServerRunning()).toBe(false);
+      expect(mocks.starts).toBe(3);
+    } finally {
+      await connection.disconnect();
+    }
+  });
+
   it('drops the previous tunnel state and URL from connector cards after disconnect', async () => {
     const connection = await import('../src/main/connection.js');
 

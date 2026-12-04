@@ -58,6 +58,7 @@ let activeDesktopCapabilities: DesktopCapabilities | undefined;
 let activeDesktopDriver: DesktopDriver | null = null;
 let activeDesktopRequested = false;
 let activeDesktopOnCore = false;
+let pendingSharedDesktopReconnect = false;
 
 function desktopUsesCore(settings: TunnelSettings): boolean {
   return process.platform === 'linux' && settings.kind === 'openai' && settings.linuxDesktopOnCore === true;
@@ -515,14 +516,23 @@ async function stopDesktopTunnel(detail: string): Promise<void> {
  */
 async function applySettingsImpl(): Promise<void> {
   if (shutdownRequested) return;
-  if (!endpoint) return;
   const config = getConfig();
+  if (!endpoint) {
+    if (pendingSharedDesktopReconnect && config.tunnel.kind === 'openai') {
+      await connectImpl();
+      if (endpoint !== null) pendingSharedDesktopReconnect = false;
+    } else pendingSharedDesktopReconnect = false;
+    return;
+  }
   const requested = effectiveCapabilities(config);
   const wantsDesktop = requested.screen || requested.control || requested.clipboardRead || requested.clipboardWrite;
   if (wantsDesktop !== activeDesktopRequested || desktopUsesCore(config.tunnel) !== activeDesktopOnCore) {
     logInfo('desktop permission boundary changed; reconnecting to rebuild Desktop capability generation');
+    // Preserve retry intent if a Linux shared-mode settings reconnect loses the endpoint.
+    pendingSharedDesktopReconnect = activeDesktopOnCore || desktopUsesCore(config.tunnel);
     await disconnectImpl();
     await connectImpl();
+    if (endpoint !== null) pendingSharedDesktopReconnect = false;
     return;
   }
   const desiredCoreTransport = coreTransport(config.tunnel);
@@ -617,7 +627,10 @@ export function connect(): Promise<void> {
 }
 
 export function disconnect(): Promise<void> {
-  return enqueueLifecycle(disconnectImpl);
+  return enqueueLifecycle(async () => {
+    pendingSharedDesktopReconnect = false;
+    await disconnectImpl();
+  });
 }
 
 /**
