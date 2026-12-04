@@ -435,6 +435,7 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
       kind: $<HTMLSelectElement>('tunnelKind').value as 'openai' | 'cloudflared' | 'manual',
       tunnelId: $<HTMLInputElement>('tunnelId').value.trim(),
       desktopTunnelId: $<HTMLInputElement>('desktopTunnelId').value.trim(),
+      linuxDesktopOnCore: state.platform?.family === 'linux' ? $<HTMLInputElement>('linuxDesktopOnCore').checked : previous.tunnel.linuxDesktopOnCore,
       binaryPath: $<HTMLInputElement>('binaryPath').value.trim()
     },
     ui: {
@@ -861,6 +862,8 @@ function apply(next: AppState): void {
   // Only this method needs a tunnel per connector. Cloudflare and manual publish the
   // whole address, so both connectors already ride the one tunnel on their own paths.
   const desktopSurface = status.surfaces.find((surface) => surface.id === 'desktop');
+  $('linuxDesktopOnCoreField').hidden = !openai || next.platform?.family !== 'linux';
+  applyChecked($<HTMLInputElement>('linuxDesktopOnCore'), config.tunnel.linuxDesktopOnCore === true, previousState?.config.tunnel.linuxDesktopOnCore);
   $('desktopTunnelField').hidden = !openai || !desktopSurface?.available;
 
   $('wizFolders').textContent =
@@ -1631,7 +1634,8 @@ for (const id of [
   'privacyScreenshots',
   'tunnelKind',
   'tunnelId',
-  'desktopTunnelId'
+  'desktopTunnelId',
+  'linuxDesktopOnCore'
 ]) {
   $(id).addEventListener('change', () => void save());
 }

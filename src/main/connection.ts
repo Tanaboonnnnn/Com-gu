@@ -57,12 +57,17 @@ let runtimeDependencies = defaultConnectionRuntime();
 let activeDesktopCapabilities: DesktopCapabilities | undefined;
 let activeDesktopDriver: DesktopDriver | null = null;
 let activeDesktopRequested = false;
+let activeDesktopOnCore = false;
+
+function desktopUsesCore(settings: TunnelSettings): boolean {
+  return process.platform === 'linux' && settings.kind === 'openai' && settings.linuxDesktopOnCore === true;
+}
 let stopDesktopCapabilityListener: (() => void) | null = null;
 
 function runtimeCapabilities(config: Parameters<typeof effectiveCapabilities>[0]) {
   const base = effectiveCapabilities(config);
   const desktop = activeDesktopCapabilities;
-  if (!desktop) {
+  if (!desktop || activeDesktopOnCore !== desktopUsesCore(config.tunnel)) {
     return { ...base, screen: false, control: false, clipboardRead: false, clipboardWrite: false };
   }
   const next = { ...base };
@@ -176,14 +181,15 @@ function describeSurfaces(): SurfaceStatus[] {
   // still say live and expose the dead tunnel URL. Preserve reports only while there is an
   // endpoint for them to describe; a fresh connect will populate its own generation again.
   const running = endpoint !== null;
-  return surfaceList(currentMachineProfile()).map((surface) => {
+  const shared = desktopUsesCore(config.tunnel);
+  return surfaceList(currentMachineProfile()).filter((surface) => !shared || surface.id === 'core').map((surface) => {
     const available = surfaceIsUseful(surface.id, caps);
     const previous = status.surfaces.find((entry) => entry.id === surface.id);
     return {
       id: surface.id,
       connectorName: surface.connectorName,
-      description: surface.description,
-      cardSummary: surface.cardSummary,
+      description: shared ? surface.description + ' Includes the enabled Linux Desktop tools.' : surface.description,
+      cardSummary: shared ? 'Core and permitted Linux Desktop tools through one tunnel.' : surface.cardSummary,
       optional: !surface.required,
       available,
       localUrl: endpoint?.urls[surface.id] ?? null,
@@ -225,6 +231,7 @@ function toolsFor(id: SurfaceId): string[] {
   if (caps.command) tools.push('exec_command', 'write_stdin');
   if (config.sessions.record) tools.push('session');
   if (config.multiAgent.enabled) tools.push('agents');
+  if (desktopUsesCore(config.tunnel)) tools.push(...toolsFor('desktop'));
   return tools;
 }
 
@@ -302,6 +309,7 @@ async function connectImpl(): Promise<void> {
 
   const config = getConfig();
   const requestedCaps = effectiveCapabilities(config);
+  activeDesktopOnCore = desktopUsesCore(config.tunnel);
   const wantsDesktop = requestedCaps.screen || requestedCaps.control || requestedCaps.clipboardRead || requestedCaps.clipboardWrite;
   let candidateDesktopDriver = wantsDesktop && runtimeDependencies.desktopSupported()
     ? await runtimeDependencies.desktopDriver().catch((error) => {
@@ -336,7 +344,7 @@ async function connectImpl(): Promise<void> {
         readOnly: live.readOnly,
         privacyScreenshots: live.ui.privacyScreenshots
       };
-    }, currentMachineProfile(), runtimeDependencies.profile, candidateDesktopDriver);
+    }, currentMachineProfile(), runtimeDependencies.profile, candidateDesktopDriver, activeDesktopOnCore);
     if (shutdownRequested || generation !== connectionGeneration) {
       await startedEndpoint.stop({ forceAfterMs: 30_000 }).catch(() => {});
       await candidateDesktopDriver?.dispose().catch(() => undefined);
@@ -511,7 +519,7 @@ async function applySettingsImpl(): Promise<void> {
   const config = getConfig();
   const requested = effectiveCapabilities(config);
   const wantsDesktop = requested.screen || requested.control || requested.clipboardRead || requested.clipboardWrite;
-  if (wantsDesktop !== activeDesktopRequested) {
+  if (wantsDesktop !== activeDesktopRequested || desktopUsesCore(config.tunnel) !== activeDesktopOnCore) {
     logInfo('desktop permission boundary changed; reconnecting to rebuild Desktop capability generation');
     await disconnectImpl();
     await connectImpl();
@@ -543,6 +551,7 @@ async function applySettingsImpl(): Promise<void> {
     return;
   }
 
+  if (activeDesktopOnCore) return;
   if (!available) {
     await stopDesktopTunnel('Turn a desktop permission back on to publish this connector.');
     return;

@@ -158,6 +158,7 @@ const settingsPatch = z.object({
       .string()
       .max(128)
       .refine((v) => v === '' || TUNNEL_ID_PATTERN.test(v), 'Expected tunnel_ followed by 32 hex characters'),
+    linuxDesktopOnCore: z.boolean().optional(),
     binaryPath: z.string().max(4096)
   }),
   ui: z.object({
@@ -239,6 +240,9 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
         base.tunnel.desktopTunnelId,
         wanted.tunnel.desktopTunnelId
       ),
+      linuxDesktopOnCore: process.platform === 'linux'
+        ? pick(current.tunnel.linuxDesktopOnCore, base.tunnel.linuxDesktopOnCore, wanted.tunnel.linuxDesktopOnCore)
+        : current.tunnel.linuxDesktopOnCore,
       binaryPath: pick(current.tunnel.binaryPath, base.tunnel.binaryPath, wanted.tunnel.binaryPath)
     },
     ui: {

@@ -141,7 +141,7 @@ export function createX11DesktopDriver(options: { commands: Set<string>; run: X1
     if (request.kind === 'state') {
       const activeId = await activeWindowId().catch(() => null);
       const window = request.window ?? activeId;
-      if (window === null) throw new DesktopError('Could not identify the active X11 window.');
+      if (window === null) throw new DesktopError('WINDOW_NOT_FOUND: no active X11 window.');
       return {
         kind: 'state', window: await windowInfo(window, window === activeId), snapshotId: null,
         screenshot: request.includeScreenshot === false ? null : await capture({ window, maxWidth: request.maxWidth }), elements: []

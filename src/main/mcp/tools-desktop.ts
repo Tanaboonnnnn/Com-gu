@@ -100,8 +100,12 @@ const verificationArg = z
   })
   .strict();
 
-export function registerDesktopTools(reg: SurfaceRegistrar, driver: DesktopDriver): void {
-  const { ctx, caps, exposedCaps } = reg;
+export function registerDesktopTools(
+  reg: SurfaceRegistrar,
+  driver: DesktopDriver,
+  liveCaps = () => reg.caps
+): void {
+  const { ctx, exposedCaps } = reg;
 
   // ---------------------------------------------------------------- observe
 
@@ -111,7 +115,7 @@ export function registerDesktopTools(reg: SurfaceRegistrar, driver: DesktopDrive
       {
         title: 'Look at the desktop',
         description:
-          'Look at Windows without touching it. With no arguments, returns the foreground window, its picture and snapshot-scoped UI controls. ' +
+          'Look at the desktop without touching it. By default, returns a screenshot and foreground-window details where supported. ' +
           'what=windows lists windows; what=window inspects one; what=ui returns controls; wait_for waits for a title. ' +
           'Pass refs to computer click_ref/set_value and screenshot frameId with pixel coordinates. ' +
           'Window capture never focuses; a labeled visible-screen fallback may be occluded.',
@@ -167,6 +171,7 @@ export function registerDesktopTools(reg: SurfaceRegistrar, driver: DesktopDrive
       },
       async (input) =>
         reg.guarded('screen', 'observe', async () => {
+          if (!liveCaps().screen) return fail('TOOL_DISABLED: screen observation was turned off.');
           // wait_for happens first and then answers the ordinary question about whatever it
           // found, so "wait for the installer, then look at it" is one call rather than a
           // wait followed by a second call that races the window closing again.
@@ -402,6 +407,11 @@ export function registerDesktopTools(reg: SurfaceRegistrar, driver: DesktopDrive
       },
       async ({ actions, frameId, verify, captureAfter, captureWindow, captureFull, captureMaxWidth, captureCrop }) =>
         guard('computer', async () => {
+          // A caller may have learned the schema before the owner revoked access.
+          const caps = liveCaps();
+          if (!caps.control && !caps.clipboardRead && !caps.clipboardWrite) {
+            return fail('TOOL_DISABLED: mouse and keyboard control is disabled and no clipboard permission is active.');
+          }
           // Not reg.guarded: this tool covers two permissions. Pointer and keyboard steps
           // need "control", the clipboard steps need their own, and one blanket refusal
           // would hide which of them the user actually has to switch on.

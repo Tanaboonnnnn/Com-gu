@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.3.11] - Unreleased
+
+- On Linux only, opt in to using the existing OpenAI Core connector for permitted desktop observation and control. No second OpenAI tunnel is required. Existing configurations keep Desktop separate by default; Windows still uses the existing split.
+- Check Desktop permissions when a tool is called, including after a caller has cached the tool list. Fix X11 helper discovery and whole-screen capture when no window is active.
+
 ## [3.3.10] - Unreleased
 
 - Add an opt-in Windows Gemini workspace connector in Setup. It offers text reading, file search, and patches only within one approved folder. Image viewing, terminal, and computer control stay out of the Gemini connector. The existing ChatGPT Core connection and browser protocol are unchanged.

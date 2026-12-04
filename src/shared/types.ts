@@ -127,6 +127,8 @@ export interface TunnelSettings {
    * and the API (`docs/tool-surface.md` §6.5). One id per connector is what actually works.
    */
   desktopTunnelId: string;
+  /** Opt-in only for a private, single-owner Linux Core connector. */
+  linuxDesktopOnCore?: boolean;
   /** Optional explicit path to tunnel-client / cloudflared. */
   binaryPath: string;
 }

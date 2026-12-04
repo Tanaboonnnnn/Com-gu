@@ -236,6 +236,10 @@
                   <!-- Desktop is a second connector in ChatGPT, so on this method it needs a
                        second tunnel of its own. Hidden unless desktop permissions are on, so
                        nobody is asked to create a tunnel for a feature they never enabled. -->
+                  <div class="field" id="linuxDesktopOnCoreField" hidden>
+                    <label><input id="linuxDesktopOnCore" type="checkbox" /> <span data-i18n="setup.linuxDesktopOnCore">Use the Core tunnel for Linux Desktop</span></label>
+                    <p class="hint" data-i18n="setup.linuxDesktopOnCoreHelp">For your private connector only. When enabled, authorized Core callers gain the Desktop permissions you separately enable.</p>
+                  </div>
                   <div class="field" id="desktopTunnelField" hidden>
                     <label for="desktopTunnelId"><span data-i18n="setup.tunnelIdDesktop">Tunnel ID — Desktop connector</span> <span class="tag" data-i18n="setup.optional">optional</span></label>
                     <input

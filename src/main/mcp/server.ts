@@ -266,7 +266,8 @@ export async function startMcpServer(
   getContext: () => ToolContext,
   machine?: MachineIdentity | null,
   profile: RuntimeProfileName = 'desktop-app',
-  desktopDriver?: DesktopDriver | null
+  desktopDriver?: DesktopDriver | null,
+  desktopOnCore = false
 ): Promise<McpEndpoint> {
   if (profile === 'desktop-app') {
     const { installDesktopAppMcpRuntime } = await import('./desktop-app-runtime.js');
@@ -277,7 +278,8 @@ export async function startMcpServer(
   }
   const registerDesktopTools = desktopDriver ? (await import('./tools-desktop.js')).registerDesktopTools : undefined;
   const registerDesktop = registerDesktopTools && desktopDriver
-    ? (registrar: Parameters<typeof registerDesktopTools>[0]) => registerDesktopTools(registrar, desktopDriver)
+    ? (registrar: Parameters<typeof registerDesktopTools>[0]) =>
+        registerDesktopTools(registrar, desktopDriver, desktopOnCore ? () => getContext().caps : undefined)
     : undefined;
   // A per-session token in the path is what authorises callers. It is regenerated on
   // every app start, so a URL that leaks stops working when the app restarts.
@@ -334,17 +336,18 @@ export async function startMcpServer(
     };
   };
 
-  // One handler per surface, and the routing below is the only thing that decides which
-  // one sees a request. This is what makes the discovery boundary real rather than
-  // advertised: the Core handler has no `computer` registered at all, so a call for it
-  // fails as an unknown tool inside the protocol layer, with nothing here to "helpfully"
-  // forward it to the other surface.
+  // Default routing remains isolated. In same-tunnel mode only the opted-in Core
+  // path registers Desktop; the old Desktop path does not grant duplicate access.
   const routes = surfacePaths.map((surface) => ({
     ...surface,
     prmPath: `${PRM_PREFIX}${surface.basePath}`,
     url: '',
     handler: toNodeHandler(
-      createMcpHandler(() => buildServer(stableContext(surface.id), surface.id, machine, registerDesktop)),
+      createMcpHandler(() => buildServer(
+        stableContext(surface.id), surface.id, machine,
+        surface.id === (desktopOnCore ? 'core' : 'desktop') ? registerDesktop : undefined,
+        desktopOnCore && surface.id === 'core'
+      )),
       { onerror: (error) => logError(`MCP handler error (${surface.id}): ${error.message}`) }
     )
   }));

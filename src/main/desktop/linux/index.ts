@@ -19,7 +19,7 @@ export type LinuxDesktopProbeResult =
 
 async function commandExists(name: string): Promise<boolean> {
   try {
-    await execFileAsync(process.platform === 'win32' ? 'where.exe' : 'sh', process.platform === 'win32' ? [name] : ['-lc', `command -v -- ${name}`], {
+    await execFileAsync(process.platform === 'win32' ? 'where.exe' : 'sh', process.platform === 'win32' ? [name] : ['-c', 'command -v "$1"', 'comgu-desktop-probe', name], {
       windowsHide: true,
       timeout: 2000,
       env: process.env

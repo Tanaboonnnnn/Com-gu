@@ -883,6 +883,70 @@ describe('surface boundaries', () => {
     ctx.agentTools = true;
   };
 
+  it.runIf(process.platform === 'linux' && process.env.COMGU_ISOLATED_X11_TEST === '1')(
+    'runs observation and pointer input on a disposable X11 screen through Core', async () => {
+      // Only run from the smoke launcher with a private Xvfb display and generated Xauthority.
+      expect(process.env.DISPLAY).toMatch(/^:\d+$/);
+      expect(process.env.XAUTHORITY).toBeTruthy();
+      const { probeLinuxDesktop } = await import('../src/main/desktop/linux/index.js');
+      const probe = await probeLinuxDesktop();
+      expect(probe.kind, probe.reason ?? '').toBe('x11');
+      const driver = probe.driver!;
+      await endpoint.stop();
+      try {
+        ctx.caps = withCaps({ screen: true, control: true });
+        ctx.readOnly = false;
+        endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', driver, true);
+        const observation = { name: 'observe', arguments: {} };
+        const seen = await core('tools/call', observation);
+        expect(failed(seen), textOf(seen)).toBe(false);
+        expect(seen.body.result.content.some((part: { type: string }) => part.type === 'image')).toBe(true);
+        const frameId = Number(textOf(seen).match(/frame: (\d+)/)?.[1]);
+        expect(frameId).toBeGreaterThan(0);
+        const request = { name: 'computer', arguments: { frameId, actions: [{ type: 'click', x: 25, y: 30 }] } };
+        const clicked = await core('tools/call', request);
+        expect(failed(clicked), textOf(clicked)).toBe(false);
+        ctx.caps = withCaps({ screen: false, control: false, clipboardRead: false, clipboardWrite: false });
+        expect(textOf(await core('tools/call', request))).toContain('TOOL_DISABLED');
+        expect(textOf(await core('tools/call', observation))).toContain('TOOL_DISABLED');
+        expect(failed(await core('tools/call', { name: 'read', arguments: { paths: ['/workspace/src/app.ts'] } }))).toBe(false);
+      } finally {
+        await driver.dispose();
+      }
+    }
+  );
+
+  it('keeps Core available when private single-tunnel Desktop access is revoked', async () => {
+    ctx.caps = withCaps({ screen: true, control: true });
+    ctx.readOnly = false;
+    await endpoint.stop();
+    let observations = 0;
+    const fixture = {
+      ...desktopFixtureDriver,
+      observe: async () => {
+        observations++;
+        return { kind: 'windows', windows: [], screen: { x: 0, y: 0, width: 640, height: 480 } };
+      }
+    } as unknown as DesktopDriver;
+    endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', fixture, true);
+    expect(toolNames(await core('tools/list'))).toEqual(expect.arrayContaining(['read', 'observe', 'computer']));
+    expect(toolNames(await desktop('tools/list'))).toEqual([]);
+    const observation = { name: 'observe', arguments: { what: 'windows' } };
+    expect(failed(await core('tools/call', observation))).toBe(false);
+    expect(observations).toBe(1);
+    ctx.caps = withCaps({ screen: false, control: false, clipboardRead: false, clipboardWrite: false });
+    const clicked = await core('tools/call', {
+      name: 'computer', arguments: { actions: [{ type: 'click', x: 5, y: 5 }], frameId: 1 }
+    });
+    expect(failed(clicked)).toBe(true);
+    expect(textOf(clicked)).toContain('TOOL_DISABLED');
+    const seen = await core('tools/call', observation);
+    expect(observations).toBe(1);
+    expect(failed(seen)).toBe(true);
+    expect(textOf(seen)).toContain('TOOL_DISABLED');
+    expect(failed(await core('tools/call', { name: 'read', arguments: { paths: ['/workspace/src/app.ts'] } }))).toBe(false);
+  });
+
   it('advertises exactly Core’s tools on Core, with nothing from Desktop', async () => {
     everything();
     const names = toolNames(await core('tools/list'));

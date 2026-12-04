@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
     roots: [{ name: 'workspace', path: 'C:\\workspace' }],
     readOnly: true,
     capabilities: caps,
-    tunnel: { kind: 'cloudflared', tunnelId: '', desktopTunnelId: '', binaryPath: '' },
+    tunnel: { kind: 'cloudflared', tunnelId: '', desktopTunnelId: '', binaryPath: '', linuxDesktopOnCore: false },
     ui: { privacyScreenshots: false },
     sessions: { record: false },
     multiAgent: { enabled: false }
@@ -140,8 +140,41 @@ describe('connection surface state', () => {
     mocks.config.readOnly = true;
     mocks.config.tunnel.kind = 'cloudflared';
     mocks.config.tunnel.tunnelId = '';
+    mocks.config.tunnel.desktopTunnelId = '';
+    mocks.config.tunnel.linuxDesktopOnCore = false;
     mocks.config.tunnel.binaryPath = '';
     vi.resetModules();
+  });
+
+  it.runIf(process.platform === 'linux')('publishes Desktop on the Core connector without starting a second OpenAI tunnel', async () => {
+    const connection = await import('../src/main/connection.js');
+    Object.assign(mocks.config.tunnel, {
+      kind: 'openai',
+      tunnelId: 'tunnel_11111111111111111111111111111111',
+      desktopTunnelId: 'tunnel_22222222222222222222222222222222',
+      linuxDesktopOnCore: true
+    });
+    Object.assign(mocks.caps, { screen: true, control: true });
+    const driver = {
+      capabilities: async () => ({ available: true, capture: true, pointer: true, keyboard: true }),
+      dispose: async () => undefined
+    };
+    connection.configureConnectionRuntime({ desktopDriver: async () => driver as never, desktopSupported: () => true });
+    await connection.connect();
+    try {
+      expect(mocks.starts).toBe(1);
+      expect(connection.getStatus().surfaces.map(({ id }) => id)).toEqual(['core']);
+      expect(connection.getStatus().surfaces[0]?.tools).toEqual(expect.arrayContaining(['read', 'observe', 'computer']));
+
+      mocks.config.tunnel.linuxDesktopOnCore = false;
+      // Reject cached Desktop calls before the asynchronous transport transition begins.
+      expect(mocks.contextGetter?.().caps).toMatchObject({ read: true, screen: false, control: false });
+      await connection.applySettings();
+      expect(connection.getStatus().surfaces.map(({ id }) => id)).toEqual(['core', 'desktop']);
+      expect(connection.getStatus().surfaces[0]?.tools).not.toContain('computer');
+    } finally {
+      await connection.disconnect();
+    }
   });
 
   it('drops the previous tunnel state and URL from connector cards after disconnect', async () => {
