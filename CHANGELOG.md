@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.3.12] - Unreleased
+
+- Restore the Linux Core connection on the next settings save after a failed Desktop reconnect. An explicit Disconnect stays disconnected.
+- Report when an X11 background window cannot be captured without capturing the whole display or returning a coordinate frame.
+
 ## [3.3.11] - Unreleased
 
 - On Linux only, opt in to using the existing OpenAI Core connector for permitted desktop observation and control. No second OpenAI tunnel is required. Existing configurations keep Desktop separate by default; Windows still uses the existing split.
