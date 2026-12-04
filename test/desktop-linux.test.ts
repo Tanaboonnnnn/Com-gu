@@ -74,6 +74,23 @@ describe('Linux X11 DesktopDriver', () => {
     expect(result.screenshot.captureMode).toBe('screen');
   });
 
+  it('reports a failed background window screenshot without capturing the whole screen', async () => {
+    const run = vi.fn(async (command: string, args: string[]) => {
+      if (command === 'import') return { code: 1, stdout: Buffer.from('') };
+      if (args[0] === 'getactivewindow') return { code: 0, stdout: Buffer.from('7') };
+      if (args[0] === 'getwindowname') return { code: 0, stdout: Buffer.from('Fixture') };
+      if (args[0] === 'getwindowgeometry') return { code: 0, stdout: Buffer.from('X=5\nY=10\nWIDTH=80\nHEIGHT=50\n') };
+      return { code: 0, stdout: Buffer.from('') };
+    });
+    const driver = createX11DesktopDriver({ commands: new Set(['xdotool', 'import']), run });
+    const result = await driver.observe({ kind: 'state', window: 42 });
+    expect(result).toMatchObject({
+      window: { id: 42, title: 'Fixture' }, screenshot: null,
+      screenshotUnavailable: expect.stringContaining('bring the target window into view')
+    });
+    expect(run.mock.calls.filter(([command]) => command === 'import')).toEqual([['import', ['-window', '42', 'png:-'], undefined]]);
+  });
+
   it('maps coordinates from a scaled screenshot frame back to X11 desktop coordinates', async () => {
     const image = await (await import('sharp')).default({ create: { width: 1920, height: 1080, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } }).png().toBuffer();
     const run = vi.fn(async (command: string, args: string[]) => {

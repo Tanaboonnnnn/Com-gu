@@ -290,6 +290,7 @@ export function registerDesktopTools(
             `bounds: ${state.window.x},${state.window.y} ${state.window.width}x${state.window.height}`
           ];
           if (state.snapshotId !== null) lines.push(`snapshot: ${state.snapshotId}`);
+          if (state.screenshotUnavailable) lines.push(state.screenshotUnavailable);
           if (state.screenshot) {
             lines.push(
               `frame: ${state.screenshot.frameId}  ${state.screenshot.width}x${state.screenshot.height} — pass frameId ${state.screenshot.frameId} with any coordinates you read off it`

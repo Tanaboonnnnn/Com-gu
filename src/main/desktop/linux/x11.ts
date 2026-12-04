@@ -142,10 +142,19 @@ export function createX11DesktopDriver(options: { commands: Set<string>; run: X1
       const activeId = await activeWindowId().catch(() => null);
       const window = request.window ?? activeId;
       if (window === null) throw new DesktopError('WINDOW_NOT_FOUND: no active X11 window.');
-      return {
-        kind: 'state', window: await windowInfo(window, window === activeId), snapshotId: null,
-        screenshot: request.includeScreenshot === false ? null : await capture({ window, maxWidth: request.maxWidth }), elements: []
-      };
+      const info = await windowInfo(window, window === activeId);
+      try {
+        const screenshot = request.includeScreenshot === false ? null : await capture({ window, maxWidth: request.maxWidth });
+        return { kind: 'state', window: info, snapshotId: null, screenshot, elements: [] };
+      } catch (error) {
+        if (window === activeId || !(error instanceof DesktopError) || error.message !== 'X11 command failed: import') throw error;
+        // X11 cannot reliably capture a covered window. Return only its metadata:
+        // a screen fallback could include unrelated windows and mint unsafe coordinates.
+        return {
+          kind: 'state', window: info, snapshotId: null, screenshot: null, elements: [],
+          screenshotUnavailable: 'X11 could not capture this background window. If permitted, bring the target window into view and observe it again. No coordinate frame was issued.'
+        };
+      }
     }
     if (request.kind === 'active') {
       const screen = await displayGeometry();

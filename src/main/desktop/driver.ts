@@ -58,6 +58,7 @@ export type DesktopObserveResult =
       window: WindowInfo;
       snapshotId: number | null;
       screenshot: Screenshot | null;
+      screenshotUnavailable?: string;
       elements: UiElementInfo[];
     })
   | ({ kind: 'wait-window' } & { window: WindowInfo })
