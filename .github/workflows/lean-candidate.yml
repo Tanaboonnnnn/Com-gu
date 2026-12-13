@@ -1,0 +1,15 @@
+name: ComGu native candidate QA
+
+# Build only on the isolated release-candidate branch, never on tags or main.
+# Reuse release.yml, not publish.yml. No deployment or registry access.
+on:
+  push:
+    branches: ['candidate/v3.3.13-lean-qa']
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: ${{ contains(github.event.head_commit.message, '[native-qa]') }}
+    uses: ./.github/workflows/release.yml
