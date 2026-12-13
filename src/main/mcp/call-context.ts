@@ -62,6 +62,8 @@ export interface CallCaller {
 export interface CallContext {
   /** Wall-clock start of this MCP request, shared by identity-sensitive handlers. */
   startedAt: number;
+  /** The dispatch layer grants at most one page-evidence wait, and none without a browser. */
+  canAwaitBrowser?: boolean;
   /** Stable per-conversation key when the transport offers one, else null. */
   transportKey: string | null;
   /** Resolved agent id in multi-agent mode, else null. */
@@ -74,6 +76,8 @@ export interface CallContext {
    */
   outcome: ToolOutcome | null;
   evidence: CallEvidence;
+  /** Scoped OAuth calls must not log caller-provided paths, content, or error fragments. */
+  workspaceOnly?: true;
   /**
    * An agent whose chat this call would identify, if the recorder can place the call.
    *

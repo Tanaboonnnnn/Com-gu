@@ -14,19 +14,16 @@
 
 import type { AppApi, SettingsPatch, UpdateUiState } from '../preload/index.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
-import type { AppState, BrowserFamily, BrowserPreference, Capability, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
+import type { AppState, Capability, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
 import {
-  browserExtensionRequired,
   CAPABILITY_DETAILS,
   CAPABILITY_LABELS,
   CAPABILITY_TOOLS,
   DESKTOP_CAPABILITIES,
   WRITE_CAPABILITIES
 } from '../shared/types.js';
-import type { SwarmState } from '../shared/session.js';
 import { t, type Locale, type MessageKey } from '../shared/i18n/index.js';
 import { $, el, icon, run, toast, type IpcFailure } from './dom.js';
-import { chatApply, chatSettingsPatch, chatVisible, initChat } from './chat.js';
 import { applyStaticTranslations } from './i18n.js';
 
 declare global {
@@ -53,7 +50,6 @@ function displayAgo(atMs: number | null, short = false): string {
 }
 let latestUpdateState: UpdateUiState | null = null;
 let updatePanelRequested = false;
-let detectedBrowserFamilies: BrowserFamily[] = [];
 
 function paintUpdate(next: UpdateUiState): void {
   latestUpdateState = next;
@@ -167,9 +163,6 @@ function showTab(name: string): void {
   for (const panel of document.querySelectorAll<HTMLElement>('.panel')) {
     panel.classList.toggle('is-active', panel.dataset.panel === name);
   }
-  // The Chat panel is the only one that costs anything to keep fresh, so it only
-  // reloads while it is on screen.
-  chatVisible(name === 'chat');
   // A feed that was appended to while its panel was hidden could not be scrolled then —
   // a hidden element has no scroll height. Pin it now that it has one, so a panel always
   // opens on the newest line rather than on whatever was oldest in the buffer.
@@ -263,53 +256,7 @@ function buildGroups(): void {
     return root;
   });
 
-  // Recording and sub-agents are tool surfaces exactly like the file and desktop
-  // permissions — `session` and `agents` are two of the nine tools ChatGPT can discover —
-  // and they used to be checkboxes buried in a settings pane behind a gear. Every switch
-  // that decides what ChatGPT can reach now lives in this one list. Chat settings keeps
-  // only the numbers that tune them.
-  const record = document.createElement('input');
-  record.type = 'checkbox';
-  record.id = 'sessRecord';
-  record.title = tr('permissions.recording.toggle');
-  record.addEventListener('change', () => void save());
-  const recording = groupShell('recording', tr('permissions.recording.title'), 'i-steps', record);
-  const recordTools = el('div', 'tools');
-  for (const [name, detail] of [
-    ['search', tr('permissions.recording.search')],
-    ['read', tr('permissions.recording.read')]
-  ] as Array<[string, string]>) {
-    const row = el('div', 'tool is-static');
-    const body = el('span');
-    body.append(el('strong', '', name), el('em', '', detail));
-    row.append(body);
-    recordTools.append(row);
-  }
-  recordTools.append(toolNames(['session']));
-  recording.append(recordTools);
-
-  // The one multi-agent exposure switch lives in the header so it is visible from every tab.
-  // Keep the permission row as the explanation of the `agents` tool, not a second authority.
-  const agents = groupShell('agents', tr('permissions.agents.title'), 'i-bolt');
-
-  const tools = el('div', 'tools');
-  const agentTools: Array<[string, string]> = [
-    ['spawn', tr('permissions.agents.spawn')],
-    ['message', tr('permissions.agents.message')],
-    ['status', tr('permissions.agents.status')],
-    ['finish', tr('permissions.agents.finish')]
-  ];
-  for (const [name, detail] of agentTools) {
-    const row = el('div', 'tool is-static');
-    const body = el('span');
-    body.append(el('strong', '', name), el('em', '', detail));
-    row.append(body);
-    tools.append(row);
-  }
-  tools.append(toolNames(['agents']));
-  agents.append(tools);
-
-  $('groups').replaceChildren(...permissionGroups, recording, agents);
+  $('groups').replaceChildren(...permissionGroups);
 }
 
 function capInput(cap: Capability): HTMLInputElement {
@@ -364,27 +311,6 @@ function paintGroups(): void {
   }
 
   for (const cap of WRITE_CAPABILITIES) capInput(cap).disabled = readOnly;
-
-  // The two feature groups. apply() already passed both switches through the
-  // focused/dirty-field guard. Recopying state here undid that protection and visibly
-  // flipped a user's just-clicked toggle back when an unsolicited stale state push
-  // arrived before save completed, so this only reads them.
-  for (const [id, titleKey, toggleKey, onKey] of [
-    ['recording', 'permissions.recording.title', 'permissions.recording.toggle', 'permissions.sessionToolExposed'],
-    ['agents', 'permissions.agents.title', 'permissions.agents.toggle', 'permissions.agentsToolExposed']
-  ] as Array<[string, MessageKey, MessageKey, MessageKey]>) {
-    const root = document.querySelector<HTMLElement>(`[data-group="${id}"]`);
-    if (!root) continue;
-    const box = id === 'agents'
-      ? $<HTMLInputElement>('homeMaEnabled')
-      : root.querySelector<HTMLInputElement>('.sw input')!;
-    const translatedTitle = tr(titleKey);
-    root.querySelector<HTMLElement>('.perm-main b')!.textContent = translatedTitle;
-    box.title = tr(toggleKey);
-    root.classList.toggle('is-open', openGroup === id);
-    root.classList.toggle('is-on', box.checked);
-    root.querySelector<HTMLElement>('.group-count')!.textContent = box.checked ? tr(onKey) : tr('permissions.off');
-  }
 }
 
 /**
@@ -426,11 +352,9 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
     capabilities[capability] = input.checked;
   }
   const readOnly = over.readOnly ?? previous.readOnly;
-  const chatPatch = chatSettingsPatch(previous);
   const patch: SettingsPatch = {
     capabilities,
     readOnly,
-    browser: { preference: $<HTMLSelectElement>('browserPreference').value as BrowserPreference },
     tunnel: {
       kind: $<HTMLSelectElement>('tunnelKind').value as 'openai' | 'cloudflared' | 'manual',
       tunnelId: $<HTMLInputElement>('tunnelId').value.trim(),
@@ -445,7 +369,6 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
       theme: over.theme ?? previous.ui.theme,
       locale: over.locale ?? previous.ui.locale ?? 'en'
     },
-    ...chatPatch
   };
   requestedSettings = patch;
 
@@ -462,8 +385,6 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
 
 async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<void> {
   const toolSurfaceChanged =
-    previous.sessions.record !== patch.sessions.record ||
-    previous.multiAgent.enabled !== patch.multiAgent.enabled ||
     (Object.keys(patch.capabilities) as Capability[]).some((cap) => {
       const before = previous.capabilities[cap] && !(previous.readOnly && WRITE_CAPABILITIES.includes(cap));
       const after = patch.capabilities[cap] && !(patch.readOnly && WRITE_CAPABILITIES.includes(cap));
@@ -472,22 +393,13 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
   const base: SettingsPatch = {
     capabilities: previous.capabilities,
     readOnly: previous.readOnly,
-    browser: previous.browser ?? { preference: 'prime' },
     tunnel: previous.tunnel,
-    ui: previous.ui,
-    sessions: previous.sessions,
-    compaction: previous.compaction,
-    multiAgent: previous.multiAgent,
-    goal: previous.goal
+    ui: previous.ui
   };
   const next = await run(api.saveSettings(patch, base));
   if (next) {
     apply(next);
-    if (previous.multiAgent.enabled && !patch.multiAgent.enabled) {
-      // A cached snapshot keeps offering the `agents` tool until the connector is
-      // reloaded. Say so plainly rather than letting it look sticky.
-      toast(tr('home.multiAgentOffToast'));
-    } else if (toolSurfaceChanged) {
+    if (toolSurfaceChanged) {
       toast(tr('home.toolsChangedToast'));
     }
   } else await refresh();
@@ -758,11 +670,6 @@ function apply(next: AppState): void {
   // placeholders; doing this at the end used to turn Connected back into Not connected and
   // Disconnect back into Connect on every state push.
   applyStaticTranslations(document, locale);
-  applyValue(
-    $<HTMLSelectElement>('browserPreference'),
-    config.browser?.preference ?? 'prime',
-    previousState?.config.browser?.preference ?? 'prime'
-  );
   $('themeIcon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
   $('themeBtn').title = dark ? tr('setup.switchLight') : tr('setup.switchDark');
 
@@ -798,18 +705,6 @@ function apply(next: AppState): void {
     const supported = (next.platform?.desktopAutomation ?? true) || !DESKTOP_CAPABILITIES.includes(cap);
     applyChecked(input, supported && config.capabilities[cap], previousState?.config.capabilities[cap]);
   }
-  applyChecked(
-    $<HTMLInputElement>('homeMaEnabled'),
-    config.multiAgent.enabled,
-    previousState?.config.multiAgent.enabled
-  );
-  // Recording is a tool switch like the rest of this list, so it goes through the same
-  // dirty-field guard rather than being assigned outright from the Chat panel.
-  applyChecked(
-    $<HTMLInputElement>('sessRecord'),
-    config.sessions.record,
-    previousState?.config.sessions.record
-  );
   paintGroups();
 
   // ---- folders
@@ -855,10 +750,8 @@ function apply(next: AppState): void {
   }
 
   const openai = config.tunnel.kind === 'openai';
-  const browserRequired = browserExtensionRequired(config);
   step('tunnel').hidden = !openai;
   step('key').hidden = !openai;
-  step('browser').hidden = !browserRequired;
   // Only this method needs a tunnel per connector. Cloudflare and manual publish the
   // whole address, so both connectors already ride the one tunnel on their own paths.
   const desktopSurface = status.surfaces.find((surface) => surface.id === 'desktop');
@@ -938,7 +831,7 @@ function apply(next: AppState): void {
   cards.replaceChildren(...connectorCards(next));
 
   // Step marks: everything before the first unfinished step counts as done.
-  const order = ['folder', 'tunnel', 'key', 'connect', 'chatgpt', 'browser'];
+  const order = ['folder', 'tunnel', 'key', 'connect', 'chatgpt'];
   const done = new Set<string>();
   if (config.roots.length > 0 || missingStep(next)?.step !== 'folder') done.add('folder');
   if (!openai || TUNNEL_ID_PATTERN.test(config.tunnel.tunnelId)) done.add('tunnel');
@@ -953,11 +846,6 @@ function apply(next: AppState): void {
     (surface) => surface.available && !surface.optional && surface.lastRequestAt === null
   );
   if (status.lastRequestAt !== null && !requiredUnverified) done.add('chatgpt');
-  // Pairing is durable authorization, not liveness. A token surviving an app restart says
-  // only that this extension is allowed to connect; setup is complete when a required browser
-  // has actually checked in during this process. If no enabled feature needs the browser,
-  // this optional step is hidden and deliberately cannot block the wizard.
-  if (!browserRequired || next.bridge.present) done.add('browser');
   const current = order.find((name) => !done.has(name)) ?? null;
   for (const name of order) {
     const node = step(name);
@@ -983,7 +871,7 @@ function apply(next: AppState): void {
     ? tr('setup.activityPrivateBundled', { version: next.bundledTunnelVersion })
     : tr('setup.activityPrivate');
 
-  chatApply(next, previousState?.config);
+  paintCommandSandbox(next);
 
   applying = false;
 }
@@ -1290,8 +1178,6 @@ function addLogLine(entry: LogEntry): void {
   for (const id of FEEDS) {
     const view = $(id);
     const row = logRow(entry);
-    // Home always shows everything; only the Activity panel has the agent filter.
-    if (id === 'fullFeed' && agentFilter !== null) row.hidden = entry.agent !== agentFilter;
     view.append(row);
     while (view.childElementCount > 500) {
       if (id === 'fullFeed' && view.firstElementChild?.classList.contains('bad')) evicted = true;
@@ -1317,54 +1203,45 @@ $('logFilter').addEventListener('click', (event) => {
   stickToNewest('fullFeed');
 });
 
-/**
- * Agent filter for the Activity panel.
- *
- * Only exists while a swarm is running: with no workers there is nothing to separate,
- * and the plain single view is the one people already know. null means "All".
- */
-let agentFilter: string | null = null;
-
-function applyAgentFilter(): void {
-  for (const row of $('fullFeed').querySelectorAll<HTMLElement>('p')) {
-    row.hidden = agentFilter !== null && (row.dataset.agent ?? null) !== agentFilter;
-  }
-}
-
-function paintAgentFilter(swarm: SwarmState): void {
-  const box = $('logAgentFilter');
-  if (!swarm.running) {
-    box.hidden = true;
-    box.replaceChildren();
-    if (agentFilter !== null) {
-      agentFilter = null;
-      applyAgentFilter();
-    }
+function paintCommandSandbox(state: AppState): void {
+  const status = state.commandSandbox;
+  const line = $('commandSandboxState');
+  const prepare = $<HTMLButtonElement>('commandSandboxPrepare');
+  if (!status) {
+    line.textContent = tr('agents.commandSandboxUnknown');
+    line.classList.add('is-warn');
+    prepare.hidden = true;
     return;
   }
-  // Prime first, then workers in creation order — the order the broker reports them.
-  const choices: Array<{ id: string | null; label: string }> = [{ id: null, label: tr('activity.all') }];
-  for (const agent of swarm.agents) choices.push({ id: agent.id, label: agent.label || agent.id });
-  if (agentFilter !== null && !swarm.agents.some((agent) => agent.id === agentFilter)) {
-    agentFilter = null;
+  if (status.available) {
+    line.textContent = tr('agents.commandSandboxReady', { backend: status.backend ?? 'OS' });
+    line.classList.remove('is-warn');
+  } else {
+    const reasonKey =
+      status.reason === 'windows_host_preparation_required'
+        ? 'agents.commandSandboxReasonHostPrep'
+        : status.reason === 'windows_backend_unavailable'
+          ? 'agents.commandSandboxReasonBackend'
+          : status.reason === 'unsupported_platform'
+            ? 'agents.commandSandboxReasonPlatform'
+            : 'agents.commandSandboxReasonUnknown';
+    line.textContent = tr('agents.commandSandboxUnavailable', { reason: tr(reasonKey) });
+    line.classList.add('is-warn');
   }
-  box.replaceChildren(
-    ...choices.map((choice) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = choice.label;
-      button.classList.toggle('is-sel', choice.id === agentFilter);
-      button.addEventListener('click', () => {
-        agentFilter = choice.id;
-        paintAgentFilter(swarm);
-        applyAgentFilter();
-      });
-      return button;
-    })
-  );
-  box.hidden = false;
-  applyAgentFilter();
+  prepare.hidden = !status.hostPreparation.required;
+  prepare.disabled = false;
 }
+
+$('commandSandboxPrepare').addEventListener('click', async () => {
+  const button = $<HTMLButtonElement>('commandSandboxPrepare');
+  button.disabled = true;
+  try {
+    const next = await run(api.prepareCommandSandbox());
+    if (next) paintCommandSandbox(next);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // --------------------------------------------------------------- wiring
 
@@ -1427,12 +1304,9 @@ $('localeSelect').addEventListener('change', () => {
   if (!state) return;
   const locale: Locale = $<HTMLSelectElement>('localeSelect').value === 'th' ? 'th' : 'en';
   applyStaticTranslations(document, locale);
-  populateBrowserFamilies(detectedBrowserFamilies);
   if (latestUpdateState) paintUpdate(latestUpdateState);
   void save({ locale });
 });
-
-$<HTMLInputElement>('homeMaEnabled').addEventListener('change', () => void save());
 
 $('versionBtn').addEventListener('click', async () => {
   updatePanelRequested = true;
@@ -1542,33 +1416,6 @@ function paintLaunchAtLogin(next: LaunchAtLoginState): void {
   $('launchAtLoginSetting').toggleAttribute('hidden', !next.supported);
 }
 
-function populateBrowserFamilies(families: BrowserFamily[]): void {
-  detectedBrowserFamilies = [...families];
-  const select = $<HTMLSelectElement>('browserPreference');
-  const selected = state?.config.browser?.preference ?? 'prime';
-  const labels: Record<BrowserFamily, string> = { brave: 'Brave', chrome: 'Google Chrome', edge: 'Microsoft Edge', chromium: 'Chromium' };
-  const options: HTMLOptionElement[] = [];
-  const prime = document.createElement('option');
-  prime.value = 'prime';
-  prime.textContent = tr('setup.browserPrime');
-  options.push(prime);
-  for (const family of families) {
-    const option = document.createElement('option');
-    option.value = family;
-    option.textContent = labels[family];
-    options.push(option);
-  }
-  if (selected !== 'prime' && !families.includes(selected as BrowserFamily)) {
-    const missing = document.createElement('option');
-    missing.value = selected;
-    missing.textContent = tr('setup.browserMissing', { browser: labels[selected as BrowserFamily] ?? selected });
-    missing.disabled = true;
-    options.push(missing);
-  }
-  select.replaceChildren(...options);
-  select.value = selected;
-}
-
 $('launchAtLogin').addEventListener('change', async () => {
   const next = await run(api.setLaunchAtLogin($<HTMLInputElement>('launchAtLogin').checked));
   if (next) paintLaunchAtLogin(next);
@@ -1628,7 +1475,6 @@ $('recoverStoredCredentials').addEventListener('click', async () => {
 });
 
 for (const id of [
-  'browserPreference',
   'autoConnect',
   'minimizeToTray',
   'privacyScreenshots',
@@ -1645,11 +1491,8 @@ document.addEventListener('click', (event) => {
   if (link?.dataset.link) void run(api.openLink(link.dataset.link));
 });
 
-$('bridgeDownload').addEventListener('click', () => void run(api.downloadExtension()));
-
 api.onStateChanged(apply);
 api.onLogEntry(addLogLine);
-api.onSwarmChanged(paintAgentFilter);
 api.onUpdateStateChanged(paintUpdate);
 
 async function refresh(): Promise<void> {
@@ -1658,20 +1501,15 @@ async function refresh(): Promise<void> {
 }
 
 buildGroups();
-initChat({ save: () => save(), state: () => state });
 
 void (async () => {
   await refresh();
   const startup = await run(api.getLaunchAtLogin());
   if (startup) paintLaunchAtLogin(startup);
-  const browserFamilies = await run(api.getBrowserFamilies());
-  if (browserFamilies) populateBrowserFamilies(browserFamilies);
   const update = await run(api.getUpdateState());
   if (update) paintUpdate(update);
   // A first run has nothing set up, so open on the wizard rather than an empty Home.
   if (state && missingStep(state)?.step === 'folder') showTab('setup');
   const entries = await run(api.getLog());
   for (const entry of entries ?? []) addLogLine(entry);
-  const swarm = await run(api.getSwarm());
-  if (swarm) paintAgentFilter(swarm);
 })();

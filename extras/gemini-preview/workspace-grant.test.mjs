@@ -10,7 +10,7 @@ async function fixture(t) {
   t.after(() => rm(base, { recursive: true, force: true }));
   const target = await mkdir(path.join(base, 'approved'), { recursive: true });
   const other = await mkdir(path.join(base, 'other'), { recursive: true });
-  let state = { roots: [{ name: 'chosen', path: target }, { name: 'other', path: other }], allowedTools: ['read', 'find', 'view_image', 'apply_patch', 'exec_command', 'write_stdin', 'computer', 'agents', 'session'] };
+  let state = { roots: [{ name: 'chosen', path: target }, { name: 'other', path: other }], allowedTools: ['read', 'find', 'view_image', 'files_patch_v1', 'apply_patch', 'exec_command', 'write_stdin', 'computer', 'agents', 'session'] };
   const getState = () => state;
   return { base, target, other, getState, set: patch => { state = { ...state, ...patch }; } };
 }
@@ -21,7 +21,7 @@ test('only an explicit existing approved root and the three verified tools can b
     await assert.rejects(approveWorkspace({ selection, getState: f.getState }), /not approved/i);
   }
   const a = await approveWorkspace({ selection: 'chosen', getState: f.getState });
-  assert.deepEqual(await a.allowedTools(), ['read','find','apply_patch']);
+  assert.deepEqual(await a.allowedTools(), ['read','find','files_patch_v1']);
   assert.equal((await a.requireTool('read')).name, 'chosen');
   await assert.rejects(a.requireTool('computer'), /not approved/i);
 });
@@ -30,9 +30,9 @@ test('removed permissions cannot be used; newly granted permissions require fres
   const f = await fixture(t);
   f.set({ allowedTools: ['read', 'exec_command', 'write_stdin'] });
   const a = await approveWorkspace({ selection: 'chosen', getState: f.getState });
-  f.set({ allowedTools: ['read', 'apply_patch', 'write_stdin'] });
+  f.set({ allowedTools: ['read', 'files_patch_v1', 'write_stdin'] });
   assert.deepEqual(await a.allowedTools(), ['read']);
-  await assert.rejects(a.requireTool('apply_patch'), /not approved/i);
+  await assert.rejects(a.requireTool('files_patch_v1'), /not approved/i);
   await assert.rejects(a.requireTool('write_stdin'), /not approved/i);
 });
 

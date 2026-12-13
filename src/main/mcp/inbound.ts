@@ -14,16 +14,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * plainly there on the socket. So the surface's request handler runs inside this store and
  * the tool dispatch reads it back.
  */
-const store = new AsyncLocalStorage<string | null>();
+const store = new AsyncLocalStorage<{ requestId: string | null; disconnect?: AbortSignal }>();
 
 /** Runs `body` with the request id of the HTTP request currently being served. */
-export function withInboundRequestId<T>(requestId: string | null, body: () => T): T {
-  return store.run(requestId, body);
+export function withInboundRequestId<T>(requestId: string | null, body: () => T, disconnect?: AbortSignal): T {
+  return store.run({ requestId, disconnect }, body);
 }
 
 /** The request id of the HTTP request this call is being served on, if it had one. */
 export function inboundRequestId(): string | null {
-  return store.getStore() ?? null;
+  return store.getStore()?.requestId ?? null;
+}
+
+/** The actual response socket, independent of SDK request clones or correlation ids. */
+export function inboundDisconnect(): AbortSignal | undefined {
+  return store.getStore()?.disconnect;
 }
 
 /**

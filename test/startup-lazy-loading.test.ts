@@ -13,7 +13,7 @@ describe('startup static import audit', () => {
     expect(trace.modules).toContain('src/main/index.ts');
     expect(trace.classifications.computerHelper.length).toBeGreaterThan(0);
     expect(trace.classifications.mxc.length).toBeGreaterThan(0);
-    expect(trace.classifications.sessionAgent.length).toBeGreaterThan(0);
+    expect(trace.classifications.sessionAgent).toEqual([]);
     expect(trace.classifications.goalAgents).toEqual([]);
     expect(trace.classifications.sharp).toBeDefined();
     expect(trace.classifications.updater.length).toBeGreaterThan(0);

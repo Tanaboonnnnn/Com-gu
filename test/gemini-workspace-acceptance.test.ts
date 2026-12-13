@@ -84,7 +84,7 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   const {access_token:token}=await exchange.json();
   const tools=(await (await rpc('tools/list',{},token)).json()).result.tools;
   const names=tools.map((x:{name:string})=>x.name);
-  expect(names).toEqual(['read','find','apply_patch']);
+  expect(names).toEqual(['read','find','files_patch_v1']);
   const doTool=async(name:string,args:object)=>(await (await rpc('tools/call',{name,arguments:args},token)).json()).result;
   expect(JSON.stringify((await doTool('read',{paths:['/fixture/note.txt']})).content)).toContain('before candidate check');
   {
@@ -92,15 +92,19 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
    expect(JSON.stringify(found.content)).toContain('/fixture/note.txt');
    const primary=await workspaceCore.callTool('read',{paths:['/fixture/note.txt']});
    expect(JSON.stringify(primary.content)).toContain('before candidate check');
-   expect((await workspaceCore.listTools()).some((tool:{name:string})=>tool.name==='session')).toBe(true);
+   const primaryTools=(await workspaceCore.listTools()).map((tool:{name:string})=>tool.name);
+   expect(primaryTools).not.toContain('session');
+   expect(primaryTools).not.toContain('agents');
   }
   expect((await doTool('read',{paths:['/fixture/pixel.png']})).isError).toBe(true);
-  const patch=await doTool('apply_patch',{patch:'*** Begin Patch\n*** Add File: /fixture/added.txt\n+actual patch effect\n*** End Patch'});
+  const expected_sha256=createHash('sha256').update('before candidate check').digest('hex');
+  const patch=await doTool('files_patch_v1',{path:'note.txt',expected_sha256,patch:{old_text:'before',new_text:'after'}});
   expect(patch.isError??false).toBe(false);
-  expect((await readFile(path.join(root,'added.txt'),'utf8')).trim()).toBe('actual patch effect');
+  expect(patch.structuredContent.sha256).toBe(createHash('sha256').update('after candidate check').digest('hex'));
+  expect(await readFile(path.join(root,'note.txt'),'utf8')).toBe('after candidate check');
   const returned=await doTool('read',{paths:[path.join(dir,'outside.txt')]});
   expect(JSON.stringify(returned.content)).not.toContain('external fixture not exposed');
-  for(const name of ['view_image','exec_command','write_stdin','computer','agents','session']){
+  for(const name of ['apply_patch','view_image','exec_command','write_stdin','computer','agents','session']){
    expect((await (await rpc('tools/call',{name,arguments:{}},token)).json()).error.code).toBe(-32602);
   }
   if(connection){

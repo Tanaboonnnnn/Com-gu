@@ -83,9 +83,7 @@ export function projectSystemHealth(input: SystemHealthInput): SystemHealthCompo
   const prime = input.swarm.agents.find((agent) => agent.role === 'prime');
   const workers = input.swarm.agents.filter((agent) => agent.role === 'worker');
   return [
-    { id: 'desktop', state: 'healthy', detail: 'Desktop runtime is running.' },
-    { id: 'mcp-core', state: coreState(input.connection), detail: input.connection.surfaces.find((surface) => surface.id === 'core')?.detail ?? input.connection.detail },
-    { id: 'tunnel', state: tunnelState(input.connection.state), detail: input.connection.detail },
+    ...projectRuntimeHealth(input.connection),
     {
       id: 'browser-bridge',
       state: input.bridge.running ? 'healthy' : 'disconnected',
@@ -94,5 +92,14 @@ export function projectSystemHealth(input: SystemHealthInput): SystemHealthCompo
     { id: 'extension', state: extensionState(input.bridge), detail: input.bridge.present ? 'Extension is present.' : input.bridge.paired ? 'Extension is paired but not present.' : 'Extension is not paired.' },
     { id: 'prime', state: agentState(prime), detail: prime ? `${prime.label || prime.id}: ${prime.state}` : 'No active Prime.' },
     { id: 'workers', state: workersState(workers), detail: workers.length ? `${workers.length} worker(s).` : 'No workers.' }
+  ];
+}
+
+/** Only running product components belong on the lean desktop's status panel. */
+export function projectRuntimeHealth(connection: ConnectionStatus): SystemHealthComponent[] {
+  return [
+    { id: 'desktop', state: 'healthy', detail: 'Desktop runtime is running.' },
+    { id: 'mcp-core', state: coreState(connection), detail: connection.surfaces.find((surface) => surface.id === 'core')?.detail ?? connection.detail },
+    { id: 'tunnel', state: tunnelState(connection.state), detail: connection.detail },
   ];
 }

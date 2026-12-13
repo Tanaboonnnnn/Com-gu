@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { runtimeProfile } from '../src/main/runtime/profile.js';
 
 describe('runtime profiles', () => {
-  it('keeps the desktop app feature-capable and explicitly Electron-backed', () => {
+  it('keeps Electron and durable runs on Desktop but retires browser-backed features', () => {
     expect(runtimeProfile('desktop-app')).toEqual({
       name: 'desktop-app',
-      browser: true,
-      sessions: true,
-      goal: true,
-      agents: true,
+      browser: false,
+      sessions: false,
+      goal: false,
+      agents: false,
       desktop: true,
       durableRuns: true,
       electronFrontend: true

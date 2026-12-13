@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import { effectiveCapabilities, getConfig } from './config.js';
-import { startMcpServer } from './mcp/server.js';
+import { logInfo } from './logger.js';
+import { buildServer } from './mcp/tools.js';
 // @ts-expect-error Standalone JavaScript runtime shared with the loopback fixture.
 import { approveWorkspace } from '../../extras/gemini-preview/workspace-grant.mjs';
 // @ts-expect-error Standalone JavaScript runtime shared with the loopback fixture.
@@ -21,8 +23,38 @@ function liveTools(): string[] {
   return [
     ...(caps.read ? ['read'] : []),
     ...(caps.search ? ['find'] : []),
-    ...(caps.create || caps.edit || caps.move || caps.deleteFile ? ['apply_patch'] : [])
+    ...(caps.read && caps.edit ? ['files_patch_v1'] : [])
   ];
+}
+
+/** Internal file tools only. No listener, route, or OAuth authority is created here. */
+export async function createGeminiWorkspaceCore(selectedRoot: string) {
+  const ceiling = effectiveCapabilities(getConfig());
+  const workspaceGrant = await approveWorkspace({
+    selection: selectedRoot,
+    getState: () => ({ roots: getConfig().roots, allowedTools: liveTools() })
+  });
+  const pinnedRoot = workspaceGrant.root as { name: string; path: string };
+  const cap = (key: keyof typeof ceiling) => ceiling[key] && effectiveCapabilities(getConfig())[key];
+  // A second startMcpServer() used to reset ChatGPT's live connection state and
+  // share its exposure snapshot. Keep the authenticated, scoped MCP leg in-process.
+  const core = createMcpHandler(() => buildServer({
+    roots: [pinnedRoot], workspaceGrant, runtimeProfile: 'cli',
+    caps: {
+      browse: false, search: cap('search'), read: cap('read'), metadata: false,
+      create: false, edit: cap('read') && cap('edit'), move: false, deleteFile: false,
+      command: false, screen: false, control: false, clipboardRead: false, clipboardWrite: false
+    },
+    readOnly: getConfig().readOnly, sessionTools: false, agentTools: false
+  }, 'core'));
+  const workspaceCore = createLocalSession({ localHandler: core });
+  return {
+    workspaceCore, workspaceGrant,
+    async close() {
+      workspaceGrant.invalidate();
+      await core.close();
+    }
+  };
 }
 
 // Local main-process entry point only. Selection must come from explicit local UI
@@ -36,41 +68,17 @@ export async function startGeminiConnection(options: Options) {
   if (issuer.protocol !== 'https:' || issuer.origin !== options.issuer) {
     throw new Error('Gemini requires a separate HTTPS origin');
   }
-  const ceiling = effectiveCapabilities(getConfig());
-  const workspaceGrant = await approveWorkspace({
-    selection: options.selectedRoot,
-    getState: () => ({ roots: getConfig().roots, allowedTools: liveTools() })
-  });
-  const pinnedRoot = workspaceGrant.root as { name: string; path: string };
-  const cap = (key: keyof typeof ceiling) => ceiling[key] && effectiveCapabilities(getConfig())[key];
-  const core = await startMcpServer(() => ({
-    roots: [pinnedRoot],
-    caps: {
-      browse: false, search: cap('search'), read: cap('read'), metadata: false,
-      create: cap('create'), edit: cap('edit'), move: cap('move'), deleteFile: cap('deleteFile'),
-      command: false, screen: false, control: false, clipboardRead: false, clipboardWrite: false
-    },
-    readOnly: getConfig().readOnly, sessionTools: false, agentTools: false
-  }), undefined, 'cli');
+  const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
+  const { workspaceGrant, workspaceCore } = workspace;
   try {
-    const inner = createLocalSession({ resolveEndpoint: async () => core.url });
-    const workspaceCore = {
-      async listTools() {
-        return inner.listTools();
-      },
-      async callTool(name: string, args: object) {
-        if (!['read', 'find', 'apply_patch'].includes(name)) throw new Error('Unsupported tool');
-        await workspaceGrant.requireTool(name);
-        return inner.callTool(name, args);
-      }
-    };
     const candidate = await startDesktopCandidate({
       issuer: options.issuer,
       // Pairing belongs to this exact workspace and issuer, not another HTTPS route.
       db: path.join(options.profileDirectory, 'gemini-' + createHash('sha256')
         .update(JSON.stringify([options.issuer, workspaceGrant.storageKey])).digest('hex') + '.json'),
-      workspaceLabel: pinnedRoot.name,
+      workspaceLabel: workspaceGrant.root.name,
       listenPort: options.port,
+      onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
       workspaceCore, workspaceGrant
     });
     let closing: Promise<void> | undefined;
@@ -81,13 +89,12 @@ export async function startGeminiConnection(options: Options) {
         return closing ??= (async () => {
           workspaceGrant.invalidate();
           try { await candidate.close(); }
-          finally { await core.stop({ forceAfterMs: 2000 }); }
+          finally { await workspace.close(); }
         })();
       }
     };
   } catch (error) {
-    workspaceGrant.invalidate();
-    await core.stop({ forceAfterMs: 2000 });
+    await workspace.close();
     throw error;
   }
 }

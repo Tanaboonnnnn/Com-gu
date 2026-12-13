@@ -29,13 +29,13 @@ function googleCallback(v){
  try{const u=new URL(v);return u.protocol==='https:'&&googleCallbackHosts.has(u.host)&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/(a|r)\/[A-Za-z0-9._~/-]+$/.test(u.pathname)&&u.href===v;}catch{return false;}
 }
 const policy={'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; form-action 'self' "+[...googleCallbackHosts].map(h=>'https://'+h).join(' ')+"; base-uri 'none'; frame-ancestors 'none'",'X-Frame-Options':'DENY','Referrer-Policy':'same-origin'};
-export async function createGateway({issuer,db,readFixture,workspaceCore,workspaceGrant,pinStyle}){
+export async function createGateway({issuer,db,readFixture,workspaceCore,workspaceGrant,pinStyle,onWorkspaceActivity}){
  const pairing=await createPairing({issuer,db,acceptRedirect:googleCallback,pinStyle});
  const resource=issuer+'/mcp';
  const consentText=workspaceGrant?.root?.name
    ? '<h1>Connect Gemini to your approved ComGu workspace</h1><p>Workspace: <strong>'+escape(workspaceGrant.root.name)+'</strong></p><p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>'
    : workspaceCore
-   ? '<h1>Connect the isolated ComGu test workspace</h1><p>This allows Gemini to read and edit files, open images, and, if enabled, run confined PowerShell in the test workspace only. It does not grant access to your other folders or control of your computer.</p>'
+   ? '<h1>Connect the isolated ComGu test workspace</h1><p>Gemini can use enabled text reading, file search and patch tools in the test workspace only. It does not grant access to your other folders or control of your computer.</p>'
    : '<h1>Connect your ComGu test fixture</h1><p>This grants read-only access to one synthetic fixture.</p>';
  const metadata=issuer+'/.well-known/oauth-protected-resource/mcp';
  const methods=['client_secret_post','client_secret_basic','none'];
@@ -61,7 +61,7 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
      '<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method="post" action="/authorize">'+hidden+
      '<input type="hidden" name="confirmation" value="'+confirmation(x)+'"><label>Pairing code <input type="password" name="pin" autocomplete="off" required></label><button>Approve once</button></form></html>';
  };
- const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,resourceMetadata:metadata,otherRoute:async(req,res)=>{
+ const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,onWorkspaceActivity,resourceMetadata:metadata,otherRoute:async(req,res)=>{
   let phase='unknown';
   try{
    if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>4096)return output(res,404,{error:'not_found'});

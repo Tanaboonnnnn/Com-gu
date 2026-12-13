@@ -456,20 +456,13 @@ export type UpdateDownloadResult =
   | { status: 'downloaded'; version: string; installerPath: string; sha256: string }
   | { status: 'error'; message: string };
 
-/**
- * Whether the enabled product surface currently needs the companion browser extension.
- *
- * Recording consumes browser observations, and multi-agent uses the browser to open/bind
- * worker chats. Goal and compaction also execute through that bridge, but both depend on a
- * recorded session, so they are not independently viable reasons to require a browser when
- * recording itself is off.
- */
-export function browserExtensionRequired(config: Pick<Config, 'sessions' | 'multiAgent'>): boolean {
-  return config.sessions.record || config.multiAgent.enabled;
+/** Compatibility helper: legacy settings cannot enable a retired companion. */
+export function browserExtensionRequired(_config: Pick<Config, 'sessions' | 'multiAgent'>): boolean {
+  return false;
 }
 
 export interface AppState {
-  config: Config;
+  config: Pick<Config, 'roots' | 'capabilities' | 'readOnly' | 'tunnel' | 'ui'>;
   status: ConnectionStatus;
   platform: PlatformInfo;
   secureStorage: SecureStorageInfo;
@@ -479,14 +472,11 @@ export interface AppState {
   storedCredentialsAccessFailed: boolean;
   /** True when an OpenAI control-plane API key is stored. The key itself never leaves the main process. */
   hasApiKey: boolean;
-  /** True when an OpenRouter key is stored, which is what the goal loop spends. Same rule: the key stays here. */
-  hasGoalKey: boolean;
   /** Resolved path of the tunnel binary we would run, or null if we cannot find one. */
   resolvedBinary: string | null;
   /** Version of the tunnel-client copy shipped inside the app, for diagnostics. */
   bundledTunnelVersion: string | null;
-  bridge: BridgeStatus;
-  /** Canonical v1 component health projection; detailed transport state stays in status/bridge. */
+  /** Canonical component health projection; transport details stay in status. */
   systemHealth: SystemHealthComponent[];
   /** Renderer-safe OS command-confinement readiness; never includes native helper/root paths. */
   commandSandbox?: CommandSandboxRuntimeStatus;
@@ -559,7 +549,7 @@ export const CAPABILITY_DETAILS: Record<Capability, string> = {
   edit: 'Exact edits, applied atomically across files.',
   move: 'Move or rename, both ends inside approved folders.',
   deleteFile: 'Permanent — there is no Recycle Bin.',
-  command: 'Run commands as you, OS-confined to the active WorkspaceScope.',
+  command: 'Ordinary ChatGPT shell commands run as your local user and can access files outside approved folders. Only Run-scoped commands are confined by the OS to WorkspaceScope.',
   screen: 'Screenshots, open windows, and the controls on them.',
   control: 'Moves the pointer, clicks, types and presses keys, as you.',
   clipboardRead: 'Read the current clipboard text.',

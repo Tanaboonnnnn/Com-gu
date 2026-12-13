@@ -40,6 +40,9 @@ export function locateBundledRipgrep(): string | null {
   const packaged = process.resourcesPath ? path.join(process.resourcesPath, 'rg', fileName) : null;
   if (packaged && isExecutableFile(packaged)) return packaged;
 
+  // The standalone CLI emits native ESM, with no Electron development
+  // resource tree. Leave PATH lookup to locateRipgrep, never the caller's cwd.
+  if (typeof __dirname === 'undefined') return null;
   const dev = path.resolve(__dirname, '..', '..', 'resources', 'rg', fileName);
   if (isExecutableFile(dev)) return dev;
   return null;

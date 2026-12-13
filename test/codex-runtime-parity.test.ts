@@ -397,6 +397,35 @@ describe('Codex unified exec runtime parity', () => {
     expect(output.rawOutput.toString('utf8')).toContain(marker);
   });
 
+  it.each([false, true])('drains a launch still resolving during shutdown (reuse id: %s)', async reuse => {
+    const instance = manager();
+    managers.push(instance);
+    const allocate = () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0);
+      try { return instance.allocateProcessId(); }
+      finally { random.mockRestore(); }
+    };
+    const launch = (processId: number, hookCommand: string) => instance.execCommand({
+      command: [process.execPath, '-e', 'setTimeout(() => {}, 10000)'],
+      shellType: 'bash', hookCommand, processId, yieldTimeMs: 250,
+      maxOutputTokens: undefined, truncationPolicy, cwd: process.cwd(), displayCwd: '/workspace',
+      env: applyUnifiedExecEnv(process.env), tty: false
+    });
+    const processId = allocate();
+    const pending = launch(processId, 'pending');
+    // No microtask between launch and shutdown: spawn has not handed off ownership.
+    const shutdown = instance.terminateAllProcesses();
+    const replacement = reuse ? launch(allocate(), 'replacement') : null;
+    const [old, fresh] = await Promise.allSettled([pending, replacement, shutdown]);
+    expect(old).toMatchObject({ status: 'fulfilled', value: { processId: null } });
+    if (replacement) {
+      expect(fresh).toMatchObject({ status: 'fulfilled', value: { processId } });
+      expect(instance.listProcesses()).toMatchObject([{ processId, command: 'replacement' }]);
+    } else {
+      expect(instance.listProcesses()).toEqual([]);
+    }
+  });
+
   it('lets the initial exec response observe concurrent termination, matching Codex', async () => {
     const instance = manager();
     managers.push(instance);

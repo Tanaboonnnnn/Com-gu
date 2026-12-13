@@ -155,6 +155,9 @@ export function locateBinary(name: BinaryName, hint?: string): string | null {
 function bundledDir(): string | null {
   const packaged = process.resourcesPath ? path.join(process.resourcesPath, 'tunnel') : null;
   if (packaged && existsSync(packaged)) return packaged;
+  // Native ESM CLI chunks have no CommonJS directory or bundled dev tools.
+  // Preserve the normal explicit-path, PATH and common-directory precedence.
+  if (typeof __dirname === 'undefined') return null;
   // Source: src/main/tunnel -> repo root is three levels up.
   // Packaged/compiled dev output keeps the same main/tunnel nesting under dist.
   const dev = path.resolve(__dirname, '..', '..', '..', 'resources', 'tunnel');

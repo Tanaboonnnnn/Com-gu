@@ -82,6 +82,7 @@ beforeEach(async () => {
   goal.resetGoalStateForTests();
   await saveConfig({
     ...defaultConfig(),
+    sessions: { ...defaultConfig().sessions, record: true },
     goal: { ...defaultConfig().goal, enabled: true, model: 'deepseek/deepseek-v4-flash', reasoning: 'default' }
   });
   await setSecret('openRouterApiKey', 'sk-or-test');
@@ -251,6 +252,7 @@ describe('what leaves this machine', () => {
     const customPrompt = 'CUSTOM GOAL PROMPT: stop with NO_REPLY; otherwise name the missing requested item.';
     await saveConfig({
       ...defaultConfig(),
+      sessions: { ...defaultConfig().sessions, record: true },
       goal: {
         ...defaultConfig().goal,
         enabled: true,
@@ -446,6 +448,7 @@ describe('what leaves this machine', () => {
   it('asks for a reasoning effort only when one was chosen', async () => {
     await saveConfig({
       ...defaultConfig(),
+      sessions: { ...defaultConfig().sessions, record: true },
       goal: { ...defaultConfig().goal, enabled: true, model: 'deepseek/deepseek-v4-flash', reasoning: 'high' }
     });
     const session = await createSession({ title: 'goal', conversationId: 'c-goal-3' });

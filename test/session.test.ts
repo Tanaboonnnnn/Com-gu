@@ -1037,7 +1037,7 @@ describe('session store', () => {
       await appendEvent(summary.id, { time: 4, source: 'extension', kind: 'turn_start', turnId: 't-2' });
       expect(autoCompactionReady(await getSession(summary.id))).toBe(false);
     } finally {
-      await saveConfig(base);
+      await enableRecording();
     }
   });
 
@@ -1069,7 +1069,7 @@ describe('session store', () => {
       });
       expect(autoCompactionReady(await getSession(summary.id))).toBe(true);
     } finally {
-      await saveConfig(base);
+      await enableRecording();
     }
   });
 
@@ -1097,7 +1097,7 @@ describe('session store', () => {
 
       expect(await claimAutoCompaction(summary.id, 'conv-auto-raced', () => true)).toBe(true);
     } finally {
-      await saveConfig(base);
+      await enableRecording();
     }
   });
 
@@ -1124,7 +1124,7 @@ describe('session store', () => {
       // A claim names the chat it belongs to; the session's own id is not enough.
       expect(await claimAutoCompaction(summary.id, 'conv-somebody-else')).toBe(false);
     } finally {
-      await saveConfig(base);
+      await enableRecording();
     }
   });
 
@@ -1154,7 +1154,7 @@ describe('session store', () => {
       expect(autoCompactionReady(reopened)).toBe(false);
       expect(await claimAutoCompaction(summary.id, 'conv-auto-reopen')).toBe(false);
     } finally {
-      await saveConfig(base);
+      await enableRecording();
     }
   });
 });

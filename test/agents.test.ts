@@ -23,7 +23,21 @@ vi.mock('electron', () => ({
   shell: { openExternal: async () => undefined }
 }));
 
-const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+// This suite exercises the legacy broker's owner fences with synthetic conversations.
+// Only this fixture opts back in. The production surfaces and profile retirement tests
+// exercise the real policy, which cannot advertise or restore a worker.
+vi.mock('../src/main/runtime/profile.js', async (loadOriginal) => {
+  const original = await loadOriginal<typeof import('../src/main/runtime/profile.js')>();
+  return { ...original, runtimeProfile: (name: 'desktop-app' | 'cli') => ({
+    ...original.runtimeProfile(name), browser: true, agents: true
+  }) };
+});
+const { defaultConfig: leanDefaults, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+function defaultConfig() {
+  const config = leanDefaults();
+  return { ...config, sessions: { ...config.sessions, record: true } };
+}
+const { installDesktopAppMcpRuntime } = await import('../src/main/mcp/desktop-app-runtime.js');
 const agentsRuntime = await import('../src/main/agents.js');
 const {
   AgentError,
@@ -147,9 +161,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   resetAgentsForTests();
-  // Production startup loads this adapter through the lazy Agents RuntimeFeature before
-  // exposing agent tools. This suite imports the broker directly, so mirror that one wiring
-  // step explicitly instead of relying on the retired eager Agents import from MCP startup.
+  installDesktopAppMcpRuntime();
   installOptionalAgentsRuntime(agentsRuntime);
   resetRecorderForTests();
   resetWorkspaces();
@@ -2235,7 +2247,7 @@ describe('restart', () => {
   });
 });
 
-describe('through the MCP endpoint', () => {
+describe('through a test-only legacy MCP endpoint', () => {
   let endpoint: Awaited<ReturnType<typeof startMcpServer>>;
   let nextId = 1;
 

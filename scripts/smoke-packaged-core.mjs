@@ -1,4 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,14 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { RawMcpClient } from './mcp-http-client.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const REQUEST_ID = 'wfr_packaged_core_smoke';
-const CONVERSATION_ID = 'comgu-packaged-core-smoke-chat';
-const SESSION_ID = '2026-09-06-coresmoke';
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function expectedCoreTools(command) {
   return command
-    ? ['read', 'view_image', 'apply_patch', 'exec_command', 'write_stdin', 'session']
+    ? ['read', 'view_image', 'apply_patch', 'exec_command', 'write_stdin']
     : ['read', 'view_image', 'find'];
 }
 
@@ -40,8 +39,8 @@ export function coreSmokeConfig(root, command) {
     browser: { preference: 'prime' },
     tunnel: { kind: 'manual', tunnelId: '', desktopTunnelId: '', binaryPath: '' },
     ui: { minimizeToTray: true, autoConnect: true, privacyScreenshots: false, theme: 'dark', locale: 'en' },
-    sessions: { record: command, retainDays: 30, advisoryTokens: 400000, limitTokens: 533333 },
-    compaction: { auto: true, autoTokens: 400000 },
+    sessions: { record: false, retainDays: 30, advisoryTokens: 400000, limitTokens: 533333 },
+    compaction: { auto: false, autoTokens: 400000 },
     multiAgent: { enabled: false, maxWorkers: 2 },
     goal: {
       enabled: false,
@@ -68,13 +67,14 @@ function textOf(result) {
 }
 
 function assertToolOk(result, label) {
-  if (result?.isError) throw new Error(`${label} failed: ${textOf(result)}`);
+  if (!result || result.isError) throw new Error(`${label} failed`);
   return result;
 }
 
-async function waitForJson(file, timeoutMs) {
+async function waitForJson(file, timeoutMs, child) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error('Packaged app exited before startup');
     try {
       const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
       await fs.rm(file, { force: true });
@@ -87,8 +87,9 @@ async function waitForJson(file, timeoutMs) {
   throw new Error(`Timed out waiting for packaged Core endpoint marker ${file}`);
 }
 
-function terminateTree(pid) {
-  if (!pid) return;
+export function terminateTree(child) {
+  const { pid } = child;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     // Electron owns renderer/GPU children that can outlive the browser process briefly and
     // keep the isolated userData locked. The smoke already closes its MCP client first; force
@@ -104,12 +105,13 @@ function terminateTree(pid) {
   }
 }
 
-async function waitForExit(child, timeoutMs = 8_000) {
+export async function waitForExit(child, timeoutMs = 8_000) {
   if (child.exitCode !== null || child.signalCode !== null) return true;
-  return await Promise.race([
-    new Promise((resolve) => child.once('exit', () => resolve(true))),
-    delay(timeoutMs).then(() => false)
-  ]);
+  return await new Promise((resolve) => {
+    const onExit = () => { clearTimeout(timer); resolve(true); };
+    const timer = setTimeout(() => { child.off('exit', onExit); resolve(false); }, timeoutMs);
+    child.once('exit', onExit);
+  });
 }
 
 async function removeRunRoot(root) {
@@ -125,81 +127,6 @@ async function removeRunRoot(root) {
   }
 }
 
-async function writeIdentityState(userData, workspace) {
-  const state = path.join(userData, 'state');
-  await fs.mkdir(state, { recursive: true });
-  await fs.writeFile(
-    path.join(state, 'chat-workspace-scopes.json'),
-    `${JSON.stringify({
-      version: 1,
-      savedAt: Date.now(),
-      entries: [{
-        conversationId: CONVERSATION_ID,
-        scope: {
-          primaryRoot: 'fixture',
-          sharedRoots: [],
-          rootIdentities: [{ name: 'fixture', path: workspace }]
-        }
-      }]
-    })}\n`,
-    'utf8'
-  );
-  await fs.writeFile(
-    path.join(state, 'request-correlations.json'),
-    `${JSON.stringify({
-      version: 4,
-      entries: [{
-        requestId: REQUEST_ID,
-        value: {
-          requestId: REQUEST_ID,
-          conversationId: CONVERSATION_ID,
-          sessionId: SESSION_ID,
-          messageId: 'packaged-core-smoke-message',
-          tool: 'read',
-          observedAt: Date.now()
-        },
-        conflicted: false
-      }]
-    })}\n`,
-    'utf8'
-  );
-}
-
-async function seedRecordedSession(userData) {
-  const now = Date.now();
-  const sessionDir = path.join(userData, 'sessions', SESSION_ID);
-  await fs.mkdir(sessionDir, { recursive: true });
-  await fs.writeFile(path.join(sessionDir, 'events.jsonl'), '', 'utf8');
-  await fs.writeFile(
-    path.join(sessionDir, 'meta.json'),
-    `${JSON.stringify({
-      id: SESSION_ID,
-      title: 'Packaged Core smoke',
-      conversationId: CONVERSATION_ID,
-      chatIds: [CONVERSATION_ID],
-      startedAt: now,
-      updatedAt: now,
-      endedAt: null,
-      events: 0,
-      userMessages: 0,
-      toolCalls: 0,
-      errors: 0,
-      estimatedTokens: 0,
-      contextTokens: 0,
-      autoCompactTriggeredAt: null,
-      lastHandoffId: null,
-      lastHandoffAt: null,
-      lastCommittedResumeHandoffId: null,
-      lastTurnOutcome: null,
-      activeTurnId: null,
-      agents: [],
-      origin: null,
-      __historySeq: 0
-    }, null, 2)}\n`,
-    'utf8'
-  );
-}
-
 async function createFixture(workspace) {
   await fs.mkdir(workspace, { recursive: true });
   await fs.writeFile(path.join(workspace, 'fixture.txt'), 'COMGU_PACKAGED_CORE_NEEDLE\noriginal line\n', 'utf8');
@@ -211,23 +138,72 @@ async function createFixture(workspace) {
 }
 
 async function withClient(url, fn) {
-  const client = new RawMcpClient(url, { 'x-request-id': `${REQUEST_ID}/smoke` });
-  try {
-    return await fn(client);
-  } finally {
-    await client.close();
-  }
+  // Never seed matching browser records. A fresh request ID per invocation is the
+  // normal stateless path, not permission to reuse another call's terminal.
+  const request = async (method, params) => {
+    const client = new RawMcpClient(url, { 'x-request-id': 'wfr_smoke_' + randomUUID().replaceAll('-', '') + '/smoke' });
+    try {
+      return await client.request(method, params);
+    } catch {
+      // Raw MCP errors can contain arguments or a bearer path; neither belongs in CI logs.
+      throw new Error('Packaged Core failed to serve ' + method);
+    } finally {
+      await client.close();
+    }
+  };
+  return fn({ listTools: () => request('tools/list'), callTool: (params) => request('tools/call', params) });
 }
 
-async function launchApp(exe, userData, endpointMarker, timeoutMs) {
+export async function exerciseStatelessTerminal(client, platform = process.platform) {
+  const windows = platform === 'win32';
+  const live = assertToolOk(await client.callTool({
+    name: 'exec_command',
+    arguments: { cmd: windows ? 'cmd.exe /d /q' : '/bin/sh', workdir: '/fixture', login: false, tty: true, yield_time_ms: 100 }
+  }), 'interactive exec_command').structuredContent;
+  if (!Number.isInteger(live?.session_id) || typeof live.terminal_handle !== 'string' || !live.terminal_handle) {
+    throw new Error('Interactive exec did not return a terminal continuation');
+  }
+  // Only an executing shell can expand this to the expected marker. An echoed
+  // input line alone is not proof of write_stdin delivery or a successful exit.
+  const chars = windows
+    ? 'set "probe=verified"\r\necho ACK:%probe%\r\nexit 0\r\n'
+    : 'probe=verified\necho ACK:$probe\nexit 0\n';
+  let output = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = assertToolOk(await client.callTool({
+      name: 'write_stdin',
+      arguments: {
+        session_id: live.session_id,
+        terminal_handle: live.terminal_handle,
+        chars: attempt === 0 ? chars : '',
+        yield_time_ms: 2_000
+      }
+    }), 'write_stdin').structuredContent;
+    output += result?.output ?? '';
+    if (result?.exit_code === 0 && result.session_id === undefined && output.includes('ACK:verified')) return;
+    if (result?.session_id !== live.session_id) break;
+  }
+  throw new Error('Expected a live shell acknowledgement and a clean exit');
+}
+
+export async function launchApp(exe, userData, endpointMarker, timeoutMs) {
   const child = spawn(exe, [`--user-data-dir=${userData}`], {
     env: { ...process.env, COMGU_PERF_MCP_ENDPOINT_FILE: endpointMarker },
     stdio: 'ignore',
     windowsHide: true
   });
-  const endpoint = await waitForJson(endpointMarker, timeoutMs);
-  if (!endpoint?.url || typeof endpoint.url !== 'string') throw new Error('Packaged app wrote an invalid Core endpoint');
-  return { child, url: endpoint.url };
+  await once(child, 'spawn');
+  try {
+    const endpoint = await waitForJson(endpointMarker, timeoutMs, child);
+    const { core } = JSON.parse(await fs.readFile(path.join(userData, 'mcp-credentials.json'), 'utf8'));
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/mcp\/core\/[A-Za-z0-9_-]{43}$/.test(endpoint?.url) ||
+        !endpoint.url.endsWith('/' + core)) throw new Error('Invalid local Core endpoint for this test profile');
+    return { child, url: endpoint.url };
+  } catch (error) {
+    terminateTree(child);
+    await waitForExit(child);
+    throw error;
+  }
 }
 
 async function smokeExactSearch(exe, root, timeoutMs) {
@@ -237,7 +213,6 @@ async function smokeExactSearch(exe, root, timeoutMs) {
   await fs.mkdir(userData, { recursive: true });
   await createFixture(workspace);
   await fs.writeFile(path.join(userData, 'config.json'), `${JSON.stringify(coreSmokeConfig(workspace, false), null, 2)}\n`, 'utf8');
-  await writeIdentityState(userData, workspace);
   const { child, url } = await launchApp(exe, userData, marker, timeoutMs);
   try {
     await withClient(url, async (client) => {
@@ -252,7 +227,7 @@ async function smokeExactSearch(exe, root, timeoutMs) {
       if (!textOf(found).includes('/fixture/fixture.txt')) throw new Error('find did not return the expected virtual path');
     });
   } finally {
-    terminateTree(child.pid);
+    terminateTree(child);
     if (!(await waitForExit(child))) throw new Error('Command-off packaged app did not exit after smoke shutdown');
   }
 }
@@ -264,8 +239,6 @@ async function smokeCommandSurface(exe, root, timeoutMs) {
   await fs.mkdir(userData, { recursive: true });
   await createFixture(workspace);
   await fs.writeFile(path.join(userData, 'config.json'), `${JSON.stringify(coreSmokeConfig(workspace, true), null, 2)}\n`, 'utf8');
-  await seedRecordedSession(userData);
-  await writeIdentityState(userData, workspace);
   const { child, url } = await launchApp(exe, userData, marker, timeoutMs);
   try {
     await withClient(url, async (client) => {
@@ -300,57 +273,54 @@ async function smokeCommandSurface(exe, root, timeoutMs) {
         }),
         'exec_command bundled rg'
       );
-      if (!textOf(rg).includes('COMGU_PACKAGED_CORE_NEEDLE')) {
-        throw new Error(`exec_command did not execute bundled rg: ${textOf(rg)}`);
+      if (rg.structuredContent?.exit_code !== 0 || !textOf(rg).includes('COMGU_PACKAGED_CORE_NEEDLE')) {
+        throw new Error(`exec_command did not execute bundled rg`);
       }
 
-      const interactiveCommand = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-      const live = assertToolOk(
-        await client.callTool({
-          name: 'exec_command',
-          arguments: {
-            cmd: interactiveCommand,
-            workdir: '/fixture',
-            tty: true,
-            yield_time_ms: 100
-          }
-        }),
-        'exec_command interactive'
-      );
-      const sessionId = live?.structuredContent?.session_id;
-      if (!Number.isInteger(sessionId)) throw new Error(`Interactive exec returned no session id: ${textOf(live)}`);
-      const stdin = assertToolOk(
-        await client.callTool({
-          name: 'write_stdin',
-          arguments: {
-            session_id: sessionId,
-            chars: process.platform === 'win32' ? 'echo stdin:hello\r\nexit\r\n' : 'echo stdin:hello\nexit\n',
-            yield_time_ms: 1500
-          }
-        }),
-        'write_stdin'
-      );
-      if (!textOf(stdin).includes('stdin:hello')) throw new Error(`write_stdin did not reach the live process: ${textOf(stdin)}`);
-
-      assertToolOk(await client.callTool({ name: 'session', arguments: { action: 'search' } }), 'session search');
+      await exerciseStatelessTerminal(client);
     });
 
     const outside = path.join(root, 'outside-canary.txt');
     await fs.writeFile(outside, 'outside-canary', 'utf8');
     await withClient(url, async (client) => {
       const escaped = await client.callTool({ name: 'read', arguments: { paths: [outside] } });
-      if (!escaped?.isError && textOf(escaped).includes('outside-canary')) {
+      if (escaped?.isError !== true) {
         throw new Error('Packaged Core read escaped the approved root');
       }
     });
   } finally {
-    terminateTree(child.pid);
+    terminateTree(child);
     if (!(await waitForExit(child))) throw new Error('Command-on packaged app did not exit after smoke shutdown');
   }
 
-  const sessionsRoot = path.join(userData, 'sessions');
-  const recorded = existsSync(sessionsRoot) ? await fs.readdir(sessionsRoot) : [];
-  if (recorded.length === 0) throw new Error('Packaged Core smoke produced no durable session recording');
+  // Model an upgrade using disposable data only. This is a package restart check,
+  // not an installer rollback or proof that OS-encrypted credentials can be decrypted.
+  const credentials = path.join(userData, 'mcp-credentials.json');
+  const before = await fs.readFile(credentials);
+  const sessionDir = path.join(userData, 'sessions');
+  await fs.mkdir(sessionDir, { recursive: true });
+  if ((await fs.readdir(sessionDir)).length !== 0) throw new Error('Unexpected session recording');
+  const sentinel = path.join(sessionDir, 'rollback.txt');
+  await fs.writeFile(sentinel, 'untouched', 'utf8');
+  const old = coreSmokeConfig(workspace, true);
+  old.sessions.record = old.compaction.auto = old.multiAgent.enabled = true;
+  await fs.writeFile(path.join(userData, 'config.json'), JSON.stringify(old), 'utf8');
+  const restarted = await launchApp(exe, userData, marker, timeoutMs);
+  try {
+    await withClient(restarted.url, async (client) => {
+      const names = (await client.listTools()).tools.map((tool) => tool.name);
+      if (JSON.stringify(names) !== JSON.stringify(expectedCoreTools(true))) throw new Error('Retired tools reappeared');
+      const read = assertToolOk(await client.callTool({ name: 'read', arguments: { paths: ['/fixture/patched.txt'] } }), 'read after restart');
+      if (!textOf(read).includes('patched by packaged Core smoke')) throw new Error('Previous workspace did not survive restart');
+    });
+  } finally {
+    terminateTree(restarted.child);
+    if (!(await waitForExit(restarted.child))) throw new Error('Restarted app did not exit after smoke shutdown');
+  }
+  if (!before.equals(await fs.readFile(credentials))) throw new Error('Restart changed MCP credentials');
+  if ((await fs.readdir(sessionDir)).length !== 1 || (await fs.readFile(sentinel, 'utf8')) !== 'untouched') {
+    throw new Error('Startup touched legacy session data');
+  }
 }
 
 async function main() {

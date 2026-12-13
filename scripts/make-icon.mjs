@@ -6,7 +6,6 @@ import sharp from 'sharp';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_PATH = path.join(root, 'artwork', 'comgu-logo.jpg');
 const ICO_SIZES = [256, 128, 64, 48, 32, 16];
-const EXTENSION_SIZES = [128, 48, 32, 16];
 
 async function pngFor(size) {
   return sharp(SOURCE_PATH)
@@ -44,8 +43,4 @@ writeFileSync(path.join(root, 'build', 'icon.png'), await pngFor(1024));
 writeFileSync(path.join(root, 'build', 'icon-preview.png'), await pngFor(256));
 writeFileSync(path.join(root, 'build', 'runtime-icon.png'), await pngFor(256));
 
-const iconsDir = path.join(root, 'extension', 'icons');
-mkdirSync(iconsDir, { recursive: true });
-for (const size of EXTENSION_SIZES) writeFileSync(path.join(iconsDir, `icon${size}.png`), await pngFor(size));
-
-console.log(`Wrote ComGu icons from artwork/comgu-logo.jpg (${ICO_SIZES.join(', ')} ICO; ${EXTENSION_SIZES.join(', ')} extension).`);
+console.log(`Wrote ComGu icons from artwork/comgu-logo.jpg (${ICO_SIZES.join(', ')} ICO).`);

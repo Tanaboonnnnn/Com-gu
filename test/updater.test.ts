@@ -95,6 +95,7 @@ describe('updater core', () => {
       ]
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith('https://api.github.com/repos/Tanaboonnnnn/Com-gu/releases/latest', expect.anything());
   });
 
   it('reports current when the stable release is not newer by semver', async () => {
@@ -129,7 +130,38 @@ describe('updater core', () => {
     });
 
     const result = await checkForUpdate({ currentVersion: '2.0.2', target: { platform: 'win32', arch: 'x64' }, fetcher });
-    expect(result).toEqual({ status: 'error', currentVersion: '2.0.2', message: 'Update check failed.' });
+    expect(result).toMatchObject({ status: 'error', currentVersion: '2.0.2', message: expect.stringMatching(/reach GitHub/i) });
+  });
+
+  it.each([
+    [404, /HTTP 404.*stable release/i],
+    [429, /HTTP 429.*rate limit/i],
+    [503, /HTTP 503.*try again/i]
+  ] as const)('identifies GitHub HTTP %s without displaying response bodies', async (code, expected) => {
+    const fetcher = vi.fn(async () => new Response('synthetic-private-detail', { status: code }));
+    const result = await checkForUpdate({ currentVersion: '2.0.2', target: DOWNLOAD_FIXTURE.target, fetcher });
+    expect(result).toMatchObject({ status: 'error', message: expect.stringMatching(expected) });
+    expect(JSON.stringify(result)).not.toContain('synthetic-private-detail');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes rate limits, timeout, invalid metadata and incomplete assets without any downloads', async () => {
+    const cases: Array<[() => Promise<Response>, RegExp]> = [
+      [async () => new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }), /rate limit/i],
+      [async () => { throw new DOMException('synthetic-private-detail', 'TimeoutError'); }, /timed out/i],
+      [async () => new Response('synthetic-private-detail'), /metadata/i],
+      [async () => jsonResponse(release([], true)), /stable release/i],
+      [async () => jsonResponse({ ...release([]), tag_name: '2.1.0-rc.1' }), /version/i],
+      [async () => jsonResponse(release([])), /ComGu-Setup-x64\.exe/i],
+      [async () => jsonResponse(release([{ name: 'ComGu-Setup-x64.exe', browser_download_url: 'https://download/x64' }])), /SHA256SUMS\.txt/]
+    ];
+    for (const [respond, expected] of cases) {
+      const fetcher = vi.fn(respond);
+      const result = await checkForUpdate({ currentVersion: '2.0.2', target: DOWNLOAD_FIXTURE.target, fetcher });
+      expect(result).toMatchObject({ status: 'error', message: expect.stringMatching(expected) });
+      expect(JSON.stringify(result)).not.toContain('synthetic-private-detail');
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('downloads only the exact installer and checksum manifest, then verifies SHA-256', async () => {
@@ -196,6 +228,17 @@ describe('updater core', () => {
     expect(result).toEqual({ status: 'error', message: 'Downloaded installer failed SHA-256 verification.' });
     expect(await readFile(previousPath, 'utf8')).toBe('previous verified installer');
     expect(await readdir(dir)).toEqual(['ComGu-Setup-x64.exe']);
+  });
+
+  it('never requests the installer when a manifest has duplicate entries for this host', async () => {
+    const dir = await stagingDir();
+    const row = '0'.repeat(64) + '  ComGu-Setup-x64.exe\n';
+    const fetcher = vi.fn(async () => new Response(row + row));
+    await expect(downloadUpdate({ ...DOWNLOAD_FIXTURE, stagingDir: dir, fetcher })).resolves.toEqual({
+      status: 'error', message: 'Checksum manifest has no unique entry for this installer.'
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it('rejects an over-limit streamed checksum manifest before downloading the installer', async () => {

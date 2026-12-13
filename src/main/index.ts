@@ -11,29 +11,10 @@ import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { initSecretsPath } from './secrets.js';
-import { recoverDurableGoalRuns, setBrowserOpener, shutdownBridge, startBridge } from './bridge.js';
-import { flushSessions, initSessionStore, pruneSessions } from './session/store.js';
-import {
-  flushRecorder,
-  queueDeterministicAttributionRepair,
-  setAgentBinder,
-  setAgentConversationLookup
-} from './session/recorder.js';
-import type { RetiredWorkersSnapshot, SwarmSnapshot } from './agents.js';
-import { flushDurable, initDurableStore, readDurable, writeDurableNow } from './durable.js';
-import { restoreRequestCorrelations } from './session/correlation.js';
+import { flushDurable, initDurableStore } from './durable.js';
 import { configureComputerClipboard, stopComputerHelper } from './computer/index.js';
-import type { GoalObjectivesSnapshot } from './goal.js';
-import {
-  CONTINUATIONS_STATE,
-  restoreContinuations,
-  setContinuationRecoveryHooks,
-  type ContinuationSnapshot
-} from './session/continuation.js';
-import { startSessionRetentionMaintenance } from './session/retention.js';
 import { runShutdownSequence } from './shutdown.js';
 import { windowLayoutForWorkArea } from './window-layout.js';
-import { openInPreferredBrowser } from './browser.js';
 import {
   createWindowActivationGate,
   ownsAppRuntime,
@@ -45,21 +26,9 @@ import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { migrateLegacyUserData, resolveCompatibleUserDataPath } from './migration.js';
 import { t, type MessageKey } from '../shared/i18n/index.js';
-import {
-  CHAT_WORKSPACE_SCOPES_STATE,
-  restoreChatWorkspaceScopes,
-  type ChatWorkspaceScopesSnapshot
-} from './chat-workspace-scope.js';
-import { extensionDir } from './extension-path.js';
 import { passwordStoreForDesktop } from './linux-password-store.js';
 import { runtimeProfile } from './runtime/profile.js';
 import { createComGuRuntime } from './runtime/runtime.js';
-import { createRuntimeFeatureLoader } from './runtime/features.js';
-import {
-  desktopFeatureFactories,
-  loadedDesktopAgentsModule,
-  loadedDesktopGoalModule
-} from './runtime/desktop-features.js';
 import { currentMachineProfile, initMachineProfile } from './machine/profile.js';
 import { createRuntimeControlServer } from './runtime/control.js';
 import {
@@ -71,19 +40,14 @@ import {
   shutdownConnection
 } from './connection.js';
 
-/** Durable state file holding the multi-agent run. Hashes only, never credentials. */
-const SWARM_STATE = 'swarm';
-const RETIRED_WORKERS_STATE = 'retired-workers';
-const GOAL_OBJECTIVES_STATE = 'goal-objectives';
 const ACTIVE_RUNTIME_PROFILE = runtimeProfile('desktop-app');
-const desktopFeatures = createRuntimeFeatureLoader(ACTIVE_RUNTIME_PROFILE, desktopFeatureFactories());
 const desktopRuntime = createComGuRuntime(ACTIVE_RUNTIME_PROFILE, {
   connect: connectConnection,
   disconnect: disconnectConnection,
   status: connectionStatus,
   subscribe: onConnectionStatusChange,
   shutdown: shutdownConnection
-}, undefined, desktopFeatures);
+});
 configureComputerClipboard({
   readText: () => clipboard.readText(),
   writeText: (text) => clipboard.writeText(text)
@@ -95,7 +59,6 @@ let tray: Tray | null = null;
 let quitting = false;
 let shutdownStarted = false;
 let shutdownComplete = false;
-let stopSessionRetention: (() => void) | null = null;
 let desktopControlReady = false;
 
 // Ask Electron for GNOME Secret Service explicitly before safeStorage/OSCrypt initialises. A
@@ -334,101 +297,18 @@ void app.whenReady().then(async () => {
   }
   initConfigPath(userData);
   initSecretsPath(userData);
-  initSessionStore(userData);
   initDurableStore(userData);
   await loadConfig();
   if (windowActivation.isDisabled()) return;
   await desktopRuntime.start();
   desktopControlReady = true;
   if (windowActivation.isDisabled()) return;
-  // Keep Chrome's stable unpacked folder synchronized with the installed ComGu release before
-  // the bridge can tell an older running service worker which app version it is talking to.
-  // The extension itself verifies the on-disk manifest before reloading, so a failed copy cannot
-  // turn an app/extension mismatch into a reload loop.
-  if (app.isPackaged && !extensionDir()) {
-    logWarn('packaged extension could not be refreshed; keeping any last-known-good copy');
-  }
   // The renderer has its own explicit light/dark palette, so native chrome must follow the same
   // user choice instead of Electron's default `system` theme. On macOS this controls the window
   // frame, application menus and OS dialogs; on Linux/Windows it covers Electron-native UI.
   nativeTheme.themeSource = getConfig().ui.theme;
-  const savedChatWorkspaceScopes = await readDurable<ChatWorkspaceScopesSnapshot>(CHAT_WORKSPACE_SCOPES_STATE);
-  if (windowActivation.isDisabled()) return;
-  restoreChatWorkspaceScopes(savedChatWorkspaceScopes);
-  const savedGoalObjectives = await readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE);
-  if (windowActivation.isDisabled()) return;
-  if (getConfig().goal.enabled || (savedGoalObjectives?.objectives.length ?? 0) > 0) {
-    await desktopFeatures.ensure('goal');
-    loadedDesktopGoalModule()?.restoreGoalObjectives(savedGoalObjectives);
-  }
-  // Request ownership must exist before either side of the bridge can race in. A request id
-  // that was proved yesterday remains the same workflow today even if its ChatGPT tab closed.
-  await restoreRequestCorrelations();
-  if (windowActivation.isDisabled()) return;
-  setAgentConversationLookup((agent) => loadedDesktopAgentsModule()?.agentConversation(agent) ?? null);
-  // The prime's chat is the user's own, so no extension report can name it. It is bound
-  // when the recorder manages to place the prime's first call. See recordToolCall.
-  setAgentBinder((agent, conversationId) => {
-    loadedDesktopAgentsModule()?.bindConversation(agent, conversationId);
-  });
-  // Before anything can call an agent tool, and before a run is restored: the broker
-  // decides whether a previous run has been abandoned partly from which ChatGPT tabs are
-  // open, and without this it can only answer "I cannot see" — which it treats, on
-  // purpose, as a reason to leave the existing run alone.
-  // How a fresh chat actually opens. The app asks the OS to open the ChatGPT URL, which
-  // launches the browser if it is closed and creates the tab if there is none — the two
-  // cases the old "wait for a ChatGPT tab to poll us" delivery could never handle. Wired
-  // before any restored command is delivered, so a resume queued yesterday opens as soon
-  // as the bridge starts rather than waiting for the user to visit ChatGPT.
-  setBrowserOpener(async (url, family) => {
-    const preference = getConfig().browser.preference;
-    const browser = await openInPreferredBrowser(url, { preference, primeFamily: family });
-    if (browser) return;
-    throw new Error(
-      preference === 'prime'
-        ? 'the prime browser family is not proven or no matching installed browser was found'
-        : `no installed ${preference} browser was found`
-    );
-  });
-
-  // Persistence is a process-lifetime dependency of the broker, not a feature-toggle
-  // dependency. Multi-agent can be enabled from Settings without restarting the process;
-  // keeping both sinks wired from startup guarantees the first spawn can cross its durable
-  // acceptance barrier even when this launch began with multi-agent disabled.
-  const retiredWorkers = await readDurable<RetiredWorkersSnapshot>(RETIRED_WORKERS_STATE);
-  if (windowActivation.isDisabled()) return;
-  const savedSwarm = await readDurable<SwarmSnapshot>(SWARM_STATE);
-  if (windowActivation.isDisabled()) return;
-  const hasAgentRecoveryState =
-    (retiredWorkers?.workers.length ?? 0) > 0 ||
-    Boolean(savedSwarm && (savedSwarm as { agents?: unknown[] }).agents?.length);
-  if (getConfig().multiAgent.enabled || hasAgentRecoveryState) {
-    await desktopFeatures.ensure('agents');
-    const agents = loadedDesktopAgentsModule();
-    if (agents) {
-      agents.restoreRetiredWorkers(retiredWorkers);
-      agents.restoreSwarm(savedSwarm);
-      if (!getConfig().multiAgent.enabled) {
-        agents.pauseSwarmForDisable('multi-agent mode is disabled');
-        await writeDurableNow(SWARM_STATE, agents.snapshotSwarm());
-        if (windowActivation.isDisabled()) return;
-      }
-    }
-  }
-  // Continuation recovery is after swarm restore because an interrupted durable rebind may
-  // have to finish publishing the prime transfer that was frozen in that snapshot.
-  setContinuationRecoveryHooks({
-    repairPrimeTransfer: (from, to) => loadedDesktopAgentsModule()?.repairPrimeConversationAfterRecovery(from, to) ?? false
-  });
-  // Durable Run control state is restored before Compact & Resume can deliver anything. An
-  // ambiguous Goal send therefore blocks redraft after restart instead of being mistaken for a
-  // fresh turn merely because the browser process disappeared.
-  await recoverDurableGoalRuns();
-  if (windowActivation.isDisabled()) return;
-  const savedContinuations = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
-  if (windowActivation.isDisabled()) return;
-  await restoreContinuations(savedContinuations);
-  if (windowActivation.isDisabled()) return;
+  // Legacy recordings, browser pairing and worker journals stay untouched for rollback.
+  // No restoration, repair, retention or extension mirroring belongs in the lean runtime.
 
   // Strict CSP for our own page. There is no remote content and no inline script.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -485,27 +365,6 @@ void app.whenReady().then(async () => {
   // for GitHub and never download or launch an installer without a later explicit user action.
   void checkForUpdatesInBackground();
 
-  // Historical Unattributed repair may legitimately scan and rewrite a large legacy bucket.
-  // It is maintenance, not a prerequisite for showing the app or accepting new exact-id
-  // traffic, so never make startup/reload wait behind years of old session history.
-  queueDeterministicAttributionRepair();
-
-  // The bridge serves recording and multi-agent mode both: recording needs the
-  // extension to observe the chat, and multi-agent mode needs it to open worker tabs.
-  // Either switch being on starts it. ipc.ts applies the same rule on a settings save.
-  if (ACTIVE_RUNTIME_PROFILE.browser && (getConfig().sessions.record || getConfig().multiAgent.enabled)) {
-    void startBridge();
-  }
-  // Retention governs recordings already stored on disk, independent of whether recording is
-  // currently enabled. The tray app can stay alive for days, so run once now and keep a coarse
-  // maintenance timer rather than making expiry depend on the next process restart.
-  stopSessionRetention = startSessionRetentionMaintenance({
-    retainDays: () => getConfig().sessions.retainDays,
-    prune: pruneSessions,
-    onRemoved: (removed) => logInfo(`removed ${removed} session(s) past the retention window`),
-    onError: (err) => logError(`session pruning failed: ${err.message}`)
-  });
-
   if (getConfig().ui.autoConnect) void desktopRuntime.connect();
 });
 
@@ -535,28 +394,20 @@ app.on('will-quit', (event) => {
   event.preventDefault();
   if (shutdownStarted) return;
   shutdownStarted = true;
-  stopSessionRetention?.();
-  stopSessionRetention = null;
   tray?.destroy();
   tray = null;
 
   void runShutdownSequence(
     [
-      // Phase 1: stop both listeners from admitting work and let accepted requests drain.
-      // The budget has to clear the drains it contains, or it would silently defeat them:
-      // the bridge force-closes wedged localhost sockets at 15s and the MCP endpoint forces
-      // its own drain at 30s. This is the outer bound on both, not a competing one.
-      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), shutdownBridge(), geminiSetup?.close() ?? Promise.resolve()] },
+      // Stop admission and allow the MCP endpoint's 30s drain before process cleanup.
+      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), geminiSetup?.close() ?? Promise.resolve()] },
       // Phase 2: only after request handlers are done may their owned child processes go.
       {
         name: 'process cleanup',
         budgetMs: 15_000,
         run: () => [unifiedExecManager.terminateAllProcesses(), stopComputerHelper()]
       },
-      // Phase 3: recorder work can enqueue both session projections and named durable state.
-      { name: 'recorder flush', budgetMs: 10_000, run: () => [flushRecorder()] },
-      // These are independent writers. One rejection must never skip the other flush.
-      { name: 'durable flush', budgetMs: 10_000, run: () => [flushSessions(), flushDurable()] },
+      { name: 'durable flush', budgetMs: 10_000, run: () => [flushDurable()] },
       // Release frontend-independent profile ownership only after every mutable writer is done.
       // Otherwise a CLI could acquire the same profile while Desktop is still flushing state.
       { name: 'profile ownership release', budgetMs: 5_000, run: () => [desktopControlServer.close()] }

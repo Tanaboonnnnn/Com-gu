@@ -15,6 +15,8 @@
  */
 
 import { rawPromises as fs } from '../rawfs.js';
+import { randomUUID } from 'node:crypto';
+import { inboundDisconnect } from './inbound.js';
 import nodeFs from 'node:fs';
 import nodePath from 'node:path';
 import { z } from 'zod';
@@ -27,8 +29,9 @@ import {
   viewImage
 } from '../codex/view-image.js';
 import { logInfo, logWarn } from '../logger.js';
-import { SandboxError, isNativeWindowsPath, resolvePath, strayVirtualPath } from '../sandbox.js';
+import { SandboxError, isAbsoluteVirtualPath, isNativeWindowsPath, resolvePath, strayVirtualPath } from '../sandbox.js';
 import { currentWorkspace } from '../workspace.js';
+import { manualWorkspaceScopeView } from '../chat-workspace-scope.js';
 import type { Capabilities, Root } from '../../shared/types.js';
 import type { FileChange } from '../../shared/session.js';
 import { DEFAULT_EXCLUDES, MAX_CONTENT_FILE_BYTES, globToRegExp, search, searchOneFile } from '../search.js';
@@ -39,6 +42,7 @@ import {
   parsePatch,
   verifyApplyPatchArgs,
   type AppliedPatchDelta,
+  type ApplyPatchArgs,
   type Hunk,
   type PatchPathResolver
 } from '../codex/apply-patch/index.js';
@@ -52,6 +56,7 @@ import {
   execOwnershipDenied,
   forgetExecOwner,
   noteExecOwner,
+  statelessExecPrincipal,
   provenConversation
 } from '../codex/ownership.js';
 import {
@@ -86,6 +91,8 @@ import {
   WRITE_STDIN_YIELD_TIME_DESCRIPTION
 } from '../codex/tool-specs.js';
 import { lineDelta } from '../diffstat.js';
+import { claimPatchPaths } from './patch-claims.js';
+import { registerWorkspaceEdit } from './workspace-edit.js';
 import {
   benignExitNote,
   bindBundledRipgrep,
@@ -129,6 +136,8 @@ import {
 } from './call-context.js';
 import {
   adoptAgent,
+  awaitCallerOnce,
+  defaultMutationBase,
   fail,
   effectiveRootsForCall,
   formatFileInfo,
@@ -148,6 +157,10 @@ import {
 
 /** Entries one `read` of a directory returns before it says it stopped. */
 const MAX_DIR_ENTRIES = 200;
+
+function terminalWorkspaceFingerprint(roots: readonly Root[]): string {
+  return JSON.stringify([workspaceRootsFingerprint(roots), manualWorkspaceScopeView()]);
+}
 
 function currentRunTerminalSandbox(roots: readonly Root[]):
   | Readonly<{
@@ -204,17 +217,18 @@ const excludeFolderPattern = z
 
 const unifiedExecOutputSchema = z
   .object({
-    chunk_id: z.string().optional().describe('Chunk identifier included when the response reports one.'),
-    wall_time_seconds: z.number().describe('Elapsed wall time spent waiting for output in seconds.'),
-    exit_code: z.number().optional().describe('Process exit code when known.'),
+    chunk_id: z.string().optional(),
+    wall_time_seconds: z.number(),
+    exit_code: z.number().optional(),
     session_id: z
       .number()
       .optional()
-      .describe('Session identifier to pass to write_stdin when the process is still running.'),
-    status_handle: z.uuid().optional().describe('Opaque generation handle for same-chat status checks.'),
+      .describe('Pass to write_stdin.'),
+    status_handle: z.uuid().optional().describe('Same-chat status only.'),
+    terminal_handle: z.uuid().optional().describe('Private; pass to write_stdin.'),
     command_status: z.enum(['running', 'exited', 'unknown']).optional(),
-    original_token_count: z.number().optional().describe('Approximate token count before output truncation.'),
-    output: z.string().describe('Command output text, possibly truncated; empty for a status snapshot.')
+    original_token_count: z.number().optional().describe('Estimate before truncation.'),
+    output: z.string().describe('Possibly truncated.')
   })
   .strict();
 
@@ -268,6 +282,7 @@ function execChildEnvironment(): NodeJS.ProcessEnv {
 
 export function registerCoreTools(reg: SurfaceRegistrar): void {
   const { ctx, caps, exposedCaps } = reg;
+  const readBudget = ctx.workspaceGrant ? 48 * 1024 : MAX_READ_BYTES;
 
   // ------------------------------------------------------------------- read
 
@@ -308,6 +323,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               .max(MAX_READ_BYTES)
               .optional()
               .describe(
+                ctx.workspaceGrant ? 'Per-file cap; responses are paged to 48 KiB per call. Follow start_line for more.' :
                 `Per-text-file payload cap. Default ${formatBytes(DEFAULT_READ_BYTES)}; maximum ${formatBytes(MAX_READ_BYTES)}. Omit it for ordinary source files.`
               )
           })
@@ -333,7 +349,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               targets.push(requested);
               continue;
             }
-            const expanded = await expandGlob(roots, requested);
+            const expanded = await expandGlob(roots, requested, ctx.workspaceGrant?.root.name);
             if (expanded.matches.length === 0) {
               notes.push(
                 expanded.truncated === 'scan'
@@ -373,7 +389,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           }
           const sections: string[] = [];
           const images: Array<{ data: string; mimeType: string }> = [];
-          let remaining = MAX_READ_BYTES;
+          let remaining = readBudget;
           let failures = 0;
           let successes = 0;
 
@@ -387,6 +403,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                 roots,
                 canRead: caps.read,
                 canBrowse: caps.browse,
+                textOnly: ctx.workspaceGrant !== undefined,
                 startLine: start_line,
                 endLine: end_line,
                 maxBytes: Math.min(max_bytes ?? DEFAULT_READ_BYTES, remaining),
@@ -525,7 +542,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           const deadline = Date.now() + 10_000;
           const scopes: Array<{ real: string; virtual: string }> = [];
           if (p) {
-            const resolved = await resolveIn(roots, p);
+            const resolved = await resolveIn(roots, p, ctx.workspaceGrant ? { base: '/' + ctx.workspaceGrant.root.name } : {});
             const stat = await fs.stat(resolved.real);
             if (stat.isFile()) {
               const outcome = await searchOneFile(resolved.real, resolved.virtual, {
@@ -544,7 +561,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               if (outcome.stoppedBecause === 'size') {
                 return fail(
                   `File was not searched: content search skips files over ${formatBytes(MAX_CONTENT_FILE_BYTES)}. ` +
-                    'Narrow it with read start_line/end_line, or use exec_command when command execution is available.'
+                    (ctx.workspaceGrant ? 'Narrow it with read start_line/end_line.' :
+                      'Narrow it with read start_line/end_line, or use exec_command when command execution is available.')
                 );
               }
               return ok(hits.length === 0 ? 'No matches' : `${hits.length} matches\n${hits.join('\n')}`);
@@ -600,7 +618,9 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 
   // ------------------------------------------------------------- apply_patch
 
-  if (exposedCaps.create || exposedCaps.edit || exposedCaps.move || exposedCaps.deleteFile) {
+  if (ctx.workspaceGrant) {
+    if (exposedCaps.read && exposedCaps.edit) registerWorkspaceEdit(reg);
+  } else if (exposedCaps.create || exposedCaps.edit || exposedCaps.move || exposedCaps.deleteFile) {
     reg.register(
       'apply_patch',
       {
@@ -639,7 +659,11 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               'WORKSPACE_REQUIRED: this multi-agent chat has no proven workspace. Use an absolute path in another tool first so the approved project can be learned.'
             );
           }
-          const baseVirtual = workspace?.virtual ?? (roots[0] ? `/${roots[0].name}` : null);
+          const relative = (p: string) => !isAbsoluteVirtualPath(p) && !isNativeWindowsPath(p);
+          const needsBase = args.hunks.some(hunk => relative(hunk.path) ||
+            (hunk.kind === 'update_file' && hunk.movePath !== null && relative(hunk.movePath)));
+          const baseVirtual = workspace?.virtual ?? (needsBase ? defaultMutationBase(roots) :
+            (roots[0] ? `/${roots[0].name}` : null));
           if (baseVirtual === null) {
             return fail('No folder is approved, so there is nowhere to apply the patch.');
           }
@@ -683,6 +707,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
         reg.guarded('command', 'exec_command', async () => {
           const roots = effectiveRootsForCall(ctx);
           const commandSandbox = currentRunTerminalSandbox(roots);
+          const terminalScope = terminalWorkspaceFingerprint(roots);
           const dir = await resolveCwd(ctx, input.workdir);
           const rawCommands = input.cmd === undefined ? input.cmds! : [input.cmd];
           const isBatch = input.cmd === undefined;
@@ -802,12 +827,15 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // Parse an intercepted apply_patch above using the original argv. The PATH
             // setup belongs only to the real POSIX login shell and follows its startup.
             const bundled = process.platform !== 'win32' && useLoginShell ? locateBundledRipgrep() : null;
+            const inbound = currentCaller();
+            const statelessDesktop = ctx.runtimeProfile === 'desktop-app' && ctx.terminalGrant &&
+              !inbound.transportKey && !provenConversation(inbound.requestId, inbound.conversationId) && !commandSandbox;
             const output = await unifiedExecManager.execCommand({
               command: bundled ? deriveExecArgs(shell, boundCommand, useLoginShell, nodePath.dirname(bundled)) : command,
               shellType: shell.shellType,
               hookCommand: commandDetail,
               processId,
-              yieldTimeMs: input.yield_time_ms ?? DEFAULT_EXEC_YIELD_TIME_MS,
+              yieldTimeMs: input.yield_time_ms ?? (statelessDesktop ? 500 : DEFAULT_EXEC_YIELD_TIME_MS),
               maxOutputTokens: input.max_output_tokens,
               truncationPolicy: EXEC_OUTPUT_CEILING_POLICY,
               cwd: dir.real,
@@ -819,29 +847,28 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // Which chat may later write to this session id. Codex gets this for free from a
             // per-conversation manager; see codex/ownership.ts for why one is needed here.
             let statusHandle: string | undefined;
+            let terminalHandle: string | undefined;
             if (output.processId === null) {
               forgetExecOwner(processId);
             } else {
               const caller = currentCaller();
               let owner = provenConversation(caller.requestId, caller.conversationId);
               const call = currentCall();
-              if (!owner && call?.caller.requestId) {
-                owner = await awaitFreshCallOrigin('exec_command', call.startedAt, IDENTITY_EVIDENCE_MS, {
-                  requestId: call.caller.requestId
-                });
-                if (owner) call.caller.conversationId = owner;
+              if (!owner && call?.canAwaitBrowser) owner = await awaitCallerOnce('exec_command', call);
+              let principal = execCallerPrincipal(owner, caller.transportKey);
+              if (principal === null && statelessDesktop && ctx.terminalGrant) {
+                terminalHandle = randomUUID();
+                principal = statelessExecPrincipal(ctx.terminalGrant, terminalScope, terminalHandle);
               }
-              const principal = execCallerPrincipal(owner, call?.caller.transportKey ?? caller.transportKey);
-              if (ctx.runtimeProfile === 'cli' && principal === null) {
+              if (principal === null) {
                 await unifiedExecManager.terminateProcess(output.processId);
                 forgetExecOwner(output.processId);
                 return fail(
-                  'CALLER_IDENTITY_REQUIRED: ComGu CLI will not expose a long-running terminal session without a proven caller identity. Use a one-shot command or reconnect through a transport that provides a stable caller principal.'
+                  'CALLER_IDENTITY_REQUIRED: ComGu will not expose a long-running terminal session without a proven caller identity. Use a one-shot command or reconnect through a transport that provides a stable caller principal.'
                 );
               }
               noteExecOwner(output.processId, principal);
-              // Anonymous or transport-only principals retain legacy polling, but do not
-              // receive a handle that cannot be queried with exact conversation evidence.
+              // Never let an ordinary continuation, including its handle, grant same-chat status access.
               if (owner && output.statusHandle &&
                   unifiedExecManager.bindStatusOwner(output.processId, output.statusHandle, owner)) {
                 statusHandle = output.statusHandle;
@@ -895,7 +922,10 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             ];
             return {
               content: [{ type: 'text' as const, text: withExecNotes(responseText, notes) }],
-              structuredContent: execCommandStructuredOutput(output, statusHandle)
+              structuredContent: {
+                ...execCommandStructuredOutput(output, statusHandle),
+                ...(terminalHandle ? { terminal_handle: terminalHandle } : {})
+              }
             };
           } catch (error) {
             const detail = error instanceof UnifiedExecError ? error.debug() : friendlyError(error);
@@ -911,8 +941,9 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
         inputSchema: z
           .object({
             session_id: int32Number.describe(WRITE_STDIN_SESSION_ID_DESCRIPTION),
-            mode: z.literal('status').optional().describe('Read status only; omit for standard stdin and output polling.'),
-            status_handle: z.uuid().optional().describe('Handle returned by exec_command; required for status mode.'),
+            mode: z.literal('status').optional().describe('Omit except for status.'),
+            status_handle: z.uuid().optional().describe('Required in status mode.'),
+            terminal_handle: z.uuid().optional().describe('Private; echo for stdin/poll.'),
             chars: z.string().optional().describe(WRITE_STDIN_CHARS_DESCRIPTION),
             yield_time_ms: unsignedIntegerNumber.optional().describe(WRITE_STDIN_YIELD_TIME_DESCRIPTION),
             max_output_tokens: unsignedIntegerNumber.optional().describe(MAX_OUTPUT_TOKENS_DESCRIPTION)
@@ -923,7 +954,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               if (input.status_handle === undefined) {
                 ctx.addIssue({ code: 'custom', path: ['status_handle'], message: 'Status mode requires status_handle.' });
               }
-              for (const field of ['chars', 'yield_time_ms', 'max_output_tokens'] as const) {
+              for (const field of ['chars', 'yield_time_ms', 'max_output_tokens', 'terminal_handle'] as const) {
                 if (input[field] !== undefined) {
                   ctx.addIssue({ code: 'custom', path: [field], message: 'Not used in status mode.' });
                 }
@@ -936,17 +967,11 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
       },
       async (input) =>
         reg.guarded('command', 'write_stdin', async () => {
-          // Both modes resolve the same exact request evidence before inspecting a session.
-          // Browser evidence can arrive after the dispatcher's first look.
+          // Resolve any existing proof first. Never infer an owner from a request id.
           const caller = currentCaller();
           let asking = provenConversation(caller.requestId, caller.conversationId);
           const call = currentCall();
-          if (!asking && call?.caller.requestId) {
-            asking = await awaitFreshCallOrigin('write_stdin', call.startedAt, IDENTITY_EVIDENCE_MS, {
-              requestId: call.caller.requestId
-            });
-            if (asking) call.caller.conversationId = asking;
-          }
+          if (!asking && call?.canAwaitBrowser) asking = await awaitCallerOnce('write_stdin', call);
           if (input.mode === 'status') {
             if (!asking || !input.status_handle || execOwnershipDenied(input.session_id, asking)) {
               return commandStatusResult({ state: 'unknown' });
@@ -961,22 +986,34 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               return commandStatusResult({ state: 'unknown' });
             }
           }
-          // Only the ordinary stdin/output path retains the legacy anonymous and transport principals.
-          const principal = execCallerPrincipal(asking, call?.caller.transportKey ?? caller.transportKey);
-          if (ctx.runtimeProfile === 'cli' && principal === null) {
-            return fail(
-              'CALLER_IDENTITY_REQUIRED: ComGu CLI cannot continue a terminal session without a proven caller identity. Reconnect through a transport that provides a stable caller principal.'
-            );
+          // Match the issuing authority before reading or draining the process. A handle
+          // cannot override an existing transport identity, an active Run or a CLI refusal.
+          const roots = effectiveRootsForCall(ctx);
+          const scopeAtEntry = terminalWorkspaceFingerprint(roots);
+          let principal = execCallerPrincipal(asking, caller.transportKey);
+          if (!principal && input.terminal_handle && ctx.runtimeProfile === 'desktop-app' && ctx.terminalGrant && !swarmRunning()) {
+            principal = statelessExecPrincipal(ctx.terminalGrant, scopeAtEntry, input.terminal_handle);
           }
-          if (execOwnershipDenied(input.session_id, principal)) {
+          if (!principal || execOwnershipDenied(input.session_id, principal)) {
             return fail(
-              `write_stdin failed: session ${input.session_id} is not proven to belong to this ChatGPT conversation. Start your own with exec_command or retry after the extension reconnects.`
+              `write_stdin failed: session ${input.session_id} is not proven to belong to this ChatGPT conversation. Use terminal_handle if returned alongside session_id. Refresh the connector schema if the field is missing. Do not rerun the command.`
             );
           }
           try {
-            const sandbox = swarmRunning() ? currentRunTerminalSandbox(effectiveRootsForCall(ctx)) : undefined;
+            const sandbox = currentRunTerminalSandbox(roots);
             const output = await unifiedExecManager.writeStdin({
               processId: input.session_id,
+              signal: inboundDisconnect(),
+              revalidate() {
+                // A prior poll can hold the process lock for minutes. Permissions and scope
+                // must still match when input is actually written or output consumed.
+                const current = effectiveRootsForCall(ctx);
+                if (ctx.commandStillEnabled?.() === false || execOwnershipDenied(input.session_id, principal) ||
+                    terminalWorkspaceFingerprint(current) !== scopeAtEntry ||
+                    currentRunTerminalSandbox(current)?.authority.runId !== sandbox?.authority.runId) {
+                  throw new Error('TERMINAL_AUTHORITY_CHANGED: command permission, owner or workspace changed.');
+                }
+              },
               input: input.chars ?? '',
               yieldTimeMs: input.yield_time_ms ?? DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
               maxOutputTokens: input.max_output_tokens,
@@ -1633,7 +1670,7 @@ async function rollbackFailedPatch(
 
 /** Shared execution path for the standalone tool and exec_command's upstream apply_patch intercept. */
 async function runParsedPatch(
-  args: { patch: string; hunks: Hunk[]; workdir: string | null; environmentId: string | null },
+  args: ApplyPatchArgs,
   roots: readonly Root[],
   base: { real: string; virtual: string },
   caps?: Capabilities
@@ -1675,6 +1712,24 @@ async function runParsedPatch(
   } catch (error) {
     return { result: fail(friendlyError(error)), content: null, exitCode: null };
   }
+  const release = claimPatchPaths(resolution.virtualPaths.keys());
+  if (!release) {
+    return {
+      result: fail('PATCH_CONFLICT: another patch is changing a target. Read its current state before editing again.'),
+      content: null, exitCode: null
+    };
+  }
+  try {
+    return await commitResolvedPatch(effectiveArgs, effectiveBase, resolution, caps);
+  } finally {
+    release();
+  }
+}
+
+async function commitResolvedPatch(
+  effectiveArgs: ApplyPatchArgs, effectiveBase: { real: string; virtual: string },
+  resolution: PatchResolution, caps?: Capabilities
+): Promise<ParsedPatchRun> {
   if (caps !== undefined) {
     try {
       const denial = await patchEffectCapabilityDenial(effectiveArgs.hunks, caps, resolution.resolve);
@@ -1954,7 +2009,8 @@ function hasGlob(path: string): boolean {
  */
 async function expandGlob(
   roots: Parameters<typeof resolvePath>[0],
-  pattern: string
+  pattern: string,
+  pinnedRoot?: string
 ): Promise<{ matches: string[]; truncated: 'matches' | 'scan' | null }> {
   const normalised = process.platform === 'win32' ? pattern.replace(/\\/g, '/') : pattern;
   const segments = normalised.split('/');
@@ -1969,7 +2025,7 @@ async function expandGlob(
   const rest = segments.slice(baseSegments.length).join('/');
   if (!rest) return { matches: [normalised], truncated: null };
 
-  const resolved = await resolveIn(roots, base);
+  const resolved = await resolveIn(roots, base, pinnedRoot ? { base: '/' + pinnedRoot } : {});
   const info = await statInfo(resolved.real, resolved.virtual, { scanContent: false });
   if (info.type !== 'directory') throw new SandboxError(`${resolved.virtual} is not a folder, so it cannot be globbed`);
 
@@ -2009,6 +2065,7 @@ interface ReadOneOptions {
   roots: Parameters<typeof resolvePath>[0];
   canRead: boolean;
   canBrowse: boolean;
+  textOnly: boolean;
   startLine?: number;
   endLine?: number;
   maxBytes: number;
@@ -2027,10 +2084,12 @@ async function readOne(
   requested: string,
   options: ReadOneOptions
 ): Promise<{ text: string; bytes: number; image?: { data: string; mimeType: string } }> {
-  const resolved = await resolveIn(options.roots, requested);
+  const resolved = await resolveIn(options.roots, requested,
+    options.textOnly && options.roots[0] ? { base: '/' + options.roots[0].name } : {});
   const info = await statInfo(resolved.real, resolved.virtual, { scanContent: !options.canRead });
 
   if (info.type === 'directory') {
+    if (options.textOnly) throw new SandboxError('This workspace reads text files, not directories. Use find if enabled.');
     if (!options.canBrowse) {
       return { text: `--- ${resolved.virtual} ---\nTOOL_DISABLED: listing folders needs the Browse folders permission.`, bytes: 0 };
     }
@@ -2054,6 +2113,7 @@ async function readOne(
   }
 
   if (info.type !== 'file') {
+    if (options.textOnly) throw new SandboxError('This workspace connector reads regular text files only.');
     const text = `--- ${resolved.virtual} ---\n${formatFileInfo(info)}\nNot a regular file, so there is nothing to read.`;
     return { text, bytes: Buffer.byteLength(text, 'utf8') };
   }
@@ -2067,6 +2127,7 @@ async function readOne(
 
   const extension = nodePath.extname(resolved.virtual).toLowerCase();
   if (IMAGE_EXTENSIONS.has(extension)) {
+    if (options.textOnly) throw new SandboxError('This workspace connector reads text only.');
     // The same loader `view_image` uses, so an image opened through either tool is validated and
     // decoded identically. `view_image` still exists in its own right: it is Codex's tool, with
     // Codex's name, schema and errors, and this branch is only `read` continuing to answer "what
@@ -2091,6 +2152,7 @@ async function readOne(
   }
 
   if (info.binary) {
+    if (options.textOnly) throw new SandboxError('This workspace connector reads text only.');
     // Never dumped as base64. A model that asked to read a .dll wanted to know what it is,
     // and several megabytes of base64 answers a question nobody asked at ruinous cost.
     const text =
@@ -2104,10 +2166,12 @@ async function readOne(
     result = await readTextFile(resolved.real, {
       startLine: options.startLine,
       endLine: options.endLine,
-      maxBytes: options.maxBytes
+      maxBytes: options.maxBytes,
+      hashForEdit: options.textOnly
     });
   } catch (error) {
     if (!(error instanceof BinaryReadError)) throw error;
+    if (options.textOnly) throw new SandboxError('This workspace connector reads text only.');
     info.binary = true;
     const text =
       `--- ${resolved.virtual} ---\n${formatFileInfo(info)}\n` +
@@ -2147,12 +2211,14 @@ async function readOne(
         ? `lines ${result.firstLine}-${visibleLastLine}`
         : `lines ${result.firstLine}-${visibleLastLine} of ${result.totalLines}`;
   const note = result.truncated || numbered.truncated
-    ? `\n(output cap reached; continue from line ${visibleLastLine + 1} or raise max_bytes up to ${MAX_READ_BYTES})`
+    ? options.textOnly ? `\n(output cap reached; continue with start_line=${visibleLastLine + 1})` :
+      `\n(output cap reached; continue from line ${visibleLastLine + 1} or raise max_bytes up to ${MAX_READ_BYTES})`
     : result.hasMore
       ? `\n(more lines follow — continue from line ${visibleLastLine + 1})`
       : '';
   const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified} ---`;
-  const text = `${header}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
+  const digest = result.sha256 ? `\nsha256: ${result.sha256}` : '';
+  const text = `${header}${digest}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
   return {
     text,
     // Charge the aggregate call budget for what is actually serialized, including headers and

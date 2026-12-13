@@ -62,10 +62,10 @@ describe('session retention maintenance', () => {
     stop();
   });
 
-  it('is wired unconditionally at app startup instead of living behind the record toggle', async () => {
+  it('does not start automatic retention or prune history after upgrade to the lean app', async () => {
     const source = await readFile(path.join(process.cwd(), 'src/main/index.ts'), 'utf8');
-    expect(source).toContain('startSessionRetentionMaintenance({');
-    expect(source).toContain('retainDays: () => getConfig().sessions.retainDays');
+    expect(source).not.toContain('startSessionRetentionMaintenance');
+    expect(source).not.toContain('pruneSessions(');
     expect(source).not.toContain('if (getConfig().sessions.record) {\n    void pruneSessions');
   });
 });

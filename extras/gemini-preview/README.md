@@ -38,11 +38,47 @@ and from ChatGPT Core. The connector does not provision or modify any tunnel.
 4. With the existing app, refresh its tool schema if Gemini still shows stale
    tools. Test text reading or search in the approved folder first.
 
-The available tools are read, find, and apply_patch, subject to ComGu's
-read, search, and write permissions. Selecting a read-only workspace prevents
-patches. There is no image viewing, terminal, or desktop control in the Gemini
-workspace connector. Use ChatGPT Core for those tools you have enabled there.
+### Gemini workspace protocol 1.0
+
+Keep the existing authorized connector; refresh the tool list if it still
+shows `apply_patch`. This old Gemini entry point no longer writes anything.
+Reconnect only if the client requires it. ChatGPT Core keeps its own
+`apply_patch` and shell unchanged. Gemini has no shell, image or desktop tool.
+
+- `read` accepts relative or approved virtual paths. The header's `sha256`,
+  when present, covers **all raw file bytes**, including a BOM or CRLF, even
+  for ranged or capped reads. Do not hash the numbered text. Use `start_line`
+  to continue a long file (48 KiB page budget). `find` requires Search.
+- `files_patch_v1` requires Read and Edit both at approval and at use. Use
+  `{ "path": "src/demo.ts", "expected_sha256": "<digest from read>", "patch":
+  { "old_text": "const n = 1;", "new_text": "const n = 2;" } }`. Supply one
+  unique literal snippet, not a diff or a command; line endings follow the
+  file's predominant convention. The snippets together must fit 32 KiB.
+- Only one existing, unlinked UTF-8 text file up to 512 KiB before and after,
+  relative to the approved root. No creation, moves, deletes or absolute edit
+  paths. Success returns `status: updated`, `path` and the new `sha256`.
+  Read again on `PATCH_CONFLICT` or `PATCH_UNCONFIRMED`; do not retry blindly.
+- The pre-edit copy is held only in memory for best-effort recovery on a write
+  error. There is **no persistent checkpoint** or process-crash guarantee.
+  Use Git or a local backup before editing important files.
 
 Quit ComGu or stop the separate HTTPS route to cut off access. To revoke a
 client, remove the Gemini Custom app and retire its server-side pairing in the
 local profile while ComGu is stopped. Keep ChatGPT's tunnel and credentials unchanged.
+
+### Check which step was reached
+
+In ComGu Activity, a **Gemini tools/list** line records which workspace tools
+were returned. It does not mean that Gemini invoked a tool. A **received** line
+identifies an authenticated request by a local sequence number; **denied**,
+**core rejected**, **core completed**, and **core result unavailable** are
+different outcomes. Credentials, arguments and file contents are not part of
+these event labels. No event is proof of delivery to the model. If no call appears,
+check the connector, OAuth authorization and client permissions before assuming
+the local file handler failed. Gemini activity does not certify ChatGPT connectivity.
+
+A simultaneous ComGu patch against an already busy path returns
+`PATCH_CONFLICT` instead of waiting or silently overwriting the other change.
+Check the current file before submitting a fresh edit. This coordinates ComGu
+patches in one running process, not independent editors, shell commands or other
+processes. A disconnected client should also read back the file before retrying.

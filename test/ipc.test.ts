@@ -1,8 +1,5 @@
 /**
  * The settings handler, exercised through the channel the renderer actually uses.
- *
- * Only the part where two subsystems have to be shut down in the right order. The rest of
- * the IPC surface is thin validation over modules that have their own tests.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,9 +26,6 @@ vi.mock('electron', () => ({
   app: { getPath: () => '', getVersion: vi.fn(() => '0.0.0'), getAppPath: () => process.cwd(), isPackaged: false }
 }));
 
-// This suite owns IPC behavior, not Electron's packaged-vs-checkout path discovery.
-vi.mock('../src/main/extension-path.js', () => ({ extensionDir: () => process.cwd() }));
-
 const updaterCheck = vi.fn();
 const updaterDownload = vi.fn();
 const updaterInstall = vi.fn();
@@ -56,55 +50,16 @@ const {
   getSecret,
   initSecretsPath,
   resetSecretsCacheForTests,
-  setCredentialVaultTestHooks,
   setSecret
 } = await import('../src/main/secrets.js');
-const { requestExtensionPairing } = await import('../src/main/bridge-pairing.js');
-const { appendEvent, createSession, initSessionStore, resetSessionStoreForTests } = await import('../src/main/session/store.js');
-const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
-const { pendingCommands, resetBridgeForTests, setBrowserOpener, startBridge, stopBridge } = await import(
-  '../src/main/bridge.js'
-);
-const {
-  bindConversation,
-  finishAgent,
-  onRetiredWorkersPersist,
-  onRetiredWorkersPersistNow,
-  onSwarmPersist,
-  onSwarmPersistNow,
-  pauseSwarmForDisable,
-  persistAgentAuthorityNow,
-  pendingWorkerRevivals,
-  releaseQuiescentRun,
-  resetSwarm,
-  restoreSwarm,
-  sendMessage,
-  snapshotRetiredWorkers,
-  snapshotSwarm,
-  spawn: spawnAgent,
-  swarmStateForCaller
-} = await import('../src/main/agents.js');
-const { registerIpc } = await import('../src/main/ipc.js');
-const { ensureDesktopAgentsModule } = await import('../src/main/runtime/desktop-features.js');
+const { flushDurable, initDurableStore, readDurable, writeDurableNow } = await import('../src/main/durable.js');
+const { registerIpc, checkForUpdatesInBackground } = await import('../src/main/ipc.js');
 const { app, nativeTheme, safeStorage, shell } = await import('electron');
-const { extensionDownloadUrl } = await import('../src/main/version.js');
 const { resetWorkspaces, setWorkspaceFor, workspaceEntries } = await import('../src/main/workspace.js');
-const { chatWorkspaceScopeView, effectiveManualWorkspaceRoots, manualWorkspaceScopeView, noteChatWorkspaceRequired, resetChatWorkspaceScopesForTests, setChatWorkspaceScopeForTests } = await import('../src/main/chat-workspace-scope.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 
 let dir: string;
 
-function spawn(input: Parameters<typeof spawnAgent>[0]): ReturnType<typeof spawnAgent> {
-  const conversationId = input.caller?.conversationId;
-  if (!conversationId) throw new Error('IPC spawn fixture needs a conversation');
-  if (!chatWorkspaceScopeView(conversationId)) {
-    const roots = getConfig().roots;
-    const first = roots[0];
-    if (!first) throw new Error('IPC spawn fixture needs an approved root');
-    setChatWorkspaceScopeForTests(conversationId, roots, { primaryRoot: first.name, sharedRoots: [] });
-  }
-  return spawnAgent(input);
-}
 let currentWindow: {
   setBackgroundColor: ReturnType<typeof vi.fn>;
   isDestroyed: () => boolean;
@@ -116,53 +71,17 @@ const save = (patch: unknown, base: unknown = getConfig()): Promise<any> =>
 const renameRoot = (payload: unknown): Promise<any> => handlers.get('roots:rename')!(null, payload) as Promise<any>;
 const removeRoot = (payload: unknown): Promise<any> => handlers.get('roots:remove')!(null, payload) as Promise<any>;
 const setRootEnabled = (payload: unknown): Promise<any> => handlers.get('roots:setEnabled')!(null, payload) as Promise<any>;
-const sessionEvents = (payload: unknown): Promise<any> => handlers.get('sessions:events')!(null, payload) as Promise<any>;
-const sessionList = (): Promise<any> => handlers.get('sessions:list')!(null, undefined) as Promise<any>;
-const setRunScope = (payload: unknown): Promise<any> => handlers.get('swarm:setWorkspaceScope')!(null, payload) as Promise<any>;
-const pendingChatWorkspaces = (): Promise<any> => handlers.get('chatWorkspace:getPending')!(null, undefined) as Promise<any>;
-const setPendingChatWorkspace = (payload: unknown): Promise<any> => handlers.get('chatWorkspace:setPending')!(null, payload) as Promise<any>;
-const setManualChatWorkspace = (payload: unknown): Promise<any> => handlers.get('chatWorkspace:setManual')!(null, payload) as Promise<any>;
-
-/** The whole settings object the renderer sends, with the parts a test cares about set. */
-function settings(over: { record: boolean; multiAgent: boolean }) {
-  const base = defaultConfig();
-  return {
-    capabilities: base.capabilities,
-    readOnly: base.readOnly,
-    browser: base.browser,
-    tunnel: base.tunnel,
-    ui: base.ui,
-    sessions: { ...base.sessions, record: over.record },
-    compaction: base.compaction,
-    multiAgent: { ...base.multiAgent, enabled: over.multiAgent },
-    goal: base.goal
-  };
-}
 
 beforeAll(async () => {
   dir = await makeTempDir('clf-ipc-');
   initConfigPath(dir);
   initSecretsPath(dir);
-  initSessionStore(dir);
   initDurableStore(dir);
-  // IPC normally runs after Desktop bootstrap has loaded the broker whenever multi-agent is
-  // enabled. Reproduce that public startup seam here instead of relying on the old static import.
-  await ensureDesktopAgentsModule();
-  onSwarmPersist(() => writeDurableSoon('ipc-swarm', snapshotSwarm()));
-  onSwarmPersistNow((snapshot) => writeDurableNow('ipc-swarm', snapshot));
-  onRetiredWorkersPersist(() => writeDurableSoon('ipc-retired-workers', snapshotRetiredWorkers()));
-  onRetiredWorkersPersistNow((snapshot) => writeDurableNow('ipc-retired-workers', snapshot));
   registerIpc(() => currentWindow as any);
 });
 
 afterAll(async () => {
-  await stopBridge();
   await flushDurable();
-  onSwarmPersist(null);
-  onSwarmPersistNow(null);
-  onRetiredWorkersPersist(null);
-  onRetiredWorkersPersistNow(null);
-  resetSessionStoreForTests();
   await removeTempDir(dir);
 });
 
@@ -181,13 +100,7 @@ beforeEach(async () => {
   updaterCheck.mockReset();
   updaterDownload.mockReset();
   updaterInstall.mockReset();
-  resetSwarm();
-  resetBridgeForTests();
   resetWorkspaces();
-  resetChatWorkspaceScopesForTests();
-  // The app opens the worker's chat itself; a command only exists while a page it opened
-  // still has it to redeem.
-  setBrowserOpener(async () => undefined);
   await saveConfig({
     ...defaultConfig(),
     roots: [{ name: 'ipc-workspace', path: dir }],
@@ -251,6 +164,112 @@ describe('updater IPC boundary', () => {
     expect(JSON.stringify(installed.data)).not.toContain('C:\\temp');
   });
 
+  const fixture = {
+    status: 'available', currentVersion: '2.0.2', latestVersion: '2.1.0',
+    releaseName: 'ComGu 2.1.0', releaseNotes: '', releaseUrl: 'https://example.invalid/release',
+    assets: [
+      { name: 'ComGu-Setup-x64.exe', url: 'https://example.invalid/installer' },
+      { name: 'SHA256SUMS.txt', url: 'https://example.invalid/sums' }
+    ]
+  };
+  const check = () => handlers.get('update:check')!(null, undefined) as Promise<any>;
+  const install = () => handlers.get('update:install')!(null, undefined) as Promise<any>;
+
+  it('opens a fresh background result without a second feed request, then drops it on refresh failure', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('2.0.2');
+    registerIpc(() => currentWindow as any);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      updaterCheck.mockResolvedValueOnce(fixture)
+        .mockResolvedValueOnce({ status: 'error', currentVersion: '2.0.2', message: 'HTTP 429' });
+      await checkForUpdatesInBackground();
+      const opened = await check();
+      expect(opened.data.status).toBe('available');
+      expect(JSON.stringify(opened.data)).not.toContain('https://');
+      expect(updaterCheck).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(70_001);
+      expect((await check()).data.status).toBe('error');
+      expect(updaterCheck).toHaveBeenCalledTimes(2);
+      expect((await install()).data.status).toBe('error');
+      expect(updaterDownload).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('requires fresh review when an expired offer points to different assets, even on the same version', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('2.0.2');
+    registerIpc(() => currentWindow as any);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      updaterCheck.mockResolvedValueOnce(fixture).mockResolvedValueOnce({
+        ...fixture, assets: fixture.assets.map(asset => ({ ...asset, url: asset.url + '-changed' }))
+      });
+      await check();
+      clock.mockReturnValue(70_001);
+      const result = await install();
+      expect(updaterCheck).toHaveBeenCalledTimes(2);
+      expect(result.data.status).toBe('available');
+      expect(updaterDownload).not.toHaveBeenCalled();
+      expect(updaterInstall).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not race a duplicate install, a concurrent check or a replay after launch', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('2.0.2');
+    registerIpc(() => currentWindow as any);
+    updaterCheck.mockResolvedValue(fixture);
+    updaterDownload.mockResolvedValue({ status: 'downloaded', version: '2.1.0', installerPath: 'fixture', sha256: 'a'.repeat(64) });
+    updaterInstall.mockResolvedValue(undefined);
+    await check();
+    const [first] = await Promise.all([install(), install(), check()]);
+    expect(first.data.status).toBe('launched');
+    expect((await install()).data.status).toBe('launched');
+    expect({
+      checks: updaterCheck.mock.calls.length,
+      downloads: updaterDownload.mock.calls.length,
+      installs: updaterInstall.mock.calls.length
+    }).toEqual({ checks: 1, downloads: 1, installs: 1 });
+  });
+
+  it('allows the explicitly confirmed download only after an identical refresh', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('2.0.2');
+    registerIpc(() => currentWindow as any);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      updaterCheck.mockResolvedValueOnce(fixture).mockResolvedValueOnce(structuredClone(fixture));
+      updaterDownload.mockResolvedValue({ status: 'downloaded', version: '2.1.0', installerPath: 'fixture', sha256: 'a'.repeat(64) });
+      updaterInstall.mockResolvedValue(undefined);
+      await check();
+      clock.mockReturnValue(70_000);
+      expect((await install()).data.status).toBe('launched');
+      expect(updaterCheck).toHaveBeenCalledTimes(2);
+      expect(updaterDownload).toHaveBeenCalledOnce();
+      expect(updaterInstall).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('releases the busy state on unexpected staging or launch errors without disclosing private paths', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('2.0.2');
+    registerIpc(() => currentWindow as any);
+    updaterCheck.mockResolvedValue(fixture);
+    updaterDownload.mockRejectedValueOnce(new Error('synthetic-private-detail'))
+      .mockResolvedValueOnce({ status: 'downloaded', version: '2.1.0', installerPath: 'fixture', sha256: 'a'.repeat(64) });
+    updaterInstall.mockImplementationOnce(async ({ launch }) => launch('fixture'));
+    vi.mocked(shell.openPath).mockResolvedValueOnce('synthetic-private-detail');
+    for (const stage of [/stage/i, /open the verified installer/i]) {
+      expect((await check()).data.status).toBe('available');
+      const reply = await install();
+      expect(reply).toMatchObject({ ok: true, data: { status: 'error', message: expect.stringMatching(stage) } });
+      expect(JSON.stringify(reply)).not.toContain('synthetic-private-detail');
+    }
+    expect((await check()).data.status).toBe('available');
+  });
+
   it('keeps update network failures as normal updater state instead of throwing IPC errors', async () => {
     vi.mocked(app.getVersion).mockReturnValue('2.0.2');
     registerIpc(() => currentWindow as any);
@@ -261,7 +280,7 @@ describe('updater IPC boundary', () => {
 });
 
 describe('startup state without secure storage', () => {
-  it('still returns a usable app/bridge state instead of crashing state discovery', async () => {
+  it('still returns a usable app state instead of crashing state discovery', async () => {
     resetSecretsCacheForTests();
     vi.mocked(safeStorage.isAsyncEncryptionAvailable).mockResolvedValue(false);
 
@@ -269,168 +288,46 @@ describe('startup state without secure storage', () => {
     expect(reply.ok).toBe(true);
     expect(reply.data.secureStorage.available).toBe(false);
     expect(reply.data.hasApiKey).toBe(false);
-    expect(reply.data.hasGoalKey).toBe(false);
-    expect(reply.data.bridge.paired).toBe(false);
+    expect(reply.data).not.toHaveProperty('hasGoalKey');
+    expect(reply.data).not.toHaveProperty('bridge');
     expect(reply.data.systemHealth.map((component: { id: string }) => component.id)).toEqual([
       'desktop',
       'mcp-core',
       'tunnel',
-      'browser-bridge',
-      'extension',
-      'prime',
-      'workers'
     ]);
   });
 });
 
-describe('turning multi-agent mode off', () => {
-  /**
-   * Pausing execution must withdraw queued browser work before the bridge goes away. The
-   * durable worker history itself survives; only the pending transport is cancelled.
-   */
-  it('cancels the run’s queued worker chats before the bridge goes away', async () => {
-    await startBridge();
-    spawn({ workers: [{ task: 'work' }], caller: { conversationId: 'c-prime' } });
-    // Opening is asynchronous, as it is in the app.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(pendingCommands().length).toBe(1);
-
-    // Recording off as well, so this really is the case where the bridge is shut down.
-    await save(settings({ record: false, multiAgent: false }));
-
-    expect(getConfig().multiAgent.enabled).toBe(false);
-    expect(pendingCommands(), 'a worker chat was left queued for a run that has ended').toEqual([]);
+describe('extension-free IPC and rollback', () => {
+  it('does not register any history/worker/bridge endpoints or grant legacy chat scopes', () => {
+    expect([...handlers.keys()].filter((name) => /^(sessions?|swarm|handoff|bridge|goal|browser|chatWorkspace):/.test(name))).toEqual([]);
+    expect(handlers.has('commandSandbox:prepare')).toBe(true);
   });
 
-  it('does not acknowledge the toggle until the parked retained history is durable', async () => {
-    const prime = '11111111-2222-4333-8444-555555555555';
-    const worker = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-    spawn({ workers: [{ task: 'must stay fenced after disable' }], caller: { conversationId: prime } });
-    expect(bindConversation('worker-1', worker)).toBe(true);
-    expect(await persistAgentAuthorityNow()).toBe(true);
-    expect(await readDurable('ipc-swarm')).not.toBeNull();
-
-    const reply = await save(settings({ record: false, multiAgent: false }));
-    expect(reply.ok, reply.error).toBe(true);
-    expect(await readDurable<any>('ipc-swarm')).toMatchObject({
-      version: 5,
-      runId: null,
-      primeConversationId: null,
-      agents: [],
-      dormantRuns: [
-        expect.objectContaining({
-          primeConversationId: prime,
-          agents: expect.arrayContaining([
-            expect.objectContaining({
-              info: expect.objectContaining({
-                id: 'worker-1',
-                conversationId: worker,
-                state: 'sleeping',
-                revivable: true
-              })
-            })
-          ])
-        })
-      ]
-    });
-    expect(await readDurable<any>('ipc-retired-workers')).toMatchObject({ workers: [] });
+  it('saves unrelated settings without starting browser workers or overwriting retained history', async () => {
+    const oldState = { version: 1, marker: 'keep-for-rollback' };
+    await writeDurableNow('swarm', oldState);
+    await setSecret('approvedExtensionOrigin', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+    const old = getConfig();
+    expect(old.sessions.record && old.multiAgent.enabled).toBe(true);
+    const saved = await save({ ...old, ui: { ...old.ui, autoConnect: !old.ui.autoConnect } });
+    expect(saved.ok, saved.error).toBe(true);
+    expect(saved.data).not.toHaveProperty('bridge');
+    expect(JSON.stringify(saved.data)).not.toContain('chrome-extension://');
+    expect(getConfig().sessions).toEqual(old.sessions);
+    expect(getConfig().multiAgent).toEqual(old.multiAgent);
+    expect(saved.data.status.surfaces.flatMap((s: { tools: string[] }) => s.tools)).not.toContain('agents');
+    expect(saved.data.status.surfaces.flatMap((s: { tools: string[] }) => s.tools)).not.toContain('session');
+    await flushDurable();
+    expect(await readDurable('swarm')).toEqual(oldState);
+    expect(await getSecret('approvedExtensionOrigin')).toBe('chrome-extension://abcdefghijklmnopabcdefghijklmnop');
   });
 
-  it('survives a disabled restart and re-enable with the exact old worker chat still revivable', async () => {
-    const prime = '22222222-3333-4444-8555-666666666666';
-    const worker = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
-    spawn({ workers: [{ task: 'remember this exact worker' }], caller: { conversationId: prime } });
-    expect(bindConversation('worker-1', worker)).toBe(true);
-    expect(await persistAgentAuthorityNow()).toBe(true);
-
-    const disabled = await save(settings({ record: false, multiAgent: false }));
-    expect(disabled.ok, disabled.error).toBe(true);
-    const saved = await readDurable<any>('ipc-swarm');
-    expect(saved).not.toBeNull();
-
-    // The startup path restores authority even while the feature is off, then canonicalizes
-    // any leftover active incarnation into parked history. Reproduce that process boundary here.
-    restoreSwarm(saved);
-    pauseSwarmForDisable('multi-agent mode is disabled');
-    expect(snapshotSwarm()).toMatchObject({
-      runId: null,
-      dormantRuns: [expect.objectContaining({ primeConversationId: prime })]
-    });
-
-    const enabled = await save(settings({ record: false, multiAgent: true }));
-    expect(enabled.ok, enabled.error).toBe(true);
-    expect(swarmStateForCaller({ conversationId: prime }).agents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'worker-1',
-          conversationId: worker,
-          state: 'sleeping',
-          revivable: true
-        })
-      ])
-    );
-
-    sendMessage({ conversationId: prime }, 'worker-1', 'continue in the exact worker chat');
-    expect(pendingWorkerRevivals()).toEqual([
-      expect.objectContaining({ id: 'worker-1', conversationId: worker })
-    ]);
-  });
-
-  it('preserves every parked owner when disabling a different prime that is still active', async () => {
-    const primeA = '33333333-4444-4555-8666-777777777777';
-    const workerA = 'cccccccc-dddd-4eee-8fff-000000000001';
-    spawn({ workers: [{ task: 'A retained history' }], caller: { conversationId: primeA } });
-    expect(bindConversation('worker-1', workerA)).toBe(true);
-    finishAgent({ conversationId: workerA }, 'A is parked already');
-    expect(releaseQuiescentRun()).toBe(true);
-
-    const primeB = '44444444-5555-4666-8777-888888888888';
-    const workerB = 'dddddddd-eeee-4fff-8000-000000000002';
-    spawn({ workers: [{ task: 'B is live when disabled' }], caller: { conversationId: primeB } });
-    expect(bindConversation('worker-1', workerB)).toBe(true);
-
-    const disabled = await save(settings({ record: false, multiAgent: false }));
-    expect(disabled.ok, disabled.error).toBe(true);
-    const saved = await readDurable<any>('ipc-swarm');
-    expect(saved?.runId).toBeNull();
-    expect(saved?.dormantRuns).toHaveLength(2);
-    expect(saved?.dormantRuns).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ primeConversationId: primeA }),
-        expect.objectContaining({ primeConversationId: primeB })
-      ])
-    );
-
-    restoreSwarm(saved);
-    pauseSwarmForDisable('multi-agent mode is disabled');
-    const enabled = await save(settings({ record: false, multiAgent: true }));
-    expect(enabled.ok, enabled.error).toBe(true);
-    expect(swarmStateForCaller({ conversationId: primeA }).agents.find((agent) => agent.id === 'worker-1')).toMatchObject({
-      state: 'sleeping',
-      conversationId: workerA
-    });
-    expect(swarmStateForCaller({ conversationId: primeB }).agents.find((agent) => agent.id === 'worker-1')).toMatchObject({
-      state: 'sleeping',
-      conversationId: workerB
-    });
-  });
-
-  it('keeps disabled history until the explicit Clear swarm IPC destroys it', async () => {
-    const prime = '55555555-6666-4777-8888-999999999999';
-    const worker = 'eeeeeeee-ffff-4000-8111-000000000003';
-    spawn({ workers: [{ task: 'survive disable until explicit clear' }], caller: { conversationId: prime } });
-    expect(bindConversation('worker-1', worker)).toBe(true);
-
-    const disabled = await save(settings({ record: false, multiAgent: false }));
-    expect(disabled.ok, disabled.error).toBe(true);
-    expect((await readDurable<any>('ipc-swarm'))?.dormantRuns).toHaveLength(1);
-
-    const cleared = await handlers.get('swarm:reset')!(null, undefined) as any;
-    expect(cleared.ok, cleared.error).toBe(true);
-    expect(await readDurable('ipc-swarm')).toBeNull();
-    expect(await readDurable<any>('ipc-retired-workers')).toMatchObject({
-      workers: expect.arrayContaining([expect.objectContaining({ id: 'worker-1', conversationId: worker })])
-    });
+  it('does not allow a stale renderer to overwrite stored secrets for removed features', async () => {
+    await setSecret('openRouterApiKey', 'retained-legacy-key');
+    const response = await handlers.get('secret:set')!(null, { key: 'openRouterApiKey', value: '' });
+    expect(response).toMatchObject({ ok: false });
+    expect(await getSecret('openRouterApiKey')).toBe('retained-legacy-key');
   });
 });
 
@@ -439,7 +336,6 @@ describe('bounded IPC identities and OS launch results', () => {
     await deleteAllSecrets();
     await setSecret('openaiApiKey', 'sk-before-app-identity-change');
     resetSecretsCacheForTests();
-    // buildState also asks the bridge for its persisted bearer before projecting key booleans.
     // An old application identity cannot decrypt any slot in the shared blob, so reproduce a
     // persistent identity mismatch rather than a one-shot transient provider error.
     vi.mocked(safeStorage.decryptStringAsync).mockRejectedValue(new Error('previous application identity'));
@@ -455,107 +351,6 @@ describe('bounded IPC identities and OS launch results', () => {
     expect(recovered.ok).toBe(false);
   });
 
-  it('reports shell.openPath failure instead of claiming the extension folder opened', async () => {
-    vi.mocked(shell.openPath).mockResolvedValueOnce('Access is denied');
-    const reply = (await handlers.get('bridge:openExtensionFolder')!(null, undefined)) as {
-      ok: boolean;
-      error?: string;
-    };
-    expect(reply.ok).toBe(false);
-    expect(reply.error).toMatch(/could not open.*access is denied/i);
-  });
-
-  it('exposes pending extension identity and approves it without exposing a bearer token', async () => {
-    const origin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
-    await setSecret('approvedExtensionOrigin', '');
-    await setSecret('bridgeToken', 'secret-that-must-stay-main-process-only');
-    await requestExtensionPairing(origin);
-
-    const pending = await handlers.get('bridge:getExtensionPairing')!(null, undefined);
-    expect(pending).toEqual({ ok: true, data: { approvedOrigin: null, pendingOrigin: origin } });
-    expect(JSON.stringify(pending)).not.toContain('secret-that-must-stay-main-process-only');
-
-    const approved = await handlers.get('bridge:approveExtensionPairing')!(null, { expectedOrigin: origin });
-    expect(approved).toEqual({ ok: true, data: { approvedOrigin: origin, pendingOrigin: null } });
-    expect(await getSecret('approvedExtensionOrigin')).toBe(origin);
-  });
-
-  it('rejects approval when the pending extension changed after the user reviewed it', async () => {
-    const reviewedOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
-    const replacementOrigin = 'chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba';
-    await setSecret('approvedExtensionOrigin', '');
-    await requestExtensionPairing(reviewedOrigin);
-    const reviewed = await handlers.get('bridge:getExtensionPairing')!(null, undefined) as any;
-    expect(reviewed.data.pendingOrigin).toBe(reviewedOrigin);
-
-    await requestExtensionPairing(replacementOrigin);
-    const approval = await handlers.get('bridge:approveExtensionPairing')!(null, { expectedOrigin: reviewedOrigin }) as any;
-
-    expect(approval.ok).toBe(false);
-    expect(await getSecret('approvedExtensionOrigin')).toBeNull();
-    const current = await handlers.get('bridge:getExtensionPairing')!(null, undefined) as any;
-    expect(current.data.pendingOrigin).toBe(replacementOrigin);
-  });
-
-  it('keeps a newer pending extension when it arrives while the reviewed origin is being persisted', async () => {
-    const reviewedOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
-    const replacementOrigin = 'chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba';
-    await setSecret('approvedExtensionOrigin', '');
-    await requestExtensionPairing(reviewedOrigin);
-
-    let releasePersist!: () => void;
-    const persistPaused = new Promise<void>((resolve) => { releasePersist = resolve; });
-    let persistenceStarted!: () => void;
-    const persistenceDidStart = new Promise<void>((resolve) => { persistenceStarted = resolve; });
-    setCredentialVaultTestHooks({
-      beforeVaultCommit: async () => {
-      persistenceStarted();
-      await persistPaused;
-      }
-    });
-
-    const approval = handlers.get('bridge:approveExtensionPairing')!(null, { expectedOrigin: reviewedOrigin }) as Promise<any>;
-    await persistenceDidStart;
-    await requestExtensionPairing(replacementOrigin);
-    releasePersist();
-
-    const approved = await approval;
-    setCredentialVaultTestHooks({});
-    expect(approved.ok, approved.error).toBe(true);
-    expect(approved.data.approvedOrigin).toBe(reviewedOrigin);
-    expect(approved.data.pendingOrigin).toBe(replacementOrigin);
-    expect(await getSecret('approvedExtensionOrigin')).toBe(reviewedOrigin);
-  });
-
-  it('revokes extension identity and its bearer token together', async () => {
-    const origin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
-    await setSecret('approvedExtensionOrigin', origin);
-    await setSecret('bridgeToken', 'old-token');
-
-    const revoked = await handlers.get('bridge:revokeExtensionPairing')!(null, undefined);
-    expect(revoked).toEqual({ ok: true, data: { approvedOrigin: null, pendingOrigin: null } });
-    expect(await getSecret('approvedExtensionOrigin')).toBeNull();
-    expect(await getSecret('bridgeToken')).toBeNull();
-  });
-
-  it('opens the extension recovery ZIP from the installed app version, never releases/latest', async () => {
-    vi.mocked(app.getVersion).mockReturnValueOnce('1.8.8');
-    const reply = await handlers.get('bridge:downloadExtension')!(null, undefined);
-
-    expect(reply).toEqual({ ok: true, data: true });
-    expect(shell.openExternal).toHaveBeenCalledWith(extensionDownloadUrl('1.8.8'));
-    expect(vi.mocked(shell.openExternal).mock.calls[0]?.[0]).not.toContain('/releases/latest/');
-  });
-
-  it('bounds and validates an agent id before it reaches the global broker', async () => {
-    const clear = handlers.get('swarm:clearAgent')!;
-    const oversized = (await clear(null, 'worker-' + 'x'.repeat(200_000))) as { ok: boolean; error?: string };
-    expect(oversized.ok).toBe(false);
-    expect(oversized.error).toMatch(/64|too big/i);
-
-    const punctuation = (await clear(null, 'worker-1\nspoofed')) as { ok: boolean; error?: string };
-    expect(punctuation.ok).toBe(false);
-  });
 });
 
 describe('settings writes from more than one UI', () => {
@@ -662,17 +457,14 @@ describe('root namespace invariants', () => {
       virtual: '/project/src',
       real: `${projectPath}\\src`
     });
-    setChatWorkspaceScopeForTests('conv-root-change', getConfig().roots, { primaryRoot: 'project', sharedRoots: [] });
 
     const renamed = await renameRoot({ name: 'project', newName: 'repo' });
     expect(renamed.ok, renamed.error).toBe(true);
     expect(workspaceEntries()).toEqual([{ key: 'chat:conv-root-change', virtual: '/repo/src' }]);
-    expect(chatWorkspaceScopeView('conv-root-change')).toEqual({ primaryRoot: 'repo', sharedRoots: [] });
 
     const removed = await removeRoot({ name: 'repo' });
     expect(removed.ok, removed.error).toBe(true);
     expect(workspaceEntries()).toEqual([]);
-    expect(chatWorkspaceScopeView('conv-root-change')).toBeNull();
   });
 
   it('refuses stale root rename/remove requests instead of reporting a no-op as success', async () => {
@@ -687,7 +479,7 @@ describe('root namespace invariants', () => {
 });
 
 describe('bounded recovery IPC', () => {
-  it('makes only the four allow-listed recovery operations reachable from the production renderer boundary', async () => {
+  it('makes only the tunnel recovery operation reachable from the production renderer boundary', async () => {
     recoveryRun.mockReset().mockResolvedValue({
       operation: 'restart-tunnel',
       outcome: 'recovered',
@@ -701,107 +493,10 @@ describe('bounded recovery IPC', () => {
     expect(ok).toMatchObject({ ok: true, data: { operation: 'restart-tunnel', outcome: 'recovered' } });
     expect(recoveryRun).toHaveBeenCalledWith('restart-tunnel');
 
-    const rejected = await recover!(null, 'run-arbitrary-command') as any;
-    expect(rejected.ok).toBe(false);
+    for (const name of ['run-arbitrary-command', 'reconnect-bridge', 'reopen-browser', 'wake-prime']) {
+      expect(await recover!(null, name)).toMatchObject({ ok: false });
+    }
     expect(recoveryRun).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('pending Chat workspace fallback IPC', () => {
-  it('exposes names only and can grant scope only to a conversation already pending user action', async () => {
-    const base = defaultConfig();
-    await saveConfig({
-      ...base,
-      roots: [
-        { name: 'project', path: 'C:\\Users\\example\\project' },
-        { name: 'shared', path: 'D:\\secret\\shared' }
-      ]
-    });
-    noteChatWorkspaceRequired('chat-pending');
-
-    const before = await pendingChatWorkspaces();
-    expect(before.ok).toBe(true);
-    expect(before.data).toEqual({ roots: ['project', 'shared'], pending: [{ conversationId: 'chat-pending' }], manual: { pending: false, scope: null } });
-    expect(JSON.stringify(before.data)).not.toMatch(/C:\\\\|D:\\\\/);
-
-    const arbitrary = await setPendingChatWorkspace({
-      conversationId: 'chat-not-pending',
-      primaryRoot: 'project',
-      sharedRoots: []
-    });
-    expect(arbitrary.ok).toBe(false);
-    expect(chatWorkspaceScopeView('chat-not-pending')).toBeNull();
-
-    const saved = await setPendingChatWorkspace({
-      conversationId: 'chat-pending',
-      primaryRoot: 'project',
-      sharedRoots: ['shared']
-    });
-    expect(saved.ok, saved.error).toBe(true);
-    expect(saved.data).toEqual({ roots: ['project', 'shared'], pending: [], manual: { pending: false, scope: null } });
-    expect(chatWorkspaceScopeView('chat-pending')).toEqual({ primaryRoot: 'project', sharedRoots: ['shared'] });
-  });
-
-  it('exposes and grants only an explicitly pending unidentified fallback without native paths', async () => {
-    const base = defaultConfig();
-    await saveConfig({
-      ...base,
-      roots: [
-        { name: 'project', path: 'C:\\Users\\example\\project' },
-        { name: 'shared', path: 'D:\\secret\\shared' }
-      ]
-    });
-
-    const premature = await setManualChatWorkspace({ primaryRoot: 'project', sharedRoots: [] });
-    expect(premature.ok).toBe(false);
-    expect(manualWorkspaceScopeView()).toBeNull();
-
-    expect(() => effectiveManualWorkspaceRoots(getConfig().roots)).toThrow(/WORKSPACE_SCOPE_REQUIRED/);
-    const pending = await pendingChatWorkspaces();
-    expect(pending.ok).toBe(true);
-    expect(pending.data).toEqual({
-      roots: ['project', 'shared'],
-      pending: [],
-      manual: { pending: true, scope: null }
-    });
-    expect(JSON.stringify(pending.data)).not.toMatch(/C:\\\\|D:\\\\/);
-
-    const saved = await setManualChatWorkspace({ primaryRoot: 'project', sharedRoots: ['shared'] });
-    expect(saved.ok, saved.error).toBe(true);
-    expect(saved.data.manual).toEqual({
-      pending: false,
-      scope: { primaryRoot: 'project', sharedRoots: ['shared'] }
-    });
-    expect(manualWorkspaceScopeView()).toEqual({ primaryRoot: 'project', sharedRoots: ['shared'] });
-  });
-});
-
-describe('Run workspace scope IPC', () => {
-  it('accepts only already-approved root names and rejects host-path authority material', async () => {
-    const base = defaultConfig();
-    await saveConfig({
-      ...base,
-      multiAgent: { enabled: true, maxWorkers: 3 },
-      roots: [
-        { name: 'project', path: 'C:\\Users\\example\\project' },
-        { name: 'shared', path: 'C:\\Users\\example\\shared' }
-      ]
-    });
-
-    const valid = await setRunScope({ primaryRoot: 'project', sharedRoots: ['shared'] });
-    expect(valid.ok, valid.error).toBe(true);
-    expect(valid.data.selectedWorkspaceScope).toEqual({ primaryRoot: 'project', sharedRoots: ['shared'] });
-    expect(JSON.stringify(valid.data)).not.toContain('C:\\Users');
-
-    const injected = await setRunScope({
-      primaryRoot: 'project',
-      sharedRoots: [],
-      rootIdentities: [{ name: 'project', path: 'C:\\Users\\example\\project' }]
-    });
-    expect(injected.ok).toBe(false);
-
-    const unknown = await setRunScope({ primaryRoot: 'not-approved', sharedRoots: [] });
-    expect(unknown.ok).toBe(false);
   });
 });
 
@@ -838,9 +533,9 @@ describe('every link the window offers', () => {
     expect(offered.filter((url) => !allowed.has(url))).toEqual([]);
   });
 
-  it('opens the OpenRouter key page the goal loop sends people to', async () => {
+  it('opens the approved API key page', async () => {
     const open = handlers.get('link:open')!;
-    expect(await open(null, { url: 'https://openrouter.ai/settings/keys' })).toEqual({ ok: true, data: true });
+    expect(await open(null, { url: 'https://platform.openai.com/settings/organization/api-keys' })).toEqual({ ok: true, data: true });
     const refused = (await open(null, { url: 'https://example.com/' })) as { ok: boolean; error: string };
     expect(refused.ok).toBe(false);
     expect(refused.error).toMatch(/not allowed/i);
@@ -849,111 +544,27 @@ describe('every link the window offers', () => {
   it('serializes non-Error throws into a real IPC error string', async () => {
     vi.mocked(shell.openExternal).mockRejectedValueOnce('Windows shell refused the request');
     const reply = (await handlers.get('link:open')!(null, {
-      url: 'https://openrouter.ai/settings/keys'
+      url: 'https://platform.openai.com/settings/organization/api-keys'
     })) as { ok: boolean; error?: string };
     expect(reply).toEqual({ ok: false, error: 'Windows shell refused the request' });
   });
 });
 
-/**
- * OpenRouter publishes twelve ids that begin with `~` — `~deepseek/deepseek-v4-flash-latest`
- * and its siblings — and they are aliases that always resolve to the newest model in a
- * family. The picker lists them because the catalogue does, so a validator that refused the
- * `~` made the one kind of entry most worth choosing the one kind that could not be saved:
- * the click reported an error and the model in use silently stayed where it was.
- */
-describe('the goal model id', () => {
-  const withModel = (model: string) => ({ ...settings({ record: false, multiAgent: false }), goal: { ...defaultConfig().goal, model } });
-
-  it('accepts the family aliases OpenRouter marks with a tilde', async () => {
-    const reply = await save(withModel('~deepseek/deepseek-v4-flash-latest'));
-    expect(reply.ok, reply.error).toBe(true);
-    expect(getConfig().goal.model).toBe('~deepseek/deepseek-v4-flash-latest');
+it('ignores stale browser, compaction and Goal writes without returning retired profile fields', async () => {
+  const old = getConfig();
+  const result = await save({
+    ...old,
+    browser: { preference: 'chrome' },
+    sessions: { ...old.sessions, record: !old.sessions.record },
+    multiAgent: { ...old.multiAgent, enabled: !old.multiAgent.enabled },
+    compaction: { ...old.compaction, auto: !old.compaction.auto },
+    goal: { ...old.goal, enabled: true, model: 'fake/model', prompt: 'stale edit' }
   });
-
-  it('still accepts an ordinary pinned id, with or without a variant suffix', async () => {
-    expect((await save(withModel('deepseek/deepseek-v4-flash-0731'))).ok).toBe(true);
-    expect((await save(withModel('openai/gpt-5.2-mini:nitro'))).ok).toBe(true);
-  });
-
-  it('refuses something that is not a model id at all', async () => {
-    const reply = await save(withModel('not a model'));
-    expect(reply.ok).toBe(false);
-    expect(reply.error).toMatch(/vendor\/model/);
-  });
-
-  /** The shipped default is one of those aliases, so it has to survive its own validator. */
-  it('accepts the default this app ships with', async () => {
-    const reply = await save(settings({ record: false, multiAgent: false }));
-    expect(reply.ok, reply.error).toBe(true);
-    expect(getConfig().goal.model).toBe(defaultConfig().goal.model);
-  });
-});
-
-describe('the editable goal system prompt', () => {
-  it('stores a deliberate custom prompt', async () => {
-    const prompt = 'Only continue explicit missing work. Return NO_REPLY when ChatGPT says done.';
-    const base = settings({ record: false, multiAgent: false });
-    const reply = await save({ ...base, goal: { ...base.goal, prompt } });
-    expect(reply.ok, reply.error).toBe(true);
-    expect(getConfig().goal.prompt).toBe(prompt);
-  });
-
-  it('refuses blank and unbounded prompts at the renderer boundary', async () => {
-    const base = settings({ record: false, multiAgent: false });
-    expect((await save({ ...base, goal: { ...base.goal, prompt: '   ' } })).ok).toBe(false);
-    expect((await save({ ...base, goal: { ...base.goal, prompt: 'x'.repeat(20_001) } })).ok).toBe(false);
-  });
-
-  /**
-   * The driver prompt crosses the same boundary as the gate, so it needs the same guards.
-   * It used to be a source constant no renderer could reach; now that it is editable, a
-   * blank or unbounded value has to be refused here rather than reaching the goal loop.
-   */
-  it('stores the goal driver prompt and holds it to the same bounds', async () => {
-    const objectivePrompt = 'Drive to the goal. NO_REPLY once it is reached.';
-    const base = settings({ record: false, multiAgent: false });
-    const reply = await save({ ...base, goal: { ...base.goal, objectivePrompt } });
-    expect(reply.ok, reply.error).toBe(true);
-    expect(getConfig().goal.objectivePrompt).toBe(objectivePrompt);
-
-    expect((await save({ ...base, goal: { ...base.goal, objectivePrompt: '   ' } })).ok).toBe(false);
-    expect(
-      (await save({ ...base, goal: { ...base.goal, objectivePrompt: 'x'.repeat(20_001) } })).ok
-    ).toBe(false);
-  });
-});
-
-describe('session IPC contracts', () => {
-  it('keeps total as the whole session size on an explicit event page', async () => {
-    const session = await createSession({ title: 'paged IPC total', conversationId: null });
-    for (let index = 0; index < 5; index++) {
-      await appendEvent(session.id, {
-        time: 10_000 + index,
-        source: 'app',
-        kind: 'note',
-        message: { text: `note-${index}`, truncated: false, chars: 6 }
-      });
-    }
-
-    const reply = await sessionEvents({ id: session.id, from: 3, limit: 2 });
-    expect(reply.ok, reply.error).toBe(true);
-    expect(reply.data.events).toHaveLength(2);
-    expect(reply.data.total).toBe(5);
-  });
-
-  it('does not send pressure rows for sessions it already omitted from the capped list', async () => {
-    for (let index = 0; index < 61; index++) {
-      await createSession({ title: `list cap ${index}`, conversationId: null });
-    }
-    const reply = await sessionList();
-    expect(reply.ok, reply.error).toBe(true);
-    expect(reply.data.sessions).toHaveLength(60);
-    expect(reply.data.pressure).toHaveLength(60);
-    expect(new Set(reply.data.pressure.map((entry: { id: string }) => entry.id))).toEqual(
-      new Set(reply.data.sessions.map((entry: { id: string }) => entry.id))
-    );
-  });
+  expect(result.ok, result.error).toBe(true);
+  for (const key of ['browser', 'sessions', 'multiAgent', 'compaction', 'goal'] as const) {
+    expect(result.data.config).not.toHaveProperty(key);
+    expect(getConfig()[key]).toEqual(old[key]);
+  }
 });
 
 describe('renderer pushes after the window is gone', () => {

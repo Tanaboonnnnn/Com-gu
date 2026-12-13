@@ -70,10 +70,9 @@ jobs:
           const fs = require('node:fs');
           const pkg = require('./package.json');
           const lock = require('./package-lock.json');
-          const manifest = require('./extension/manifest.json');
           const versionSource = fs.readFileSync('src/main/version.ts', 'utf8');
           const appVersion = versionSource.match(/APP_VERSION = '([^']+)'/)?.[1];
-          const versions = [pkg.version, lock.version, lock.packages?.['']?.version, manifest.version, appVersion];
+          const versions = [pkg.version, lock.version, lock.packages?.['']?.version, appVersion];
           if (versions.some((version) => version !== pkg.version)) {
             throw new Error(`Release versions disagree: ${versions.join(', ')}`);
           }
@@ -104,7 +103,6 @@ jobs:
             'ComGu-CLI-windows-arm64.zip',
             'ComGu-CLI-linux-x64.tar.gz',
             'ComGu-CLI-linux-arm64.tar.gz',
-            'ComGu-Extension.zip',
             'install.sh',
             'install.ps1',
             'SHA256SUMS.txt'
@@ -205,7 +203,6 @@ jobs:
             publish/ComGu-CLI-windows-arm64.zip \
             publish/ComGu-CLI-linux-x64.tar.gz \
             publish/ComGu-CLI-linux-arm64.tar.gz \
-            publish/ComGu-Extension.zip \
             publish/install.sh \
             publish/install.ps1 \
             publish/SHA256SUMS.txt \
@@ -214,10 +211,12 @@ jobs:
           gh release view "$TAG" --json url --jq .url
 
 
+  # npm is a separately authorized, manual operation. Publishing a GitHub
+  # release or pushing a version tag must never imply npm publication.
   npm-publish:
     name: Publish npm package
     needs: publish
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.npm_only) || needs.publish.result == 'success') }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.npm_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

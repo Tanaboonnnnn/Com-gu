@@ -10,6 +10,7 @@ const routeSchema = z.object({
 }).strict();
 type Route = z.infer<typeof routeSchema>;
 type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
+type Pairing = Awaited<ReturnType<Active['begin']>>;
 
 // Only reads local provisioning. Does not create or modify a public route.
 export async function loadGeminiSetup(
@@ -27,7 +28,8 @@ export async function loadGeminiSetup(
   }
   let closed = false;
   let active: Active | undefined;
-  let inFlight: Promise<Active> | undefined;
+  let inFlight: Promise<Pairing> | undefined;
+  let closing: Promise<void> | undefined;
   async function connect() {
     if (!await confirm(route) || closed) throw new Error('Gemini connection was not approved');
     const run = await start({ ...route, profileDirectory });
@@ -38,19 +40,36 @@ export async function loadGeminiSetup(
     active = run;
     return run;
   }
+  async function prepare(allowReapproval: boolean): Promise<Pairing> {
+    const run = active ?? await connect();
+    try {
+      const result = await run.begin();
+      if (closed) throw new Error('Gemini connection is closing');
+      return result;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'GEMINI_CANDIDATE_NOT_READY') throw error;
+      // An invalidated grant cannot become usable again. Retire this listener, preserving
+      // persisted pairings. Only a new local confirmation may select a workspace again.
+      active = undefined;
+      await run.close();
+      if (!allowReapproval || closed) throw error;
+      return prepare(false);
+    }
+  }
   return {
     async begin() {
       if (closed) throw new Error('Gemini connection is closing');
-      if (active) return active.begin();
       if (inFlight) throw new Error('Gemini connection approval is already in progress');
-      inFlight = connect();
-      try { return await (await inFlight).begin(); }
+      inFlight = prepare(active !== undefined);
+      try { return await inFlight; }
       finally { inFlight = undefined; }
     },
-    async close() {
+    close() {
       closed = true;
-      await inFlight?.catch(() => undefined);
-      await active?.close();
+      return closing ??= (async () => {
+        await inFlight?.catch(() => undefined);
+        await active?.close();
+      })();
     }
   };
 }

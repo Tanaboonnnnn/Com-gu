@@ -16,7 +16,7 @@
  */
 
 import { readDurable, writeDurableSoon } from '../durable.js';
-import { listAllSessions, readRecentEvents } from './store.js';
+import { bindLiveProofLookup } from '../codex/live-proof.js';
 
 export interface RequestCorrelation {
   requestId: string;
@@ -203,6 +203,9 @@ async function restoreRequestCorrelationsOnce(): Promise<void> {
   // merely behind the session history. Treat the snapshot as a fast baseline, not as proof that
   // history has nothing newer. Reconcile the durable request-id facts on every restore; merge()
   // is idempotent for the same conversation and still makes contradictions sticky.
+  // Terminal ownership only needs the in-memory exact match. Keep history off
+  // the Core startup path unless a caller explicitly asks to restore it.
+  const { listAllSessions, readRecentEvents } = await import('./store.js');
   let sessions;
   try {
     sessions = await listAllSessions();
@@ -280,6 +283,9 @@ export function requestCorrelation(requestId: string | null | undefined): Reques
   const held = byRequest.get(requestId);
   return held && !held.conflicted && held.value ? { ...held.value } : null;
 }
+
+// A loaded registry offers only an exact read, never its mutable store.
+bindLiveProofLookup(requestCorrelation);
 
 /** Whether this id has contradictory page evidence. Useful only for diagnosis/tests. */
 export function requestCorrelationConflicted(requestId: string): boolean {

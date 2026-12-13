@@ -33,11 +33,6 @@ files:
 extraResources:
   - from: LICENSE
     to: LICENSE
-  - from: extension
-    to: extension
-    filter:
-      - '**/*'
-      - '!**/*.map'
 
 npmRebuild: false
 

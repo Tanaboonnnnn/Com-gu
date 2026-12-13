@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash,randomBytes } from 'node:crypto';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 test('single-client pairing, exact callback, PKCE, one-use code, bounded rotating tokens, restart and revocation',async(t)=>{
@@ -53,4 +53,63 @@ test('manual client uses its own secret, validates callback and keeps PIN separa
  assert.equal(await g.verify(t1.access_token),true);
  const t2=await g.refresh({client,secret,token:t1.refresh_token,authMethod:'client_secret_post'});
  assert.equal(await g.verify(t2.access_token),true);
+});
+
+for (const phase of ['pending exchange', 'expired refresh']) {
+  test('local manual setup can recover after ' + phase + ' without replacing a live pairing', async t => {
+    const { createPairing } = await import('./pairing.mjs');
+    const dir = await mkdtemp(join(tmpdir(), 'comgu-pairing-clock-'));
+    t.after(() => rm(dir, {recursive:true,force:true}));
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const settings = {
+      db: join(dir, 'pairing.json'), issuer: 'https://bridge.example.test',
+      redirect: 'https://client.example.test/callback', pinStyle: 'grouped'
+    };
+    const initial = await createPairing(settings);
+    const first = await initial.arm({manual:true});
+    const verifier = randomBytes(32).toString('base64url');
+    const request = {
+      client: first.client, redirect: settings.redirect, state: 'test', method: 'S256',
+      challenge: createHash('sha256').update(verifier).digest('base64url'),
+      resource: settings.issuer + '/mcp'
+    };
+    const code = await initial.authorize(request, first.pin);
+    const exchange = { ...request, code, verifier, secret: first.secret };
+    const issued = phase === 'expired refresh' ? await initial.exchange(exchange) : null;
+    const restarted = await createPairing(settings);
+    now += issued ? 30 * 86400000 - 1 : 90000 - 1;
+    assert.equal(await restarted.canResume(), Boolean(issued));
+    await assert.rejects(restarted.arm({manual:true}));
+    now++;
+    assert.equal(await restarted.canResume(), false);
+    await assert.rejects(restarted.arm()); // A server start must not replace credentials.
+    const next = await restarted.arm({manual:true});
+    assert.ok(next.client !== first.client && next.pin !== first.pin && next.secret !== first.secret);
+    await assert.rejects(restarted.exchange(exchange));
+    if (issued) {
+      await assert.rejects(restarted.refresh({ client: first.client, secret: first.secret, token: issued.refresh_token }));
+    }
+    const nextRequest = { ...request, client: next.client };
+    const freshCode = await restarted.authorize(nextRequest, next.pin);
+    const fresh = await restarted.exchange({ ...nextRequest, code: freshCode, verifier, secret: next.secret });
+    assert.equal(await restarted.verify(fresh.access_token), true);
+  });
+}
+
+test('incomplete persisted expiry is not permission to overwrite a client', async t => {
+  const { createPairing } = await import('./pairing.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'comgu-pairing-malformed-'));
+  t.after(() => rm(dir, {recursive:true,force:true}));
+  const db = join(dir, 'pairing.json');
+  const issuer = 'https://bridge.example.test', redirect = 'https://client.example.test/callback';
+  const pairing = await createPairing({db, issuer, redirect});
+  const state = JSON.stringify({
+    version: 1, issuer, redirect, paired: true,
+    client: { id: 'c'.repeat(43), secret: 's'.repeat(43) },
+    tokens: { access: 'a'.repeat(43), refresh: 'b'.repeat(43), accessUntil: 1 }
+  });
+  await writeFile(db, state);
+  await assert.rejects(pairing.arm({manual:true}));
+  assert.ok((await readFile(db,'utf8')) === state);
 });
