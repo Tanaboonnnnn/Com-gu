@@ -239,7 +239,7 @@ it.each(['disconnect', 'revocation'])('an interactive write interrupted by %s pr
       expect(rejected).not.toContain('reply-');
       clearManualWorkspaceScope();
     }
-    const resumed = await request('write_stdin', handle);
+    const resumed = await request('write_stdin', handle, true, false, AbortSignal.timeout(3_000));
     if (process.env.COMGU_NO_PAGE_BENCH === '1') {
       console.log('recovered-poll', JSON.stringify({ cause,
         ms: resumed.ms, replies: resumed.data.output.match(/reply-/g)?.length ?? 0,
@@ -249,9 +249,24 @@ it.each(['disconnect', 'revocation'])('an interactive write interrupted by %s pr
     expect(resumed.data.output).toMatch(/reply-early[\s\S]*reply-late/);
     expect(resumed.ms).toBeLessThan(3_000);
     await fs.writeFile(path.join(folder, 'finish.txt'), '1');
-    const done = await request('write_stdin', handle);
-    expect(done.data.output).not.toContain('reply-');
-    expect(done.data.output).toContain('finished');
+    // An empty poll returns the first bytes, not necessarily the PTY's exit. If
+    // teardown races the natural exit, Windows starts a slow process-tree kill.
+    // Consume the terminal state separately without sending any more input.
+    const exitBy = AbortSignal.timeout(5_000);
+    const exitStart = performance.now();
+    let done = await request('write_stdin', handle, true, false, exitBy);
+    let tail = done.data.output;
+    while (done.data.session_id !== undefined) {
+      done = await request('write_stdin', handle, true, false, exitBy);
+      tail += done.data.output;
+    }
+    expect(tail).not.toContain('reply-');
+    expect(tail).toContain('finished');
+    expect(done.data.exit_code).toBe(0);
+    expect(unifiedExecManager.listProcesses()).toHaveLength(0);
+    if (process.env.CI) {
+      console.log('PTY recovery', { cause, replyMs: resumed.ms, exitMs: Math.round(performance.now() - exitStart) });
+    }
     expect(await fs.readFile(path.join(folder, 'received.txt'), 'utf8')).toBe('once');
   } finally {
     controller.abort();

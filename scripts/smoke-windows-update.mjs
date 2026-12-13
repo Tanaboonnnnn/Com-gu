@@ -91,7 +91,27 @@ export async function throughUpdater({ updater, arch, version, artifact, expecte
   required(calls === 1, 'Verified installer was not handed off');
 }
 
-async function verifyProfile(exe, profile, marker, previous) {
+// Diagnostic only. The clock stops before the OS counter query; do not
+// mistake a single main process for Electron's full process tree, or a CI
+// observation (cold first install versus subsequent starts) for a benchmark.
+function observeMainProcess(phase, pid, firstReadMs) {
+  let counters = null;
+  try {
+    required(Number.isSafeInteger(pid) && pid > 0, 'Invalid MCP fixture pid');
+    const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const sample = JSON.parse(execFileSync(shell, [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      'Get-Process -Id ' + pid + ' -ErrorAction Stop | Select-Object WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress'
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3_000 }));
+    if (Number.isSafeInteger(sample.WorkingSet64) && Number.isSafeInteger(sample.PrivateMemorySize64)) {
+      counters = { workingSetBytes: sample.WorkingSet64, privateBytes: sample.PrivateMemorySize64 };
+    }
+  } catch { /* A missing diagnostic must not conceal an otherwise useful acceptance result. */ }
+  console.log('Windows single launch sample:', JSON.stringify({ phase, firstReadMs: Math.round(firstReadMs), main: counters }));
+}
+
+async function verifyProfile(phase, exe, profile, marker, previous) {
+  const started = performance.now();
   const { child, url } = await launchApp(exe, profile, marker, 60_000);
   try {
     const client = new RawMcpClient(url);
@@ -102,6 +122,7 @@ async function verifyProfile(exe, profile, marker, previous) {
       // No MCP URLs, credentials, or raw tool responses in the public build log.
       throw new Error('Installed Core failed the isolated workspace round trip');
     } finally { await client.close(); }
+    observeMainProcess(phase, child.pid, performance.now() - started);
     const fingerprint = await digest(path.join(profile, 'mcp-credentials.json'));
     required(!previous || previous === fingerprint, 'Core credentials changed during update or rollback');
     required(await readFile(path.join(profile, 'sessions', 'preserve.txt'), 'utf8') === 'legacy', 'Old local record changed');
@@ -155,18 +176,18 @@ async function main() {
   await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
   await writeFile(path.join(profile, 'sessions', 'preserve.txt'), 'legacy');
   await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
-  const previous = await verifyProfile(exe, profile, marker);
+  const previous = await verifyProfile('baseline', exe, profile, marker);
   await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
   await throughUpdater({
     updater, arch, version, artifact, expected, stage: path.join(root, 'updates', 'v' + version),
     launch: file => install(file, version, expected)
   });
-  await verifyProfile(exe, profile, marker, previous);
+  await verifyProfile('candidate', exe, profile, marker, previous);
   console.log('PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:', expected);
   // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
   // migrated profile as proof that downgrade is supported.
   await install(stableFile, stable, stableDigest[arch]);
-  await verifyProfile(exe, backup, marker, previous);
+  await verifyProfile('rollback', exe, backup, marker, previous);
   console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
 }
 
