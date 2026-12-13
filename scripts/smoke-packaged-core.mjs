@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,8 +18,15 @@ export function expectedCoreTools(command) {
 }
 
 export function coreSmokeConfig(root, command) {
+  // Match the Desktop folder picker: write a canonical approval, not the
+  // potentially short Windows %TEMP% spelling. Never change the sandbox's
+  // current-identity check to accommodate a synthetic profile.
+  const approved = realpathSync.native(root);
+  if (process.env.GITHUB_ACTIONS && approved !== root) {
+    console.log('Native fixture used a canonical workspace instead of its temporary path alias');
+  }
   return {
-    roots: [{ name: 'fixture', path: root }],
+    roots: [{ name: 'fixture', path: approved }],
     capabilities: {
       browse: true,
       search: true,
@@ -67,7 +74,16 @@ function textOf(result) {
 }
 
 function assertToolOk(result, label) {
-  if (!result || result.isError) throw new Error(`${label} failed`);
+  if (!result || result.isError) {
+    // Report only known error classes, never MCP URLs, paths, or raw responses.
+    const text = textOf(result);
+    const category = text.includes('is not available or changed on disk') ? 'root unavailable or changed'
+      : text.includes('WORKSPACE_SCOPE_REQUIRED') ? 'workspace scope required'
+      : text.includes('TOOL_DISABLED') ? 'permission disabled'
+      : text.includes('does not exist') ? 'missing fixture'
+      : 'unclassified';
+    throw new Error(`${label} failed (${category})`);
+  }
   return result;
 }
 

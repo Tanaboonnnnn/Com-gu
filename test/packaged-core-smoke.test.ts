@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 // @ts-ignore packaged smoke scripts are intentionally plain ESM JavaScript.
 import { coreSmokeConfig, expectedCoreTools, exerciseStatelessTerminal } from '../scripts/smoke-packaged-core.mjs';
@@ -17,8 +17,9 @@ describe('packaged Core smoke configuration', () => {
   });
 
   it('never enables Desktop or agent authority in the packaged Core smoke', () => {
-    const config = coreSmokeConfig('C:/fixture', true);
-    expect(config.roots).toEqual([{ name: 'fixture', path: 'C:/fixture' }]);
+    const folder = fileURLToPath(new URL('.', import.meta.url));
+    const config = coreSmokeConfig(folder, true);
+    expect(config.roots).toEqual([{ name: 'fixture', path: realpathSync.native(folder) }]);
     expect(config.capabilities.command).toBe(true);
     expect(config.capabilities.screen).toBe(false);
     expect(config.capabilities.control).toBe(false);
