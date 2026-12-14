@@ -16,6 +16,16 @@ const match=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===43&&b.le
 const safe=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
 const validState=x=>typeof x==='string'&&x.length>0&&x.length<=4096&&/^[ -~]+$/.test(x);
 const deny=()=>{throw Error('request denied');};
+// Persisted JSON is not proof of an active window. In particular a missing
+// expiry is neither an expired client that can be replaced nor a usable grant.
+const validTime=value=>Number.isSafeInteger(value)&&value>0;
+const active=until=>validTime(until)&&Date.now()<until;
+const clientReady=s=>safe(s.client?.id)&&safe(s.client?.secret);
+const windowOpen=s=>s.paired===undefined&&s.code===undefined&&s.tokens===undefined&&
+  safe(s.pair?.pin)&&active(s.pair.until)&&Number.isInteger(s.pair.tries)&&s.pair.tries>=0&&s.pair.tries<5;
+const resumable=s=>s.paired===true&&s.pair===undefined&&s.code===undefined&&clientReady(s)&&
+  safe(s.tokens?.access)&&safe(s.tokens?.refresh)&&validTime(s.tokens.accessUntil)&&
+  active(s.tokens.refreshUntil)&&s.tokens.accessUntil<=s.tokens.refreshUntil;
 export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinStyle='opaque'}){
   if(!['opaque','grouped'].includes(pinStyle))deny();
   const pinDigest = pin => digest(pinStyle==='grouped'?normalizeGroupedPin(pin):pin);
@@ -41,9 +51,9 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
   // expired refresh must not lock local Setup forever. Never infer expiry from a
   // missing field or replace a pending code/live token by starting the gateway.
   function expiredPairing(s) {
-    if(s.paired!==true || s.pair!==undefined || !safe(s.client?.id) || !safe(s.client?.secret)) return false;
+    if(s.paired!==true || s.pair!==undefined || !clientReady(s)) return false;
     const now=Date.now();
-    const expired=until=>Number.isSafeInteger(until) && until>0 && until<=now;
+    const expired=until=>validTime(until) && until<=now;
     if(s.code && s.tokens===undefined) return safe(s.code.hash) && safe(s.code.challenge) && expired(s.code.until);
     return s.code===undefined && safe(s.tokens?.access) && safe(s.tokens?.refresh) &&
       expired(s.tokens.accessUntil) && expired(s.tokens.refreshUntil);
@@ -56,9 +66,7 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
   }
   return Object.freeze({
     async canResume(){
-      const s=load();
-      return s.paired===true&&safe(s.client?.id)&&safe(s.tokens?.refresh)&&
-        Number.isSafeInteger(s.tokens?.refreshUntil)&&Date.now()<s.tokens.refreshUntil;
+      return resumable(load());
     },
     async arm({manual=false}={}){
       const s=load();
@@ -74,14 +82,14 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     },
     async register({redirect:r,redirects=r?[r]:[],authMethod}){
       const s=load();
-      if(!s.pair||Date.now()>=s.pair.until||s.client||!Array.isArray(redirects)||redirects.length<1||redirects.length>10||new Set(redirects).size!==redirects.length||!redirects.every(v=>redirect?v===redirect:acceptRedirect(v))||!['client_secret_post','client_secret_basic','none'].includes(authMethod))deny();
+      if(!windowOpen(s)||s.client||!Array.isArray(redirects)||redirects.length<1||redirects.length>10||new Set(redirects).size!==redirects.length||!redirects.every(v=>redirect?v===redirect:acceptRedirect(v))||!['client_secret_post','client_secret_basic','none'].includes(authMethod))deny();
       const client=opaque(), secret=authMethod==='none'?'':opaque();
       s.client={id:client,secret:digest(secret),authMethod,redirects};save(s);
       return {client,secret,authMethod};
     },
     async authorize(x,pin){
       const s=load();
-      if(!s.pair||Date.now()>=s.pair.until||s.pair.tries>=5||!s.client||x.client!==s.client.id||x.method!=='S256'||!safe(x.challenge)||x.resource!==audience||!validState(x.state))deny();
+      if(!windowOpen(s)||!clientReady(s)||x.client!==s.client.id||x.method!=='S256'||!safe(x.challenge)||x.resource!==audience||!validState(x.state))deny();
       const redirects=s.client.redirects??[s.client.redirect];
       const allowed=redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)));
       if(!allowed)deny();
@@ -96,21 +104,22 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     },
     async inspectAuthorization(x){
       const s=load(), redirects=s.client?.redirects??[s.client?.redirect];
-      return {windowActive:!!s.pair&&Date.now()<s.pair.until&&s.pair.tries<5,clientMatches:!!s.client&&s.client.id===x.client,callbackMatches:!!s.client&&(redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)))),pkceShape:safe(x.challenge)&&x.method==='S256',resourceMatches:x.resource===audience,stateValid:validState(x.state)};
+      return {windowActive:windowOpen(s),clientMatches:!!s.client&&s.client.id===x.client,callbackMatches:!!s.client&&(redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)))),pkceShape:safe(x.challenge)&&x.method==='S256',resourceMatches:x.resource===audience,stateValid:validState(x.state)};
     },
     async exchange(x){
       const s=load();
-      if(!isClient(s,x)||!s.code||!safe(x.code)||!match(s.code.hash,digest(x.code))||Date.now()>=s.code.until||x.redirect!==(s.code.redirect??s.client.redirect)||x.resource!==audience||typeof x.verifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(x.verifier)||!match(s.code.challenge,digest(x.verifier)))deny();
+      if(s.paired!==true||s.pair!==undefined||s.tokens!==undefined||!clientReady(s)||!active(s.code?.until))deny();
+      if(!isClient(s,x)||!safe(x.code)||!match(s.code.hash,digest(x.code))||x.redirect!==(s.code.redirect??s.client.redirect)||x.resource!==audience||typeof x.verifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(x.verifier)||!match(s.code.challenge,digest(x.verifier)))deny();
       delete s.code;
       return newTokens(s);
     },
     async refresh(x){
       const s=load();
-      if(!isClient(s,x)||!s.tokens||Date.now()>=s.tokens.refreshUntil||!safe(x.token)||!match(s.tokens.refresh,digest(x.token))||(x.resource&&x.resource!==audience))deny();
+      if(!resumable(s)||!isClient(s,x)||!safe(x.token)||!match(s.tokens.refresh,digest(x.token))||(x.resource&&x.resource!==audience))deny();
       return newTokens(s);
     },
     async verify(token){
-      const s=load();return !!s.tokens&&Date.now()<s.tokens.accessUntil&&safe(token)&&match(s.tokens.access,digest(token));
+      const s=load();return resumable(s)&&active(s.tokens.accessUntil)&&safe(token)&&match(s.tokens.access,digest(token));
     },
     async revoke(){save(blank());}
   });

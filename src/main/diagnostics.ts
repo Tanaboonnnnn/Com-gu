@@ -256,6 +256,7 @@ export async function runDiagnostics(): Promise<Diagnosis> {
   const config = getConfig();
   const locale: Locale = config.ui.locale === 'th' ? 'th' : 'en';
   const caps = effectiveCapabilities(config);
+  const gptFolders = config.roots.filter(root => root.enabled !== false).length;
   const status = getStatus();
 
   // 1. Is there anything to serve at all?
@@ -265,13 +266,13 @@ export async function runDiagnostics(): Promise<Diagnosis> {
   checks.push({
     name: dc(locale, 'diagnostics.permissions'),
     status:
-      enabled.length > 0 && (config.roots.length > 0 || surfaceIsUseful('desktop', caps)) ? 'pass' : 'fail',
-    ok: enabled.length > 0 && (config.roots.length > 0 || surfaceIsUseful('desktop', caps)),
+      enabled.length > 0 && (gptFolders > 0 || surfaceIsUseful('desktop', caps)) ? 'pass' : 'fail',
+    ok: enabled.length > 0 && (gptFolders > 0 || surfaceIsUseful('desktop', caps)),
     detail:
       enabled.length === 0
         ? dc(locale, 'diagnostics.permissionsNone')
         : dc(locale, 'diagnostics.permissionsShared', {
-            folders: config.roots.length,
+            folders: gptFolders,
             enabled: enabled.join(', '),
             readOnly: config.readOnly ? dc(locale, 'diagnostics.readOnlySuffix') : ''
           })

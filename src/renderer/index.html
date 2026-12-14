@@ -124,9 +124,13 @@
                   <button class="btn" id="addFolder" type="button">
                     <svg class="ico" viewBox="0 0 24 24"><use href="#i-plus" /></svg><span data-i18n="common.add">Add</span>
                   </button>
+                  <button class="btn" id="addGeminiFolder" type="button" hidden>
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-plus" /></svg>Gemini
+                  </button>
                 </span>
               </h2>
               <div class="scroll">
+                <p class="provider-note" id="providerNote" data-i18n="home.providerNote" hidden>Confirm new Gemini access in Setup. GPT Shell runs as your user and is not limited to these folders.</p>
                 <div id="rootList"></div>
                 <p class="empty" id="rootsEmpty" data-i18n="home.nothingShared">Nothing shared yet. ChatGPT sees short names like /project — your real system paths are never sent.</p>
               </div>
@@ -181,22 +185,62 @@
         <section class="panel scroll" data-panel="setup">
           <div class="sheet">
             <section class="connector gemini-setup" id="geminiCandidateSetup" aria-labelledby="geminiTitle" hidden>
-              <h3 id="geminiTitle" data-i18n="setup.geminiConnect">Connect Gemini</h3>
+              <div class="connector-head">
+                <h3 id="geminiTitle" data-i18n="setup.geminiConnect">Connect Gemini</h3>
+                <span class="tag" id="geminiScope"></span>
+              </div>
               <p data-i18n="setup.geminiIntro"></p>
               <p id="geminiStatus" role="status"></p>
-              <div id="geminiConfigFile"></div>
-              <details>
-                <summary data-i18n="setup.geminiGuide"></summary>
-                <ul class="ticks">
-                  <li data-i18n="setup.geminiGuideRoot"></li>
-                  <li data-i18n="setup.geminiGuideIssuer"></li>
-                  <li data-i18n="setup.geminiGuidePort"></li>
-                </ul>
-              </details>
               <div class="step-actions">
                 <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
                 <button class="btn" id="geminiCheck" type="button" data-i18n="setup.geminiCheck">Check again</button>
+                <button class="btn" id="geminiDisconnect" type="button" data-i18n="setup.geminiDisconnect" hidden></button>
               </div>
+              <ul id="geminiStages" hidden>
+                <li id="geminiLocalStage"></li>
+                <li id="geminiHttpsStage"></li>
+                <li id="geminiOAuthStage"></li>
+                <li id="geminiReadStage"></li>
+              </ul>
+              <p class="hint" id="geminiFirstRead" hidden></p>
+              <details id="geminiRouteEditor">
+                <summary data-i18n="setup.geminiGuide"></summary>
+                <p class="hint" data-i18n="setup.geminiEligibility"></p>
+                <div class="field">
+                  <label for="geminiFolder" data-i18n="setup.geminiFolder"></label>
+                  <div class="row-inline">
+                    <select id="geminiFolder" aria-describedby="geminiFolderHint" disabled></select>
+                    <button type="button" class="btn" id="geminiManageFolders" data-i18n="setup.geminiManageFolders"></button>
+                  </div>
+                  <span class="hint" id="geminiFolderHint" data-i18n="setup.geminiGuideRoot"></span>
+                </div>
+                <div class="gemini-route">
+                  <div class="field">
+                    <label for="geminiIssuer" data-i18n="setup.geminiIssuer"></label>
+                    <input id="geminiIssuer" type="text" maxlength="200" spellcheck="false" autocomplete="off"
+                      data-i18n-placeholder="setup.geminiAuto" aria-describedby="geminiIssuerHint" disabled>
+                  </div>
+                  <div class="field">
+                    <label for="geminiPort" data-i18n="setup.geminiPort"></label>
+                    <input id="geminiPort" type="number" min="1024" max="65535" value="43827" required
+                      aria-describedby="geminiIssuerHint" disabled>
+                  </div>
+                </div>
+                <p class="hint" id="geminiIssuerHint" data-i18n="setup.geminiGuideIssuer"></p>
+                <p class="hint" data-i18n="setup.geminiGuidePort"></p>
+                <div class="step-actions">
+                  <button class="btn" id="geminiRouteCheck" type="button" disabled data-i18n="setup.geminiRouteCheck"></button>
+                  <button class="btn btn-solid" id="geminiRouteSave" type="button" disabled data-i18n="setup.geminiRouteSave"></button>
+                </div>
+              </details>
+              <p id="geminiRouteFeedback" role="status" hidden></p>
+              <div id="geminiHandoff" hidden>
+                <p data-i18n="setup.geminiPublicWarning"></p>
+                <code id="geminiDestination"></code>
+                <code id="geminiManualRoute"></code>
+                <p data-i18n="setup.geminiManualStop"></p>
+              </div>
+              <div id="geminiConfigFile"></div>
               <div class="connector" id="geminiCandidateDetails" hidden>
                 <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>
                 <p class="hint" id="geminiNewClientHint" data-i18n="setup.geminiClientHint"></p>

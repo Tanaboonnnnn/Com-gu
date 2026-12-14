@@ -17,7 +17,8 @@ function requireQa(exe, profile) {
     .startsWith(path.resolve(temp).toLowerCase() + path.sep);
   if (process.platform !== 'win32' || env.GITHUB_ACTIONS !== 'true' ||
       env.RUNNER_ENVIRONMENT !== 'github-hosted' || env.GITHUB_REPOSITORY !== 'Tanaboonnnnn/Com-gu' ||
-      env.GITHUB_REF !== 'refs/heads/candidate/gemini-setup-windows-qa' ||
+      env.GITHUB_EVENT_NAME !== 'push' ||
+      !['refs/heads/candidate/gemini-setup-windows-qa', 'refs/heads/candidate/gemini-combined-windows-qa'].includes(env.GITHUB_REF) ||
       !temp || !path.isAbsolute(temp) || !isolated(exe) || !isolated(profile) ||
       path.basename(exe) !== 'ComGu.exe' || env.ELECTRON_RENDERER_URL || env.ELECTRON_RUN_AS_NODE) {
     throw new Error('Gemini Setup QA requires the isolated Windows candidate runner');
@@ -151,16 +152,28 @@ async function screenshot(evaluate, send, name) {
   await writeFile(path.join('release', 'gemini-setup-' + name + '.png'), Buffer.from(data, 'base64'), { flag: 'wx' });
 }
 
-export async function checkGeminiSetup({ exe, profile }) {
+async function checkInstalledCards({ exe, profile }, guided) {
   requireQa(exe, profile);
   const fixture = await mkdtemp(path.join(process.env.RUNNER_TEMP, 'comgu-gemini-setup-'));
   const fresh = path.join(fixture, 'fresh', 'ComGu');
   await mkdir(fresh, { recursive: true });
   await withInstalledSetup(exe, fresh, async (evaluate, _pid, send) => {
     await expectCard(evaluate, fresh, 'missing');
+    if (guided) {
+      await eventually('visible clean-profile route editor without credentials', () => evaluate(`(() => {
+        const byId = id => document.getElementById(id);
+        return byId('geminiRouteEditor')?.open &&
+          ['geminiFolder', 'geminiIssuer', 'geminiPort', 'geminiRouteCheck', 'geminiRouteSave']
+            .every(id => byId(id)?.checkVisibility()) &&
+          !byId('geminiIssuer').value && !byId('geminiFolder').value &&
+          byId('geminiRouteSave').disabled && byId('geminiDisconnect').hidden &&
+          byId('geminiOAuthStage')?.dataset.complete === 'false' &&
+          byId('geminiReadStage')?.dataset.complete === 'false';
+      })()`));
+    }
     await screenshot(evaluate, send, 'fresh');
   });
-  // The original 3.3.12 profile has a working Core connector. It must not hide
+  // The original stable profile has a working Core connector. It must not hide
   // the new card, even if the ChatGPT wizard is already complete.
   await withInstalledSetup(exe, profile, async evaluate => {
     await expectCard(evaluate, profile, 'missing');
@@ -169,7 +182,7 @@ export async function checkGeminiSetup({ exe, profile }) {
       await expectCard(evaluate, profile, 'missing');
     }
   });
-  console.log('PASS installed Windows Setup: fresh and in-place 3.3.12 upgrade without route');
+  console.log('PASS installed Windows Setup: fresh and retained profiles without route');
 
   const current = path.join(fixture, 'compatibility', 'ComGu');
   const legacy = path.join(path.dirname(current), 'chat-on-steroids');
@@ -198,6 +211,15 @@ export async function checkGeminiSetup({ exe, profile }) {
     await screenshot(evaluate, send, 'ready');
   });
   console.log('PASS installed Windows Setup: legacy path, invalid, disabled folder, ready after recheck');
+}
+
+export async function checkGeminiPrePair({ exe, profile }) {
+  await checkInstalledCards({ exe, profile }, true);
+  console.log('MANUAL PENDING: installed native consent, OAuth, readback, reuse and revoke. No Gemini Web test.');
+}
+
+export async function checkGeminiSetup({ exe, profile }) {
+  await checkInstalledCards({ exe, profile }, false);
   const { runGeminiPair } = await import('./smoke-windows-gemini-pair.mjs');
   await runGeminiPair({ exe, withInstalledSetup });
 }

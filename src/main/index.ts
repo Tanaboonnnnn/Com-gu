@@ -6,6 +6,7 @@ import path from 'node:path';
 import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
+import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
 import { createGeminiSetup } from './gemini-setup.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
@@ -328,17 +329,50 @@ void app.whenReady().then(async () => {
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
   if (process.platform === 'win32') {
-    geminiSetup = createGeminiSetup(userData, async (route) => {
-      const root = getConfig().roots.find(item => item.name === route.selectedRoot && item.enabled !== false);
-      if (!root || !window || window.isDestroyed()) return false;
-      const result = await dialog.showMessageBox(window, {
-        type: 'warning', buttons: ['Cancel', 'Allow Gemini'], defaultId: 0, cancelId: 0,
-        message: 'Allow Gemini to use this workspace?',
-        detail: root.path + '\n\nPublic HTTPS endpoint: ' + route.issuer + '\nGemini can read text, search, and apply patches only if permitted for this folder. No image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
+    geminiSetup = createGeminiSetup(userData, async (route, purpose) => {
+      if (!window || window.isDestroyed()) return false;
+      const owner = window;
+      const { roots, capabilities, readOnly } = getConfig();
+      const selected = geminiRoots(roots, route.selectedRoot);
+      if (!purpose && !selected.length) return false;
+      const endpoint = 'Public HTTPS endpoint: ' + route.issuer +
+        '\nGemini only: 127.0.0.1:' + route.port;
+      const list = selected.map(root => {
+        const permissions = [
+          capabilities.read && 'read', capabilities.search && 'find',
+          capabilities.read && capabilities.edit && !readOnly && geminiMode(root, route.selectedRoot) === 'edit' && 'edit'
+        ].filter(Boolean).join(', ');
+        return '/' + root.name + ' (' + permissions + '): ' + root.path;
       });
-      return result.response === 1 && getConfig().roots.some(item =>
-        item.name === root.name && item.path === root.path && item.enabled !== false
-      );
+      // Keep every folder and access level visible, even for a long selection.
+      // A partial sequence of native confirmations never authorizes any folder.
+      const pages: string[][] = [[]];
+      if (!purpose) {
+        for (const line of list) {
+          const last = pages[pages.length - 1]!;
+          if (last.length && (last.length >= 6 || last.join('\n').length + line.length > 900)) pages.push([line]);
+          else last.push(line);
+        }
+      }
+      for (const [i, page] of pages.entries()) {
+        const step = pages.length > 1 ? 'Folders (' + (i + 1) + '/' + pages.length + ')\n' : '';
+        const result = await dialog.showMessageBox(owner, {
+          type: 'warning', defaultId: 0, cancelId: 0,
+          buttons: ['Cancel', purpose === 'disconnect' ? 'Disconnect Gemini' :
+            purpose === 'repair' ? 'Repair configuration' : i + 1 < pages.length ? 'Next' : 'Allow Gemini'],
+          message: purpose === 'disconnect' ? 'Revoke this Gemini pairing?' :
+            purpose === 'repair' ? 'Replace the invalid Gemini setup file?' :
+            selected.length === 1 ? 'Allow Gemini to use this workspace?' : 'Allow Gemini to use these workspaces?',
+          detail: purpose === 'disconnect' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
+            '\nStop any manual Funnel in its terminal first. This revokes Gemini only and does not change Tailscale or ChatGPT.' :
+            purpose === 'repair' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
+            '\nThe previous local file will be preserved as a .bak file. This does not start a listener or create a public route.' :
+            step + page.join('\n') + '\n\n' + endpoint + '\nThis starts a local listener. An existing public route to this port may expose it.' +
+            '\nNo image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
+        });
+        if (result.response !== 1 || window !== owner || owner.isDestroyed()) return false;
+      }
+      return true;
     }, getConfig);
     setGeminiCandidateSetup(geminiSetup);
   }

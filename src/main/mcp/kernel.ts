@@ -733,7 +733,11 @@ export function effectiveRootsForCall(ctx: ToolContext): readonly Root[] {
     // Never substitute the complete host config for a narrower grant. requireTool has
     // just checked the configured directory's canonical identity and live permissions.
     const pinned = ctx.workspaceGrant.root;
-    const current = enabled.filter(root => root.name === pinned.name);
+    // GPT's checkbox does not govern an explicit Gemini-only folder. The
+    // grant has already validated its own name, capability and approval epoch.
+    const current = getConfig().roots.filter(root => root.name === pinned.name &&
+      (root.gemini === 'read' || root.gemini === 'edit' ||
+        (root.gemini === undefined && root.enabled !== false)));
     if (current.length !== 1 || current[0]?.path !== ctx.workspaceGrant.configuredPath) {
       throw new SandboxError('The approved workspace is no longer enabled.');
     }
@@ -884,6 +888,11 @@ async function dispatchGranted(
     try { await grant.requireTool(name); }
     catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
     const result = await runInCallContext(context, run);
+    // Read/search can be slow: do not publish data after its grant was revoked.
+    if (name === 'read' || name === 'find') {
+      try { await grant.requireTool(name); }
+      catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+    }
     // The private MCP client caps the JSON/SSE envelope at 128 KiB. Content may
     // expand when escaped. Never substitute a transport failure for a useful limit.
     if ((name === 'read' || name === 'find') && Buffer.byteLength(JSON.stringify(result)) > 120 * 1024) {

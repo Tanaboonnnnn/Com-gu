@@ -140,6 +140,50 @@ it('keeps Gemini checks and pairing in the main window, without exposing interna
   await expect(beginPairing(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
 });
 
+it('scopes Gemini route checks, local saves and revocation to fixed main-window operations', async () => {
+  const mainFrame = {};
+  const webContents = { send: vi.fn(), mainFrame };
+  currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+  const event = { sender: webContents, senderFrame: mainFrame };
+  const route = { selectedRoot: 'repo', issuer: 'https://pc.tailnet.ts.net:8443', port: 43827 };
+  const check = handlers.get('gemini-candidate:check-route')!;
+  const saveRoute = handlers.get('gemini-candidate:save-route')!;
+  const revoke = handlers.get('gemini-candidate:disconnect')!;
+  expect(check).toBeTypeOf('function');
+  expect(saveRoute).toBeTypeOf('function');
+  expect(revoke).toBeTypeOf('function');
+  const checkRoute = vi.fn().mockResolvedValue({ state: 'available', issuer: route.issuer });
+  const saved = { state: 'ready', configPath: 'gemini-route.json', root: 'repo' };
+  const save = vi.fn().mockResolvedValue(saved);
+  const disconnect = vi.fn().mockResolvedValue(undefined);
+  setGeminiCandidateSetup({ status: vi.fn(), begin: vi.fn(), checkRoute, saveRoute: save, disconnect });
+  try {
+    for (const handler of [check, saveRoute, revoke]) {
+      for (const bad of [{ ...event, senderFrame: {} }, { ...event, sender: {} }]) {
+        await expect(handler(bad, handler === revoke ? undefined : route)).resolves.toMatchObject({ ok: false });
+      }
+    }
+    for (const bad of [{ ...route, privileged: true }, { ...route, port: 443 }, { ...route, issuer: 'http://localhost' },
+      { ...route, selectedRoot: '../repo' }, { ...route, issuer: '' }, null]) {
+      await expect(saveRoute(event, bad)).resolves.toMatchObject({ ok: false });
+    }
+    expect(checkRoute).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+    await expect(check(event, { ...route, issuer: '' })).resolves.toMatchObject({ ok: true });
+    await expect(saveRoute(event, route)).resolves.toEqual({ ok: true, data: saved });
+    expect(save).toHaveBeenCalledExactlyOnceWith(route);
+    save.mockRejectedValueOnce(new Error('synthetic private data'));
+    await expect(saveRoute(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_ROUTE_FAILED' });
+    await expect(revoke(event, undefined)).resolves.toMatchObject({ ok: true });
+    expect(disconnect).toHaveBeenCalledExactlyOnceWith();
+    disconnect.mockRejectedValueOnce(new Error('GEMINI_CANCELLED'));
+    await expect(revoke(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_CANCELLED' });
+    await expect(revoke(event, { all: true })).resolves.toEqual({ ok: false, error: 'GEMINI_DISCONNECT_FAILED' });
+    expect(disconnect).toHaveBeenCalledTimes(2);
+  } finally { setGeminiCandidateSetup(null); }
+});
+
 describe('updater IPC boundary', () => {
   it('returns only normalized release state and never exposes release asset URLs', async () => {
     vi.mocked(app.getVersion).mockReturnValue('2.0.2');
@@ -437,6 +481,68 @@ describe('settings writes from more than one UI', () => {
 });
 
 describe('root namespace invariants', () => {
+  it('migrates only an enabled legacy route when the user unchecks GPT, never other old or disabled rows', async () => {
+    const mainFrame = {};
+    const webContents = { send: vi.fn(), mainFrame };
+    currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+    const event = { sender: webContents, senderFrame: mainFrame };
+    await saveConfig({ ...defaultConfig(), roots: [
+      { name: 'project', path: 'C:/project' },
+      { name: 'other', path: 'C:/other' },
+      { name: 'paused', path: 'C:/paused', enabled: false }
+    ] });
+    const invoke = handlers.get('roots:setProviders')!;
+    const status = vi.fn(async () => ({ state: 'ready' as const, root: 'project', configPath: 'fixture' }));
+    setGeminiCandidateSetup({ status, begin: vi.fn() });
+    try {
+      for (const [i, enabled] of [false, false, true].entries()) {
+        await expect(invoke(event, { root: getConfig().roots[i], patch: { enabled } })).resolves.toMatchObject({ ok: true });
+      }
+      expect(getConfig().roots.map(root => [root.enabled, root.gemini])).toEqual([
+        [false, 'edit'], [false, 'off'], [true, 'off']
+      ]);
+      const root = getConfig().roots[2]!;
+      await expect(invoke(event, { root, patch: { gemini: 'edit' } })).resolves.toMatchObject({ ok: false });
+    } finally { setGeminiCandidateSetup(null); }
+  });
+
+  it('creates a Gemini-only root, rejects stale provider rows and keeps GPT independent', async () => {
+    const mainFrame = {};
+    const webContents = { send: vi.fn(), mainFrame };
+    currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+    const event = { sender: webContents, senderFrame: mainFrame };
+    const add = handlers.get('roots:addGemini')!;
+    const set = handlers.get('roots:setProviders')!;
+    const temp = await makeTempDir('gemini-only-');
+    const { dialog } = await import('electron');
+    const picker = vi.spyOn(dialog, 'showOpenDialog').mockResolvedValue({ canceled: false, filePaths: [temp] });
+    const status = vi.fn(async () => ({ state: 'missing' as const, configPath: 'fixture' }));
+    setGeminiCandidateSetup({ status, begin: vi.fn() });
+    try {
+      await expect(add({ ...event, senderFrame: {} }, undefined)).resolves.toMatchObject({ ok: false });
+      expect(picker).not.toHaveBeenCalled();
+      await expect(add(event, undefined)).resolves.toMatchObject({ ok: true });
+      const requested = getConfig().roots[1]!;
+      expect(requested).toMatchObject({ enabled: false, gemini: 'read', geminiGrantId: expect.any(String) });
+      const change = (patch: object, root = requested) => set(event, { root, patch });
+      await expect(change({ enabled: true, path: dir })).resolves.toMatchObject({ ok: false });
+      await expect(change({ enabled: true })).resolves.toMatchObject({ ok: true });
+      expect(getConfig().roots[1]).toEqual({ ...requested, enabled: true });
+      await expect(change({ gemini: 'edit' })).resolves.toMatchObject({ ok: false });
+      await expect(change({ gemini: 'edit' }, getConfig().roots[1])).resolves.toMatchObject({ ok: true });
+      const edited = getConfig().roots[1]!;
+      expect(edited.geminiEditId).toBeTruthy();
+      await expect(change({ gemini: 'off' }, edited)).resolves.toMatchObject({ ok: true });
+      await expect(change({ gemini: 'read' }, getConfig().roots[1])).resolves.toMatchObject({ ok: true });
+      await expect(change({ gemini: 'edit' }, { ...requested, enabled: true })).resolves.toMatchObject({ ok: false });
+      expect(getConfig().roots[1]).toMatchObject({ enabled: true, gemini: 'read' });
+    } finally {
+      picker.mockRestore();
+      setGeminiCandidateSetup(null);
+      await removeTempDir(temp);
+    }
+  });
+
   it('persists root authority toggles and preserves them across rename', async () => {
     const base = defaultConfig();
     await saveConfig({

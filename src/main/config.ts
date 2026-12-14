@@ -6,6 +6,7 @@
  * must not be able to widen permissions or smuggle in a root that was never approved.
  */
 
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -132,7 +133,10 @@ const rootSchema = z.object({
     .max(32)
     .regex(/^[a-z0-9][a-z0-9._-]*$/, 'Root names are lowercase letters, digits, dot, dash, underscore'),
   path: z.string().min(2).max(4096),
-  enabled: z.boolean().optional()
+  enabled: z.boolean().optional(),
+  gemini: z.enum(['off', 'read', 'edit']).optional(),
+  geminiGrantId: z.uuid().optional(),
+  geminiEditId: z.uuid().optional()
 });
 
 /** The roots that currently carry user-granted file/terminal authority. */
@@ -527,6 +531,21 @@ export function effectiveCapabilities(config: Config, platform: NodeJS.Platform 
 
 async function persistConfig(next: Config): Promise<Config> {
   const parsed = enforceFeatureDependencies(configSchema.parse(next));
+  // Generate identities here, not in the renderer. An old settings snapshot cannot
+  // restore a revoked grant. Dropping edit need not interrupt a read-only session.
+  for (const root of parsed.roots) {
+    const before = current.roots.find(r => r.name === root.name && r.path === root.path);
+    if (root.gemini === 'read' || root.gemini === 'edit') {
+      root.geminiGrantId = before?.gemini === 'read' || before?.gemini === 'edit'
+        ? before.geminiGrantId : randomUUID();
+      if (root.gemini === 'edit') {
+        root.geminiEditId = before?.gemini === 'edit' ? before.geminiEditId : randomUUID();
+      } else delete root.geminiEditId;
+    } else {
+      delete root.geminiGrantId;
+      delete root.geminiEditId;
+    }
+  }
   const tmp = `${configPath}.tmp`;
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(tmp, JSON.stringify({ ...parsed, tokenDefaultsVersion: TOKEN_DEFAULTS_VERSION }, null, 2), 'utf8');

@@ -13,6 +13,7 @@
  */
 
 import type { AppApi, SettingsPatch, UpdateUiState } from '../preload/index.js';
+import { geminiMode } from '../shared/gemini-roots.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
 import type { AppState, Capability, GeminiSetupStatus, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
 import {
@@ -25,6 +26,7 @@ import {
 import { t, type Locale, type MessageKey } from '../shared/i18n/index.js';
 import { $, el, icon, run, toast, type IpcFailure } from './dom.js';
 import { applyStaticTranslations } from './i18n.js';
+import { createGeminiRouteEditor } from './gemini-route-editor.js';
 
 declare global {
   interface Window {
@@ -451,7 +453,7 @@ function missingStep(next: AppState): { step: string; text: string } | null {
   // This is the same capability rule as the main-process admission gate. Desktop and
   // clipboard may legitimately be rootless; enabling one must not hide a root still needed
   // by an effective file/patch/command capability on Core.
-  if (config.roots.length === 0 && requiresApprovedFilesystemRoot(config)) {
+  if (!config.roots.some(r => r.enabled !== false) && requiresApprovedFilesystemRoot(config)) {
     return { step: 'folder', text: tr('setup.chooseFolderStep') };
   }
   if (config.tunnel.kind === 'openai') {
@@ -531,6 +533,55 @@ async function commitRootRename(input: HTMLInputElement, rename: RootRenameState
   paintRoots(state?.config.roots ?? []);
 }
 
+function providerControls(root: AppState['config']['roots'][number], config: AppState['config']): HTMLElement {
+  const providers = el('div', 'root-providers');
+  providers.setAttribute('role', 'group');
+  providers.setAttribute('aria-label', '/' + root.name);
+  const gpt = root.enabled !== false;
+  const mode = geminiMode(root, geminiStatus?.root);
+  const editable = !config.readOnly && config.capabilities.edit && config.capabilities.read;
+
+  async function save(patch: Parameters<AppApi['setRootProviders']>[1]) {
+    for (const item of providers.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) {
+      item.disabled = true;
+    }
+    const next = await run(api.setRootProviders(root, patch)) ?? await run(api.getState());
+    if (next) apply(next);
+    else paintRoots(state?.config.roots ?? []);
+  }
+
+  function toggle(name: string, label: string, checked: boolean, change: (on: boolean) => void) {
+    const item = el('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.className = name;
+    input.setAttribute('aria-label', label + ' /' + root.name);
+    input.addEventListener('change', () => change(input.checked));
+    item.append(input, label);
+    providers.append(item);
+    return input;
+  }
+  toggle('root-enabled-toggle', 'GPT', gpt, enabled => void save({ enabled }));
+  toggle('root-gemini-toggle', 'Gemini', mode !== 'off', on => void save({ gemini: on ? 'read' : 'off' }));
+  const edit = toggle('root-gemini-edit-toggle', tr('home.geminiEdit'), mode === 'edit',
+    on => void save({ gemini: on ? 'edit' : 'read' }));
+  // A suspended grant may always be withdrawn, even while global read-only is on.
+  edit.disabled = mode === 'off' || (!editable && mode !== 'edit');
+  if (!editable) edit.title = tr('home.geminiNoEdit');
+  if (!gpt || mode === 'off') {
+    const both = document.createElement('button');
+    both.type = 'button';
+    both.className = 'btn root-use-both';
+    both.textContent = tr('home.useBoth');
+    both.addEventListener('click', () => void save(
+      mode === 'off' ? { enabled: true, gemini: 'read' } : { enabled: true }
+    ));
+    providers.append(both);
+  }
+  return providers;
+}
+
 function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   const row = el('div', 'root');
   const renameState =
@@ -594,6 +645,14 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
     const result = await run(api.removeRoot(root.name));
     if (result) apply(result);
   });
+  const path = el('span', '', root.path);
+  path.title = root.path;
+  row.append(icon('i-folder'), label, path);
+  if (state?.platform?.family === 'windows') {
+    row.classList.add('root-multi');
+    row.append(rename, remove, providerControls(root, state.config));
+    return row;
+  }
   const enabled = document.createElement('input');
   enabled.type = 'checkbox';
   enabled.className = 'root-enabled-toggle';
@@ -609,9 +668,7 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   });
   const enabledSwitch = el('span', 'sw');
   enabledSwitch.append(enabled, el('i'));
-  const path = el('span', '', root.path);
-  path.title = root.path;
-  row.append(icon('i-folder'), label, path, enabledSwitch, rename, remove);
+  row.append(enabledSwitch, rename, remove);
   return row;
 }
 
@@ -709,6 +766,10 @@ function apply(next: AppState): void {
   paintGroups();
 
   // ---- folders
+  const showGeminiFolders = next.platform?.family === 'windows';
+  $('addGeminiFolder').hidden = !showGeminiFolders;
+  $('providerNote').hidden = !showGeminiFolders;
+  $('addFolder').querySelector('span')!.textContent = showGeminiFolders ? 'GPT' : tr('common.add');
   paintRoots(config.roots);
   $('rootsEmpty').hidden = config.roots.length > 0;
 
@@ -760,8 +821,9 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('linuxDesktopOnCore'), config.tunnel.linuxDesktopOnCore === true, previousState?.config.tunnel.linuxDesktopOnCore);
   $('desktopTunnelField').hidden = !openai || !desktopSurface?.available;
 
+  const gptRoots = config.roots.filter(root => root.enabled !== false);
   $('wizFolders').textContent =
-    config.roots.length === 0 ? tr('home.noneYet') : config.roots.map((r) => `/${r.name}`).join('  ');
+    !gptRoots.length ? tr('home.noneYet') : gptRoots.map((r) => `/${r.name}`).join('  ');
   const secureStorageAvailable = next.secureStorage?.available ?? true;
   const storedCredentialsUnreadable = next.storedCredentialsUnreadable === true;
   const storedCredentialsAccessFailed = next.storedCredentialsAccessFailed === true;
@@ -834,7 +896,7 @@ function apply(next: AppState): void {
   // Step marks: everything before the first unfinished step counts as done.
   const order = ['folder', 'tunnel', 'key', 'connect', 'chatgpt'];
   const done = new Set<string>();
-  if (config.roots.length > 0 || missingStep(next)?.step !== 'folder') done.add('folder');
+  if (gptRoots.length > 0 || missingStep(next)?.step !== 'folder') done.add('folder');
   if (!openai || TUNNEL_ID_PATTERN.test(config.tunnel.tunnelId)) done.add('tunnel');
   if (!openai || next.hasApiKey) done.add('key');
   if (connected) done.add('connect');
@@ -1346,6 +1408,11 @@ $('readOnlyBtn').addEventListener('click', () => {
 });
 
 $('addFolder').addEventListener('click', () => void addFolder());
+$('addGeminiFolder').addEventListener('click', async () => {
+  if (state?.platform?.family !== 'windows') return;
+  const next = await run(api.addGeminiRoot());
+  if (next) apply(next);
+});
 $('wizAddFolder').addEventListener('click', () => void addFolder());
 
 $('wizExpand').addEventListener('click', () => {
@@ -1370,11 +1437,49 @@ let geminiChecking = false;
 let geminiPairing = false;
 let geminiNotice: MessageKey | undefined;
 
+const geminiDisconnectButton = $<HTMLButtonElement>('geminiDisconnect');
+let geminiDisconnecting = false;
+const routeEditor = createGeminiRouteEditor({
+  api, tr, changed: paintGeminiSetup,
+  saved(status) {
+    geminiNotice = undefined;
+    applyGeminiStatus(status);
+  }
+});
+
+function paintGeminiStages() {
+  const status = geminiStatus;
+  const valid = status?.state === 'ready';
+  const active = valid && status.listening === true;
+  const paired = active && status.paired === true;
+  const read = paired && status.readSucceeded === true;
+  $('geminiStages').hidden = !valid;
+  const stage = (id: string, key: MessageKey, complete: boolean) => {
+    const label = $(id);
+    label.dataset.complete = String(complete);
+    label.textContent = tr(key) + ': ' + tr(complete ? 'setup.geminiConfirmed' : 'setup.geminiPending');
+  };
+  stage('geminiLocalStage', 'setup.geminiLocalStage', active);
+  stage('geminiHttpsStage', 'setup.geminiHttpsStage', routeEditor.mapped);
+  stage('geminiOAuthStage', 'setup.geminiOAuthStage', paired);
+  stage('geminiReadStage', 'setup.geminiReadStage', read);
+  const firstRead = $('geminiFirstRead');
+  firstRead.hidden = !active;
+  firstRead.textContent = !active ? '' : !routeEditor.mapped && !(routeEditor.legacy && paired) ? tr('setup.geminiRoutePublished')
+    : !state?.config.capabilities.read ? tr('setup.geminiNeedRead')
+    : tr('setup.geminiFirstRead', { root: status.root ?? '' });
+}
+
 function paintGeminiSetup(): void {
   const local = geminiChecking ? 'checking' : geminiStatus?.state ?? 'error';
   const details = !$('geminiCandidateDetails').hidden;
-  geminiPairButton.disabled = local !== 'ready' || geminiPairing || details;
-  geminiCheckButton.disabled = geminiChecking || geminiPairing || details;
+  const busy = geminiChecking || geminiPairing || geminiDisconnecting;
+  routeEditor.paint(busy);
+  geminiPairButton.disabled = local !== 'ready' || busy || routeEditor.busy || routeEditor.dirty || details;
+  geminiCheckButton.disabled = busy || routeEditor.busy;
+  geminiDisconnectButton.hidden = !geminiStatus?.listening && local !== 'ready';
+  geminiDisconnectButton.disabled = busy || routeEditor.busy;
+  $('geminiScope').textContent = geminiStatus?.root ? '/' + geminiStatus.root : '';
   const label = tr('setup.geminiConfigPath');
   const file = document.getElementById('geminiConfigPath') as HTMLInputElement | null;
   const path = geminiStatus?.configPath;
@@ -1382,12 +1487,16 @@ function paintGeminiSetup(): void {
   else if (file?.value !== path || file.getAttribute('aria-label') !== label) {
     $('geminiConfigFile').replaceChildren(copyRow(label, path, label, { id: 'geminiConfigPath' }));
   }
-  const message = local !== 'ready' ? geminiMessages[local]
-    : geminiPairing ? 'setup.geminiPairing' : details ? 'setup.geminiDetails' : geminiNotice ?? geminiMessages.ready;
+  const message = geminiChecking ? geminiMessages.checking : geminiNotice ??
+    (local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
+      : routeEditor.dirty ? 'setup.geminiRouteDirty' : geminiStatus?.listening && geminiStatus.paired
+        ? geminiStatus.readSucceeded ? 'setup.geminiReadDone' : 'setup.geminiAuthorized'
+        : details ? 'setup.geminiDetails' : geminiStatus?.listening ? 'setup.geminiActive' : geminiMessages.ready);
   const status = $('geminiStatus');
   status.dataset.state = local;
   const text = tr(message, { root: geminiStatus?.root ?? '' });
   if (status.textContent !== text) status.textContent = text;
+  paintGeminiStages();
 }
 
 function clearGeminiCandidateDetails(): void {
@@ -1403,22 +1512,46 @@ function clearGeminiCandidateDetails(): void {
   paintGeminiSetup();
 }
 
-async function checkGeminiSetup(notice?: MessageKey): Promise<void> {
+function applyGeminiStatus(next: GeminiSetupStatus | null) {
+  const previous = geminiStatus;
+  geminiStatus = next;
+  routeEditor.load(next, state?.config.roots ?? []);
+  if (state && previous?.root !== next?.root) paintRoots(state.config.roots);
+  // A status refresh is not a new authorization. Keep pending, masked fields
+  // only for the same route, until the first exchange or the original timeout.
+  if (!next || next.state !== 'ready' || next.listening === false || (previous?.listening && !next.listening)
+    || previous?.configPath !== next.configPath
+    || previous?.root !== next.root || previous?.issuer !== next.issuer || previous?.port !== next.port
+    || (next.paired && document.getElementById('geminiPin'))) clearGeminiCandidateDetails();
+  else paintGeminiSetup();
+}
+
+async function checkGeminiSetup(notice?: MessageKey, explicit = false): Promise<void> {
   const generation = ++geminiGeneration;
   geminiChecking = true;
   geminiNotice = notice;
-  clearGeminiCandidateDetails();
+  routeEditor.invalidate();
+  if (explicit) paintGeminiSetup();
+  else clearGeminiCandidateDetails();
   const reply = await api.getGeminiCandidateSetup().catch(() => null);
   if (generation !== geminiGeneration) return;
   geminiChecking = false;
-  geminiStatus = reply?.ok ? reply.data : null;
-  paintGeminiSetup();
+  applyGeminiStatus(reply?.ok ? reply.data : null);
+  if (explicit) routeEditor.verifyActive();
 }
 
 function syncGeminiSetup(next: AppState): void {
   const windows = next.platform?.family === 'windows';
   $('geminiCandidateSetup').hidden = !windows;
-  if (!windows) return;
+  if (!windows) {
+    if (geminiSettings) {
+      geminiGeneration++;
+      geminiSettings = '';
+      routeEditor.invalidate();
+      clearGeminiCandidateDetails();
+    }
+    return;
+  }
   // Unrelated tunnel status pushes must not clear pairing data or keep reading the disk.
   const { roots, capabilities, readOnly } = next.config;
   const settings = JSON.stringify([roots, capabilities.read, capabilities.search, capabilities.edit, readOnly]);
@@ -1427,8 +1560,24 @@ function syncGeminiSetup(next: AppState): void {
   void checkGeminiSetup();
 }
 
+$('geminiManageFolders').addEventListener('click', () => {
+  showTab('home');
+  $('rootList').scrollIntoView({ block: 'nearest' });
+});
 $('geminiClear').addEventListener('click', clearGeminiCandidateDetails);
-geminiCheckButton.addEventListener('click', () => void checkGeminiSetup());
+geminiCheckButton.addEventListener('click', () => void checkGeminiSetup(undefined, true));
+geminiDisconnectButton.addEventListener('click', async () => {
+  if (geminiDisconnectButton.disabled || geminiDisconnectButton.hidden || state?.platform?.family !== 'windows') return;
+  const generation = geminiGeneration;
+  geminiDisconnecting = true;
+  paintGeminiSetup();
+  const reply = await api.disconnectGemini().catch(() => null);
+  geminiDisconnecting = false;
+  if (generation !== geminiGeneration) return paintGeminiSetup();
+  const cancelled = reply?.ok === false && reply.error === 'GEMINI_CANCELLED';
+  await checkGeminiSetup(reply?.ok ? 'setup.geminiDisconnected'
+    : cancelled ? 'setup.geminiDisconnectCancelled' : 'setup.geminiDisconnectFailed', cancelled);
+});
 geminiPairButton.addEventListener('click', async () => {
   if (geminiPairButton.disabled || geminiStatus?.state !== 'ready' || state?.platform?.family !== 'windows') return;
   const generation = geminiGeneration;
@@ -1439,7 +1588,8 @@ geminiPairButton.addEventListener('click', async () => {
   geminiPairing = false;
   if (generation !== geminiGeneration) return paintGeminiSetup();
   if (!reply?.ok) {
-    await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled' : 'setup.geminiFailed');
+    await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
+      : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
   }
   const next = reply.data;
@@ -1454,6 +1604,7 @@ geminiPairButton.addEventListener('click', async () => {
     const label = tr('setup.geminiUrl');
     $('geminiCopyFields').replaceChildren(copyRow(label, next.mcpUrl, label, { id: 'geminiMcpUrl' }));
     $('geminiPinField').replaceChildren();
+    await checkGeminiSetup(undefined, true);
     return;
   }
   const values = [next.mcpUrl, next.clientId, next.clientSecret, next.pin];
@@ -1461,12 +1612,16 @@ geminiPairButton.addEventListener('click', async () => {
   const rows = geminiFields.map((id, index) => {
     const label = tr(names[index]!);
     return copyRow(label, values[index] ?? '', label, {
-      id, privateValue: id === 'geminiClientSecret' || id === 'geminiPin'
+      id, privateValue: id === 'geminiClientSecret' || id === 'geminiPin' || id === 'geminiClientId'
     });
   });
   $('geminiCopyFields').replaceChildren(...rows.slice(0,3));
   $('geminiPinField').replaceChildren(rows[3]!);
-  geminiClearTimer = window.setTimeout(clearGeminiCandidateDetails, 300_000);
+  geminiClearTimer = window.setTimeout(() => {
+    geminiNotice = 'setup.geminiExpired';
+    clearGeminiCandidateDetails();
+  }, 300_000);
+  await checkGeminiSetup(undefined, true);
 });
 
 $('pickBinary').addEventListener('click', async () => {

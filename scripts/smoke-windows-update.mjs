@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -19,14 +19,27 @@ import { RawMcpClient } from './mcp-http-client.mjs';
 import { coreSmokeConfig, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
 
 const repo = 'Tanaboonnnnn/Com-gu';
-const stable = '3.3.12';
-const pin = '5c4eb5c08e4a97b8859ee6f05cf4105d65db7232';
-// Public GitHub release asset digests. Never trust a latest/ redirect for the baseline.
-const stableDigest = {
-  x64: '4339a0744b22bce1f8e4d400355a8f84cf003f0352c729913fa685bbedef769b',
-  arm64: '623029b1fac49256299fc652e25c246ca62f49c74c0e4acbd1388b28181c10bf'
+// Exact GitHub release assets, never a latest/ redirect. Retain the previous
+// updater and native-dialog gates unchanged. Only the combined job uses 4.0.0.
+const legacy = {
+  stable: '3.3.12',
+  pin: '5c4eb5c08e4a97b8859ee6f05cf4105d65db7232',
+  stableDigest: {
+    x64: '4339a0744b22bce1f8e4d400355a8f84cf003f0352c729913fa685bbedef769b',
+    arm64: '623029b1fac49256299fc652e25c246ca62f49c74c0e4acbd1388b28181c10bf'
+  },
+  sourceDigest: '33b4106520f4f106ec714d3e94152cdec90afffbe44f6201ae0214848ab18202'
 };
-const sourceDigest = '33b4106520f4f106ec714d3e94152cdec90afffbe44f6201ae0214848ab18202';
+const current = {
+  stable: '4.0.0',
+  pin: 'fa664f789334d4cf447a2162d49a71ea99e15dc3',
+  stableDigest: {
+    x64: '1f090e81b9c95d592ce1f26a5a79f4673dd6cf9b8ec3acf8a8b3f69ebaa82f01',
+    arm64: '9c701f6cad5cce737ddccc70c149256ac2fa18e57b7e4fb314903aced7fc030d'
+  },
+  sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
+};
+const baseline = probe => probe === 'prepair' ? current : legacy;
 const site = 'https://github.com/' + repo + '/releases';
 const api = 'https://api.github.com/repos/' + repo + '/releases/latest';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -40,7 +53,8 @@ export async function digest(file) {
   return hash.digest('hex');
 }
 
-export async function stableUpdater() {
+export async function stableUpdater(probe) {
+  const { pin, sourceDigest } = baseline(probe);
   const src = execFileSync('git', ['show', pin + ':src/main/updater.ts']);
   required(sha(src) === sourceDigest, 'Stable updater source does not match pinned release');
   // The release module imports Node builtins plus type-only declarations.
@@ -50,7 +64,8 @@ export async function stableUpdater() {
 
 // Deliberately receives a callback: local tests can prove the full integrity
 // path with inert fixture bytes and never have permission to invoke an installer.
-export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch }) {
+export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch, probe }) {
+  const { stable } = baseline(probe);
   const target = { platform: 'win32', arch };
   const name = 'ComGu-Setup-' + arch + '.exe';
   const tag = 'v' + version;
@@ -75,6 +90,11 @@ export async function throughUpdater({ updater, arch, version, artifact, expecte
     throw new Error('Unrecognized URL in synthetic feed');
   };
   const result = await updater.checkForUpdate({ currentVersion: stable, target, fetcher });
+  if (probe === 'prepair' && version === stable) {
+    required(result.status === 'current' && result.latestVersion === stable && seen.join() === 'metadata',
+      'An equal version must not be offered by the updater');
+    return 'same-version-not-offered'; // No download, staging or launch through the updater.
+  }
   required(result.status === 'available' && result.latestVersion === version, 'Stable updater did not offer this release');
   const download = await updater.downloadUpdate({ target, version: result.latestVersion, assets: result.assets, stagingDir: stage, fetcher });
   required(download.status === 'downloaded' && download.sha256 === expected, 'Stable updater refused candidate bytes');
@@ -89,6 +109,18 @@ export async function throughUpdater({ updater, arch, version, artifact, expecte
     }
   });
   required(calls === 1, 'Verified installer was not handed off');
+  return 'updater';
+}
+
+// Version alone cannot distinguish installed builds when candidate and stable
+// metadata match. Verify the installed archive against this build's unpacked
+// output, and compare the restored archive to the exact baseline again.
+async function candidateArchiveDigest(arch) {
+  const names = arch === 'arm64' ? ['win-arm64-unpacked'] : ['win-unpacked', 'win-x64-unpacked'];
+  const dirs = (await readdir('release', { withFileTypes: true }))
+    .filter(item => item.isDirectory() && names.includes(item.name));
+  required(dirs.length === 1, 'Expected exactly one matching unpacked app');
+  return digest(path.join('release', dirs[0].name, 'resources', 'app.asar'));
 }
 
 // Diagnostic only. The clock stops before the OS counter query; do not
@@ -133,7 +165,20 @@ async function verifyProfile(phase, exe, profile, marker, previous) {
   }
 }
 
+// Keep native and pre-pair-only jobs distinct: no silent downgrade if a
+// marker, branch, or CLI argument is mistyped. The normal updater has no flag.
+export function setupProbe(args, ref) {
+  if (args.length === 0) return null;
+  if (args.length === 1 && args[0] === '--gemini-setup-qa' &&
+      ref === 'refs/heads/candidate/gemini-setup-windows-qa') return 'native';
+  if (args.length === 1 && args[0] === '--gemini-prepair-qa' &&
+      ref === 'refs/heads/candidate/gemini-combined-windows-qa') return 'prepair';
+  throw new Error('Unexpected Windows Setup QA mode or branch');
+}
+
 async function main() {
+  const probe = setupProbe(process.argv.slice(2), process.env.GITHUB_REF);
+  const { stable, pin, stableDigest } = baseline(probe);
   const { GITHUB_ACTIONS, GITHUB_REPOSITORY, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
   const arch = process.arch;
   required(process.platform === 'win32' && Object.hasOwn(stableDigest, arch) && GITHUB_ACTIONS === 'true' &&
@@ -141,7 +186,7 @@ async function main() {
   'Refusing to install outside an isolated GitHub-hosted Windows runner');
   const version = JSON.parse(await readFile('package.json', 'utf8')).version;
   required(/^\d+\.\d+\.\d+$/.test(version), 'Expected a stable target version');
-  const updater = await stableUpdater();
+  const updater = await stableUpdater(probe);
   const name = 'ComGu-Setup-' + arch + '.exe';
   const root = await mkdtemp(path.join(RUNNER_TEMP, 'comgu-upgrade-'));
   const stableFile = path.join(root, name);
@@ -170,7 +215,11 @@ async function main() {
     required(actual === wanted, 'Unexpected installed app version: ' + actual);
     console.log('Installed version:', actual);
   };
+  const combined = probe === 'prepair';
+  const candidateAsar = combined && await candidateArchiveDigest(arch);
   await install(stableFile, stable, stableDigest[arch]);
+  const baselineAsar = combined && await digest(archive);
+  required(!combined || candidateAsar !== baselineAsar, 'Expected a distinct combined candidate');
   await mkdir(workspace);
   await mkdir(path.join(profile, 'sessions'), { recursive: true });
   await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
@@ -178,23 +227,32 @@ async function main() {
   await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
   const previous = await verifyProfile('baseline', exe, profile, marker);
   await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
-  await throughUpdater({
-    updater, arch, version, artifact, expected, stage: path.join(root, 'updates', 'v' + version),
-    launch: file => install(file, version, expected)
-  });
   const rollback = async () => {
     // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
     // migrated profile as proof that downgrade is supported.
     await install(stableFile, stable, stableDigest[arch]);
+    required(!combined || await digest(archive) === baselineAsar, 'Wrong restored app archive');
     await verifyProfile('rollback', exe, backup, marker, previous);
     console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
   };
   try {
+    const mode = await throughUpdater({
+      updater, arch, version, artifact, expected, probe, stage: path.join(root, 'updates', 'v' + version),
+      launch: file => install(file, version, expected)
+    });
+    if (mode === 'same-version-not-offered') {
+      // An explicit, digest-pinned NSIS replacement is separate from Update.
+      console.log('Same version: not offered by Update. Direct installer test only.');
+      await install(artifact, version, expected);
+    }
+    required(!combined || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
     await verifyProfile('candidate', exe, profile, marker, previous);
-    console.log('PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:', expected);
-    if (process.argv.includes('--gemini-setup-qa')) {
-      const { checkGeminiSetup } = await import('./smoke-windows-gemini-setup.mjs');
-      await checkGeminiSetup({ exe, profile });
+    console.log(mode === 'updater' ? 'PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:'
+      : 'PASS direct same-version replacement and installed profile, NOT an updater upgrade; candidate:', expected);
+    if (probe) {
+      const { checkGeminiSetup, checkGeminiPrePair } = await import('./smoke-windows-gemini-setup.mjs');
+      if (probe === 'native') await checkGeminiSetup({ exe, profile });
+      else await checkGeminiPrePair({ exe, profile });
       await verifyProfile('after Gemini Setup', exe, profile, marker, previous);
     }
   } catch (error) {

@@ -102,15 +102,38 @@ export interface Root {
   name: string;
   /** Absolute host path. Never sent to the model. */
   path: string;
-  /** Persisted user authority. Missing means enabled for pre-3.3 configs. */
+  /** GPT authority. Missing means enabled for pre-3.3 configs. */
   enabled?: boolean;
+  /** Missing only on legacy roots; only the old route's one selection qualifies. */
+  gemini?: 'off' | 'read' | 'edit';
+  /** Local grant generations. Off/on between two requests cannot revive the old client. */
+  geminiGrantId?: string;
+  geminiEditId?: string;
 }
 
-// Local Setup diagnostics only. Never send the route, OAuth state, or filesystem errors here.
+// Local Setup only: a non-secret HTTPS origin and port may be shown to the trusted
+// main window. Never include OAuth credentials, raw CLI output or filesystem errors.
+export interface GeminiRouteInput {
+  selectedRoot: string;
+  issuer: string;
+  port: number;
+}
+
+export interface GeminiRouteCheck {
+  state: 'available' | 'mapped' | 'conflict' | 'not-installed' | 'not-running' |
+    'wrong-host' | 'port-busy' | 'invalid' | 'unavailable';
+  issuer?: string;
+}
+
 export interface GeminiSetupStatus {
   state: 'missing' | 'unreadable' | 'invalid' | 'workspace' | 'permissions' | 'ready' | 'restart';
   configPath: string;
   root?: string;
+  issuer?: string;
+  port?: number;
+  listening?: boolean;
+  paired?: boolean;
+  readSucceeded?: boolean;
 }
 
 export type TunnelKind = 'openai' | 'cloudflared' | 'manual';

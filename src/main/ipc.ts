@@ -12,7 +12,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { z } from 'zod';
-import { CAPABILITIES, type AppState, type Config, type GeminiSetupStatus } from '../shared/types.js';
+import { CAPABILITIES, type AppState, type Config, type GeminiRouteCheck, type GeminiRouteInput, type GeminiSetupStatus } from '../shared/types.js';
 import { applySettings, connect, disconnect, getStatus, onStatusChange } from './connection.js';
 import { getConfig, updateConfig } from './config.js';
 import { runDiagnostics } from './diagnostics.js';
@@ -229,8 +229,23 @@ function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>, author
   });
 }
 
+// Route discovery only accepts this device's own Tailscale origin. Main rechecks
+// ownership, the folder grant and port status independently before committing.
+const geminiRoute = z.object({
+  selectedRoot: z.string().max(32).regex(/^[a-z0-9][a-z0-9._-]*$/),
+  issuer: z.string().max(200).regex(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?::(?:8443|10000))?$/),
+  port: z.number().int().min(1024).max(65535)
+}).strict();
+const geminiProbe = geminiRoute.extend({
+  selectedRoot: geminiRoute.shape.selectedRoot.or(z.literal('')),
+  issuer: geminiRoute.shape.issuer.or(z.literal(''))
+});
+
 type LocalGeminiSetup = {
   status: () => Promise<GeminiSetupStatus>;
+  checkRoute?: (route: GeminiRouteInput) => Promise<GeminiRouteCheck>;
+  saveRoute?: (route: GeminiRouteInput) => Promise<GeminiSetupStatus>;
+  disconnect?: () => Promise<void>;
   begin: () => Promise<{
     mcpUrl: string;
     workspaceLabel: string;
@@ -242,7 +257,7 @@ type LocalGeminiSetup = {
 };
 let geminiCandidateSetup: LocalGeminiSetup | null = null;
 
-/** Main-process lifecycle only. The renderer cannot supply endpoints or capabilities. */
+/** Only the main process can install this lifecycle. No renderer-provided profile paths or capabilities. */
 export function setGeminiCandidateSetup(setup: LocalGeminiSetup | null): void {
   geminiCandidateSetup = setup;
 }
@@ -398,11 +413,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     return buildState();
   });
 
-  handle('roots:add', async () => {
+  async function addRoot(geminiOnly: boolean) {
+    if (geminiOnly && !geminiCandidateSetup) throw new Error('Gemini is unavailable.');
     const window = getWindow();
     if (!window) throw new Error('No window');
     const result = await dialog.showOpenDialog(window, {
-      title: 'Approve a folder for ChatGPT',
+      title: geminiOnly ? 'Approve a folder for Gemini (read and search)' : 'Approve a folder for ChatGPT',
       properties: ['openDirectory']
     });
     if (result.canceled || !result.filePaths[0]) return buildState();
@@ -412,11 +428,53 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       const real = await validateNewRoot(result.filePaths[0]!, config.roots);
       const name = uniqueRootName(real, config.roots);
       addedName = name;
-      return { ...config, roots: [...config.roots, { name, path: real, enabled: true }] };
+      // One atomic save. A Gemini-only folder is never temporarily visible to GPT.
+      const root: Config['roots'][number] = {
+        name, path: real, enabled: !geminiOnly, gemini: geminiOnly ? 'read' : 'off'
+      };
+      return { ...config, roots: [...config.roots, root] };
     });
-    logInfo(`approved folder /${addedName}`);
+    logInfo(`approved folder /${addedName} for ${geminiOnly ? 'Gemini' : 'ChatGPT'}`);
     return buildState();
-  });
+  }
+  handle('roots:add', () => addRoot(false));
+  handle('roots:addGemini', () => addRoot(true), geminiSender);
+
+  const folderMode = z.enum(['off', 'read', 'edit']);
+  const folderRequest = z.object({
+    root: z.object({
+      name: z.string().min(1).max(32), path: z.string().min(2).max(4096),
+      enabled: z.boolean().optional(), gemini: folderMode.optional(),
+      geminiGrantId: z.uuid().optional(), geminiEditId: z.uuid().optional()
+    }).strict(),
+    patch: z.object({ enabled: z.boolean().optional(), gemini: folderMode.optional() }).strict()
+  }).strict();
+
+  handle('roots:setProviders', async (payload) => {
+    const setup = geminiCandidateSetup;
+    if (!setup) throw new Error('Gemini is unavailable.');
+    const { root, patch } = folderRequest.parse(payload);
+    if (patch.enabled === undefined && patch.gemini === undefined) throw new Error('Choose a provider.');
+    // Legacy routes carried one implicit grant. Keep it only if the trusted local
+    // route still names this exact row. Never use a renderer-provided route name.
+    const legacy = root.gemini === undefined && root.enabled !== false && patch.enabled === false &&
+      patch.gemini !== 'off' && (await setup.status()).root === root.name;
+    await updateConfig(config => {
+      const live = config.roots.find(item => item.name === root.name);
+      if (!live || setup !== geminiCandidateSetup || !isDeepStrictEqual(live, root)) {
+        throw new Error('Folder permissions changed. Check the folder and try again.');
+      }
+      const enabled = patch.enabled ?? live.enabled;
+      const editable = !config.readOnly && config.capabilities.edit && config.capabilities.read;
+      if (patch.gemini === 'edit' && (live.gemini !== 'read' || !editable)) {
+        throw new Error('Enable Gemini reading and file editing permissions first.');
+      }
+      const gemini = patch.gemini ?? live.gemini ?? (legacy ? (editable ? 'edit' : 'read') : 'off');
+      return { ...config, roots: config.roots.map(item => item === live ? { ...live, enabled, gemini } : item) };
+    });
+    logInfo(`updated providers for /${root.name}`);
+    return buildState();
+  }, geminiSender);
 
   handle('roots:remove', async (payload) => {
     const { name } = z.object({ name: z.string().min(1).max(32) }).parse(payload);
@@ -438,7 +496,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       if (!config.roots.some((root) => root.name === name)) throw new Error(`/${name} is not an approved folder`);
       return {
         ...config,
-        roots: config.roots.map((root) => (root.name === name ? { ...root, enabled } : root))
+        roots: config.roots.map((root) => (root.name === name ? { ...root, enabled,
+          ...(geminiCandidateSetup && root.gemini === undefined ? { gemini: 'off' as const } : {}) } : root))
       };
     });
     logInfo(`${enabled ? 'enabled' : 'disabled'} folder /${name}`);
@@ -459,7 +518,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       }
       return {
         ...config,
-        roots: config.roots.map((r) => (r.name === name ? { ...r, name: newName } : r))
+        roots: config.roots.map((r) => (r.name === name ? { ...r, name: newName,
+          ...(geminiCandidateSetup && r.gemini === undefined && name !== newName ? { gemini: 'off' as const } : {}) } : r))
       };
     });
     renameWorkspaceRoot(name, newName);
@@ -535,11 +595,37 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     try { return await geminiCandidateSetup?.status() ?? null; }
     catch { throw new Error('GEMINI_STATUS_FAILED'); }
   }, geminiSender);
+  handle('gemini-candidate:check-route', async payload => {
+    const route = geminiProbe.safeParse(payload);
+    if (!route.success) return { state: 'invalid' };
+    try { return await geminiCandidateSetup?.checkRoute?.(route.data) ?? { state: 'unavailable' }; }
+    catch { return { state: 'unavailable' }; }
+  }, geminiSender);
+  handle('gemini-candidate:save-route', async payload => {
+    const route = geminiRoute.safeParse(payload);
+    if (!route.success) throw new Error('GEMINI_ROUTE_INVALID');
+    if (!geminiCandidateSetup?.saveRoute) throw new Error('GEMINI_ROUTE_FAILED');
+    try { return await geminiCandidateSetup.saveRoute(route.data); }
+    catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      throw new Error(['GEMINI_ROUTE_INVALID', 'GEMINI_ROUTE_NOT_READY', 'GEMINI_CANCELLED'].includes(code)
+        ? code : 'GEMINI_ROUTE_FAILED');
+    }
+  }, geminiSender);
+  handle('gemini-candidate:disconnect', async payload => {
+    if (payload !== undefined || !geminiCandidateSetup?.disconnect) throw new Error('GEMINI_DISCONNECT_FAILED');
+    try { await geminiCandidateSetup.disconnect(); }
+    catch (error) {
+      throw new Error(error instanceof Error && error.message === 'GEMINI_CANCELLED'
+        ? 'GEMINI_CANCELLED' : 'GEMINI_DISCONNECT_FAILED');
+    }
+  }, geminiSender);
   handle('gemini-candidate:begin', async () => {
     if (!geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
     try { return await geminiCandidateSetup.begin(); }
     catch (error) {
       // Filesystem, OAuth and listener errors may contain private details.
+      if (error instanceof Error && error.message === 'GEMINI_ROUTE_NOT_READY') throw new Error(error.message);
       throw new Error(error instanceof Error && error.message === 'Gemini connection was not approved'
         ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
     }

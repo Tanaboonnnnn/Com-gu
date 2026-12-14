@@ -325,7 +325,7 @@ async function connectImpl(): Promise<void> {
   // A root is required by the capabilities that actually cross the filesystem boundary,
   // not by the mere presence or absence of Desktop. Otherwise enabling screen/clipboard
   // could accidentally waive the root needed by Core's file or command semantics.
-  if (config.roots.length === 0 && requiresApprovedFilesystemRoot(config)) {
+  if (!config.roots.some(root => root.enabled !== false) && requiresApprovedFilesystemRoot(config)) {
     await candidateDesktopDriver?.dispose().catch(() => undefined);
     candidateDesktopDriver = null;
     activeDesktopCapabilities = undefined;

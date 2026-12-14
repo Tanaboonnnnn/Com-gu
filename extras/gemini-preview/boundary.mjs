@@ -79,7 +79,7 @@ export function makeServer({verify,readFixture,resourceMetadata,otherRoute,works
           return deny();
         }
         if(workspaceGrant){
-          try{await workspaceGrant.requireTool(name);}
+          try{await workspaceGrant.requireTool(name,args.workspace);}
           catch{return deny();}
         }
         try {

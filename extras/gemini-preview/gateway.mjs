@@ -33,7 +33,9 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
  const pairing=await createPairing({issuer,db,acceptRedirect:googleCallback,pinStyle});
  const resource=issuer+'/mcp';
  const consentText=workspaceGrant?.root?.name
-   ? '<h1>Connect Gemini to your approved ComGu workspace</h1><p>Workspace: <strong>'+escape(workspaceGrant.root.name)+'</strong></p><p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>'
+   ? '<h1>Connect Gemini to your approved ComGu workspace</h1><p>Workspace: <strong>'+escape(workspaceGrant.root.name)+'</strong></p>'+
+     (workspaceGrant.levels ? '<p>Maximum access: '+escape(workspaceGrant.levels)+'</p>' : '')+
+     '<p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>'
    : workspaceCore
    ? '<h1>Connect the isolated ComGu test workspace</h1><p>Gemini can use enabled text reading, file search and patch tools in the test workspace only. It does not grant access to your other folders or control of your computer.</p>'
    : '<h1>Connect your ComGu test fixture</h1><p>This grants read-only access to one synthetic fixture.</p>';

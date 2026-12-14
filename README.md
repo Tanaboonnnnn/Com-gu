@@ -94,16 +94,16 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 ### Gemini (Windows)
 
-เปิด **ComGu → ตั้งค่า (Setup) → เชื่อม Gemini (Connect Gemini)** บนแอป Windows ไม่ใช่ CLI ในรุ่นที่มีปุ่ม **ตรวจอีกครั้ง (Check again)** การ์ดนี้อยู่เหนือขั้นตอนตั้งค่า ChatGPT และบอกตำแหน่งไฟล์ของโปรไฟล์ที่ใช้อยู่
+เริ่มที่ **หน้าหลัก → โฟลเดอร์** แล้วไปที่ **ตั้งค่า → เชื่อม Gemini** ใน ComGu บน Windows ถ้ารุ่นที่ติดตั้งไม่มีแบบฟอร์มตรวจ Tailscale ให้ดู[คู่มือโปรไฟล์เก่าและวิธีเชื่อม](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ไม่ต้องคัดลอกข้อมูลจากเครื่องอื่น
 
-**ถ้าใช้ตัวติดตั้ง v4.0.0 แล้วหาเมนูไม่เจอ:** รุ่นนั้นซ่อนเมนูเมื่อเปิดแอปแล้วอ่านไฟล์ไม่ได้หรือรูปแบบไม่ถูกต้อง หลังแก้ไฟล์ให้เลือก **Quit** จากถาดระบบแล้วเปิดใหม่ การปิดหน้าต่างอย่างเดียวอาจยังไม่ออกจากแอป
+1. สร้างโฟลเดอร์ทดลองเล็ก ๆ ใส่ไฟล์ `hello.txt` หนึ่งบรรทัดที่ไม่เป็นความลับ กด **+ Gemini** เพื่อเพิ่มโฟลเดอร์นี้แบบอ่าน/ค้น หรือกด **ใช้ทั้งคู่** ในแถวโฟลเดอร์ GPT ที่มีอยู่แล้ว อย่าเพิ่งเปิด **ให้ Gemini แก้ไฟล์** การเปิด Shell ของ GPT ไม่ได้ให้ Shell กับ Gemini
+2. ใน Setup เลือกโฟลเดอร์ ตรวจ **Tailscale** และบันทึกในเครื่อง ไม่ต้องสร้าง JSON เอง ตรวจว่า HTTPS สำหรับ Gemini ชี้ไปยังพอร์ตในเครื่องที่ถูกต้อง ถ้าแจ้งว่าพอร์ตว่างแปลว่ายังไม่มีเส้นทาง ไม่ใช่เชื่อมต่อสำเร็จ แอปไม่เปิด [Funnel สาธารณะ](https://tailscale.com/docs/features/tailscale-funnel) ให้อัตโนมัติ อย่าใช้เส้นทางของ GPT หรือ Desktop แทน
+3. กด **เชื่อม Gemini** ตรวจทุกโฟลเดอร์ สิทธิ์ และปลายทางในหน้าต่าง Windows ถ้าไม่ตรงให้กดยกเลิก ถ้าตรงและยินยอมจึงกด **Allow Gemini** กด **ตรวจอีกครั้ง** ถ้ายังไม่มีเส้นทาง ให้เจ้าของตรวจและอนุญาตก่อนทำตามคำแนะนำ PowerShell บนจอเท่านั้น แล้วตรวจอีกครั้ง หยุด Funnel ที่เปิดเองด้วย Ctrl+C ก่อนปิดแอปหรือตัดการเชื่อมต่อ
+4. ใน [Gemini บนเว็บ](https://gemini.google.com/apps) เลือก **Connected Apps → Custom apps** ใส่ **MCP URL** ของ ComGu แล้วเปิด **Advanced features → Show more** เพื่อใส่ **Client ID** กับ **Client Secret** ส่วน **Pairing code** ใช้ครั้งเดียวภายใน 5 นาทีที่หน้าอนุญาตของ ComGu เท่านั้น ห้ามใส่ค่าเหล่านี้ในแชต ถ้าใช้คู่เดิมได้ ไม่ต้องลงทะเบียนใหม่
+5. พิมพ์ `@` เลือกแอป ComGu แล้วขอให้อ่าน `hello.txt` โดยไม่เฉลยเนื้อหา เทียบคำตอบกับไฟล์จริงและดู **Activity** ว่าคำขอ `read` สำเร็จ การมี URL หรือเห็นแค่รายการเครื่องมือยังไม่พอ
+6. เมื่ออ่านไฟล์แรกผ่านแล้ว ค่อยเปิดโฟลเดอร์เพิ่มเติมทีละอันและยืนยันขอบเขตใหม่ ระบุชื่อโฟลเดอร์ทุกครั้งเมื่อมีหลายโฟลเดอร์ การแก้ไฟล์ต้องอนุญาตเพิ่ม หยุดใช้ด้วย **Disconnect Gemini** และยกเลิกการเชื่อมใน Gemini ด้วย ไม่ใช่แค่ซ่อนข้อมูลจับคู่
 
-1. ที่ **หน้าหลัก → โฟลเดอร์** เลือกเฉพาะโฟลเดอร์ที่ต้องการให้เข้าถึง เปิดสวิตช์ไว้ และอนุญาตอ่านไฟล์หรือค้นหาตามที่ต้องใช้ ถ้าเห็น `/projects` ให้ใส่ `projects` โดยไม่ใส่ `/`
-2. ต้องมี **HTTPS ของ Tailscale ที่ได้รับอนุญาตสำหรับ Gemini โดยเฉพาะอยู่แล้ว** และทราบพอร์ตปลายทางในเครื่อง ถ้ายังไม่มี ให้หยุดตรงนี้ ไม่ใช้ URL ของ Core หรือ Desktop แทน แอปไม่สร้างหรือแก้ tunnel ให้
-3. สร้าง `gemini-route.json` ที่ตำแหน่งบนการ์ด ไม่ใช่ข้าง `ComGu.exe` โดยปกติอยู่ใน `%APPDATA%\ComGu` แต่เครื่องที่อัปเกรดอาจใช้ `%APPDATA%\chat-on-steroids` ดู[วิธีตรวจโปรไฟล์และตัวอย่าง JSON](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ก่อนบันทึก ไม่ต้องสร้างทั้งสองที่
-4. กด **ตรวจอีกครั้ง** ถ้ามีปุ่มนี้ เมื่อผ่านการตรวจในเครื่อง ให้กด **เชื่อม Gemini** ตรวจโฟลเดอร์และโดเมนในหน้าต่างยืนยัน แล้วจึงกด **Allow Gemini** เฉพาะเมื่อข้อมูลตรงกัน
-5. ครั้งแรกเพิ่ม **Custom app** ใน Gemini ด้วย MCP URL และข้อมูล Client ที่ ComGu แสดงตามที่ Gemini ขอ ใช้ **รหัสจับคู่** เฉพาะหน้าอนุญาตของ ComGu ไม่ใช่ Client Secret และไม่ส่งค่าเหล่านี้ในแชต ถ้าแอปแจ้งว่าใช้การจับคู่เดิมได้ ให้เลือก Custom app เดิมแล้วรีเฟรชรายการเครื่องมือ
-6. ทดสอบด้วยไฟล์ข้อความที่ไม่มีข้อมูลลับในโฟลเดอร์นั้น เช่น ขอให้ Gemini อ่าน `hello.txt` แล้วเทียบคำตอบกับไฟล์จริง การตรวจในเครื่องผ่านหรือเห็นรายการเครื่องมือยังไม่ยืนยันว่า Gemini เข้ามาอ่านไฟล์ได้
+หากไม่พบ Custom apps ให้ตรวจ[เงื่อนไขของ Google](https://support.google.com/gemini/answer/17209137?hl=en) ก่อนเปลี่ยนการตั้งค่าเครื่อง ดู[วิธีแยกปัญหาที่ HTTPS, OAuth และการอ่านไฟล์](extras/gemini-preview/README.md#check-which-step-was-reached) และ[เกณฑ์ทดสอบรุ่นรวม](docs/gemini-windows-acceptance.md)
 
 ## MCP surfaces
 
@@ -111,7 +111,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 | --- | --- | --- |
 | **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
-| **Gemini (Windows)** | โฟลเดอร์เดียวที่ยืนยันในเครื่อง ตามสิทธิ์ที่เปิดไว้ ไม่มี shell, รูปภาพ หรือ Desktop | `read`, `find`, `files_patch_v1` |
+| **Gemini (Windows)** | เลือกทีละโฟลเดอร์จากชุดที่อนุญาต แยกสิทธิ์อ่าน/แก้ไข ไม่มี shell, รูปภาพ หรือ Desktop | `read`, `find`, `files_patch_v1` |
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 
@@ -125,12 +125,12 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 ComGu ไม่ใช่ VM เต็มรูปแบบ สิทธิ์พื้นฐานยังเป็นสิทธิ์ของ user account ที่รันโปรแกรม แต่ใน active Run ระบบใช้ WorkspaceScope เป็น authority ของ file tools และใช้ OS process sandbox สำหรับ Run-scoped commands บน Windows
 
-- File operations ถูกจำกัดด้วย approved roots ที่เปิด ON อยู่และ canonical path checks; root ที่ OFF ใช้ไม่ได้ทั้ง virtual และ native path
+- File tools เข้าถึงได้เฉพาะโฟลเดอร์ที่อนุญาตให้ connector นั้นและผ่านการตรวจ canonical path การปิดโฟลเดอร์ของ GPT ไม่ได้ปิดสิทธิ์ Gemini ที่อนุญาตแยกไว้ (และกลับกัน)
 - ใน active Run บน Windows, terminal process และ descendants ถูกจำกัดด้วย MXC ProcessContainer ให้อยู่ใน effective WorkspaceScope ถ้า backend/host preparation ยังยืนยันไม่ได้ Run-scoped command จะ fail closed
 - **คำสั่ง shell ปกติของ ChatGPT ใช้สิทธิ์บัญชีที่รัน ComGu** จึงเข้าถึงไฟล์นอกโฟลเดอร์ที่อนุญาตได้ แม้หน้า Setup จะแสดงว่า Sandbox พร้อมใช้งาน ระบบปฏิบัติการจำกัดขอบเขต WorkspaceScope เฉพาะคำสั่งที่ผูกกับ Run เท่านั้น
 - Desktop control เป็นสิทธิ์ระดับ desktop/session และไม่ได้ถูกจำกัดด้วย project folder; capability ที่ expose ขึ้นกับ host adapter และ permission ปัจจุบัน
 - MCP server รับการเชื่อมต่อบน loopback ส่วนการเข้าถึงจากภายนอกผ่าน tunnel ที่ตั้งค่าไว้เท่านั้น
-- Secrets ใช้ Electron `safeStorage` / OS credential backend
+- ข้อมูลลับที่จัดเก็บด้วย Electron ใช้ `safeStorage` / OS credential backend ส่วนข้อมูลจับคู่ Gemini เก็บแยกจากไฟล์ตั้งค่าในโปรไฟล์ของเครื่อง อย่าแชร์โฟลเดอร์โปรไฟล์
 - Read-only mode เป็น kill switch สำหรับ mutation หลัก เช่น file write, command execution และ desktop input
 
 อย่า approve ทั้ง drive หรือ home/profile ทั้งก้อนถ้าไม่จำเป็น และควรใช้กับงานที่มี backup หรือ version control

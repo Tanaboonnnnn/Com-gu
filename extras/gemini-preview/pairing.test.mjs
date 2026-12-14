@@ -113,3 +113,29 @@ test('incomplete persisted expiry is not permission to overwrite a client', asyn
   await assert.rejects(pairing.arm({manual:true}));
   assert.ok((await readFile(db,'utf8')) === state);
 });
+
+test('a five-minute desktop code expires on the boundary; retry consumes only the new code once', async t => {
+  const { createPairing } = await import('./pairing.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'comgu-desktop-expiry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const issuer = 'https://desktop.example.test', redirect = 'https://client.example.test/callback';
+  const options = { db: join(dir, 'pairing.json'), issuer, redirect, pinStyle: 'grouped' };
+  const pairing = await createPairing(options);
+  const first = await pairing.arm({ manual: true });
+  const fields = {
+    client: first.client, redirect, state: 'desktop-qa', resource: issuer + '/mcp',
+    method: 'S256', challenge: createHash('sha256').update(randomBytes(32)).digest('base64url')
+  };
+  now += 299_999;
+  assert.equal((await pairing.inspectAuthorization(fields)).windowActive, true);
+  now++;
+  const restarted = await createPairing(options);
+  assert.equal((await restarted.inspectAuthorization(fields)).windowActive, false);
+  await assert.rejects(restarted.authorize(fields, first.pin));
+  const fresh = await restarted.arm({ manual: true });
+  const request = { ...fields, client: fresh.client };
+  assert.ok(await restarted.authorize(request, fresh.pin));
+  await assert.rejects(restarted.authorize(request, fresh.pin));
+});

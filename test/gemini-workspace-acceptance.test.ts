@@ -10,7 +10,7 @@ import path from 'node:path';
 import {coreSmokeConfig} from '../scripts/smoke-packaged-core.mjs';
 // @ts-expect-error Standalone JavaScript harness.
 import {createLocalSession} from '../extras/gemini-preview/local-session.mjs';
-import {initConfigPath,loadConfig} from '../src/main/config.js';
+import {initConfigPath,loadConfig,updateConfig} from '../src/main/config.js';
 import {startGeminiConnection} from '../src/main/gemini-connection.js';
 
 const executable=process.env.COMGU_TEST_PACKAGED_EXE;
@@ -36,7 +36,10 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
  let connection:Awaited<ReturnType<typeof startGeminiConnection>>|undefined;
  try{
   await mkdir(root); await mkdir(profile);
+  // This case exercises an explicit Gemini edit grant, not an inherited GPT permission.
   await writeFile(path.join(profile,'config.json'),JSON.stringify(coreSmokeConfig(root,true)));
+  initConfigPath(profile);await loadConfig();
+  await updateConfig(config=>({...config,roots:config.roots.map(r=>({...r,gemini:'edit' as const}))}));
   await writeFile(path.join(root,'note.txt'),'before candidate check');
   await writeFile(path.join(root,'pixel.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
   await writeFile(path.join(dir,'outside.txt'),'external fixture not exposed');
@@ -67,18 +70,18 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   const consent=await fetch(base+'/authorize?'+new URLSearchParams(values));
   expect(consent.status).toBe(200);
   const consentHtml=await consent.text();
-  expect(consentHtml).toContain('Workspace: <strong>fixture</strong>');
+  expect(consentHtml.includes('Workspace: <strong>fixture</strong>')).toBe(true);
   const confirmation=consentHtml.match(/name="confirmation" value="([^"]+)"/)?.[1];
   expect(confirmation).toBeTruthy();
   const rejected=await post('/authorize',new URLSearchParams({...values,pin:secret,confirmation:confirmation!}));
   expect(rejected.status).toBe(400);
-  expect(await rejected.text()).toContain('Pairing code, not the Client Secret');
+  expect((await rejected.text()).includes('Pairing code, not the Client Secret')).toBe(true);
   const approved=await post('/authorize',new URLSearchParams({...values,pin:pin.toLowerCase().replaceAll('-',' '),confirmation:confirmation!}));
   expect(approved.status).toBe(200);
   const href=(await approved.text()).match(/id="continue" href="([^"]+)"/)?.[1]?.replaceAll('&amp;','&');
   const callback=new URL(href!);
   expect(callback.origin+callback.pathname).toBe(redirect);
-  expect(callback.searchParams.get('state')).toBe(state);
+  expect(callback.searchParams.get('state')===state).toBe(true);
   const exchange=await post('/token',new URLSearchParams({grant_type:'authorization_code',client_id:client,client_secret:secret,redirect_uri:redirect,code:callback.searchParams.get('code')!,code_verifier:verifier}));
   expect(exchange.status).toBe(200);
   const {access_token:token}=await exchange.json();
@@ -110,7 +113,11 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   if(connection){
    await connection.close();
    connection=await startGeminiConnection({issuer,port,profileDirectory:profile,selectedRoot:'fixture'});
-   expect(await connection.begin()).toEqual({mcpUrl:issuer+'/mcp',workspaceLabel:'fixture',reused:true});
+   const reused=await connection.begin();
+   expect(Object.keys(reused).sort()).toEqual(['mcpUrl','reused','workspaceLabel']);
+   expect(reused.reused).toBe(true);
+   expect(reused.mcpUrl).toBe(issuer+'/mcp');
+   expect(reused.workspaceLabel).toBe('fixture');
    expect((await rpc('tools/list',{},token)).status).toBe(200);
   }
   await connection.revoke();

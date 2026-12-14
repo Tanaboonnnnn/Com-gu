@@ -3,7 +3,7 @@ name: ComGu Windows Gemini Setup QA
 # Explicitly marked candidate pushes only. No tag, deployment, installer upload or release.
 on:
   push:
-    branches: ['candidate/gemini-setup-windows-qa']
+    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa']
 
 permissions:
   contents: read
@@ -14,8 +14,11 @@ concurrency:
 
 jobs:
   windows:
-    if: github.repository == 'Tanaboonnnnn/Com-gu' && contains(github.event.head_commit.message, '[gemini-native-qa]')
-    name: Gemini Setup Windows ${{ matrix.arch }}
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      ((github.ref == 'refs/heads/candidate/gemini-setup-windows-qa' && contains(github.event.head_commit.message, '[gemini-native-qa]')) ||
+       (github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' && contains(github.event.head_commit.message, '[gemini-combined-qa]')))
+    name: Gemini Setup Windows ${{ matrix.arch }} (${{ github.ref_name == 'candidate/gemini-combined-windows-qa' && 'pre-pair only, manual pending' || 'native dialog' }})
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +35,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 0 # pinned v3.3.12 updater source
+          fetch-depth: 0 # pinned 3.3.12 and 4.0.0 updater sources
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -72,9 +75,34 @@ jobs:
           }
       - name: Open Setup on the installed candidate, exercise local OAuth and verify rollback
         id: installed
+        if: github.ref == 'refs/heads/candidate/gemini-setup-windows-qa'
         run: node scripts/smoke-windows-update.mjs --gemini-setup-qa
+      # Independent from the original native dialog job. Do not retry a blind
+      # consent click or represent a screenshot/loopback pass as installed OAuth.
+      - name: Check installed onboarding and rollback, stop before native consent
+        id: prepair
+        if: github.ref == 'refs/heads/candidate/gemini-combined-windows-qa'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'ComGu-Setup-${{ matrix.arch }}.exe'
+          $file = Join-Path 'release' $name
+          $before = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/smoke-windows-update.mjs --gemini-prepair-qa
+          if ($LASTEXITCODE -ne 0) { throw 'Installed pre-pair or rollback checks failed' }
+          $after = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($before -cne $after) { throw 'Candidate bytes changed during QA' }
+          $note = 'PENDING: human Windows cancel, approval, restart, revoke and live Gemini Web read. NOT release sign-off.'
+          Write-Host "::warning::$note"
+          "### Pre-pair only: $name" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA / SHA-256: $after" >> $env:GITHUB_STEP_SUMMARY
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          $test = if ($version -eq '4.0.0') { 'Direct same-version replacement only. Updater upgrade NOT tested.' } else { 'Synthetic updater feed and silent NSIS handoff.' }
+          "4.0.0 to $version and rollback: $test" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          $note >> $env:GITHUB_STEP_SUMMARY
       - name: Save pre-pair screenshots of disposable profiles only
-        if: ${{ !cancelled() && steps.installed.outcome != 'skipped' }}
+        if: ${{ !cancelled() && (steps.installed.outcome != 'skipped' || steps.prepair.outcome != 'skipped') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gemini-setup-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}

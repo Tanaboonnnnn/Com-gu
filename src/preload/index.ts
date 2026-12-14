@@ -7,7 +7,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, Capabilities, Config, Diagnosis, GeminiSetupStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
+import type { AppState, Capabilities, Config, Diagnosis, GeminiRouteCheck, GeminiRouteInput, GeminiSetupStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; errorCode?: string };
 
@@ -45,6 +45,10 @@ const api = {
   installUpdate: () => call<UpdateUiState>('update:install'),
   saveSettings: (patch: SettingsPatch, base: SettingsPatch) => call<AppState>('settings:save', { patch, base }),
   addRoot: () => call<AppState>('roots:add'),
+  addGeminiRoot: () => call<AppState>('roots:addGemini'),
+  setRootProviders: (
+    root: Config['roots'][number], patch: { enabled?: boolean; gemini?: 'off' | 'read' | 'edit' }
+  ) => call<AppState>('roots:setProviders', { root, patch }),
   removeRoot: (name: string) => call<AppState>('roots:remove', { name }),
   renameRoot: (name: string, newName: string) => call<AppState>('roots:rename', { name, newName }),
   setRootEnabled: (name: string, enabled: boolean) => call<AppState>('roots:setEnabled', { name, enabled }),
@@ -61,6 +65,9 @@ const api = {
   writeClipboard: (text: string) => call<boolean>('clipboard:write', { text }),
   openLink: (url: string) => call<boolean>('link:open', { url }),
   getGeminiCandidateSetup: () => call<GeminiSetupStatus | null>('gemini-candidate:status'),
+  checkGeminiRoute: (route: GeminiRouteInput) => call<GeminiRouteCheck>('gemini-candidate:check-route', route),
+  saveGeminiRoute: (route: GeminiRouteInput) => call<GeminiSetupStatus>('gemini-candidate:save-route', route),
+  disconnectGemini: () => call<void>('gemini-candidate:disconnect'),
   beginGeminiCandidateSetup: () => call<{
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
   }>('gemini-candidate:begin'),

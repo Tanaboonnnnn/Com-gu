@@ -5,8 +5,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { defaultConfig, getConfig, initConfigPath, saveConfig } from '../src/main/config.js';
-import { createGeminiWorkspaceCore, startGeminiConnection } from '../src/main/gemini-connection.js';
+import { defaultConfig, getConfig, initConfigPath, loadConfig, saveConfig, updateConfig } from '../src/main/config.js';
+import { createGeminiWorkspaceCore, geminiPairingPath, startGeminiConnection } from '../src/main/gemini-connection.js';
 import { loadGeminiSetup } from '../src/main/gemini-setup.js';
 import { lastRequestAt, startMcpServer } from '../src/main/mcp/server.js';
 // @ts-expect-error Standalone JavaScript gateway used by the Windows desktop app.
@@ -21,11 +21,12 @@ const fixtureStart: typeof startGeminiConnection = async options => {
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   try {
     const gateway = await startDesktopCandidate({
-      ...workspace, issuer: options.issuer, workspaceLabel: options.selectedRoot,
-      listenPort: options.port, db: path.join(options.profileDirectory, 'fixture-pairing.json')
+      ...workspace, issuer: options.issuer, workspaceLabel: workspace.workspaceGrant.root.name,
+      listenPort: options.port,
+      db: geminiPairingPath(options.profileDirectory, options.issuer, workspace.workspaceGrant.storageKey)
     });
     return {
-      begin: gateway.begin, revoke: gateway.revoke,
+      begin: gateway.begin, revoke: gateway.revoke, status: gateway.status,
       async close() {
         try { await gateway.close(); } finally { await workspace.close(); }
       }
@@ -51,21 +52,22 @@ const toolNames = (tools: { name: string }[]) => tools.map(tool => tool.name);
 
 // Neither the issuer nor the callback is contacted. Read the consent form and
 // complete the PKCE round trip exclusively against the local test listener.
-async function consent(base: string, pair: { clientId: string; clientSecret: string; pin: string }) {
+async function consent(base: string, pair: { clientId: string; clientSecret: string; pin: string },
+  origin = issuer, expectedWorkspace = 'projects') {
   const verifier = randomBytes(32).toString('base64url');
   const fields = {
     client_id: pair.clientId, response_type: 'code', redirect_uri: redirect,
-    resource: issuer + '/mcp', state: randomBytes(32).toString('base64url'),
+    resource: origin + '/mcp', state: randomBytes(32).toString('base64url'),
     code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url')
   };
   const form = await fetch(base + '/authorize?' + new URLSearchParams(fields), { redirect: 'error' });
   expect(form.status).toBe(200);
   const html = await form.text();
-  expect(html.includes('Workspace: <strong>projects</strong>')).toBe(true);
+  expect(html.includes('Workspace: <strong>' + expectedWorkspace + '</strong>')).toBe(true);
   const confirmation = html.match(/name="confirmation" value="([^"]+)"/)?.[1];
   if (!confirmation) throw new Error('Missing local consent field');
   const approval = await fetch(base + '/authorize', {
-    method: 'POST', redirect: 'error', headers: { Origin: issuer },
+    method: 'POST', redirect: 'error', headers: { Origin: origin },
     body: new URLSearchParams({ ...fields, confirmation, pin: pair.pin })
   });
   expect(approval.status).toBe(200);
@@ -157,5 +159,101 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
       await primary?.stop();
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+  }
+});
+
+// Each Windows profile owns a different root and OAuth state. The app's config
+// is process-wide, so close each real loopback gateway before switching profiles.
+// This is not a Windows consent click or a live Gemini Web session.
+test('same alias, two profiles: isolate first reads, multi-folder grants, restart and revoke', async () => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'comgu-profiles-')));
+  const makeProfile = async (id: string, multi: boolean) => {
+    const profileDirectory = path.join(dir, id);
+    initConfigPath(profileDirectory);
+    const roots = [
+      { name: 'projects', path: path.join(profileDirectory, 'work'), enabled: true, gemini: 'read' as const },
+      { name: 'other', path: path.join(profileDirectory, 'other'), enabled: true, gemini: 'off' as const }
+    ];
+    if (multi) roots.push({ name: 'extra', path: path.join(profileDirectory, 'extra'), enabled: false, gemini: 'read' });
+    for (const root of roots) {
+      await mkdir(root.path, { recursive: true });
+      await writeFile(path.join(root.path, 'note.txt'), 'marker-' + id + '-' + root.name);
+    }
+    await saveConfig({ ...defaultConfig(), roots });
+    return { profileDirectory, issuer: 'https://' + id + '.tailnet.ts.net:8443', selectedRoot: 'projects' };
+  };
+  const open = async (profile: Awaited<ReturnType<typeof makeProfile>>) => {
+    initConfigPath(profile.profileDirectory);
+    await loadConfig();
+    const port = await loopbackPort();
+    const connection = await fixtureStart({ ...profile, port });
+    const base = 'http://127.0.0.1:' + port;
+    const rpc = (token: string, method: string, params: object = {}) => fetch(base + '/mcp', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5_000),
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+    });
+    async function read(token: string, workspace?: string) {
+      const response = await rpc(token, 'tools/call', {
+        name: 'read', arguments: { workspace, paths: ['note.txt'] }
+      });
+      expect(response.status).toBe(200);
+      const { result, error } = await response.json();
+      if (error?.code === -32602 || result?.isError === true) return null;
+      expect(Array.isArray(result?.content)).toBe(true);
+      return JSON.stringify(result.content);
+    }
+    return { ...connection, base, rpc, read };
+  };
+  try {
+    const a = await makeProfile('first', false);
+    const b = await makeProfile('second', true);
+    let tokenA: string, tokenB: string;
+    const first = await open(a);
+    try {
+      const pair = await first.begin();
+      expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false });
+      tokenA = await consent(first.base, pair, a.issuer);
+      const listed = await (await first.rpc(tokenA, 'tools/list')).json();
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'find']);
+      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect(await first.read(tokenA)).toContain('marker-first-projects');
+      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: true });
+    } finally { await first.close(); }
+
+    const second = await open(b);
+    try {
+      expect((await second.rpc(tokenA, 'tools/list')).status).toBe(401);
+      const pair = await second.begin();
+      expect(pair.workspaceLabel).toBe('projects, extra');
+      tokenB = await consent(second.base, pair, b.issuer, 'projects, extra');
+      expect(await second.read(tokenB)).toBeNull();
+      expect(await second.read(tokenB, 'other')).toBeNull();
+      expect(await second.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect(await second.read(tokenB, 'projects')).toContain('marker-second-projects');
+      expect(await second.read(tokenB, 'extra')).toContain('marker-second-extra');
+
+      await updateConfig(config => ({ ...config, roots: config.roots.map(
+        root => root.name === 'extra' ? { ...root, gemini: 'off' as const } : root
+      ) }));
+      // Same active client; no new tools/list between disabling and reading.
+      expect(await second.read(tokenB, 'extra')).toBeNull();
+      expect(await second.read(tokenB, 'projects')).toContain('marker-second-projects');
+      await second.revoke();
+      expect(await second.status?.()).toEqual({ paired: false, readSucceeded: false });
+      expect((await second.rpc(tokenB, 'tools/list')).status).toBe(401);
+    } finally { await second.close(); }
+
+    const restarted = await open(a);
+    try {
+      const pair = await restarted.begin();
+      expect(pair.reused).toBe(true);
+      expect(Object.keys(pair).sort()).toEqual(['mcpUrl', 'reused', 'workspaceLabel']);
+      expect(await restarted.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect((await restarted.rpc(tokenB, 'tools/list')).status).toBe(401);
+      expect(await restarted.read(tokenA)).toContain('marker-first-projects');
+    } finally { await restarted.close(); }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
