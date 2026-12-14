@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.0.0] - 2026-12-14
+
+- **Breaking:** replace Gemini `apply_patch` with `files_patch_v1`; refresh cached MCP tool definitions. ChatGPT keeps `apply_patch` and its shell.
+- **Breaking:** remove the Chrome extension and chat recording, resumption, agent and OpenRouter-based Goal/Compact controls. Leave existing local records in place. Use an explicit workspace for multi-folder changes.
+- Keep ChatGPT shell commands and scoped interactive continuations. Stop waiting for browser evidence, retain undelivered replies on interrupted writes and drain pending shell launches on shutdown.
+- Keep the Windows Gemini connector separate and opt-in. Limit edits to hash-checked single-file text patches; revalidate the approved workspace and current permissions before writing.
+- Restore native ESM CLI lookup of ripgrep and tunnel tools.
+- Reuse fresh update offers, revalidate stale ones, prevent duplicate installer launches and show more specific update errors.
+
 ## [3.3.12] - Unreleased
 
 - Restore the Linux Core connection on the next settings save after a failed Desktop reconnect. An explicit Disconnect stays disconnected.

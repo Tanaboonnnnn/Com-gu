@@ -37,6 +37,17 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     finally{rmSync(tmp,{force:true});}
   }
   function isClient(s,x){return !!s.client&&x.client===s.client.id&&(x.authMethod===undefined||x.authMethod===s.client.authMethod||(s.client.manual&&['client_secret_basic','client_secret_post'].includes(x.authMethod)))&&match(s.client.secret,digest(x.secret));}
+  // authorize() reserves the client before the code exchange. A lost exchange or an
+  // expired refresh must not lock local Setup forever. Never infer expiry from a
+  // missing field or replace a pending code/live token by starting the gateway.
+  function expiredPairing(s) {
+    if(s.paired!==true || s.pair!==undefined || !safe(s.client?.id) || !safe(s.client?.secret)) return false;
+    const now=Date.now();
+    const expired=until=>Number.isSafeInteger(until) && until>0 && until<=now;
+    if(s.code && s.tokens===undefined) return safe(s.code.hash) && safe(s.code.challenge) && expired(s.code.until);
+    return s.code===undefined && safe(s.tokens?.access) && safe(s.tokens?.refresh) &&
+      expired(s.tokens.accessUntil) && expired(s.tokens.refreshUntil);
+  }
   function newTokens(s){
     const access=opaque(),refresh=opaque(),now=Date.now();
     s.tokens={access:digest(access),accessUntil:now+ttl.access,refresh:digest(refresh),refreshUntil:now+ttl.refresh};
@@ -50,7 +61,8 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
         Number.isSafeInteger(s.tokens?.refreshUntil)&&Date.now()<s.tokens.refreshUntil;
     },
     async arm({manual=false}={}){
-      const s=load();if(s.paired)deny();
+      const s=load();
+      if((s.paired || s.code || s.tokens) && !(manual===true && expiredPairing(s))) deny();
       const pin=pinStyle==='grouped'?groupedPin():opaque(), next={...blank(),pair:{pin:pinDigest(pin),until:Date.now()+ttl.pair,tries:0}};
       if(manual){
         const client=opaque(), secret=opaque();

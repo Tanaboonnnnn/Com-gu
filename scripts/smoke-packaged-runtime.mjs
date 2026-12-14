@@ -81,19 +81,6 @@ function requiredAsar(relative) {
 for (const relative of [
   'app.asar',
   'LICENSE',
-  'extension/manifest.json',
-  'extension/background.js',
-  'extension/chatgpt-dom.js',
-  'extension/content.js',
-  'extension/fiber.js',
-  'extension/overlay.css',
-  'extension/popup.html',
-  'extension/popup.css',
-  'extension/popup.js',
-  'extension/icons/icon16.png',
-  'extension/icons/icon32.png',
-  'extension/icons/icon48.png',
-  'extension/icons/icon128.png',
   `tunnel/tunnel-client${suffix}`,
   `tunnel/cloudflared${suffix}`,
   'tunnel/VERSION',
@@ -137,9 +124,8 @@ if (targetPlatform === 'win32') {
   if (targetPlatform === 'darwin') required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/spawn-helper`);
 }
 
-const extensionManifest = JSON.parse(readFileSync(path.join(resourcesDir, 'extension', 'manifest.json'), 'utf8'));
-if (extensionManifest.version !== expectedVersion) {
-  throw new Error(`Packaged extension ${extensionManifest.version} does not match app ${expectedVersion}`);
+if (existsSync(path.join(resourcesDir, 'extension'))) {
+  throw new Error('Retired companion extension found in the packaged resources');
 }
 const tunnelVersion = readFileSync(path.join(resourcesDir, 'tunnel', 'VERSION'), 'utf8').trim();
 const rgVersion = readFileSync(path.join(resourcesDir, 'rg', 'VERSION'), 'utf8').trim();

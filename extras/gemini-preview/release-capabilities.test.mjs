@@ -6,7 +6,7 @@ import { makeServer } from './boundary.mjs';
 test('Gemini workspace exposes only verified tools even if its provider offers more', async t => {
   const token = 'a'.repeat(43);
   const invoked = [];
-  const tools = ['read','find','apply_patch','view_image','exec_command','write_stdin','computer','session','agents'];
+  const tools = ['read','find','files_patch_v1','apply_patch','view_image','exec_command','write_stdin','computer','session','agents'];
   const server = makeServer({
     verify: async value => value === token,
     workspaceCore: {

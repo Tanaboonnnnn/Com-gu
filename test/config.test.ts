@@ -212,19 +212,10 @@ describe('settings migration', () => {
     expect(loaded.tunnel.desktopTunnelId).toBe('tunnel_fedcba9876543210fedcba9876543210');
   });
 
-  /**
-   * Automatic compaction ends the chat the user is working in and opens a fresh one, and it
-   * used to start off on the grounds that this is not something to do to somebody who never
-   * asked for it. In use that reasoning turned out to be backwards: the alternative to
-   * compacting is hitting the ceiling mid-thought and losing the thread entirely, which is
-   * the worse thing to have happen to somebody who never asked for it. Since 1.8 the trigger
-   * is edge-based rather than "currently above the line", so the advisory line is safe as
-   * the default and still leaves room to finish the crossing turn and write the handoff.
-   */
-  it('starts with automatic compaction on at the advisory line', async () => {
+  it('keeps the legacy advisory threshold but does not start auto-compaction', async () => {
     await saveConfig(defaultConfig());
     const loaded = await loadConfig();
-    expect(loaded.compaction.auto).toBe(true);
+    expect(loaded.compaction.auto).toBe(false);
     expect(loaded.compaction.autoTokens).toBe(loaded.sessions.advisoryTokens);
     expect(loaded.compaction.autoTokens).toBe(400_000);
   });
@@ -255,7 +246,7 @@ describe('settings migration', () => {
       'utf8'
     );
     const loaded = await loadConfig();
-    expect(loaded.compaction.auto).toBe(true);
+    expect(loaded.compaction.auto).toBe(false);
     expect(loaded.compaction.autoTokens).toBe(400_000);
   });
 
@@ -361,7 +352,7 @@ describe('settings migration', () => {
     delete older.compaction.autoTokens;
     await saveConfig(older as ReturnType<typeof defaultConfig>);
     const loaded = await loadConfig();
-    expect(loaded.compaction.auto).toBe(true);
+    expect(loaded.compaction.auto).toBe(false);
     expect(loaded.compaction.autoTokens).toBe(400_000);
   });
 
@@ -388,8 +379,8 @@ describe('shipped defaults', () => {
   const expectedFreshCapability = (capability: Capability, platform: NodeJS.Platform): boolean =>
     platform === 'win32' || !DESKTOP_CAPABILITIES.includes(capability);
 
-  it('records sessions from first launch', () => {
-    expect(defaultConfig().sessions.record).toBe(true);
+  it('does not opt new installs into recording', () => {
+    expect(defaultConfig().sessions.record).toBe(false);
   });
 
   it('loads a genuinely missing config with every portable Core capability enabled', async () => {
@@ -399,7 +390,7 @@ describe('shipped defaults', () => {
     for (const [capability, enabled] of Object.entries(loaded.capabilities) as Array<[Capability, boolean]>) {
       expect(enabled, capability).toBe(expectedFreshCapability(capability, process.platform));
     }
-    expect(loaded.multiAgent.enabled).toBe(true);
+    expect(loaded.multiAgent.enabled).toBe(false);
   });
 
   it.each(['win32', 'darwin', 'linux'] as const)(
@@ -410,7 +401,7 @@ describe('shipped defaults', () => {
       for (const [capability, enabled] of Object.entries(config.capabilities) as Array<[Capability, boolean]>) {
         expect(enabled, `${platform}:${capability}`).toBe(expectedFreshCapability(capability, platform));
       }
-      expect(config.multiAgent.enabled).toBe(true);
+      expect(config.multiAgent.enabled).toBe(false);
       expect(config.multiAgent.maxWorkers).toBe(2);
     }
   );
@@ -440,22 +431,27 @@ describe('shipped defaults', () => {
     expect(loaded.multiAgent.enabled).toBe(false);
   });
 
-  /**
-   * The default moved after this app had already shipped with recording off. Turning it on
-   * underneath somebody who switched it off would be changing a privacy setting on their
-   * behalf, so the new default is for configs that do not have the key at all.
-   */
-  it('leaves an existing choice to record alone', async () => {
+  it.each([false, true])('preserves stored browser flags (%s) for rollback without inferring new grants', async (enabled) => {
     const config = defaultConfig();
-    await saveConfig({ ...config, sessions: { ...config.sessions, record: false } });
-    expect((await loadConfig()).sessions.record).toBe(false);
+    await saveConfig({
+      ...config,
+      readOnly: true,
+      capabilities: { ...config.capabilities, command: false },
+      sessions: { ...config.sessions, record: enabled },
+      multiAgent: { ...config.multiAgent, enabled }
+    });
+    const reloaded = await loadConfig();
+    expect(reloaded.sessions.record).toBe(enabled);
+    expect(reloaded.multiAgent.enabled).toBe(enabled);
+    expect(reloaded.readOnly).toBe(true);
+    expect(reloaded.capabilities.command).toBe(false);
   });
 
   it('applies the new default to a config written before the setting existed', async () => {
     const before = defaultConfig() as unknown as Record<string, unknown>;
     const { sessions: _dropped, ...withoutSessions } = before;
     await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(withoutSessions), 'utf8');
-    expect((await loadConfig()).sessions.record).toBe(true);
+    expect((await loadConfig()).sessions.record).toBe(false);
   });
 });
 
@@ -485,6 +481,7 @@ describe('the goal loop settings', () => {
     const objectivePrompt = 'Custom goal driver. Reply NO_REPLY once the goal is reached.';
     await saveConfig({
       ...defaultConfig(),
+      sessions: { ...defaultConfig().sessions, record: true },
       goal: {
         ...defaultConfig().goal,
         enabled: true,
@@ -561,7 +558,7 @@ describe('the goal loop settings', () => {
     const config = defaultConfig();
     await fs.writeFile(
       path.join(dir, 'config.json'),
-      JSON.stringify({ ...config, goal: { enabled: true, model: '   ', reasoning: 'low' } }),
+      JSON.stringify({ ...config, sessions: { ...config.sessions, record: true }, goal: { enabled: true, model: '   ', reasoning: 'low' } }),
       'utf8'
     );
     const loaded = await loadConfig();

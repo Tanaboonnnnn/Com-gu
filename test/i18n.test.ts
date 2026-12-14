@@ -21,10 +21,11 @@ describe('i18n', () => {
     expect(TH['setup.secureStorageUnreadable']).toBe('ปลดล็อกข้อมูลรับรองที่บันทึกไว้ไม่ได้ ไฟล์ที่เข้ารหัสเดิมจึงถูกเก็บไว้โดยไม่แก้ไข');
   });
 
-  it('keeps the no-extension workspace fallback readable in Thai', () => {
-    expect(TH['workspaceFallback.title']).toBe('ต้องเลือก Workspace');
-    expect(TH['workspaceFallback.withoutExtension']).toBe('Chat ที่ไม่มี Extension');
-    expect(TH['workspaceFallback.detail']).not.toMatch(/\?{3,}|\\u0e/);
+  it('does not bundle retired controls in either locale', () => {
+    for (const catalog of [EN, TH]) {
+      expect(Object.keys(catalog).some((key) => /^(chat|sessions|goal|compaction|workspaceFallback)\./.test(key))).toBe(false);
+      expect(Object.values(catalog).join('\n')).not.toMatch(/OpenRouter|Load unpacked/);
+    }
   });
 
   it('interpolates named values without evaluating HTML', () => {
@@ -64,19 +65,16 @@ describe('i18n', () => {
     expect(thai).toContain('Developer mode');
   });
 
-  it('covers deterministic Home, Setup, Chat and Activity copy in natural Thai', () => {
+  it('covers Home, Setup and Activity copy in natural Thai', () => {
     expect(TH['home.permissions']).toBe('สิทธิ์การเข้าถึง');
     expect(TH['home.folders']).toBe('โฟลเดอร์');
     expect(TH['setup.pickFolder']).toBe('เลือกโฟลเดอร์ที่จะแชร์');
     expect(TH['setup.addInChatgpt']).toBe('เพิ่มใน ChatGPT');
-    expect(TH['chat.sessions']).toBe('เซสชัน');
-    expect(TH['chat.timeline']).toBe('ไทม์ไลน์');
     expect(TH['activity.title']).toBe('กิจกรรม');
     expect(TH['activity.turnStarted']).toBe('เริ่มเทิร์นแล้ว');
     expect(TH['permissions.cap.command.label']).toBe('รันคำสั่ง');
     expect(TH['permissions.cap.command.detail']).toContain('WorkspaceScope');
-    expect(TH['goal.modelsShown']).toContain('แสดง');
-    expect(TH['agents.workerWorking']).toBe('{count} กำลังทำงาน');
+    expect(TH['agents.prepareWindowsSandbox']).toBe('เตรียม Windows host');
     expect(TH['tray.open']).toBe('เปิด ComGu');
     expect(TH['tray.quit']).toBe('ออกจาก ComGu');
   });
@@ -91,7 +89,6 @@ describe('i18n', () => {
       'wizFolders',
       'backgroundRunningCopy',
       'minimizeToTrayCopy',
-      'chatTitle',
       'updateTitle'
     ]);
     const untranslated: string[] = [];

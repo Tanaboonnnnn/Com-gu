@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { scanText } from '../scripts/verify-security-invariants.mjs';
 
 const root = process.cwd();
-const RUNTIME_ROOTS = ['src/main', 'src/renderer', 'extension'];
+const RUNTIME_ROOTS = ['src/main', 'src/renderer'];
 const SOURCE_EXTENSIONS = new Set(['.ts', '.js', '.html', '.json']);
 
 const PROGRAMMATIC_OR_RECOVERY_HOSTS = new Set(['api.github.com', 'github.com', 'openrouter.ai']);

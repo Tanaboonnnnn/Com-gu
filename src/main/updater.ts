@@ -136,26 +136,44 @@ export async function checkForUpdate(options: {
   fetcher?: Fetcher;
 }): Promise<UpdateCheckResult> {
   const fetcher = options.fetcher ?? fetch;
+  const signal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
+  const fail = (message: string): UpdateCheckResult => ({ status: 'error', currentVersion: options.currentVersion, message });
+  const invalidMetadata = 'GitHub returned invalid release metadata. Try again later.';
+  let received = false;
   try {
     const response = await fetcher(RELEASE_API, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ComGu-Updater' },
-      signal: AbortSignal.timeout(METADATA_TIMEOUT_MS)
+      signal
     });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      const status = response.status;
+      const prefix = 'GitHub HTTP ' + status + ': ';
+      if (status === 429 || (status === 403 && response.headers.get('x-ratelimit-remaining') === '0')) {
+        return fail(prefix + 'update check rate limit reached. Try again later.');
+      }
+      if (status === 404) return fail(prefix + 'no accessible stable release was found.');
+      return fail(prefix + 'could not check for updates. Try again later.');
+    }
+    received = true;
     const release = JSON.parse(await responseText(response, MAX_RELEASE_BYTES, 'Release metadata')) as GitHubRelease;
-    if (release.draft === true || release.prerelease === true) throw new Error('unstable release');
-    if (typeof release.tag_name !== 'string') throw new Error('missing release tag');
+    if (!release || typeof release.tag_name !== 'string') return fail(invalidMetadata);
+    if (release.draft === true || release.prerelease === true) return fail('GitHub did not return a stable release.');
     const latestVersion = release.tag_name.startsWith('v') ? release.tag_name.slice(1) : release.tag_name;
     const isNewer = newerThan(latestVersion, options.currentVersion);
-    if (isNewer === null) throw new Error('invalid semver');
+    if (isNewer === null) return fail('Cannot compare the installed and published release versions.');
     if (!isNewer) {
       return { status: 'current', currentVersion: options.currentVersion, latestVersion };
     }
 
     const assets = releaseAssets(release.assets);
-    if (!assets || !exactAsset(assets, installerAssetName(options.target)) || !exactAsset(assets, CHECKSUM_ASSET)) {
-      throw new Error('release assets are ambiguous or incomplete');
+    if (!assets || typeof release.html_url !== 'string') return fail(invalidMetadata);
+    const installerName = installerAssetName(options.target);
+    const installer = exactAsset(assets, installerName);
+    const checksum = exactAsset(assets, CHECKSUM_ASSET);
+    if (!installer || !checksum) {
+      return fail('The release must contain exactly one ' + (!installer ? installerName : CHECKSUM_ASSET) + '. Try again later.');
     }
-    if (typeof release.html_url !== 'string') throw new Error('missing release URL');
     return {
       status: 'available',
       currentVersion: options.currentVersion,
@@ -163,10 +181,16 @@ export async function checkForUpdate(options: {
       releaseName: typeof release.name === 'string' ? release.name : release.tag_name,
       releaseNotes: typeof release.body === 'string' ? release.body : '',
       releaseUrl: release.html_url,
-      assets: [exactAsset(assets, installerAssetName(options.target))!, exactAsset(assets, CHECKSUM_ASSET)!]
+      assets: [installer, checksum]
     };
-  } catch {
-    return { status: 'error', currentVersion: options.currentVersion, message: 'Update check failed.' };
+  } catch (error) {
+    // Only expose bounded, local diagnostics. Fetch errors and response text may include
+    // private paths, proxy URLs or headers that do not belong in the renderer.
+    if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
+      return fail('GitHub update check timed out. Try again later.');
+    }
+    if (error instanceof UpdateDownloadError) return fail(error.message);
+    return fail(received ? invalidMetadata : 'Could not reach GitHub. Check your connection and try again.');
   }
 }
 

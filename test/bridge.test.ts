@@ -3907,6 +3907,7 @@ describe('the goal loop over the bridge', () => {
       ...defaultConfig(),
       roots: [{ name: 'bridge-workspace', path: dir }],
       sessions: { ...defaultConfig().sessions, record: true },
+      multiAgent: { ...defaultConfig().multiAgent, enabled: true },
       goal: { ...defaultConfig().goal, enabled: true, model: 'deepseek/deepseek-v4-flash', reasoning: 'default' }
     });
     await setSecret('openRouterApiKey', 'sk-or-bridge');
@@ -4523,7 +4524,7 @@ describe('the goal loop over the bridge', () => {
 
   it('projects the desktop locale through the read-only settings context', async () => {
     const baseConfig = defaultConfig();
-    await saveConfig({ ...baseConfig, ui: { ...baseConfig.ui, locale: 'th' } });
+    await saveConfig({ ...baseConfig, sessions: { ...baseConfig.sessions, record: true }, ui: { ...baseConfig.ui, locale: 'th' } });
     await pair();
 
     const reply = await request('GET', '/settings');

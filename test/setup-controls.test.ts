@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const root = process.cwd();
 const text = (file: string) => fs.readFile(path.join(root, file), 'utf8');
 
-describe('Setup startup and browser controls', () => {
+describe('Setup startup and extension-free settings', () => {
   it('shows an OS launch-at-login control and wires it through the dedicated IPC API', async () => {
     const [html, renderer, preload] = await Promise.all([
       text('src/renderer/index.html'),
@@ -20,33 +20,31 @@ describe('Setup startup and browser controls', () => {
     expect(preload).toContain("setLaunchAtLogin: (enabled: boolean) => call<LaunchAtLoginState>('startup:set'");
   });
 
-  it('shows a bounded browser preference picker populated from main-process detection', async () => {
+  it('removes browser selection and detection across Setup, preload and IPC', async () => {
     const [html, renderer, preload, ipc] = await Promise.all([
       text('src/renderer/index.html'),
       text('src/renderer/main.ts'),
       text('src/preload/index.ts'),
       text('src/main/ipc.ts')
     ]);
-    expect(html).toContain('id="browserPreference"');
-    expect(html).toContain('data-i18n="setup.browserPreference"');
-    expect(renderer).toContain('api.getBrowserFamilies()');
-    expect(renderer).toContain("$<HTMLSelectElement>('browserPreference')");
-    expect(preload).toContain("getBrowserFamilies: () => call<BrowserFamily[]>('browser:list')");
-    expect(ipc).toContain("handle('browser:list'");
-    expect(ipc).toContain('installedBrowserFamilies()');
+    expect(html).not.toContain('browserPreference');
+    expect(renderer).not.toMatch(/browserPreference|getBrowserFamilies/);
+    expect(preload).not.toMatch(/getBrowserFamilies|browser:list/);
+    expect(ipc).not.toMatch(/browser:list|installedBrowserFamilies/);
   });
 
-  it('persists browser preference through the same three-way config merge as the other settings', async () => {
+  it('keeps the active UI settings merge but does not write legacy browser preferences', async () => {
     const [preload, ipc, renderer] = await Promise.all([
       text('src/preload/index.ts'),
       text('src/main/ipc.ts'),
       text('src/renderer/main.ts')
     ]);
-    expect(preload).toContain("browser: Config['browser'];");
-    expect(ipc).toContain("browser: z.object({ preference: z.enum(['prime', ...BROWSER_FAMILIES]) })");
-    expect(ipc).toContain('browser: {');
-    expect(ipc).toContain('current.browser.preference');
-    expect(renderer).toContain("browser: { preference: $<HTMLSelectElement>('browserPreference').value");
-    expect(renderer).toContain('browser: previous.browser');
+    expect(preload).toContain("ui: Config['ui'];");
+    expect(ipc).toContain('autoConnect: z.boolean()');
+    expect(renderer).toContain("autoConnect: $<HTMLInputElement>('autoConnect').checked");
+    expect(renderer).toContain('ui: previous.ui');
+    expect(preload).not.toContain("browser: Config['browser'];");
+    expect(ipc).not.toMatch(/browser:\s*z\.object|current\.browser\.preference/);
+    expect(renderer).not.toMatch(/browser:\s*(?:\{|previous\.browser)/);
   });
 });

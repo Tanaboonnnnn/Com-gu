@@ -8,11 +8,14 @@ function validateEndpoint(value){
  return url;
 }
 
-export function createLocalSession({resolveEndpoint,ttlMs=45000}){
+export function createLocalSession({resolveEndpoint,localHandler,ttlMs=45000}){
  let cached,pending,nextId=0;
  async function rpc(url,method,params,transport={},notification=false){
   const id=notification?undefined:++nextId;
-  const r=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),headers:{...transport,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id,method,params})});
+  const init={method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),headers:{...transport,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id,method,params})};
+  // Desktop already owns the scoped Core. Use the same MCP wire format in memory;
+  // only the standalone fixture needs network I/O and a validated local endpoint.
+  const r=localHandler?await localHandler.fetch(new Request(url,init)):await fetch(url,init);
   if(notification){if(r.status!==202){await r.body?.cancel();throw new Error('Local Core notification failed');}return;}
   if(!r.ok||!r.body){await r.body?.cancel();throw new Error('Local Core request failed');}
   const chunks=[];let len=0;const reader=r.body.getReader();
@@ -29,7 +32,7 @@ export function createLocalSession({resolveEndpoint,ttlMs=45000}){
  async function get(){
   if(cached&&cached.expiry>performance.now())return cached;
   if(!pending)pending=(async()=>{
-   const url=validateEndpoint(await resolveEndpoint());
+   const url=localHandler?new URL('http://127.0.0.1/mcp'):validateEndpoint(await resolveEndpoint());
    const {result,session}=await rpc(url,'initialize',{protocolVersion:protocol,capabilities:{},clientInfo:{name:'comgu-gemini-sidecar',version:'0.0.1'}});
    if(!acceptedProtocols.has(result.protocolVersion))throw new Error('Invalid Core protocol');
    const transport={'MCP-Protocol-Version':result.protocolVersion,...(session?{'Mcp-Session-Id':session}:{})};

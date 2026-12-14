@@ -624,7 +624,6 @@ Load command 11
   it('keeps the current changelog and reviewed release notes aligned with every published artifact', () => {
     const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
     const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-    const manifest = JSON.parse(readFileSync(path.join(root, 'extension', 'manifest.json'), 'utf8'));
     const versionSource = readFileSync(path.join(root, 'src', 'main', 'version.ts'), 'utf8');
     const tag = `v${pkg.version}`;
     const changelog = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
@@ -634,7 +633,8 @@ Load command 11
 
     expect(lock.version).toBe(pkg.version);
     expect(lock.packages?.['']?.version).toBe(pkg.version);
-    expect(manifest.version).toBe(pkg.version);
+    expect(release).not.toContain('ComGu-Extension.zip');
+    expect(publish).not.toContain('ComGu-Extension.zip');
     expect(versionSource.match(/APP_VERSION = '([^']+)'/)?.[1]).toBe(pkg.version);
     expect(changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1]).toBe(pkg.version);
     expect(notes).toContain(`## ${pkg.version}`);
@@ -650,7 +650,6 @@ Load command 11
       'ComGu-Linux-x64.deb',
       'ComGu-Linux-arm64.AppImage',
       'ComGu-Linux-arm64.deb',
-      'ComGu-Extension.zip',
       'install.sh',
       'install.ps1',
       'SHA256SUMS.txt'

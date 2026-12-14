@@ -4,9 +4,9 @@ import { prepareDesktopPairing } from './desktop-pairing.mjs';
 
 // Invoked only by a trusted local desktop lifecycle. No renderer-provided routes,
 // paths or capabilities are accepted. A public ingress is a separate operation.
-export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, listenPort = 0 }) {
+export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, listenPort = 0 }) {
   if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('Invalid Gemini loopback port');
-  const { app, pairing } = await createGateway({ issuer, db, readFixture, workspaceCore, workspaceGrant, pinStyle:'grouped' });
+  const { app, pairing } = await createGateway({ issuer, db, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, pinStyle:'grouped' });
   const listening = once(app, 'listening');
   app.listen(listenPort, '127.0.0.1');
   await listening;

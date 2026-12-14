@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  COMGU_TEST_LOCAL_FETCH: '1'
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -64,6 +67,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # The Windows update probe verifies the exact previous updater code by SHA.
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '1' }}
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -85,6 +92,10 @@ jobs:
       - name: Verify
         run: npm run verify:ci
 
+      - name: Exercise isolated Gemini pairing and recovery fixtures
+        shell: bash
+        run: node --test extras/gemini-preview/*.test.mjs
+
       - name: Prove native runner target
         run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"
 
@@ -93,6 +104,35 @@ jobs:
 
       - name: Smoke packaged runtime natively
         run: node scripts/smoke-packaged-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Windows packaged GPT shell and scoped Gemini OAuth (local fixtures)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
+            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one packaged app' }
+          node scripts/smoke-packaged-core.mjs --exe $candidates[0] --timeout-ms 60000
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Core acceptance failed' }
+          $env:COMGU_TEST_PACKAGED_EXE = $candidates[0]
+          $report = Join-Path $env:RUNNER_TEMP 'comgu-gemini-local-result.json'
+          node node_modules/vitest/vitest.mjs run test/gemini-workspace-acceptance.test.ts --reporter=json --outputFile=$report
+          if ($LASTEXITCODE -ne 0) { throw 'Gemini local acceptance failed' }
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
+            throw 'Gemini local acceptance skipped or failed'
+          }
+          Write-Host 'Local token exchange, scoped read/find/patch, restart and revocation passed'
+
+      - name: Pinned installer integrity and downgrade negative checks
+        if: runner.os == 'Windows'
+        run: node --test scripts/smoke-windows-update.test.mjs
+
+      - name: In-place Windows update from pinned 3.3.12 artifact and rollback snapshot
+        if: runner.os == 'Windows'
+        run: |
+          node scripts/smoke-windows-update.mjs
 
       - name: Audit packaged macOS bundle metadata and Mach-O payloads
         if: matrix.platform == 'darwin'
@@ -269,6 +309,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -310,6 +352,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Verify professional CLI installer contract
         run: node scripts/verify-cli-installers.mjs
@@ -331,17 +375,11 @@ jobs:
           path: release
           merge-multiple: true
 
-      - name: Package standalone extension
+      - name: Stage CLI installers
         run: |
           set -euo pipefail
-          (cd extension && zip -qr ../release/ComGu-Extension.zip . -x '*.map')
-          zip -q release/ComGu-Extension.zip LICENSE
           cp install.sh release/install.sh
           cp install.ps1 release/install.ps1
-          node -e "const m=require('./extension/manifest.json'),p=require('./package.json');if(m.version!==p.version)throw new Error('Extension '+m.version+' does not match app '+p.version)"
-          for required in manifest.json background.js chatgpt-dom.js content.js fiber.js overlay.css popup.html popup.css popup.js icons/icon16.png icons/icon32.png icons/icon48.png icons/icon128.png LICENSE; do
-            unzip -Z1 release/ComGu-Extension.zip | grep -Fxq "$required" || { echo "Extension zip missing $required" >&2; exit 1; }
-          done
 
       - name: Create SHA-256 checksums
         run: |
@@ -359,7 +397,6 @@ jobs:
             release/ComGu-CLI-windows-arm64.zip
             release/ComGu-CLI-linux-x64.tar.gz
             release/ComGu-CLI-linux-arm64.tar.gz
-            release/ComGu-Extension.zip
             release/install.sh
             release/install.ps1
           )
@@ -377,10 +414,13 @@ jobs:
             ComGu-CLI-windows-arm64.zip \
             ComGu-CLI-linux-x64.tar.gz \
             ComGu-CLI-linux-arm64.tar.gz \
-            ComGu-Extension.zip \
             install.sh \
             install.ps1 > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
+          (cd release && sha256sum -c --strict SHA256SUMS.txt)
+          test "$(wc -l < release/SHA256SUMS.txt)" -eq 14
+          echo "Candidate source: $GITHUB_SHA / $(git rev-parse HEAD^{tree})"
+          sha256sum release/SHA256SUMS.txt
 
       - name: Upload release candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -401,7 +441,6 @@ jobs:
             release/ComGu-CLI-windows-arm64.zip
             release/ComGu-CLI-linux-x64.tar.gz
             release/ComGu-CLI-linux-arm64.tar.gz
-            release/ComGu-Extension.zip
             release/install.sh
             release/install.ps1
             release/SHA256SUMS.txt

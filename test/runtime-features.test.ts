@@ -4,6 +4,9 @@ import { runtimeProfile } from '../src/main/runtime/profile.js';
 import { readFile } from 'node:fs/promises';
 import { parse } from '@babel/parser';
 
+// Exercise loader ordering with explicitly allowed test adapters, not production permissions.
+const adapterTestProfile = { ...runtimeProfile('desktop-app'), goal: true, agents: true };
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((onResolve) => { resolve = onResolve; });
@@ -12,7 +15,7 @@ function deferred() {
 
 it('loads an allowed feature once and stops loaded features in reverse order', async () => {
   const events: string[] = [];
-  const loader = createRuntimeFeatureLoader(runtimeProfile('desktop-app'), {
+  const loader = createRuntimeFeatureLoader(adapterTestProfile, {
     goal: async () => ({
       async start() { events.push('goal:start'); },
       async stop() { events.push('goal:stop'); }
@@ -34,29 +37,24 @@ it('loads an allowed feature once and stops loaded features in reverse order', a
   expect(events).toEqual(['goal:start', 'agents:start', 'agents:stop', 'goal:stop']);
 });
 
-it('never invokes a factory for a feature disallowed by the runtime profile', async () => {
-  let browserLoads = 0;
-  let goalLoads = 0;
-  const loader = createRuntimeFeatureLoader(runtimeProfile('cli'), {
-    browser: async () => {
-      browserLoads += 1;
-      return { start: async () => {}, stop: async () => {} };
-    },
-    goal: async () => {
-      goalLoads += 1;
-      return { start: async () => {}, stop: async () => {} };
-    }
+it.each(['desktop-app', 'cli'] as const)('never starts retired feature factories in %s', async (profile) => {
+  const loaded: string[] = [];
+  const factory = async () => {
+    loaded.push('loaded');
+    return { start: async () => {}, stop: async () => {} };
+  };
+  const loader = createRuntimeFeatureLoader(runtimeProfile(profile), {
+    browser: factory, sessions: factory, goal: factory, agents: factory
   });
-
-  expect(await loader.ensure('browser')).toBeNull();
-  expect(await loader.ensure('goal')).toBeNull();
-  expect(browserLoads).toBe(0);
-  expect(goalLoads).toBe(0);
+  for (const feature of ['browser', 'sessions', 'goal', 'agents'] as const) {
+    expect(await loader.ensure(feature)).toBeNull();
+  }
+  expect(loaded).toEqual([]);
 });
 
-it('allows the Durable Run core in both profiles without implying browser or Goal support', async () => {
+it.each(['desktop-app', 'cli'] as const)('allows durable runs without browser or Goal support in %s', async (profile) => {
   let loads = 0;
-  const loader = createRuntimeFeatureLoader(runtimeProfile('cli'), {
+  const loader = createRuntimeFeatureLoader(runtimeProfile(profile), {
     'durable-run': async () => {
       loads += 1;
       return { start: async () => {}, stop: async () => {} };
@@ -120,7 +118,7 @@ it('does not publish a feature whose start finishes after shutdown begins', asyn
   const startEntered = deferred();
   const releaseStart = deferred();
   const events: string[] = [];
-  const loader = createRuntimeFeatureLoader(runtimeProfile('desktop-app'), {
+  const loader = createRuntimeFeatureLoader(adapterTestProfile, {
     agents: async () => ({
       async start() {
         events.push('start');
@@ -149,7 +147,7 @@ it('retries a feature after start rejects and shares one in-flight attempt per t
   let factories = 0;
   let starts = 0;
   let stops = 0;
-  const loader = createRuntimeFeatureLoader(runtimeProfile('desktop-app'), {
+  const loader = createRuntimeFeatureLoader(adapterTestProfile, {
     agents: async () => {
       factories += 1;
       const attempt = factories;
@@ -189,7 +187,7 @@ it('fully stops features sequentially in reverse load order', async () => {
   const agentsStopEntered = deferred();
   const releaseAgentsStop = deferred();
   const events: string[] = [];
-  const loader = createRuntimeFeatureLoader(runtimeProfile('desktop-app'), {
+  const loader = createRuntimeFeatureLoader(adapterTestProfile, {
     goal: async () => ({
       async start() {},
       async stop() { events.push('goal:stop'); }

@@ -30,9 +30,8 @@ export const EXEC_COMMAND_WORKDIR_DESCRIPTION = 'Working directory for the comma
 export const EXEC_COMMAND_TTY_DESCRIPTION =
   'True allocates a PTY for the command; false or omitted uses plain pipes.';
 
-export const EXEC_COMMAND_YIELD_TIME_DESCRIPTION = IS_WINDOWS
-  ? 'Wait up to 10000 ms by default (range 250-30000 ms). If still running, return a session ID; otherwise return immediately.'
-  : 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.';
+export const EXEC_COMMAND_YIELD_TIME_DESCRIPTION =
+  'Wait for exit or yield a running session. Default 500 ms for stateless Desktop, 10000 ms otherwise; range 250-30000 ms.';
 
 export const MAX_OUTPUT_TOKENS_DESCRIPTION =
   'Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.';
@@ -45,17 +44,15 @@ export const EXEC_COMMAND_LOGIN_DESCRIPTION =
     : 'True runs the shell with -l/-i semantics; false disables them. Defaults to true.';
 
 export const WRITE_STDIN_DESCRIPTION =
-  'Writes characters to an existing unified exec session and returns recent output. ' +
-  'Set mode to status and pass the status_handle from exec_command to check a proven same-chat command without writing or consuming output. ' +
-  'Omit chars, yield_time_ms, and max_output_tokens in status mode. Unknown does not imply exit.';
+  'Send stdin or poll output; include terminal_handle if issued. For same-chat status only, send session_id, mode=status and status_handle. Unknown does not imply exit.';
 
-export const WRITE_STDIN_SESSION_ID_DESCRIPTION = 'Identifier of the running unified exec session.';
+export const WRITE_STDIN_SESSION_ID_DESCRIPTION = 'From exec_command.';
 
 export const WRITE_STDIN_CHARS_DESCRIPTION =
-  'Bytes to write to stdin. Defaults to empty, which polls without writing.';
+  'Bytes to send; empty polls.';
 
 export const WRITE_STDIN_YIELD_TIME_DESCRIPTION =
-  'Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait up to 5000-300000 ms by default but return early when the first output arrives.';
+  'Writes: 250-30000 ms. Empty polls: 5000-300000 ms, or until first output.';
 
 /**
  * `APPLY_PATCH_LARK_GRAMMAR` (`core/src/tools/handlers/apply_patch.lark`).

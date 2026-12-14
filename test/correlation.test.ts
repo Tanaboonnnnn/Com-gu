@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { flushDurable, initDurableStore, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
+import { provenConversation } from '../src/main/codex/ownership.js';
 import {
   appendEvent,
   createSession,
@@ -21,6 +22,24 @@ import {
 
 describe('request correlation ownership', () => {
   beforeEach(() => resetCorrelationRegistryForTests());
+
+  it('makes the terminal read the same live proof, including conflict and reset', () => {
+    const proof = {
+      requestId: 'exact-live-proof', conversationId: 'owner-a', sessionId: 'session-a',
+      messageId: 'message-a', tool: 'exec_command', observedAt: Date.now()
+    };
+    expect(provenConversation(proof.requestId, null)).toBeNull();
+    observeRequestCorrelation(proof);
+    expect(provenConversation(proof.requestId, null)).toBe('owner-a');
+    expect(provenConversation('other-request', null)).toBeNull();
+    observeRequestCorrelation({ ...proof, conversationId: 'owner-b' });
+    expect(provenConversation(proof.requestId, null)).toBeNull();
+    resetCorrelationRegistryForTests();
+    observeRequestCorrelation(proof);
+    expect(provenConversation(proof.requestId, null)).toBe('owner-a');
+    resetCorrelationRegistryForTests();
+    expect(provenConversation(proof.requestId, null)).toBeNull();
+  });
 
   it('keeps one turn-level request id owned across different MCP messages and tools', () => {
     const requestId = 'wfr_shared_turn';

@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-const supported = ['read', 'find', 'apply_patch'];
+const supported = ['read', 'find', 'files_patch_v1'];
 const denied = () => new Error('Gemini workspace or tool is not approved');
 
 function selectedRoot(state, selection) {
@@ -43,15 +43,10 @@ export async function approveWorkspace({ selection, getState }) {
   const root = Object.freeze({ name: selection, path: initial.canonical });
   let invalidated = false;
 
-  async function currentTools() {
-    if (invalidated) throw denied();
+  function enabledNow() {
     try {
-      if (selectedRoot(getState(), selection) !== configured) throw denied();
-      const current = await directoryIdentity(configured);
       const live = getState();
-      if (invalidated || selectedRoot(live, selection) !== configured ||
-          current.canonical !== initial.canonical ||
-          current.id.some((value, index) => value !== initial.id[index])) throw denied();
+      if (invalidated || selectedRoot(live, selection) !== configured) throw denied();
       const liveTools = permissions(live);
       return allowedAtApproval.filter(name => liveTools.includes(name));
     } catch {
@@ -60,8 +55,23 @@ export async function approveWorkspace({ selection, getState }) {
     }
   }
 
+  async function currentTools() {
+    if (invalidated) throw denied();
+    try {
+      if (selectedRoot(getState(), selection) !== configured) throw denied();
+      const current = await directoryIdentity(configured);
+      if (current.canonical !== initial.canonical ||
+          current.id.some((value, index) => value !== initial.id[index])) throw denied();
+      return enabledNow();
+    } catch {
+      invalidated = true;
+      throw denied();
+    }
+  }
+
   return Object.freeze({
     root,
+    configuredPath: configured,
     storageKey: createHash('sha256').update(JSON.stringify([selection, initial.canonical, ...initial.id.map(String)])).digest('hex'),
     async allowedTools() {
       try { return await currentTools(); }
@@ -70,6 +80,11 @@ export async function approveWorkspace({ selection, getState }) {
     async requireTool(name) {
       if (!(await currentTools()).includes(name)) throw denied();
       return root;
+    },
+    // Additional synchronous revocation check after bounded descriptor I/O.
+    // Never substitutes for requireTool's directory-identity validation.
+    assertStillEnabled(name) {
+      if (!enabledNow().includes(name)) throw denied();
     },
     invalidate() { invalidated = true; }
   });
