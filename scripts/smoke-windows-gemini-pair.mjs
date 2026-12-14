@@ -43,6 +43,9 @@ try {
   $children = [System.Windows.Automation.TreeScope]::Children
   $descendants = [System.Windows.Automation.TreeScope]::Descendants
   $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+  # Compare the UIA role identifier, not PowerShell wrappers of a managed object.
+  $buttonId = ([System.Windows.Automation.ControlType]::Button).Id
+  if ($buttonId -ne 50000) { exit 5 }
   $until = [DateTime]::UtcNow.AddSeconds(18)
   while ([DateTime]::UtcNow -lt $until) {
     $phase = 12
@@ -89,7 +92,7 @@ try {
             $names += $pattern.Current.Value
           }
         }
-        if ($info.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        if ($info.ControlType.Id -eq $buttonId) {
           $count++
           if ($info.Name -ceq $env:FIXTURE_BUTTON -and $info.IsEnabled) { $buttons += $control }
         }
@@ -98,11 +101,37 @@ try {
       $prompt = $text.Contains('Allow Gemini to use this workspace?')
       $root = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ROOT) + '(?=\s|$)')
       $issuer = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ISSUER) + '(?=\s|$)')
+      if ($count -eq 0 -and $prompt -and $root -and $issuer) {
+        # Only walk the verified dialog's own raw UIA subtree. An incomplete
+        # traversal cannot establish uniqueness and must never invoke anything.
+        $phase = 18
+        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+        $pending = [System.Collections.Queue]::new()
+        $pending.Enqueue($dialog)
+        $visited = 0
+        while ($pending.Count -gt 0) {
+          $child = $walker.GetFirstChild($pending.Dequeue())
+          while ($null -ne $child) {
+            $visited++
+            if ($visited -gt 128) { exit 6 }
+            $info = $child.Current
+            if ($info.ProcessId -eq $appId) {
+              $pending.Enqueue($child)
+              if ($info.ControlType.Id -eq $buttonId) {
+                $count++
+                if ($info.Name -ceq $env:FIXTURE_BUTTON -and $info.IsEnabled) { $buttons += $child }
+              }
+            }
+            $child = $walker.GetNextSibling($child)
+          }
+        }
+      }
       $seen = $seen.Substring(0,3) + ('{0}{1}{2}{3}{4}' -f [Math]::Min(2,$count),[Math]::Min(2,$buttons.Count),[int]$prompt,[int]$root,[int]$issuer)
       if ($buttons.Count -eq 1 -and $prompt -and $root -and $issuer) {
         $phase = 16
         $button = $buttons[0]
-        if ($button.Current.ProcessId -ne $appId -or $button.Current.Name -cne $env:FIXTURE_BUTTON -or
+        if ($button.Current.ControlType.Id -ne $buttonId -or $button.Current.ProcessId -ne $appId -or
+            $button.Current.Name -cne $env:FIXTURE_BUTTON -or
             !$button.Current.IsEnabled -or (Get-Process -Id $appId).Path -ine $env:FIXTURE_EXE) { exit 5 }
         $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $phase = 17
