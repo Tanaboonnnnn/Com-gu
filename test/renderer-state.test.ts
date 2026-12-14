@@ -782,3 +782,109 @@ it('never lets an older secret save erase a newer value typed while IPC is in fl
   await settle();
   expect(api.value).toBe('sk-new');
 });
+
+it('keeps the Windows Gemini card outside the GPT wizard, actionable and disabled until locally ready', async () => {
+  const configPath = 'C:/Test/chat-on-steroids/gemini-route.json';
+  let status = 'missing';
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: { state: status, configPath, root: 'repo' } }));
+  const beginGeminiCandidateSetup = vi.fn().mockResolvedValueOnce({ ok: false, error: 'GEMINI_CANCELLED' })
+    .mockResolvedValue({ ok: true, data: { reused: true, workspaceLabel: 'repo', mcpUrl: 'synthetic' } });
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup, beginGeminiCandidateSetup });
+  const doc = mounted.window.document;
+  const card = doc.getElementById('geminiCandidateSetup')!;
+  const pair = doc.getElementById('geminiPair') as HTMLButtonElement;
+  const info = () => doc.getElementById('geminiStatus')!.textContent;
+  const check = doc.getElementById('geminiCheck') as HTMLButtonElement;
+  expect(card.hidden).toBe(false);
+  expect(card.closest('#wizard')).toBeNull();
+  expect(pair.disabled).toBe(true);
+  expect((doc.getElementById('geminiConfigPath') as HTMLInputElement).value).toBe(configPath);
+  expect(info()).toContain('gemini-route.json');
+  mounted.state.config.ui.locale = 'th';
+  mounted.push(mounted.state);
+  expect(info()).toContain('ไม่พบ');
+  for (status of ['invalid', 'unreadable', 'workspace', 'permissions', 'restart']) {
+    check.click();
+    await settle();
+    expect(pair.disabled).toBe(true);
+    expect(info()).toMatch(/[ก-๙]/);
+    doc.getElementById('geminiClear')!.click();
+    pair.click();
+    expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  }
+  status = 'ready';
+  check.click();
+  await settle();
+  expect(pair.disabled).toBe(false);
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  pair.click();
+  pair.click();
+  await settle();
+  expect(beginGeminiCandidateSetup).toHaveBeenCalledOnce();
+  expect(pair.disabled).toBe(false);
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  pair.click();
+  await settle();
+  expect(doc.getElementById('geminiReuseHint')!.hidden).toBe(false);
+  expect(doc.getElementById('geminiPin')).toBeNull();
+  status = 'workspace';
+  mounted.state.config.roots[0].enabled = false;
+  mounted.push(mounted.state);
+  expect(pair.disabled).toBe(true);
+  await settle();
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  expect(doc.getElementById('geminiMcpUrl')).toBeNull();
+  expect(info()).toContain('repo');
+  expect(mounted.calls).toHaveLength(0);
+});
+
+it('fails closed on status errors and ignores a slow Gemini status after permissions change', async () => {
+  let finish!: (reply: unknown) => void;
+  const getGeminiCandidateSetup = vi.fn().mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error('raw socket details'));
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup });
+  const doc = mounted.window.document;
+  const card = doc.getElementById('geminiCandidateSetup')!;
+  expect(card.hidden).toBe(false);
+  mounted.state.config.capabilities.read = false;
+  mounted.state.config.capabilities.search = false;
+  mounted.push(structuredClone(mounted.state));
+  await settle();
+  finish({ ok: true, data: { state: 'ready', configPath: 'outdated' } });
+  await settle();
+  expect(card.hidden).toBe(false);
+  expect(card.textContent).not.toContain('raw socket details');
+  expect((doc.getElementById('geminiPair') as HTMLButtonElement).disabled).toBe(true);
+  expect((doc.getElementById('geminiCheck') as HTMLButtonElement).disabled).toBe(false);
+});
+
+it.each(['linux', 'macos'])('does not offer or inspect Windows Gemini pairing on %s', async family => {
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: true }));
+  const mounted = await mountDesktop({ platform: { family, desktopAutomation: family === 'linux' } },
+    { getGeminiCandidateSetup });
+  expect(mounted.window.document.getElementById('geminiCandidateSetup')!.hidden).toBe(true);
+  expect(getGeminiCandidateSetup).not.toHaveBeenCalled();
+});
+
+it('drops a late pairing reply if the approved folder changed while waiting', async () => {
+  let finish!: (reply: unknown) => void;
+  const reply = new Promise(resolve => { finish = resolve; });
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: { state: 'ready', root: 'repo', configPath: 'fixture' } }));
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup, beginGeminiCandidateSetup: () => reply });
+  const doc = mounted.window.document;
+  const pair = doc.getElementById('geminiPair') as HTMLButtonElement;
+  pair.click();
+  const changed = structuredClone(mounted.state);
+  changed.config.roots[0].path = 'C:/changed';
+  mounted.push(changed);
+  await settle();
+  expect(pair.disabled).toBe(true);
+  finish({ ok: true, data: { workspaceLabel: 'repo', mcpUrl: 'old', clientSecret: 'synthetic', pin: 'synthetic' } });
+  await settle();
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  expect(doc.getElementById('geminiClientSecret')).toBeNull();
+  expect(pair.disabled).toBe(false);
+});

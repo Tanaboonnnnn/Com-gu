@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { loadGeminiSetup } from '../src/main/gemini-setup.js';
+import { createGeminiSetup, loadGeminiSetup } from '../src/main/gemini-setup.js';
 
 vi.mock('../src/main/gemini-connection.js', () => ({ startGeminiConnection: vi.fn() }));
 
@@ -18,7 +18,7 @@ async function profile(value?: object) {
   return dir;
 }
 
-it('hides Gemini without a known route or with a route outside the supported form', async () => {
+it('does not arm pairing without a known route or with a route outside the supported form', async () => {
   for (const bad of [undefined, { ...good, port: 0 }, { ...good, issuer: 'http://machine.tailnet.ts.net' },
     { ...good, issuer: good.issuer + '/path' }, { ...good, selectedRoot: '../../all' },
     { ...good, capabilities: ['computer'] }]) {
@@ -144,4 +144,101 @@ it('asks only once per attempt even if the newly approved workspace is unavailab
   await setup?.close();
   expect(old.close).toHaveBeenCalledOnce();
   expect(replacement.close).toHaveBeenCalledOnce();
+});
+
+it('reports a bounded local diagnosis for the active profile without arming or revealing route data', async () => {
+  const dir = await profile();
+  const file = path.join(dir, 'gemini-route.json');
+  const root = { name: 'projects', path: dir, enabled: true };
+  const state = { roots: [root], capabilities: { read: true, search: false } };
+  const confirm = vi.fn(async () => true);
+  const start = vi.fn();
+  const setup = createGeminiSetup(dir, confirm, () => state, start);
+  await expect(setup.status()).resolves.toEqual({ state: 'missing', configPath: file });
+  for (const text of ['{not JSON', JSON.stringify({ ...good, secret: 'do not display' }),
+    ' '.repeat(4097) + JSON.stringify(good), JSON.stringify({ ...good, selectedRoot: '/projects' }),
+    JSON.stringify({ ...good, issuer: good.issuer + '/' }), JSON.stringify({ ...good, port: 0 })]) {
+    await writeFile(file, text);
+    await expect(setup.status()).resolves.toEqual({ state: 'invalid', configPath: file });
+    await expect(setup.begin()).rejects.toThrow();
+  }
+  // UTF-8 output from Windows PowerShell 5.1 may start with exactly one BOM.
+  await writeFile(file, '\uFEFF' + JSON.stringify(good));
+  const result = { configPath: file, root: 'projects' };
+  await expect(setup.status()).resolves.toEqual({ ...result, state: 'ready' });
+  for (const roots of [[], [{...root, enabled: false}], [root, root], [{...root, path: file}]]) {
+    state.roots = roots;
+    await expect(setup.status()).resolves.toEqual({ ...result, state: 'workspace' });
+    await expect(setup.begin()).rejects.toThrow();
+  }
+  state.roots = [root];
+  state.capabilities.read = false;
+  await expect(setup.status()).resolves.toEqual({ ...result, state: 'permissions' });
+  await expect(setup.begin()).rejects.toThrow();
+  state.capabilities.search = true;
+  await expect(setup.status()).resolves.toEqual({ ...result, state: 'ready' });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+  await setup.close();
+});
+
+it('rechecks local readiness after approval, never silently swaps a running route, and supports retry', async () => {
+  const dir = await profile(good);
+  const file = path.join(dir, 'gemini-route.json');
+  const state = { roots: [{ name: 'projects', path: dir }], capabilities: { read: true, search: false } };
+  const running = { begin: vi.fn(async () => ({ reused: true })), revoke: vi.fn(), close: vi.fn(async () => {}) };
+  const start = vi.fn(async () => running);
+  const changed = JSON.stringify({ ...good, port: good.port + 1 });
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+    await writeFile(file, changed);
+    return true;
+  }).mockResolvedValue(true);
+  const setup = createGeminiSetup(dir, confirm, () => state, start);
+  await expect(setup.begin()).rejects.toThrow('not approved');
+  await expect(setup.begin()).rejects.toThrow();
+  expect(start).not.toHaveBeenCalled();
+  await expect(setup.begin()).resolves.toEqual({ reused: true });
+  expect(start).toHaveBeenCalledExactlyOnceWith({ ...good, port: good.port + 1, profileDirectory: dir });
+  await writeFile(file, JSON.stringify(good));
+  await expect(setup.status()).resolves.toEqual({ state: 'restart', configPath: file });
+  await expect(setup.begin()).rejects.toThrow();
+  expect(running.begin).toHaveBeenCalledOnce();
+  await setup.close();
+  expect(running.close).toHaveBeenCalledOnce();
+  await expect(setup.begin()).rejects.toThrow();
+});
+
+it('does not conflate an unreadable location with a missing route', async () => {
+  const dir = await profile();
+  const configPath = path.join(dir, 'gemini-route.json');
+  await mkdir(configPath);
+  const setup = createGeminiSetup(dir, vi.fn(), vi.fn(), vi.fn());
+  await expect(setup.status()).resolves.toEqual({ state: 'unreadable', configPath });
+  await setup.close();
+});
+
+it.each(['stop', 'disable', 'rename', 'permissions'])('blocks concurrent setup and %s during consent', async change => {
+  const dir = await profile(good);
+  const root = { name: 'projects', path: dir, enabled: true };
+  const state = { roots: [root], capabilities: { read: true, search: false } };
+  let entered!: () => void;
+  let approve!: (ok: boolean) => void;
+  const prompted = new Promise<void>(resolve => { entered = resolve; });
+  const wait = new Promise<boolean>(resolve => { approve = resolve; });
+  const confirm = vi.fn(() => { entered(); return wait; });
+  const start = vi.fn();
+  const setup = createGeminiSetup(dir, confirm, () => state, start);
+  const attempt = expect(setup.begin()).rejects.toThrow();
+  await prompted;
+  await expect(setup.begin()).rejects.toThrow();
+  const stopped = change === 'stop' ? setup.close() : undefined;
+  if (change === 'disable') root.enabled = false;
+  if (change === 'rename') root.path = path.dirname(dir);
+  if (change === 'permissions') state.capabilities.read = false;
+  approve(true);
+  await attempt;
+  await stopped;
+  expect(start).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+  await setup.close();
 });

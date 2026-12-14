@@ -106,6 +106,13 @@ export interface Root {
   enabled?: boolean;
 }
 
+// Local Setup diagnostics only. Never send the route, OAuth state, or filesystem errors here.
+export interface GeminiSetupStatus {
+  state: 'missing' | 'unreadable' | 'invalid' | 'workspace' | 'permissions' | 'ready' | 'restart';
+  configPath: string;
+  root?: string;
+}
+
 export type TunnelKind = 'openai' | 'cloudflared' | 'manual';
 
 export interface TunnelSettings {

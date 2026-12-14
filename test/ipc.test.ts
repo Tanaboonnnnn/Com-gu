@@ -53,7 +53,7 @@ const {
   setSecret
 } = await import('../src/main/secrets.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow } = await import('../src/main/durable.js');
-const { registerIpc, checkForUpdatesInBackground } = await import('../src/main/ipc.js');
+const { registerIpc, checkForUpdatesInBackground, setGeminiCandidateSetup } = await import('../src/main/ipc.js');
 const { app, nativeTheme, safeStorage, shell } = await import('electron');
 const { resetWorkspaces, setWorkspaceFor, workspaceEntries } = await import('../src/main/workspace.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
@@ -107,6 +107,37 @@ beforeEach(async () => {
     sessions: { ...defaultConfig().sessions, record: true },
     multiAgent: { enabled: true, maxWorkers: 3 }
   });
+});
+
+it('keeps Gemini checks and pairing in the main window, without exposing internal failures', async () => {
+  const mainFrame = {};
+  const webContents = { send: vi.fn(), mainFrame };
+  currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+  const getStatus = handlers.get('gemini-candidate:status')!;
+  const beginPairing = handlers.get('gemini-candidate:begin')!;
+  const event = { sender: webContents, senderFrame: mainFrame };
+  const missing = { state: 'missing' as const, configPath: 'fixture/gemini-route.json' };
+  const status = vi.fn(async () => missing);
+  const begin = vi.fn().mockRejectedValueOnce(new Error('Gemini connection was not approved'))
+    .mockRejectedValue(new Error('synthetic private details'));
+  setGeminiCandidateSetup({ status, begin });
+  try {
+    for (const invalid of [{ ...event, sender: {} }, { ...event, senderFrame: {} }]) {
+      await expect(getStatus(invalid, undefined)).resolves.toMatchObject({ ok: false });
+      await expect(beginPairing(invalid, undefined)).resolves.toMatchObject({ ok: false });
+    }
+    expect(status).not.toHaveBeenCalled();
+    await expect(getStatus(event, { profile: 'ignored' })).resolves.toEqual({ ok: true, data: missing });
+    expect(status).toHaveBeenCalledExactlyOnceWith();
+    expect(begin).not.toHaveBeenCalled();
+    status.mockRejectedValueOnce(new Error('synthetic private details'));
+    await expect(getStatus(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_STATUS_FAILED' });
+    await expect(beginPairing(event, { route: 'ignored' })).resolves.toEqual({ ok: false, error: 'GEMINI_CANCELLED' });
+    expect(begin).toHaveBeenCalledExactlyOnceWith();
+    await expect(beginPairing(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+  } finally { setGeminiCandidateSetup(null); }
+  await expect(getStatus(event, undefined)).resolves.toEqual({ ok: true, data: null });
+  await expect(beginPairing(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
 });
 
 describe('updater IPC boundary', () => {

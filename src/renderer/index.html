@@ -180,8 +180,43 @@
         <!-- =========================================================== Setup -->
         <section class="panel scroll" data-panel="setup">
           <div class="sheet">
+            <section class="connector gemini-setup" id="geminiCandidateSetup" aria-labelledby="geminiTitle" hidden>
+              <h3 id="geminiTitle" data-i18n="setup.geminiConnect">Connect Gemini</h3>
+              <p data-i18n="setup.geminiIntro"></p>
+              <p id="geminiStatus" role="status"></p>
+              <div id="geminiConfigFile"></div>
+              <details>
+                <summary data-i18n="setup.geminiGuide"></summary>
+                <ul class="ticks">
+                  <li data-i18n="setup.geminiGuideRoot"></li>
+                  <li data-i18n="setup.geminiGuideIssuer"></li>
+                  <li data-i18n="setup.geminiGuidePort"></li>
+                </ul>
+              </details>
+              <div class="step-actions">
+                <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
+                <button class="btn" id="geminiCheck" type="button" data-i18n="setup.geminiCheck">Check again</button>
+              </div>
+              <div class="connector" id="geminiCandidateDetails" hidden>
+                <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>
+                <p class="hint" id="geminiNewClientHint" data-i18n="setup.geminiClientHint"></p>
+                <p class="hint" id="geminiReuseHint" data-i18n="setup.geminiReuseHint" hidden></p>
+                <div id="geminiCopyFields"></div>
+                <div class="step-actions">
+                  <button class="btn btn-solid" type="button" data-link="https://gemini.google.com/apps">
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.geminiOpen">Open Gemini</span>
+                  </button>
+                </div>
+                <p class="hint" id="geminiNewPinHint" data-i18n="setup.geminiPinHint"></p>
+                <div id="geminiPinField"></div>
+                <div class="step-actions">
+                  <button class="btn" type="button" id="geminiClear" data-i18n="setup.geminiClear">Clear setup details</button>
+                </div>
+              </div>
+            </section>
+
             <div class="lede">
-              <p data-i18n="setup.intro">Six steps, once. Custom MCP apps need ChatGPT Developer mode on the web. Full write/modify MCP is currently available to Business, Enterprise and Edu; Pro custom MCP is limited to read/fetch access.</p>
+              <p data-i18n="setup.intro">ChatGPT setup. Custom MCP apps need ChatGPT Developer mode on the web. Full write/modify MCP is currently available to Business, Enterprise and Edu; Pro custom MCP is limited to read/fetch access.</p>
               <button class="btn" id="wizExpand" type="button" hidden data-i18n="setup.showAllSteps">Show all steps</button>
             </div>
 
@@ -318,34 +353,6 @@
                       <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.openApps">Open Apps</span>
                     </button>
                     <span class="chosen" id="wizChatgpt"></span>
-                  </div>
-                </div>
-              </li>
-
-              <!-- 6 -->
-              <li class="step" id="geminiCandidateSetup" hidden>
-                <div class="step-mark"><svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg></div>
-                <div class="step-body">
-                  <h3 data-i18n="setup.geminiConnect">Connect Gemini</h3>
-                  <p data-i18n="setup.geminiIntro"></p>
-                  <div class="step-actions">
-                    <button class="btn btn-solid" id="geminiPair" type="button" data-i18n="setup.geminiConnect">Connect Gemini</button>
-                  </div>
-                  <div class="connector" id="geminiCandidateDetails" hidden>
-                    <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>
-                    <p class="hint" id="geminiNewClientHint" data-i18n="setup.geminiClientHint"></p>
-                    <p class="hint" id="geminiReuseHint" data-i18n="setup.geminiReuseHint" hidden></p>
-                    <div id="geminiCopyFields"></div>
-                    <div class="step-actions">
-                      <button class="btn btn-solid" type="button" data-link="https://gemini.google.com/apps">
-                        <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.geminiOpen">Open Gemini</span>
-                      </button>
-                    </div>
-                    <p class="hint" id="geminiNewPinHint" data-i18n="setup.geminiPinHint"></p>
-                    <div id="geminiPinField"></div>
-                    <div class="step-actions">
-                      <button class="btn" type="button" id="geminiClear" data-i18n="setup.geminiClear">Clear setup details</button>
-                    </div>
                   </div>
                 </div>
               </li>

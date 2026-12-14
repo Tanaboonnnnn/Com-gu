@@ -6,6 +6,7 @@
   <p>
     <a href="../../releases/latest"><strong>Download</strong></a>
     · <a href="#quick-start">Quick start</a>
+    · <a href="#gemini-windows">Gemini (Windows)</a>
     · <a href="#security-model">Security</a>
     · <a href="#build-from-source">Build</a>
   </p>
@@ -81,11 +82,28 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 ## Quick start
 
+ถ้าจะเชื่อม **Gemini** ให้เริ่มที่ [Gemini (Windows)](#gemini-windows) ได้เลย ไม่ต้องสร้าง OpenAI Tunnel หรือกรอกคีย์ของ ChatGPT ก่อน
+
+### ChatGPT
+
 1. ดาวน์โหลด build ให้ตรง OS/CPU แล้วเปิด **ComGu**
 2. ตรวจ permission ในหน้า Home, เพิ่ม project folders ที่ต้องการ แล้วเปิด/ปิดสิทธิ์แต่ละโฟลเดอร์ด้วยสวิตช์ ON/OFF; แชทไม่ต้องเลือก workspace ซ้ำ
 3. ตั้งค่า OpenAI Secure MCP Tunnel หรือ HTTPS tunnel ที่ต้องการ
 4. ใน ChatGPT เปิด Developer mode แล้วเพิ่ม **ComGu Core**; เพิ่ม **ComGu Desktop** เมื่อ host/runtime รายงาน Desktop capability ที่ใช้งานได้
 5. ลองอ่านไฟล์ในโฟลเดอร์ที่เปิดสิทธิ์ไว้ แล้วตรวจในหน้า Setup ว่า connector ได้รับคำขอแล้ว
+
+### Gemini (Windows)
+
+เปิด **ComGu → ตั้งค่า (Setup) → เชื่อม Gemini (Connect Gemini)** บนแอป Windows ไม่ใช่ CLI ในรุ่นที่มีปุ่ม **ตรวจอีกครั้ง (Check again)** การ์ดนี้อยู่เหนือขั้นตอนตั้งค่า ChatGPT และบอกตำแหน่งไฟล์ของโปรไฟล์ที่ใช้อยู่
+
+**ถ้าใช้ตัวติดตั้ง v4.0.0 แล้วหาเมนูไม่เจอ:** รุ่นนั้นซ่อนเมนูเมื่อเปิดแอปแล้วอ่านไฟล์ไม่ได้หรือรูปแบบไม่ถูกต้อง หลังแก้ไฟล์ให้เลือก **Quit** จากถาดระบบแล้วเปิดใหม่ การปิดหน้าต่างอย่างเดียวอาจยังไม่ออกจากแอป
+
+1. ที่ **หน้าหลัก → โฟลเดอร์** เลือกเฉพาะโฟลเดอร์ที่ต้องการให้เข้าถึง เปิดสวิตช์ไว้ และอนุญาตอ่านไฟล์หรือค้นหาตามที่ต้องใช้ ถ้าเห็น `/projects` ให้ใส่ `projects` โดยไม่ใส่ `/`
+2. ต้องมี **HTTPS ของ Tailscale ที่ได้รับอนุญาตสำหรับ Gemini โดยเฉพาะอยู่แล้ว** และทราบพอร์ตปลายทางในเครื่อง ถ้ายังไม่มี ให้หยุดตรงนี้ ไม่ใช้ URL ของ Core หรือ Desktop แทน แอปไม่สร้างหรือแก้ tunnel ให้
+3. สร้าง `gemini-route.json` ที่ตำแหน่งบนการ์ด ไม่ใช่ข้าง `ComGu.exe` โดยปกติอยู่ใน `%APPDATA%\ComGu` แต่เครื่องที่อัปเกรดอาจใช้ `%APPDATA%\chat-on-steroids` ดู[วิธีตรวจโปรไฟล์และตัวอย่าง JSON](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ก่อนบันทึก ไม่ต้องสร้างทั้งสองที่
+4. กด **ตรวจอีกครั้ง** ถ้ามีปุ่มนี้ เมื่อผ่านการตรวจในเครื่อง ให้กด **เชื่อม Gemini** ตรวจโฟลเดอร์และโดเมนในหน้าต่างยืนยัน แล้วจึงกด **Allow Gemini** เฉพาะเมื่อข้อมูลตรงกัน
+5. ครั้งแรกเพิ่ม **Custom app** ใน Gemini ด้วย MCP URL และข้อมูล Client ที่ ComGu แสดงตามที่ Gemini ขอ ใช้ **รหัสจับคู่** เฉพาะหน้าอนุญาตของ ComGu ไม่ใช่ Client Secret และไม่ส่งค่าเหล่านี้ในแชต ถ้าแอปแจ้งว่าใช้การจับคู่เดิมได้ ให้เลือก Custom app เดิมแล้วรีเฟรชรายการเครื่องมือ
+6. ทดสอบด้วยไฟล์ข้อความที่ไม่มีข้อมูลลับในโฟลเดอร์นั้น เช่น ขอให้ Gemini อ่าน `hello.txt` แล้วเทียบคำตอบกับไฟล์จริง การตรวจในเครื่องผ่านหรือเห็นรายการเครื่องมือยังไม่ยืนยันว่า Gemini เข้ามาอ่านไฟล์ได้
 
 ## MCP surfaces
 
@@ -93,6 +111,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 | --- | --- | --- |
 | **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
+| **Gemini (Windows)** | โฟลเดอร์เดียวที่ยืนยันในเครื่อง ตามสิทธิ์ที่เปิดไว้ ไม่มี shell, รูปภาพ หรือ Desktop | `read`, `find`, `files_patch_v1` |
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 

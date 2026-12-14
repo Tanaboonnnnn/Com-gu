@@ -6,7 +6,7 @@ import path from 'node:path';
 import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
-import { loadGeminiSetup } from './gemini-setup.js';
+import { createGeminiSetup } from './gemini-setup.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
 import { unifiedExecManager } from './codex/manager.js';
@@ -54,7 +54,7 @@ configureComputerClipboard({
 });
 
 let window: BrowserWindow | null = null;
-let geminiSetup: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
+let geminiSetup: ReturnType<typeof createGeminiSetup> | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 let shutdownStarted = false;
@@ -328,7 +328,7 @@ void app.whenReady().then(async () => {
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
   if (process.platform === 'win32') {
-    geminiSetup = await loadGeminiSetup(app.getPath('userData'), async (route) => {
+    geminiSetup = createGeminiSetup(userData, async (route) => {
       const root = getConfig().roots.find(item => item.name === route.selectedRoot && item.enabled !== false);
       if (!root || !window || window.isDestroyed()) return false;
       const result = await dialog.showMessageBox(window, {
@@ -339,9 +339,8 @@ void app.whenReady().then(async () => {
       return result.response === 1 && getConfig().roots.some(item =>
         item.name === root.name && item.path === root.path && item.enabled !== false
       );
-    });
-    if (windowActivation.isDisabled()) return;
-    setGeminiCandidateSetup(geminiSetup?.begin ?? null);
+    }, getConfig);
+    setGeminiCandidateSetup(geminiSetup);
   }
   registerIpc(() => window);
   windowActivation.enable();

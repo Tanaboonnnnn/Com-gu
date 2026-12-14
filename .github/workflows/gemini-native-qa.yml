@@ -1,0 +1,85 @@
+name: ComGu Windows Gemini Setup QA
+
+# Explicitly marked candidate pushes only. No tag, deployment, installer upload or release.
+on:
+  push:
+    branches: ['candidate/gemini-setup-windows-qa']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.repository == 'Tanaboonnnnn/Com-gu' && contains(github.event.head_commit.message, '[gemini-native-qa]')
+    name: Gemini Setup Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # pinned v3.3.12 updater source
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Check candidate ancestry and native runner
+        shell: bash
+        run: |
+          git merge-base --is-ancestor fa664f789334d4cf447a2162d49a71ea99e15dc3 HEAD
+          node -e "if(process.platform!=='win32'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - run: npm run verify:ci
+      - name: Exercise local Gemini pairing and recovery fixtures
+        shell: bash
+        run: node --test extras/gemini-preview/*.test.mjs
+      - run: node --test scripts/smoke-windows-update.test.mjs
+      - run: npm run dist:${{ matrix.arch }}
+      - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch ${{ matrix.arch }}
+      - name: Confirm packaged GPT shell and isolated scoped Gemini workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
+            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one packaged app' }
+          node scripts/smoke-packaged-core.mjs --exe $candidates[0] --timeout-ms 60000
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Core acceptance failed' }
+          $env:COMGU_TEST_PACKAGED_EXE = $candidates[0]
+          $report = Join-Path $env:RUNNER_TEMP 'comgu-gemini-local-result.json'
+          node node_modules/vitest/vitest.mjs run test/gemini-workspace-acceptance.test.ts --reporter=json --outputFile=$report
+          if ($LASTEXITCODE -ne 0) { throw 'Gemini local acceptance failed' }
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
+            throw 'Gemini local acceptance skipped or failed'
+          }
+      - name: Open Setup on the installed candidate, exercise local OAuth and verify rollback
+        id: installed
+        run: node scripts/smoke-windows-update.mjs --gemini-setup-qa
+      - name: Save pre-pair screenshots of disposable profiles only
+        if: ${{ !cancelled() && steps.installed.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gemini-setup-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release/gemini-setup-fresh.png
+            release/gemini-setup-ready.png
+          if-no-files-found: error
+          retention-days: 3

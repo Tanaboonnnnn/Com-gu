@@ -182,13 +182,27 @@ async function main() {
     updater, arch, version, artifact, expected, stage: path.join(root, 'updates', 'v' + version),
     launch: file => install(file, version, expected)
   });
-  await verifyProfile('candidate', exe, profile, marker, previous);
-  console.log('PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:', expected);
-  // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
-  // migrated profile as proof that downgrade is supported.
-  await install(stableFile, stable, stableDigest[arch]);
-  await verifyProfile('rollback', exe, backup, marker, previous);
-  console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
+  const rollback = async () => {
+    // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
+    // migrated profile as proof that downgrade is supported.
+    await install(stableFile, stable, stableDigest[arch]);
+    await verifyProfile('rollback', exe, backup, marker, previous);
+    console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
+  };
+  try {
+    await verifyProfile('candidate', exe, profile, marker, previous);
+    console.log('PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:', expected);
+    if (process.argv.includes('--gemini-setup-qa')) {
+      const { checkGeminiSetup } = await import('./smoke-windows-gemini-setup.mjs');
+      await checkGeminiSetup({ exe, profile });
+      await verifyProfile('after Gemini Setup', exe, profile, marker, previous);
+    }
+  } catch (error) {
+    // Preserve the first failing check even if the rollback probe also fails.
+    await rollback().catch(() => console.error('The rollback probe also failed'));
+    throw error;
+  }
+  await rollback();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

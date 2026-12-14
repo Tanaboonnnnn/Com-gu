@@ -7,7 +7,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, Capabilities, Config, Diagnosis, LaunchAtLoginState, LogEntry } from '../shared/types.js';
+import type { AppState, Capabilities, Config, Diagnosis, GeminiSetupStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; errorCode?: string };
 
@@ -60,7 +60,7 @@ const api = {
   getLogJson: () => call<string>('log:json'),
   writeClipboard: (text: string) => call<boolean>('clipboard:write', { text }),
   openLink: (url: string) => call<boolean>('link:open', { url }),
-  getGeminiCandidateSetup: () => call<boolean>('gemini-candidate:status'),
+  getGeminiCandidateSetup: () => call<GeminiSetupStatus | null>('gemini-candidate:status'),
   beginGeminiCandidateSetup: () => call<{
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
   }>('gemini-candidate:begin'),

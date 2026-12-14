@@ -12,7 +12,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { z } from 'zod';
-import { CAPABILITIES, type AppState, type Config } from '../shared/types.js';
+import { CAPABILITIES, type AppState, type Config, type GeminiSetupStatus } from '../shared/types.js';
 import { applySettings, connect, disconnect, getStatus, onStatusChange } from './connection.js';
 import { getConfig, updateConfig } from './config.js';
 import { runDiagnostics } from './diagnostics.js';
@@ -229,14 +229,17 @@ function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>, author
   });
 }
 
-type LocalGeminiSetup = () => Promise<{
-  mcpUrl: string;
-  workspaceLabel: string;
-  clientId?: string;
-  clientSecret?: string;
-  pin?: string;
-  reused?: boolean;
-}>;
+type LocalGeminiSetup = {
+  status: () => Promise<GeminiSetupStatus>;
+  begin: () => Promise<{
+    mcpUrl: string;
+    workspaceLabel: string;
+    clientId?: string;
+    clientSecret?: string;
+    pin?: string;
+    reused?: boolean;
+  }>;
+};
 let geminiCandidateSetup: LocalGeminiSetup | null = null;
 
 /** Main-process lifecycle only. The renderer cannot supply endpoints or capabilities. */
@@ -528,10 +531,18 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     return true;
   });
 
-  handle('gemini-candidate:status', async () => geminiCandidateSetup !== null, geminiSender);
+  handle('gemini-candidate:status', async () => {
+    try { return await geminiCandidateSetup?.status() ?? null; }
+    catch { throw new Error('GEMINI_STATUS_FAILED'); }
+  }, geminiSender);
   handle('gemini-candidate:begin', async () => {
-    if (!geminiCandidateSetup) throw new Error('The separate Gemini connection is not configured');
-    return geminiCandidateSetup();
+    if (!geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
+    try { return await geminiCandidateSetup.begin(); }
+    catch (error) {
+      // Filesystem, OAuth and listener errors may contain private details.
+      throw new Error(error instanceof Error && error.message === 'Gemini connection was not approved'
+        ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
+    }
   }, geminiSender);
 
   handle('link:open', async (payload) => {

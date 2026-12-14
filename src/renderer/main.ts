@@ -14,7 +14,7 @@
 
 import type { AppApi, SettingsPatch, UpdateUiState } from '../preload/index.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
-import type { AppState, Capability, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
+import type { AppState, Capability, GeminiSetupStatus, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
 import {
   CAPABILITY_DETAILS,
   CAPABILITY_LABELS,
@@ -670,6 +670,7 @@ function apply(next: AppState): void {
   // placeholders; doing this at the end used to turn Connected back into Not connected and
   // Disconnect back into Connect on every state push.
   applyStaticTranslations(document, locale);
+  syncGeminiSetup(next);
   $('themeIcon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
   $('themeBtn').title = dark ? tr('setup.switchLight') : tr('setup.switchDark');
 
@@ -1355,7 +1356,40 @@ $('connectBtn').addEventListener('click', () => void toggleConnection());
 $('wizConnect').addEventListener('click', () => void toggleConnection());
 const geminiFields = ['geminiMcpUrl', 'geminiClientId', 'geminiClientSecret', 'geminiPin'] as const;
 const geminiPairButton = $<HTMLButtonElement>('geminiPair');
+const geminiCheckButton = $<HTMLButtonElement>('geminiCheck');
+const geminiMessages: Record<GeminiSetupStatus['state'] | 'checking' | 'error', MessageKey> = {
+  checking: 'setup.geminiChecking', missing: 'setup.geminiMissing', unreadable: 'setup.geminiUnreadable',
+  invalid: 'setup.geminiInvalid', workspace: 'setup.geminiWorkspace', permissions: 'setup.geminiPermissions',
+  restart: 'setup.geminiRestart', ready: 'setup.geminiReady', error: 'setup.geminiError'
+};
 let geminiClearTimer: number | undefined;
+let geminiStatus: GeminiSetupStatus | null = null;
+let geminiGeneration = 0;
+let geminiSettings = '';
+let geminiChecking = false;
+let geminiPairing = false;
+let geminiNotice: MessageKey | undefined;
+
+function paintGeminiSetup(): void {
+  const local = geminiChecking ? 'checking' : geminiStatus?.state ?? 'error';
+  const details = !$('geminiCandidateDetails').hidden;
+  geminiPairButton.disabled = local !== 'ready' || geminiPairing || details;
+  geminiCheckButton.disabled = geminiChecking || geminiPairing || details;
+  const label = tr('setup.geminiConfigPath');
+  const file = document.getElementById('geminiConfigPath') as HTMLInputElement | null;
+  const path = geminiStatus?.configPath;
+  if (!path) $('geminiConfigFile').replaceChildren();
+  else if (file?.value !== path || file.getAttribute('aria-label') !== label) {
+    $('geminiConfigFile').replaceChildren(copyRow(label, path, label, { id: 'geminiConfigPath' }));
+  }
+  const message = local !== 'ready' ? geminiMessages[local]
+    : geminiPairing ? 'setup.geminiPairing' : details ? 'setup.geminiDetails' : geminiNotice ?? geminiMessages.ready;
+  const status = $('geminiStatus');
+  status.dataset.state = local;
+  const text = tr(message, { root: geminiStatus?.root ?? '' });
+  if (status.textContent !== text) status.textContent = text;
+}
+
 function clearGeminiCandidateDetails(): void {
   window.clearTimeout(geminiClearTimer);
   for (const id of geminiFields) {
@@ -1366,25 +1400,56 @@ function clearGeminiCandidateDetails(): void {
   $('geminiPinField').replaceChildren();
   $('geminiCandidateWorkspace').textContent = '';
   $('geminiCandidateDetails').hidden = true;
-  geminiPairButton.disabled = false;
+  paintGeminiSetup();
 }
+
+async function checkGeminiSetup(notice?: MessageKey): Promise<void> {
+  const generation = ++geminiGeneration;
+  geminiChecking = true;
+  geminiNotice = notice;
+  clearGeminiCandidateDetails();
+  const reply = await api.getGeminiCandidateSetup().catch(() => null);
+  if (generation !== geminiGeneration) return;
+  geminiChecking = false;
+  geminiStatus = reply?.ok ? reply.data : null;
+  paintGeminiSetup();
+}
+
+function syncGeminiSetup(next: AppState): void {
+  const windows = next.platform?.family === 'windows';
+  $('geminiCandidateSetup').hidden = !windows;
+  if (!windows) return;
+  // Unrelated tunnel status pushes must not clear pairing data or keep reading the disk.
+  const { roots, capabilities, readOnly } = next.config;
+  const settings = JSON.stringify([roots, capabilities.read, capabilities.search, capabilities.edit, readOnly]);
+  if (geminiSettings === settings) return paintGeminiSetup();
+  geminiSettings = settings;
+  void checkGeminiSetup();
+}
+
 $('geminiClear').addEventListener('click', clearGeminiCandidateDetails);
-void run(api.getGeminiCandidateSetup()).then((available) => {
-  $('geminiCandidateSetup').hidden = available !== true;
-});
+geminiCheckButton.addEventListener('click', () => void checkGeminiSetup());
 geminiPairButton.addEventListener('click', async () => {
-  geminiPairButton.disabled = true;
-  const next = await run(api.beginGeminiCandidateSetup());
-  if (!next) {
-    clearGeminiCandidateDetails();
+  if (geminiPairButton.disabled || geminiStatus?.state !== 'ready' || state?.platform?.family !== 'windows') return;
+  const generation = geminiGeneration;
+  geminiPairing = true;
+  geminiNotice = undefined;
+  paintGeminiSetup();
+  const reply = await api.beginGeminiCandidateSetup().catch(() => null);
+  geminiPairing = false;
+  if (generation !== geminiGeneration) return paintGeminiSetup();
+  if (!reply?.ok) {
+    await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled' : 'setup.geminiFailed');
     return;
   }
+  const next = reply.data;
   const reused = next.reused === true;
   $('geminiReuseHint').hidden = !reused;
   $('geminiNewClientHint').hidden = reused;
   $('geminiNewPinHint').hidden = reused;
   $('geminiCandidateWorkspace').textContent = next.workspaceLabel;
   $('geminiCandidateDetails').hidden = false;
+  paintGeminiSetup();
   if (reused) {
     const label = tr('setup.geminiUrl');
     $('geminiCopyFields').replaceChildren(copyRow(label, next.mcpUrl, label, { id: 'geminiMcpUrl' }));

@@ -1,42 +1,100 @@
-# Optional Gemini connectivity preview (Windows)
-
-ComGu 3.3.9 includes an **opt-in** Gemini gateway. ComGu and the existing OpenAI Tunnel work as before. The preview exposes only `read_fixture`, a synthetic test read via an already approved ComGu Core root. There is no shell, file-writing or desktop tool here.
-
-Requirements: Windows, ComGu running, Node.js 22+, an approved workspace and a Tailscale DNS name with HTTPS. The package does not install Tailscale, change tailnet policy, start a public service or move a previous runtime.
-
-## Start
-
-1. Create or select a small test folder and explicitly approve it as a root in ComGu. Use a straightforward ASCII alias such as `gemini-test`.
-2. From the installed application's `resources\gemini-preview` folder, run PowerShell and invoke `.\Setup-Gemini.ps1 -WorkspaceDirectory 'C:\path\gemini-test' -WorkspaceAlias gemini-test -Issuer 'https://your-node.your-tailnet.ts.net' -StartAtLogon`. Omitting `-StartAtLogon` does not register startup. The setup stages a separate runtime and checks the actual Core read and rejection without credentials.
-3. Review the local result before configuring Funnel. Only if no existing HTTPS service is published on this node, and after authorizing public exposure, route Tailscale Funnel HTTPS to the displayed **preview** port: `tailscale funnel --bg --https=443 http://127.0.0.1:18787` for the default port. Never publish Core or Desktop directly. Verify external HTTPS and rejection of missing and invalid auth.
-4. Start **Pair ComGu Gemini Preview**. Enter the URL, Client ID and Client Secret in Gemini. Enter the distinct pairing code only in the approval screen, then select **Continue to Gemini**. The new preview does not revoke or migrate an existing connection. Do not open the shortcut repeatedly or share credentials.
-5. Ask Gemini to invoke `read_fixture`. Verify the result and the unaffected OpenAI route. Check logon/restart and refresh before depending on the connection.
-
-## Stop or roll back
-
-Turn off 443 with `tailscale funnel --https=443 off` only if it points to this preview. Remove only the `ComGu Gemini Preview` startup shortcut and `Pair ComGu Gemini Preview` Start menu shortcut. Stop the process only after checking its executable/command and listener against the preview's deployment record. Disconnect the matching app in Gemini to stop Google from calling it. The gateway profile lives in `%LOCALAPPDATA%\ComGuGeminiPreview`, separately from ComGu and any prototype settings.
-
-This is a connectivity preview, not a production remote coding surface. Do not enable additional tools in the public gateway.
+# Gemini on Windows
 
 ## Connect Gemini to an approved Windows workspace
 
-The in-app workspace connector is separate from the legacy synthetic fixture above
-and from ChatGPT Core. The connector does not provision or modify any tunnel.
+Use **ComGu desktop → Setup → Connect Gemini** on Windows. You do not need
+a ChatGPT tunnel, a Chrome extension, Node.js or a setup script for this
+in-app connector. The scripts next to this guide are for an older synthetic
+preview, **not** the workspace connector.
 
-1. Use a dedicated HTTPS origin and route exclusively to the loopback port selected for
-   Gemini. Do not reuse the ChatGPT tunnel or expose another local service. Keep
-   the route closed until you verify that unauthenticated MCP requests return 401.
-2. In the ComGu Windows profile, provision a local gemini-route.json with
-   "selectedRoot" (the exact name of an already enabled ComGu workspace),
-   "issuer" (the HTTPS Tailscale origin only, without a path), and "port"
-   (the local port used by that route). Do not put credentials in this file.
-3. Open Setup > Connect Gemini, confirm the workspace and URL in Windows, and
-   follow the instructions in ComGu. For first use, create the Gemini Custom app
-   and complete OAuth. A Client Secret is not the pairing code. Do not share
-   either value in chat. If ComGu recognizes a valid pairing for the same
-   origin and workspace, keep the existing Custom app.
-4. With the existing app, refresh its tool schema if Gemini still shows stale
-   tools. Test text reading or search in the approved folder first.
+**Which version am I running?** The published **v4.0.0** reads the route at
+startup and hides the entire entry when the file is missing, unreadable or
+invalid. In builds with **Check again**, the card appears above the ChatGPT
+wizard even without a route, shows the active file path and explains what to
+fix. These instructions are for Windows desktop, not the CLI, macOS or Linux.
+
+### Before pairing
+
+- In Home → Folders, enable one small, non-sensitive project. Choose only the
+  permissions you need. Read enables `read`, Search enables `find`, and Read
+  plus Edit (not read-only) enables `files_patch_v1`. Folder and permission
+  changes here can also affect ChatGPT. No need to enable a shell or Desktop.
+- You need a Gemini account that can add a Custom app and a **dedicated,
+  already authorized** Tailscale HTTPS origin routing to the intended Gemini
+  loopback port on this machine. It must serve the Gemini gateway, including
+  OAuth and discovery, not just an MCP path. If you don't have that route,
+  stop here. ComGu does not create, verify or change public routes. Do not
+  reuse the OpenAI tunnel, Core/Desktop address, or another service's port.
+
+### Use the active profile, not the install folder
+
+Use **Route file for this profile** on the card when present. On a standard
+installation, paste `%APPDATA%` into File Explorer. Use **one** file:
+
+- Fresh profile: `%APPDATA%\ComGu\gemini-route.json`.
+- Upgraded profile: if `%APPDATA%\chat-on-steroids` contains **any** of
+  `Local State`, `config.json`, or `secrets.bin`, the app keeps using
+  `%APPDATA%\chat-on-steroids\gemini-route.json`, even when the ComGu
+  folder exists. An empty old folder or a route alone does not select it.
+
+Do not move profiles, copy credentials or put the file next to `ComGu.exe`,
+under `resources`, or in the preview folder. A custom user-data location can
+override the defaults. Back up an existing route before editing it.
+
+Save **gemini-route.json**, not `gemini-route.json.txt`. Use UTF-8 without
+a BOM (required by v4.0.0), keep it within 4 KiB and supply **only** these
+three fields. Replace all sample values with your approved settings:
+
+```json
+{
+  "selectedRoot": "projects",
+  "issuer": "https://sample.preview.ts.net:8443",
+  "port": 56001
+}
+```
+
+- `selectedRoot`: exact enabled alias from Home, **without** its leading
+  slash (`/projects` → `projects`), not a Windows path. Use 1–32 lowercase
+  ASCII letters, digits, dots, underscores or hyphens; start with a letter or digit.
+- `issuer`: lowercase `https://<node>.<tailnet>.ts.net` origin only, up to
+  200 characters. Omit the default HTTPS port (do not write `:443`); the
+  only optional suffixes are `:8443` or `:10000`. No `/mcp`, trailing slash,
+  query, fragment, API keys, PIN or credentials.
+- `port`: the **local** destination of that route, an integer from 1024 to
+  65535, not a quoted string. It need not match the HTTPS port. It must be
+  available to ComGu; do not displace an existing listener.
+
+### Check the card, then connect
+
+Select **Check again** after saving. On v4.0.0, or if changing a route after
+starting the connector, **Quit from the system tray** and reopen ComGu.
+Closing the window may only hide it. Editing or removing the file is not a
+way to revoke a running connection.
+
+| What you see | Next step |
+| --- | --- |
+| File missing or unreadable | Check the active path, filename extension and read access. |
+| Invalid route | Compare with the JSON above. Check the alias, origin and numeric port. |
+| Folder unavailable or no tools | Check that the exact folder still exists, is ON and has Read or Search. Leave access off if not intended. |
+| Local settings valid | Click **Connect Gemini**. This is not a test of public reachability or OAuth. |
+| Cancelled or pairing failed | Nothing needs approval if you meant to cancel. Otherwise check the folder, permissions and free local port before retrying. |
+
+1. Review the actual folder and HTTPS origin in the Windows confirmation.
+   Choose **Cancel** if either is wrong. Only **Allow Gemini** authorizes
+   starting the local connector.
+2. For first use, add a Custom app in Gemini. Paste the **MCP URL** displayed
+   by ComGu (already includes `/mcp`) and the **Client ID** and **Client Secret**
+   only into their corresponding fields when asked. Enter the separate
+   **Pairing code** only on the ComGu approval page at the expected origin,
+   then complete OAuth. Never share these values in chat, logs, or screenshots.
+   **Clear setup details** hides them; it does not revoke access.
+3. After restarting ComGu, use **Connect Gemini** again. If ComGu recognizes
+   the pairing for this exact origin and workspace it shows only the URL:
+   keep the existing Custom app. Refresh its tools if they look stale.
+4. Verify with a harmless known text file in that folder. With Read enabled,
+   ask Gemini to read `hello.txt` and compare the response with its contents.
+   If no request arrives, check OAuth and the existing HTTPS route separately.
+   Client policies still apply.
 
 ### Gemini workspace protocol 1.0
 
@@ -82,3 +140,23 @@ A simultaneous ComGu patch against an already busy path returns
 Check the current file before submitting a fresh edit. This coordinates ComGu
 patches in one running process, not independent editors, shell commands or other
 processes. A disconnected client should also read back the file before retrying.
+
+## Legacy 3.3.9 fixture preview only (not the workspace connector)
+
+ComGu 3.3.9 includes an **opt-in** Gemini gateway. ComGu and the existing OpenAI Tunnel work as before. The preview exposes only `read_fixture`, a synthetic test read via an already approved ComGu Core root. There is no shell, file-writing or desktop tool here.
+
+Requirements: Windows, ComGu running, Node.js 22+, an approved workspace and a Tailscale DNS name with HTTPS. The package does not install Tailscale, change tailnet policy, start a public service or move a previous runtime.
+
+### Start
+
+1. Create or select a small test folder and explicitly approve it as a root in ComGu. Use a straightforward ASCII alias such as `gemini-test`.
+2. From the installed application's `resources\gemini-preview` folder, run PowerShell and invoke `.\Setup-Gemini.ps1 -WorkspaceDirectory 'C:\path\gemini-test' -WorkspaceAlias gemini-test -Issuer 'https://your-node.your-tailnet.ts.net' -StartAtLogon`. Omitting `-StartAtLogon` does not register startup. The setup stages a separate runtime and checks the actual Core read and rejection without credentials.
+3. Use only an existing, separately authorized HTTPS route to the preview port. Never repoint a different service or publish Core or Desktop. Verify rejection of missing or invalid authentication.
+4. Start **Pair ComGu Gemini Preview**. Enter the URL, Client ID and Client Secret in Gemini. Enter the distinct pairing code only in the approval screen, then select **Continue to Gemini**. The new preview does not revoke or migrate an existing connection. Do not open the shortcut repeatedly or share credentials.
+5. Ask Gemini to invoke `read_fixture`. Verify the result and the unaffected OpenAI route. Check logon/restart and refresh before depending on the connection.
+
+### Stop or roll back
+
+Do not change shared routes. Coordinate retirement of any dedicated preview route with its owner. Remove only the `ComGu Gemini Preview` startup shortcut and `Pair ComGu Gemini Preview` Start menu shortcut. Stop the process only after checking its executable/command and listener against the preview's deployment record. Disconnect the matching app in Gemini to stop Google from calling it. The gateway profile lives in `%LOCALAPPDATA%\ComGuGeminiPreview`, separately from ComGu and any prototype settings.
+
+This is a connectivity preview, not a production remote coding surface. Do not enable additional tools in the public gateway.

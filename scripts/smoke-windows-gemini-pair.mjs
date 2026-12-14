@@ -1,0 +1,209 @@
+/**
+ * Disposable GitHub-hosted Windows QA only. Drive the packaged Setup button
+ * and native dialog, then act as a synthetic OAuth client on loopback. There
+ * is no public route, Google request, app instrumentation or release action.
+ * Never take a screenshot or emit a raw error after pairing has started.
+ */
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { coreSmokeConfig } from './smoke-packaged-core.mjs';
+
+const required = (ok, stage) => {
+  if (!ok) throw new Error('Packaged Gemini QA failed: ' + stage);
+};
+
+async function unusedPort(port = 0) {
+  const srv = createServer().listen({ host: '127.0.0.1', port, exclusive: true });
+  await once(srv, 'listening');
+  const assigned = srv.address().port;
+  await new Promise((resolve, reject) => srv.close(e => e ? reject(e) : resolve()));
+  return assigned;
+}
+
+// Native UI Automation invokes a single button only after all identifiers
+// match. No global keystrokes, focus assumptions or fallback approval.
+const invokeConsent = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$ae = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]
+$processId = [int]$env:FIXTURE_PID
+$filter = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $processId)
+$until = [DateTime]::UtcNow.AddSeconds(18)
+while ([DateTime]::UtcNow -lt $until) {
+  if ((Get-Process -Id $processId).Path -ine $env:FIXTURE_EXE) { exit 2 }
+  $dialogs = @($ae::RootElement.FindAll($scope::Children, $filter) |
+    Where-Object { $_.Current.ClassName -eq '#32770' })
+  if ($dialogs.Count -gt 1) { exit 3 }
+  if ($dialogs.Count -eq 1) {
+    $controls = $dialogs[0].FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $text = ($controls | ForEach-Object { $_.Current.Name }) -join [Environment]::NewLine
+    $buttons = @($controls | Where-Object {
+      $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+      $_.Current.Name -ceq $env:FIXTURE_BUTTON -and $_.Current.IsEnabled
+    })
+    if ($buttons.Count -eq 1 -and $text.Contains('Allow Gemini to use this workspace?') -and
+        $text.Contains($env:FIXTURE_ROOT) -and $text.Contains($env:FIXTURE_ISSUER)) {
+      $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+      exit 0
+    }
+  }
+  Start-Sleep -Milliseconds 100
+}
+exit 4
+`;
+
+async function waitFor(evaluate, condition) {
+  for (let i = 0; i < 150; i++) {
+    if (await evaluate(condition)) return;
+    await delay(100);
+  }
+  throw new Error('Fixture UI did not settle');
+}
+
+// The returned callback is parsed, never followed. Only this UUID-specific
+// test form and its normal PKCE grant are used. No test client is registered
+// anywhere outside the temporary ComGu profile.
+async function exchange(request, issuer, form) {
+  const verifier = randomBytes(32).toString('base64url');
+  const fields = {
+    client_id: form.client, response_type: 'code', resource: issuer + '/mcp',
+    redirect_uri: 'https://oauth-redirect.googleusercontent.com/r/comgu-packaged-fixture',
+    state: randomUUID(), code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url')
+  };
+  const html = await (await request('/authorize?' + new URLSearchParams(fields))).text();
+  const confirmation = html.match(/name="confirmation" value="([^"]+)"/)?.[1];
+  required(confirmation && html.includes('Workspace: <strong>fixture</strong>'), 'consent');
+  const approval = await request('/authorize', {
+    method: 'POST', headers: { Origin: issuer },
+    body: new URLSearchParams({ ...fields, confirmation, pin: form.pin })
+  });
+  const next = (await approval.text()).match(/id="continue" href="([^"]+)"/)?.[1];
+  const callback = new URL(next.replaceAll('&amp;', '&'));
+  const code = callback.searchParams.get('code');
+  required(code && callback.origin + callback.pathname === fields.redirect_uri &&
+    callback.searchParams.get('state') === fields.state, 'callback');
+  const grant = await request('/token', {
+    method: 'POST', body: new URLSearchParams({
+      grant_type: 'authorization_code', client_id: form.client, client_secret: form.secret,
+      code, code_verifier: verifier, redirect_uri: fields.redirect_uri
+    })
+  });
+  const token = (await grant.json()).access_token;
+  required(typeof token === 'string' && token.length > 0, 'token');
+  return token;
+}
+
+async function verifyRead(request, token, marker) {
+  const rpc = async (method, params) => {
+    const response = await request('/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params })
+    });
+    return (await response.json()).result;
+  };
+  const { tools } = await rpc('tools/list', {});
+  required(tools.map(t => t.name).sort().join() === 'find,read', 'read-only tools');
+  const read = await rpc('tools/call', { name: 'read', arguments: { paths: ['/fixture/note.txt'] } });
+  required(!read.isError && read.content.some(c => c.type === 'text' && c.text.includes(marker)), 'read');
+}
+
+export async function runGeminiPair({ exe, withInstalledSetup }) {
+  const env = process.env;
+  required(process.platform === 'win32' && env.GITHUB_ACTIONS === 'true' &&
+    env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_REPOSITORY === 'Tanaboonnnnn/Com-gu' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/candidate/gemini-setup-windows-qa' &&
+    env.RUNNER_TEMP && path.isAbsolute(env.RUNNER_TEMP), 'requires the isolated Windows QA runner');
+  const temp = await realpath(env.RUNNER_TEMP);
+  const binary = await realpath(exe);
+  required(/^comgu-upgrade-[a-z0-9]+\\app\\ComGu\.exe$/i.test(path.relative(temp, binary)), 'fixture app');
+  const dir = await mkdtemp(path.join(temp, 'comgu-packaged-pair-'));
+  let stage = 'fixture preparation';
+  try {
+    const profile = path.join(dir, 'ComGu');
+    const workspace = path.join(dir, 'workspace');
+    await mkdir(profile);
+    await mkdir(workspace);
+    const marker = randomUUID();
+    await writeFile(path.join(workspace, 'note.txt'), marker + '\n');
+    const config = coreSmokeConfig(workspace, false);
+    config.ui.autoConnect = false;
+    await writeFile(path.join(profile, 'config.json'), JSON.stringify(config));
+    const issuer = 'https://qa-' + randomBytes(8).toString('hex') + '.fixture-for-ci.ts.net:8443';
+    const port = await unusedPort();
+    const route = { selectedRoot: 'fixture', issuer, port };
+    await writeFile(path.join(profile, 'gemini-route.json'), JSON.stringify(route));
+    const request = async (url, options) => {
+      const res = await fetch('http://127.0.0.1:' + port + url,
+        { ...options, signal: AbortSignal.timeout(10_000), redirect: 'error' });
+      required(res.ok, 'loopback response');
+      return res;
+    };
+    let token;
+    for (const reuse of [false, true]) {
+      stage = reuse ? 'restart' : 'launch';
+      await withInstalledSetup(binary, profile, async (evaluate, pid) => {
+        required(Number.isSafeInteger(pid) && pid > 0, 'test process');
+        const ready = 'document.querySelector("#geminiStatus").dataset.state === "ready" && ' +
+          'document.querySelector("#geminiPair").getClientRects().length && !document.querySelector("#geminiPair").disabled';
+        await waitFor(evaluate, ready);
+        await unusedPort(port);
+        const click = async button => {
+          await evaluate('document.querySelector("#geminiPair").click(); true');
+          await promisify(execFile)(path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+            ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', invokeConsent], {
+              windowsHide: true, timeout: 25_000,
+              env: { ...env, FIXTURE_PID: String(pid), FIXTURE_EXE: binary, FIXTURE_BUTTON: button,
+                FIXTURE_ROOT: config.roots[0].path, FIXTURE_ISSUER: issuer }
+            });
+        };
+        if (!reuse) {
+          stage = 'native cancel';
+          await click('Cancel');
+          await waitFor(evaluate, ready + ' && document.querySelector("#geminiCandidateDetails").hidden');
+          await unusedPort(port);
+        }
+        stage = reuse ? 'native approval after restart' : 'native approval';
+        await click('Allow Gemini');
+        await waitFor(evaluate, '!document.querySelector("#geminiCandidateDetails").hidden && !!document.querySelector("#geminiMcpUrl")');
+        stage = reuse ? 'reuse display' : 'masked setup fields';
+        const details = await evaluate(`(() => {
+          const byId = id => document.getElementById(id);
+          return {
+            url: byId('geminiMcpUrl').value, workspace: byId('geminiCandidateWorkspace').textContent,
+            reuse: !byId('geminiReuseHint').hidden, client: byId('geminiClientId')?.value,
+            secret: byId('geminiClientSecret')?.value, pin: byId('geminiPin')?.value,
+            masked: ['geminiClientSecret', 'geminiPin'].every(id => byId(id)?.type === 'password')
+          };
+        })()`);
+        required(details.url === issuer + '/mcp' && details.workspace === 'fixture' && details.reuse === reuse, 'pairing display');
+        if (!reuse) {
+          required(details.masked && details.client && details.secret && details.pin, 'new pairing');
+          stage = 'loopback consent and code exchange';
+          token = await exchange(request, issuer, details);
+        } else {
+          required(!details.client && !details.secret && !details.pin, 'no reissue');
+        }
+        stage = 'clear setup details';
+        await evaluate('document.querySelector("#geminiClear").click(); true');
+        await waitFor(evaluate, 'document.querySelector("#geminiCandidateDetails").hidden && ' +
+          '!document.querySelector("#geminiMcpUrl, #geminiClientId, #geminiClientSecret, #geminiPin")');
+        stage = reuse ? 'read after restart' : 'read-only workspace';
+        await verifyRead(request, token, marker);
+      });
+    }
+    console.log('PASS packaged Setup: cancel, native approval, local OAuth, read-only text, restart and reuse. No external Gemini Web.');
+  } catch {
+    // No CDP result, dialog, HTTP body, token, diagnostic file or error dump is a CI artifact.
+    throw new Error('Packaged Gemini QA failed at ' + stage);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+  }
+}
