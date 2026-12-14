@@ -1,0 +1,225 @@
+name: Promote reviewed ComGu 4.0.0 to GitHub only
+# Single non-forced fast-forward on this isolated branch from the pinned QA head.
+# This file is not in the release tree. It has no dispatch, main or tag trigger.
+on:
+  push:
+    branches: [ops/promote-v4.0.0-from-49223862123]
+permissions: {}
+concurrency:
+  group: comgu-publish-v4.0.0
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Verify native candidate against independent pins
+    if: &approved ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.actor == 'Tanaboonnnnn' && github.triggering_actor == 'Tanaboonnnnn' && github.ref == 'refs/heads/ops/promote-v4.0.0-from-49223862123' && github.event.before == 'fa664f789334d4cf447a2162d49a71ea99e15dc3' && github.event.after == github.sha && !github.event.forced && !github.event.created && !github.event.deleted && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Validate exact ZIP and 15 release files
+        shell: python3 -I -B {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+        run: &promotion |
+          # GitHub-only promotion. GitHub CLI alone consumes the short-lived per-job token.
+          # No checkout, npm, tag workflow dispatch, external action, secret input or payload execution.
+          import base64, hashlib, json, os, re, stat, subprocess, tempfile, zipfile
+          from pathlib import Path
+
+          REPO, OWNER = 'Tanaboonnnnn/Com-gu', 'Tanaboonnnnn'
+          RUN, COMMIT, TREE = 49223862123, 'fa664f789334d4cf447a2162d49a71ea99e15dc3', '5092c2d43aae9609e7a1eb9790e5be8089de54b4'
+          BRANCH = 'ops/promote-v4.0.0-from-49223862123'
+          WORKFLOW = '.github/workflows/promote-v4.0.0-from-49223862123.yml'
+          TAG, TITLE = 'v4.0.0', 'ComGu 4.0.0 — Lean Bridge'
+          NOTES = '2186ffd4c043d585def0173f173fa38d103d9ba402faf4fe7774f684afa3e0cf'
+          ZIP_ID, ZIP_BYTES, ZIP_SHA, SUMS = 16722638102, 1452843926, '2029f04fbf0d8d84603c6d025d5353494fac9037a393cc0fa5523e6b5ba563ef', '94486f778e28ad7b4d54ed907095e43e82881856a77fa7445a133df923bf96c6'
+          FILES = {
+              'ComGu-Setup-x64.exe', 'ComGu-Setup-arm64.exe', 'ComGu-macOS-arm64.dmg', 'ComGu-macOS-arm64.zip',
+              'ComGu-Linux-x64.AppImage', 'ComGu-Linux-arm64.AppImage', 'ComGu-Linux-x64.deb', 'ComGu-Linux-arm64.deb',
+              'ComGu-CLI-linux-x64.tar.gz', 'ComGu-CLI-linux-arm64.tar.gz', 'ComGu-CLI-windows-x64.zip',
+              'ComGu-CLI-windows-arm64.zip', 'install.sh', 'install.ps1'
+          }
+          MANIFEST = 'SHA256SUMS.txt'
+
+          def check(condition, reason):
+              if not condition:
+                  raise SystemExit('STOP: '+reason)
+
+          def gh(*args, output=None):
+              # Do not print API bodies, authentication, URLs with query strings or CLI error output.
+              result = subprocess.run(['gh', *args], stdin=subprocess.DEVNULL,
+                                      stdout=output or subprocess.PIPE, stderr=subprocess.PIPE)
+              check(result.returncode == 0, 'GitHub operation failed; inspect state, do not retry automatically')
+              return result.stdout
+
+          def api(endpoint, *args):
+              return json.loads(gh('api', 'repos/'+REPO+'/'+endpoint, *args))
+
+          def snapshot():
+              env = os.environ
+              event = json.loads(Path(env['GITHUB_EVENT_PATH']).read_text())
+              head = env['GITHUB_SHA']
+              check(env['GITHUB_JOB'] in {'verify', 'publish'} and env['GITHUB_RUN_ATTEMPT']=='1', 'invalid job or rerun')
+              check(env['GITHUB_REPOSITORY']==REPO and env['GITHUB_EVENT_NAME']=='push' and
+                    env['GITHUB_ACTOR']==env['GITHUB_TRIGGERING_ACTOR']==OWNER and
+                    event['sender']['id']==160036858 and event['repository']['id']==1350683466, 'wrong owner or repository')
+              check(env['GITHUB_REF']==event['ref']=='refs/heads/'+BRANCH and
+                    not event['forced'] and not event['created'] and not event['deleted'] and
+                    event['before']==COMMIT and event['after']==head, 'invalid promotion boundary')
+              delta=api('commits/'+head)
+              check([p['sha'] for p in delta['parents']]==[COMMIT] and
+                    [(f['filename'],f['status']) for f in delta['files']]==[(WORKFLOW,'added')], 'unexpected promotion delta')
+              check(api('git/ref/heads/'+BRANCH)['object']['sha']==head and
+                    api('git/ref/heads/candidate/v4.0.0-lean-qa')['object']['sha']==COMMIT and
+                    api('git/commits/'+COMMIT)['tree']['sha']==TREE, 'branch or tree changed')
+              run = api('actions/runs/'+str(RUN))
+              check(run['head_sha']==COMMIT and run['head_branch']=='candidate/v4.0.0-lean-qa' and run['event']=='push' and
+                    run['repository']['id']==1350683466 and run['actor']['id']==160036858 and run['run_attempt']==1 and
+                    run['path']=='.github/workflows/lean-candidate.yml' and run['status']=='completed' and
+                    run['conclusion']=='success', 'native run or provenance changed')
+              jobs=api('actions/runs/'+str(RUN)+'/jobs?per_page=100')
+              check(jobs['total_count']==len(jobs['jobs'])==10 and all(
+                  j['head_sha']==COMMIT and j['run_id']==RUN and j['conclusion']=='success' for j in jobs['jobs']), 'bad native jobs')
+              a=api('actions/artifacts/'+str(ZIP_ID))
+              check(a['id']==ZIP_ID and a['name']=='comgu-candidate-'+str(RUN) and not a['expired'] and
+                    a['workflow_run']['id']==RUN and a['workflow_run']['head_sha']==COMMIT and
+                    a['size_in_bytes']==ZIP_BYTES and a['digest']=='sha256:'+ZIP_SHA, 'artifact metadata differs')
+              check_latest()
+              check(not any(r['ref']=='refs/tags/'+TAG for r in api('git/matching-refs/tags/'+TAG)), 'tag already exists')
+
+          def check_latest():
+              current=api('releases/latest')
+              check(current['id']==469872904 and current['tag_name']=='v3.3.12', 'latest stable release changed')
+
+          def matching():
+              releases=api('releases?per_page=100','--paginate','--slurp')
+              return [r for page in releases for r in page if r['tag_name']==TAG]
+
+          def sha(file):
+              with file.open('rb') as src:
+                  return hashlib.file_digest(src,'sha256').hexdigest()
+
+          def stage(archive, directory):
+              check(0 < ZIP_BYTES < 2_500_000_000 and archive.stat().st_size==ZIP_BYTES and sha(archive)==ZIP_SHA,
+                    'archive SHA or size differs')
+              with zipfile.ZipFile(archive) as z:
+                  members=z.infolist()
+                  check(len(members)==15 and set(z.namelist())==FILES|{MANIFEST}, 'asset names or duplicates')
+                  check(sum(i.file_size for i in members)<2_500_000_000, 'oversized ZIP')
+                  for m in members:
+                      check(m.orig_filename==m.filename and stat.S_IFMT(m.external_attr>>16) in {0,stat.S_IFREG} and not m.flag_bits & 1 and
+                            not m.is_dir() and 0 < m.file_size <= 512*1024*1024 and m.compress_size>0 and
+                            m.compress_type in {zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED}, 'invalid member')
+                  check(z.getinfo(MANIFEST).file_size<65536, 'manifest size')
+                  data=z.read(MANIFEST)
+                  check(hashlib.sha256(data).hexdigest()==SUMS, 'manifest digest mismatch')
+                  rows=[re.fullmatch(r'([a-f0-9]{64})  ([a-zA-Z0-9.-]+)',s) for s in data.decode('ascii').splitlines()]
+                  check(len(rows)==14 and all(rows) and {m[2] for m in rows}==FILES, 'manifest scope')
+                  hashes={m[2]:m[1] for m in rows}
+                  hashes[MANIFEST]=SUMS
+                  for name, digest in sorted(hashes.items()):
+                      with z.open(name) as src,(directory/name).open('xb') as out:
+                          while block:=src.read(1024*1024):
+                              out.write(block)
+                      check((directory/name).stat().st_size==z.getinfo(name).file_size and
+                            sha(directory/name)==digest, 'asset SHA or size mismatch: '+name)
+                      print('verified', digest, name)
+              return hashes
+
+          def verify_identity(release, draft, notes):
+              check(release['tag_name']==TAG and release['target_commitish']==COMMIT and
+                    release['name']==TITLE and release['draft'] is draft and release['prerelease'] is False and
+                    release['body'].replace('\r\n','\n').rstrip()==notes.rstrip(), 'release metadata mismatch')
+
+          def verify_release(release, draft, notes, expected, directory):
+              verify_identity(release,draft,notes)
+              assets=release['assets']
+              check(len(assets)==15 and {a['name'] for a in assets}==set(expected), 'release asset set')
+              for a in assets:
+                  name=a['name']
+                  check(a['digest']=='sha256:'+expected[name] and a['state']=='uploaded' and
+                        a['size']==(directory/name).stat().st_size, 'remote asset receipt differs: '+name)
+
+          def publish(directory, notes, expected):
+              snapshot()
+              check(not matching(), 'another release or draft already exists')
+              print('Creating draft only, after verifying source, run, ZIP, manifest, assets and release notes', flush=True)
+              request=directory/'draft.json'
+              request.write_text(json.dumps({'tag_name':TAG,'target_commitish':COMMIT,'draft':True,'prerelease':False,
+                                             'name':TITLE,'body':notes,'generate_release_notes':False}),encoding='utf-8')
+              draft=api('releases','--method','POST','--input',str(request),'-H','Content-Type: application/json')
+              rid=draft['id']
+              check(type(rid) is int and rid>0, 'invalid draft receipt; inspect release list')
+              print('Created new draft ID',rid,flush=True)
+              check(not draft['assets'], 'expected a new, empty draft')
+              verify_identity(draft,True,notes)
+              endpoint='releases/'+str(rid)
+              upload='https://uploads.github.com/repos/'+REPO+'/'+endpoint+'/assets'
+              check(draft['upload_url']==upload+'{?name,label}', 'unexpected upload destination')
+              def verify_draft():
+                  active=matching()
+                  check(len(active)==1 and active[0]['id']==rid, 'draft missing or replaced')
+                  verify_release(api(endpoint),True,notes,expected,directory)
+              for name,digest in sorted(expected.items()):
+                  item=directory/name
+                  receipt=json.loads(gh('api',upload+'?name='+name,'--method','POST','--input',str(item),
+                                         '-H','Content-Type: application/octet-stream','-H','Content-Length: '+str(item.stat().st_size)))
+                  check(receipt['name']==name and receipt['state']=='uploaded' and receipt['digest']=='sha256:'+digest and
+                        receipt['size']==item.stat().st_size, 'remote upload mismatch: '+name)
+                  print('Draft asset verified',name,digest,flush=True)
+              verify_draft()
+              snapshot()
+              # Atomic create only. Never move/delete a tag or overwrite any existing release.
+              print('Draft fully verified. Creating lightweight tag on exact approved SHA',flush=True)
+              created=api('git/refs','--method','POST','-f','ref=refs/tags/'+TAG,'-f','sha='+COMMIT)
+              check(created['ref']=='refs/tags/'+TAG and created['object']['sha']==COMMIT, 'tag creation did not match')
+              verify_draft()
+              check_latest()
+              check(api('git/ref/tags/'+TAG)['object']['sha']==COMMIT, 'incorrect tag')
+              result=api(endpoint,'--method','PATCH','-F','draft=false','-f','make_latest=true')
+              check(result['id']==rid, 'unexpected published release ID')
+              verify_release(result,False,notes,expected,directory)
+              check(api('git/ref/tags/'+TAG)['object']['sha']==COMMIT and
+                    api('releases/latest')['id']==draft['id'], 'published release/tag needs verification')
+              print('Published and verified: https://github.com/'+REPO+'/releases/tag/'+TAG)
+
+          def main():
+              check(ZIP_ID>0 and ZIP_BYTES>0 and all(re.fullmatch('[a-f0-9]{64}', s) for s in (ZIP_SHA,SUMS)), 'unapproved pins')
+              snapshot()
+              check(not matching(),'tagged release or outstanding draft exists')
+              with tempfile.TemporaryDirectory(prefix='comgu-release-') as temp:
+                  directory=Path(temp)
+                  raw=api('contents/docs/release-notes/'+TAG+'.md?ref='+COMMIT)
+                  notes=base64.b64decode(raw['content'])
+                  check(raw['type']=='file' and hashlib.sha256(notes).hexdigest()==NOTES, 'release notes mismatch')
+                  archive=directory/'candidate.zip'
+                  with archive.open('xb') as output:
+                      gh('api','repos/'+REPO+'/actions/artifacts/'+str(ZIP_ID)+'/zip',output=output)
+                  expected=stage(archive,directory)
+                  print('VERIFIED',COMMIT,ZIP_SHA,SUMS,len(expected),'assets',flush=True)
+                  if os.environ['GITHUB_JOB']=='publish':
+                      publish(directory,notes.decode('utf-8'),expected)
+
+          if __name__=='__main__':
+              main()
+  publish:
+    name: Verify again, attach draft, verify and publish GitHub only
+    needs: verify
+    if: *approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Upload verified draft and promote once
+        shell: python3 -I -B {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+        run: *promotion
