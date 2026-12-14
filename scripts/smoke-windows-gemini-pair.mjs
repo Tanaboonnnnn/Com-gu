@@ -30,34 +30,107 @@ async function unusedPort(port = 0) {
 // match. No global keystrokes, focus assumptions or fallback approval.
 const invokeConsent = String.raw`
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$ae = [System.Windows.Automation.AutomationElement]
-$scope = [System.Windows.Automation.TreeScope]
-$processId = [int]$env:FIXTURE_PID
-$filter = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $processId)
-$until = [DateTime]::UtcNow.AddSeconds(18)
-while ([DateTime]::UtcNow -lt $until) {
-  if ((Get-Process -Id $processId).Path -ine $env:FIXTURE_EXE) { exit 2 }
-  $dialogs = @($ae::RootElement.FindAll($scope::Children, $filter) |
-    Where-Object { $_.Current.ClassName -eq '#32770' })
-  if ($dialogs.Count -gt 1) { exit 3 }
-  if ($dialogs.Count -eq 1) {
-    $controls = $dialogs[0].FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    $text = ($controls | ForEach-Object { $_.Current.Name }) -join [Environment]::NewLine
-    $buttons = @($controls | Where-Object {
-      $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-      $_.Current.Name -ceq $env:FIXTURE_BUTTON -and $_.Current.IsEnabled
-    })
-    if ($buttons.Count -eq 1 -and $text.Contains('Allow Gemini to use this workspace?') -and
-        $text.Contains($env:FIXTURE_ROOT) -and $text.Contains($env:FIXTURE_ISSUER)) {
-      $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      exit 0
+# No titles, control text, paths, exceptions or output from the app are logged.
+$seen = '00000000'
+$phase = 10
+try {
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  $phase = 11
+  $appId = [int]::Parse($env:FIXTURE_PID)
+  $app = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $appId)
+  $children = [System.Windows.Automation.TreeScope]::Children
+  $descendants = [System.Windows.Automation.TreeScope]::Descendants
+  $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+  $until = [DateTime]::UtcNow.AddSeconds(18)
+  while ([DateTime]::UtcNow -lt $until) {
+    $phase = 12
+    if ((Get-Process -Id $appId).Path -ine $env:FIXTURE_EXE) { exit 2 }
+    $phase = 13
+    $windows = $desktop.FindAll($children, $app)
+    $direct = 0
+    $owned = 0
+    $dialogs = @{}
+    foreach ($window in $windows) {
+      if ($window.Current.ClassName -eq '#32770') {
+        $dialogs[$window.Current.NativeWindowHandle] = $window
+        $direct++
+      } elseif ($window.Current.ClassName -like 'Chrome_WidgetWin_*') {
+        # UIA may expose an owned modal under the app rather than the desktop.
+        $phase = 14
+        foreach ($child in $window.FindAll($children, $app)) {
+          if ($child.Current.ClassName -eq '#32770') {
+            $dialogs[$child.Current.NativeWindowHandle] = $child
+            $owned++
+          }
+        }
+      }
     }
+    if ($dialogs.Count -gt 1) { exit 3 }
+    $seen = '{0}{1}{2}00000' -f [Math]::Min(2,$windows.Count),[Math]::Min(2,$direct),[Math]::Min(2,$owned)
+    if ($dialogs.Count -eq 1) {
+      $phase = 15
+      $dialog = @($dialogs.Values)[0]
+      if ($dialog.Current.NativeWindowHandle -eq 0 -or $dialog.Current.ProcessId -ne $appId) { exit 5 }
+      $controls = $dialog.FindAll($descendants, $app)
+      $buttons = @()
+      $count = 0
+      $names = @($dialog.Current.Name)
+      foreach ($control in $controls) {
+        $info = $control.Current
+        $names += $info.Name
+        if ($info.ControlType -eq [System.Windows.Automation.ControlType]::Text) {
+          # Some accessibility providers expose body text via a pattern, not Name.
+          $pattern = $null
+          if ($control.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+            $names += $pattern.DocumentRange.GetText(2048)
+          } elseif ($control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            $names += $pattern.Current.Value
+          }
+        }
+        if ($info.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+          $count++
+          if ($info.Name -ceq $env:FIXTURE_BUTTON -and $info.IsEnabled) { $buttons += $control }
+        }
+      }
+      $text = $names -join [Environment]::NewLine
+      $prompt = $text.Contains('Allow Gemini to use this workspace?')
+      $root = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ROOT) + '(?=\s|$)')
+      $issuer = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ISSUER) + '(?=\s|$)')
+      $seen = $seen.Substring(0,3) + ('{0}{1}{2}{3}{4}' -f [Math]::Min(2,$count),[Math]::Min(2,$buttons.Count),[int]$prompt,[int]$root,[int]$issuer)
+      if ($buttons.Count -eq 1 -and $prompt -and $root -and $issuer) {
+        $phase = 16
+        $button = $buttons[0]
+        if ($button.Current.ProcessId -ne $appId -or $button.Current.Name -cne $env:FIXTURE_BUTTON -or
+            !$button.Current.IsEnabled -or (Get-Process -Id $appId).Path -ine $env:FIXTURE_EXE) { exit 5 }
+        $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $phase = 17
+        $invoke.Invoke()
+        exit 0
+      }
+    }
+    Start-Sleep -Milliseconds 100
   }
-  Start-Sleep -Milliseconds 100
+  [Console]::WriteLine($seen)
+  exit 4
+} catch {
+  [Console]::WriteLine($seen)
+  exit $phase
 }
-exit 4
 `;
+
+// Coarse, bounded observations only. Never interpolate a PowerShell error,
+// control name, text or path into the CI log. Counts saturate at two.
+function nativeSummary(error) {
+  const code = Number.isInteger(error?.code) && error.code >= 0 && error.code <= 255
+    ? String(error.code) : error?.killed ? 'timeout' : 'launch';
+  const digits = typeof error?.stdout === 'string' && /^([012]{5}[01]{3})\r?\n?$/.exec(error.stdout)?.[1];
+  if (!digits) return 'UIA rc=' + code;
+  const [windows, direct, owned, buttons, matches, prompt, root, issuer] = digits;
+  return 'UIA rc=' + code + ' windows=' + windows + ' direct=' + direct + ' owned=' + owned +
+    ' buttons=' + buttons + ' matches=' + matches + ' prompt=' + prompt + ' root=' + root + ' issuer=' + issuer;
+}
 
 async function waitFor(evaluate, condition) {
   for (let i = 0; i < 150; i++) {
@@ -155,23 +228,38 @@ export async function runGeminiPair({ exe, withInstalledSetup }) {
           'document.querySelector("#geminiPair").getClientRects().length && !document.querySelector("#geminiPair").disabled';
         await waitFor(evaluate, ready);
         await unusedPort(port);
-        const click = async button => {
-          await evaluate('document.querySelector("#geminiPair").click(); true');
-          await promisify(execFile)(path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-            ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', invokeConsent], {
-              windowsHide: true, timeout: 25_000,
-              env: { ...env, FIXTURE_PID: String(pid), FIXTURE_EXE: binary, FIXTURE_BUTTON: button,
-                FIXTURE_ROOT: config.roots[0].path, FIXTURE_ISSUER: issuer }
-            });
+        const click = async (button, label) => {
+          stage = label + ': renderer click';
+          required(await evaluate('document.querySelector("#geminiPair").click(); document.querySelector("#geminiPair").disabled'),
+            'pairing button did not enter pending state');
+          stage = label + ': native prompt';
+          try {
+            await promisify(execFile)(path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+              ['-NoLogo', '-NoProfile', '-NonInteractive', '-Mta', '-Command', invokeConsent], {
+                windowsHide: true, timeout: 25_000, encoding: 'utf8',
+                env: { ...env, FIXTURE_PID: String(pid), FIXTURE_EXE: binary, FIXTURE_BUTTON: button,
+                  FIXTURE_ROOT: config.roots[0].path, FIXTURE_ISSUER: issuer }
+              });
+          } catch (error) {
+            stage = label + ': ' + nativeSummary(error);
+            const pending = await evaluate('document.querySelector("#geminiPair").disabled').catch(() => null);
+            stage += pending === true ? ' disabled' : pending === false ? ' enabled' : ' unavailable';
+            throw new Error('Native fixture did not accept the dialog');
+          }
         };
         if (!reuse) {
-          stage = 'native cancel';
-          await click('Cancel');
+          await click('Cancel', 'native cancel');
+          stage = 'native cancel: renderer recovery';
           await waitFor(evaluate, ready + ' && document.querySelector("#geminiCandidateDetails").hidden');
+          stage = 'native cancel: cancellation notice';
+          required(await evaluate('document.querySelector("#geminiStatus").textContent.startsWith("Approval was cancelled.")'), 'cancel notice');
+          stage = 'native cancel: port unbound';
           await unusedPort(port);
+          console.log('PASS packaged Setup: cancellation acknowledged and no listener started');
         }
-        stage = reuse ? 'native approval after restart' : 'native approval';
-        await click('Allow Gemini');
+        const label = reuse ? 'native approval after restart' : 'native approval';
+        await click('Allow Gemini', label);
+        stage = label + ': pairing display';
         await waitFor(evaluate, '!document.querySelector("#geminiCandidateDetails").hidden && !!document.querySelector("#geminiMcpUrl")');
         stage = reuse ? 'reuse display' : 'masked setup fields';
         const details = await evaluate(`(() => {
