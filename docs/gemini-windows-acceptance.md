@@ -37,8 +37,12 @@ A green N result alone is **not** release approval.
   `Get-FileHash -Algorithm SHA256 -LiteralPath .\ComGu-Setup-x64.exe`.
   Use the ARM64 file for ARM64. A ZIP checksum or same-commit rebuild is
   insufficient. If bytes differ or cannot be obtained, leave H pending.
-  The pre-pair workflow uploads only two synthetic screenshots per target,
-  not an installer.
+  By default, only two synthetic screenshots per target are retained.
+  On `candidate/gemini-combined-windows-qa`, both `[gemini-combined-qa]` and
+  `[gemini-installer-artifact]` in the head commit opt in to a separate
+  **NOT-RELEASE** artifact per successful target for one day: only the tested
+  installer and `manifest.json` (target, filename, installer SHA-256, source
+  commit, run ID and attempt). Match these to the run before manual testing.
 - Before upgrading, quit from the tray and securely snapshot the disposable
   profile in place on the same machine. Keep the prior verified installer.
   Treat the snapshot as private: never attach it to logs or reports.

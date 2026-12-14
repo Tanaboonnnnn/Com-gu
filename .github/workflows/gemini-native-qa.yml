@@ -1,6 +1,7 @@
 name: ComGu Windows Gemini Setup QA
 
-# Explicitly marked candidate pushes only. No tag, deployment, installer upload or release.
+# Marked candidate pushes only. One-day installer handoff requires separate opt-in.
+# No tag, deployment or release.
 on:
   push:
     branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa']
@@ -101,6 +102,7 @@ jobs:
           "4.0.0 to $version and rollback: $test" >> $env:GITHUB_STEP_SUMMARY
           "" >> $env:GITHUB_STEP_SUMMARY
           $note >> $env:GITHUB_STEP_SUMMARY
+          "sha256=$before" >> $env:GITHUB_OUTPUT
       - name: Save pre-pair screenshots of disposable profiles only
         if: ${{ !cancelled() && (steps.installed.outcome != 'skipped' || steps.prepair.outcome != 'skipped') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -111,3 +113,57 @@ jobs:
             release/gemini-setup-ready.png
           if-no-files-found: error
           retention-days: 3
+      # Normal combined runs retain only the existing screenshot evidence.
+      # With explicit opt-in, isolate just the exact tested bytes and receipt.
+      - name: Verify pre-smoke SHA-256 and stage the manual QA handoff
+        id: handoff
+        if: >-
+          success() && steps.prepair.outcome == 'success' &&
+          github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' &&
+          github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' &&
+          contains(github.event.head_commit.message, '[gemini-combined-qa]') &&
+          contains(github.event.head_commit.message, '[gemini-installer-artifact]')
+        shell: bash
+        env:
+          PRE_SMOKE_SHA256: ${{ steps.prepair.outputs.sha256 }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { constants, copyFileSync, createReadStream, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+
+          const { TARGET_ARCH: arch, PRE_SMOKE_SHA256: expected, GITHUB_SHA: commit,
+            GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: runAttempt } = process.env;
+          assert.match(arch, /^(x64|arm64)$/);
+          assert.match(commit, /^[0-9a-f]{40}$/);
+          assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), commit);
+          assert.match(runId, /^[1-9][0-9]*$/);
+          assert.match(runAttempt, /^[1-9][0-9]*$/);
+          assert.match(expected, /^[0-9a-f]{64}$/);
+
+          const file = `ComGu-Setup-${arch}.exe`;
+          const source = `release/${file}`;
+          const staged = `gemini-handoff/${file}`;
+          assert(lstatSync('release').isDirectory() && lstatSync(source).isFile());
+          mkdirSync('gemini-handoff');
+          copyFileSync(source, staged, constants.COPYFILE_EXCL);
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(staged)) hash.update(chunk);
+          const sha256 = hash.digest('hex');
+          assert.equal(sha256, expected, 'Staged installer differs from the pre-smoke receipt');
+          const manifest = { scope: 'pre-pair-only-not-release', target: `win32-${arch}`, file, sha256, commit, runId, runAttempt };
+          writeFileSync('gemini-handoff/manifest.json', JSON.stringify(manifest) + '\n', { flag: 'wx' });
+          NODE
+      - name: Retain tested installer for manual QA only (NOT A RELEASE)
+        if: success() && steps.prepair.outcome == 'success' && steps.handoff.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOT-RELEASE-gemini-prepair-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gemini-handoff/ComGu-Setup-${{ matrix.arch }}.exe
+            gemini-handoff/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
