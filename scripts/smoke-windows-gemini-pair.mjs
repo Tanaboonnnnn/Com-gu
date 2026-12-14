@@ -31,11 +31,54 @@ async function unusedPort(port = 0) {
 const invokeConsent = String.raw`
 $ErrorActionPreference = 'Stop'
 # No titles, control text, paths, exceptions or output from the app are logged.
-$seen = '00000000'
+$seen = '0000000000'
 $phase = 10
 try {
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
+  # Read-only discovery only. No messages, key injection or focus changes.
+  $phase = 19
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class FixtureChildren {
+  private delegate bool Visit(IntPtr hwnd, IntPtr parameter);
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, Visit callback, IntPtr parameter);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int length);
+  [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+
+  private static bool IsClass(IntPtr hwnd, uint pid, string wanted) {
+    uint actual;
+    if (hwnd == IntPtr.Zero || pid == 0 || GetWindowThreadProcessId(hwnd, out actual) == 0 || actual != pid) return false;
+    var name = new StringBuilder(256);
+    return GetClassNameW(hwnd, name, name.Capacity) > 0 && String.Equals(name.ToString(), wanted, StringComparison.OrdinalIgnoreCase);
+  }
+  public static bool Valid(IntPtr parent, IntPtr hwnd, uint pid) {
+    return IsClass(parent, pid, "#32770") && IsChild(parent, hwnd) && IsClass(hwnd, pid, "Button")
+      && IsWindowVisible(hwnd) && IsWindowEnabled(hwnd);
+  }
+  public static IntPtr[] Buttons(IntPtr parent, uint pid, out int visited) {
+    // NULL would enumerate the desktop; reject before entering user32.
+    if (parent == IntPtr.Zero || !IsClass(parent, pid, "#32770")) throw new InvalidOperationException();
+    var result = new List<IntPtr>();
+    int count = 0;
+    EnumChildWindows(parent, delegate(IntPtr hwnd, IntPtr unused) {
+      if (++count > 128) return false;
+      if (Valid(parent, hwnd, pid)) result.Add(hwnd);
+      return true;
+    }, IntPtr.Zero);
+    if (count > 128 || !IsClass(parent, pid, "#32770")) throw new InvalidOperationException();
+    visited = count;
+    return result.ToArray();
+  }
+}
+'@
   $phase = 11
   $appId = [int]::Parse($env:FIXTURE_PID)
   $app = [System.Windows.Automation.PropertyCondition]::new(
@@ -71,7 +114,7 @@ try {
       }
     }
     if ($dialogs.Count -gt 1) { exit 3 }
-    $seen = '{0}{1}{2}00000' -f [Math]::Min(2,$windows.Count),[Math]::Min(2,$direct),[Math]::Min(2,$owned)
+    $seen = '{0}{1}{2}0000000' -f [Math]::Min(2,$windows.Count),[Math]::Min(2,$direct),[Math]::Min(2,$owned)
     if ($dialogs.Count -eq 1) {
       $phase = 15
       $dialog = @($dialogs.Values)[0]
@@ -101,38 +144,39 @@ try {
       $prompt = $text.Contains('Allow Gemini to use this workspace?')
       $root = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ROOT) + '(?=\s|$)')
       $issuer = $text -cmatch ('(?:^|\s)' + [Regex]::Escape($env:FIXTURE_ISSUER) + '(?=\s|$)')
+      $native = [IntPtr]::Zero
+      $visited = 0
+      $handles = @()
       if ($count -eq 0 -and $prompt -and $root -and $issuer) {
-        # Only walk the verified dialog's own raw UIA subtree. An incomplete
-        # traversal cannot establish uniqueness and must never invoke anything.
-        $phase = 18
-        $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-        $pending = [System.Collections.Queue]::new()
-        $pending.Enqueue($dialog)
-        $visited = 0
-        while ($pending.Count -gt 0) {
-          $child = $walker.GetFirstChild($pending.Dequeue())
-          while ($null -ne $child) {
-            $visited++
-            if ($visited -gt 128) { exit 6 }
-            $info = $child.Current
-            if ($info.ProcessId -eq $appId) {
-              $pending.Enqueue($child)
-              if ($info.ControlType.Id -eq $buttonId) {
-                $count++
-                if ($info.Name -ceq $env:FIXTURE_BUTTON -and $info.IsEnabled) { $buttons += $child }
-              }
+        $phase = 20
+        if ((Get-Process -Id $appId).Path -ine $env:FIXTURE_EXE) { exit 2 }
+        $parent = [IntPtr]::new([int]$dialog.Current.NativeWindowHandle)
+        $handles = @([FixtureChildren]::Buttons($parent, $appId, [ref]$visited))
+        $phase = 21
+        foreach ($hwnd in $handles) {
+          $element = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+          $info = $element.Current
+          if ($info.ProcessId -ne $appId -or [IntPtr]::new([int]$info.NativeWindowHandle) -ne $hwnd) { exit 5 }
+          if ($info.ControlType.Id -eq $buttonId) {
+            $count++
+            if ($info.Name -ceq $env:FIXTURE_BUTTON -and $info.IsEnabled) {
+              $buttons += $element
+              $native = $hwnd
             }
-            $child = $walker.GetNextSibling($child)
           }
         }
       }
       $seen = $seen.Substring(0,3) + ('{0}{1}{2}{3}{4}' -f [Math]::Min(2,$count),[Math]::Min(2,$buttons.Count),[int]$prompt,[int]$root,[int]$issuer)
+      $seen += '{0}{1}' -f [Math]::Min(2,$visited),[Math]::Min(2,$handles.Count)
       if ($buttons.Count -eq 1 -and $prompt -and $root -and $issuer) {
         $phase = 16
         $button = $buttons[0]
         if ($button.Current.ControlType.Id -ne $buttonId -or $button.Current.ProcessId -ne $appId -or
             $button.Current.Name -cne $env:FIXTURE_BUTTON -or
             !$button.Current.IsEnabled -or (Get-Process -Id $appId).Path -ine $env:FIXTURE_EXE) { exit 5 }
+        if ($native -ne [IntPtr]::Zero -and
+            (![FixtureChildren]::Valid($parent, $native, $appId) -or
+            [IntPtr]::new([int]$button.Current.NativeWindowHandle) -ne $native)) { exit 5 }
         $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $phase = 17
         $invoke.Invoke()
@@ -154,11 +198,12 @@ try {
 function nativeSummary(error) {
   const code = Number.isInteger(error?.code) && error.code >= 0 && error.code <= 255
     ? String(error.code) : error?.killed ? 'timeout' : 'launch';
-  const digits = typeof error?.stdout === 'string' && /^([012]{5}[01]{3})\r?\n?$/.exec(error.stdout)?.[1];
+  const digits = typeof error?.stdout === 'string' && /^([012]{5}[01]{3}[012]{2})\r?\n?$/.exec(error.stdout)?.[1];
   if (!digits) return 'UIA rc=' + code;
-  const [windows, direct, owned, buttons, matches, prompt, root, issuer] = digits;
+  const [windows, direct, owned, buttons, matches, prompt, root, issuer, children, native] = digits;
   return 'UIA rc=' + code + ' windows=' + windows + ' direct=' + direct + ' owned=' + owned +
-    ' buttons=' + buttons + ' matches=' + matches + ' prompt=' + prompt + ' root=' + root + ' issuer=' + issuer;
+    ' buttons=' + buttons + ' matches=' + matches + ' prompt=' + prompt + ' root=' + root + ' issuer=' + issuer +
+    ' children=' + children + ' nativeButtons=' + native;
 }
 
 async function waitFor(evaluate, condition) {
