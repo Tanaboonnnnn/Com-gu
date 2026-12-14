@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { makeTempDir, removeTempDir, writeTree } from './helpers.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { CLI_FORBIDDEN_SOURCE_FRAGMENTS, CLI_TARGETS, cliArtifactName } from '../scripts/cli-package.mjs';
@@ -83,4 +85,64 @@ describe('CLI packaging contract', () => {
     expect(publish).toContain('gh release view \"v$VERSION\"');
     expect(publish).toContain('package_version=');
   });
+});
+
+const ready = { runtime: 'running', mode: 'cli', machine: { name: 'smoke-machine' } };
+const starting = { runtime: 'starting', mode: 'cli', machine: null };
+
+// Exercise the real smoke script with deterministic status replies, never a user's live profile.
+async function smokeWith(replies: unknown[], exitCode = 0) {
+  const stage = await makeTempDir('comgu-cli-probe-');
+  try {
+    await writeTree(stage, {
+      'package.json': '{}',
+      'bin/comgu.mjs': `
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        const command = process.argv[2];
+        if (command === 'start') {
+          const timer = setInterval(() => {
+            if (existsSync('stopped')) { clearInterval(timer); process.exitCode = ${exitCode}; }
+          }, 20);
+          setTimeout(() => process.exit(1), 15000).unref();
+        } else if (command === 'status') {
+          const replies = JSON.parse(readFileSync('replies.json', 'utf8'));
+          console.log(JSON.stringify(replies.shift()));
+          writeFileSync('replies.json', JSON.stringify(replies));
+        } else if (command === 'stop') {
+          if (JSON.parse(readFileSync('replies.json', 'utf8')).length) process.exit(2);
+          writeFileSync('stopped', '');
+        }
+      `,
+      'replies.json': JSON.stringify(replies)
+    });
+    return spawnSync(process.execPath, ['scripts/smoke-cli.mjs', '--dir', stage], { encoding: 'utf8', timeout: 20_000 });
+  } finally {
+    await removeTempDir(stage);
+  }
+}
+
+describe('CLI owner smoke readiness', () => {
+  it('waits for running through both phases of successful starting status', async () => {
+    const probe = await smokeWith([starting, { ...starting, machine: ready.machine }, ready]);
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(probe.stdout).toContain('comgu-cli-smoke-ok');
+  }, 25_000);
+
+  it('rejects a failed owner exit even if the stop request was accepted', async () => {
+    const probe = await smokeWith([ready], 2);
+    expect(probe.status).toBe(1);
+    expect(probe.stderr).toContain('CLI owner did not exit cleanly');
+  }, 25_000);
+
+  it.each([
+    { ...starting, mode: 'desktop' },
+    { ...starting, machine: { name: 'unexpected' } },
+    { ...ready, machine: { name: 'unexpected' } },
+    { ...ready, machine: null },
+    { ...ready, runtime: 'stopping' }
+  ])('rejects invalid status immediately: %j', async (invalid) => {
+    const probe = await smokeWith([invalid, ready]);
+    expect(probe.status).toBe(1);
+    expect(probe.stderr).toMatch(/wrong owner identity|unexpected runtime state/);
+  }, 25_000);
 });
