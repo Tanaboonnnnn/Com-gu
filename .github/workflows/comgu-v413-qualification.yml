@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 env:
+  COMGU_MODULE_PROBE_NTFS_FAILED: 'a32b533b4d240226787b371f1db4ebc56b10bdf2'
+  COMGU_MODULE_PROBE_NTFS_FAILED_TREE: '07c034895d15c499fddc35cf6e11bd526d89bace'
   COMGU_MODULE_PROBE_BEFORE: '183de33405569f183524a1c5206f6c7792b81d07'
   COMGU_MODULE_PROBE_BEFORE_TREE: 'fcba8b3e04ee93d564fa8780e61ed450ede92755'
   COMGU_MODULE_PROBE_PRIOR: '71459a808dc96982d8b4f0fd06cd00effab4d5bc'
@@ -26,9 +28,9 @@ jobs:
       github.actor_id == '160036858' && github.triggering_actor == 'Tanaboonnnnn' &&
       github.event_name == 'push' && github.run_attempt == '1' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' &&
-      github.event.before == '183de33405569f183524a1c5206f6c7792b81d07' &&
+      github.event.before == 'a32b533b4d240226787b371f1db4ebc56b10bdf2' &&
       github.event.after == github.sha && !github.event.created && !github.event.deleted && !github.event.forced &&
-      endsWith(github.event.head_commit.message, '[probe-comgu-v4.1.3-module-graph-once]')
+      endsWith(github.event.head_commit.message, '[probe-comgu-v4.1.3-module-graph-ntfs-once]')
     runs-on: windows-2025
     timeout-minutes: 14
     steps:
@@ -51,20 +53,46 @@ jobs:
           test "$GITHUB_ACTOR_ID" = 160036858
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_MODULE_PROBE_BEFORE"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_MODULE_PROBE_NTFS_FAILED"
+          test "$(git rev-parse "$COMGU_MODULE_PROBE_NTFS_FAILED^{tree}")" = "$COMGU_MODULE_PROBE_NTFS_FAILED_TREE"
+          test "$(git show -s --format=%P "$COMGU_MODULE_PROBE_NTFS_FAILED")" = "$COMGU_MODULE_PROBE_BEFORE"
           test "$(git rev-parse "$COMGU_MODULE_PROBE_BEFORE^{tree}")" = "$COMGU_MODULE_PROBE_BEFORE_TREE"
           test "$(git show -s --format=%P "$COMGU_MODULE_PROBE_BEFORE")" = "$COMGU_MODULE_PROBE_PRIOR"
           test "$(git rev-parse "$COMGU_MODULE_PROBE_PRIOR^{tree}")" = "$COMGU_MODULE_PROBE_PRIOR_TREE"
           test "$(git show -s --format=%P "$COMGU_MODULE_PROBE_PRIOR")" = "$COMGU_MODULE_PROBE_QA_ORIGIN $COMGU_MODULE_PROBE_SOURCE"
           test "$(git rev-parse "$COMGU_MODULE_PROBE_SOURCE^{tree}")" = "$COMGU_MODULE_PROBE_SOURCE_TREE"
-          test "$(LC_ALL=C git diff --no-renames --name-status "$COMGU_MODULE_PROBE_BEFORE" HEAD)" = "$(printf 'A\t.ci/comgu-413-qa/module-graph-probe.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
-          runner_tmp="$(cygpath -u -- "$RUNNER_TEMP")"
+          test "$(LC_ALL=C git diff --no-renames --name-status "$COMGU_MODULE_PROBE_NTFS_FAILED" HEAD)" = "$(printf 'M\t.github/workflows/comgu-v413-qualification.yml')"
+          test "$(LC_ALL=C git diff --no-renames --name-status "$COMGU_MODULE_PROBE_BEFORE" "$COMGU_MODULE_PROBE_NTFS_FAILED")" = "$(printf 'A\t.ci/comgu-413-qa/module-graph-probe.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
+          printf '%s\n' 'GRAPH PROBE ADMISSION PASS exact one-use ancestry and prescribed QA-only change'
+          runner_mapped="$(cygpath -a -u "$RUNNER_TEMP")"
+          test -d "$runner_mapped"
+          test ! -L "$runner_mapped"
+          runner_tmp="$(cd -- "$runner_mapped" && pwd -P)"
+          test "$runner_mapped" = "$runner_tmp"
           input="$runner_tmp/comgu-413-module-graph-input"
           test ! -e "$input"
-          mkdir -m 700 -- "$input"
-          mkdir -m 700 -- "$input/testcontrol"
+          test ! -L "$input"
+          mkdir "$input"
+          test -d "$input"
+          test ! -L "$input"
+          test "$(cd -- "$input" && pwd -P)" = "$input"
+          printf '%s\n' 'GRAPH PROBE SCRATCH PASS fresh runner-temp child, inherited Windows security'
+          test ! -e "$input/testcontrol"
+          test ! -L "$input/testcontrol"
+          mkdir "$input/testcontrol"
+          test -d "$input/testcontrol"
+          test ! -L "$input/testcontrol"
+          test "$(cd -- "$input/testcontrol" && pwd -P)" = "$input/testcontrol"
+          printf '%s\n' 'GRAPH PROBE SCRATCH PASS fresh contained fixture subdirectory'
+          blob_line='^100644 blob ([0-9a-f]{40})$'
           for file in qa-toolchain.ps1 module-graph-probe.ps1 testcontrol/go.mod testcontrol/go.sum testcontrol/main.go testcontrol/relay_loopback.go testcontrol/relay_loopback_test.go; do
-            git cat-file blob "$GITHUB_SHA:.ci/comgu-413-qa/$file" > "$input/$file"
+            test ! -e "$input/$file"
+            test ! -L "$input/$file"
+            entry="$(git ls-tree --full-tree --format='%(objectmode) %(objecttype) %(objectname)' "$GITHUB_SHA" -- ".ci/comgu-413-qa/$file")"
+            [[ "$entry" =~ $blob_line ]]
+            git cat-file blob "${BASH_REMATCH[1]}" > "$input/$file"
+            test -f "$input/$file"
+            test ! -L "$input/$file"
           done
           (
             cd -- "$input"
@@ -78,7 +106,7 @@ jobs:
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  module-graph-probe.ps1
           COMGU_GRAPH_PROBE_HASHES
           )
-          printf '%s\n' 'GRAPH PROBE ADMISSION PASS isolated fixture bytes and exact prior/source ancestry'
+          printf '%s\n' 'GRAPH PROBE INPUT PASS seven exact synthetic fixture blobs'
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
@@ -89,7 +117,16 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $inputRoot = Join-Path $env:RUNNER_TEMP 'comgu-413-module-graph-input'
+          $runnerRoot = Get-Item -LiteralPath $env:RUNNER_TEMP
+          $inputRoot = Join-Path $runnerRoot.FullName 'comgu-413-module-graph-input'
+          $subRoot = Join-Path $inputRoot 'testcontrol'
+          $checkRoot = Get-Item -LiteralPath $inputRoot
+          $checkSub = Get-Item -LiteralPath $subRoot
+          if ($checkRoot.Parent.FullName -ine $runnerRoot.FullName -or $checkSub.Parent.FullName -ine $checkRoot.FullName) { throw 'Fixture scratch escaped its runner-temp parent' }
+          foreach ($dir in @($runnerRoot,$checkRoot,$checkSub)) {
+            if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected an isolated ordinary Windows directory' }
+          }
+          Write-Output 'GRAPH PROBE WINDOWS SCRATCH PASS native parent/child and no reparse points'
           foreach ($name in @('qa-toolchain.ps1','module-graph-probe.ps1')) {
             $tokens = $null
             $errors = $null
