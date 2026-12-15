@@ -32,14 +32,19 @@ Hiding details is not revocation.
   profile. A folder enabled for ChatGPT is not implicit consent to share
   it with Gemini. Review the full set of folders and permissions when
   confirming changes in the Windows dialog.
-- The guided check is read-only. **Save locally** and **Connect Gemini**
-  do not publish a Funnel. For an unused, verified port, Setup shows a
-  manual foreground command only after the specific local Gemini listener
-  is running. Check the exact destination before deciding to publish it.
-  Do not expose Core or Desktop or replace existing handlers. A public
-  Funnel is not private Tailscale Serve. Stop your foreground Funnel with
-  Ctrl+C before disconnecting or exiting; **Disconnect Gemini** revokes
-  Gemini locally, not a manually managed route.
+- **Check Tailscale** and **Save locally** never publish a route.
+  **Connect Gemini** asks for native permission to expose the exact
+  dedicated endpoint. After binding the authenticated loopback listener,
+  ComGu rechecks the mapping, then opens a hidden foreground Tailscale
+  session on a free port or uses an exact persistent mapping read-only.
+  It verifies the mapping before issuing credentials or resuming a pair.
+  No shell or terminal is required. An existing manual foreground session
+  belongs to its owner and is not adopted. Stop only your own old command
+  once, then reconnect. An inherited local-only profile or legacy :443
+  mapping does not opt in to publication. No unrelated port is reset.
+- Keep ComGu running. **Quit** stops the app's own Funnel and listener
+  without revoking the pairing. **Disconnect Gemini** also revokes it.
+  A pre-existing persistent mapping remains under its owner's control.
 - Local settings, a listener, a matching Funnel configuration, a valid
   OAuth grant and a successful file read are different observations.
   Use **Check again**. Put a harmless, uniquely identifiable line in

@@ -4,7 +4,7 @@ name: ComGu Windows Gemini Setup QA
 # No tag, deployment or release.
 on:
   push:
-    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa']
+    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa', 'candidate/gemini-upgrade-windows-qa']
 
 permissions:
   contents: read
@@ -18,8 +18,9 @@ jobs:
     if: >-
       github.repository == 'Tanaboonnnnn/Com-gu' &&
       ((github.ref == 'refs/heads/candidate/gemini-setup-windows-qa' && contains(github.event.head_commit.message, '[gemini-native-qa]')) ||
-       (github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' && contains(github.event.head_commit.message, '[gemini-combined-qa]')))
-    name: Gemini Setup Windows ${{ matrix.arch }} (${{ github.ref_name == 'candidate/gemini-combined-windows-qa' && 'pre-pair only, manual pending' || 'native dialog' }})
+       (github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' && contains(github.event.head_commit.message, '[gemini-combined-qa]')) ||
+       (github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa' && contains(github.event.head_commit.message, '[gemini-upgrade-qa]')))
+    name: Gemini Setup Windows ${{ matrix.arch }} (${{ github.ref_name == 'candidate/gemini-combined-windows-qa' && 'pre-pair only, manual pending' || github.ref_name == 'candidate/gemini-upgrade-windows-qa' && '4.1.0 upgrade only' || 'native dialog' }})
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +37,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 0 # pinned 3.3.12 and 4.0.0 updater sources
+          fetch-depth: 0 # pinned 3.3.12, 4.0.0 and 4.1.0 updater sources
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -48,6 +49,9 @@ jobs:
         run: |
           git merge-base --is-ancestor fa664f789334d4cf447a2162d49a71ea99e15dc3 HEAD
           node -e "if(process.platform!=='win32'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
+      - name: Require a descendant of the installed 4.1.0 release
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        run: git merge-base --is-ancestor 855c499efe894fee65d4534ab28f704daede83b3 HEAD
       - run: npm ci
       - run: node scripts/prepare-windows-command-sandbox-ci.mjs
       - run: npm run verify:ci
@@ -56,6 +60,13 @@ jobs:
         run: node --test extras/gemini-preview/*.test.mjs
       - run: node --test scripts/smoke-windows-update.test.mjs
       - run: npm run dist:${{ matrix.arch }}
+      - name: Pin this job's installer before any upgrade smoke
+        id: upgrade_installer
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
       - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch ${{ matrix.arch }}
       - name: Confirm packaged GPT shell and isolated scoped Gemini workspace
         shell: pwsh
@@ -74,6 +85,13 @@ jobs:
           if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
             throw 'Gemini local acceptance skipped or failed'
           }
+      # Read-only QA, no capture or handoff. The hosted runner must not publish
+      # a route, open a real Google account, or treat this as installed consent.
+      - name: Update a configured 4.1.0 installation in place and restore its snapshot
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.upgrade_installer.outputs.sha256 }}
+        run: node scripts/smoke-windows-update.mjs --gemini-upgrade-qa
       - name: Open Setup on the installed candidate, exercise local OAuth and verify rollback
         id: installed
         if: github.ref == 'refs/heads/candidate/gemini-setup-windows-qa'
@@ -104,7 +122,7 @@ jobs:
           $note >> $env:GITHUB_STEP_SUMMARY
           "sha256=$before" >> $env:GITHUB_OUTPUT
       - name: Save pre-pair screenshots of disposable profiles only
-        if: ${{ !cancelled() && (steps.installed.outcome != 'skipped' || steps.prepair.outcome != 'skipped') }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/candidate/gemini-upgrade-windows-qa' && (steps.installed.outcome != 'skipped' || steps.prepair.outcome != 'skipped') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gemini-setup-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}

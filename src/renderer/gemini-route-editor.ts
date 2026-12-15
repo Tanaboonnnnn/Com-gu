@@ -14,6 +14,7 @@ type SetupUI = {
   api: AppApi;
   tr: (key: MessageKey, values?: Record<string, string | number>) => string;
   changed: () => void;
+  unverified: () => void;
   saved: (status: GeminiSetupStatus) => void;
 };
 
@@ -23,7 +24,7 @@ function sameRoute(route: GeminiRouteInput, other: GeminiRouteInput): boolean {
 
 // Passive status updates never start Tailscale, alter permissions or overwrite a
 // draft. A probe is valid only for the exact fields and folder generation checked.
-export function createGeminiRouteEditor({ api, tr, changed, saved }: SetupUI) {
+export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }: SetupUI) {
   const editor = $<HTMLDetailsElement>('geminiRouteEditor');
   const folder = $<HTMLSelectElement>('geminiFolder');
   const issuer = $<HTMLInputElement>('geminiIssuer');
@@ -92,6 +93,7 @@ export function createGeminiRouteEditor({ api, tr, changed, saved }: SetupUI) {
   // An existing port-443 profile is supported but is not a guided Funnel.
   // Never relabel it as a conflict merely because it cannot be checked here.
   const legacy = () => !!activeRoute()?.issuer.endsWith('.ts.net');
+  const guided = () => !!activeRoute() && !legacy() && !legacyFolder;
 
   function paint(busy: boolean) {
     const locked = !current || busy || !!operation;
@@ -105,19 +107,9 @@ export function createGeminiRouteEditor({ api, tr, changed, saved }: SetupUI) {
     issuer.disabled = port.disabled = readOnly;
     check.disabled = locked || (current?.listening === true && !activeRoute());
     save.disabled = readOnly || !checked || !sameRoute(checked, values()) || !folder.value;
-    const active = activeRoute();
-    // No shell command is executed. A foreground-only suggestion is safe to
-    // show *only after* listening, on this device, after checking the exact
-    // unused public port. Never repoint 443 or suggest a reset.
-    const publicPort = active?.issuer.match(/:(8443|10000)$/)?.[1];
-    const manual = !locked && current?.listening && active && checked && sameRoute(checked, active)
-      && assessment === 'available' && publicPort && Number.isInteger(active.port);
-    $('geminiHandoff').hidden = !manual;
-    $('geminiDestination').textContent = manual && active ? active.issuer + ' → http://127.0.0.1:' + active.port : '';
-    $('geminiManualRoute').textContent = manual && active
-      ? 'tailscale funnel --https=' + publicPort + ' http://127.0.0.1:' + active.port : '';
+    $('geminiPublication').hidden = !guided() || !!current?.listening || draft;
     const key = operation === 'check' ? 'setup.geminiRouteBusy' : operation === 'save' ? 'setup.geminiRouteSaving'
-      : message ?? (assessment && !manual ? routeMessages[assessment] : undefined);
+      : message ?? (assessment ? routeMessages[assessment] : undefined);
     feedback.hidden = !key;
     feedback.textContent = key ? tr(key) : '';
   }
@@ -135,7 +127,7 @@ export function createGeminiRouteEditor({ api, tr, changed, saved }: SetupUI) {
     changed();
     const response = Number.isInteger(input.port) && input.port >= 1024 && input.port <= 65535
       ? await api.checkGeminiRoute(input).catch(() => null)
-      : { ok: true as const, data: { state: 'invalid' as const, issuer: undefined } };
+      : { ok: true as const, data: { state: 'invalid' as const, issuer: undefined, foreground: undefined } };
     if (request !== generation) return;
     operation = undefined;
     assessment = response?.ok && response.data ? response.data.state : 'unavailable';
@@ -168,6 +160,12 @@ export function createGeminiRouteEditor({ api, tr, changed, saved }: SetupUI) {
           }
         }
       }
+    }
+    if (!current?.listening && response?.ok && response.data?.foreground && !legacyFolder)
+      message = 'setup.geminiExternalFunnel';
+    if (active && guided() && assessment !== 'mapped') {
+      if (assessment === 'available') message = 'setup.geminiLostFunnel';
+      unverified();
     }
     changed();
   }

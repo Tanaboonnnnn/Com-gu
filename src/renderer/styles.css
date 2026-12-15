@@ -1271,24 +1271,6 @@ main {
   min-width: 0;
 }
 
-#geminiHandoff {
-  margin-top: 10px;
-  border-left: 3px solid var(--ink);
-  padding-left: 10px;
-  font-size: 12px;
-  color: var(--soft);
-}
-
-#geminiDestination,
-#geminiManualRoute {
-  overflow-wrap: anywhere;
-  display: block;
-  padding: 6px 0;
-  color: var(--ink);
-  user-select: text;
-  font-family: var(--mono);
-}
-
 .lede {
   font-size: 13px;
   color: var(--soft);

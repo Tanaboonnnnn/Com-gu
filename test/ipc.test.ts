@@ -132,7 +132,9 @@ it('keeps Gemini checks and pairing in the main window, without exposing interna
     expect(begin).not.toHaveBeenCalled();
     status.mockRejectedValueOnce(new Error('synthetic private details'));
     await expect(getStatus(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_STATUS_FAILED' });
-    await expect(beginPairing(event, { route: 'ignored' })).resolves.toEqual({ ok: false, error: 'GEMINI_CANCELLED' });
+    await expect(beginPairing(event, { route: 'ignored' })).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+    expect(begin).not.toHaveBeenCalled();
+    await expect(beginPairing(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_CANCELLED' });
     expect(begin).toHaveBeenCalledExactlyOnceWith();
     await expect(beginPairing(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
   } finally { setGeminiCandidateSetup(null); }

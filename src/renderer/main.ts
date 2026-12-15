@@ -1441,6 +1441,10 @@ const geminiDisconnectButton = $<HTMLButtonElement>('geminiDisconnect');
 let geminiDisconnecting = false;
 const routeEditor = createGeminiRouteEditor({
   api, tr, changed: paintGeminiSetup,
+  unverified() {
+    geminiNotice = 'setup.geminiLostFunnel';
+    clearGeminiCandidateDetails();
+  },
   saved(status) {
     geminiNotice = undefined;
     applyGeminiStatus(status);
@@ -1519,7 +1523,7 @@ function applyGeminiStatus(next: GeminiSetupStatus | null) {
   if (state && previous?.root !== next?.root) paintRoots(state.config.roots);
   // A status refresh is not a new authorization. Keep pending, masked fields
   // only for the same route, until the first exchange or the original timeout.
-  if (!next || next.state !== 'ready' || next.listening === false || (previous?.listening && !next.listening)
+  if (!next || next.state !== 'ready' || next.listening === false || (!next.listening && (previous?.listening || next.issuer))
     || previous?.configPath !== next.configPath
     || previous?.root !== next.root || previous?.issuer !== next.issuer || previous?.port !== next.port
     || (next.paired && document.getElementById('geminiPin'))) clearGeminiCandidateDetails();
@@ -1589,6 +1593,7 @@ geminiPairButton.addEventListener('click', async () => {
   if (generation !== geminiGeneration) return paintGeminiSetup();
   if (!reply?.ok) {
     await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
+      : reply?.error === 'GEMINI_EXTERNAL_FUNNEL' ? 'setup.geminiExternalFunnel'
       : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
   }

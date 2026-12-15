@@ -16,12 +16,14 @@ import { pathToFileURL } from 'node:url';
 import { extractFile, uncache } from '@electron/asar';
 import { stripTypeScriptTypes } from 'node:module';
 import { RawMcpClient } from './mcp-http-client.mjs';
-import { coreSmokeConfig, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
+import { coreSmokeConfig, expectedCoreTools, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
+import { from410, seedUpgradeProfile } from './gemini-upgrade-fixture.mjs';
 
 const repo = 'Tanaboonnnnn/Com-gu';
 const stableQaRef = 'refs/heads/candidate/v4.1.0-stable-qa';
-// Exact GitHub release assets, never a latest/ redirect. Retain the previous
-// updater and native-dialog gates unchanged. Both newer probes use 4.0.0.
+const geminiUpgradeRef = 'refs/heads/candidate/gemini-upgrade-windows-qa';
+// Each probe starts at its own published release. An upgrade-only check is
+// not a substitute for native consent, and never changes an existing gate.
 const legacy = {
   stable: '3.3.12',
   pin: '5c4eb5c08e4a97b8859ee6f05cf4105d65db7232',
@@ -40,7 +42,8 @@ const current = {
   },
   sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
 };
-const baseline = probe => probe === 'prepair' || probe === 'upgrade' ? current : legacy;
+const baseline = probe => probe === 'gemini-upgrade' ? from410 :
+  probe === 'prepair' || probe === 'upgrade' ? current : legacy;
 const site = 'https://github.com/' + repo + '/releases';
 const api = 'https://api.github.com/repos/' + repo + '/releases/latest';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -63,16 +66,32 @@ export async function stableUpdater(probe) {
   return import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
 }
 
+// Seed the installed profile with the prior release's pairing implementation,
+// even if the candidate later changes the file format. Only Node builtins.
+export async function pairingFrom410() {
+  const source = execFileSync('git', ['show', from410.pin + ':extras/gemini-preview/pairing.mjs']);
+  required(sha(source) === '3db1db910417c3e624a15875504f8e782caff74da7f1775ef7e1c9643bfa60fb',
+    'Unexpected 4.1.0 pairing source');
+  return (await import('data:text/javascript;base64,' + source.toString('base64'))).createPairing;
+}
+
 // Fail before touching a native installer and at the standalone updater seam.
 // An equal-version replacement is never evidence for this branch's upgrade.
 function needsBuildReceipt(probe, ref) {
-  return probe === 'upgrade' || (probe === null && ref === stableQaRef);
+  return probe === 'gemini-upgrade' || probe === 'upgrade' || (probe === null && ref === stableQaRef);
 }
 
 function checkBuildReceipt(probe, version, expected, builtDigest, ref) {
   if (!needsBuildReceipt(probe, ref)) return;
   if (probe === 'upgrade') {
     required(baseline(probe).stable === '4.0.0' && version === '4.1.0', 'Expected the 4.0.0 to 4.1.0 upgrade');
+  }
+  if (probe === 'gemini-upgrade') {
+    const [major, minor, patch] = version.split('.').map(Number);
+    required(ref === geminiUpgradeRef && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+      [major, minor, patch].every(Number.isSafeInteger) &&
+      (major > 4 || (major === 4 && (minor > 1 || (minor === 1 && patch > 0)))),
+    'Expected a stable upgrade from 4.1.0 on its dedicated QA branch');
   }
   required(/^[a-f0-9]{64}$/.test(expected) && expected === builtDigest, 'Installer does not match the same-job package digest');
 }
@@ -158,7 +177,7 @@ function observeMainProcess(phase, pid, firstReadMs) {
   console.log('Windows single launch sample:', JSON.stringify({ phase, firstReadMs: Math.round(firstReadMs), main: counters }));
 }
 
-async function verifyProfile(phase, exe, profile, marker, previous) {
+async function verifyProfile(phase, exe, profile, marker, previous, existing) {
   const started = performance.now();
   const { child, url } = await launchApp(exe, profile, marker, 60_000);
   try {
@@ -166,6 +185,12 @@ async function verifyProfile(phase, exe, profile, marker, previous) {
     try {
       const result = await client.callTool({ name: 'read', arguments: { paths: ['/fixture/kept.txt'] } });
       required(!result.isError && JSON.stringify(result.content).includes('updater-workspace-ok'), 'Workspace was not retained');
+      if (existing) {
+        const other = await client.callTool({ name: 'read', arguments: { paths: ['/other/kept.txt'] } });
+        required(!other.isError && JSON.stringify(other.content).includes('other-workspace-ok'), 'GPT-only folder changed');
+        const tools = (await client.listTools()).tools.map(tool => tool.name);
+        required(JSON.stringify(tools) === JSON.stringify(expectedCoreTools(false)), 'Read-only Core permissions changed');
+      }
     } catch {
       // No MCP URLs, credentials, or raw tool responses in the public build log.
       throw new Error('Installed Core failed the isolated workspace round trip');
@@ -178,6 +203,7 @@ async function verifyProfile(phase, exe, profile, marker, previous) {
   } finally {
     terminateTree(child);
     required(await waitForExit(child, 15_000), 'Test app did not exit');
+    await existing?.verify(profile);
   }
 }
 
@@ -191,6 +217,8 @@ export function setupProbe(args, ref) {
       ref === 'refs/heads/candidate/gemini-combined-windows-qa') return 'prepair';
   if (args.length === 1 && args[0] === '--stable-upgrade-qa' &&
       ref === stableQaRef) return 'upgrade';
+  if (args.length === 1 && args[0] === '--gemini-upgrade-qa' &&
+      ref === geminiUpgradeRef) return 'gemini-upgrade';
   throw new Error('Unexpected Windows Setup QA mode or branch');
 }
 
@@ -203,6 +231,10 @@ async function main() {
   required(process.platform === 'win32' && Object.hasOwn(stableDigest, arch) && GITHUB_ACTIONS === 'true' &&
     GITHUB_REPOSITORY === repo && RUNNER_ENVIRONMENT === 'github-hosted' && RUNNER_TEMP && path.isAbsolute(RUNNER_TEMP),
   'Refusing to install outside an isolated GitHub-hosted Windows runner');
+  if (probe === 'gemini-upgrade') {
+    required(process.env.GITHUB_EVENT_NAME === 'push', 'Expected opt-in QA push');
+    execFileSync('git', ['merge-base', '--is-ancestor', from410.pin, 'HEAD']);
+  }
   const version = JSON.parse(await readFile('package.json', 'utf8')).version;
   required(/^\d+\.\d+\.\d+$/.test(version), 'Expected a stable target version');
   const updater = await stableUpdater(probe);
@@ -236,7 +268,7 @@ async function main() {
     required(actual === wanted, 'Unexpected installed app version: ' + actual);
     console.log('Installed version:', actual);
   };
-  const verifyArchives = baseline(probe) === current;
+  const verifyArchives = baseline(probe) !== legacy;
   const candidateAsar = verifyArchives && await candidateArchiveDigest(arch);
   await install(stableFile, stable, stableDigest[arch]);
   const baselineAsar = verifyArchives && await digest(archive);
@@ -245,15 +277,18 @@ async function main() {
   await mkdir(path.join(profile, 'sessions'), { recursive: true });
   await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
   await writeFile(path.join(profile, 'sessions', 'preserve.txt'), 'legacy');
-  await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
-  const previous = await verifyProfile('baseline', exe, profile, marker);
+  // Dormant fixture: no pairing UI, listener or public route is started here.
+  const existing = probe === 'gemini-upgrade'
+    ? await seedUpgradeProfile(profile, workspace, 43827, 8443, await pairingFrom410()) : null;
+  if (!existing) await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
+  const previous = await verifyProfile('baseline', exe, profile, marker, undefined, existing);
   await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
   const rollback = async () => {
     // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
     // migrated profile as proof that downgrade is supported.
     await install(stableFile, stable, stableDigest[arch]);
     required(!verifyArchives || await digest(archive) === baselineAsar, 'Wrong restored app archive');
-    await verifyProfile('rollback', exe, backup, marker, previous);
+    await verifyProfile('rollback', exe, backup, marker, previous, existing);
     console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
   };
   try {
@@ -268,7 +303,7 @@ async function main() {
       await install(artifact, version, expected);
     }
     required(!verifyArchives || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
-    await verifyProfile('candidate', exe, profile, marker, previous);
+    await verifyProfile('candidate', exe, profile, marker, previous, existing);
     console.log(mode === 'updater' ? 'PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:'
       : 'PASS direct same-version replacement and installed profile, NOT an updater upgrade; candidate:', expected);
     if (probe === 'native' || probe === 'prepair') {
@@ -288,6 +323,8 @@ async function main() {
   }
   if (probe === 'upgrade') {
     console.log('PASS 4.0.0 to 4.1.0 and snapshot rollback (in-memory feed, silent NSIS):', arch, expected);
+  } else if (probe === 'gemini-upgrade') {
+    console.log('PASS 4.1.0 to', version, 'and snapshot rollback; original settings, Core, machine and dormant Gemini profile preserved:', arch, expected);
   }
 }
 

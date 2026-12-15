@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { link, lstat, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { openGeminiFunnel, type FunnelLease } from './gemini-funnel.js';
 import { isContained } from './sandbox.js';
 import { geminiRoots } from '../shared/gemini-roots.js';
 import type { GeminiRouteCheck, GeminiSetupStatus, Root } from '../shared/types.js';
@@ -8,6 +10,11 @@ import { revokeStoredGeminiPairing, startGeminiConnection } from './gemini-conne
 import { inspectGeminiRoute, routeSchema, type Route } from './gemini-route.js';
 
 type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
+type Ingress = {
+  lease?: FunnelLease;
+  verify(initial: boolean): Promise<void>;
+  matches(check: GeminiRouteCheck): boolean;
+};
 type Pairing = Awaited<ReturnType<Active['begin']>>;
 type Settings = {
   roots: Root[]; capabilities: { read: boolean; search: boolean; edit?: boolean }; readOnly?: boolean;
@@ -107,11 +114,12 @@ function ready(check: GeminiRouteCheck, route: Route): boolean {
 // A route check is an explicit action, and never creates/modifies any mapping.
 export function createGeminiSetup(
   profileDirectory: string, confirm: Confirm, settings: () => Settings, start = startGeminiConnection,
-  probe: Probe = inspectGeminiRoute
+  probe: Probe = inspectGeminiRoute, openFunnel = openGeminiFunnel
 ) {
   const configPath = path.join(profileDirectory, 'gemini-route.json');
   let current: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
   let approvedScope: string | undefined;
+  let approvedIds: string | undefined;
   let closed = false;
   let busy = false;
 
@@ -119,7 +127,7 @@ export function createGeminiSetup(
     const route = await readRoute(configPath);
     const listener = current?.hasListener() ? { listening: true } : {};
     if (typeof route === 'string') return { state: route, configPath, ...listener };
-    if (current && !current.matches(route)) return { state: 'restart', configPath, ...listener };
+    if ((listener.listening || busy) && current && !current.matches(route)) return { state: 'restart', configPath, ...listener };
     const { selectedRoot: root, issuer, port } = route;
     const info = { root, configPath, issuer, port, ...listener };
     const { key, roots } = scope(settings(), root);
@@ -139,33 +147,103 @@ export function createGeminiSetup(
     if (!ids || key !== scope(settings(), route.selectedRoot).key || closed || !await confirm(route) || closed) return false;
     // Legacy profiles can still be used for local pairing without a Tailscale
     // install. Guided routes must pass a fresh, read-only check after approval.
-    if (roots[0]?.gemini && new URL(route.issuer).port && !ready(await probe(route, false), route)) throw unavailable();
+    if (roots[0]?.gemini && new URL(route.issuer).port) {
+      const check = await probe(route, false);
+      if (!ready(check, route)) throw unavailable();
+      // Never take ownership of another process (including the old manual command).
+      if (check.foreground) throw new Error('GEMINI_EXTERNAL_FUNNEL');
+    }
     if (closed || (await status()).state !== 'ready' || ids !== await identities(roots) ||
         closed || key !== scope(settings(), route.selectedRoot).key) return false;
     approvedScope = key;
+    approvedIds = ids;
     return true;
+  }
+
+  // Only invoked after explicit local approval AND a successful bind by this
+  // profile's scoped Gemini gateway. Neither Status, Check nor Save can get here.
+  async function publish(route: Route): Promise<Ingress | undefined> {
+    const { roots, key } = scope(settings(), route.selectedRoot);
+    const ids = approvedIds;
+    const valid = () => !closed && key === approvedScope && key === scope(settings(), route.selectedRoot).key;
+    async function unchanged() {
+      const saved = await readRoute(configPath);
+      return typeof saved !== 'string' && current?.matches(saved) && ids && ids === await identities(roots) && valid();
+    }
+    if (!await unchanged()) throw unavailable();
+    // Inherited local-only permissions and legacy port 443 are not consent
+    // to change the device's public routing.
+    if (!roots[0]?.gemini || !new URL(route.issuer).port) return;
+    const before = await probe(route, true);
+    if (!ready(before, route) || !await unchanged()) throw unavailable();
+    if (before.foreground) throw new Error('GEMINI_EXTERNAL_FUNNEL');
+    const lease = before.state === 'available' ? await openFunnel(route, valid).catch(() => {
+      throw unavailable();
+    }) : undefined;
+    const alive = () => valid() && (!lease || lease.alive());
+    const matches = (check: GeminiRouteCheck) =>
+      check.state === 'mapped' && check.issuer === route.issuer && !!check.foreground === !!lease;
+    return {
+      lease, matches,
+      async verify(initial) {
+        // Revalidate the approved route and folder identities on both sides
+        // of the awaited Serve probe, including when disclosing a pairing.
+        if (!alive() || !await unchanged() || !alive()) throw unavailable();
+        // A CLI process alone proves nothing. Only wait for propagation of
+        // our freshly started session, never for an occupied or changed route.
+        const deadline = Date.now() + 7000;
+        let check = before;
+        if (lease || !initial) {
+          for (;;) {
+            if (!alive()) throw unavailable();
+            check = await probe(route, true);
+            if (!initial || !lease || check.state !== 'available' || check.issuer !== route.issuer ||
+                !alive() || Date.now() >= deadline) break;
+            await wait(180);
+          }
+        }
+        if (!matches(check) || !await unchanged() || !alive()) throw unavailable();
+      }
+    };
   }
 
   async function checkRoute(input: unknown): Promise<GeminiRouteCheck> {
     if (closed || busy) return { state: 'unavailable' };
     busy = true;
     try {
-      const listening = !!current?.hasListener();
+      const owner = current;
+      const listening = !!owner?.hasListener();
       if (listening) {
         const parsed = routeSchema.safeParse(input);
-        if (!parsed.success || !current?.matches(parsed.data)) return { state: 'conflict' };
+        if (!parsed.success || !owner?.matches(parsed.data)) return { state: 'conflict' };
       }
       const check = await probe(input, listening);
-      return closed ? { state: 'unavailable' } : check;
+      if (closed || (listening && (owner !== current || !owner?.hasListener()))) return { state: 'unavailable' };
+      // Check is diagnostic only. An externally changed route is not verified
+      // just because its target is unchanged, but do not stop or claim it here.
+      if (listening && check.state === 'mapped' && !owner?.matchesMapping(check))
+        return { state: 'conflict', issuer: check.issuer };
+      return check;
     } finally { busy = false; }
+  }
+
+  async function drainInactive() {
+    // An app-owned child can exit independently. Its gateway may still be
+    // draining even after it stopped being admissible as an active listener.
+    if (current && !current.hasListener()) {
+      await current.close();
+      current = null;
+    }
   }
 
   async function saveRoute(input: unknown) {
     const parsed = routeSchema.safeParse(input);
     if (!parsed.success || !new URL(parsed.data.issuer).port) throw new Error('GEMINI_ROUTE_INVALID');
-    if (closed || busy || current) throw unavailable();
+    if (closed || busy || current?.hasListener()) throw unavailable();
     busy = true;
     try {
+      await drainInactive();
+      if (closed) throw unavailable();
       const route = parsed.data;
       const { roots, key } = scope(settings(), route.selectedRoot);
       const valid = () => !closed && scope(settings(), route.selectedRoot).key === key;
@@ -187,6 +265,7 @@ export function createGeminiSetup(
     try {
       // An edited or missing config must not prevent stopping the original
       // listener, or cause revocation of a different issuer's credentials.
+      await drainInactive();
       const route = current?.route ?? await readRoute(configPath);
       if (typeof route === 'string' || closed) throw unavailable();
       const { key, roots } = scope(settings(), route.selectedRoot);
@@ -198,9 +277,11 @@ export function createGeminiSetup(
         const running = current;
         try { await running.revoke(); }
         finally {
-          current = null;
-          approvedScope = undefined;
+          approvedScope = approvedIds = undefined;
+          // Keep the cleanup handle until close succeeds. On a cleanup error
+          // do not silently start a new listener or report a successful quit.
           await running.close();
+          current = null;
         }
       } else {
         const after = await readRoute(configPath);
@@ -217,13 +298,14 @@ export function createGeminiSetup(
       if (closed || busy) throw new Error('GEMINI_CANDIDATE_NOT_READY');
       busy = true;
       try {
-        current ??= await loadGeminiSetup(profileDirectory, approve, start);
+        await drainInactive();
+        if (closed) throw unavailable();
+        current ??= await loadGeminiSetup(profileDirectory, approve, start, publish);
         if (!current || (await status()).state !== 'ready' || closed) throw new Error('GEMINI_CANDIDATE_NOT_READY');
         return await current.begin();
       } finally {
-        // A cancelled attempt must not pin an obsolete route. A running listener must never
-        // silently move to a different issuer, port or workspace on a file edit.
-        if (!current?.hasListener()) current = null;
+        // Keep an inactive handle until it drains. The next operation reloads
+        // the saved route, rather than pinning a cancelled/stale selection.
         busy = false;
       }
     },
@@ -235,50 +317,90 @@ export function createGeminiSetup(
 }
 
 export async function loadGeminiSetup(
-  profileDirectory: string, confirm: Confirm, start = startGeminiConnection
+  profileDirectory: string, confirm: Confirm, start = startGeminiConnection,
+  publish?: (route: Route) => Promise<Ingress | undefined>
 ) {
   const loaded = await readRoute(path.join(profileDirectory, 'gemini-route.json'));
   if (typeof loaded === 'string') return null;
   const route = loaded;
   let closed = false;
-  let active: Active | undefined;
+  type Session = { run: Active; ingress?: Ingress; stopping?: Promise<void> };
+  let active: Session | undefined;
+  let retirement: Promise<void> | undefined;
   let inFlight: Promise<Pairing> | undefined;
   let closing: Promise<void> | undefined;
-  async function connect() {
-    if (!await confirm(route) || closed) throw new Error('Gemini connection was not approved');
-    const run = await start({ ...route, profileDirectory });
-    if (closed) {
-      await run.close();
-      throw new Error('Gemini connection is closing');
+  function retire(session: Session) {
+    if (active === session) active = undefined;
+    if (!session.stopping) {
+      retirement = session.stopping = Promise.resolve().then(async () => {
+        // Stop the owned proxy first. Never reset other mappings. Even a failed
+        // stop must not leave a file-serving listener alive.
+        try { await session.ingress?.lease?.close(); }
+        finally { await session.run.close(); }
+      });
     }
-    active = run;
-    return run;
+    return session.stopping;
+  }
+  async function drainRetirement() {
+    const pending = retirement;
+    if (pending) {
+      await pending;
+      if (retirement === pending) retirement = undefined;
+    }
+  }
+  async function connect() {
+    await drainRetirement();
+    if (closed || !await confirm(route) || closed) throw new Error('Gemini connection was not approved');
+    const session: Session = { run: await start({ ...route, profileDirectory }) };
+    try {
+      if (closed) throw new Error('Gemini connection is closing');
+      if (publish) session.ingress = await publish(route);
+      if (closed) throw new Error('Gemini connection is closing');
+      active = session;
+      // Loss of our child pauses the local endpoint. Never revoke a valid
+      // stored pair or reopen public access in the background.
+      void session.ingress?.lease?.exited.then(() => {
+        if (active === session) return retire(session);
+      }).catch(() => undefined);
+      return session;
+    } catch (error) {
+      await retire(session);
+      throw error;
+    }
   }
   async function prepare(allowReapproval: boolean): Promise<Pairing> {
-    const run = active ?? await connect();
+    const session = active ?? await connect();
+    const { run, ingress } = session;
     try {
+      if (ingress) await ingress.verify(!allowReapproval);
+      if (closed || active !== session) throw unavailable();
       const result = await run.begin();
       if (closed) throw new Error('Gemini connection is closing');
+      // The CLI or another local actor may have changed the mapping while
+      // arming or resuming. Never disclose a URL, credential or reuse result
+      // on earlier evidence. This final read does not wait or reopen a route.
+      if (ingress) await ingress.verify(false);
+      if (closed || active !== session) throw unavailable();
       return result;
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'GEMINI_CANDIDATE_NOT_READY') throw error;
-      // An invalidated grant cannot become usable again. Retire this listener, preserving
-      // persisted pairings. Only a new local confirmation may select a workspace again.
-      active = undefined;
-      await run.close();
-      if (!allowReapproval || closed) throw error;
+      const invalidated = error instanceof Error && error.message === 'GEMINI_CANDIDATE_NOT_READY';
+      if (invalidated || ingress) await retire(session);
+      // A changed workspace requires new native approval. Route errors never
+      // automatically recreate a Funnel or prompt twice.
+      if (!invalidated || !allowReapproval || closed) throw error;
       return prepare(false);
     }
   }
   return {
     route,
-    diagnostics: async () => active?.status?.(),
+    diagnostics: async () => active?.run.status?.(),
     async revoke() {
       if (closed || !active || inFlight) throw unavailable();
-      await active.revoke();
+      await active.run.revoke();
     },
     matches: (next: Route) => route.selectedRoot === next.selectedRoot && route.issuer === next.issuer && route.port === next.port,
     hasListener: () => active !== undefined,
+    matchesMapping: (check: GeminiRouteCheck) => active?.ingress?.matches(check) ?? true,
     async begin() {
       if (closed) throw new Error('Gemini connection is closing');
       if (inFlight) throw new Error('Gemini connection approval is already in progress');
@@ -290,7 +412,8 @@ export async function loadGeminiSetup(
       closed = true;
       return closing ??= (async () => {
         await inFlight?.catch(() => undefined);
-        await active?.close();
+        if (active) await retire(active);
+        await drainRetirement();
       })();
     }
   };

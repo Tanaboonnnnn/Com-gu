@@ -3,6 +3,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { GeminiRouteCheck } from '../shared/types.js';
+import { inheritedChildEnvironment } from './child-env-policy.js';
 import { envValue, normalizeEnvironment } from './env.js';
 
 // Keep reading the old port-443 form. Guided setup only proposes a *dedicated*
@@ -29,21 +30,26 @@ const checkSchema = routeSchema.extend({
 const run = promisify(execFile);
 type Inspect = (which: 'self' | 'serve' | 'ports') => Promise<string>;
 
-// Fixed, read-only local commands. No PATH search, shell, user arguments,
-// external probes, public route mutation or command output in error messages.
-const inspect: Inspect = async which => {
+// The two call sites use fixed argument lists. No PATH search or shell, and
+// don't pass provider credentials, Tailscale overrides or inspect output on.
+export function localExecutable(program: 'netstat' | 'tailscale') {
   if (process.platform !== 'win32') throw new Error('Unsupported');
-  const env = normalizeEnvironment();
-  const base = which === 'ports' ? envValue(env, 'SystemRoot') :
+  const env = normalizeEnvironment(inheritedChildEnvironment());
+  const base = program === 'netstat' ? envValue(env, 'SystemRoot') :
     envValue(env, 'ProgramW6432') ?? envValue(env, 'ProgramFiles');
   if (!base || !/^[A-Za-z]:\\/.test(base)) throw new Error('Unavailable');
-  const exe = which === 'ports' ? path.join(base, 'System32', 'netstat.exe') :
+  const exe = program === 'netstat' ? path.join(base, 'System32', 'netstat.exe') :
     path.join(base, 'Tailscale', 'tailscale.exe');
+  return { exe, options: { env, cwd: path.dirname(exe), windowsHide: true, shell: false as const } };
+}
+
+// Fixed, read-only local commands. No external probes or route mutation.
+const inspect: Inspect = async which => {
+  const { exe, options } = localExecutable(which === 'ports' ? 'netstat' : 'tailscale');
   const args = which === 'ports' ? ['-an'] :
     which === 'self' ? ['status', '--json', '--peers=false'] : ['serve', 'status', '--json'];
   const { stdout } = await run(exe, args, {
-    env, cwd: path.dirname(exe), encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024,
-    windowsHide: true, shell: false
+    ...options, encoding: 'utf8', timeout: 4000, maxBuffer: 1024 * 1024
   });
   return stdout;
 };
@@ -58,7 +64,7 @@ function only(item: unknown, field: string): unknown {
 
 // ServeConfig has separate background and foreground maps. Neither a private
 // Serve handler nor an additional handler under the same origin is a match.
-function mapping(raw: unknown, url: URL, local: number): GeminiRouteCheck['state'] {
+function mapping(raw: unknown, url: URL, local: number): GeminiRouteCheck['state'] | 'foreground' {
   if (raw === null) return 'available'; // No ServeConfig yet.
   if (!object(raw) || Object.keys(raw).some(k => !['TCP', 'Web', 'AllowFunnel', 'Foreground', 'Services'].includes(k)))
     return 'unavailable';
@@ -69,7 +75,7 @@ function mapping(raw: unknown, url: URL, local: number): GeminiRouteCheck['state
     return 'unavailable';
   const httpPort = url.port || '443';
   const target = url.hostname + ':' + httpPort;
-  let found = false;
+  let found: 'mapped' | 'foreground' | undefined;
   for (const entry of [raw, ...Object.values(raw.Foreground ?? {})]) {
     if (!object(entry) || (entry !== raw && Object.keys(entry).some(k =>
       !['TCP', 'Web', 'AllowFunnel'].includes(k)))) return 'unavailable';
@@ -95,9 +101,9 @@ function mapping(raw: unknown, url: URL, local: number): GeminiRouteCheck['state
     const expected = 'http://127.0.0.1:' + local;
     if (found || origins.some(h => h !== target) || only(tcp[httpPort], 'HTTPS') !== true ||
         allow[target] !== true || (proxy !== expected && proxy !== expected + '/')) return 'conflict';
-    found = true;
+    found = entry === raw ? 'mapped' : 'foreground';
   }
-  return found ? 'mapped' : 'available';
+  return found ?? 'available';
 }
 
 export async function inspectGeminiRoute(
@@ -119,7 +125,8 @@ export async function inspectGeminiRoute(
   if (url.hostname !== name) return { state: 'wrong-host' };
   if (!url.port) return { state: 'conflict' };
   try {
-    const state = mapping(JSON.parse(await read('serve')), url, route.port);
+    const result = mapping(JSON.parse(await read('serve')), url, route.port);
+    const state = result === 'foreground' ? 'mapped' : result;
     if (!listening && (state === 'available' || state === 'mapped')) {
       // On Windows a listening TCP row has a wildcard peer with port zero.
       // Connections (including TIME_WAIT after a restart) have a real peer;
@@ -132,6 +139,6 @@ export async function inspectGeminiRoute(
       if (rows.some(([, local, peer]) => local?.endsWith(':' + route.port) && peer?.endsWith(':0')))
         return { state: 'port-busy', issuer: url.origin };
     }
-    return { state, issuer: url.origin };
+    return { state, issuer: url.origin, ...(result === 'foreground' ? { foreground: true as const } : {}) };
   } catch { return { state: 'unavailable' }; }
 }

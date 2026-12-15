@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
-import { digest, setupProbe, stableUpdater, throughUpdater } from './smoke-windows-update.mjs';
+import { digest, pairingFrom410, setupProbe, stableUpdater, throughUpdater } from './smoke-windows-update.mjs';
 
 const candidateVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
 for (const arch of ['x64', 'arm64']) {
@@ -374,3 +374,84 @@ test('final qualification is limited to one marked successor, never the precedin
   assert.ok(firstStage.if.includes("github.event.before == 'ec587c5421c7943e3fb4adb3db7f4a9e7c4b0471'"));
   assert.ok(!firstStage.if.includes(finalCaptureParent) && !firstStage.if.includes(finalCaptureMarker));
 });
+
+const geminiUpgradeRef = 'refs/heads/candidate/gemini-upgrade-windows-qa';
+const geminiUpgradeFlag = '--gemini-upgrade-qa';
+
+test('4.1.0 upgrade QA is opt-in on a dedicated branch, not a native consent or publishing lane', async () => {
+  const { from410 } = await import('./gemini-upgrade-fixture.mjs');
+  assert.equal(typeof await pairingFrom410(), 'function');
+  assert.equal(from410.pin, '855c499efe894fee65d4534ab28f704daede83b3');
+  assert.deepEqual(from410.stableDigest, {
+    x64: '5e16cfc5670b536dd8f2340037c240aa57f6613546ec3ebdd229284c9f8fb6b9',
+    arm64: '062983e514f46f606c10135b68db2521e1d16c1f31df5356d441e2eaf3fac86c'
+  });
+  assert.equal(setupProbe([geminiUpgradeFlag], geminiUpgradeRef), 'gemini-upgrade');
+  for (const ref of ['refs/heads/main', 'refs/tags/v4.1.1', stableRef,
+    'refs/heads/candidate/gemini-setup-windows-qa', 'refs/heads/candidate/gemini-combined-windows-qa']) {
+    assert.throws(() => setupProbe([geminiUpgradeFlag], ref));
+  }
+  for (const flag of [upgradeFlag, '--gemini-setup-qa', '--gemini-prepair-qa']) {
+    assert.throws(() => setupProbe([flag], geminiUpgradeRef));
+    assert.throws(() => setupProbe([flag, geminiUpgradeFlag], geminiUpgradeRef));
+  }
+  const workflow = loadYaml(await readFile(new URL('../.github/workflows/gemini-native-qa.yml', import.meta.url), 'utf8'));
+  const { windows } = workflow.jobs;
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.ok(workflow.on.push.branches.includes('candidate/gemini-upgrade-windows-qa'));
+  assert.ok(windows.if.includes("github.ref == '" + geminiUpgradeRef +
+    "' && contains(github.event.head_commit.message, '[gemini-upgrade-qa]')"));
+  assert.deepEqual(windows.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64']);
+  const { steps } = windows;
+  const branch = "github.ref == '" + geminiUpgradeRef + "'";
+  const ancestor = steps.find(s => s.run === 'git merge-base --is-ancestor ' + from410.pin + ' HEAD');
+  assert.equal(ancestor?.if, branch);
+  const build = steps.findIndex(s => s.run?.startsWith('npm run dist:'));
+  const pin = steps.findIndex(s => s.id === 'upgrade_installer');
+  const check = steps.findIndex(s => s.run === 'node scripts/smoke-windows-update.mjs ' + geminiUpgradeFlag);
+  assert.ok(build > 0 && pin === build + 1 && check > pin);
+  assert.match(steps[pin].run, /Get-FileHash .* -Algorithm SHA256/);
+  assert.equal(steps[check].env.COMGU_BUILT_INSTALLER_SHA256, '$' + '{{ steps.upgrade_installer.outputs.sha256 }}');
+  for (const i of [pin, check]) {
+    assert.equal(steps[i].if, branch);
+    assert.equal(steps[i]['continue-on-error'], undefined);
+  }
+  assert.ok(!steps.slice(pin, check).some(s => s.run?.includes('npm run dist') || s.uses?.includes('-artifact@')));
+});
+
+for (const arch of ['x64', 'arm64']) {
+  test('4.1.0 updater only stages higher stable versions from this job: ' + arch, async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'comgu-410-updater-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const artifact = path.join(dir, 'fixture.txt');
+    await writeFile(artifact, 'inert package ' + arch);
+    const expected = await digest(artifact);
+    const probe = setupProbe([geminiUpgradeFlag], geminiUpgradeRef);
+    const pinned = await stableUpdater(probe);
+    let calls = 0;
+    const options = {
+      probe, ref: geminiUpgradeRef, arch, artifact, expected, builtDigest: expected, version: '4.1.1', stage: path.join(dir, 'stage'),
+      updater: { ...pinned, checkForUpdate: args => {
+        assert.equal(args.currentVersion, '4.1.0');
+        assert.deepEqual(args.target, { platform: 'win32', arch });
+        return pinned.checkForUpdate(args);
+      } },
+      launch: async file => {
+        calls++;
+        assert.equal(file, path.join(dir, 'stage', 'ComGu-Setup-' + arch + '.exe'));
+        assert.equal(await digest(file), expected);
+      }
+    };
+    for (const version of ['4.0.0', '4.1.0', '4.1.1-rc.1', '4.01.1']) {
+      await assert.rejects(throughUpdater({ ...options, version }), /stable upgrade from 4\.1\.0/);
+    }
+    for (const builtDigest of [undefined, 'f'.repeat(64)]) {
+      await assert.rejects(throughUpdater({ ...options, builtDigest }), /same-job package digest/);
+    }
+    assert.equal(calls, 0);
+    assert.equal(await throughUpdater(options), 'updater');
+    await writeFile(artifact, 'changed fixture bytes');
+    await assert.rejects(throughUpdater(options), /refused candidate bytes/);
+    assert.equal(calls, 1);
+  });
+}

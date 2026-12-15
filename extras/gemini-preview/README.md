@@ -33,8 +33,9 @@ on the web. Use your own Windows profile, Google account and dedicated route.
    If Tailscale is missing, stopped or reports a conflict, resolve that first.
 5. Choose **Connect Gemini**. In the Windows prompt review **all** proposed
    folders, their permissions and the exact HTTPS destination. Cancel if
-   anything differs. **Allow Gemini** starts a local connector. It does not
-   authorize changes to other services.
+   anything differs or you do not want this endpoint reachable from the
+   internet. **Allow Gemini** starts the scoped local listener first,
+   then sets up or reuses the exact authorized public route (see below).
 6. Confirm an authorized route as described below before using the web form.
    If the setup code expired while waiting, generate fresh setup details
    for this unpaired client; do not mix old and new values.
@@ -52,16 +53,22 @@ on the web. Use your own Windows profile, Google account and dedicated route.
 
 [**Tailscale Funnel**](https://tailscale.com/docs/features/tailscale-funnel)
 makes a service reachable from the public internet; private Serve alone is
-not a route for an external client. **ComGu does not publish, replace or
-remove a Funnel.** For a missing public mapping, **Check again** after
-local approval. ComGu can show a foreground PowerShell handoff. Stop here
-unless the route owner explicitly authorizes making this exact host, HTTPS
-port and local destination public. Only that owner should follow the
-on-screen instructions, after checking the port is still unused and the
-Gemini listener is active. Keep that terminal open. Select **Check again**
-to check the mapping before continuing. If the owner started a foreground
-Funnel, stop that specific task with Ctrl+C **before** disconnect or app
-exit. Check that the route is gone. Repeat the handoff after restart if needed.
+not a route for an external client. Check and Save do not publish anything.
+For a dedicated origin and explicitly enabled Gemini folder, **Connect
+Gemini** requires native approval. It then checks the bound listener's
+destination, opens a hidden Tailscale session if the port is free, and
+verifies the exact configuration before returning pairing details. Keep
+ComGu running; there is no separate terminal. A timeout or policy error
+does not authorize replacing another service. Check Tailscale sign-in,
+HTTPS and Funnel permissions, then retry in Setup.
+
+An exact persistent public mapping is reused without changing it. If a
+foreground Funnel is already running, ComGu does not stop or adopt it.
+If it is your own temporary command from an earlier version, stop only
+that command once and select **Connect Gemini** again. The managed session
+stops on normal **Quit** or **Disconnect Gemini**. Neither action removes
+an externally configured mapping. Legacy :443 and inherited folder access
+remain local-listener-only; they do not enable automatic publication.
 
 The dedicated origin must route to the Gemini gateway at
 `http://127.0.0.1:<local-port>`, including OAuth discovery and authorization,
@@ -116,19 +123,19 @@ another profile, computer or route.
   and Gemini settings separately, even when choosing both. New Gemini
   approvals start with read/search; grant Edit only where needed. Global
   permissions and read-only mode still cap what is possible.
-- If Setup requests a restart, first stop your foreground route, Quit from
+- If Setup requests a restart, choose Quit from
   the tray, reopen ComGu and reconnect. Reconfirm the changed scope before
   using new grants. For multiple folders each tool call must name exactly one `workspace` (the alias without a slash,
   e.g. `projects`). Use a relative path inside that folder. Ask Gemini for one
   folder per call. A disabled folder must stop working immediately, even if
   an old tool list still shows it. Refresh tools after permission changes.
-- To revoke a pairing, stop its foreground route, select **Disconnect
+- To revoke a pairing, select **Disconnect
   Gemini** in ComGu and confirm the correct target. This targets the
   current listener or, with no listener, the saved pairing for the current
   profile, scope and origin. It is not a global sign-out. In Gemini Web,
-  use the matching custom app's **More details → Disconnect** to unlink it too. Closing ComGu pauses the
-  local listener but does not revoke a valid stored pair. The public route
-  is a separate matter for its owner. Leave unrelated mappings alone.
+  use the matching custom app's **More details → Disconnect** to unlink it too. Quitting ComGu stops the
+  local listener and its managed Funnel but does not revoke a valid stored
+  pair. Leave unrelated mappings alone.
 
 ### Gemini workspace protocol 1.0
 

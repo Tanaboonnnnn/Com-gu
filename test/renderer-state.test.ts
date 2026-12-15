@@ -1068,7 +1068,7 @@ it('keeps Gemini registration details private and distinguishes local, mapping, 
   expect(beginGeminiCandidateSetup).toHaveBeenCalledTimes(1);
 });
 
-it('shows a manual foreground handoff only for a freshly checked active Gemini listener on an unused port', async () => {
+it('connects a dedicated Gemini origin without a shell handoff, and hides details if the mapping changes', async () => {
   let listening = false;
   let result = 'available';
   const route = { ...validRoute, issuer: 'https://host.example.ts.net:10000', port: 43830 };
@@ -1085,25 +1085,28 @@ it('shows a manual foreground handoff only for a freshly checked active Gemini l
   });
   get('geminiRouteCheck').click();
   await settle();
-  expect(get('geminiManualRoute').textContent).toBe('');
+  expect(get('geminiManualRoute')).toBeNull();
+  expect(get('geminiPublication').hidden).toBe(false);
+  expect(get('geminiPublication').textContent).toMatch(/public Tailscale Funnel/i);
   expect(get('geminiPair').disabled).toBe(false);
+  result = 'mapped';
   get('geminiPair').click();
   await settle();
-  expect(get('geminiManualRoute').textContent).toBe('tailscale funnel --https=10000 http://127.0.0.1:43830');
-  expect(get('geminiHandoff').textContent).toContain('Ctrl+C');
-  expect(get('geminiDestination').textContent).toBe(route.issuer + ' → http://127.0.0.1:43830');
-  expect(get('geminiHttpsStage').dataset.complete).toBe('false');
-  result = 'conflict';
-  get('geminiCheck').click();
-  await settle();
-  expect(get('geminiHandoff').hidden).toBe(true);
-  expect(get('geminiDestination').textContent).toBe('');
-  expect(get('geminiManualRoute').textContent).toBe('');
-  expect(get('geminiHttpsStage').dataset.complete).toBe('false');
+  expect(get('geminiCandidateSetup').textContent).not.toMatch(/PowerShell|tailscale funnel --|Ctrl\+C/i);
+  expect(get('geminiMcpUrl').value).toBe(route.issuer + '/mcp');
+  expect(get('geminiPublication').hidden).toBe(true);
+  expect(get('geminiHttpsStage').dataset.complete).toBe('true');
   get('geminiDisconnect').click();
   await settle();
   expect(get('geminiStatus').textContent).toMatch(/cancelled/i);
   expect(get('geminiClientSecret').type).toBe('password');
+  result = 'conflict';
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiHandoff')).toBeNull();
+  expect(get('geminiStatus').textContent).toMatch(/no longer verified/i);
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiHttpsStage').dataset.complete).toBe('false');
   listening = false;
   get('geminiCheck').click();
   await settle();
@@ -1126,7 +1129,7 @@ it('preserves a detected port conflict and requires a second explicit check befo
   expect(get('geminiIssuer').value).toBe(sampleRoute.issuer);
   expect(get('geminiRouteFeedback').textContent).toContain(':10000');
   expect(get('geminiRouteSave').disabled).toBe(true);
-  expect(get('geminiManualRoute').textContent).toBe('');
+  expect(get('geminiManualRoute')).toBeNull();
   get('geminiIssuer').value = alternative;
   get('geminiIssuer').dispatchEvent(new window.Event('input'));
   get('geminiRouteSave').click();
@@ -1139,7 +1142,7 @@ it('preserves a detected port conflict and requires a second explicit check befo
   get('geminiRouteSave').click();
   await settle();
   expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ ...sampleRoute, issuer: alternative });
-  expect(get('geminiManualRoute').textContent).toBe('');
+  expect(get('geminiManualRoute')).toBeNull();
 });
 
 it('describes legacy HTTPS as unmanaged without a false conflict or proof of mapping', async () => {
@@ -1155,7 +1158,7 @@ it('describes legacy HTTPS as unmanaged without a false conflict or proof of map
   expect(get('geminiHttpsStage').dataset.complete).toBe('false');
   expect(get('geminiFirstRead').textContent).toContain('/sample/hello.txt');
   expect(get('geminiRouteSave').disabled).toBe(true);
-  expect(get('geminiManualRoute').textContent).toBe('');
+  expect(get('geminiManualRoute')).toBeNull();
   expect(checkGeminiRoute).not.toHaveBeenCalled();
   expect(saveGeminiRoute).not.toHaveBeenCalled();
 });
@@ -1214,4 +1217,23 @@ it('explains how to re-grant a legacy Gemini folder without enabling it or savin
   get('geminiRouteSave').click();
   await settle();
   expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ ...sampleRoute, issuer: alternative });
+});
+
+
+it('explains an existing external foreground session without taking control or issuing a replacement command', async () => {
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute),
+    beginGeminiCandidateSetup: async () => ({ ok: false, error: 'GEMINI_EXTERNAL_FUNNEL' })
+  });
+  get('geminiPair').click();
+  await settle();
+  expect(get('geminiStatus').textContent).toMatch(/another process.+old ComGu command/i);
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiMcpUrl')).toBeNull();
+  expect(get('geminiPair').disabled).toBe(false);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiStatus').textContent).toContain('หยุดเฉพาะคำสั่งนั้น');
+  expect(get('geminiPublication').textContent).toContain('ไม่ต้องเปิดเทอร์มินัล');
+  expect(get('geminiCandidateSetup').textContent).not.toMatch(/PowerShell|tailscale funnel --/i);
 });

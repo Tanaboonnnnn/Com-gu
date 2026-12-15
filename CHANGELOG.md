@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.1] - Unreleased
+
+- Connect a dedicated Windows Gemini route from Setup without a terminal. Require native approval, bind the authenticated gateway first and verify Funnel before offering credentials.
+- Keep existing folder grants, profile, credentials, addresses and valid pairings. Never take over another process's Funnel. Leave legacy and shared port 443 routes unchanged.
+
 ## [4.1.0]
 
 - Add guided Gemini setup on Windows with explicit folder selection and reusable pairing.

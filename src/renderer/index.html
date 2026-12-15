@@ -191,8 +191,9 @@
               </div>
               <p data-i18n="setup.geminiIntro"></p>
               <p id="geminiStatus" role="status"></p>
+              <p class="hint" id="geminiPublication" data-i18n="setup.geminiPublication" hidden></p>
               <div class="step-actions">
-                <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
+                <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus geminiPublication" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
                 <button class="btn" id="geminiCheck" type="button" data-i18n="setup.geminiCheck">Check again</button>
                 <button class="btn" id="geminiDisconnect" type="button" data-i18n="setup.geminiDisconnect" hidden></button>
               </div>
@@ -234,12 +235,6 @@
                 </div>
               </details>
               <p id="geminiRouteFeedback" role="status" hidden></p>
-              <div id="geminiHandoff" hidden>
-                <p data-i18n="setup.geminiPublicWarning"></p>
-                <code id="geminiDestination"></code>
-                <code id="geminiManualRoute"></code>
-                <p data-i18n="setup.geminiManualStop"></p>
-              </div>
               <div id="geminiConfigFile"></div>
               <div class="connector" id="geminiCandidateDetails" hidden>
                 <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>

@@ -34,7 +34,9 @@ it('derives a dedicated origin from the local node, without returning peer detai
 it('recognizes an exact dedicated public configuration, not proof of external reachability', async () => {
   for (const config of [mapped, { Foreground: { fixture: mapped } }]) {
     const read = cli(config);
-    expect(await inspectGeminiRoute(route, true, read)).toEqual({ state: 'mapped', issuer });
+    expect(await inspectGeminiRoute(route, true, read)).toEqual({
+      state: 'mapped', issuer, ...('Foreground' in config ? { foreground: true } : {})
+    });
     expect(read.mock.calls).toEqual([['self'], ['serve']]);
   }
 });

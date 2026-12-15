@@ -123,6 +123,8 @@ export interface GeminiRouteCheck {
   state: 'available' | 'mapped' | 'conflict' | 'not-installed' | 'not-running' |
     'wrong-host' | 'port-busy' | 'invalid' | 'unavailable';
   issuer?: string;
+  /** An exact match owned by a foreground process, not a persistent mapping. */
+  foreground?: true;
 }
 
 export interface GeminiSetupStatus {

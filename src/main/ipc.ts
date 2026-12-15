@@ -620,12 +620,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
         ? 'GEMINI_CANCELLED' : 'GEMINI_DISCONNECT_FAILED');
     }
   }, geminiSender);
-  handle('gemini-candidate:begin', async () => {
-    if (!geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
+  handle('gemini-candidate:begin', async payload => {
+    if (payload !== undefined || !geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
     try { return await geminiCandidateSetup.begin(); }
     catch (error) {
       // Filesystem, OAuth and listener errors may contain private details.
-      if (error instanceof Error && error.message === 'GEMINI_ROUTE_NOT_READY') throw new Error(error.message);
+      if (error instanceof Error && ['GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL'].includes(error.message))
+        throw new Error(error.message);
       throw new Error(error instanceof Error && error.message === 'Gemini connection was not approved'
         ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
     }

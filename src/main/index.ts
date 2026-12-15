@@ -337,6 +337,9 @@ void app.whenReady().then(async () => {
       if (!purpose && !selected.length) return false;
       const endpoint = 'Public HTTPS endpoint: ' + route.issuer +
         '\nGemini only: 127.0.0.1:' + route.port;
+      const publication = selected[0]?.gemini && new URL(route.issuer).port
+        ? '\nAllow Gemini starts its authenticated local listener, then opens a PUBLIC Tailscale Funnel at this exact address or uses an existing matching background route. Anyone online can reach the sign-in endpoint. ComGu stops only its own Funnel on Disconnect or Quit.'
+        : '\nThis legacy setup starts only a local listener. An existing public route to this port may expose it. ComGu will not change Tailscale.';
       const list = selected.map(root => {
         const permissions = [
           capabilities.read && 'read', capabilities.search && 'find',
@@ -364,10 +367,10 @@ void app.whenReady().then(async () => {
             purpose === 'repair' ? 'Replace the invalid Gemini setup file?' :
             selected.length === 1 ? 'Allow Gemini to use this workspace?' : 'Allow Gemini to use these workspaces?',
           detail: purpose === 'disconnect' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
-            '\nStop any manual Funnel in its terminal first. This revokes Gemini only and does not change Tailscale or ChatGPT.' :
+            '\nThis revokes Gemini and stops only the Funnel started by ComGu. Other routes and ChatGPT stay unchanged.' :
             purpose === 'repair' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
             '\nThe previous local file will be preserved as a .bak file. This does not start a listener or create a public route.' :
-            step + page.join('\n') + '\n\n' + endpoint + '\nThis starts a local listener. An existing public route to this port may expose it.' +
+            step + page.join('\n') + '\n\n' + endpoint + publication +
             '\nNo image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
         });
         if (result.response !== 1 || window !== owner || owner.isDestroyed()) return false;

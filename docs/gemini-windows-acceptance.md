@@ -57,14 +57,14 @@ A green N result alone is **not** release approval.
 | 4. Permissions | F, H | Select one Gemini read/search folder. Both global tools off prevents pairing. Enabling only Search cannot prove a first read. Edit, shell, images and desktop controls are not granted by selecting read. |
 | 5. Route errors | F, H | Missing/stopped Tailscale, wrong host, malformed origin, private or conflicting mapping and busy loopback port are distinguished from availability. No existing route changes. Edit a checked field: save requires a new check. Retry with a valid input. |
 | 6. Save locally | F, H | Use a dedicated HTTPS origin with `:8443` or `:10000`, no path. Verify the active profile's settings after restart. The local port belongs only to the Gemini gateway. A free HTTPS port is not a mapping; a mapping is not remote proof. No client secret or code in route settings. |
-| 7. Cancel and retry | F, H | From a stopped listener, Connect Gemini displays the expected endpoint, folders and rights. Cancel first. No client details or listener. Retry, check the scope and choose **Allow Gemini** locally. The listener starts on loopback. No Tailscale write or other service change. |
+| 7. Cancel and retry | F, H | From a stopped listener, Connect Gemini displays the expected endpoint, folders and rights. Cancel first. No client details or listener. Retry, check the scope and choose **Allow Gemini** locally. The authenticated listener binds first. Only an approved dedicated address may get an app-owned Funnel; exact persistent mappings stay read-only. Reject an existing manual foreground route. Verify before revealing credentials; no terminal or other service change. |
 | 8. Browser fields | H, L | On an authorized route only, confirm the exact MCP URL ends in `/mcp`. Use Gemini Web → Connected Apps → Custom apps. Enter the Client ID and Client Secret via Advanced features → Show more. Enter the separate one-use code **only** on the matching ComGu approval page, then Continue to Gemini. |
 | 9. Expiry and retry | F, H, L | Expired code cannot authorize at five minutes or after a restart. Request a fresh set, do not mix sets, approve once. Replay must fail in F. Hide details removes credential fields without revoking a completed pairing. No credentials in Activity or screenshots. |
 | 10. First read | F, H, L | **Before adding another folder**, select the app with `@` and request the first line of `hello.txt` in `projects`. Check the text privately against the file, then Check again and compare Activity. A tool list, OAuth, a denied call or a server response alone is insufficient. Repeat independently in A and B. |
-| 11. Restart and reuse | F, H, L | Stop the authorized foreground route before Quit. Reopen and confirm the unchanged scope; reuse a valid pair without a new secret. Restore only the authorized mapping if necessary. Change the sample line and read again. A new listener cannot count the previous session's read. |
+| 11. Restart and reuse | F, H, L | Quit normally. Verify the managed Funnel stopped; other routes are unchanged. Reopen and confirm the unchanged scope; verify the mapping and reuse a valid pair without a new secret. Change the sample line and read again. A new listener cannot count the previous session's read. |
 | 12. Multiple folders | F, H, L | Opt in `extra` for Gemini only. Reconnect with fresh approval. List and select one alias per call via `workspace`; no default when multiple. Same relative filename returns the correct marker. A missing selector, `other`, a sibling or parent cannot be used for Gemini. No GPT file-tool access added to `extra`. |
 | 13. Edits and withdrawal | F, H | Permit Edit on one fixture only. With Read + Edit and read-only mode off, patch a single disposable text file with its current digest. No edit in read-only folders. Remove the right; an already connected client cannot continue writing. Disable `extra`; cached calls there fail, `projects` remains usable. Re-enabling does not revive the old grant. |
-| 14. Disconnect and isolation | F, H, L | Stop the test foreground route. Cancel Disconnect and confirm access is intact locally. Then confirm Disconnect, verify the old grant cannot be reused and unlink the matching Google app. Repeat after Quit for the same dormant scope. Only this profile and pairing are affected. Profile A still works after B revokes. |
+| 14. Disconnect and isolation | F, H, L | Cancel Disconnect and confirm access is intact locally. Then confirm Disconnect, verify the managed child stopped and the old grant cannot be reused and unlink the matching Google app. Repeat after Quit for the same dormant scope. Only this profile and pairing are affected. Profile A still works after B revokes. |
 | 15. GPT regression | F, N, H | Compare the same Core identity and permitted folders before and after. Check file read and patch on an approved fixture, harmless `exec_command` and interactive `write_stdin` through completion. Also check command-off. No extra session, agent, Gemini shell or desktop tool; no tunnel reroute. |
 | 16. Rollback | N, H | Stop the connector, restore the prior verified binary and its **pre-upgrade snapshot**, then recheck Core identity, workspace and GPT shell. Never open a migrated profile with an older app or restore a revoked pairing. |
 
@@ -74,9 +74,18 @@ failure evidence even if rollback succeeds.
 
 ### Installed baseline and proof of replacement
 
-The combined job pins [the published 4.0.0 release](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.0.0)
+The separate opt-in upgrade QA branch (candidate/gemini-upgrade-windows-qa)
+uses the [4.1.0 Windows installers](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.0),
+pinned by SHA-256 in [the upgrade fixture](../scripts/gemini-upgrade-fixture.mjs).
+It requires a higher candidate version and exact same-job installer digest.
+Its disposable profile includes a resumable synthetic Windows Gemini pairing,
+provider grants and Core credentials. It tests only in-place update and
+snapshot rollback, not a user action, public route or live OAuth. No installer
+upload or public route is part of this isolated lane.
+
+The older combined job pins [the published 4.0.0 release](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.0.0)
 and its [asset digests](https://github.com/Tanaboonnnnn/Com-gu/releases/expanded_assets/v4.0.0).
-Other installer jobs still use their original 3.3.12 baseline.
+The original native-dialog job retains its 3.3.12 baseline.
 
 | Source / installer | Pin |
 | --- | --- |
@@ -96,18 +105,19 @@ binary or stable baseline changes.
 
 ## Cleanup, receipts and release decision
 
-Do not publish a route as part of F or N. For L, only its authorized owner
-may start the approved dedicated mapping to the live listener and stop it
-before disconnect, restart or rollback. This implementation does not create
-or remove mappings. Compare pre/post route ownership privately; never reset
-Tailscale or remove GPT, Desktop or another app's route. If a later build
-manages routes, require proof of exact ownership before cleanup; otherwise
-leave them to the owner. Remove only disposable lab data after verification.
+Do not publish a route as part of F or N. Use injected fixtures for
+foreground ownership and route evidence. For H or L, only the authorized
+owner may approve a new public mapping for the exact lab listener. Compare
+pre/post route ownership privately, including unrelated :443 named paths.
+Test a foreground child exit and verify no automatic reopening or revocation.
+A mismatched destination, partial startup or lost mapping must not expose
+pairing details. Never reset Tailscale, remove someone else's handler or
+publish Core or Desktop. Remove only disposable lab data after verification.
 
 For a local run from a full checkout with pinned dependencies available:
 
 ```sh
-node node_modules/vitest/vitest.mjs run test/gemini-flow.test.ts test/gemini-folder-policy.test.ts test/gemini-setup-lifecycle.test.ts test/gemini-route.test.ts
+node node_modules/vitest/vitest.mjs run test/gemini-flow.test.ts test/gemini-folder-policy.test.ts test/gemini-setup-lifecycle.test.ts test/gemini-route.test.ts test/gemini-funnel.test.ts test/gemini-managed-funnel.test.ts
 node --test extras/gemini-preview/*.test.mjs scripts/smoke-windows-update.test.mjs
 ```
 
