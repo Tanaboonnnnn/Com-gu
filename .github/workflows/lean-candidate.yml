@@ -19,12 +19,12 @@ jobs:
        github.actor == 'Tanaboonnnnn' && github.actor_id == '160036858' &&
        github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
        github.ref == 'refs/heads/candidate/gemini-path-v4.1.2-qa' && github.event.ref == github.ref &&
-       github.event_name == 'push' && github.run_attempt == '1' && github.event.before == '6c0ae78610b1c7d1994d4bbdca9d3d3000728445' &&
+       github.event_name == 'push' && github.run_attempt == '1' && github.event.before == 'd423b41b1a7482b6989a62ac10606ae32aa16cf4' &&
        github.event.after == github.sha && github.event.head_commit.id == github.sha &&
        github.event.commits[0].id == github.sha && !github.event.commits[1] &&
        toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
        toJSON(github.event.deleted) == 'false' &&
-       contains(github.event.head_commit.message, '[stage-full-release-public-4.1.2-once]') &&
+       contains(github.event.head_commit.message, '[stage-full-release-public-4.1.2-serial-once]') &&
        !contains(github.event.head_commit.message, '[gemini-upgrade-qa]'))
     uses: ./.github/workflows/release.yml
     with:
