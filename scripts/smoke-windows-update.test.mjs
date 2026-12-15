@@ -85,7 +85,7 @@ test('stable upgrade QA cannot cross branches or opt into Gemini Setup', () => {
   }
 });
 
-test('both update gates consume the Windows package job without a second build or artifact handoff', async () => {
+test('both update gates consume the same Windows package job without rebuilding', async () => {
   const workflow = loadYaml(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const { steps, strategy } = workflow.jobs.package;
   const windows = strategy.matrix.include.filter(row => row.platform === 'win32');
@@ -108,11 +108,7 @@ test('both update gates consume the Windows package job without a second build o
   assert.equal(steps[upgrade].env.COMGU_BUILT_INSTALLER_SHA256, '${{ steps.built_windows_installer.outputs.sha256 }}');
   assert.equal(steps.filter(s => s.run === steps[build].run).length, 1);
   assert.ok(!steps.slice(receipt, upgrade).some(s => s.uses?.includes('-artifact@') || s.run?.includes('npm run dist')));
-  const notStable = "github.ref != '" + stableRef + "'";
-  for (const job of [workflow.jobs.package, workflow.jobs['cli-package']]) {
-    for (const step of job.steps.filter(s => /^Upload (package|CLI) artifacts?$/.test(s.name ?? ''))) assert.equal(step.if, notStable);
-  }
-  assert.equal(workflow.jobs.assemble.if, notStable);
+  assertFinalQualification(workflow);
 });
 
 for (const arch of ['x64', 'arm64']) {
@@ -170,9 +166,9 @@ test('the pinned legacy upgrade on this QA ref refuses a missing or different bu
   assert.equal(calls, 2);
 });
 
-test('only the approved first-attempt stable-QA push can retain its two exact Windows files per job', async () => {
+test('the Windows-only first-attempt handoff retains just its exact two files', async () => {
   const workflow = loadYaml(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
-  const { package: pkg, 'cli-package': cli, assemble } = workflow.jobs;
+  const { package: pkg } = workflow.jobs;
   const legacy = pkg.steps.find(step => step.id === 'legacy_windows_update');
   const upgrade = pkg.steps.find(step => step.id === 'stable_windows_update');
   const stage = pkg.steps.find(step => step.id === 'stage_windows_upgrade_handoff');
@@ -205,13 +201,7 @@ test('only the approved first-attempt stable-QA push can retain its two exact Wi
   });
   assert.equal(retention['continue-on-error'], undefined);
   assert.deepEqual(workflow.permissions, { contents: 'read' });
-  const notStable = "github.ref != '" + stableRef + "'";
-  for (const job of [pkg, cli]) {
-    const uploads = job.steps.filter(s => s.uses?.includes('upload-artifact@'));
-    assert.equal(uploads.length, job === pkg ? 2 : 1);
-    assert.equal(uploads[0].if, notStable);
-  }
-  assert.equal(assemble.if, notStable);
+  assertFinalQualification(workflow);
 });
 
 function fixtureHandoff(arch = 'x64', hash = 'a'.repeat(64)) {
@@ -302,3 +292,85 @@ for (const arch of ['x64', 'arm64']) {
     assert.equal(await digest(path.join(staged, file)), hash);
   });
 }
+
+const finalCaptureParent = 'cca95348c63b40ff196a37015b48efe0b5062b9a';
+const finalCaptureMarker = '[stage-full-release-public-4.1.0-once]';
+const fullCapture = [
+  "github.repository == 'Tanaboonnnnn/Com-gu'",
+  "github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'",
+  "github.event_name == 'push'",
+  "github.run_attempt == '1'",
+  "github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a'",
+  "github.event.after == github.sha",
+  "github.event.head_commit.id == github.sha",
+  "github.event.commits[0].id == github.sha",
+  "!github.event.commits[1]",
+  "toJSON(github.event.forced) == 'false'",
+  "toJSON(github.event.created) == 'false'",
+  "toJSON(github.event.deleted) == 'false'",
+  "contains(github.event.head_commit.message, '[native-qa]')",
+  "contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')"
+].join(' && ');
+const qualificationRetention = "${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}";
+
+function assertFinalQualification(workflow) {
+  const { package: pkg, 'cli-package': cli, assemble } = workflow.jobs;
+  const upload = job => job.steps.filter(s => s.uses?.includes('upload-artifact@'));
+  const pkgUploads = upload(pkg), cliUploads = upload(cli), assembledUploads = upload(assemble);
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.equal(pkgUploads.length, 2);
+  assert.equal(cliUploads.length, 1);
+  assert.equal(assembledUploads.length, 1);
+  const plain = "github.ref != '" + stableRef + "'";
+  const expectedFull = plain + ' || (' + fullCapture + ')';
+  const expectPackage = plain + " || (" + fullCapture +
+    " && (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success'))";
+  assert.equal(pkgUploads[0].if.trim(), expectPackage);
+  assert.equal(cliUploads[0].if.trim(), expectedFull);
+  assert.equal(assemble.if.trim(), expectedFull);
+  for (const step of [pkgUploads[0], cliUploads[0], ...assembledUploads]) {
+    assert.equal(step.with['retention-days'], qualificationRetention);
+    assert.equal(step.with['if-no-files-found'], 'error');
+  }
+  assert.equal(pkgUploads[0].with.path,
+    '${{ matrix.files }}\n${{ steps.stable_release_installer_receipt.outputs.receipt }}\n');
+  assert.equal(cliUploads[0].with.path, '${{ matrix.file }}');
+
+  const receipt = pkg.steps.find(s => s.id === 'stable_release_installer_receipt');
+  assert.ok(receipt && pkg.steps.indexOf(receipt) + 1 === pkg.steps.indexOf(pkgUploads[0]));
+  assert.equal(receipt.if.trim(), [
+    'success()', "runner.os == 'Windows'", "steps.legacy_windows_update.outcome == 'success'",
+    "steps.stable_windows_update.outcome == 'success'", fullCapture
+  ].join(' && '));
+  assert.equal(receipt.env.COMGU_BUILT_INSTALLER_SHA256, '${{ steps.built_windows_installer.outputs.sha256 }}');
+  assert.equal(receipt.shell, 'pwsh');
+  assert.match(receipt.run, /Get-FileHash.*-Algorithm SHA256/);
+  assert.ok(receipt.run.includes('release/comgu-verified-windows-') &&
+    receipt.run.includes('receipt=$receipt') &&
+    receipt.run.includes('$actual -cne $expected'));
+  assert.equal(receipt['continue-on-error'], undefined);
+  const compare = assemble.steps.find(s => s.name === 'Verify same-job Windows installer receipts');
+  assert.ok(compare && assemble.steps.indexOf(compare) < assemble.steps.indexOf(assembledUploads[0]));
+  assert.equal(compare.if, "github.ref == '" + stableRef + "'");
+  assert.match(compare.run, /sha256sum --/);
+  assert.ok(compare.run.includes('for arch in x64 arm64'));
+  assert.equal(compare['continue-on-error'], undefined);
+  const files = assembledUploads[0].with.path.trim().split('\n').map(p => p.trim());
+  assert.deepEqual(files, [
+    'release/ComGu-Setup-x64.exe', 'release/ComGu-Setup-arm64.exe',
+    'release/ComGu-macOS-arm64.dmg', 'release/ComGu-macOS-arm64.zip',
+    'release/ComGu-Linux-x64.AppImage', 'release/ComGu-Linux-x64.deb',
+    'release/ComGu-Linux-arm64.AppImage', 'release/ComGu-Linux-arm64.deb',
+    'release/ComGu-CLI-windows-x64.zip', 'release/ComGu-CLI-windows-arm64.zip',
+    'release/ComGu-CLI-linux-x64.tar.gz', 'release/ComGu-CLI-linux-arm64.tar.gz',
+    'release/install.sh', 'release/install.ps1', 'release/SHA256SUMS.txt'
+  ]);
+}
+
+test('final qualification is limited to one marked successor, never the preceding Windows-only handoff', async () => {
+  const workflow = loadYaml(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  assertFinalQualification(workflow);
+  const firstStage = workflow.jobs.package.steps.find(s => s.id === 'stage_windows_upgrade_handoff');
+  assert.ok(firstStage.if.includes("github.event.before == 'ec587c5421c7943e3fb4adb3db7f4a9e7c4b0471'"));
+  assert.ok(!firstStage.if.includes(finalCaptureParent) && !firstStage.if.includes(finalCaptureMarker));
+});

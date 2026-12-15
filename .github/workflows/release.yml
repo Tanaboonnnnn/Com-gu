@@ -284,14 +284,58 @@ jobs:
           run_appimage_smoke normal "$normal_smoke_root" "$PATH"
           run_appimage_smoke forced-fallback "$fallback_smoke_root" "$fake_bin:$PATH"
 
+      # This final custody check binds both Windows acceptance gates to what is uploaded.
+      - name: Rehash the same-job Windows installer for full release qualification
+        id: stable_release_installer_receipt
+        if: >-
+          success() && runner.os == 'Windows' && steps.legacy_windows_update.outcome == 'success' &&
+          steps.stable_windows_update.outcome == 'success' && github.repository == 'Tanaboonnnnn/Com-gu' &&
+          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
+          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
+          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+          toJSON(github.event.deleted) == 'false' &&
+          contains(github.event.head_commit.message, '[native-qa]') &&
+          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'ComGu-Setup-${{ matrix.arch }}.exe'
+          $expected = $env:COMGU_BUILT_INSTALLER_SHA256
+          $actual = (Get-FileHash -LiteralPath "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cnotmatch '^[a-f0-9]{64}$' -or $actual -cne $expected) {
+            throw 'The installer changed after the Windows qualification gates'
+          }
+          $receipt = 'release/comgu-verified-windows-${{ matrix.arch }}.sha256'
+          if (Test-Path -LiteralPath $receipt) { throw 'Unexpected previous Windows receipt' }
+          [IO.File]::WriteAllText((Join-Path (Get-Location).Path $receipt), "$actual  $name`n", [Text.UTF8Encoding]::new($false))
+          "receipt=$receipt" >> $env:GITHUB_OUTPUT
+          Write-Host "Qualified Windows release installer: $name $actual"
+
       - name: Upload package artifacts
-        if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: >-
+          github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
+          (github.repository == 'Tanaboonnnnn/Com-gu' &&
+          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
+          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
+          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+          toJSON(github.event.deleted) == 'false' &&
+          contains(github.event.head_commit.message, '[native-qa]') &&
+          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]') &&
+          (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.files }}
+          path: |
+            ${{ matrix.files }}
+            ${{ steps.stable_release_installer_receipt.outputs.receipt }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
 
       - name: Stage exact tested Windows installer and receipt (manual QA only)
         id: stage_windows_upgrade_handoff
@@ -384,16 +428,36 @@ jobs:
         run: node scripts/smoke-cli-installer-channel.mjs --artifact ${{ matrix.file }}
 
       - name: Upload CLI artifact
-        if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: >-
+          github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
+          (github.repository == 'Tanaboonnnnn/Com-gu' &&
+          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
+          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
+          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+          toJSON(github.event.deleted) == 'false' &&
+          contains(github.event.head_commit.message, '[native-qa]') &&
+          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.file }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
 
   assemble:
-    if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
+    if: >-
+      github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
+      (github.repository == 'Tanaboonnnnn/Com-gu' &&
+      github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
+      github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
+      github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+      toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+      toJSON(github.event.deleted) == 'false' &&
+      contains(github.event.head_commit.message, '[native-qa]') &&
+      contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]'))
     name: Assemble release candidate
     needs: [package, cli-package]
     runs-on: ubuntu-24.04
@@ -423,6 +487,27 @@ jobs:
           pattern: cli-package-*
           path: release
           merge-multiple: true
+
+      - name: Verify same-job Windows installer receipts
+        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        working-directory: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            file="ComGu-Setup-$arch.exe"
+            receipt="comgu-verified-windows-$arch.sha256"
+            if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
+              echo "Missing regular package or receipt: $arch" >&2
+              exit 1
+            fi
+            digest="$(sha256sum -- "$file")"
+            if [ "$(wc -l < "$receipt")" -ne 1 ] || [ "$(cat -- "$receipt")" != "$digest" ]; then
+              echo "Assembler Windows installer differs from the qualified package job: $arch" >&2
+              exit 1
+            fi
+            printf 'Release receipt verified: %s\n' "$digest"
+          done
 
       - name: Stage CLI installers
         run: |
@@ -494,4 +579,4 @@ jobs:
             release/install.ps1
             release/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
