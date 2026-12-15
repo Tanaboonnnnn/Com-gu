@@ -1,0 +1,97 @@
+name: ComGu 4.1.2 Windows LocalAPI experiment (no live service)
+
+on:
+  push:
+    branches: [candidate/gemini-localapi-v4.1.2-windows-qa]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comgu-native-localapi-412-once
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Signed daemon and standard Windows user, local control only
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      github.repository_id == '1350683466' &&
+      github.actor == 'Tanaboonnnnn' && github.actor_id == '160036858' &&
+      github.triggering_actor == 'Tanaboonnnnn' &&
+      github.ref == 'refs/heads/candidate/gemini-localapi-v4.1.2-windows-qa' &&
+      github.event_name == 'push' && github.run_attempt == '1' &&
+      github.event.ref == github.ref &&
+      toJSON(github.event.repository.id) == '1350683466' &&
+      toJSON(github.event.sender.id) == '160036858' &&
+      toJSON(github.event.forced) == 'false' &&
+      toJSON(github.event.created) == 'false' &&
+      toJSON(github.event.deleted) == 'false' &&
+      github.event.before == '6c0ae78610b1c7d1994d4bbdca9d3d3000728445' &&
+      github.event.after == github.sha &&
+      github.event.head_commit.id == github.sha &&
+      github.event.commits[0].id == github.sha &&
+      !github.event.commits[1] &&
+      contains(github.event.head_commit.message, '[gemini-412-offline-localapi-once]')
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Prove exact reviewed product and QA-only files
+        shell: pwsh
+        run: |
+          $base = '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git rev-parse 'HEAD^').Trim() -cne $base -or
+              (git rev-parse "$base^{tree}").Trim() -cne '2da110fe3261317a98615a20872556b38e2a9e0b') {
+            throw 'Unexpected product commit'
+          }
+          $allowed = @(
+            'A .github/workflows/gemini-v412-localapi-native.yml',
+            'A scripts/ci-gemini-native-localapi.ps1',
+            'A test/gemini-native-localapi-ci.test.ts',
+            'A scripts/fixtures/local-testcontrol/go.mod',
+            'A scripts/fixtures/local-testcontrol/go.sum',
+            'A scripts/fixtures/local-testcontrol/main.go'
+          )
+          $changed = @(git diff --name-status --no-renames $base HEAD | ForEach-Object { $_ -replace '\t',' ' })
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $allowed $changed)) { throw 'Unexpected overlay file' }
+          if ((Get-Content -Raw package.json | ConvertFrom-Json).version -cne '4.1.2') { throw 'Unexpected version' }
+          Write-Output "Product source: $base"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22'
+          architecture: x64
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          architecture: x64
+          cache: false
+          check-latest: false
+      - name: Build loopback fixture from checksum-pinned upstream source
+        shell: pwsh
+        working-directory: scripts/fixtures/local-testcontrol
+        env:
+          GOTOOLCHAIN: local
+          GOENV: 'off'
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          CGO_ENABLED: '0'
+        run: |
+          go version
+          go mod download
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve pinned official modules' }
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { throw 'Go module integrity check failed' }
+          go build -mod=readonly -trimpath -o "$env:RUNNER_TEMP\comgu-testcontrol.exe" .
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build local test control' }
+          git diff --exit-code -- go.mod go.sum
+      - name: Install locked JavaScript dependencies, no package lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Exercise Windows daemon, synthetic control and protected LocalAPI
+        shell: pwsh
+        run: ./scripts/ci-gemini-native-localapi.ps1
