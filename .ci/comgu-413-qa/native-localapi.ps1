@@ -143,20 +143,53 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  if ($priorQA -cnotmatch '^[a-f0-9]{40}$') { throw 'Unsealed QA predecessor' }
+  $expectedMarker = '[stage-full-release-public-4.1.3-verified-windows-graph-once]'
+  $shaPattern = '^[a-f0-9]{40}$'
+  if ($priorQA -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
+    throw 'Unsealed QA predecessor, head, or recovery marker'
+  }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
       $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
-      !$e.head_commit.message.EndsWith('[stage-full-release-public-4.1.3-toolchain-repair-once]', [StringComparison]::Ordinal)) {
+      !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
-  if ((& git show -s --format=%P $env:GITHUB_SHA) -cne $priorQA -or $LASTEXITCODE -ne 0 -or
-      (& git show -s --format=%P $priorQA) -cne ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $base) -or $LASTEXITCODE -ne 0 -or
-      (& git rev-parse HEAD) -cne $base -or $LASTEXITCODE -ne 0) {
-    throw 'QA recovery ancestry or detached product pin does not match'
+  $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
+    throw 'Expected sole QA predecessor'
   }
+  $graphFailed = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR
+  $toolchain = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR
+  $combined = $env:COMGU_STAGE_413_COMBINED_PRIOR
+  $sourceParent = $env:COMGU_STAGE_413_PARENT
+  $chain = @(
+    @{ Ref = $priorQA; Parents = $graphFailed; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
+    @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
+    @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $base); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
+    @{ Ref = $base; Parents = $sourceParent; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $sourceParent; Parents = $env:COMGU_STAGE_413_STABLE; Tree = '9b91e94c8aeadf1bed70c6b9509de279f15b49a1' }
+  )
+  foreach ($pin in $chain) {
+    if ($pin.Ref -cnotmatch $shaPattern -or $pin.Tree -cnotmatch $shaPattern -or $pin.Parents -cnotmatch '^[a-f0-9]{40}( [a-f0-9]{40})?$') {
+      throw 'Unsealed native QA ancestry'
+    }
+    $parents = @(& git show -s --format=%P $pin.Ref)
+    if ($LASTEXITCODE -ne 0 -or $parents.Count -ne 1 -or $parents[0] -cne $pin.Parents) {
+      throw 'Native QA ordered parents did not match the sealed projection'
+    }
+    $tree = @(& git rev-parse ($pin.Ref + '^{tree}'))
+    if ($LASTEXITCODE -ne 0 -or $tree.Count -ne 1 -or $tree[0] -cne $pin.Tree) {
+      throw 'Native QA tree did not match the sealed projection'
+    }
+  }
+  $detached = @(& git rev-parse HEAD)
+  if ($LASTEXITCODE -ne 0 -or $detached.Count -ne 1 -or $detached[0] -cne $base) {
+    throw 'Native QA detached product pin does not match'
+  }
+  Write-Output 'Native receipt: exact admitted push, ordered QA ancestry and detached product matched'
 
   $phase = 'verify unique pinned Node for the ordinary SID'
   $approvedNode = Resolve-QaNode
