@@ -89,6 +89,55 @@ if ($Standard) {
   exit 0
 }
 
+function RangeSet([string[]]$terms) {
+  $ranges = foreach ($term in $terms) {
+    $parts = $term.Trim() -split '[-/]', 2
+    if ($parts[0] -notmatch '^[a-fA-F0-9:.]+$') { throw 'Not a literal subnet' }
+    $ip = [Net.IPAddress]::Parse($parts[0])
+    $bytes = $ip.GetAddressBytes()
+    $bits = $bytes.Length * 8
+    $first = [Numerics.BigInteger]::new($bytes, $true, $true)
+    $end = $first
+    if ($term.Contains('-')) {
+      $last = [Net.IPAddress]::Parse($parts[1])
+      if ($last.AddressFamily -ne $ip.AddressFamily) { throw 'Mixed address family range' }
+      $end = [Numerics.BigInteger]::new($last.GetAddressBytes(), $true, $true)
+    } elseif ($term.Contains('/')) {
+      $prefix = $parts[1]
+      if ($prefix.Contains('.')) {
+        $mask = ([Net.IPAddress]::Parse($prefix).GetAddressBytes() | ForEach-Object { [Convert]::ToString($_,2).PadLeft(8,'0') }) -join ''
+        if ($bits -ne 32 -or $mask -cnotmatch '^1*0*$') { throw 'Unsupported netmask' }
+        $prefix = $mask.TrimEnd('0').Length.ToString()
+      }
+      if ($prefix -notmatch '^[0-9]{1,3}$' -or [int]$prefix -gt $bits) { throw 'Unsupported prefix' }
+      $size = [Numerics.BigInteger]::Pow(2, $bits - [int]$prefix)
+      $first -= $first % $size
+      $end = $first + $size - 1
+    }
+    if ($end -lt $first) { throw 'Inverted range' }
+    [pscustomobject]@{ Bits=$bits; Start=$first; End=$end }
+  }
+  $merged = [Collections.Generic.List[object]]::new()
+  foreach ($range in ($ranges | Sort-Object Bits,Start,End)) {
+    if ($merged.Count -and $merged[-1].Bits -eq $range.Bits -and $range.Start -le $merged[-1].End + 1) {
+      if ($range.End -gt $merged[-1].End) { $merged[-1].End = $range.End }
+    } else { $merged.Add($range) }
+  }
+  ($merged | ForEach-Object { '{0}:{1}-{2}' -f $_.Bits, $_.Start, $_.End }) -join '|'
+}
+function FenceFailure([string]$label, [string]$stage, [Management.Automation.ErrorRecord]$record) {
+  $system = '-'
+  if ($record.FullyQualifiedErrorId -match 'Windows System Error ([0-9]{1,10})(?:\W|$)') { $system = $Matches[1] }
+  $sub = '-'
+  if ($record.FullyQualifiedErrorId -match '0[xX]([0-9A-Fa-f]{8})(?:\W|$)') { $sub = '0x' + $Matches[1].ToUpperInvariant() }
+  $hresult = '0x{0:X8}' -f [int]$record.Exception.HResult
+  $cim = '-'
+  if ($record.Exception.PSObject.Properties['NativeErrorCode']) {
+    try { $cim = ([int]$record.Exception.NativeErrorCode).ToString() } catch { }
+  }
+  Write-Host ("FIREWALL {0} {1} FAIL category={2} hresult={3} win32={4} native_hex={5} cim={6}" -f
+    $label, $stage, $record.CategoryInfo.Category, $hresult, $system, $sub, $cim)
+}
 $phase = 'admission'
 $controller = $child = $null
 $installed = $false
@@ -137,38 +186,54 @@ try {
   }
   if (!$url) { throw 'Controller did not answer readiness' }
   Write-Output 'Native receipt: local fixture answered HTTP readiness'
-  $phase = 'configure scoped daemon egress blocks'
-  foreach ($bin in @($daemon,$ts,(Join-Path $dir 'tailscale-ipn.exe'))) {
-    # The only unblocked destination for these programs is IPv4 loopback.
+  $phase = 'fence egress: verify active firewall profiles'
+  $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+  if ($profiles.Count -ne 3 -or @(@($profiles) | Where-Object {$_.Enabled.ToString() -cne 'True'}).Count) {
+    throw 'Firewall profiles are not all active; no global policy changes or daemon installation'
+  }
+  # Both disposable Windows types accepted and independently read back this
+  # equivalent spelling in diagnostic 49632986097. The prior ::/0 fails
+  # through NetSecurity with E_INVALIDARG; each IPv6 /1 is necessary.
+  $fence = @('0.0.0.0/2','64.0.0.0/3','96.0.0.0/4','112.0.0.0/5','120.0.0.0/6','124.0.0.0/7',
+    '126.0.0.0/8','128.0.0.0/1','::/1','8000::/1')
+  $expectedFence = '32:0-2130706431|32:2147483648-4294967295|128:0-340282366920938463463374607431768211455'
+  if ((RangeSet $fence) -cne $expectedFence) { throw 'Fence must cover all IPv6 and exactly the non-loopback IPv4 universe' }
+  foreach ($item in @(@{Role='daemon'; Path=$daemon}, @{Role='cli'; Path=$ts},
+    @{Role='ui'; Path=(Join-Path $dir 'tailscale-ipn.exe')})) {
+    $role = $item.Role
+    $bin = $item.Path
+    $phase = "fence egress: $role create"
     $rule = @{
       Name = "ComGuNative-$suffix-" + (Split-Path $bin -Leaf)
       DisplayName = 'ComGu disposable native QA: prevent real network access'
       Direction = 'Outbound'
       Action = 'Block'
       Program = $bin
-      RemoteAddress = @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0')
+      RemoteAddress = $fence
       Profile = 'Any'
     }
-    $null = New-NetFirewallRule @rule
-    $read = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule.Name -ErrorAction SilentlyContinue
-    if (!$read -or $read.Direction.ToString() -cne 'Outbound' -or $read.Action.ToString() -cne 'Block' -or
-        $read.Enabled.ToString() -cne 'True' -or
-        ($read | Get-NetFirewallApplicationFilter).Program -ine $bin) {
-      throw 'Egress block missing'
+    $null = New-NetFirewallRule @rule -ErrorAction Stop
+    $phase = "fence egress: $role active rule"
+    $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule.Name -ErrorAction Stop)
+    if ($active.Count -ne 1 -or $active[0].Direction.ToString() -cne 'Outbound' -or
+        $active[0].Action.ToString() -cne 'Block' -or $active[0].Enabled.ToString() -cne 'True' -or
+        $active[0].Profile.ToString() -cne 'Any') { throw 'Missing exact active block' }
+    $phase = "fence egress: $role application filter"
+    $app = @($active[0] | Get-NetFirewallApplicationFilter -ErrorAction Stop)
+    if ($app.Count -ne 1 -or $app[0].Program -ine $bin) { throw 'Active block path differs' }
+    $phase = "fence egress: $role address filter"
+    $addr = @($active[0] | Get-NetFirewallAddressFilter -ErrorAction Stop)
+    if ($addr.Count -ne 1 -or !$addr[0].RemoteAddress -or (RangeSet $addr[0].RemoteAddress) -cne $expectedFence) {
+      throw 'Active block covers a different address set'
     }
+    Write-Output ("Native receipt: " + $role + " egress program and non-loopback address set verified")
   }
-  $phase = 'enforce active synthetic-only egress boundary'
-  # On a fresh hosted VM only, enable firewall profiles if needed. Never
-  # change their default allow policies or weaken a disabled boundary.
-  $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-  if ($profiles.Count -ne 3) { throw 'Unexpected firewall profiles' }
-  if (@($profiles | Where-Object {$_.Enabled.ToString() -cne 'True'}).Count) {
-    Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+  $phase = 'fence egress: final effective firewall profiles'
+  $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+  if ($profiles.Count -ne 3 -or @(@($profiles) | Where-Object {$_.Enabled.ToString() -cne 'True'}).Count) {
+    throw 'Firewall profiles changed after rule verification; no daemon installation'
   }
-  if (@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled.ToString() -cne 'True'}).Count) {
-    throw 'Cannot enforce synthetic-only egress'
-  }
-  Write-Output 'Native receipt: real daemon binaries blocked from non-loopback'
+  Write-Output 'Native receipt: all exact daemon binaries blocked from non-loopback under all enabled profiles'
   $phase = 'install official MSI'
   # Known local login-server is selected only by the fixture child, not a global VPN migration.
   $args = '/i "' + $msi + '" /qn /norestart TS_NOLAUNCH=1 TS_WINUI=0 TS_INSTALLUPDATES=never'
@@ -247,6 +312,9 @@ try {
   }
   Write-Output 'PASS Windows standard-user LocalAPI, 443 reservation/decline/412/yielded process Activity on a fake local control plane. Not live Funnel, Gemini, or native consent.'
 } catch {
+  if ($phase.StartsWith('fence egress: ',[StringComparison]::Ordinal)) {
+    FenceFailure 'qualification-egress' $phase $_
+  }
   throw ('Native QA stopped at: ' + $phase + '. No public test route was opened.')
 } finally {
   if ($child -and !$child.HasExited) { $child.Kill($true); $null = $child.WaitForExit(5000) }
