@@ -2,6 +2,12 @@ name: Release candidate
 
 on:
   workflow_call:
+    inputs:
+      stage_full_412:
+        description: Stage the exact reviewed 4.1.2 build without publishing (one authorized push)
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -9,6 +15,8 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
+  COMGU_STAGE_412_SOURCE_SHA: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
+  COMGU_STAGE_412_SOURCE_TREE: '2da110fe3261317a98615a20872556b38e2a9e0b'
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,6 +24,22 @@ concurrency:
 
 jobs:
   package:
+    # Recheck the special caller in the reusable workflow as well. The
+    # assembler uses both of these qualified package jobs as dependencies.
+    if: &qualified_stage_jobs >-
+      (github.ref != 'refs/heads/candidate/gemini-path-v4.1.2-qa' && !inputs.stage_full_412) ||
+      (inputs.stage_full_412 && github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' &&
+       toJSON(github.event.repository.id) == '1350683466' &&
+       github.actor == 'Tanaboonnnnn' && github.actor_id == '160036858' &&
+       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
+       github.ref == 'refs/heads/candidate/gemini-path-v4.1.2-qa' && github.event.ref == github.ref &&
+       github.event_name == 'push' && github.run_attempt == '1' && github.event.before == '6c0ae78610b1c7d1994d4bbdca9d3d3000728445' &&
+       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+       toJSON(github.event.deleted) == 'false' &&
+       contains(github.event.head_commit.message, '[stage-full-release-public-4.1.2-once]') &&
+       !contains(github.event.head_commit.message, '[gemini-upgrade-qa]'))
     name: Package ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -69,8 +93,20 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ inputs.stage_full_412 && env.COMGU_STAGE_412_SOURCE_SHA || '' }}
           # The Windows update probe verifies the exact previous updater code by SHA.
           fetch-depth: ${{ runner.os == 'Windows' && '0' || '1' }}
+
+      - name: Verify 4.1.2 staging source
+        if: inputs.stage_full_412
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_412_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$COMGU_STAGE_412_SOURCE_TREE"
+          test "$(node -p "require('./package.json').version")" = '4.1.2'
+          echo "Pinned staging source: $COMGU_STAGE_412_SOURCE_SHA / $COMGU_STAGE_412_SOURCE_TREE"
+          echo "Staging workflow: $GITHUB_SHA"
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -96,6 +132,14 @@ jobs:
         shell: bash
         run: node --test extras/gemini-preview/*.test.mjs
 
+      - name: Exercise isolated Gemini 443 path and conflict fixtures
+        if: inputs.stage_full_412
+        shell: bash
+        run: |
+          set -euo pipefail
+          node node_modules/vitest/vitest.mjs run test/gemini-path-route.test.ts --reporter=json --outputFile=gemini-path-fixture-report.json
+          node -e "const r=require('./gemini-path-fixture-report.json'); if (!r.success || r.numPassedTests < 2 || r.numTotalTests !== r.numPassedTests || r.numFailedTests !== 0) throw Error('Gemini path fixtures failed or skipped'); console.log('Gemini path fixture tests passed:',r.numPassedTests)"
+
       - name: Prove native runner target
         run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"
 
@@ -104,7 +148,7 @@ jobs:
 
       - name: Record this job's Windows installer SHA-256
         id: built_windows_installer
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: runner.os == 'Windows' && (github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || inputs.stage_full_412)
         shell: pwsh
         run: |
           $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -133,6 +177,26 @@ jobs:
           }
           Write-Host 'Local token exchange, scoped read/find/patch, restart and revocation passed'
 
+      - name: Windows packaged Core with local 443 path OAuth, restart and revocation
+        if: runner.os == 'Windows' && inputs.stage_full_412
+        shell: pwsh
+        env:
+          COMGU_TEST_GEMINI_PATH: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
+            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one packaged app' }
+          $env:COMGU_TEST_PACKAGED_EXE = $candidates[0]
+          $report = Join-Path $env:RUNNER_TEMP 'comgu-gemini-mounted-result.json'
+          node node_modules/vitest/vitest.mjs run test/gemini-workspace-acceptance.test.ts --reporter=json --outputFile=$report
+          if ($LASTEXITCODE -ne 0) { throw 'Mounted Gemini loopback acceptance failed' }
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
+            throw 'Mounted Gemini loopback acceptance skipped or failed'
+          }
+          Write-Host 'Local /comgu/mcp metadata, token exchange, scoped read/find/patch, restart and revocation passed'
+
       - name: Pinned installer integrity and downgrade negative checks
         if: runner.os == 'Windows'
         run: node --test scripts/smoke-windows-update.test.mjs
@@ -151,6 +215,13 @@ jobs:
         env:
           COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
         run: node scripts/smoke-windows-update.mjs --stable-upgrade-qa
+
+      - name: Update from pinned 4.1.1 using this exact 4.1.2 installer, then roll back
+        id: gemini_412_windows_update
+        if: runner.os == 'Windows' && inputs.stage_full_412
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
+        run: node scripts/smoke-windows-update.mjs --gemini-path-upgrade-qa
 
       - name: Audit packaged macOS bundle metadata and Mach-O payloads
         if: matrix.platform == 'darwin'
@@ -284,12 +355,13 @@ jobs:
           run_appimage_smoke normal "$normal_smoke_root" "$PATH"
           run_appimage_smoke forced-fallback "$fallback_smoke_root" "$fake_bin:$PATH"
 
-      # This final custody check binds both Windows acceptance gates to what is uploaded.
+      # This custody check binds the applicable installed upgrades to the
+      # actual bytes uploaded by this packaging job, not another run.
       - name: Rehash the same-job Windows installer for full release qualification
         id: stable_release_installer_receipt
         if: >-
           success() && runner.os == 'Windows' && steps.legacy_windows_update.outcome == 'success' &&
-          steps.stable_windows_update.outcome == 'success' && github.repository == 'Tanaboonnnnn/Com-gu' &&
+          ((steps.stable_windows_update.outcome == 'success' && github.repository == 'Tanaboonnnnn/Com-gu' &&
           github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
           github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
           github.event.after == github.sha && github.event.head_commit.id == github.sha &&
@@ -297,7 +369,8 @@ jobs:
           toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
           toJSON(github.event.deleted) == 'false' &&
           contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')
+          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')) ||
+          (inputs.stage_full_412 && steps.gemini_412_windows_update.outcome == 'success'))
         env:
           COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
         shell: pwsh
@@ -317,7 +390,7 @@ jobs:
 
       - name: Upload package artifacts
         if: >-
-          github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
+          (github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' && !inputs.stage_full_412) ||
           (github.repository == 'Tanaboonnnnn/Com-gu' &&
           github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
           github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
@@ -327,7 +400,8 @@ jobs:
           toJSON(github.event.deleted) == 'false' &&
           contains(github.event.head_commit.message, '[native-qa]') &&
           contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]') &&
-          (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success'))
+          (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success')) ||
+          (inputs.stage_full_412 && (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success'))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
@@ -335,7 +409,8 @@ jobs:
             ${{ matrix.files }}
             ${{ steps.stable_release_installer_receipt.outputs.receipt }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: ${{ (github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || inputs.stage_full_412) && 1 || 30 }}
+          overwrite: false
 
       - name: Stage exact tested Windows installer and receipt (manual QA only)
         id: stage_windows_upgrade_handoff
@@ -366,6 +441,7 @@ jobs:
           overwrite: false
 
   cli-package:
+    if: *qualified_stage_jobs
     name: Package CLI ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -402,6 +478,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ inputs.stage_full_412 && env.COMGU_STAGE_412_SOURCE_SHA || '' }}
+
+      - name: Verify 4.1.2 staging source
+        if: inputs.stage_full_412
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_412_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$COMGU_STAGE_412_SOURCE_TREE"
+          test "$(node -p "require('./package.json').version")" = '4.1.2'
+          echo "Pinned staging source: $COMGU_STAGE_412_SOURCE_SHA / $COMGU_STAGE_412_SOURCE_TREE"
+          echo "Staging workflow: $GITHUB_SHA"
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -444,11 +532,13 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.file }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: ${{ (github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || inputs.stage_full_412) && 1 || 30 }}
+          overwrite: false
 
   assemble:
     if: >-
-      github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
+      ((github.ref == 'refs/heads/candidate/gemini-path-v4.1.2-qa') == (inputs.stage_full_412 == true)) &&
+      (github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
       (github.repository == 'Tanaboonnnnn/Com-gu' &&
       github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
       github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
@@ -457,7 +547,7 @@ jobs:
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
       contains(github.event.head_commit.message, '[native-qa]') &&
-      contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]'))
+      contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')))
     name: Assemble release candidate
     needs: [package, cli-package]
     runs-on: ubuntu-24.04
@@ -467,6 +557,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ inputs.stage_full_412 && env.COMGU_STAGE_412_SOURCE_SHA || '' }}
+
+      - name: Verify 4.1.2 staging source
+        if: inputs.stage_full_412
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_412_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$COMGU_STAGE_412_SOURCE_TREE"
+          test "$(node -p "require('./package.json').version")" = '4.1.2'
+          echo "Pinned staging source: $COMGU_STAGE_412_SOURCE_SHA / $COMGU_STAGE_412_SOURCE_TREE"
+          echo "Staging workflow: $GITHUB_SHA"
 
       - name: Verify professional CLI installer contract
         run: node scripts/verify-cli-installers.mjs
@@ -489,7 +591,7 @@ jobs:
           merge-multiple: true
 
       - name: Verify same-job Windows installer receipts
-        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || inputs.stage_full_412
         working-directory: release
         shell: bash
         run: |
@@ -553,7 +655,8 @@ jobs:
           cat release/SHA256SUMS.txt
           (cd release && sha256sum -c --strict SHA256SUMS.txt)
           test "$(wc -l < release/SHA256SUMS.txt)" -eq 14
-          echo "Candidate source: $GITHUB_SHA / $(git rev-parse HEAD^{tree})"
+          echo "Candidate source: $(git rev-parse HEAD) / $(git rev-parse 'HEAD^{tree}')"
+          echo "Candidate workflow: $GITHUB_SHA"
           sha256sum release/SHA256SUMS.txt
 
       - name: Upload release candidate
@@ -579,4 +682,5 @@ jobs:
             release/install.ps1
             release/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: ${{ (github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || inputs.stage_full_412) && 1 || 30 }}
+          overwrite: false
