@@ -4,7 +4,7 @@ name: ComGu native candidate QA
 # Reuse release.yml, not publish.yml. No deployment or registry access.
 on:
   push:
-    branches: ['candidate/v4.0.0-lean-qa']
+    branches: ['candidate/v4.0.0-lean-qa', 'candidate/v4.1.0-stable-qa']
 
 permissions:
   contents: read

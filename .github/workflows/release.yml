@@ -267,6 +267,7 @@ jobs:
           run_appimage_smoke forced-fallback "$fallback_smoke_root" "$fake_bin:$PATH"
 
       - name: Upload package artifacts
+        if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
@@ -337,6 +338,7 @@ jobs:
         run: node scripts/smoke-cli-installer-channel.mjs --artifact ${{ matrix.file }}
 
       - name: Upload CLI artifact
+        if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
@@ -345,6 +347,7 @@ jobs:
           retention-days: 30
 
   assemble:
+    if: github.ref != 'refs/heads/candidate/v4.1.0-stable-qa'
     name: Assemble release candidate
     needs: [package, cli-package]
     runs-on: ubuntu-24.04

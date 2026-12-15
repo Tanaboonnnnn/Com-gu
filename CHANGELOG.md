@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.0]
+
+- Add guided Gemini setup on Windows with explicit folder selection and reusable pairing.
+- Let GPT and Gemini use the same folder by choice while keeping each connector's permissions separate.
+- Preserve GPT Shell and existing permissions, and improve route restart and legacy re-grant handling.
+
 ## [4.0.0] - 2026-12-14
 
 - **Breaking:** replace Gemini `apply_patch` with `files_patch_v1`; refresh cached MCP tool definitions. ChatGPT keeps `apply_patch` and its shell.
