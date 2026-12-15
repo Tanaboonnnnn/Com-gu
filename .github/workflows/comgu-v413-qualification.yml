@@ -11,7 +11,9 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_SOURCE_SHA: ${{ github.event.before }}
+  COMGU_STAGE_413_SOURCE_SHA: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
+  COMGU_STAGE_413_PRIOR_QA_SHA: 'aba073b659ee03aa6f1f20a56cc3c66194cf8e00'
+  COMGU_STAGE_413_PRIOR_QA_TREE: '6e028821125671f1e801817dd4b150c241f52502'
   COMGU_STAGE_413_SOURCE_TREE: '9b91e94c8aeadf1bed70c6b9509de279f15b49a1'
   COMGU_STAGE_413_PARENT: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
 
@@ -28,11 +30,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
+      github.event.before == 'aba073b659ee03aa6f1f20a56cc3c66194cf8e00' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-win-path-once]')
     name: Official Windows LocalAPI and Activity / ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -49,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '3' }}
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '4' }}
 
       - name: Prove staging projection and pin product source
         shell: bash
@@ -58,11 +61,17 @@ jobs:
           case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
           test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
           test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
-          cat > "$RUNNER_TEMP/comgu-v413-expected-qa-delta" <<'EOF'
+          bash_temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
+          test -d "$bash_temp"
+          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
+          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
           A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           A	.ci/comgu-413-qa/native-localapi.ps1
           A	.ci/comgu-413-qa/package-budget.mjs
@@ -72,17 +81,19 @@ jobs:
           A	.ci/comgu-413-qa/windows-upgrade.patch
           A	.github/workflows/comgu-v413-qualification.yml
           EOF
-          git diff --no-index --exit-code -- "$RUNNER_TEMP/comgu-v413-expected-qa-delta" "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
+          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
           # Extract only the independently reviewed staging fixtures. Product
           # build/test subsequently runs from the literal Git product commit.
-          qa="$RUNNER_TEMP/comgu-v413-qa"
+          qa="$bash_temp/comgu-v413-qa"
           mkdir "$qa"
-          git archive --format=tar HEAD .ci/comgu-413-qa | tar -xf - -C "$qa"
+          # Windows Git Bash tar sees only stdin and relative paths.
+          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
+          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          ab0f20f13d3545eaa03934ab5462e651e1ea3ac4c415e9a9e63237ed56777289  .ci/comgu-413-qa/native-localapi.ps1
+          06fd998613ed5d9b2d74360a7b38e545d70c2bd895b2e9c1314778b11c078fb8  .ci/comgu-413-qa/native-localapi.ps1
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
           89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
@@ -203,7 +214,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '3' }}
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '4' }}
 
       - name: Prove staging projection and pin product source
         shell: bash
@@ -212,11 +223,17 @@ jobs:
           case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
           test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
           test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
-          cat > "$RUNNER_TEMP/comgu-v413-expected-qa-delta" <<'EOF'
+          bash_temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
+          test -d "$bash_temp"
+          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
+          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
           A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           A	.ci/comgu-413-qa/native-localapi.ps1
           A	.ci/comgu-413-qa/package-budget.mjs
@@ -226,17 +243,19 @@ jobs:
           A	.ci/comgu-413-qa/windows-upgrade.patch
           A	.github/workflows/comgu-v413-qualification.yml
           EOF
-          git diff --no-index --exit-code -- "$RUNNER_TEMP/comgu-v413-expected-qa-delta" "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
+          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
           # Extract only the independently reviewed staging fixtures. Product
           # build/test subsequently runs from the literal Git product commit.
-          qa="$RUNNER_TEMP/comgu-v413-qa"
+          qa="$bash_temp/comgu-v413-qa"
           mkdir "$qa"
-          git archive --format=tar HEAD .ci/comgu-413-qa | tar -xf - -C "$qa"
+          # Windows Git Bash tar sees only stdin and relative paths.
+          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
+          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          ab0f20f13d3545eaa03934ab5462e651e1ea3ac4c415e9a9e63237ed56777289  .ci/comgu-413-qa/native-localapi.ps1
+          06fd998613ed5d9b2d74360a7b38e545d70c2bd895b2e9c1314778b11c078fb8  .ci/comgu-413-qa/native-localapi.ps1
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
           89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
@@ -277,7 +296,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/comgu-gemini-path-fixture-report.json"
+          report="$COMGU_QA_BASH_TEMP/comgu-gemini-path-fixture-report.json"
           node node_modules/vitest/vitest.mjs run test/gemini-path-route.test.ts --reporter=json --outputFile="$report"
           node -e "const r=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); if (!r.success || r.numPassedTests < 2 || r.numTotalTests !== r.numPassedTests || r.numFailedTests !== 0) throw Error('Gemini path fixtures failed or skipped'); console.log('Gemini path fixture tests passed:',r.numPassedTests)" "$report"
 
@@ -344,7 +363,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          patch="$RUNNER_TEMP/comgu-v413-qa/.ci/comgu-413-qa/windows-upgrade.patch"
+          patch="$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/windows-upgrade.patch"
           git apply --check -- "$patch"
           git apply -- "$patch"
           printf '%s\n' scripts/gemini-upgrade-fixture.mjs scripts/smoke-windows-update.mjs scripts/smoke-windows-update.test.mjs > expected-upgrade-overlay
@@ -532,7 +551,7 @@ jobs:
           COMGU_QA_UPLOAD_PATHS: |
             ${{ matrix.files }}
             ${{ steps.stable_release_installer_receipt.outputs.receipt }}
-        run: node "$RUNNER_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
+        run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
 
       - name: Upload package artifacts
         if: success() && steps.desktop_budget.outcome == 'success'
@@ -587,7 +606,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '3' }}
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '4' }}
 
       - name: Prove staging projection and pin product source
         shell: bash
@@ -596,11 +615,17 @@ jobs:
           case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
           test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
           test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
-          cat > "$RUNNER_TEMP/comgu-v413-expected-qa-delta" <<'EOF'
+          bash_temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
+          test -d "$bash_temp"
+          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
+          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
           A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           A	.ci/comgu-413-qa/native-localapi.ps1
           A	.ci/comgu-413-qa/package-budget.mjs
@@ -610,17 +635,19 @@ jobs:
           A	.ci/comgu-413-qa/windows-upgrade.patch
           A	.github/workflows/comgu-v413-qualification.yml
           EOF
-          git diff --no-index --exit-code -- "$RUNNER_TEMP/comgu-v413-expected-qa-delta" "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
+          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
           # Extract only the independently reviewed staging fixtures. Product
           # build/test subsequently runs from the literal Git product commit.
-          qa="$RUNNER_TEMP/comgu-v413-qa"
+          qa="$bash_temp/comgu-v413-qa"
           mkdir "$qa"
-          git archive --format=tar HEAD .ci/comgu-413-qa | tar -xf - -C "$qa"
+          # Windows Git Bash tar sees only stdin and relative paths.
+          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
+          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          ab0f20f13d3545eaa03934ab5462e651e1ea3ac4c415e9a9e63237ed56777289  .ci/comgu-413-qa/native-localapi.ps1
+          06fd998613ed5d9b2d74360a7b38e545d70c2bd895b2e9c1314778b11c078fb8  .ci/comgu-413-qa/native-localapi.ps1
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
           89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
@@ -664,7 +691,7 @@ jobs:
         shell: bash
         env:
           COMGU_QA_UPLOAD_PATHS: ${{ matrix.file }}
-        run: node "$RUNNER_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
+        run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
 
       - name: Upload CLI artifact
         if: success() && steps.cli_budget.outcome == 'success'
@@ -688,7 +715,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '3' }}
+          fetch-depth: ${{ runner.os == 'Windows' && '0' || '4' }}
 
       - name: Prove staging projection and pin product source
         shell: bash
@@ -697,11 +724,17 @@ jobs:
           case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
           test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
+          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
           test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
-          cat > "$RUNNER_TEMP/comgu-v413-expected-qa-delta" <<'EOF'
+          bash_temp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
+          test -d "$bash_temp"
+          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
+          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
           A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           A	.ci/comgu-413-qa/native-localapi.ps1
           A	.ci/comgu-413-qa/package-budget.mjs
@@ -711,17 +744,19 @@ jobs:
           A	.ci/comgu-413-qa/windows-upgrade.patch
           A	.github/workflows/comgu-v413-qualification.yml
           EOF
-          git diff --no-index --exit-code -- "$RUNNER_TEMP/comgu-v413-expected-qa-delta" "$RUNNER_TEMP/comgu-v413-actual-qa-delta"
+          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
           # Extract only the independently reviewed staging fixtures. Product
           # build/test subsequently runs from the literal Git product commit.
-          qa="$RUNNER_TEMP/comgu-v413-qa"
+          qa="$bash_temp/comgu-v413-qa"
           mkdir "$qa"
-          git archive --format=tar HEAD .ci/comgu-413-qa | tar -xf - -C "$qa"
+          # Windows Git Bash tar sees only stdin and relative paths.
+          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
+          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          ab0f20f13d3545eaa03934ab5462e651e1ea3ac4c415e9a9e63237ed56777289  .ci/comgu-413-qa/native-localapi.ps1
+          06fd998613ed5d9b2d74360a7b38e545d70c2bd895b2e9c1314778b11c078fb8  .ci/comgu-413-qa/native-localapi.ps1
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
           89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
@@ -844,7 +879,7 @@ jobs:
               release/install.sh
               release/install.ps1
               release/SHA256SUMS.txt
-        run: node "$RUNNER_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" candidate
+        run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" candidate
 
       - name: Upload release candidate
         if: success() && steps.aggregate_budget.outcome == 'success'

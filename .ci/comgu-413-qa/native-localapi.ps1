@@ -95,8 +95,10 @@ $installed = $false
 try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
+  $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
+  if ($priorQA -cnotmatch '^[a-f0-9]{40}$') { throw 'Unsealed QA predecessor' }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-  if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $base -or
+  if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or $e.commits.Length -ne 1 -or
       $e.commits[0].id -cne $env:GITHUB_SHA) { throw 'Expected the one reviewed QA push' }
