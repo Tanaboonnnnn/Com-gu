@@ -28,6 +28,7 @@ import { t, type Locale, type MessageKey } from '../shared/i18n/index.js';
 import { $, el, icon, run, toast, type IpcFailure } from './dom.js';
 import { applyStaticTranslations } from './i18n.js';
 import { createGeminiRouteEditor } from './gemini-route-editor.js';
+import { createGeminiZrokEditor } from './gemini-zrok-editor.js';
 import { paintDeviceReceipt, runningReceipt } from './device-activity.js';
 
 declare global {
@@ -1499,6 +1500,11 @@ const routeEditor = createGeminiRouteEditor({
   }
 });
 
+const zrokEditor = createGeminiZrokEditor({
+  document, api, tr, copyRow, changed: paintGeminiSetup,
+  tailscaleActive: () => geminiStatus?.listening === true
+});
+
 function paintGeminiStages() {
   const status = geminiStatus;
   const valid = status?.state === 'ready';
@@ -1537,7 +1543,7 @@ function paintGeminiSetup(): void {
   const details = !$('geminiCandidateDetails').hidden;
   const busy = geminiChecking || geminiPairing || geminiDisconnecting;
   routeEditor.paint(busy);
-  geminiPairButton.disabled = busy || routeEditor.busy || details ||
+  geminiPairButton.disabled = busy || routeEditor.busy || details || zrokEditor.listening() ||
     (!routeEditor.reservationDraft && (local !== 'ready' || routeEditor.dirty));
   geminiCheckButton.disabled = busy || routeEditor.busy;
   geminiDisconnectButton.hidden = !geminiStatus?.listening && local !== 'ready';
@@ -1551,7 +1557,8 @@ function paintGeminiSetup(): void {
     $('geminiConfigFile').replaceChildren(copyRow(label, path, label, { id: 'geminiConfigPath' }));
   }
   const message = geminiChecking ? geminiMessages.checking : geminiNotice ??
-    (local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
+    (zrokEditor.listening() ? 'setup.geminiZrokBusy' :
+      local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
       : routeEditor.dirty ? 'setup.geminiRouteDirty' : geminiStatus?.listening && geminiStatus.paired
         ? geminiStatus.readSucceeded ? 'setup.geminiReadDone' : 'setup.geminiAuthorized'
         : details && !routeEditor.mapped ? 'setup.geminiDetails'
@@ -1561,6 +1568,7 @@ function paintGeminiSetup(): void {
   const text = tr(message, { root: geminiStatus?.root ?? '' });
   if (status.textContent !== text) status.textContent = text;
   paintGeminiStages();
+  zrokEditor.paint();
 }
 
 function clearGeminiCandidateDetails(): void {
@@ -1614,11 +1622,13 @@ function syncGeminiSetup(next: AppState): void {
       routeEditor.invalidate();
       clearGeminiCandidateDetails();
     }
+    zrokEditor.sync(false, [], '');
     return;
   }
   // Unrelated tunnel status pushes must not clear pairing data or keep reading the disk.
   const { roots, capabilities, readOnly } = next.config;
   const settings = JSON.stringify([roots, capabilities.read, capabilities.search, capabilities.edit, readOnly]);
+  zrokEditor.sync(true, roots, settings);
   if (geminiSettings === settings) return paintGeminiSetup();
   geminiSettings = settings;
   void checkGeminiSetup();
@@ -1657,6 +1667,7 @@ geminiPairButton.addEventListener('click', async () => {
     await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
       : reply?.error === 'GEMINI_EXTERNAL_FUNNEL' ? 'setup.geminiExternalFunnel'
       : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
+      : reply?.error === 'GEMINI_ZROK_BUSY' ? 'setup.geminiZrokBusy'
       : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
   }

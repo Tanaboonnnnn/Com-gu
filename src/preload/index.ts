@@ -7,7 +7,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, Capabilities, Config, Diagnosis, GeminiRouteCheck, GeminiRouteInput, GeminiSetupStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
+import type { AppState, Capabilities, Config, Diagnosis, GeminiRouteCheck, GeminiRouteInput, GeminiSetupStatus, GeminiZrokInput, GeminiZrokStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; errorCode?: string };
 
@@ -76,6 +76,13 @@ const api = {
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
     setup?: never;
   }>('gemini-candidate:begin'),
+
+  getGeminiZrokStatus: () => call<GeminiZrokStatus | null>('gemini-zrok:status'),
+  connectGeminiZrok: (route: GeminiZrokInput) => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiZrokStatus;
+  }>('gemini-zrok:connect', route),
+  stopGeminiZrok: () => call<void>('gemini-zrok:stop'),
 
   prepareCommandSandbox: () => call<AppState>('commandSandbox:prepare'),
 

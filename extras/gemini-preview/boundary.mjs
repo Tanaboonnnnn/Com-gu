@@ -14,7 +14,7 @@ async function body(req,maxBytes){
   for await(const c of req){n+=c.length;if(n>maxBytes)throw new RangeError('size');chunks.push(c);}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function makeServer({verify,readFixture,resourceMetadata,mountedHost,otherRoute,workspaceCore,workspaceGrant,onWorkspaceActivity}={}){
+export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrokHost,zrokAdmission,otherRoute,workspaceCore,workspaceGrant,onWorkspaceActivity}={}){
   if(workspaceCore && (typeof workspaceCore.listTools!=='function'||typeof workspaceCore.callTool!=='function')) throw new TypeError('Invalid workspace Core provider');
   if(workspaceGrant&&(!workspaceCore||typeof workspaceGrant.allowedTools!=='function'||typeof workspaceGrant.requireTool!=='function'))throw new TypeError('Invalid workspace grant');
   const cap=workspaceCore?65536:limit;
@@ -37,14 +37,15 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,othe
   }
   const s=http.createServer({headersTimeout:5000,requestTimeout:10000,maxHeaderSize:16384},async(req,res)=>{
     try{
-      if(mountedHost){
-        // Tailscale forwards the incoming Host for HTTP proxies. Permit the
-        // actual loopback address for our own readiness probe, never a
-        // caller-controlled Forwarded/X-Forwarded-Host alias.
+      const guardedHost=mountedHost??zrokHost;
+      if(guardedHost){
+        // Both supported proxy paths preserve Host. Only existing Tailscale
+        // loopback readiness accepts the own listener as an alternative.
         const host=req.headers.host?.toLowerCase();
         const local='127.0.0.1:'+req.socket.localPort;
         if(req.socket.remoteAddress!=='127.0.0.1'||req.headersDistinct.host?.length!==1||
-            ![mountedHost,mountedHost+':443',local].includes(host))return json(res,403,{error:'invalid_host'});
+            (host!==guardedHost&&host!==guardedHost+':443'&&!(mountedHost&&host===local)))
+          return json(res,403,{error:'invalid_host'});
         if(req.headersDistinct.authorization?.length>1||req.headersDistinct.origin?.length>1)
           return json(res,403,{error:'invalid_headers'});
         // Browser consent is served by /authorize. MCP and the confidential
@@ -52,6 +53,10 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,othe
         const endpoint=req.url?.split('?',1)[0];
         if((endpoint==='/mcp'||endpoint==='/token')&&req.headersDistinct.origin)
           return json(res,403,{error:'browser_origin'});
+      }
+      if(zrokHost && (typeof zrokAdmission!=='function'||zrokAdmission(req,res))) {
+        if(!res.headersSent)return json(res,404,{error:'not_found'});
+        return;
       }
       if(req.url!=='/mcp')return typeof otherRoute==='function'?await otherRoute(req,res):json(res,404,{error:'not_found'});
       const token=/^Bearer ([A-Za-z0-9_-]{43,256})$/i.exec(req.headers.authorization??'')?.[1];

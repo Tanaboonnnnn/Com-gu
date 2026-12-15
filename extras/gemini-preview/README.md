@@ -8,6 +8,34 @@ Node.js or the legacy preview scripts. The desktop app and the **Gemini
 Custom app** are different: configure the former locally and link the latter
 on the web. Use your own Windows profile, Google account and dedicated route.
 
+### Optional: use an existing hosted zrok v2 Reserved Name
+
+Use a dedicated zrok v2 Reserved Name in the hosted public namespace
+(`https://<name>.shares.zrok.io`). It must point only to
+`http://127.0.0.1:43829` with the original Host preserved. Keep the existing
+zrok share running through its own client. Do not repoint a name used by
+another app. ComGu does not start, stop, or provision the provider's share,
+or ask for its account token. Custom domains and the singular legacy
+hostname family are not supported here.
+
+In Setup, expand **Use an existing zrok v2 address**, choose an already
+approved Gemini folder, paste the HTTPS address without a path, and select
+**Verify public link and connect**. Approve the Windows prompt only for a
+name you control and a provider you trust with HTTPS traffic. ComGu sends
+one credential-free check to that exact public address; no setup values
+are available until it reaches the current local listener. If zrok shows a
+browser warning or sign-in page, or the route or certificate is wrong, the
+setup refuses it without bypassing it. A successful check does not verify
+that the name was reserved or that Google completed OAuth.
+
+The resulting Gemini app uses the URL ending in `/mcp` on the reserved
+hostname. Changing that hostname means connecting a new Gemini app.
+**Stop this zrok connection** closes only the local listener; the saved
+address, provider share and pairing remain. Stop that external share in zrok
+before reusing local port 43829 for another application. Quit and reopen ComGu before
+switching from a running Tailscale connection without revoking it.
+The zrok setup does not modify the existing Tailscale route or pairing.
+
 ### First read, one folder
 
 1. In [Gemini on the web](https://gemini.google.com/apps), check **Connected

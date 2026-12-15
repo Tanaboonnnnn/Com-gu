@@ -7,9 +7,10 @@ import { authorizeGeminiPathReservation, type GeminiReservationApproval } from '
 import { serveConfig } from './gemini-serve-client.js';
 import { isContained } from './sandbox.js';
 import { geminiRoots } from '../shared/gemini-roots.js';
-import type { GeminiRouteCheck, GeminiSetupStatus, Root } from '../shared/types.js';
+import type { GeminiRouteCheck, GeminiSetupStatus, GeminiZrokInput, GeminiZrokStatus, Root } from '../shared/types.js';
 import { revokeStoredGeminiPairing, startGeminiConnection } from './gemini-connection.js';
 import { guidedIssuer, isPathIssuer, inspectGeminiRoute, routeSchema, type Route } from './gemini-route.js';
+import { ZROK_COMGU_PORT, zrokRouteSchema } from './gemini-zrok-route.js';
 
 type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
 type Ingress = {
@@ -21,13 +22,15 @@ type Pairing = Awaited<ReturnType<Active['begin']>>;
 type Settings = {
   roots: Root[]; capabilities: { read: boolean; search: boolean; edit?: boolean }; readOnly?: boolean;
 };
-type Confirm = (route: Route, purpose?: 'disconnect' | 'repair', reservation?: 'shared-root') => Promise<boolean>;
+type Confirm = (route: Route, purpose?: 'disconnect' | 'repair', reservation?: 'shared-root' | 'zrok') => Promise<boolean>;
 type AuthorizeReservation = (route: Route, current: () => Promise<boolean>, consent: () => Promise<boolean>) =>
   Promise<GeminiReservationApproval | undefined>;
 type Probe = (input: unknown, listening: boolean) => Promise<GeminiRouteCheck>;
 const unavailable = () => new Error('GEMINI_ROUTE_NOT_READY');
 
-async function readRoute(file: string): Promise<Route | 'invalid' | 'missing' | 'unreadable'> {
+async function readLocalRoute<T>(
+  file: string, parse: (input: unknown) => T
+): Promise<T | 'invalid' | 'missing' | 'unreadable'> {
   try {
     if (!(await lstat(file)).isFile()) return 'unreadable';
     const handle = await open(file, 'r');
@@ -45,13 +48,17 @@ async function readRoute(file: string): Promise<Route | 'invalid' | 'missing' | 
       try {
         // Windows PowerShell 5.1 can prefix its UTF-8 files with a BOM.
         const text = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length));
-        return routeSchema.parse(JSON.parse(text));
+        return parse(JSON.parse(text));
       } catch { return 'invalid'; }
     } finally { await handle.close(); }
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
   }
 }
+
+const readRoute = (file: string) => readLocalRoute(file, input => routeSchema.parse(input));
+const readZrokRoute = (file: string) => readLocalRoute(file, input => zrokRouteSchema.parse(input));
+const sameZrok = (a: GeminiZrokInput, b: GeminiZrokInput) => a.issuer === b.issuer && a.selectedRoot === b.selectedRoot;
 
 function scope(settings: Settings, name: string) {
   const roots = geminiRoots(settings.roots, name);
@@ -91,7 +98,7 @@ async function version(file: string): Promise<string> {
   }
 }
 
-async function persist(file: string, route: Route, before: string, repair: boolean, stillValid: () => boolean) {
+async function persist(file: string, route: Route | GeminiZrokInput, before: string, repair: boolean, stillValid: () => boolean) {
   const temp = file + '.' + randomUUID() + '.tmp';
   const handle = await open(temp, 'wx', 0o600);
   try {
@@ -122,6 +129,8 @@ export function createGeminiSetup(
   reserve: AuthorizeReservation = (route, valid, consent) => authorizeGeminiPathReservation(route, valid, consent, serveConfig)
 ) {
   const configPath = path.join(profileDirectory, 'gemini-route.json');
+  const zrokPath = path.join(profileDirectory, 'gemini-zrok-route.json');
+  let zrok: { route: GeminiZrokInput; key: string; run: Active; ready: boolean } | undefined;
   let current: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
   let approvedScope: string | undefined;
   let approvedIds: string | undefined;
@@ -343,6 +352,7 @@ export function createGeminiSetup(
   async function connectDraft(input: unknown) {
     const parsed = routeSchema.safeParse(input);
     if (!parsed.success || !isPathIssuer(parsed.data.issuer)) throw new Error('GEMINI_ROUTE_INVALID');
+    if (zrok) throw new Error('GEMINI_ZROK_BUSY');
     if (closed || busy || current?.hasListener()) throw unavailable();
     busy = true;
     try {
@@ -383,9 +393,91 @@ export function createGeminiSetup(
     } finally { busy = false; }
   }
 
+  async function zrokStatus(): Promise<GeminiZrokStatus> {
+    const route = await readZrokRoute(zrokPath);
+    const saved = typeof route === 'string' ? undefined : route;
+    const owner = zrok;
+    const matches = () => !!saved && zrok === owner && !!owner?.ready &&
+      sameZrok(owner.route, saved) && owner.key === scope(settings(), saved.selectedRoot).key;
+    const stages = matches() ? await owner?.run.status?.().catch(() => undefined) : undefined;
+    const listening = zrok?.ready === true;
+    const currentScope = matches();
+    return { saved, listening, tailscaleActive: current?.hasListener() === true,
+      ...(currentScope ? stages : listening ? { scopeChanged: true } : {}),
+      ...(route === 'invalid' || route === 'unreadable' ? { unavailable: true } : {}) };
+  }
+
+  async function connectZrok(input: unknown): Promise<Pairing & { setup: GeminiZrokStatus }> {
+    const parsed = zrokRouteSchema.safeParse(input);
+    if (!parsed.success) throw new Error('GEMINI_ROUTE_INVALID');
+    // Stop is deliberate, even before OAuth completes: a late token exchange
+    // must not race a new proof and lose the listener it was connecting to.
+    if (closed || busy || zrok || current?.hasListener()) throw new Error('GEMINI_ZROK_BUSY');
+    busy = true;
+    try {
+      const route = parsed.data;
+      const before = await version(zrokPath);
+      const previous = await readZrokRoute(zrokPath);
+      if (previous === 'invalid' || previous === 'unreadable' || before !== await version(zrokPath))
+        throw new Error('GEMINI_ZROK_SETTINGS');
+      const { roots, key } = scope(settings(), route.selectedRoot);
+      const { read, search } = settings().capabilities;
+      const ids = await identities(roots);
+      const allowed = () => !closed && key === scope(settings(), route.selectedRoot).key;
+      const unchanged = async () => !!ids && allowed() && ids === await identities(roots) &&
+        before === await version(zrokPath) && allowed();
+
+      if (!roots[0]?.gemini || (!read && !search) || !await unchanged()) throw unavailable();
+      // This distinct action explicitly approves the one anonymous outbound HTTPS
+      // check, not use of a provider account, any route change, or OAuth itself.
+      if (!await confirm({ ...route, port: ZROK_COMGU_PORT }, undefined, 'zrok')) throw new Error('GEMINI_CANCELLED');
+      if (!await unchanged()) throw unavailable();
+
+      const candidate = { route, key, ready: false, run: await start({
+        ...route, port: ZROK_COMGU_PORT, profileDirectory, provider: 'zrok', stillAllowed: allowed
+      }).catch(error => {
+        if ((error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') throw new Error('GEMINI_ZROK_PORT_BUSY');
+        throw error;
+      }) };
+      zrok = candidate;
+      try {
+        if (!await unchanged() || !candidate.run.proveZrok) throw unavailable();
+        await candidate.run.proveZrok(unchanged);
+        if (!await unchanged()) throw unavailable();
+        const pairing = await candidate.run.begin();
+        const stages = await candidate.run.status?.().catch(() => undefined);
+        if (pairing.mcpUrl !== route.issuer + '/mcp' || !await unchanged()) throw unavailable();
+        // Keep the old Tailscale file and all previous issuer credentials. Do
+        // not rewrite even the zrok profile when an unchanged verified name is reused.
+        if (typeof previous === 'string' || !sameZrok(previous, route))
+          await persist(zrokPath, route, before, false, allowed);
+        candidate.ready = true;
+        return { ...pairing, setup: { saved: route, listening: true, ...stages } };
+      } catch (error) {
+        candidate.ready = false;
+        await candidate.run.close();
+        if (zrok === candidate) zrok = undefined;
+        throw error;
+      }
+    } finally { busy = false; }
+  }
+
+  async function stopZrok(): Promise<void> {
+    if (closed || busy) throw new Error('GEMINI_ZROK_BUSY');
+    const owner = zrok;
+    if (!owner) return;
+    busy = true;
+    try {
+      owner.ready = false;
+      await owner.run.close();
+      if (zrok === owner) zrok = undefined;
+    } finally { busy = false; }
+  }
+
   return {
-    status, checkRoute, saveRoute, disconnect, connectDraft,
+    status, checkRoute, saveRoute, disconnect, connectDraft, zrokStatus, connectZrok, stopZrok,
     async begin() {
+      if (zrok) throw new Error('GEMINI_ZROK_BUSY');
       if (closed || busy) throw new Error('GEMINI_CANDIDATE_NOT_READY');
       busy = true;
       try {
@@ -402,7 +494,7 @@ export function createGeminiSetup(
     },
     async close() {
       closed = true;
-      await current?.close();
+      await Promise.all([current?.close(), zrok?.run.close()]);
     }
   };
 }

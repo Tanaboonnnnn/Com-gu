@@ -4,6 +4,7 @@
 
 - Explain why a Windows Gemini HTTPS route was blocked and show the next step only after each setup milestone is reached.
 - Let an eligible already-public HTTPS root coexist with the three scoped ComGu routes only after explicit Windows approval. Keep unrelated mappings, earlier pairings, and previous settings on cancellation.
+- Allow an optional existing zrok v2 Reserved Name on Windows after explicit approval and a public HTTPS check. Keep Tailscale settings and pairings separate.
 - Show supported local connector actions and live command status in Activity. Device receipts and their copy formats do not include command arguments, output, or credentials.
 
 ## [4.1.2] - Unreleased
