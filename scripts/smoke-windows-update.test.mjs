@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
@@ -110,7 +110,7 @@ test('both update gates consume the Windows package job without a second build o
   assert.ok(!steps.slice(receipt, upgrade).some(s => s.uses?.includes('-artifact@') || s.run?.includes('npm run dist')));
   const notStable = "github.ref != '" + stableRef + "'";
   for (const job of [workflow.jobs.package, workflow.jobs['cli-package']]) {
-    for (const step of job.steps.filter(s => s.uses?.includes('upload-artifact@'))) assert.equal(step.if, notStable);
+    for (const step of job.steps.filter(s => /^Upload (package|CLI) artifacts?$/.test(s.name ?? ''))) assert.equal(step.if, notStable);
   }
   assert.equal(workflow.jobs.assemble.if, notStable);
 });
@@ -150,5 +150,155 @@ for (const arch of ['x64', 'arm64']) {
     await writeFile(artifact, 'wrong package');
     await assert.rejects(throughUpdater(options), /refused candidate bytes/);
     assert.equal(calls, 1);
+  });
+}
+
+const handoffParent = 'ec587c5421c7943e3fb4adb3db7f4a9e7c4b0471';
+const handoffRepo = 'Tanaboonnnnn/Com-gu';
+const handoffMarker = '[retain-once-v4.1.0]';
+
+test('the pinned legacy upgrade on this QA ref refuses a missing or different build receipt before the updater', async () => {
+  let calls = 0;
+  const options = { probe: null, ref: stableRef, arch: 'x64', version: '4.1.0', expected: 'a'.repeat(64),
+    updater: { checkForUpdate() { calls++; throw new Error('reached updater'); } } };
+  for (const builtDigest of [undefined, 'b'.repeat(64)]) {
+    await assert.rejects(throughUpdater({ ...options, builtDigest }), /same-job package digest/);
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(throughUpdater({ ...options, builtDigest: options.expected }), /reached updater/);
+  await assert.rejects(throughUpdater({ ...options, ref: 'refs/heads/candidate/v4.0.0-lean-qa' }), /reached updater/);
+  assert.equal(calls, 2);
+});
+
+test('only the approved first-attempt stable-QA push can retain its two exact Windows files per job', async () => {
+  const workflow = loadYaml(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  const { package: pkg, 'cli-package': cli, assemble } = workflow.jobs;
+  const legacy = pkg.steps.find(step => step.id === 'legacy_windows_update');
+  const upgrade = pkg.steps.find(step => step.id === 'stable_windows_update');
+  const stage = pkg.steps.find(step => step.id === 'stage_windows_upgrade_handoff');
+  const retention = pkg.steps.at(-1);
+  const source = '${{ steps.built_windows_installer.outputs.sha256 }}';
+  assert.equal(legacy?.run.trim(), 'node scripts/smoke-windows-update.mjs');
+  assert.equal(upgrade?.run.trim(), 'node scripts/smoke-windows-update.mjs --stable-upgrade-qa');
+  assert.ok(pkg.steps.indexOf(legacy) < pkg.steps.indexOf(upgrade) &&
+    pkg.steps.indexOf(upgrade) < pkg.steps.indexOf(stage) && pkg.steps.indexOf(stage) === pkg.steps.length - 2);
+  for (const step of [legacy, upgrade, stage]) {
+    assert.equal(step.env.COMGU_BUILT_INSTALLER_SHA256, source);
+    assert.equal(step['continue-on-error'], undefined);
+  }
+  assert.equal(stage.env.TARGET_ARCH, '${{ matrix.arch }}');
+  assert.equal(stage.run, 'node scripts/stage-windows-upgrade-handoff.mjs');
+  assert.equal(stage.if.trim(), [
+    'success()', "runner.os == 'Windows'", "matrix.platform == 'win32'",
+    "steps.legacy_windows_update.outcome == 'success'", "steps.stable_windows_update.outcome == 'success'",
+    "github.repository == '" + handoffRepo + "'", "github.event_name == 'push'", "github.ref == '" + stableRef + "'",
+    "github.event.before == '" + handoffParent + "'", "github.run_attempt == '1'",
+    "contains(github.event.head_commit.message, '[native-qa]')", "contains(github.event.head_commit.message, '" + handoffMarker + "')"
+  ].join(' && '));
+  assert.equal(retention.if, "success() && steps.stage_windows_upgrade_handoff.outcome == 'success'");
+  assert.equal(retention.uses.split(' ')[0], 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02');
+  assert.deepEqual(retention.with, {
+    name: 'NOT-RELEASE-comgu-v4.1.0-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}',
+    path: '${{ runner.temp }}/comgu-v410-windows-handoff/ComGu-Setup-${{ matrix.arch }}.exe\n' +
+      '${{ runner.temp }}/comgu-v410-windows-handoff/manifest.json\n',
+    'if-no-files-found': 'error', 'retention-days': 1, 'compression-level': 0, overwrite: false
+  });
+  assert.equal(retention['continue-on-error'], undefined);
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  const notStable = "github.ref != '" + stableRef + "'";
+  for (const job of [pkg, cli]) {
+    const uploads = job.steps.filter(s => s.uses?.includes('upload-artifact@'));
+    assert.equal(uploads.length, job === pkg ? 2 : 1);
+    assert.equal(uploads[0].if, notStable);
+  }
+  assert.equal(assemble.if, notStable);
+});
+
+function fixtureHandoff(arch = 'x64', hash = 'a'.repeat(64)) {
+  const sha = 'b'.repeat(40);
+  const commit = { id: sha, message: 'Windows upgrade QA [native-qa] ' + handoffMarker };
+  return {
+    platform: 'win32', arch, version: '4.1.0',
+    git: { head: sha, parents: handoffParent, tree: 'c'.repeat(40) },
+    env: {
+      GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', GITHUB_REPOSITORY: handoffRepo,
+      GITHUB_REF: stableRef, GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: sha,
+      TARGET_ARCH: arch, COMGU_BUILT_INSTALLER_SHA256: hash
+    },
+    event: {
+      repository: { full_name: handoffRepo }, ref: stableRef, before: handoffParent, after: sha,
+      forced: false, deleted: false, created: false, commits: [commit], head_commit: commit
+    }
+  };
+}
+
+test('retention receipt fails closed for reruns, wrong repo/ref/parent/runner, markers or build', async () => {
+  const { handoffReceipt } = await import('./stage-windows-upgrade-handoff.mjs');
+  const cases = [
+    c => c.platform = 'linux',
+    c => c.arch = 'ia32',
+    c => c.env.TARGET_ARCH = 'arm64',
+    c => c.env.GITHUB_ACTIONS = 'false',
+    c => c.env.GITHUB_REPOSITORY = 'someone/Com-gu',
+    c => c.env.RUNNER_ENVIRONMENT = 'self-hosted',
+    c => c.env.GITHUB_EVENT_NAME = 'workflow_dispatch',
+    c => c.env.GITHUB_REF = 'refs/tags/v4.1.0',
+    c => c.env.GITHUB_RUN_ATTEMPT = '2',
+    c => c.env.GITHUB_RUN_ID = '',
+    c => c.env.COMGU_BUILT_INSTALLER_SHA256 = '0'.repeat(63),
+    c => c.event.head_commit.message = 'native-qa missing marker [native-qa]',
+    c => c.event.head_commit.message = handoffMarker,
+    c => c.event.before = 'e'.repeat(40),
+    c => c.event.forced = true,
+    c => c.event.deleted = true,
+    c => c.event.created = true,
+    c => c.event.head_commit.id = 'e'.repeat(40),
+    c => c.event.commits = [],
+    c => c.event.commits.push({ id: 'e'.repeat(40) }),
+    c => c.git.head = 'e'.repeat(40),
+    c => c.git.parents += ' ' + 'e'.repeat(40),
+    c => c.git.tree = '',
+    c => c.version = '4.1.1'
+  ];
+  for (const tweak of cases) {
+    const context = fixtureHandoff();
+    tweak(context);
+    assert.throws(() => handoffReceipt(context));
+  }
+  for (const arch of ['x64', 'arm64']) {
+    assert.deepEqual(handoffReceipt(fixtureHandoff(arch)), {
+      scope: 'windows-upgrade-manual-qa-only-not-release', version: '4.1.0', target: 'win32-' + arch,
+      file: 'ComGu-Setup-' + arch + '.exe', sha256: 'a'.repeat(64),
+      commit: 'b'.repeat(40), tree: 'c'.repeat(40), runId: '42', runAttempt: '1'
+    });
+  }
+});
+
+for (const arch of ['x64', 'arm64']) {
+  test('handoff for ' + arch + ' keeps only the rehashed exact installer and receipt, never overwrites', async t => {
+    const { stageWindowsHandoff } = await import('./stage-windows-upgrade-handoff.mjs');
+    const dir = await mkdtemp(path.join(tmpdir(), 'comgu-windows-handoff-test-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const releaseDir = path.join(dir, 'release'), runnerTemp = path.join(dir, 'runner');
+    await mkdir(releaseDir);
+    await mkdir(runnerTemp);
+    const file = 'ComGu-Setup-' + arch + '.exe';
+    const input = path.join(releaseDir, file);
+    const staged = path.join(runnerTemp, 'comgu-v410-windows-handoff');
+    await writeFile(input, 'inert installer fixture for ' + arch);
+    await writeFile(path.join(releaseDir, 'other-platform.zip'), 'not eligible');
+    await writeFile(path.join(releaseDir, 'arbitrary.log'), 'not eligible');
+    const hash = await digest(input);
+    const args = { releaseDir, runnerTemp, context: fixtureHandoff(arch, hash) };
+    await writeFile(input, 'changed bytes');
+    await assert.rejects(stageWindowsHandoff(args), /does not match the built SHA-256/);
+    assert.deepEqual(await readdir(runnerTemp), []);
+    await writeFile(input, 'inert installer fixture for ' + arch);
+    const receipt = await stageWindowsHandoff(args);
+    assert.deepEqual((await readdir(staged)).sort(), [file, 'manifest.json'].sort());
+    assert.equal(await digest(path.join(staged, file)), hash);
+    assert.deepEqual(JSON.parse(await readFile(path.join(staged, 'manifest.json'), 'utf8')), receipt);
+    await assert.rejects(stageWindowsHandoff(args), { code: 'EEXIST' });
+    assert.equal(await digest(path.join(staged, file)), hash);
   });
 }

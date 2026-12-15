@@ -138,11 +138,15 @@ jobs:
         run: node --test scripts/smoke-windows-update.test.mjs
 
       - name: In-place Windows update from pinned 3.3.12 artifact and rollback snapshot
+        id: legacy_windows_update
         if: runner.os == 'Windows'
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
         run: |
           node scripts/smoke-windows-update.mjs
 
       - name: In-place Windows update from pinned 4.0.0 to 4.1.0 and snapshot rollback
+        id: stable_windows_update
         if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
         env:
           COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
@@ -288,6 +292,34 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Stage exact tested Windows installer and receipt (manual QA only)
+        id: stage_windows_upgrade_handoff
+        if: >-
+          success() && runner.os == 'Windows' && matrix.platform == 'win32' &&
+          steps.legacy_windows_update.outcome == 'success' && steps.stable_windows_update.outcome == 'success' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' &&
+          github.event.before == 'ec587c5421c7943e3fb4adb3db7f4a9e7c4b0471' && github.run_attempt == '1' &&
+          contains(github.event.head_commit.message, '[native-qa]') &&
+          contains(github.event.head_commit.message, '[retain-once-v4.1.0]')
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
+        run: node scripts/stage-windows-upgrade-handoff.mjs
+
+      - name: Retain verified Windows installer for 24-hour QA (NOT A RELEASE)
+        if: success() && steps.stage_windows_upgrade_handoff.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOT-RELEASE-comgu-v4.1.0-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/comgu-v410-windows-handoff/ComGu-Setup-${{ matrix.arch }}.exe
+            ${{ runner.temp }}/comgu-v410-windows-handoff/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
 
   cli-package:
     name: Package CLI ${{ matrix.name }}

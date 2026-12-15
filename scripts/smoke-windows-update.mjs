@@ -19,6 +19,7 @@ import { RawMcpClient } from './mcp-http-client.mjs';
 import { coreSmokeConfig, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
 
 const repo = 'Tanaboonnnnn/Com-gu';
+const stableQaRef = 'refs/heads/candidate/v4.1.0-stable-qa';
 // Exact GitHub release assets, never a latest/ redirect. Retain the previous
 // updater and native-dialog gates unchanged. Both newer probes use 4.0.0.
 const legacy = {
@@ -64,16 +65,22 @@ export async function stableUpdater(probe) {
 
 // Fail before touching a native installer and at the standalone updater seam.
 // An equal-version replacement is never evidence for this branch's upgrade.
-function checkBuildReceipt(probe, version, expected, builtDigest) {
-  if (probe !== 'upgrade') return;
-  required(baseline(probe).stable === '4.0.0' && version === '4.1.0', 'Expected the 4.0.0 to 4.1.0 upgrade');
+function needsBuildReceipt(probe, ref) {
+  return probe === 'upgrade' || (probe === null && ref === stableQaRef);
+}
+
+function checkBuildReceipt(probe, version, expected, builtDigest, ref) {
+  if (!needsBuildReceipt(probe, ref)) return;
+  if (probe === 'upgrade') {
+    required(baseline(probe).stable === '4.0.0' && version === '4.1.0', 'Expected the 4.0.0 to 4.1.0 upgrade');
+  }
   required(/^[a-f0-9]{64}$/.test(expected) && expected === builtDigest, 'Installer does not match the same-job package digest');
 }
 
 // Deliberately receives a callback: local tests can prove the full integrity
 // path with inert fixture bytes and never have permission to invoke an installer.
-export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch, probe, builtDigest }) {
-  checkBuildReceipt(probe, version, expected, builtDigest);
+export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch, probe, builtDigest, ref }) {
+  checkBuildReceipt(probe, version, expected, builtDigest, ref);
   const { stable } = baseline(probe);
   const target = { platform: 'win32', arch };
   const name = 'ComGu-Setup-' + arch + '.exe';
@@ -183,12 +190,13 @@ export function setupProbe(args, ref) {
   if (args.length === 1 && args[0] === '--gemini-prepair-qa' &&
       ref === 'refs/heads/candidate/gemini-combined-windows-qa') return 'prepair';
   if (args.length === 1 && args[0] === '--stable-upgrade-qa' &&
-      ref === 'refs/heads/candidate/v4.1.0-stable-qa') return 'upgrade';
+      ref === stableQaRef) return 'upgrade';
   throw new Error('Unexpected Windows Setup QA mode or branch');
 }
 
 async function main() {
-  const probe = setupProbe(process.argv.slice(2), process.env.GITHUB_REF);
+  const ref = process.env.GITHUB_REF;
+  const probe = setupProbe(process.argv.slice(2), ref);
   const { stable, pin, stableDigest } = baseline(probe);
   const { GITHUB_ACTIONS, GITHUB_REPOSITORY, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
   const arch = process.arch;
@@ -207,7 +215,7 @@ async function main() {
   const artifact = path.resolve('release', name);
   const expected = await digest(artifact);
   const builtDigest = process.env.COMGU_BUILT_INSTALLER_SHA256;
-  checkBuildReceipt(probe, version, expected, builtDigest);
+  checkBuildReceipt(probe, version, expected, builtDigest, ref);
   const profile = path.join(root, 'profile');
   const backup = path.join(root, 'pre-upgrade-snapshot');
   const marker = path.join(root, 'ready.json');
@@ -250,7 +258,7 @@ async function main() {
   };
   try {
     const mode = await throughUpdater({
-      updater, arch, version, artifact, expected, probe, builtDigest, stage: path.join(root, 'updates', 'v' + version),
+      updater, arch, version, artifact, expected, probe, builtDigest, ref, stage: path.join(root, 'updates', 'v' + version),
       launch: file => install(file, version, expected)
     });
     if (mode === 'same-version-not-offered') {
@@ -275,8 +283,10 @@ async function main() {
     throw error;
   }
   await rollback();
+  if (needsBuildReceipt(probe, ref)) {
+    checkBuildReceipt(probe, version, await digest(artifact), builtDigest, ref);
+  }
   if (probe === 'upgrade') {
-    checkBuildReceipt(probe, version, await digest(artifact), builtDigest);
     console.log('PASS 4.0.0 to 4.1.0 and snapshot rollback (in-memory feed, silent NSIS):', arch, expected);
   }
 }
