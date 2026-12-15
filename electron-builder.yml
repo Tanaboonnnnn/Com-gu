@@ -67,7 +67,7 @@ win:
   extraResources:
     - from: extras/gemini-preview
       to: gemini-preview
-      filter: ['boundary.mjs', 'gateway.mjs', 'pairing.mjs', 'run-gateway.mjs', 'pair-local.mjs', 'Setup-Gemini.ps1', 'README.md']
+      filter: ['boundary.mjs', 'gateway.mjs', 'pairing.mjs', 'run-gateway.mjs', 'pair-local.mjs', 'Setup-Gemini.ps1', 'README.md', 'zrok-ingress.mjs']
     - from: resources/packaging/native/win32/${arch}/node_modules/@img/sharp-win32-${arch}/README.md
       to: THIRD-PARTY-NOTICES-sharp-win32-${arch}.md
     - from: resources/packaging/tunnel/win32/${arch}

@@ -5,6 +5,8 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import { effectiveCapabilities, getConfig, mcpCredentialDirectory } from './config.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
+import { isZrokIssuer, ZROK_COMGU_PORT } from './gemini-zrok-route.js';
+import { verifyZrokProof } from './gemini-zrok-proof.js';
 import type { Root } from '../shared/types.js';
 import { isContained } from './sandbox.js';
 import { fail } from './mcp/kernel.js';
@@ -24,6 +26,8 @@ interface Options {
   issuer: string;
   profileDirectory: string;
   port: number;
+  provider?: 'zrok';
+  stillAllowed?: () => boolean;
 }
 
 type Grant = {
@@ -214,7 +218,9 @@ export async function startGeminiConnection(options: Options) {
     throw new Error('Invalid Gemini connection configuration');
   }
   const issuer = new URL(options.issuer);
-  if (issuer.protocol !== 'https:' || (issuer.origin !== options.issuer && !isPathIssuer(options.issuer))) {
+  const zrok = options.provider === 'zrok';
+  if (issuer.protocol !== 'https:' || (issuer.origin !== options.issuer && !isPathIssuer(options.issuer)) ||
+      isZrokIssuer(options.issuer) !== zrok || (zrok && options.port !== ZROK_COMGU_PORT)) {
     throw new Error('Gemini requires a valid HTTPS issuer');
   }
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
@@ -227,11 +233,16 @@ export async function startGeminiConnection(options: Options) {
       workspaceLabel: workspaceGrant.root.name,
       listenPort: options.port,
       onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
-      workspaceCore, workspaceGrant
+      workspaceCore, workspaceGrant,
+      ...(zrok && { provider: 'zrok', verifyZrok: verifyZrokProof,
+        stillAllowed: () => workspace.unchanged() && options.stillAllowed?.() === true })
     });
     let closing: Promise<void> | undefined;
     return {
-      ...({ status: candidate.status } as { status?: () => Promise<{ paired: boolean; readSucceeded: boolean }> }),
+      ...({ status: candidate.status, proveZrok: candidate.proveZrok } as {
+        status?: () => Promise<{ paired: boolean; readSucceeded: boolean }>;
+        proveZrok?: (stillCurrent: () => Promise<boolean>) => Promise<void>;
+      }),
       async begin() {
         if (!workspace.unchanged()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
         const result = await candidate.begin();

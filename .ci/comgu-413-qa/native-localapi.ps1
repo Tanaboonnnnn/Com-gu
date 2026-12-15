@@ -18,7 +18,6 @@ $repo = (Resolve-Path "$PSScriptRoot\..").Path
 $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Tailscale'
 $ts = Join-Path $dir 'tailscale.exe'
 $daemon = Join-Path $dir 'tailscaled.exe'
-$hostName = 'comgu-native-fixture'
 function ControlUrl([string]$StateFile) {
   $obj = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
   if ($obj.control -cnotmatch '^http://127\.0\.0\.1:[1-9][0-9]{0,4}$') { throw 'Not the local controller' }
@@ -34,13 +33,10 @@ if ($Standard) {
   try {
     $url = ControlUrl "$Scratch\control.json"
     Write-Output 'Native receipt: ordinary SID reached the local controller'
-    $phase = 'synthetic login'
-    $null = & $ts up "--login-server=$url" "--hostname=$hostName" --accept-dns=false --accept-routes=false --unattended --timeout=35s 2>&1
-    if ($LASTEXITCODE -ne 0) { throw 'Login failed' }
+    $phase = 'protected pipe and synthetic login'
+    & $env:COMGU_QA_NODE (Join-Path $PSScriptRoot 'qa-native-login.mjs') $url
+    if ($LASTEXITCODE -ne 0) { throw 'Protected pipe/login probe failed' }
     $registered = $true
-    $self = & $ts status --json --peers=false | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $self.BackendState -cne 'Running' -or
-        $self.Self.DNSName -cne ($hostName + '.comgu-fixture-invalid.ts.net.')) { throw 'Wrong node' }
     Write-Output 'Native receipt: ordinary SID owned the synthetic daemon profile'
     $phase = 'native checks'
     $env:COMGU_TEST_LOCAL_FETCH = '1'
@@ -147,10 +143,19 @@ try {
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
   if ($priorQA -cnotmatch '^[a-f0-9]{40}$') { throw 'Unsealed QA predecessor' }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+  $eventIds = @($e.commits | ForEach-Object {$_.id} | Sort-Object)
+  $expectedIds = @(@($env:GITHUB_SHA, $base) | Sort-Object)
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
-      $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or $e.commits.Length -ne 1 -or
-      $e.commits[0].id -cne $env:GITHUB_SHA) { throw 'Expected the one reviewed QA push' }
+      $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
+      ($eventIds -join '|') -cne ($expectedIds -join '|') -or
+      !$e.head_commit.message.EndsWith('[stage-full-release-public-4.1.3-local-relay-zrok-once]', [StringComparison]::Ordinal)) {
+    throw 'Expected the one reviewed two-parent QA push'
+  }
+  if ((& git show -s --format=%P $env:GITHUB_SHA) -cne ($priorQA + ' ' + $base) -or
+      $LASTEXITCODE -ne 0 -or (& git rev-parse HEAD) -cne $base -or $LASTEXITCODE -ne 0) {
+    throw 'QA overlay or detached product pin does not match'
+  }
 
   $phase = 'official MSI'
   $suffix = ([guid]::NewGuid()).ToString('N').Substring(0,10)
@@ -299,10 +304,15 @@ try {
   $out = $child.StandardOutput.ReadToEndAsync()
   $err = $child.StandardError.ReadToEndAsync()
   $phase = 'await native standard-token assertions and cleanup'
-  if (!$child.WaitForExit(230000)) { throw 'Standard-user deadline' }
+  if (!$child.WaitForExit(300000)) { throw 'Standard-user deadline' }
   $lines = [regex]::Split([regex]::Replace($out.GetAwaiter().GetResult(),'\x1b\[[0-?]*[ -/]*[@-~]',''),'\r?\n')
-  $safe = @($lines.Trim() | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Fixture failed: (synthetic controller attestation|synthetic login|native checks))$' })
+  $safe = @($lines.Trim() | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' })
   $safe | Write-Output
+  $prefix = 'Native login gate: '
+  $setupExpected = @('backend-ready', 'ordinary-login-required', 'cli-starting', 'cli-succeeded', 'telemetry-relay-bound', 'owned-running-dns')
+  $setupSeen = @($safe | Where-Object {$_.StartsWith($prefix,[StringComparison]::Ordinal)} |
+    ForEach-Object {$_.Substring($prefix.Length)})
+  if (($setupSeen -join '|') -cne ($setupExpected -join '|')) { throw 'Protected pipe/local relay receipts missing or reordered' }
   $gates = @('standard-sid','empty-get','seed-post','decline-unchanged','private-unchanged','invalidated-proof','exact-three-mounts','stale-412','sibling-cleanup')
   $observed = @($safe | Where-Object { $_.StartsWith('Native LocalAPI gate: ',[StringComparison]::Ordinal) } | ForEach-Object { $_.Substring(22) })
   if (($observed -join '|') -cne ($gates -join '|') -or $child.ExitCode -ne 0 -or $safe -cnotcontains 'Native receipt: ordinary SID owned the synthetic daemon profile' -or
@@ -310,7 +320,7 @@ try {
       $safe -cnotcontains 'Native receipt: synthetic-only profile logged out') {
     throw 'Non-admin test or teardown missed a required receipt'
   }
-  Write-Output 'PASS Windows standard-user LocalAPI, 443 reservation/decline/412/yielded process Activity on a fake local control plane. Not live Funnel, Gemini, or native consent.'
+  Write-Output 'PASS Windows standard-user LocalAPI, 443 reservation/decline/412/yielded process Activity on an authenticated loopback relay and synthetic control plane. Not live Funnel, zrok, Gemini, or native consent.'
 } catch {
   if ($phase.StartsWith('fence egress: ',[StringComparison]::Ordinal)) {
     FenceFailure 'qualification-egress' $phase $_

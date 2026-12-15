@@ -2,11 +2,13 @@ import { once } from 'node:events';
 import { get } from 'node:http';
 import { createGateway } from './gateway.mjs';
 import { prepareDesktopPairing } from './desktop-pairing.mjs';
+import { createZrokAdmission } from './zrok-ingress.mjs';
 
 // Invoked only by a trusted local desktop lifecycle. No renderer-provided routes,
 // paths or capabilities are accepted. A public ingress is a separate operation.
-export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, listenPort = 0 }) {
+export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, listenPort = 0, provider, verifyZrok, stillAllowed }) {
   if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('Invalid Gemini loopback port');
+  const ingress = provider === 'zrok' ? createZrokAdmission(issuer, verifyZrok, stillAllowed) : undefined;
   // Keep only a success bit for this listener. Never put filenames, tokens,
   // client request IDs, or arguments into the renderer's status response.
   let readSucceeded = false;
@@ -26,7 +28,8 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
     }
   } : workspaceCore;
   const { app, pairing } = await createGateway({
-    issuer, db, readFixture, workspaceCore: tracked, workspaceGrant, onWorkspaceActivity, pinStyle:'grouped'
+    issuer, db, readFixture, workspaceCore: tracked, workspaceGrant, onWorkspaceActivity, pinStyle:'grouped',
+    provider, zrokAdmission: ingress?.serve
   });
   const listening = once(app, 'listening');
   app.listen(listenPort, '127.0.0.1');
@@ -36,7 +39,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
   const descriptor = {
     issuer, workspaceLabel, pairing,
     async loopbackReady() {
-      if (!active) return false;
+      if (!active || (ingress && !ingress.ready())) return false;
       if (workspaceGrant && !(await workspaceGrant.allowedTools()).length) return false;
       // A quick restart on the same port can leave a closed connection in
       // fetch's global pool. Check this listener on a fresh loopback socket,
@@ -44,7 +47,8 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
       return new Promise(resolve => {
         const request = get({
           hostname: '127.0.0.1', port, path: '/.well-known/oauth-protected-resource/mcp',
-          agent: false, signal: AbortSignal.timeout(2000)
+          agent: false, signal: AbortSignal.timeout(2000),
+          ...(ingress && { headers: { Host: new URL(issuer).hostname } })
         }, response => {
           let body = '';
           response.setEncoding('utf8');
@@ -64,6 +68,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
   };
   return {
     port,
+    ...(ingress && { proveZrok: ingress.prove }),
     async begin() {
       const result = await prepareDesktopPairing(descriptor);
       if (!result.reused) {
@@ -73,7 +78,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
       return result;
     },
     async status() {
-      const paired = active && await pairing.canResume();
+      const paired = active && (!ingress || ingress.ready()) && await pairing.canResume();
       return { paired, readSucceeded: paired && readSucceeded };
     },
     async revoke() {
@@ -85,6 +90,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
     async close() {
       if (!active) return;
       active = false;
+      ingress?.close();
       await new Promise((resolve, reject) => app.close(error => error ? reject(error) : resolve()));
     }
   };

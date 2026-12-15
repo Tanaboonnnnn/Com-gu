@@ -242,6 +242,35 @@
                   <button class="btn btn-solid" id="geminiRouteSave" type="button" disabled data-i18n="setup.geminiRouteSave"></button>
                 </div>
               </details>
+              <details id="geminiZrokSetup">
+                <summary data-i18n="setup.geminiZrokHeading">Use an existing zrok v2 address</summary>
+                <p class="hint" data-i18n="setup.geminiZrokGuide"></p>
+                <div class="gemini-route">
+                  <div class="field">
+                    <label for="geminiZrokFolder" data-i18n="setup.geminiFolder"></label>
+                    <select id="geminiZrokFolder" disabled></select>
+                  </div>
+                  <div class="field">
+                    <label for="geminiZrokIssuer" data-i18n="setup.geminiZrokIssuer"></label>
+                    <input id="geminiZrokIssuer" type="text" maxlength="100" autocomplete="off" spellcheck="false"
+                      data-i18n-placeholder="setup.geminiZrokExample" aria-describedby="geminiZrokFeedback" disabled>
+                  </div>
+                </div>
+                <div class="step-actions">
+                  <button type="button" class="btn btn-solid" id="geminiZrokVerify" aria-describedby="geminiZrokFeedback"
+                    data-i18n="setup.geminiZrokVerify" disabled></button>
+                  <button type="button" class="btn" id="geminiZrokRefresh" data-i18n="setup.geminiCheck" hidden></button>
+                  <button type="button" class="btn" id="geminiZrokStop" data-i18n="setup.geminiZrokStop" hidden></button>
+                </div>
+                <p class="hint" id="geminiZrokFeedback" role="status"></p>
+                <div class="connector" id="geminiZrokDetails" hidden>
+                  <div id="geminiZrokCopy"></div>
+                  <div id="geminiZrokApproval" hidden></div>
+                  <div class="step-actions">
+                    <button type="button" class="btn" data-link="https://gemini.google.com/apps" data-i18n="setup.geminiOpen"></button>
+                  </div>
+                </div>
+              </details>
               <div id="geminiConfigFile"></div>
               <div class="connector" id="geminiCandidateDetails" hidden>
                 <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>

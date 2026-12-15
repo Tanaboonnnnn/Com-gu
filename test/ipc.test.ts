@@ -767,3 +767,45 @@ it('requires the trusted main frame and only route fields for a shared-root draf
     await expect(request(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
   } finally { setGeminiCandidateSetup(null); }
 });
+
+it('keeps the zrok verification action and its results inside the trusted main-frame allowlist', async () => {
+  const mainFrame = {};
+  const webContents = { send: vi.fn(), mainFrame };
+  currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+  const event = { sender: webContents, senderFrame: mainFrame };
+  registerIpc(() => currentWindow as any);
+  const connect = handlers.get('gemini-zrok:connect');
+  const read = handlers.get('gemini-zrok:status');
+  const stop = handlers.get('gemini-zrok:stop');
+  expect(connect, 'zrok requires a dedicated trusted window action').toBeTypeOf('function');
+  expect(read).toBeTypeOf('function');
+  expect(stop).toBeTypeOf('function');
+  const route = { selectedRoot: 'repo', issuer: 'https://comgu-ipc-fixture.shares.zrok.io' };
+  const setup = { saved: route, listening: false };
+  const connectZrok = vi.fn().mockRejectedValueOnce(new Error('GEMINI_ZROK_INTERSTITIAL'))
+    .mockRejectedValueOnce(new Error('private-probe-response-marker'));
+  const zrokStatus = vi.fn().mockResolvedValue(setup);
+  const stopZrok = vi.fn().mockResolvedValue(undefined);
+  setGeminiCandidateSetup({ status: vi.fn(), begin: vi.fn(), connectZrok, zrokStatus, stopZrok });
+  try {
+    for (const bad of [{ ...event, senderFrame: {} }, { ...event, sender: {} }]) {
+      await expect(connect!(bad, route)).resolves.toMatchObject({ ok: false });
+      await expect(read!(bad, undefined)).resolves.toMatchObject({ ok: false });
+      await expect(stop!(bad, undefined)).resolves.toMatchObject({ ok: false });
+    }
+    for (const bad of [undefined, { ...route, approved: true }, { ...route, port: 443 },
+      { ...route, issuer: 'https://comgu-ipc-fixture.share.zrok.io' },
+      { ...route, issuer: route.issuer + '/mcp' }, { ...route, selectedRoot: '../repo' }])
+      await expect(connect!(event, bad)).resolves.toEqual({ ok: false, error: 'GEMINI_ROUTE_INVALID' });
+    expect(connectZrok).not.toHaveBeenCalled();
+    await expect(read!(event, undefined)).resolves.toEqual({ ok: true, data: setup });
+    expect(connectZrok).not.toHaveBeenCalled();
+    await expect(connect!(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_ZROK_INTERSTITIAL' });
+    await expect(connect!(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+    expect(connectZrok).toHaveBeenNthCalledWith(1, route);
+    await expect(stop!(event, undefined)).resolves.toMatchObject({ ok: true });
+    expect(stopZrok).toHaveBeenCalledOnce();
+  } finally {
+    setGeminiCandidateSetup(null);
+  }
+});

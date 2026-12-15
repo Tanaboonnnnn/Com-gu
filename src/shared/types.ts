@@ -146,6 +146,22 @@ export interface GeminiSetupStatus {
   readSucceeded?: boolean;
 }
 
+/** A managed zrok share is independent of the saved Tailscale setup. */
+export interface GeminiZrokInput {
+  selectedRoot: string;
+  issuer: string;
+}
+
+export interface GeminiZrokStatus {
+  saved?: GeminiZrokInput;
+  listening: boolean;
+  paired?: boolean;
+  readSucceeded?: boolean;
+  unavailable?: boolean;
+  tailscaleActive?: boolean;
+  scopeChanged?: boolean;
+}
+
 export type TunnelKind = 'openai' | 'cloudflared' | 'manual';
 
 export interface TunnelSettings {

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { z } from 'zod';
-import { CAPABILITIES, type AppState, type Config, type GeminiRouteCheck, type GeminiRouteInput, type GeminiSetupStatus } from '../shared/types.js';
+import { CAPABILITIES, type AppState, type Config, type GeminiRouteCheck, type GeminiRouteInput, type GeminiSetupStatus, type GeminiZrokInput, type GeminiZrokStatus } from '../shared/types.js';
 import { applySettings, connect, disconnect, getStatus, onStatusChange } from './connection.js';
 import { getConfig, updateConfig } from './config.js';
 import { runDiagnostics } from './diagnostics.js';
@@ -32,6 +32,7 @@ import { bundledVersion, locateBinary } from './tunnel/locate.js';
 import { TUNNEL_ID_PATTERN } from './tunnel/index.js';
 import { forgetWorkspaceRoot, renameWorkspaceRoot } from './workspace.js';
 import { hostPlatformInfo } from './platform.js';
+import { zrokRouteSchema } from './gemini-zrok-route.js';
 import { checkForUpdate, downloadUpdate, installDownloadedUpdate, installerAssetName, resolveUpdateTarget } from './updater.js';
 import { launchAtLoginState, setLaunchAtLogin } from './startup.js';
 import type { UpdateCheckResult } from '../shared/types.js';
@@ -256,11 +257,15 @@ type LocalGeminiSetup = {
   connectDraft?: (route: GeminiRouteInput) => Promise<LocalGeminiPairing & { setup: GeminiSetupStatus }>;
   disconnect?: () => Promise<void>;
   begin: () => Promise<LocalGeminiPairing>;
+  zrokStatus?: () => Promise<GeminiZrokStatus>;
+  connectZrok?: (route: GeminiZrokInput) => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
+  stopZrok?: () => Promise<void>;
 };
 function safeGeminiPairError(error: unknown): Error {
   // Filesystem, OAuth and listener errors may contain private details.
   const code = error instanceof Error ? error.message : '';
-  if (['GEMINI_ROUTE_INVALID', 'GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN'].includes(code))
+  if (['GEMINI_ROUTE_INVALID', 'GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN',
+    'GEMINI_CANCELLED', 'GEMINI_ZROK_BUSY'].includes(code))
     return new Error(code);
   return new Error(code === 'Gemini connection was not approved' ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
 }
@@ -642,6 +647,32 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (!geminiCandidateSetup?.connectDraft) throw new Error('GEMINI_PAIR_FAILED');
     try { return await geminiCandidateSetup.connectDraft(route.data); }
     catch (error) { throw safeGeminiPairError(error); }
+  }, geminiSender);
+
+  // zrok is not another input mode for the existing Tailscale actions.
+  // Status never verifies the public link, and this action accepts neither
+  // local target parameters nor a renderer-supplied approval flag.
+  handle('gemini-zrok:status', async payload => {
+    if (payload !== undefined) throw new Error('GEMINI_STATUS_FAILED');
+    try { return await geminiCandidateSetup?.zrokStatus?.() ?? null; }
+    catch { throw new Error('GEMINI_STATUS_FAILED'); }
+  }, geminiSender);
+  handle('gemini-zrok:connect', async payload => {
+    const route = zrokRouteSchema.safeParse(payload);
+    if (!route.success) throw new Error('GEMINI_ROUTE_INVALID');
+    if (!geminiCandidateSetup?.connectZrok) throw new Error('GEMINI_PAIR_FAILED');
+    try { return await geminiCandidateSetup.connectZrok(route.data); }
+    catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (['GEMINI_ZROK_INTERSTITIAL', 'GEMINI_ZROK_ACCESS', 'GEMINI_ZROK_TLS', 'GEMINI_ZROK_TARGET',
+        'GEMINI_ZROK_UNREACHABLE', 'GEMINI_ZROK_PORT_BUSY', 'GEMINI_ZROK_SETTINGS'].includes(code)) throw new Error(code);
+      throw safeGeminiPairError(error);
+    }
+  }, geminiSender);
+  handle('gemini-zrok:stop', async payload => {
+    if (payload !== undefined || !geminiCandidateSetup?.stopZrok) throw new Error('GEMINI_DISCONNECT_FAILED');
+    try { await geminiCandidateSetup.stopZrok(); }
+    catch { throw new Error('GEMINI_DISCONNECT_FAILED'); }
   }, geminiSender);
 
   handle('link:open', async (payload) => {

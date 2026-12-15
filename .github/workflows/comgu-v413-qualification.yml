@@ -1,6 +1,6 @@
 name: ComGu 4.1.3 qualification
 
-# One authorized first attempt from an exact published-baseline descendant.
+# One authorized first attempt: static readiness before native gates, before any packaging.
 # Native/packaging QA only. No releases, credentials, user files, or deployments.
 on:
   push:
@@ -11,22 +11,19 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_SOURCE_SHA: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '107e54d94a9f2c3b957212a1615ff798330f05fc'
-  COMGU_STAGE_413_PRIOR_QA_TREE: '166607d58fe21571d13db2140f54bd373a6e9af9'
-  COMGU_STAGE_413_PATH_QA_SHA: '073ee82fe8130af19bb52f6f2c9f00438e5fd348'
-  COMGU_STAGE_413_PATH_QA_TREE: 'a0267b947a33d3a0a9cfd9624a465b3cde1cf8dc'
-  COMGU_STAGE_413_FIRST_QA_SHA: 'aba073b659ee03aa6f1f20a56cc3c66194cf8e00'
-  COMGU_STAGE_413_FIRST_QA_TREE: '6e028821125671f1e801817dd4b150c241f52502'
-  COMGU_STAGE_413_SOURCE_TREE: '9b91e94c8aeadf1bed70c6b9509de279f15b49a1'
-  COMGU_STAGE_413_PARENT: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '9026200b3b4045a74c79e0391cb087329ddf6ca7'
+  COMGU_STAGE_413_PRIOR_QA_TREE: 'f3304b2310daa362cfabdac7066ee6f6f7bdcfdb'
+  COMGU_STAGE_413_SOURCE_TREE: 'd0fcf5715d789ec155f2a6cccb55cecb56753b53'
+  COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
+  COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
+  COMGU_STAGE_413_MARKER: '[stage-full-release-public-4.1.3-local-relay-zrok-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  native:
+  static-preflight:
     if: &admitted >-
       github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' &&
       toJSON(github.event.repository.id) == '1350683466' &&
@@ -34,12 +31,130 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '107e54d94a9f2c3b957212a1615ff798330f05fc' &&
+      github.event.before == '9026200b3b4045a74c79e0391cb087329ddf6ca7' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+      github.event.commits[0].id && github.event.commits[1].id && !github.event.commits[2] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-cidr-fence-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-local-relay-zrok-once]')
+    name: Static Windows preflight (parse and cross-compile only)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Prove staging projection and pin product source
+        shell: bash
+        run: &product-projection |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          read -r previous product third <<< "$(git show -s --format=%P HEAD)"
+          test "$previous" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
+          test -z "$third"
+          [[ "$product" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse "$previous^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git rev-parse "$product^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
+          test "$(git show -s --format=%P "$product")" = "$COMGU_STAGE_413_PARENT"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_PARENT")" = "$COMGU_STAGE_413_STABLE"
+          test "$(git rev-parse "$COMGU_STAGE_413_PARENT^{tree}")" = '9b91e94c8aeadf1bed70c6b9509de279f15b49a1'
+          git merge-base --is-ancestor "$COMGU_STAGE_413_PARENT" "$previous"
+          bash_temp="$RUNNER_TEMP"
+          bash_event="$GITHUB_EVENT_PATH"
+          if [ "$RUNNER_OS" = Windows ]; then
+            bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"
+            bash_event="$(cygpath -w "$GITHUB_EVENT_PATH")"
+          fi
+          test -d "$bash_temp"
+          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const p=process.argv[2],prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; const commits=e.commits?.map(x=>x.id).sort(); if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||JSON.stringify(commits)!==JSON.stringify([p,head].sort()))throw Error("Exact reviewed push projection not admitted")' "$bash_event" "$product"
+          LC_ALL=C git diff --no-renames --diff-filter=ACDMRTUXB --name-status "$product" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
+          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
+          A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
+          A	.ci/comgu-413-qa/native-localapi.ps1
+          A	.ci/comgu-413-qa/native-login.mjs
+          A	.ci/comgu-413-qa/package-budget.mjs
+          A	.ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          A	.ci/comgu-413-qa/static-preflight.ps1
+          A	.ci/comgu-413-qa/testcontrol/go.mod
+          A	.ci/comgu-413-qa/testcontrol/go.sum
+          A	.ci/comgu-413-qa/testcontrol/main.go
+          A	.ci/comgu-413-qa/testcontrol/relay_loopback.go
+          A	.ci/comgu-413-qa/testcontrol/relay_loopback_test.go
+          A	.ci/comgu-413-qa/windows-upgrade.patch
+          A	.github/workflows/comgu-v413-qualification.yml
+          EOF
+          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
+          qa="$bash_temp/comgu-v413-qa"
+          mkdir "$qa"
+          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
+          (
+            cd "$qa"
+            cat <<'EOF' | sha256sum -c --strict -
+          e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
+          2129cccff9a0cf21314e35e534237dd5b9ea3bb05f60fe81d37c653e4aa02846  .ci/comgu-413-qa/native-localapi.ps1
+          c37a989b7078f04ac1e9979969d3a9f8b8ee5b07c9f801bfb4df96a8a6d8e13c  .ci/comgu-413-qa/native-login.mjs
+          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
+          0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          828d0cd9c697219e16551cfbd7d320252fec505997bb5bfa515721da2fdbd7ba  .ci/comgu-413-qa/static-preflight.ps1
+          f85112e5812b16196952ade52841a6bb08aa072979ac030c8c4479aa85f01650  .ci/comgu-413-qa/testcontrol/go.mod
+          9a4ef22beecaed274e825f8ae76679d7510b0748e32e3fe0dfec894d793cc5d5  .ci/comgu-413-qa/testcontrol/go.sum
+          05f8c0b1f60e14d45dd8c129675b72cca707cd27a0f4ce6ac5829aa5036de8db  .ci/comgu-413-qa/testcontrol/main.go
+          b313c06288abed8a2726f231b9dd8fb42f22318d76d42d70436d751c4d375328  .ci/comgu-413-qa/testcontrol/relay_loopback.go
+          70ff3ed06503950080a9044ff0c5781235067a1128924b222a3dc207a4e531fd  .ci/comgu-413-qa/testcontrol/relay_loopback_test.go
+          23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
+          EOF
+          )
+          git checkout --detach "$product"
+          test "$(git rev-parse HEAD)" = "$product"
+          test "$(node -p "require('./package.json').version")" = '4.1.3'
+          test -z "$(git status --porcelain)"
+          printf 'COMGU_QA_BASH_TEMP=%s\nCOMGU_STAGE_413_SOURCE_SHA=%s\n' "$bash_temp" "$product" >> "$GITHUB_ENV"
+          echo "Pinned staging source: $product / $COMGU_STAGE_413_SOURCE_TREE"
+          echo "Staging workflow: $GITHUB_SHA"
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Parse QA syntax without invoking native launcher or package scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/static-preflight.ps1'
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($tool, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count) {
+            foreach ($p in @($errors | Select-Object -First 5)) {
+              $id = if ($p.ErrorId -cmatch '^[A-Za-z0-9_]{1,80}$') {$p.ErrorId} else {'Unclassified'}
+              Write-Output ('PREFLIGHT PS PARSE FAIL static-preflight.ps1:{0}:{1} {2}' -f $p.Extent.StartLineNumber,$p.Extent.StartColumnNumber,$id)
+            }
+            throw 'Static parser driver was not executed'
+          }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File $tool -Mode Parse
+          if ($LASTEXITCODE -ne 0) { throw 'Static syntax gate failed' }
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Cross-compile both native Windows test helpers without running them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tool = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/static-preflight.ps1'
+          & pwsh -NoLogo -NoProfile -NonInteractive -File $tool -Mode Go
+          if ($LASTEXITCODE -ne 0) { throw 'Static compile failed; no native test, installer or artifact will run' }
+
+  native:
+    if: *admitted
+    needs: [static-preflight]
     name: Official Windows LocalAPI and Activity / ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -60,61 +175,7 @@ jobs:
 
       - name: Prove staging projection and pin product source
         shell: bash
-        run: |
-          set -euo pipefail
-          case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
-          test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_PATH_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PATH_QA_SHA")" = "$COMGU_STAGE_413_FIRST_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PATH_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PATH_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_FIRST_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_FIRST_QA_SHA^{tree}")" = "$COMGU_STAGE_413_FIRST_QA_TREE"
-          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
-          test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
-          test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          bash_temp="$RUNNER_TEMP"
-          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
-          test -d "$bash_temp"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
-          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
-          A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          A	.ci/comgu-413-qa/native-localapi.ps1
-          A	.ci/comgu-413-qa/package-budget.mjs
-          A	.ci/comgu-413-qa/testcontrol/go.mod
-          A	.ci/comgu-413-qa/testcontrol/go.sum
-          A	.ci/comgu-413-qa/testcontrol/main.go
-          A	.ci/comgu-413-qa/windows-upgrade.patch
-          A	.github/workflows/comgu-v413-qualification.yml
-          EOF
-          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
-          # Extract only the independently reviewed staging fixtures. Product
-          # build/test subsequently runs from the literal Git product commit.
-          qa="$bash_temp/comgu-v413-qa"
-          mkdir "$qa"
-          # Windows Git Bash tar sees only stdin and relative paths.
-          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
-          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
-          (
-            cd "$qa"
-            cat <<'EOF' | sha256sum -c --strict -
-          e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          92ed030d911780eca6e272bd23e21a46ac6b6d1f1fdb3b6639956239e5cdb024  .ci/comgu-413-qa/native-localapi.ps1
-          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
-          d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
-          89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
-          7d6c21df5c1a9ef445a0b002873c39a7425f29365d5b6cd95a8bc09f51bcca32  .ci/comgu-413-qa/testcontrol/main.go
-          23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
-          EOF
-          )
-          git checkout --detach "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(node -p "require('./package.json').version")" = '4.1.3'
-          test -z "$(git status --porcelain)"
-          echo "Pinned staging source: $COMGU_STAGE_413_SOURCE_SHA / $COMGU_STAGE_413_SOURCE_TREE"
-          echo "Staging workflow: $GITHUB_SHA"
+        run: *product-projection
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -136,7 +197,7 @@ jobs:
           go-version: '1.27.5'
           cache: false
 
-      - name: Verify and build local-only Tailscale test controller
+      - name: Verify exact TLS pin and STUN fixture, then build local-only controller
         shell: pwsh
         env:
           GOTOOLCHAIN: local
@@ -151,6 +212,8 @@ jobs:
           try {
             go mod verify
             if ($LASTEXITCODE -ne 0) { throw 'Test controller dependencies failed verification' }
+            go test -mod=readonly -run '^TestHermeticRelayAndStrictPin$' -count=1 .
+            if ($LASTEXITCODE -ne 0) { throw 'Hermetic relay self-test failed; no native service installed' }
             go build -mod=readonly -trimpath -o (Join-Path $env:RUNNER_TEMP 'comgu-testcontrol.exe') .
             if ($LASTEXITCODE -ne 0) { throw 'Native fixture build failed' }
           } finally { Pop-Location }
@@ -161,6 +224,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
           Copy-Item -LiteralPath (Join-Path $qa 'native-localapi.ps1') -Destination 'scripts/qa-native-localapi.ps1'
+          Copy-Item -LiteralPath (Join-Path $qa 'native-login.mjs') -Destination 'scripts/qa-native-login.mjs'
           Copy-Item -LiteralPath (Join-Path $qa 'gemini-native-localapi-ci.test.ts') -Destination 'test/gemini-native-localapi-ci.test.ts'
           & pwsh -NoLogo -NoProfile -NonInteractive -File 'scripts/qa-native-localapi.ps1'
           if ($LASTEXITCODE -ne 0) { throw 'Required native test failed; no installer will be uploaded' }
@@ -226,61 +290,7 @@ jobs:
 
       - name: Prove staging projection and pin product source
         shell: bash
-        run: |
-          set -euo pipefail
-          case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
-          test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_PATH_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PATH_QA_SHA")" = "$COMGU_STAGE_413_FIRST_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PATH_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PATH_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_FIRST_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_FIRST_QA_SHA^{tree}")" = "$COMGU_STAGE_413_FIRST_QA_TREE"
-          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
-          test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
-          test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          bash_temp="$RUNNER_TEMP"
-          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
-          test -d "$bash_temp"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
-          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
-          A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          A	.ci/comgu-413-qa/native-localapi.ps1
-          A	.ci/comgu-413-qa/package-budget.mjs
-          A	.ci/comgu-413-qa/testcontrol/go.mod
-          A	.ci/comgu-413-qa/testcontrol/go.sum
-          A	.ci/comgu-413-qa/testcontrol/main.go
-          A	.ci/comgu-413-qa/windows-upgrade.patch
-          A	.github/workflows/comgu-v413-qualification.yml
-          EOF
-          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
-          # Extract only the independently reviewed staging fixtures. Product
-          # build/test subsequently runs from the literal Git product commit.
-          qa="$bash_temp/comgu-v413-qa"
-          mkdir "$qa"
-          # Windows Git Bash tar sees only stdin and relative paths.
-          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
-          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
-          (
-            cd "$qa"
-            cat <<'EOF' | sha256sum -c --strict -
-          e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          92ed030d911780eca6e272bd23e21a46ac6b6d1f1fdb3b6639956239e5cdb024  .ci/comgu-413-qa/native-localapi.ps1
-          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
-          d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
-          89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
-          7d6c21df5c1a9ef445a0b002873c39a7425f29365d5b6cd95a8bc09f51bcca32  .ci/comgu-413-qa/testcontrol/main.go
-          23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
-          EOF
-          )
-          git checkout --detach "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(node -p "require('./package.json').version")" = '4.1.3'
-          test -z "$(git status --porcelain)"
-          echo "Pinned staging source: $COMGU_STAGE_413_SOURCE_SHA / $COMGU_STAGE_413_SOURCE_TREE"
-          echo "Staging workflow: $GITHUB_SHA"
+        run: *product-projection
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -311,6 +321,15 @@ jobs:
           report="$COMGU_QA_BASH_TEMP/comgu-gemini-path-fixture-report.json"
           node node_modules/vitest/vitest.mjs run test/gemini-path-route.test.ts --reporter=json --outputFile="$report"
           node -e "const r=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); if (!r.success || r.numPassedTests < 2 || r.numTotalTests !== r.numPassedTests || r.numFailedTests !== 0) throw Error('Gemini path fixtures failed or skipped'); console.log('Gemini path fixture tests passed:',r.numPassedTests)" "$report"
+
+      - name: Require the isolated zrok provider, renderer and verifier tests without skips
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$COMGU_QA_BASH_TEMP/comgu-gemini-zrok-fixture-report.json"
+          node node_modules/vitest/vitest.mjs run test/gemini-zrok-proof.test.ts test/gemini-zrok-setup.test.ts test/gemini-zrok-renderer.test.ts --reporter=json --outputFile="$report"
+          node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const f=r.testResults.map(t=>t.name.split(/[\\/]/).at(-1)).sort(); if(!r.success||r.numFailedTests!==0||r.numTotalTests!==r.numPassedTests||r.numPassedTests<8||JSON.stringify(f)!==JSON.stringify(["gemini-zrok-proof.test.ts","gemini-zrok-renderer.test.ts","gemini-zrok-setup.test.ts"]))throw Error("Exact non-skipped zrok focused fixtures required"); console.log("zrok provider fixture tests passed: "+r.numPassedTests)' "$report"
 
       - name: Prove native runner target
         run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"
@@ -369,6 +388,28 @@ jobs:
           }
           Write-Host 'Local /comgu/mcp metadata, token exchange, scoped read/find/patch, restart and revocation passed'
 
+
+      - name: Windows exact packaged zrok gateway (synthetic loopback only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $list = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
+            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($list.Count -ne 1) { throw 'Expected exactly one packaged Windows app' }
+          $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/packaged-zrok-smoke.mjs'
+          $resources = Join-Path (Split-Path -Parent $list[0]) 'resources/gemini-preview'
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          try {
+            $out = & $list[0] $qa $resources 2>&1
+            $code = $LASTEXITCODE
+            $safe = @($out | ForEach-Object {"$_"} | Where-Object {$_ -cmatch '^(PASS packaged zrok2 local gateway, confidential PKCE, issuer isolation and revocation[.] No hosted zrok or Gemini[.]|Packaged zrok fixture failed: (admission|packaged-dependencies|pre-admission|local-admission|local-confidential-pkce|cross-provider-scope))$'})
+            $safe | Write-Output
+            if ($code -ne 0 -or $safe -cnotcontains 'PASS packaged zrok2 local gateway, confidential PKCE, issuer isolation and revocation. No hosted zrok or Gemini.') {
+              throw 'Packaged zrok smoke failed or missed its exact receipt'
+            }
+          } finally { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
 
       - name: Apply exact QA-only upgrade fixture after package hashing
         if: runner.os == 'Windows'
@@ -622,61 +663,7 @@ jobs:
 
       - name: Prove staging projection and pin product source
         shell: bash
-        run: |
-          set -euo pipefail
-          case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
-          test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_PATH_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PATH_QA_SHA")" = "$COMGU_STAGE_413_FIRST_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PATH_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PATH_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_FIRST_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_FIRST_QA_SHA^{tree}")" = "$COMGU_STAGE_413_FIRST_QA_TREE"
-          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
-          test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
-          test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          bash_temp="$RUNNER_TEMP"
-          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
-          test -d "$bash_temp"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
-          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
-          A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          A	.ci/comgu-413-qa/native-localapi.ps1
-          A	.ci/comgu-413-qa/package-budget.mjs
-          A	.ci/comgu-413-qa/testcontrol/go.mod
-          A	.ci/comgu-413-qa/testcontrol/go.sum
-          A	.ci/comgu-413-qa/testcontrol/main.go
-          A	.ci/comgu-413-qa/windows-upgrade.patch
-          A	.github/workflows/comgu-v413-qualification.yml
-          EOF
-          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
-          # Extract only the independently reviewed staging fixtures. Product
-          # build/test subsequently runs from the literal Git product commit.
-          qa="$bash_temp/comgu-v413-qa"
-          mkdir "$qa"
-          # Windows Git Bash tar sees only stdin and relative paths.
-          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
-          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
-          (
-            cd "$qa"
-            cat <<'EOF' | sha256sum -c --strict -
-          e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          92ed030d911780eca6e272bd23e21a46ac6b6d1f1fdb3b6639956239e5cdb024  .ci/comgu-413-qa/native-localapi.ps1
-          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
-          d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
-          89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
-          7d6c21df5c1a9ef445a0b002873c39a7425f29365d5b6cd95a8bc09f51bcca32  .ci/comgu-413-qa/testcontrol/main.go
-          23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
-          EOF
-          )
-          git checkout --detach "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(node -p "require('./package.json').version")" = '4.1.3'
-          test -z "$(git status --porcelain)"
-          echo "Pinned staging source: $COMGU_STAGE_413_SOURCE_SHA / $COMGU_STAGE_413_SOURCE_TREE"
-          echo "Staging workflow: $GITHUB_SHA"
+        run: *product-projection
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -735,61 +722,7 @@ jobs:
 
       - name: Prove staging projection and pin product source
         shell: bash
-        run: |
-          set -euo pipefail
-          case "$COMGU_STAGE_413_SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1;; esac
-          test "${#COMGU_STAGE_413_SOURCE_SHA}" -eq 40
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PRIOR_QA_SHA")" = "$COMGU_STAGE_413_PATH_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PRIOR_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_PATH_QA_SHA")" = "$COMGU_STAGE_413_FIRST_QA_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_PATH_QA_SHA^{tree}")" = "$COMGU_STAGE_413_PATH_QA_TREE"
-          test "$(git show -s --format=%P "$COMGU_STAGE_413_FIRST_QA_SHA")" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse "$COMGU_STAGE_413_FIRST_QA_SHA^{tree}")" = "$COMGU_STAGE_413_FIRST_QA_TREE"
-          test "$(git diff --name-status "$COMGU_STAGE_413_PRIOR_QA_SHA" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
-          test "$(git show -s --format=%P $COMGU_STAGE_413_SOURCE_SHA)" = "$COMGU_STAGE_413_PARENT"
-          test "$(git rev-parse "$COMGU_STAGE_413_SOURCE_SHA^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
-          bash_temp="$RUNNER_TEMP"
-          if [ "$RUNNER_OS" = Windows ]; then bash_temp="$(cygpath -a -u "$RUNNER_TEMP")"; fi
-          test -d "$bash_temp"
-          git diff --diff-filter=ACDMRTUXB --name-status "$COMGU_STAGE_413_SOURCE_SHA" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
-          cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
-          A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          A	.ci/comgu-413-qa/native-localapi.ps1
-          A	.ci/comgu-413-qa/package-budget.mjs
-          A	.ci/comgu-413-qa/testcontrol/go.mod
-          A	.ci/comgu-413-qa/testcontrol/go.sum
-          A	.ci/comgu-413-qa/testcontrol/main.go
-          A	.ci/comgu-413-qa/windows-upgrade.patch
-          A	.github/workflows/comgu-v413-qualification.yml
-          EOF
-          git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-qa-delta" "$bash_temp/comgu-v413-actual-qa-delta"
-          # Extract only the independently reviewed staging fixtures. Product
-          # build/test subsequently runs from the literal Git product commit.
-          qa="$bash_temp/comgu-v413-qa"
-          mkdir "$qa"
-          # Windows Git Bash tar sees only stdin and relative paths.
-          git archive --format=tar HEAD .ci/comgu-413-qa | (cd -- "$qa" && tar -xf -)
-          printf 'COMGU_QA_BASH_TEMP=%s\n' "$bash_temp" >> "$GITHUB_ENV"
-          (
-            cd "$qa"
-            cat <<'EOF' | sha256sum -c --strict -
-          e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          92ed030d911780eca6e272bd23e21a46ac6b6d1f1fdb3b6639956239e5cdb024  .ci/comgu-413-qa/native-localapi.ps1
-          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
-          d3a285e17f416e1f2f63d71b02f5ab15e232b78778826a516b17299943d5b7e6  .ci/comgu-413-qa/testcontrol/go.mod
-          89badd78fdd551527ef162c51dbf04264230e85396b55e22f863656225f08a70  .ci/comgu-413-qa/testcontrol/go.sum
-          7d6c21df5c1a9ef445a0b002873c39a7425f29365d5b6cd95a8bc09f51bcca32  .ci/comgu-413-qa/testcontrol/main.go
-          23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
-          EOF
-          )
-          git checkout --detach "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
-          test "$(node -p "require('./package.json').version")" = '4.1.3'
-          test -z "$(git status --porcelain)"
-          echo "Pinned staging source: $COMGU_STAGE_413_SOURCE_SHA / $COMGU_STAGE_413_SOURCE_TREE"
-          echo "Staging workflow: $GITHUB_SHA"
+        run: *product-projection
       - name: Verify professional CLI installer contract
         run: node scripts/verify-cli-installers.mjs
 

@@ -347,7 +347,10 @@ void app.whenReady().then(async () => {
         + GEMINI_SHARED_MOUNTS.join('\n') + (thai
           ? '\nComGu ไม่เปลี่ยนแอปที่ / หรือเส้นทางอื่น การสงวนพาธไม่ใช่การอนุญาต OAuth ใน Gemini'
           : '\nComGu does not change the / app or other routes. Reserving paths does not authorize OAuth in Gemini.') : '';
-      const publication = isPathIssuer(route.issuer)
+      const publication = reservation === 'zrok' ? (thai
+        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจลิงก์นี้หนึ่งครั้งผ่าน HTTPS โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ หากตรวจผ่าน ทุกคนที่มีอินเทอร์เน็ตเข้าถึงหน้าลงชื่อเข้าใช้ได้ แต่การเข้าถึงไฟล์ยังต้องได้รับอนุญาตผ่าน Gemini\nหากพบหน้าเตือนหรือตรวจไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale'
+        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check of this exact name. If it passes, anyone online can reach the sign-in page, but workspace access still requires Gemini authorization.\nIf the check fails or zrok shows a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.')
+        : isPathIssuer(route.issuer)
         ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
         : selected[0]?.gemini && new URL(route.issuer).port
         ? '\nAllow Gemini starts its authenticated local listener, then opens a PUBLIC Tailscale Funnel at this exact address or uses an existing matching background route. Anyone online can reach the sign-in endpoint. ComGu stops only its own Funnel on Disconnect or Quit.'
@@ -375,10 +378,12 @@ void app.whenReady().then(async () => {
           type: 'warning', defaultId: 0, cancelId: 0,
           buttons: ['Cancel', purpose === 'disconnect' ? 'Disconnect Gemini' :
             purpose === 'repair' ? 'Repair configuration' : i + 1 < pages.length ? 'Next' :
-            reservation === 'shared-root' ? reserveButton : 'Allow Gemini'],
+            reservation === 'shared-root' ? reserveButton :
+            reservation === 'zrok' ? (thai ? 'อนุญาตตรวจลิงก์และเชื่อม' : 'Allow public-link check and connect') : 'Allow Gemini'],
           message: purpose === 'disconnect' ? 'Revoke this Gemini pairing?' :
             purpose === 'repair' ? 'Replace the invalid Gemini setup file?' :
             reservation === 'shared-root' ? (thai ? 'สงวนเส้นทาง Gemini บน HTTPS เดิมหรือไม่?' : 'Reserve Gemini paths on this public HTTPS origin?') :
+            reservation === 'zrok' ? (thai ? 'อนุญาตให้ตรวจลิงก์ zrok และเปิด Gemini หรือไม่?' : 'Check this public zrok link and allow Gemini?') :
             selected.length === 1 ? 'Allow Gemini to use this workspace?' : 'Allow Gemini to use these workspaces?',
           detail: purpose === 'disconnect' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
             '\nThis revokes Gemini and stops only the Funnel started by ComGu. Other routes and ChatGPT stay unchanged.' :
