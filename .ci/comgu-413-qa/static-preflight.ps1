@@ -14,8 +14,14 @@ if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne
 }
 $expected = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
 if ((Split-Path -Parent $PSCommandPath) -ine (Resolve-Path -LiteralPath $expected).Path) { throw 'Static gate not on verified extraction' }
+. (Join-Path $expected 'qa-toolchain.ps1')
+$null = Resolve-QaPowerShell
+Write-Output 'PREFLIGHT PS TOOL PASS official PowerShell 7 and host architecture'
 if ($Mode -ceq 'Parse') {
-  foreach ($name in @('native-localapi.ps1','static-preflight.ps1')) {
+  Test-QaSingleApplicationSelection
+  $node = Resolve-QaNode
+  Write-Output 'PREFLIGHT NODE TOOL PASS one official Node 22 cache binary confirmed by runtime identity'
+  foreach ($name in @('native-localapi.ps1','static-preflight.ps1','qa-toolchain.ps1')) {
     $tokens = $null
     $errors = $null
     $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $expected $name), [ref]$tokens,[ref]$errors)
@@ -28,7 +34,6 @@ if ($Mode -ceq 'Parse') {
     }
     Write-Output ('PREFLIGHT PS PARSE PASS ' + $name)
   }
-  $node = (Get-Command node.exe -CommandType Application).Source
   foreach ($name in @('native-login.mjs','packaged-zrok-smoke.mjs')) {
     $lines = & $node --check (Join-Path $expected $name) 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -42,13 +47,12 @@ if ($Mode -ceq 'Parse') {
   exit 0
 }
 
-$tool = (Get-Command go.exe -CommandType Application).Source
-$version = & $tool version
-if ($LASTEXITCODE -ne 0 -or $version -cne 'go version go1.27.5 windows/amd64') { throw 'Wrong pinned Go host toolchain' }
 $env:GOENV = 'off'
 $env:GOTOOLCHAIN = 'local'
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
+$tool = Resolve-QaGo
+Write-Output 'PREFLIGHT GO TOOL PASS one official Go 1.27.5 cache binary confirmed by native runtime version'
 
 function Invoke-GoCheck([string]$Label,[string[]]$GoArgs) {
   $lines = & $tool @GoArgs 2>&1

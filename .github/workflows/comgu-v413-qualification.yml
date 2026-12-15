@@ -11,12 +11,14 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '9026200b3b4045a74c79e0391cb087329ddf6ca7'
-  COMGU_STAGE_413_PRIOR_QA_TREE: 'f3304b2310daa362cfabdac7066ee6f6f7bdcfdb'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '71459a808dc96982d8b4f0fd06cd00effab4d5bc'
+  COMGU_STAGE_413_PRIOR_QA_TREE: '21401e68978fdfd09132d47506254040f867cf01'
+  COMGU_STAGE_413_FIRST_PRIOR: '9026200b3b4045a74c79e0391cb087329ddf6ca7'
+  COMGU_STAGE_413_SOURCE_SHA: 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137'
   COMGU_STAGE_413_SOURCE_TREE: 'd0fcf5715d789ec155f2a6cccb55cecb56753b53'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-release-public-4.1.3-local-relay-zrok-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-release-public-4.1.3-toolchain-repair-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -31,12 +33,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '9026200b3b4045a74c79e0391cb087329ddf6ca7' &&
+      github.event.before == '71459a808dc96982d8b4f0fd06cd00effab4d5bc' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id && github.event.commits[1].id && !github.event.commits[2] &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-local-relay-zrok-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-toolchain-repair-once]')
     name: Static Windows preflight (parse and cross-compile only)
     runs-on: windows-2025
     timeout-minutes: 15
@@ -52,11 +54,13 @@ jobs:
         run: &product-projection |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          read -r previous product third <<< "$(git show -s --format=%P HEAD)"
-          test "$previous" = "$COMGU_STAGE_413_PRIOR_QA_SHA"
-          test -z "$third"
+          previous="$COMGU_STAGE_413_PRIOR_QA_SHA"
+          product="$COMGU_STAGE_413_SOURCE_SHA"
           [[ "$product" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git show -s --format=%P HEAD)" = "$previous"
           test "$(git rev-parse "$previous^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          test "$(git show -s --format=%P "$previous")" = "$COMGU_STAGE_413_FIRST_PRIOR $product"
+          test "$(LC_ALL=C git diff --no-renames --name-status "$previous" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nA\t.ci/comgu-413-qa/qa-toolchain.ps1\nM\t.ci/comgu-413-qa/static-preflight.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git rev-parse "$product^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
           test "$(git show -s --format=%P "$product")" = "$COMGU_STAGE_413_PARENT"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_PARENT")" = "$COMGU_STAGE_413_STABLE"
@@ -69,7 +73,7 @@ jobs:
             bash_event="$(cygpath -w "$GITHUB_EVENT_PATH")"
           fi
           test -d "$bash_temp"
-          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const p=process.argv[2],prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; const commits=e.commits?.map(x=>x.id).sort(); if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||JSON.stringify(commits)!==JSON.stringify([p,head].sort()))throw Error("Exact reviewed push projection not admitted")' "$bash_event" "$product"
+          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const p=process.argv[2],prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; const commits=e.commits?.map(x=>x.id).sort(); if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||p!==process.env.COMGU_STAGE_413_SOURCE_SHA||JSON.stringify(commits)!==JSON.stringify([head]))throw Error("Exact reviewed push projection not admitted")' "$bash_event" "$product"
           LC_ALL=C git diff --no-renames --diff-filter=ACDMRTUXB --name-status "$product" HEAD > "$bash_temp/comgu-v413-actual-qa-delta"
           cat > "$bash_temp/comgu-v413-expected-qa-delta" <<'EOF'
           A	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
@@ -77,6 +81,7 @@ jobs:
           A	.ci/comgu-413-qa/native-login.mjs
           A	.ci/comgu-413-qa/package-budget.mjs
           A	.ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          A	.ci/comgu-413-qa/qa-toolchain.ps1
           A	.ci/comgu-413-qa/static-preflight.ps1
           A	.ci/comgu-413-qa/testcontrol/go.mod
           A	.ci/comgu-413-qa/testcontrol/go.sum
@@ -94,11 +99,12 @@ jobs:
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
-          2129cccff9a0cf21314e35e534237dd5b9ea3bb05f60fe81d37c653e4aa02846  .ci/comgu-413-qa/native-localapi.ps1
+          37c56a4a7aea0926d96e89b076e0ad9b71d6887c8e3dc8dd26158ae936d077d4  .ci/comgu-413-qa/native-localapi.ps1
           c37a989b7078f04ac1e9979969d3a9f8b8ee5b07c9f801bfb4df96a8a6d8e13c  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
-          828d0cd9c697219e16551cfbd7d320252fec505997bb5bfa515721da2fdbd7ba  .ci/comgu-413-qa/static-preflight.ps1
+          baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
+          da3193e871ae82d2c0eb4a99dcbf9dd185e64b5010238147412e90ad553b2bc6  .ci/comgu-413-qa/static-preflight.ps1
           f85112e5812b16196952ade52841a6bb08aa072979ac030c8c4479aa85f01650  .ci/comgu-413-qa/testcontrol/go.mod
           9a4ef22beecaed274e825f8ae76679d7510b0748e32e3fe0dfec894d793cc5d5  .ci/comgu-413-qa/testcontrol/go.sum
           05f8c0b1f60e14d45dd8c129675b72cca707cd27a0f4ce6ac5829aa5036de8db  .ci/comgu-413-qa/testcontrol/main.go
@@ -125,18 +131,28 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tool = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/static-preflight.ps1'
-          $tokens = $null
-          $errors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile($tool, [ref]$tokens, [ref]$errors)
-          if ($errors -and $errors.Count) {
-            foreach ($p in @($errors | Select-Object -First 5)) {
-              $id = if ($p.ErrorId -cmatch '^[A-Za-z0-9_]{1,80}$') {$p.ErrorId} else {'Unclassified'}
-              Write-Output ('PREFLIGHT PS PARSE FAIL static-preflight.ps1:{0}:{1} {2}' -f $p.Extent.StartLineNumber,$p.Extent.StartColumnNumber,$id)
-            }
-            throw 'Static parser driver was not executed'
+          $folder = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          $engine = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell\7\pwsh.exe'
+          if (!$IsWindows -or $PSVersionTable.PSEdition -cne 'Core' -or $PSVersionTable.PSVersion.Major -ne 7 -or
+              [Environment]::ProcessPath -ine $engine -or
+              [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -cne $env:RUNNER_ARCH) {
+            throw 'Static parser requires the official PowerShell 7 engine with the native runner architecture'
           }
-          & pwsh -NoLogo -NoProfile -NonInteractive -File $tool -Mode Parse
+          foreach ($name in @('static-preflight.ps1','qa-toolchain.ps1')) {
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $folder $name), [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count) {
+              foreach ($p in @($errors | Select-Object -First 5)) {
+                $id = if ($p.ErrorId -cmatch '^[A-Za-z0-9_]{1,80}$') {$p.ErrorId} else {'Unclassified'}
+                Write-Output ('PREFLIGHT PS PARSE FAIL {0}:{1}:{2} {3}' -f $name,$p.Extent.StartLineNumber,$p.Extent.StartColumnNumber,$id)
+              }
+              throw 'Static parser driver was not executed'
+            }
+          }
+          . (Join-Path $folder 'qa-toolchain.ps1')
+          $engine = Resolve-QaPowerShell
+          & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $folder 'static-preflight.ps1') -Mode Parse
           if ($LASTEXITCODE -ne 0) { throw 'Static syntax gate failed' }
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -148,8 +164,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tool = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/static-preflight.ps1'
-          & pwsh -NoLogo -NoProfile -NonInteractive -File $tool -Mode Go
+          $folder = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $folder 'qa-toolchain.ps1')
+          $engine = Resolve-QaPowerShell
+          & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $folder 'static-preflight.ps1') -Mode Go
           if ($LASTEXITCODE -ne 0) { throw 'Static compile failed; no native test, installer or artifact will run' }
 
   native:
@@ -183,11 +201,19 @@ jobs:
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
 
+      - name: Confirm exact Windows architecture and official selected Node
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $folder 'qa-toolchain.ps1')
+          $null = Resolve-QaPowerShell
+          $null = Resolve-QaNode
+          if ((Get-QaHostedArchitecture) -cne '${{ matrix.arch }}') { throw 'Unexpected selected Windows matrix architecture' }
+          Write-Output 'Native toolchain receipt: official Node 22 and PowerShell 7 match the native Windows architecture'
+
       - name: Install dependencies
         run: npm ci
-
-      - name: Confirm exact Windows architecture
-        run: node -e "if(process.platform!=='win32'||process.arch!=='${{ matrix.arch }}')process.exit(1)"
 
       - name: Prepare native command confinement fixture
         run: node scripts/prepare-windows-command-sandbox-ci.mjs
@@ -208,13 +234,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $qa 'qa-toolchain.ps1')
+          $tool = Resolve-QaGo
           Push-Location (Join-Path $qa 'testcontrol')
           try {
-            go mod verify
+            & $tool mod verify
             if ($LASTEXITCODE -ne 0) { throw 'Test controller dependencies failed verification' }
-            go test -mod=readonly -run '^TestHermeticRelayAndStrictPin$' -count=1 .
+            & $tool test -mod=readonly -run '^TestHermeticRelayAndStrictPin$' -count=1 .
             if ($LASTEXITCODE -ne 0) { throw 'Hermetic relay self-test failed; no native service installed' }
-            go build -mod=readonly -trimpath -o (Join-Path $env:RUNNER_TEMP 'comgu-testcontrol.exe') .
+            & $tool build -mod=readonly -trimpath -o (Join-Path $env:RUNNER_TEMP 'comgu-testcontrol.exe') .
             if ($LASTEXITCODE -ne 0) { throw 'Native fixture build failed' }
           } finally { Pop-Location }
 
@@ -223,10 +251,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $qa 'qa-toolchain.ps1')
+          $engine = Resolve-QaPowerShell
+          Copy-Item -LiteralPath (Join-Path $qa 'qa-toolchain.ps1') -Destination 'scripts/qa-toolchain.ps1'
           Copy-Item -LiteralPath (Join-Path $qa 'native-localapi.ps1') -Destination 'scripts/qa-native-localapi.ps1'
           Copy-Item -LiteralPath (Join-Path $qa 'native-login.mjs') -Destination 'scripts/qa-native-login.mjs'
           Copy-Item -LiteralPath (Join-Path $qa 'gemini-native-localapi-ci.test.ts') -Destination 'test/gemini-native-localapi-ci.test.ts'
-          & pwsh -NoLogo -NoProfile -NonInteractive -File 'scripts/qa-native-localapi.ps1'
+          & $engine -NoLogo -NoProfile -NonInteractive -File 'scripts/qa-native-localapi.ps1'
           if ($LASTEXITCODE -ne 0) { throw 'Required native test failed; no installer will be uploaded' }
 
   package:

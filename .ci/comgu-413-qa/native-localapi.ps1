@@ -12,6 +12,8 @@ if (!$IsWindows -or $arch -cnotin @('X64','ARM64') -or $env:RUNNER_ENVIRONMENT -
     $env:GITHUB_ACTOR -cne 'Tanaboonnnnn' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'Tanaboonnnnn') {
   throw 'Not an admitted disposable GitHub-hosted Windows job'
 }
+. (Join-Path $PSScriptRoot 'qa-toolchain.ps1')
+$approvedPowerShell = Resolve-QaPowerShell
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = [Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
@@ -143,20 +145,22 @@ try {
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
   if ($priorQA -cnotmatch '^[a-f0-9]{40}$') { throw 'Unsealed QA predecessor' }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-  $eventIds = @($e.commits | ForEach-Object {$_.id} | Sort-Object)
-  $expectedIds = @(@($env:GITHUB_SHA, $base) | Sort-Object)
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      ($eventIds -join '|') -cne ($expectedIds -join '|') -or
-      !$e.head_commit.message.EndsWith('[stage-full-release-public-4.1.3-local-relay-zrok-once]', [StringComparison]::Ordinal)) {
-    throw 'Expected the one reviewed two-parent QA push'
+      $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
+      !$e.head_commit.message.EndsWith('[stage-full-release-public-4.1.3-toolchain-repair-once]', [StringComparison]::Ordinal)) {
+    throw 'Expected the one reviewed same-branch recovery push'
   }
-  if ((& git show -s --format=%P $env:GITHUB_SHA) -cne ($priorQA + ' ' + $base) -or
-      $LASTEXITCODE -ne 0 -or (& git rev-parse HEAD) -cne $base -or $LASTEXITCODE -ne 0) {
-    throw 'QA overlay or detached product pin does not match'
+  if ((& git show -s --format=%P $env:GITHUB_SHA) -cne $priorQA -or $LASTEXITCODE -ne 0 -or
+      (& git show -s --format=%P $priorQA) -cne ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $base) -or $LASTEXITCODE -ne 0 -or
+      (& git rev-parse HEAD) -cne $base -or $LASTEXITCODE -ne 0) {
+    throw 'QA recovery ancestry or detached product pin does not match'
   }
 
+  $phase = 'verify unique pinned Node for the ordinary SID'
+  $approvedNode = Resolve-QaNode
+  Write-Output 'Native receipt: one official Node 22 cache binary verified before installing the stock daemon'
   $phase = 'official MSI'
   $suffix = ([guid]::NewGuid()).ToString('N').Substring(0,10)
   $outer = Join-Path $env:RUNNER_TEMP ('comgu-native-' + $suffix)
@@ -279,7 +283,7 @@ try {
   $secondary.WaitForStatus('Running',[TimeSpan]::FromSeconds(10))
   Write-Output 'Native receipt: Secondary Logon present before ordinary-user test'
   $phase = 'launch actual Windows standard-token child'
-  $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+  $psi = [Diagnostics.ProcessStartInfo]::new($approvedPowerShell)
   $psi.UserName = $name
   $psi.Domain = '.'
   $psi.Password = $password
@@ -296,7 +300,7 @@ try {
   }
   # Credentials, GitHub tokens, workflow env commands and customer profiles are not inherited.
   $psi.Environment['COMGU_QA_SID'] = $Sid
-  $psi.Environment['COMGU_QA_NODE'] = (Get-Command node.exe -CommandType Application).Source
+  $psi.Environment['COMGU_QA_NODE'] = $approvedNode
   foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,
     '-Standard','-Scratch',$Scratch,'-Sid',$Sid)) { $psi.ArgumentList.Add($arg) }
   $child = [Diagnostics.Process]::Start($psi)
