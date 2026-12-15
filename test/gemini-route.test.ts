@@ -5,7 +5,8 @@ const name = 'machine.tailnet.ts.net';
 const address = name + ':8443';
 const issuer = 'https://' + address;
 const route = { selectedRoot: 'work', issuer, port: 43827 };
-const self = { BackendState: 'Running', Self: { DNSName: name + '.' } };
+const self = { BackendState: 'Running', Self: { DNSName: name + '.', CapMap: {
+      https: null, funnel: null, 'https://tailscale.com/cap/funnel-ports?ports=443,8443,10000': null } } };
 const proxy = { Proxy: 'http://127.0.0.1:43827' };
 const mapped = {
   TCP: { '8443': { HTTPS: true } },
@@ -22,10 +23,10 @@ function cli(serve: unknown, identity: unknown = self, ports = listing) {
   });
 }
 
-it('derives a dedicated origin from the local node, without returning peer details or altering Serve', async () => {
+it('derives the standard path issuer from the local node, without returning peer details or altering Serve', async () => {
   const read = cli(null, { ...self, Peer: { demo: 'private test data' } });
   expect(await inspectGeminiRoute({ ...route, selectedRoot: '', issuer: '' }, false, read))
-    .toEqual({ state: 'available', issuer });
+    .toEqual({ state: 'available', issuer: 'https://' + name + '/comgu' });
   expect(read.mock.calls).toEqual([['self'], ['serve'], ['ports']]);
   expect(await inspectGeminiRoute({ ...route, issuer: 'https://' + name + ':10000' }, false,
     cli({ TCP: { '443': { HTTPS: true } } }))).toMatchObject({ state: 'available' });

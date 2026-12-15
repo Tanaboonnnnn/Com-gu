@@ -7,6 +7,7 @@ import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeT
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
+import { isPathIssuer } from './gemini-route.js';
 import { createGeminiSetup } from './gemini-setup.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
@@ -337,7 +338,9 @@ void app.whenReady().then(async () => {
       if (!purpose && !selected.length) return false;
       const endpoint = 'Public HTTPS endpoint: ' + route.issuer +
         '\nGemini only: 127.0.0.1:' + route.port;
-      const publication = selected[0]?.gemini && new URL(route.issuer).port
+      const publication = isPathIssuer(route.issuer)
+        ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
+        : selected[0]?.gemini && new URL(route.issuer).port
         ? '\nAllow Gemini starts its authenticated local listener, then opens a PUBLIC Tailscale Funnel at this exact address or uses an existing matching background route. Anyone online can reach the sign-in endpoint. ComGu stops only its own Funnel on Disconnect or Quit.'
         : '\nThis legacy setup starts only a local listener. An existing public route to this port may expose it. ComGu will not change Tailscale.';
       const list = selected.map(root => {

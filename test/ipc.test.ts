@@ -175,6 +175,14 @@ it('scopes Gemini route checks, local saves and revocation to fixed main-window 
     await expect(check(event, { ...route, issuer: '' })).resolves.toMatchObject({ ok: true });
     await expect(saveRoute(event, route)).resolves.toEqual({ ok: true, data: saved });
     expect(save).toHaveBeenCalledExactlyOnceWith(route);
+    const pathRoute = { ...route, issuer: 'https://pc.tailnet.ts.net/comgu' };
+    await expect(check(event, pathRoute)).resolves.toMatchObject({ ok: true });
+    await expect(saveRoute(event, pathRoute)).resolves.toEqual({ ok: true, data: saved });
+    expect(save).toHaveBeenLastCalledWith(pathRoute);
+    for (const issuer of [pathRoute.issuer + '/mcp', route.issuer + '/comgu', 'https://pc.tailnet.ts.net/other']) {
+      await expect(saveRoute(event, { ...pathRoute, issuer })).resolves.toMatchObject({ ok: false });
+    }
+    expect(save).toHaveBeenCalledTimes(2);
     save.mockRejectedValueOnce(new Error('synthetic private data'));
     await expect(saveRoute(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_ROUTE_FAILED' });
     await expect(revoke(event, undefined)).resolves.toMatchObject({ ok: true });

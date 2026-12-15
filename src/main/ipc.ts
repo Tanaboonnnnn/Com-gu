@@ -233,7 +233,7 @@ function handle<T>(channel: string, fn: (payload: unknown) => Promise<T>, author
 // ownership, the folder grant and port status independently before committing.
 const geminiRoute = z.object({
   selectedRoot: z.string().max(32).regex(/^[a-z0-9][a-z0-9._-]*$/),
-  issuer: z.string().max(200).regex(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?::(?:8443|10000))?$/),
+  issuer: z.string().max(200).regex(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?:\/comgu|:(?:8443|10000))?$/),
   port: z.number().int().min(1024).max(65535)
 }).strict();
 const geminiProbe = geminiRoute.extend({
@@ -616,8 +616,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (payload !== undefined || !geminiCandidateSetup?.disconnect) throw new Error('GEMINI_DISCONNECT_FAILED');
     try { await geminiCandidateSetup.disconnect(); }
     catch (error) {
-      throw new Error(error instanceof Error && error.message === 'GEMINI_CANCELLED'
-        ? 'GEMINI_CANCELLED' : 'GEMINI_DISCONNECT_FAILED');
+      if (error instanceof Error && ['GEMINI_CANCELLED', 'GEMINI_PATH_UNCERTAIN'].includes(error.message))
+        throw new Error(error.message);
+      throw new Error('GEMINI_DISCONNECT_FAILED');
     }
   }, geminiSender);
   handle('gemini-candidate:begin', async payload => {
@@ -625,7 +626,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     try { return await geminiCandidateSetup.begin(); }
     catch (error) {
       // Filesystem, OAuth and listener errors may contain private details.
-      if (error instanceof Error && ['GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL'].includes(error.message))
+      if (error instanceof Error && ['GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN'].includes(error.message))
         throw new Error(error.message);
       throw new Error(error instanceof Error && error.message === 'Gemini connection was not approved'
         ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');

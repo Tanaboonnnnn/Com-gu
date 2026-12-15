@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { effectiveCapabilities, getConfig, mcpCredentialDirectory } from './config.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
+import { isPathIssuer } from './gemini-route.js';
 import type { Root } from '../shared/types.js';
 import { isContained } from './sandbox.js';
 import { fail } from './mcp/kernel.js';
@@ -213,8 +214,8 @@ export async function startGeminiConnection(options: Options) {
     throw new Error('Invalid Gemini connection configuration');
   }
   const issuer = new URL(options.issuer);
-  if (issuer.protocol !== 'https:' || issuer.origin !== options.issuer) {
-    throw new Error('Gemini requires a separate HTTPS origin');
+  if (issuer.protocol !== 'https:' || (issuer.origin !== options.issuer && !isPathIssuer(options.issuer))) {
+    throw new Error('Gemini requires a valid HTTPS issuer');
   }
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   const { workspaceGrant, workspaceCore } = workspace;

@@ -22,10 +22,10 @@ on the web. Use your own Windows profile, Google account and dedicated route.
    user and are not confined to this folder list. Do not select an entire
    home directory to share two projects.
 3. In **Setup → Connect Gemini**, select the pairing folder. Use **Check
-   Tailscale** with the origin blank to detect this device, or enter its
-   dedicated HTTPS origin. For a new setup use `https://<node>.<tailnet>.ts.net`
-   with `:8443` or `:10000`, **not** a path, a key, a URL ending in `/mcp`,
-   or another service's address. The local port is the separate loopback
+   Tailscale** with the address blank to detect the standard HTTPS issuer
+   `https://<node>.<tailnet>.ts.net/comgu`. Do not type a key or append
+   `/mcp` in this field. Dedicated `:8443` and `:10000` origins remain supported.
+   The local port is the separate loopback
    destination on this PC; keep the suggested value only if it is free.
 4. Review the detected values and **Save locally**. ComGu writes the active
    profile's route settings, not a public mapping. An **available** route
@@ -54,6 +54,18 @@ on the web. Use your own Windows profile, Google account and dedicated route.
 [**Tailscale Funnel**](https://tailscale.com/docs/features/tailscale-funnel)
 makes a service reachable from the public internet; private Serve alone is
 not a route for an external client. Check and Save do not publish anything.
+For an explicitly enabled folder, the standard URL uses public HTTPS port
+443 and three exact mounts: `/comgu`, `/.well-known/oauth-protected-resource/comgu/mcp`
+and `/.well-known/oauth-authorization-server/comgu`. Only approve if you trust
+the other apps on this origin. Tailscale must permit Funnel and HTTPS on 443.
+After confirmation and local bind, ComGu uses the Tailscale Windows service
+to add the three mounts in one conditional update to a free or already-public
+port. Private Serve, foreground 443, unrelated root apps, overlapping routes
+and an unavailable protected service are not replaced or bypassed. On normal
+Quit, ComGu removes only unchanged mounts that it created. An interrupted
+session can leave a public mapping; verify Tailscale before reusing its local
+port for anything else. ComGu does not remove pre-existing mappings.
+
 For a dedicated origin and explicitly enabled Gemini folder, **Connect
 Gemini** requires native approval. It then checks the bound listener's
 destination, opens a hidden Tailscale session if the port is free, and
@@ -67,7 +79,7 @@ foreground Funnel is already running, ComGu does not stop or adopt it.
 If it is your own temporary command from an earlier version, stop only
 that command once and select **Connect Gemini** again. The managed session
 stops on normal **Quit** or **Disconnect Gemini**. Neither action removes
-an externally configured mapping. Legacy :443 and inherited folder access
+an externally configured mapping. Legacy bare :443 and inherited folder access
 remain local-listener-only; they do not enable automatic publication.
 
 The dedicated origin must route to the Gemini gateway at
@@ -94,6 +106,14 @@ has expired before approval, restart pairing in Setup and use the replacement
 client details together. A completed approval must not be submitted twice.
 
 ### Existing Windows profiles
+
+Installing over an existing profile does **not** change its saved URL. To move
+from `:8443` or `:10000`, select **Use standard URL (443)**. If already listening,
+choose **Quit** in the tray first and reopen instead of disconnecting. ComGu
+checks and saves the new address with a different local port, without changing
+the folder grant. Then **Connect Gemini** and copy the new MCP URL, Client ID
+and Client Secret together. Changing issuer requires fresh authorization;
+your old pairing is not migrated, erased, or silently reused.
 
 Use the active profile shown by the card. A normal clean installation uses
 `%APPDATA%\ComGu`; upgrades can use `%APPDATA%\chat-on-steroids` when the

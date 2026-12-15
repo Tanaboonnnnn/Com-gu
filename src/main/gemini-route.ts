@@ -5,15 +5,22 @@ import { z } from 'zod';
 import type { GeminiRouteCheck } from '../shared/types.js';
 import { inheritedChildEnvironment } from './child-env-policy.js';
 import { envValue, normalizeEnvironment } from './env.js';
+import { inspectPathMapping } from './gemini-path.js';
 
-// Keep reading the old port-443 form. Guided setup only proposes a *dedicated*
-// origin: another application's 443 handler must not be claimed or modified.
+// Bare :443 remains a legacy local-only profile. A path is not an arbitrary
+// origin extension: only the canonical, issuer-scoped /comgu route is valid.
+export function isPathIssuer(value: string) {
+  const url = new URL(value);
+  return url.protocol === 'https:' && !url.port && dns.test(url.hostname) && value === url.origin + '/comgu';
+}
+export const guidedIssuer = (value: string) => !!new URL(value).port || isPathIssuer(value);
+
 const dns = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
 const issuer = z.string().max(200).refine(value => {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.origin === value && dns.test(url.hostname) &&
-      ['', '8443', '10000'].includes(url.port);
+    return isPathIssuer(value) || (url.protocol === 'https:' && url.origin === value && dns.test(url.hostname) &&
+      ['', '8443', '10000'].includes(url.port));
   } catch { return false; }
 });
 export const routeSchema = z.object({
@@ -106,6 +113,28 @@ function mapping(raw: unknown, url: URL, local: number): GeminiRouteCheck['state
   return found ?? 'available';
 }
 
+// The LocalAPI path edit has no interactive CLI eligibility flow. Require
+// the node's own HTTPS + Funnel capabilities and the advertised allowlist.
+function permits443(self: Dict): boolean {
+  const caps = object(self.CapMap) ? Object.keys(self.CapMap)
+    : Array.isArray(self.Capabilities) ? self.Capabilities.filter(c => typeof c === 'string') : [];
+  return caps.includes('https') && caps.includes('funnel') && caps.some(key => {
+    // This is a namespaced policy key in the local status document,
+    // never a network destination. Parse the encoded port list exactly once.
+    if (typeof key !== 'string' || !URL.canParse(key)) return false;
+    const cap = new URL(key);
+    if (cap.protocol !== 'https:' || cap.host !== 'tailscale.com' || cap.pathname !== '/cap/funnel-ports' ||
+        key !== cap.origin + cap.pathname + cap.search || !cap.search.startsWith('?ports=') ||
+        cap.searchParams.size !== 1) return false;
+    const ports = cap.searchParams.get('ports');
+    return !!ports && ports.split(',').some(part => {
+      if (!/^[1-9]\d{0,4}(?:-[1-9]\d{0,4})?$/.test(part)) return false;
+      const [first, last = first] = part.split('-').map(Number);
+      return first! <= 443 && last! >= 443 && last! <= 65535;
+    });
+  });
+}
+
 export async function inspectGeminiRoute(
   input: unknown, listening = false, read: Inspect = inspect
 ): Promise<GeminiRouteCheck> {
@@ -121,12 +150,16 @@ export async function inspectGeminiRoute(
       typeof self.Self.DNSName !== 'string' || self.Self.Online === false) return { state: 'not-running' };
   const name = self.Self.DNSName.toLowerCase().replace(/\.$/, '');
   if (!dns.test(name)) return { state: 'unavailable' };
-  const url = new URL(route.issuer || 'https://' + name + ':8443');
+  const address = route.issuer || 'https://' + name + '/comgu';
+  const url = new URL(address);
   if (url.hostname !== name) return { state: 'wrong-host' };
-  if (!url.port) return { state: 'conflict' };
+  if (!guidedIssuer(address)) return { state: 'conflict' };
   try {
-    const result = mapping(JSON.parse(await read('serve')), url, route.port);
+    const data: unknown = JSON.parse(await read('serve'));
+    const result = isPathIssuer(address) ? inspectPathMapping(data, name, route.port) : mapping(data, url, route.port);
     const state = result === 'foreground' ? 'mapped' : result;
+    if (isPathIssuer(address) && (state === 'available' || state === 'mapped') && !permits443(self.Self))
+      return { state: 'unavailable', issuer: address };
     if (!listening && (state === 'available' || state === 'mapped')) {
       // On Windows a listening TCP row has a wildcard peer with port zero.
       // Connections (including TIME_WAIT after a restart) have a real peer;
@@ -137,8 +170,8 @@ export async function inspectGeminiRoute(
       if (!rows.length || rows.some(([, local, peer]) => !local || !peer || !/:\d+$/.test(local) || !/:\d+$/.test(peer)))
         return { state: 'unavailable' };
       if (rows.some(([, local, peer]) => local?.endsWith(':' + route.port) && peer?.endsWith(':0')))
-        return { state: 'port-busy', issuer: url.origin };
+        return { state: 'port-busy', issuer: address };
     }
-    return { state, issuer: url.origin, ...(result === 'foreground' ? { foreground: true as const } : {}) };
+    return { state, issuer: address, ...(result === 'foreground' ? { foreground: true as const } : {}) };
   } catch { return { state: 'unavailable' }; }
 }

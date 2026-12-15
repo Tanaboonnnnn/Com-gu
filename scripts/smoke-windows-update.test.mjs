@@ -455,3 +455,64 @@ for (const arch of ['x64', 'arm64']) {
     assert.equal(calls, 1);
   });
 }
+
+const pathUpgradeRef = 'refs/heads/candidate/gemini-path-v4.1.2-qa';
+const pathUpgradeFlag = '--gemini-path-upgrade-qa';
+
+test('path upgrade requires the real 4.1.1 release and a separate opt-in QA ref', async () => {
+  const { from411 } = await import('./gemini-upgrade-fixture.mjs');
+  const { pairingFrom411 } = await import('./smoke-windows-update.mjs');
+  assert.equal(setupProbe([pathUpgradeFlag], pathUpgradeRef), 'gemini-path-upgrade');
+  for (const ref of [undefined, 'refs/heads/main', 'refs/tags/v4.1.2', stableRef, geminiUpgradeRef]) {
+    assert.throws(() => setupProbe([pathUpgradeFlag], ref));
+  }
+  for (const flag of [geminiUpgradeFlag, upgradeFlag, '--gemini-setup-qa', '--gemini-prepair-qa']) {
+    assert.throws(() => setupProbe([flag], pathUpgradeRef));
+    assert.throws(() => setupProbe([flag, pathUpgradeFlag], pathUpgradeRef));
+  }
+  assert.equal(from411.pin, '5b79b5d4c063827a766b1979bb67a79f786d021f');
+  assert.deepEqual(from411.stableDigest, {
+    x64: 'd37879b9f8455fd6426b597bf314c3b14490d4c08663bc075e6cc8fdda7def96',
+    arm64: '32a4a0e8ba78073b8cfa580cd3c159f6687c43a8cf2713fd30de3d641a1afba6'
+  });
+  assert.equal(typeof await pairingFrom411(), 'function');
+});
+
+for (const arch of ['x64', 'arm64']) {
+  test('4.1.1 to 4.1.2 requires same-job installer bytes, including on ' + arch, async t => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'comgu-411-updater-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const artifact = path.join(dir, 'fixture.txt');
+    await writeFile(artifact, 'inert package ' + arch);
+    const expected = await digest(artifact);
+    const probe = setupProbe([pathUpgradeFlag], pathUpgradeRef);
+    const pinned = await stableUpdater(probe);
+    let calls = 0;
+    const options = {
+      probe, ref: pathUpgradeRef, arch, artifact, expected, builtDigest: expected, version: '4.1.2',
+      stage: path.join(dir, 'stage'),
+      updater: { ...pinned, checkForUpdate: args => {
+        assert.equal(args.currentVersion, '4.1.1');
+        assert.deepEqual(args.target, { platform: 'win32', arch });
+        return pinned.checkForUpdate(args);
+      } },
+      launch: async file => {
+        calls++;
+        assert.equal(file, path.join(dir, 'stage', 'ComGu-Setup-' + arch + '.exe'));
+        assert.equal(await digest(file), expected);
+      }
+    };
+    for (const version of ['4.1.0', '4.1.1', '4.1.2-rc.1', '4.01.2', '4.1.3']) {
+      await assert.rejects(throughUpdater({ ...options, version }), /4\.1\.1 to 4\.1\.2/);
+    }
+    await assert.rejects(throughUpdater({ ...options, ref: geminiUpgradeRef }), /4\.1\.1 to 4\.1\.2/);
+    for (const builtDigest of [undefined, 'f'.repeat(64)]) {
+      await assert.rejects(throughUpdater({ ...options, builtDigest }), /same-job package digest/);
+    }
+    assert.equal(calls, 0);
+    assert.equal(await throughUpdater(options), 'updater');
+    await writeFile(artifact, 'changed fixture bytes');
+    await assert.rejects(throughUpdater(options), /refused candidate bytes/);
+    assert.equal(calls, 1);
+  });
+}

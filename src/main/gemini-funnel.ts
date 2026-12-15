@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
-import { localExecutable, routeSchema, type Route } from './gemini-route.js';
+import { openGeminiPath } from './gemini-path.js';
+import { serveConfig } from './gemini-serve-client.js';
+import { isPathIssuer, localExecutable, routeSchema, type Route } from './gemini-route.js';
 
 export interface FunnelLease {
   alive(): boolean;
@@ -7,11 +9,12 @@ export interface FunnelLease {
   close(): Promise<void>;
 }
 
-// No persistent --bg rule to undo, no global off/reset. A foreground Funnel
+// Dedicated ports: no persistent --bg rule to undo, no global off/reset. A foreground Funnel
 // exists for the CLI's IPN session. ComGu owns only the direct child handle.
 // A successful spawn is NOT route evidence; Setup checks Serve again.
 export async function openGeminiFunnel(route: Route, valid: () => boolean): Promise<FunnelLease> {
   const parsed = routeSchema.parse(route);
+  if (isPathIssuer(parsed.issuer)) return openGeminiPath(parsed, valid, serveConfig);
   const port = new URL(parsed.issuer).port;
   if (port !== '8443' && port !== '10000') throw new Error('GEMINI_ROUTE_INVALID');
   const { exe, options } = localExecutable('tailscale');

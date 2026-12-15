@@ -1,4 +1,4 @@
-// Disposable QA profiles only. Freeze the 4.1.0 scope/filename convention
+// Disposable QA profiles only. Freeze the 4.1.0/4.1.1 scope/filename convention
 // independently of the candidate's resolver. No Tailscale or browser access.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
@@ -12,6 +12,16 @@ export const from410 = Object.freeze({
   stableDigest: Object.freeze({
     x64: '5e16cfc5670b536dd8f2340037c240aa57f6613546ec3ebdd229284c9f8fb6b9',
     arm64: '062983e514f46f606c10135b68db2521e1d16c1f31df5356d441e2eaf3fac86c'
+  }),
+  sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
+});
+
+export const from411 = Object.freeze({
+  stable: '4.1.1',
+  pin: '5b79b5d4c063827a766b1979bb67a79f786d021f',
+  stableDigest: Object.freeze({
+    x64: 'd37879b9f8455fd6426b597bf314c3b14490d4c08663bc075e6cc8fdda7def96',
+    arm64: '32a4a0e8ba78073b8cfa580cd3c159f6687c43a8cf2713fd30de3d641a1afba6'
   }),
   sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
 });
@@ -43,7 +53,7 @@ async function seedPairing(db, issuer, pairingFactory) {
   const saved = JSON.parse(await readFile(db, 'utf8'));
   if (saved.version !== 1 || saved.redirect !== null || saved.issuer !== issuer ||
       !await pairing.canResume() || !await pairing.verify(tokens.access_token)) {
-    throw new Error('Expected a resumable v4.1.0 profile');
+    throw new Error('Expected a resumable dedicated-port profile');
   }
   return tokens.access_token;
 }
@@ -57,7 +67,7 @@ async function fingerprint(dir) {
 }
 
 // Shallow source tests use the unchanged pairing module. The installed QA
-// job supplies its pinned 4.1.0 copy, independent of the candidate's writer.
+// job supplies its pinned release copy, independent of the candidate's writer.
 export async function seedUpgradeProfile(profile, workspace, port, httpsPort = 8443, pairingFactory = createPairing) {
   if (![8443, 10000].includes(httpsPort)) throw new Error('Expected a dedicated fixture route');
   const route = { issuer: 'https://fixture.tailnet.ts.net:' + httpsPort, port, selectedRoot: 'fixture' };
@@ -89,7 +99,7 @@ export async function seedUpgradeProfile(profile, workspace, port, httpsPort = 8
   return {
     token, route,
     async verify(dir) {
-      if (await fingerprint(dir) !== expected) throw new Error('Existing 4.1.0 settings, identity, route or pairing changed');
+      if (await fingerprint(dir) !== expected) throw new Error('Existing dedicated-port settings, identity, route or pairing changed');
       for (const root of [extra, gpt]) {
         if (await readFile(path.join(root.path, 'kept.txt'), 'utf8') !== root.name + '-workspace-ok') {
           throw new Error('Existing provider-specific workspace changed');

@@ -5,7 +5,8 @@ import {dirname,join} from 'node:path';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 
 const cap=8192;
-const knownPaths=['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'];
+const prm='/.well-known/oauth-protected-resource';
+const as='/.well-known/oauth-authorization-server';
 const escape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const authFields=['response_type','client_id','redirect_uri','code_challenge','code_challenge_method','state','resource'];
 function output(res,status,data,headers={}){
@@ -39,8 +40,17 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
    : workspaceCore
    ? '<h1>Connect the isolated ComGu test workspace</h1><p>Gemini can use enabled text reading, file search and patch tools in the test workspace only. It does not grant access to your other folders or control of your computer.</p>'
    : '<h1>Connect your ComGu test fixture</h1><p>This grants read-only access to one synthetic fixture.</p>';
- const metadata=issuer+'/.well-known/oauth-protected-resource/mcp';
- const methods=['client_secret_post','client_secret_basic','none'];
+ const {origin:publicOrigin,hostname}=new URL(issuer);
+ const mount=issuer.slice(publicOrigin.length);
+ // RFC 9728 inserts the well-known component before the resource path.
+ const metadata=publicOrigin+prm+mount+'/mcp';
+ // Tailscale strips each public mount before proxying. Accept only the
+ // exact loopback targets here, not a second copy of the public prefix.
+ const resources=mount?[prm+'/mcp',prm+'/mcp/']:[prm,prm+'/mcp'];
+ const authorities=mount?[as,as+'/']:[as];
+ // Desktop setup pre-registers a confidential client. Keep dynamic
+ // registration available only for the legacy standalone gateway.
+ const methods=mount?['client_secret_basic','client_secret_post']:['client_secret_post','client_secret_basic','none'];
  const formKey=randomBytes(32);
  const mac=(x,expires)=>createHmac('sha256',formKey).update(JSON.stringify([expires,...authFields.map(k=>x[k]??'')])).digest('base64url');
  const confirmation=x=>{const expires=String(Date.now()+120000);return expires+'.'+mac(x,expires);};
@@ -50,6 +60,8 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
  };
  const diagnostic=join(dirname(db),'handshake-status.ndjson');
  const report=(phase,info={})=>{
+  // A defaulted audience is not evidence that the client sent a resource.
+  if(info.hasResource===false)info.resourceMatches=false;
   try{
    try{if(statSync(diagnostic).size>16384)truncateSync(diagnostic,0);}catch(e){if(e.code!=='ENOENT')return;}
    appendFileSync(diagnostic,JSON.stringify({time:new Date().toISOString(),phase,...info})+'\n',{mode:0o600});
@@ -60,18 +72,20 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
    const hidden=authFields.filter(k=>x[k]!=null).map(k=>'<input type="hidden" name="'+k+'" value="'+escape(x[k])+'">').join('');
    const hint=retry?'<p role="alert">ComGu could not approve this request. Paste the Pairing code, not the Client Secret. If the code expired, start again in Setup.</p>':'';
    return '<!doctype html><html lang="en"><meta charset="utf-8"><title>ComGu pairing</title>'+consentText+hint+
-     '<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method="post" action="/authorize">'+hidden+
+     '<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method="post" action="'+mount+'/authorize">'+hidden+
      '<input type="hidden" name="confirmation" value="'+confirmation(x)+'"><label>Pairing code <input type="password" name="pin" autocomplete="off" required></label><button>Approve once</button></form></html>';
  };
- const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,onWorkspaceActivity,resourceMetadata:metadata,otherRoute:async(req,res)=>{
+ const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,onWorkspaceActivity,resourceMetadata:metadata,mountedHost:mount?hostname:undefined,otherRoute:async(req,res)=>{
   let phase='unknown';
   try{
    if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>4096)return output(res,404,{error:'not_found'});
-   const u=new URL(req.url,issuer),path=u.pathname;
+   const u=new URL(req.url,issuer);
+   if(u.origin!==publicOrigin||u.pathname!==req.url.split('?')[0]||req.url.includes('#'))return output(res,404,{error:'not_found'});
+   const path=u.pathname;
    if(['/authorize','/register','/token'].includes(path))phase=req.method+' '+path;
-   if(req.method==='GET'&&knownPaths.includes(path)&&!u.search)return output(res,200,{resource,authorization_servers:[issuer],scopes_supported:['mcp'],bearer_methods_supported:['header']});
-   if(req.method==='GET'&&path==='/.well-known/oauth-authorization-server'&&!u.search)return output(res,200,{issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:methods,scopes_supported:['mcp']});
-   if(req.method==='POST'&&path==='/register'&&!u.search){
+   if(req.method==='GET'&&resources.includes(path)&&!u.search)return output(res,200,{resource,authorization_servers:[issuer],scopes_supported:['mcp'],bearer_methods_supported:['header']});
+   if(req.method==='GET'&&authorities.includes(path)&&!u.search)return output(res,200,{issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',...(!mount&&{registration_endpoint:issuer+'/register'}),response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:methods,scopes_supported:['mcp']});
+   if(!mount&&req.method==='POST'&&path==='/register'&&!u.search){
     const x=await parse(req,'application/json');
     const redirects=Array.isArray(x?.redirect_uris)?x.redirect_uris:[];
     report(phase,{redirectCount:Math.min(redirects.length,10),allowedCount:redirects.slice(0,10).filter(googleCallback).length,authMethodSupported:methods.includes(x?.token_endpoint_auth_method??'client_secret_basic')});
@@ -85,14 +99,15 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
    if(req.method==='GET'&&path==='/authorize'){
     if([...u.searchParams.keys()].length!==new Set(u.searchParams.keys()).size)throw Error('duplicate');
     const x=Object.fromEntries(u.searchParams);
-    report(phase,{hasClient:!!x.client_id,hasState:!!x.state,hasChallenge:!!x.code_challenge,callbackAllowed:googleCallback(x.redirect_uri),hasResource:!!x.resource,pkceS256:x.code_challenge_method==='S256',responseCode:x.response_type==='code',...await pairing.inspectAuthorization(toRequest(x))});
-    if(x.response_type!=='code'||!googleCallback(x.redirect_uri)||x.code_challenge_method!=='S256'||(x.resource&&x.resource!==resource))throw Error('not valid');
+    const checks=await pairing.inspectAuthorization(toRequest(x));
+    report(phase,{hasClient:!!x.client_id,hasState:!!x.state,hasChallenge:!!x.code_challenge,callbackAllowed:googleCallback(x.redirect_uri),hasResource:!!x.resource,pkceS256:x.code_challenge_method==='S256',responseCode:x.response_type==='code',...checks});
+    if(x.response_type!=='code'||!googleCallback(x.redirect_uri)||!Object.values(checks).every(Boolean))throw Error('not valid');
     return output(res,200,approvalForm(x),policy);
    }
    if(req.method==='POST'&&path==='/authorize'&&!u.search){
     const origin=req.headers.origin;
-    report(phase,{originMode:!origin?'absent':origin==='null'?'null':origin===issuer?'same':'other'});
-    if(origin&&origin!==issuer&&origin!=='null')throw Error('origin');
+    report(phase,{originMode:!origin?'absent':origin==='null'?'null':origin===publicOrigin?'same':'other'});
+    if(req.headersDistinct.origin?.length>1||(origin&&origin!==publicOrigin&&origin!=='null'))throw Error('origin');
     const x=await parse(req,'application/x-www-form-urlencoded');
     const confirmationValid=verified(x);
     report(phase,{hasClient:!!x.client_id,hasState:!!x.state,hasChallenge:!!x.code_challenge,callbackAllowed:googleCallback(x.redirect_uri),hasPin:!!x.pin,confirmationPresent:!!x.confirmation,confirmationValid,responseCode:x.response_type==='code',...await pairing.inspectAuthorization(toRequest(x))});

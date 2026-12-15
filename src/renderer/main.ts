@@ -1580,6 +1580,7 @@ geminiDisconnectButton.addEventListener('click', async () => {
   if (generation !== geminiGeneration) return paintGeminiSetup();
   const cancelled = reply?.ok === false && reply.error === 'GEMINI_CANCELLED';
   await checkGeminiSetup(reply?.ok ? 'setup.geminiDisconnected'
+    : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
     : cancelled ? 'setup.geminiDisconnectCancelled' : 'setup.geminiDisconnectFailed', cancelled);
 });
 geminiPairButton.addEventListener('click', async () => {
@@ -1594,6 +1595,7 @@ geminiPairButton.addEventListener('click', async () => {
   if (!reply?.ok) {
     await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
       : reply?.error === 'GEMINI_EXTERNAL_FUNNEL' ? 'setup.geminiExternalFunnel'
+      : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
       : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
   }

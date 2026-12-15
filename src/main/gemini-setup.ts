@@ -7,7 +7,7 @@ import { isContained } from './sandbox.js';
 import { geminiRoots } from '../shared/gemini-roots.js';
 import type { GeminiRouteCheck, GeminiSetupStatus, Root } from '../shared/types.js';
 import { revokeStoredGeminiPairing, startGeminiConnection } from './gemini-connection.js';
-import { inspectGeminiRoute, routeSchema, type Route } from './gemini-route.js';
+import { guidedIssuer, isPathIssuer, inspectGeminiRoute, routeSchema, type Route } from './gemini-route.js';
 
 type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
 type Ingress = {
@@ -133,7 +133,7 @@ export function createGeminiSetup(
     const { key, roots } = scope(settings(), root);
     const valid = await identities(roots);
     const live = settings();
-    if (!valid || key !== scope(live, root).key) return { ...info, state: 'workspace' };
+    if (!valid || (isPathIssuer(issuer) && !roots[0]?.gemini) || key !== scope(live, root).key) return { ...info, state: 'workspace' };
     const { read, search } = live.capabilities;
     if (!read && !search) return { ...info, state: 'permissions' };
     if (listener.listening && approvedScope !== key) return { ...info, state: 'restart' };
@@ -147,7 +147,7 @@ export function createGeminiSetup(
     if (!ids || key !== scope(settings(), route.selectedRoot).key || closed || !await confirm(route) || closed) return false;
     // Legacy profiles can still be used for local pairing without a Tailscale
     // install. Guided routes must pass a fresh, read-only check after approval.
-    if (roots[0]?.gemini && new URL(route.issuer).port) {
+    if (roots[0]?.gemini && guidedIssuer(route.issuer)) {
       const check = await probe(route, false);
       if (!ready(check, route)) throw unavailable();
       // Never take ownership of another process (including the old manual command).
@@ -173,16 +173,18 @@ export function createGeminiSetup(
     if (!await unchanged()) throw unavailable();
     // Inherited local-only permissions and legacy port 443 are not consent
     // to change the device's public routing.
-    if (!roots[0]?.gemini || !new URL(route.issuer).port) return;
+    if (!roots[0]?.gemini && isPathIssuer(route.issuer)) throw unavailable();
+    if (!roots[0]?.gemini || !guidedIssuer(route.issuer)) return;
     const before = await probe(route, true);
     if (!ready(before, route) || !await unchanged()) throw unavailable();
     if (before.foreground) throw new Error('GEMINI_EXTERNAL_FUNNEL');
-    const lease = before.state === 'available' ? await openFunnel(route, valid).catch(() => {
+    const lease = before.state === 'available' ? await openFunnel(route, valid).catch(error => {
+      if (error instanceof Error && error.message === 'GEMINI_PATH_UNCERTAIN') throw error;
       throw unavailable();
     }) : undefined;
     const alive = () => valid() && (!lease || lease.alive());
     const matches = (check: GeminiRouteCheck) =>
-      check.state === 'mapped' && check.issuer === route.issuer && !!check.foreground === !!lease;
+      check.state === 'mapped' && check.issuer === route.issuer && !!check.foreground === (!!lease && !isPathIssuer(route.issuer));
     return {
       lease, matches,
       async verify(initial) {
@@ -238,7 +240,7 @@ export function createGeminiSetup(
 
   async function saveRoute(input: unknown) {
     const parsed = routeSchema.safeParse(input);
-    if (!parsed.success || !new URL(parsed.data.issuer).port) throw new Error('GEMINI_ROUTE_INVALID');
+    if (!parsed.success || !guidedIssuer(parsed.data.issuer)) throw new Error('GEMINI_ROUTE_INVALID');
     if (closed || busy || current?.hasListener()) throw unavailable();
     busy = true;
     try {

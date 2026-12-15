@@ -1,6 +1,11 @@
 # Changelog
 
-## [4.1.1] - Unreleased
+## [4.1.2] - Unreleased
+
+- Offer a standard HTTPS Gemini MCP URL on Windows at `/comgu/mcp`. Detect it for new setups and offer existing dedicated-port profiles an explicit switch without revoking old credentials.
+- Publish scoped MCP and OAuth routes together after consent. Keep named Tesseract and Creative routes, private ports, and GPT access unchanged. Do not silently replace conflicting mounts.
+
+## [4.1.1]
 
 - Connect a dedicated Windows Gemini route from Setup without a terminal. Require native approval, bind the authenticated gateway first and verify Funnel before offering credentials.
 - Keep existing folder grants, profile, credentials, addresses and valid pairings. Never take over another process's Funnel. Leave legacy and shared port 443 routes unchanged.

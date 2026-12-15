@@ -1237,3 +1237,61 @@ it('explains an existing external foreground session without taking control or i
   expect(get('geminiPublication').textContent).toContain('ไม่ต้องเปิดเทอร์มินัล');
   expect(get('geminiCandidateSetup').textContent).not.toMatch(/PowerShell|tailscale funnel --/i);
 });
+
+it.each([8443, 10000])('offers explicit migration from :%i to /comgu, never disconnects, and copies only the approved URL', async oldPort => {
+  const old = { ...validRoute, issuer: sampleRoute.issuer.replace('8443', String(oldPort)) };
+  const next = { ...old, issuer: sampleRoute.issuer.replace(':8443', '/comgu'), port: 43828 };
+  let current = old;
+  let listening = false;
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: listening ? 'mapped' : 'available', issuer: next.issuer }));
+  const saveGeminiRoute = vi.fn(async () => okRoute(current = next));
+  const disconnectGemini = vi.fn();
+  const beginGeminiCandidateSetup = vi.fn(async () => {
+    listening = true;
+    return okRoute({ workspaceLabel: 'sample', mcpUrl: current.issuer + '/mcp',
+      clientId: 'fixture', clientSecret: 'fixture', pin: 'synthetic' });
+  });
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...current, listening }),
+    checkGeminiRoute, saveGeminiRoute, beginGeminiCandidateSetup, disconnectGemini
+  });
+  expect(get('geminiMigration').hidden).toBe(false);
+  expect(get('geminiIssuer').value).toBe(old.issuer);
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  get('geminiUsePath').click();
+  get('geminiUsePath').click();
+  await settle();
+  expect(checkGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: '', port: 43828 });
+  expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: next.issuer, port: next.port });
+  expect(get('geminiMigration').hidden).toBe(true);
+  expect(get('geminiIssuer').value).toBe(next.issuer);
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(get('geminiPair').disabled).toBe(false);
+  get('geminiPair').click();
+  await settle();
+  expect(get('geminiMcpUrl').value).toBe('https://machine.example.ts.net/comgu/mcp');
+  expect(get('geminiHttpsStage').dataset.complete).toBe('true');
+  expect(disconnectGemini).not.toHaveBeenCalled();
+});
+
+it('never auto-switches or publishes over a private 443 and requires an inactive listener to switch', async () => {
+  const saveGeminiRoute = vi.fn();
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: 'conflict', issuer: 'https://machine.example.ts.net/comgu' }));
+  let listening = true;
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...validRoute, listening }),
+    checkGeminiRoute, saveGeminiRoute
+  });
+  expect(get('geminiUsePath').disabled).toBe(true);
+  get('geminiUsePath').click();
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  expect(get('geminiMigrationHint').textContent).toMatch(/Quit/i);
+  listening = false;
+  get('geminiCheck').click();
+  await settle();
+  get('geminiUsePath').click();
+  await settle();
+  expect(get('geminiRouteFeedback').textContent).toMatch(/conflict/i);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});

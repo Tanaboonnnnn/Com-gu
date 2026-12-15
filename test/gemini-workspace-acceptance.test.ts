@@ -30,7 +30,9 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
  const oldPath=process.env.Path;
  const system=process.env.SystemRoot??'C:\\Windows';
  process.env.Path=[path.join(system,'System32'),system].join(';');
- const issuer='https://workspace-acceptance.example.test';
+ // Both variants exercise only a loopback gateway; no Tailscale or Google network call.
+ const mounted=process.env.COMGU_TEST_GEMINI_PATH==='1';
+ const issuer=mounted?'https://fixture.tailnet.ts.net/comgu':'https://workspace-acceptance.example.test';
  const redirect='https://oauth-redirect.googleusercontent.com/r/local-workspace-acceptance';
  let child:ChildProcess|undefined;
  let connection:Awaited<ReturnType<typeof startGeminiConnection>>|undefined;
@@ -56,7 +58,17 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   const port=await takeTestPort();
   connection=await startGeminiConnection({issuer,port,profileDirectory:profile,selectedRoot:'fixture'});
   const base='http://127.0.0.1:'+port;
-  const post=(p:string,b:object|URLSearchParams,auth?:string)=>fetch(base+p,{method:'POST',redirect:'manual',headers:{'content-type':b instanceof URLSearchParams?'application/x-www-form-urlencoded':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},body:b instanceof URLSearchParams?b:JSON.stringify(b)});
+  if(mounted){
+   // Tailscale strips each mount before forwarding to its loopback target.
+   expect((await fetch(base+'/comgu/mcp',{redirect:'error'})).status).toBe(404);
+   const metadata=await fetch(base+'/.well-known/oauth-protected-resource/mcp',{redirect:'error'});
+   expect(metadata.status).toBe(200);
+   expect(await metadata.json()).toMatchObject({resource:issuer+'/mcp',authorization_servers:[issuer]});
+   const authority=await fetch(base+'/.well-known/oauth-authorization-server',{redirect:'error'});
+   expect(authority.status).toBe(200);
+   expect(await authority.json()).toMatchObject({issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token'});
+  }
+  const post=(p:string,b:object|URLSearchParams,auth?:string)=>fetch(base+p,{method:'POST',redirect:'manual',headers:{...(mounted&&p==='/authorize'?{origin:new URL(issuer).origin}:{}),'content-type':b instanceof URLSearchParams?'application/x-www-form-urlencoded':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},body:b instanceof URLSearchParams?b:JSON.stringify(b)});
   let id=0;
   const rpc=(method:string,params:object,auth?:string)=>post('/mcp',{jsonrpc:'2.0',id:++id,method,params},auth);
   expect((await rpc('tools/list',{})).status).toBe(401);
@@ -71,6 +83,7 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   expect(consent.status).toBe(200);
   const consentHtml=await consent.text();
   expect(consentHtml.includes('Workspace: <strong>fixture</strong>')).toBe(true);
+  if(mounted)expect(consentHtml).toContain('action="/comgu/authorize"');
   const confirmation=consentHtml.match(/name="confirmation" value="([^"]+)"/)?.[1];
   expect(confirmation).toBeTruthy();
   const rejected=await post('/authorize',new URLSearchParams({...values,pin:secret,confirmation:confirmation!}));

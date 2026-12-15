@@ -32,6 +32,7 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
   const check = $<HTMLButtonElement>('geminiRouteCheck');
   const save = $<HTMLButtonElement>('geminiRouteSave');
   const feedback = $('geminiRouteFeedback');
+  const usePath = $<HTMLButtonElement>('geminiUsePath');
   let current: GeminiSetupStatus | null = null;
   let checked: GeminiRouteInput | undefined;
   let assessment: GeminiRouteCheck['state'] | undefined;
@@ -105,6 +106,14 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
         (message === 'setup.geminiRegrantFolder' ? '' : ' ' + tr('setup.geminiRegrantFolder'))
       : tr('setup.geminiGuideRoot');
     issuer.disabled = port.disabled = readOnly;
+    // A saved dedicated URL remains usable. Offer a deliberate switch without
+    // disconnecting (which revokes), editing JSON or changing any grants.
+    const old = activeRoute();
+    const migration = $('geminiMigration');
+    migration.hidden = !old || !/:(8443|10000)$/.test(old.issuer) || draft;
+    usePath.disabled = migration.hidden || readOnly || legacyFolder || old?.selectedRoot !== folder.value;
+    $('geminiMigrationHint').textContent = tr(current?.listening ? 'setup.geminiQuitToSwitch'
+      : legacyFolder ? 'setup.geminiRegrantFolder' : 'setup.geminiMigrationHint');
     check.disabled = locked || (current?.listening === true && !activeRoute());
     save.disabled = readOnly || !checked || !sameRoute(checked, values()) || !folder.value;
     $('geminiPublication').hidden = !guided() || !!current?.listening || draft;
@@ -173,7 +182,7 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
   check.addEventListener('click', () => {
     if (!check.disabled) void probe(current?.listening ? activeRoute() : undefined);
   });
-  save.addEventListener('click', async () => {
+  async function saveChecked() {
     if (save.disabled || !checked || !sameRoute(checked, values())) return;
     const input = checked;
     invalidate();
@@ -192,6 +201,24 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
       return;
     }
     saved(reply.data);
+  }
+  save.addEventListener('click', () => void saveChecked());
+  usePath.addEventListener('click', async () => {
+    const old = activeRoute();
+    if (!old || usePath.disabled || !sameRoute(old, values())) return;
+    // Do not reuse the port of a manual/background rule. Derive the actual
+    // self address through Check. Never save if that response is superseded.
+    issuer.value = '';
+    port.value = String(old.port === 43828 ? 43829 : 43828);
+    draft = true;
+    const request = generation + 1;
+    await probe();
+    if (request !== generation) return;
+    if (!checked?.issuer.endsWith('.ts.net/comgu') || save.disabled) {
+      editor.open = true;
+      return;
+    }
+    await saveChecked();
   });
 
   return {

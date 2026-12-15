@@ -26,12 +26,20 @@ const windowOpen=s=>s.paired===undefined&&s.code===undefined&&s.tokens===undefin
 const resumable=s=>s.paired===true&&s.pair===undefined&&s.code===undefined&&clientReady(s)&&
   safe(s.tokens?.access)&&safe(s.tokens?.refresh)&&validTime(s.tokens.accessUntil)&&
   active(s.tokens.refreshUntil)&&s.tokens.accessUntil<=s.tokens.refreshUntil;
+// Preserve canonical origin-only clients. The desktop may additionally use
+// the one shared HTTPS mount. Do not normalize aliases into an existing pair.
+export function isGeminiIssuer(value) {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' &&
+      (value === u.origin || (!u.port && value === u.origin + '/comgu'));
+  } catch { return false; }
+}
 export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinStyle='opaque'}){
   if(!['opaque','grouped'].includes(pinStyle))deny();
   const pinDigest = pin => digest(pinStyle==='grouped'?normalizeGroupedPin(pin):pin);
-  const u=new URL(issuer);
   const c=redirect?new URL(redirect):null;
-  if(u.protocol!=='https:'||u.origin!==issuer||!db||(c?(c.protocol!=='https:'||c.username||c.password||c.hash):typeof acceptRedirect!=='function'))deny();
+  if(!isGeminiIssuer(issuer)||!db||(c?(c.protocol!=='https:'||c.username||c.password||c.hash):typeof acceptRedirect!=='function'))deny();
   const audience=issuer+'/mcp';
   const context={issuer,redirect};
   const blank=()=>({version:1,...context});
@@ -115,7 +123,7 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     },
     async refresh(x){
       const s=load();
-      if(!resumable(s)||!isClient(s,x)||!safe(x.token)||!match(s.tokens.refresh,digest(x.token))||(x.resource&&x.resource!==audience))deny();
+      if(!resumable(s)||!isClient(s,x)||!safe(x.token)||!match(s.tokens.refresh,digest(x.token))||(x.resource!==undefined&&x.resource!==audience))deny();
       return newTokens(s);
     },
     async verify(token){
