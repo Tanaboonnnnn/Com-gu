@@ -102,6 +102,14 @@ jobs:
       - name: Package
         run: npm run ${{ matrix.script }}
 
+      - name: Record this job's Windows installer SHA-256
+        id: built_windows_installer
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+
       - name: Smoke packaged runtime natively
         run: node scripts/smoke-packaged-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
@@ -133,6 +141,12 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           node scripts/smoke-windows-update.mjs
+
+      - name: In-place Windows update from pinned 4.0.0 to 4.1.0 and snapshot rollback
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
+        run: node scripts/smoke-windows-update.mjs --stable-upgrade-qa
 
       - name: Audit packaged macOS bundle metadata and Mach-O payloads
         if: matrix.platform == 'darwin'

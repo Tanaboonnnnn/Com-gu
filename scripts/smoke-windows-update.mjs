@@ -20,7 +20,7 @@ import { coreSmokeConfig, launchApp, terminateTree, waitForExit } from './smoke-
 
 const repo = 'Tanaboonnnnn/Com-gu';
 // Exact GitHub release assets, never a latest/ redirect. Retain the previous
-// updater and native-dialog gates unchanged. Only the combined job uses 4.0.0.
+// updater and native-dialog gates unchanged. Both newer probes use 4.0.0.
 const legacy = {
   stable: '3.3.12',
   pin: '5c4eb5c08e4a97b8859ee6f05cf4105d65db7232',
@@ -39,7 +39,7 @@ const current = {
   },
   sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
 };
-const baseline = probe => probe === 'prepair' ? current : legacy;
+const baseline = probe => probe === 'prepair' || probe === 'upgrade' ? current : legacy;
 const site = 'https://github.com/' + repo + '/releases';
 const api = 'https://api.github.com/repos/' + repo + '/releases/latest';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -62,9 +62,18 @@ export async function stableUpdater(probe) {
   return import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
 }
 
+// Fail before touching a native installer and at the standalone updater seam.
+// An equal-version replacement is never evidence for this branch's upgrade.
+function checkBuildReceipt(probe, version, expected, builtDigest) {
+  if (probe !== 'upgrade') return;
+  required(baseline(probe).stable === '4.0.0' && version === '4.1.0', 'Expected the 4.0.0 to 4.1.0 upgrade');
+  required(/^[a-f0-9]{64}$/.test(expected) && expected === builtDigest, 'Installer does not match the same-job package digest');
+}
+
 // Deliberately receives a callback: local tests can prove the full integrity
 // path with inert fixture bytes and never have permission to invoke an installer.
-export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch, probe }) {
+export async function throughUpdater({ updater, arch, version, artifact, expected, stage, launch, probe, builtDigest }) {
+  checkBuildReceipt(probe, version, expected, builtDigest);
   const { stable } = baseline(probe);
   const target = { platform: 'win32', arch };
   const name = 'ComGu-Setup-' + arch + '.exe';
@@ -165,14 +174,16 @@ async function verifyProfile(phase, exe, profile, marker, previous) {
   }
 }
 
-// Keep native and pre-pair-only jobs distinct: no silent downgrade if a
-// marker, branch, or CLI argument is mistyped. The normal updater has no flag.
+// Never substitute an upgrade-only run for pre-pair or native consent QA.
+// The original 3.3.12 updater check has no flag, including on the stable branch.
 export function setupProbe(args, ref) {
   if (args.length === 0) return null;
   if (args.length === 1 && args[0] === '--gemini-setup-qa' &&
       ref === 'refs/heads/candidate/gemini-setup-windows-qa') return 'native';
   if (args.length === 1 && args[0] === '--gemini-prepair-qa' &&
       ref === 'refs/heads/candidate/gemini-combined-windows-qa') return 'prepair';
+  if (args.length === 1 && args[0] === '--stable-upgrade-qa' &&
+      ref === 'refs/heads/candidate/v4.1.0-stable-qa') return 'upgrade';
   throw new Error('Unexpected Windows Setup QA mode or branch');
 }
 
@@ -195,6 +206,8 @@ async function main() {
   const archive = path.join(target, 'resources', 'app.asar');
   const artifact = path.resolve('release', name);
   const expected = await digest(artifact);
+  const builtDigest = process.env.COMGU_BUILT_INSTALLER_SHA256;
+  checkBuildReceipt(probe, version, expected, builtDigest);
   const profile = path.join(root, 'profile');
   const backup = path.join(root, 'pre-upgrade-snapshot');
   const marker = path.join(root, 'ready.json');
@@ -215,11 +228,11 @@ async function main() {
     required(actual === wanted, 'Unexpected installed app version: ' + actual);
     console.log('Installed version:', actual);
   };
-  const combined = probe === 'prepair';
-  const candidateAsar = combined && await candidateArchiveDigest(arch);
+  const verifyArchives = baseline(probe) === current;
+  const candidateAsar = verifyArchives && await candidateArchiveDigest(arch);
   await install(stableFile, stable, stableDigest[arch]);
-  const baselineAsar = combined && await digest(archive);
-  required(!combined || candidateAsar !== baselineAsar, 'Expected a distinct combined candidate');
+  const baselineAsar = verifyArchives && await digest(archive);
+  required(!verifyArchives || candidateAsar !== baselineAsar, 'Expected a distinct candidate archive');
   await mkdir(workspace);
   await mkdir(path.join(profile, 'sessions'), { recursive: true });
   await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
@@ -231,25 +244,26 @@ async function main() {
     // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
     // migrated profile as proof that downgrade is supported.
     await install(stableFile, stable, stableDigest[arch]);
-    required(!combined || await digest(archive) === baselineAsar, 'Wrong restored app archive');
+    required(!verifyArchives || await digest(archive) === baselineAsar, 'Wrong restored app archive');
     await verifyProfile('rollback', exe, backup, marker, previous);
     console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
   };
   try {
     const mode = await throughUpdater({
-      updater, arch, version, artifact, expected, probe, stage: path.join(root, 'updates', 'v' + version),
+      updater, arch, version, artifact, expected, probe, builtDigest, stage: path.join(root, 'updates', 'v' + version),
       launch: file => install(file, version, expected)
     });
     if (mode === 'same-version-not-offered') {
+      required(probe === 'prepair', 'Direct same-version replacement is restricted to pre-pair QA');
       // An explicit, digest-pinned NSIS replacement is separate from Update.
       console.log('Same version: not offered by Update. Direct installer test only.');
       await install(artifact, version, expected);
     }
-    required(!combined || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
+    required(!verifyArchives || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
     await verifyProfile('candidate', exe, profile, marker, previous);
     console.log(mode === 'updater' ? 'PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:'
       : 'PASS direct same-version replacement and installed profile, NOT an updater upgrade; candidate:', expected);
-    if (probe) {
+    if (probe === 'native' || probe === 'prepair') {
       const { checkGeminiSetup, checkGeminiPrePair } = await import('./smoke-windows-gemini-setup.mjs');
       if (probe === 'native') await checkGeminiSetup({ exe, profile });
       else await checkGeminiPrePair({ exe, profile });
@@ -261,6 +275,10 @@ async function main() {
     throw error;
   }
   await rollback();
+  if (probe === 'upgrade') {
+    checkBuildReceipt(probe, version, await digest(artifact), builtDigest);
+    console.log('PASS 4.0.0 to 4.1.0 and snapshot rollback (in-memory feed, silent NSIS):', arch, expected);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
