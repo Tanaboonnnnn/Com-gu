@@ -1,15 +1,31 @@
 name: ComGu native candidate QA
 
-# Build only on the isolated release-candidate branch, never on tags or main.
+# Build only on the listed candidate branches, never on tags or main.
 # Reuse release.yml, not publish.yml. No deployment or registry access.
 on:
   push:
-    branches: ['candidate/v4.0.0-lean-qa', 'candidate/v4.1.0-stable-qa']
+    branches: ['candidate/v4.0.0-lean-qa', 'candidate/v4.1.0-stable-qa', 'candidate/gemini-upgrade-windows-qa']
 
 permissions:
   contents: read
 
 jobs:
   candidate:
-    if: ${{ contains(github.event.head_commit.message, '[native-qa]') }}
+    if: >-
+      (github.ref != 'refs/heads/candidate/gemini-upgrade-windows-qa' &&
+       contains(github.event.head_commit.message, '[native-qa]')) ||
+      (github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' &&
+       toJSON(github.event.repository.id) == '1350683466' &&
+       github.actor == 'Tanaboonnnnn' && github.actor_id == '160036858' &&
+       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
+       github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa' && github.event.ref == github.ref &&
+       github.event_name == 'push' && github.run_attempt == '1' && github.event.before == '5b79b5d4c063827a766b1979bb67a79f786d021f' &&
+       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+       toJSON(github.event.deleted) == 'false' &&
+       contains(github.event.head_commit.message, '[stage-full-release-public-4.1.1-once]') &&
+       !contains(github.event.head_commit.message, '[gemini-upgrade-qa]'))
     uses: ./.github/workflows/release.yml
+    with:
+      stage_full_411: ${{ github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa' }}
