@@ -1,0 +1,395 @@
+name: Promote reviewed ComGu 4.1.2 to GitHub only
+# Single non-forced fast-forward from the exact pinned source; QA has a separate overlay head.
+# This file is not in the release tree. It has no dispatch, main or tag trigger.
+"on":
+  push:
+    branches: [ops/promote-v4.1.2-from-49589820885]
+permissions: {}
+concurrency:
+  group: comgu-publish-v4.1.2
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Verify native candidate against independent pins
+    if: &approved ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.actor == 'Tanaboonnnnn' && github.triggering_actor == 'Tanaboonnnnn' && github.ref == 'refs/heads/ops/promote-v4.1.2-from-49589820885' && github.event.before == '6c0ae78610b1c7d1994d4bbdca9d3d3000728445' && github.event.after == github.sha && toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' && github.event.commits[0].id == github.sha && !github.event.commits[1] && github.event.head_commit.id == github.sha && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Validate exact ZIP and 15 release files
+        shell: python3 -I -B {0}
+        env: &reviewed
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+          # Every asset pin is a lowercase SHA-256 from the independently checked manifest.
+          # Windows receipts: updater 3.3.12, configured 4.1.1 upgrade, rehash, assembler.
+          PIN_JOBS: '{"candidate / Assemble release candidate":[152719995374,["ubuntu-24.04"]],"candidate / Package CLI Linux arm64":[152703808218,["ubuntu-24.04-arm"]],"candidate / Package CLI Linux x64":[152703816616,["ubuntu-24.04"]],"candidate / Package CLI Windows arm64":[152703808236,["windows-11-arm"]],"candidate / Package CLI Windows x64":[152703808372,["windows-2025"]],"candidate / Package Linux arm64":[152703807590,["ubuntu-24.04-arm"]],"candidate / Package Linux x64":[152703808201,["ubuntu-24.04"]],"candidate / Package Windows arm64":[152703808102,["windows-11-arm"]],"candidate / Package Windows x64":[152703808559,["windows-2025"]],"candidate / Package macOS arm64":[152703808456,["macos-15"]]}'
+          PIN_ARTS: '{"cli-package-linux-arm64":[16902634236,51739696,"13fa3db111f17101797cd765b0e4db29e1d452065d91ec2a07d94d6b94602f03"],"cli-package-linux-x64":[16904731917,51653708,"21b7ae9bc4082ec98d72bb3b41ef3336de85b8a6d20e7f90f0afc1921930793c"],"cli-package-windows-arm64":[16904488570,52103575,"af26b5255d1aa40d35bb8f4972b2bd809d1a1216d36e876ad7f77e57d5a76858"],"cli-package-windows-x64":[16905485434,52903241,"cede4655a735444f7ddb5c29e9e5deacd3e6325fcc2437375dd1dbd2c0f5d1c5"],"comgu-candidate-49589820885":[16906565924,1453091271,"d0ae3a64cc20c1af4096be73b7b4928d034faf804bedd79387e5a25fa93dc75f"],"package-linux-arm64":[16902709467,298170470,"9b526cc0081bc910bbd7d8ceed83aec3fc208c604654372f3c942de63a5156d5"],"package-linux-x64":[16905346761,318312546,"8fdbc68b629c2d54c8da26405a6668bfd08a5907200f7e00d3e735be2eaa94aa"],"package-macos-arm64":[16905183143,328514272,"04fca505a107ce769393559e5c2d4412cd7ca83ca13c243cac1d00b118f165bd"],"package-windows-arm64":[16905717710,143807569,"82c709e1b6a25345cf845db398f36590a734f927d09ec587d8f34a93cea3baef"],"package-windows-x64":[16904734657,155881585,"8dc5250d46200bac4b9d2350a146ac2f86036556c938b4b0708132823d6b8f15"]}'
+          PIN_HASH: '{"ComGu-CLI-linux-arm64.tar.gz":"1ffd7c267a496df93191f4fb5a6dc5f131284e8bbd5edadc710ab7799fbe4162","ComGu-CLI-linux-x64.tar.gz":"432f0e45cc0506ec64370738bb615ef69ffc7154b65e15919aed159d7912d4c6","ComGu-CLI-windows-arm64.zip":"69f7eea360d0dda6edcd240e021c708ea5016ad626d33e34080a8bd6e97c52e0","ComGu-CLI-windows-x64.zip":"3437b8f16e4b475098ffbcc61679b870374d69aee6efa4ada57b3801d3f59b25","ComGu-Linux-arm64.AppImage":"e8ecd73567b16d78c2ed4468fe50cd3e10bb6a53dbf6f1f8c1b79c6b48031977","ComGu-Linux-arm64.deb":"0eb35aa50211e40a39be9abe6b72a8e547ec2d773f352126cb7b798271b60530","ComGu-Linux-x64.AppImage":"1f0997385925c9dee6e090b31a18ebf98b6010c51aabf469a3ce35e5ebbc03ea","ComGu-Linux-x64.deb":"8bb85f15abe230d4d163f6fc20e1f52a6753cfaca53602498a6056bc3054f4de","ComGu-Setup-arm64.exe":"64ab83de9304ae227f1b334985da87678fc06eea7bd83c38f3022323fc8c8951","ComGu-Setup-x64.exe":"fe1f5fdc4e1274693fe3348e255b561d93849a14b761cf504ecc28c94d086302","ComGu-macOS-arm64.dmg":"8b4ae87a4bd4d8f4dc4bd0e65faac33849047b408d32c629ee00df9bd82f5482","ComGu-macOS-arm64.zip":"dedff3aa36df9844c848e2a6b80354dfb76810c5c3dc8e0e51c8c54a9926f6f7","SHA256SUMS.txt":"9875536c077fed6e8889ee15da3ac87fe69ae7650faef8c9737bc0a7c34abace","install.ps1":"4dca44848a964e68616a9ece41be67a3d27d1261ff7e6c83c28eef419a4916f1","install.sh":"460302929288c68a8205512a6a31b06b6c6213ce7c2783a97ccb5f8dead72e12"}'
+          PIN_WINDOWS: '{"arm64":["64ab83de9304ae227f1b334985da87678fc06eea7bd83c38f3022323fc8c8951","64ab83de9304ae227f1b334985da87678fc06eea7bd83c38f3022323fc8c8951","64ab83de9304ae227f1b334985da87678fc06eea7bd83c38f3022323fc8c8951","64ab83de9304ae227f1b334985da87678fc06eea7bd83c38f3022323fc8c8951"],"x64":["fe1f5fdc4e1274693fe3348e255b561d93849a14b761cf504ecc28c94d086302","fe1f5fdc4e1274693fe3348e255b561d93849a14b761cf504ecc28c94d086302","fe1f5fdc4e1274693fe3348e255b561d93849a14b761cf504ecc28c94d086302","fe1f5fdc4e1274693fe3348e255b561d93849a14b761cf504ecc28c94d086302"]}'
+          PIN_NOTES: 'IyMgNC4xLjIKCioqV2luZG93cyDigKIgR2VtaW5pOioqIFNldHVwIG5vdyBvZmZlcnMgYSBzdGFuZGFyZCBIVFRQUyBVUkwgZW5kaW5nIGluIGAvY29tZ3UvbWNwYCAoNDQzLCBubyB2aXNpYmxlIHBvcnQpLiBUaGUgTUNQIGFuZCBPQXV0aCBkaXNjb3ZlcnkgbW91bnRzIGFyZSBhZGRlZCB0b2dldGhlciBhZnRlciBuYXRpdmUgY29uc2VudC4gTm8gdGVybWluYWwgaXMgbmVlZGVkLiBFeGlzdGluZyB1bnJlbGF0ZWQgcHVibGljIHBhdGhzIHN0YXkgaW4gcGxhY2U7IENvbUd1IHdpbGwgbm90IHB1Ymxpc2ggYW4gZXhpc3RpbmcgcHJpdmF0ZSA0NDMgbGlzdGVuZXIgb3IgdGFrZSBvdmVyIGEgY29uZmxpY3Rpbmcgcm91dGUuCgoqKlVwZ3JhZGluZyBmcm9tIDo4NDQzIG9yIDoxMDAwMD8qKiBZb3VyIHNhdmVkIHNldHRpbmdzIGFyZSBub3Qgc2lsZW50bHkgY2hhbmdlZC4gSWYgYWxyZWFkeSBsaXN0ZW5pbmcsIFF1aXQgQ29tR3UgZnJvbSB0aGUgdHJheSBhbmQgcmVvcGVuLiBJbiBTZXR1cCwgc2VsZWN0ICoqVXNlIHN0YW5kYXJkIFVSTCAoNDQzKSoqIOKGkiAqKkNvbm5lY3QgR2VtaW5pKiouIFJldmlldyB5b3VyIGZvbGRlcnMgYW5kIHB1YmxpYyBlbmRwb2ludCwgdGhlbiBhcHByb3ZlIG9ubHkgaWYgeW91IHRydXN0IGFsbCBhcHBzIHNoYXJpbmcgdGhhdCBIVFRQUyBvcmlnaW4uIENvcHkgdGhlIG5ldyBNQ1AgVVJMLCBDbGllbnQgSUQgYW5kIENsaWVudCBTZWNyZXQgdG9nZXRoZXIuIFlvdXIgcHJpb3IgcGFpcmluZyBzdGF5cyBzZXBhcmF0ZS4gVXNlIHRoZSBvbmUtdGltZSBjb2RlIG9ubHkgb24gdGhlIENvbUd1IGFwcHJvdmFsIHBhZ2UuCgpLZWVwIENvbUd1IG9wZW4uIE5vcm1hbCBRdWl0IHJlbW92ZXMgdW5jaGFuZ2VkIG1vdW50cyBjcmVhdGVkIGJ5IHRoaXMgc2Vzc2lvbi4gQW4gaW50ZXJydXB0aW9uIG1heSBsZWF2ZSBhIHB1YmxpYyByb3V0ZTsgY2hlY2sgVGFpbHNjYWxlIGJlZm9yZSByZXVzaW5nIHRoZSBsb2NhbCBwb3J0LiBFeGlzdGluZyBwdWJsaWMgbWFwcGluZ3MgYXJlIG5vdCByZW1vdmVkLiBCYWNrIHVwIHlvdXIgcHJvZmlsZSBiZWZvcmUgdXBncmFkaW5nLgoKKipWZXJpZmljYXRpb24gbGltaXRzOioqIG5hdGl2ZSBXaW5kb3dzIGNvbnNlbnQsIGxpdmUgVGFpbHNjYWxlIEZ1bm5lbCwgdGhlIGludGVyYWN0aXZlIFVwZGF0ZSBidXR0b24gYW5kIEdlbWluaSBXZWIgd2VyZSBub3QgdmVyaWZpZWQuIExvY2FsIGNoZWNrcyBkbyBub3QgZXN0YWJsaXNoIHRoYXQgR29vZ2xlIHJlamVjdHMgbm9uc3RhbmRhcmQgcG9ydHMgb3IgYWNjZXB0cyB0aGlzIGNvbm5lY3Rpb24gb24geW91ciBuZXR3b3JrLgoKRGVza3RvcCBidWlsZHMgYXJlIHB1Ymxpc2hlci11bnNpZ25lZDsgbWFjT1MgYnVpbGRzIGFyZSB1bm5vdGFyaXplZC4gVmVyaWZ5IGRvd25sb2FkZWQgZmlsZXMgYWdhaW5zdCBgU0hBMjU2U1VNUy50eHRgLgoKLSBXaW5kb3dzOiBgQ29tR3UtU2V0dXAteDY0LmV4ZWAsIGBDb21HdS1TZXR1cC1hcm02NC5leGVgCi0gbWFjT1M6IGBDb21HdS1tYWNPUy1hcm02NC5kbWdgLCBgQ29tR3UtbWFjT1MtYXJtNjQuemlwYAotIExpbnV4OiBgQ29tR3UtTGludXgteDY0LkFwcEltYWdlYCwgYENvbUd1LUxpbnV4LXg2NC5kZWJgLCBgQ29tR3UtTGludXgtYXJtNjQuQXBwSW1hZ2VgLCBgQ29tR3UtTGludXgtYXJtNjQuZGViYAotIENMSTogYENvbUd1LUNMSS13aW5kb3dzLXg2NC56aXBgLCBgQ29tR3UtQ0xJLXdpbmRvd3MtYXJtNjQuemlwYCwgYENvbUd1LUNMSS1saW51eC14NjQudGFyLmd6YCwgYENvbUd1LUNMSS1saW51eC1hcm02NC50YXIuZ3pgCi0gSW5zdGFsbCBzY3JpcHRzOiBgaW5zdGFsbC5zaGAsIGBpbnN0YWxsLnBzMWAK'
+        run: &promotion |
+          # No checkout, action, dispatch, build, secret input, artifact execution or replacement.
+          # Only the publish job has write access. No mutation retries, even on transport errors.
+          import base64, hashlib, json, os, re, stat, subprocess, tempfile, time, zipfile
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+
+          REPO, OWNER, RID, UID = 'Tanaboonnnnn/Com-gu', 'Tanaboonnnnn', 1350683466, 160036858
+          COMMIT, TREE = '6c0ae78610b1c7d1994d4bbdca9d3d3000728445', '2da110fe3261317a98615a20872556b38e2a9e0b'
+          PARENT, MAIN = '5b79b5d4c063827a766b1979bb67a79f786d021f', '5c4eb5c08e4a97b8859ee6f05cf4105d65db7232'
+          RUN, QA, CANDIDATE = 49589820885, 'candidate/gemini-path-v4.1.2-qa', 'comgu-candidate-49589820885'
+          QUALIFIER, QUALIFIER_TREE, QUALIFIER_WORKFLOW = 'a67e4518376517ba103c919085d0047c04a377d0', '08159daa5da5766fb54386f0bd83c3068d5b4743', 452699916
+          PREVIOUS_QA, PREVIOUS_TREE = 'd423b41b1a7482b6989a62ac10606ae32aa16cf4', '1efb5aebfdfad2f5f4de1c3ac9f6555201534723'
+          QUALIFIER_MARKER, UPGRADE_STEP = '[stage-full-release-public-4.1.2-serial-once]', 'Update from pinned 4.1.1 using this exact 4.1.2 installer, then roll back'
+          QUALIFIER_FILES = {'.github/workflows/lean-candidate.yml', '.github/workflows/release.yml'}
+          BRANCH = 'ops/promote-v4.1.2-from-49589820885'
+          WORKFLOW = '.github/workflows/promote-v4.1.2-from-49589820885.yml'
+          TAG, TITLE, SUMS = 'v4.1.2', 'ComGu 4.1.2', 'SHA256SUMS.txt'
+          OLD, OLD_ID, OLD_COMMIT = 'v4.1.1', 483278219, '5b79b5d4c063827a766b1979bb67a79f786d021f'
+          OLD_FINGERPRINT = '7e56d38207f926e4a6f5c73950f68414038590712f24038e40c5ef214e427dd7'
+          NOTES = 'a3a6930ffcb6f32711babcf112a8510c4edcf26ef5f6daa05311e3c61900b819'
+          FILES = (
+              'ComGu-Setup-x64.exe', 'ComGu-Setup-arm64.exe', 'ComGu-macOS-arm64.dmg', 'ComGu-macOS-arm64.zip',
+              'ComGu-Linux-x64.AppImage', 'ComGu-Linux-x64.deb', 'ComGu-Linux-arm64.AppImage', 'ComGu-Linux-arm64.deb',
+              'ComGu-CLI-windows-x64.zip', 'ComGu-CLI-windows-arm64.zip', 'ComGu-CLI-linux-x64.tar.gz',
+              'ComGu-CLI-linux-arm64.tar.gz', 'install.sh', 'install.ps1')
+          # Pinned prior to this run. Never take IDs, filenames or approved hashes from a payload.
+          JOBS, ARTS, HASH, WINDOWS = [json.loads(os.environ[k]) for k in ('PIN_JOBS','PIN_ARTS','PIN_HASH','PIN_WINDOWS')]
+          ROOT = 'repos/'+REPO+'/'
+          UPLOAD = 'https://uploads.github.com/'+ROOT
+          RUN_API = 'actions/runs/'+str(RUN)
+          ENV = os.environ
+
+          def check(ok, why):
+              if not ok:
+                  raise SystemExit('STOP: '+why)
+
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def sha(file):
+              with file.open('rb') as src:
+                  return hashlib.file_digest(src,'sha256').hexdigest()
+
+          def pins():
+              check(set(HASH)==set(FILES)|{SUMS} and all(re.fullmatch('[a-f0-9]{64}',h) for h in HASH.values()), 'hash pins')
+              manifest = ''.join(HASH[n]+'  '+n+'\n' for n in FILES).encode('ascii')
+              check(digest(manifest)==HASH[SUMS], 'independent manifest mismatch')
+              check(set(WINDOWS)=={'x64','arm64'} and all(
+                  receipts==[HASH['ComGu-Setup-'+arch+'.exe']]*4 for arch,receipts in WINDOWS.items()),
+                  '3.3.12 upgrade, configured 4.1.1 upgrade, final installer or assembly SHA mismatch')
+              check(len(ARTS)==10 and len(JOBS)==10 and len({a[0] for a in ARTS.values()})==10 and
+                    all(0<size<2_500_000_000 and aid>0 and re.fullmatch('[a-f0-9]{64}',h)
+                        for aid,size,h in ARTS.values()), 'artifact pins')
+              return manifest
+
+          def request(path, *args, method='GET', output=None):
+              write = method!='GET'
+              check(not write or ENV['GITHUB_JOB']=='publish', 'read job cannot write')
+              endpoint = path if path.startswith(UPLOAD) else ROOT+path
+              for attempt in range(1 if write else 3):
+                  if output is not None:
+                      output.seek(0)
+                      output.truncate()
+                  try:
+                      r=subprocess.run(['gh','api',endpoint,'--method',method,*args],stdin=subprocess.DEVNULL,
+                          stdout=output or subprocess.PIPE,stderr=subprocess.PIPE,timeout=420 if output else 240)
+                      if r.returncode==0:
+                          return None if output else json.loads(r.stdout)
+                      m=re.search(rb'HTTP (\d{3})\b', r.stderr)
+                      status=int(m[1]) if m else 0
+                  except subprocess.TimeoutExpired:
+                      status=408
+                  if write or status not in (408,500,502,503,504) or attempt==2:
+                      raise SystemExit(f'STOP: {method} failed (HTTP {status or "unknown"}); check state read-only, never retry a write or extend permissions')
+                  time.sleep(2**attempt)
+
+          def post(path, body, method='POST'):
+              with tempfile.NamedTemporaryFile() as f:
+                  f.write(json.dumps(body).encode())
+                  f.flush()
+                  return request(path,'--input',f.name,'-H','Content-Type: application/json',method=method)
+
+          def ref(name, expected):
+              r=request('git/ref/'+name)
+              check(r['ref']=='refs/'+name and r['object']['type']=='commit' and r['object']['sha']==expected, 'ref mismatch: '+name)
+
+          def source(path):
+              r=request('contents/'+path+'?ref='+COMMIT)
+              check(r['path']==path and r['type']=='file' and r['encoding']=='base64', 'unexpected source file')
+              data=base64.b64decode(r['content'])
+              check(len(data)==r['size'], 'source length')
+              return data
+
+          def metadata():
+              lock=json.loads(source('package-lock.json'))
+              versions=[json.loads(source(path))['version'] for path in ('package.json','packages/comgu-cli/package.json')]
+              versions += [lock['version'], lock['packages']['']['version'],
+                re.search(r"APP_VERSION = '([^']+)'",source('src/main/version.ts').decode())[1],
+                re.search(r'^## \[([^\]]+)\]',source('CHANGELOG.md').decode(),re.M)[1]]
+              check(all('v'+version==TAG for version in versions), 'inconsistent release metadata')
+              check(all(digest(source(n))==HASH[n] for n in ('install.sh','install.ps1')), 'install script provenance')
+              notes=base64.b64decode(ENV['PIN_NOTES'],validate=True)
+              check(digest(notes)==NOTES and notes.startswith(b'## 4.1.2\n\n') and b'**Verification limits:**' in notes and
+                    all(term in notes for term in (b'native Windows consent',b'live Tailscale Funnel',b'Gemini Web',b'were not verified')),
+                    'reviewed notes or verification caveat changed')
+              return notes.decode('utf-8')
+
+          def boundary():
+              e=json.loads(Path(ENV['GITHUB_EVENT_PATH']).read_text())
+              head=ENV['GITHUB_SHA']
+              check(ENV['GITHUB_JOB'] in ('verify','publish') and ENV['GITHUB_RUN_ATTEMPT']=='1' and
+                    ENV['GITHUB_EVENT_NAME']=='push' and ENV['GITHUB_REPOSITORY']==REPO and
+                    ENV['GITHUB_ACTOR']==ENV['GITHUB_TRIGGERING_ACTOR']==OWNER and e['sender']['id']==UID and
+                    e['repository']['id']==RID and e['repository']['full_name']==REPO, 'unapproved event or owner')
+              check(ENV['GITHUB_REF']==e['ref']=='refs/heads/'+BRANCH and
+                    all(e[k] is False for k in ('forced','deleted','created')) and e['before']==COMMIT and
+                    e['after']==e['head_commit']['id']==head and [p['id'] for p in e['commits']]==[head], 'push range')
+              delta=request('commits/'+head)
+              check(delta['sha']==head and [p['sha'] for p in delta['parents']]==[COMMIT] and
+                    [(f['filename'],f['status']) for f in delta['files']]==[(WORKFLOW,'added')], 'unexpected promotion delta')
+              ref('heads/'+BRANCH,head)
+              ref('heads/'+QA,QUALIFIER)
+              ref('heads/main',MAIN)
+              src=request('git/commits/'+COMMIT)
+              check(src['sha']==COMMIT and src['tree']['sha']==TREE and [p['sha'] for p in src['parents']]==[PARENT],
+                    'qualification tree or parent changed')
+
+              # Both overlays are restricted to the same two reviewed CI files.
+              prev=request('git/commits/'+PREVIOUS_QA)
+              delta=request('commits/'+PREVIOUS_QA)
+              fs=delta['files']
+              check(prev['sha']==delta['sha']==PREVIOUS_QA and prev['tree']['sha']==PREVIOUS_TREE and
+                    [p['sha'] for p in prev['parents']]==[COMMIT] and [p['sha'] for p in delta['parents']]==[COMMIT] and
+                    len(fs)==len(QUALIFIER_FILES) and {f['filename'] for f in fs}==QUALIFIER_FILES and
+                    all(f['status']=='modified' for f in fs), 'wrong baseline QA overlay')
+
+          def qualify():
+              overlay=request('commits/'+QUALIFIER)
+              raw=request('git/commits/'+QUALIFIER)
+              files=overlay['files']
+              check(overlay['sha']==raw['sha']==QUALIFIER and raw['tree']['sha']==QUALIFIER_TREE and
+                    [p['sha'] for p in overlay['parents']]==[PREVIOUS_QA] and [p['sha'] for p in raw['parents']]==[PREVIOUS_QA] and
+                    len(files)==len(QUALIFIER_FILES) and {f['filename'] for f in files}==QUALIFIER_FILES and
+                    all(f['status']=='modified' for f in files) and QUALIFIER_MARKER in raw['message'], 'wrong CI-only overlay')
+              run=request(RUN_API)
+              check(run['id']==RUN and run['run_attempt']==1 and run['workflow_id']==QUALIFIER_WORKFLOW and
+                    run['status']=='completed' and run['conclusion']=='success' and run['event']=='push' and
+                    run['head_branch']==QA and run['head_sha']==QUALIFIER and run['path']=='.github/workflows/lean-candidate.yml' and
+                    run['repository']['id']==run['head_repository']['id']==RID and run['actor']['id']==run['triggering_actor']['id']==UID and
+                    [(w['sha'],w['path']) for w in run['referenced_workflows']]==[(QUALIFIER,REPO+'/.github/workflows/release.yml@'+QUALIFIER)],
+                    'wrong or unsuccessful qualification')
+              jobs=request(RUN_API+'/jobs?per_page=100')
+              check(jobs['total_count']==len(jobs['jobs'])==len(JOBS) and {j['name'] for j in jobs['jobs']}==set(JOBS),
+                    'native jobs missing or duplicated')
+              for j in jobs['jobs']:
+                  name=j['name']
+                  check(j['run_id']==RUN and j['run_attempt']==1 and j['head_sha']==QUALIFIER and
+                        j['status']=='completed' and j['conclusion']=='success' and [j['id'],j['labels']]==JOBS[name],
+                        'native job identity or result changed')
+                  steps={s['name']:s['conclusion'] for s in j['steps']}
+                  check(len(steps)==len(j['steps']) and set(steps.values())<={'success','skipped'}, 'unexpected step status')
+                  if name.endswith('Assemble release candidate'):
+                      required=['Verify same-job Windows installer receipts','Create SHA-256 checksums','Upload release candidate']
+                  elif 'Package CLI ' in name:
+                      required=['Verify CLI packaging contract','Prove native runner target','Build CLI artifact',
+                                'Smoke CLI owner and admin channel','Smoke professional CLI installer channel','Upload CLI artifact']
+                  else:
+                      required=['Verify','Exercise isolated Gemini pairing and recovery fixtures','Exercise isolated Gemini 443 path and conflict fixtures','Prove native runner target',
+                                'Package','Smoke packaged runtime natively','Upload package artifacts']
+                      if 'Package Windows ' in name:
+                          required+=['Prepare Windows command confinement runner',"Record this job's Windows installer SHA-256",
+                              'Windows packaged GPT shell and scoped Gemini OAuth (local fixtures)','Windows packaged Core with local 443 path OAuth, restart and revocation',
+                              'Pinned installer integrity and downgrade negative checks',
+                              'In-place Windows update from pinned 3.3.12 artifact and rollback snapshot',
+                              UPGRADE_STEP,
+                              'Rehash the same-job Windows installer for full release qualification']
+                          check(steps['Stage exact tested Windows installer and receipt (manual QA only)']==
+                                steps['Retain verified Windows installer for 24-hour QA (NOT A RELEASE)']=='skipped', 'extra Windows staging')
+                      elif 'macOS' in name:
+                          required+=['Audit packaged macOS bundle metadata and Mach-O payloads',
+                              'Verify generated macOS archives','Launch packaged macOS app normally']
+                      else:
+                          required+=['Install generated DEB on target distro','Launch installed DEB normally under Xvfb',
+                              'Execute generated static-runtime AppImage']
+                  required+=['Verify 4.1.2 staging source']
+                  check(all(steps.get(n)=='success' for n in required), 'native gate missing, failed or skipped')
+              records=request(RUN_API+'/artifacts?per_page=100')
+              check(records['total_count']==len(records['artifacts'])==10 and
+                    {a['name'] for a in records['artifacts']}==set(ARTS),'artifact scope mismatch')
+              for a in records['artifacts']:
+                  w=a['workflow_run']
+                  aid,size,h=ARTS[a['name']]
+                  created,expiry=(datetime.fromisoformat(a[k]) for k in ('created_at','expires_at'))
+                  check(not a['expired'] and 0<(expiry-created).total_seconds()<=timedelta(days=1).total_seconds() and
+                        expiry>datetime.now(timezone.utc) and w['id']==RUN and w['repository_id']==w['head_repository_id']==RID and
+                        w['head_branch']==QA and w['head_sha']==QUALIFIER and a['id']==aid and a['size_in_bytes']==size and
+                        a['digest']=='sha256:'+h,'expired, replaced or unpinned artifact')
+
+          def download(name, directory):
+              aid,size,h=ARTS[name]
+              archive=directory/(name+'.zip')
+              with archive.open('xb') as out:
+                  request('actions/artifacts/'+str(aid)+'/zip',output=out)
+              check(archive.stat().st_size==size and sha(archive)==h,'artifact ZIP SHA or length')
+              return archive
+
+          def contents(z, names):
+              entries=z.infolist()
+              check(len(entries)==len(names) and set(z.namelist())==set(names) and
+                    sum(m.file_size for m in entries)<2_500_000_000,'ZIP scope, duplicate or size')
+              for m in entries:
+                  check(m.orig_filename==m.filename and not m.is_dir() and not (m.external_attr & 16) and
+                        stat.S_IFMT(m.external_attr>>16) in (0,stat.S_IFREG) and not m.flag_bits & 1 and
+                        0<m.file_size<=512*1024*1024 and 0<m.compress_size and
+                        m.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED),'invalid ZIP member')
+
+          def stage(directory, manifest):
+              sizes={}
+              with zipfile.ZipFile(download(CANDIDATE,directory)) as z:
+                  contents(z,HASH)
+                  check(z.getinfo(SUMS).file_size==len(manifest) and z.read(SUMS)==manifest,'manifest differs from 14 pinned lines')
+                  for name,h in HASH.items():
+                      path=directory/name
+                      with z.open(name) as src, path.open('xb') as out:
+                          while block:=src.read(1024*1024):
+                              out.write(block)
+                      sizes[name]=path.stat().st_size
+                      check(sizes[name]==z.getinfo(name).file_size and sha(path)==h,'member hash or size changed: '+name)
+                      print('Verified',name,h,sizes[name],flush=True)
+              # Cross-check the two original qualified package ZIPs, never attach their receipts.
+              for arch in ('x64','arm64'):
+                  exe='ComGu-Setup-'+arch+'.exe'
+                  receipt='comgu-verified-windows-'+arch+'.sha256'
+                  with zipfile.ZipFile(download('package-windows-'+arch,directory)) as z:
+                      contents(z,[exe,receipt])
+                      line=(HASH[exe]+'  '+exe+'\n').encode('ascii')
+                      check(z.getinfo(receipt).file_size==len(line) and z.read(receipt)==line and
+                            z.getinfo(exe).file_size==sizes[exe],'Windows receipt or size differs')
+                      with z.open(exe) as src:
+                          check(hashlib.file_digest(src,'sha256').hexdigest()==HASH[exe], 'Windows package differs')
+              return sizes
+
+          def check_old(latest=True):
+              ref('tags/'+OLD,OLD_COMMIT)
+              old=request('releases/tags/'+OLD)
+              check(old['id']==OLD_ID and old['tag_name']==OLD and old['target_commitish']==OLD_COMMIT and
+                    old['draft'] is old['prerelease'] is False and len(old['assets'])==15,'previous stable identity changed')
+              fingerprint=sorted([a['id'],a['name'],a['size'],a['digest'],a['state']] for a in old['assets'])
+              check(digest(json.dumps(fingerprint,separators=(',',':')).encode())==OLD_FINGERPRINT,'previous stable assets changed')
+              if latest:
+                  check(request('releases/latest')['id']==OLD_ID,'Latest changed')
+
+          def unique(rid=None, tagged=False):
+              check(all(request('git/matching-refs/tags/'+alias)==[] for alias in (TAG.upper(),TAG[1:])), 'conflicting tag alias')
+              tags=request('git/matching-refs/tags/'+TAG)
+              if tagged:
+                  check(len(tags)==1 and tags[0]['ref']=='refs/tags/'+TAG,'unexpected tag set')
+                  ref('tags/'+TAG,COMMIT)
+              else:
+                  check(tags==[],'tag already present')
+              pages=request('releases?per_page=100','--paginate','--slurp')
+              check(pages and all(isinstance(page,list) for page in pages),'release list incomplete')
+              hits=[r['id'] for page in pages for r in page if r['draft'] or r['tag_name'].lower() in (TAG,TAG[1:])]
+              check(hits==([] if rid is None else [rid]),'other draft or colliding release')
+
+          def preflight():
+              boundary()
+              qualify()
+              check_old()
+              unique()
+
+          def asset(a, name, sizes, ids):
+              check(a['name']==name and a['state']=='uploaded' and a['digest']=='sha256:'+HASH[name] and
+                    a['size']==sizes[name] and a['uploader']['id']==41898282 and
+                    type(a['id']) is int and a['id']>0 and a['id']==ids[name],'asset receipt differs: '+name)
+
+          def verify(r, rid, notes, sizes, ids, draft=True):
+              check(r['id']==rid and r['author']['id']==41898282 and r['tag_name']==TAG and r['target_commitish']==COMMIT and
+                    r['draft'] is draft and r['prerelease'] is False and r['name']==TITLE and
+                    r['body']==notes and digest(r['body'].encode('utf-8'))==NOTES,'unexpected release or notes')
+              check(len(r['assets'])==len(ids)==len(set(ids.values())) and {a['name'] for a in r['assets']}==set(ids),
+                    'release asset set differs')
+              for a in r['assets']:
+                  asset(a,a['name'],sizes,ids)
+
+          def publish(directory, notes, sizes):
+              check(ENV['GITHUB_JOB']=='publish' and set(sizes)==set(HASH),'not a sealed candidate')
+              preflight()
+              print('Creating an empty draft only; STOP on refusal, no early tag or alternate token.',flush=True)
+              draft=post('releases',dict(tag_name=TAG,target_commitish=COMMIT,draft=True,prerelease=False,
+                                         name=TITLE,body=notes,generate_release_notes=False))
+              rid=draft['id']
+              check(type(rid) is int and rid>0 and rid!=OLD_ID, 'unexpected draft ID')
+              print('Draft ID:',rid,flush=True)
+              endpoint='releases/'+str(rid)
+              url=UPLOAD+endpoint+'/assets'
+              ids={}
+              check(draft['upload_url']==url+'{?name,label}','unexpected upload target')
+              verify(draft,rid,notes,sizes,ids)
+              verify(request(endpoint),rid,notes,sizes,ids)
+              unique(rid)
+              for name in sorted(HASH):
+                  path=directory/name
+                  check(path.stat().st_size==sizes[name] and sha(path)==HASH[name], 'staged bytes changed: '+name)
+                  receipt=request(url+'?name='+name,'--input',str(path),'-H','Content-Type: application/octet-stream',
+                                  '-H','Content-Length: '+str(sizes[name]),method='POST')
+                  ids[name]=receipt['id']
+                  asset(receipt,name,sizes,ids)
+                  verify(request(endpoint),rid,notes,sizes,ids)
+                  print('Verified draft asset ID:',ids[name],name,flush=True)
+              check(set(ids)==set(HASH) and len(ids)==15,'incomplete draft')
+              boundary()
+              qualify()
+              check_old()
+              unique(rid)
+              verify(request(endpoint),rid,notes,sizes,ids)
+              print('Verified draft + 15 asset IDs and digests. Creating the exact lightweight tag once.',flush=True)
+              tag=post('git/refs',{'ref':'refs/tags/'+TAG,'sha':COMMIT})
+              check(tag['ref']=='refs/tags/'+TAG and tag['object']['type']=='commit' and
+                    tag['object']['sha']==COMMIT,'tag did not match; inspect only')
+              check_old()
+              unique(rid,True)
+              verify(request(endpoint),rid,notes,sizes,ids)
+              result=post(endpoint,{'draft':False,'make_latest':'true'},'PATCH')
+              verify(result,rid,notes,sizes,ids,False)
+              unique(rid,True)
+              for view in (endpoint,'releases/tags/'+TAG,'releases/latest'):
+                  verify(request(view),rid,notes,sizes,ids,False)
+              check_old(False)
+              print('Published and verified: https://github.com/'+REPO+'/releases/tag/'+TAG,flush=True)
+
+          def main():
+              manifest=pins()
+              preflight()
+              notes=metadata()
+              with tempfile.TemporaryDirectory(prefix='comgu-sealed-') as temp:
+                  directory=Path(temp)
+                  sizes=stage(directory,manifest)
+                  print('VERIFIED',COMMIT,TREE,ARTS[CANDIDATE],HASH[SUMS],len(sizes),'assets',flush=True)
+                  if ENV['GITHUB_JOB']=='publish':
+                      publish(directory,notes,sizes)
+
+          if __name__=='__main__':
+              try:
+                  main()
+              except Exception as exc:
+                  raise SystemExit('STOP: '+type(exc).__name__+'; inspect state read-only') from None
+  publish:
+    name: Verify again, attach draft, verify and publish GitHub only
+    needs: verify
+    if: *approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 33
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Upload verified draft and promote once
+        shell: python3 -I -B {0}
+        env: *reviewed
+        run: *promotion
