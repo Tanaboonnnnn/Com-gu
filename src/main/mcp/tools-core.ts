@@ -470,7 +470,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           const resolved = await resolveIn(effectiveRootsForCall(ctx), path);
           try {
             const image = await viewImage(resolved.real, null, undefined, resolved.virtual);
-            logInfo(`tool view_image ${resolved.virtual} (${formatBytes(image.bytes)})`);
+            logInfo(`tool view_image (${formatBytes(image.bytes)})`);
             return {
               content: [{ type: 'image' as const, data: image.base64, mimeType: image.mimeType }]
             };
@@ -842,6 +842,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               displayCwd: dir.virtual,
               env: execChildEnvironment(),
               tty: input.tty ?? DEFAULT_TTY,
+              observeProcess: currentCall()?.deviceActivity?.observeProcess,
               ...(commandSandbox ? { sandbox: commandSandbox } : {})
             });
             // Which chat may later write to this session id. Codex gets this for free from a
@@ -904,7 +905,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               benignExit: benign
             });
             noteDetail(commandDetail.replace(/\s+/g, ' ').slice(0, 120));
-            logInfo(`tool exec_command ${shell.shellType} -> ${output.processId ?? `exit ${output.exitCode ?? 'unknown'}`}`);
+            logInfo(`tool exec_command ${shell.shellType} -> ${output.processId !== null ? 'yielded' : `exit ${output.exitCode ?? 'unknown'}`}`);
             // `benign` was previously spent only on the error count, leaving the model to read
             // `Process exited with code 1` under an empty body and re-run a search that had
             // already answered. It is the same classification, now also said out loud.
@@ -1028,7 +1029,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               timedOut: false,
               durationMs: output.wallTimeMs
             });
-            logInfo(`tool write_stdin ${input.session_id} (${(input.chars ?? '').length} chars)`);
+            logInfo(input.chars ? 'tool write_stdin input request returned' : 'tool write_stdin poll returned');
             return {
               content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
               structuredContent: execCommandStructuredOutput(output)
@@ -1768,6 +1769,8 @@ async function commitResolvedPatch(
     }
   }
 
+  const receipt = currentCall()?.deviceActivity;
+  receipt?.workStarted();
   const execution = await executeApplyPatch({
     patch: effectiveArgs.patch,
     cwd: effectiveBase.real,
@@ -1794,6 +1797,7 @@ async function commitResolvedPatch(
     DEFAULT_TRUNCATION_POLICY
   );
 
+  if (execution.delta.exact) receipt?.confirmWrites(execution.delta.changes.length);
   noteChanges(patchFileChanges(execution.delta, resolution.virtualPaths));
   logInfo(`tool apply_patch (${execution.delta.changes.length} file(s), exit ${execution.exitCode})`);
   return {
@@ -2136,7 +2140,7 @@ async function readOne(
     // The enclosing read call still has a 512 KiB aggregate wire budget, and the base64
     // representation—not merely the smaller compressed file—is what consumes it.
     const image = await viewImage(resolved.real, null, undefined, resolved.virtual);
-    logInfo(`tool read image ${resolved.virtual} (${formatBytes(image.bytes)})`);
+    logInfo(`tool read image (${formatBytes(image.bytes)})`);
     const text = `--- ${resolved.virtual} — ${formatBytes(image.bytes)} ${image.mimeType} ---`;
     const responseBytes = Buffer.byteLength(text, 'utf8') + image.base64.length;
     if (responseBytes > options.aggregateBytes) {

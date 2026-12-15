@@ -736,3 +736,34 @@ describe('renderer pushes after the window is gone', () => {
     expect(touchedWebContents).toBe(false);
   });
 });
+
+it('requires the trusted main frame and only route fields for a shared-root draft', async () => {
+  const mainFrame = {};
+  const webContents = { send: vi.fn(), mainFrame };
+  currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+  const event = { sender: webContents, senderFrame: mainFrame };
+  registerIpc(() => currentWindow as any);
+  const request = handlers.get('gemini-candidate:connect-draft')!;
+  const route = { selectedRoot: 'repo', issuer: 'https://pc.tailnet.ts.net/comgu', port: 43828 };
+  const result = { mcpUrl: route.issuer + '/mcp', workspaceLabel: 'repo',
+    setup: { state: 'ready' as const, configPath: 'fixture/gemini-route.json', root: route.selectedRoot,
+      issuer: route.issuer, port: route.port, listening: true } };
+  const connectDraft = vi.fn().mockResolvedValue(result);
+  const begin = vi.fn();
+  setGeminiCandidateSetup({ status: vi.fn(), begin, connectDraft });
+  try {
+    for (const bad of [{ ...event, senderFrame: {} }, { ...event, sender: {} }])
+      await expect(request(bad, route)).resolves.toMatchObject({ ok: false });
+    for (const bad of [undefined, null, { ...route, trusted: true }, { ...route, reservationRequired: true },
+      { ...route, issuer: 'https://pc.tailnet.ts.net:8443' }, { ...route, port: 443 }, { ...route, selectedRoot: '../repo' }])
+      await expect(request(event, bad)).resolves.toEqual({ ok: false, error: 'GEMINI_ROUTE_INVALID' });
+    expect(connectDraft).not.toHaveBeenCalled();
+    await expect(request(event, route)).resolves.toEqual({ ok: true, data: result });
+    expect(connectDraft).toHaveBeenCalledExactlyOnceWith(route);
+    expect(begin).not.toHaveBeenCalled();
+    connectDraft.mockRejectedValueOnce(new Error('Gemini connection was not approved'));
+    await expect(request(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_CANCELLED' });
+    connectDraft.mockRejectedValueOnce(new Error('synthetic private data'));
+    await expect(request(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+  } finally { setGeminiCandidateSetup(null); }
+});

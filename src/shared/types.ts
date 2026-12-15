@@ -119,12 +119,20 @@ export interface GeminiRouteInput {
   port: number;
 }
 
+// These labels identify the first cause found by the read-only check, not raw Serve data.
+export type GeminiRouteReason = 'foreground-443' | 'other-host-443' | 'incompatible-443' | 'private-443' |
+  'root-fallback' | 'ambiguous-mount' | 'namespace-conflict' | 'partial-namespace' |
+  'local-port-reserved' | 'unsupported-config' | 'funnel-policy';
+
 export interface GeminiRouteCheck {
   state: 'available' | 'mapped' | 'conflict' | 'not-installed' | 'not-running' |
     'wrong-host' | 'port-busy' | 'invalid' | 'unavailable';
+  reason?: GeminiRouteReason;
   issuer?: string;
   /** An exact match owned by a foreground process, not a persistent mapping. */
   foreground?: true;
+  /** Advisory only. Main must attest and bind a same-origin reservation before writing. */
+  reservationRequired?: true;
 }
 
 export interface GeminiSetupStatus {
@@ -409,8 +417,32 @@ export interface Diagnosis {
   summary: string;
 }
 
+/** A local display receipt, intentionally incapable of carrying argv, paths, I/O or handles. */
+export interface DeviceAction {
+  id: number;
+  source: 'core' | 'desktop' | 'gemini';
+  action: 'exec_command' | 'write_stdin' | 'apply_patch' | 'files_patch_v1' | 'read' | 'find' | 'view_image' | 'observe' | 'computer';
+  phase: 'launch_unconfirmed' | 'running' | 'exited' | 'completed' | 'not_started' | 'failed' | 'unknown';
+  actor?: string;
+  requested?: string;
+  batchSize?: number;
+  shell?: 'zsh' | 'bash' | 'powershell' | 'sh' | 'cmd';
+  launcher?: 'shell' | 'sandbox';
+  startedAt?: number;
+  elapsedMs?: number;
+  exitCode?: number;
+  signal?: string | number;
+  /** Only the patch implementation can supply a positive observed count. Omitted is unknown. */
+  changedFiles?: number;
+}
+
+export const ACTIVITY_LIMIT = 500;
+
 export interface LogEntry {
   time: number;
+  /** Monotonic within this main process, to merge a snapshot with concurrent live entries. */
+  sequence?: number;
+  deviceAction?: DeviceAction;
   level: 'info' | 'warn' | 'error';
   message: string;
   /** Agent that caused this line, in multi-agent mode only. Absent otherwise. */

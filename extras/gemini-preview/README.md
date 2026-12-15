@@ -60,8 +60,16 @@ and `/.well-known/oauth-authorization-server/comgu`. Only approve if you trust
 the other apps on this origin. Tailscale must permit Funnel and HTTPS on 443.
 After confirmation and local bind, ComGu uses the Tailscale Windows service
 to add the three mounts in one conditional update to a free or already-public
-port. Private Serve, foreground 443, unrelated root apps, overlapping routes
-and an unavailable protected service are not replaced or bypassed. On normal
+port. Private Serve, foreground 443, overlapping routes and an unavailable
+protected service are not replaced or bypassed. An existing public app
+mounted at `/` can coexist only if it points to plain local IPv4 HTTP, the
+current route is eligible, and you explicitly confirm controlling and
+trusting every app, script and service worker on that HTTPS origin.
+Confirm all three named paths and their subpaths are unused; a path does
+not isolate web origins. Choose Connect Gemini for that check rather than
+saving first. Cancel keeps the saved settings and prior pairing. The setup
+is saved only after local route checks and pairing preparation; the browser's
+OAuth approval still needs to finish. On normal
 Quit, ComGu removes only unchanged mounts that it created. An interrupted
 session can leave a public mapping; verify Tailscale before reusing its local
 port for anything else. ComGu does not remove pre-existing mappings.
@@ -74,7 +82,9 @@ ComGu running; there is no separate terminal. A timeout or policy error
 does not authorize replacing another service. Check Tailscale sign-in,
 HTTPS and Funnel permissions, then retry in Setup.
 
-An exact persistent public mapping is reused without changing it. If a
+An exact persistent public mapping can be reused without changing it,
+except on the opt-in root route, where pre-existing ComGu mounts are not
+adopted. If a
 foreground Funnel is already running, ComGu does not stop or adopt it.
 If it is your own temporary command from an earlier version, stop only
 that command once and select **Connect Gemini** again. The managed session

@@ -135,7 +135,7 @@ it('blocks private, partial, ambiguous and conflicting path claims before writin
     ...['/comgu', '/comgu/', '/comgu/extra', '/.well-known', '/.well-known/oauth-protected-resource/comgu',
       '/.well-known/oauth-authorization-server/comgu/', '/.well-known/oauth-authorization-server/comgu/child',
       '//comgu', '/foo/../comgu', '/%63omgu'].map(mount => config({ ...siblings, [mount]: siblings['/creative-mcp'] })),
-    config({ '/': { Proxy: 'http://127.0.0.1:5000' } }),
+    config({ '/': { Proxy: 'http://127.0.0.1:5000/not-a-simple-root' } }),
     config({ '/': { Proxy: 'http://127.0.0.1:5000/dir/../_hub' } }),
     config({ '/': { Proxy: 'http://127.0.0.1:99999/_hub' } }),
     config({ '/another': own['/comgu'] }), config({ '/comgu': own['/comgu'] }),
@@ -199,6 +199,16 @@ it('preserves grants and the old pairing, binds before publishing, rechecks and 
       (candidate, valid) => openGeminiPath(candidate, valid, client));
     const setup = open();
     expect(await setup.status()).toMatchObject({ issuer: prior.issuer, state: 'ready' });
+    const private443 = { ...config(), AllowFunnel: {} };
+    client.set(private443);
+    expect(await setup.checkRoute({ ...route, issuer: '' })).toEqual({ state: 'conflict', reason: 'private-443', issuer });
+    expect(await readFile(file, 'utf8')).toBe(JSON.stringify(prior));
+    expect(client.get()).toEqual(private443);
+    expect(client.write).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
+    client.set(config());
     expect(await setup.saveRoute(route)).toMatchObject({ issuer, port: 43828, state: 'ready' });
     approve.mockResolvedValueOnce(false);
     await expect(setup.begin()).rejects.toThrow();
@@ -220,4 +230,42 @@ it('preserves grants and the old pairing, binds before publishing, rechecks and 
     expect(start).toHaveBeenCalledOnce();
     await inherited.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each([
+  ['foreground-443', 'conflict', { ...config(), Foreground: { active: { TCP: { '443': { HTTPS: true } } } } }],
+  ['other-host-443', 'conflict', { ...config(), AllowFunnel: { [host]: true, 'different.fixture.ts.net:443': false } }],
+  ['incompatible-443', 'conflict', { ...config(), TCP: { '443': { TCPForward: '127.0.0.1:23333' } } }],
+  ['private-443', 'conflict', { ...config(), AllowFunnel: {} }],
+  ['root-fallback', 'conflict', config({ ...siblings, '/': { Proxy: 'http://127.0.0.1:33333/fixture-private' } })],
+  ['ambiguous-mount', 'conflict', config({ ...siblings, '/bad/%66ixture': siblings['/creative-mcp'] })],
+  ['namespace-conflict', 'conflict', config({ ...siblings, '/comgu': siblings['/creative-mcp'] })],
+  ['partial-namespace', 'conflict', config({ ...siblings, '/comgu': own['/comgu'] })],
+  ['local-port-reserved', 'conflict', config({ ...siblings, '/other': own['/comgu'] })],
+  ['unsupported-config', 'unavailable', { ...config(), Services: { 'svc:fixture-private': {} } }]
+] as const)('diagnostic Check classifies %s without disclosure or a write', async (reason, state, raw) => {
+  const initial = JSON.stringify(raw);
+  const result = await check(raw, { ...route, issuer: '' });
+  expect(result).toEqual({ state, reason, issuer });
+  expect(JSON.stringify(result)).not.toMatch(/fixture-private|different\.fixture|127\.0\.0\.1|33333/);
+  const client = daemon(raw);
+  await expect(openGeminiPath(route, () => true, client)).rejects.toThrow('GEMINI_ROUTE_NOT_READY');
+  expect(client.write).not.toHaveBeenCalled();
+  expect(JSON.stringify(client.get())).toBe(initial);
+});
+
+it('diagnostic Check distinguishes missing Funnel policy from an occupied listener without extra probes', async () => {
+  const main = { BackendState: 'Running', Self: { DNSName: name, CapMap: {
+    https: null, funnel: null, 'https://tailscale.com/cap/funnel-ports?ports=443': null
+  } } };
+  const read = vi.fn(async key => key === 'self' ? JSON.stringify(main) : key === 'serve'
+    ? JSON.stringify(config()) : 'TCP 127.0.0.1:43828 0.0.0.0:0 LISTENING');
+  expect(await inspectGeminiRoute({ ...route, issuer: '' }, false, read)).toEqual({ state: 'port-busy', issuer });
+  expect(read.mock.calls).toEqual([['self'], ['serve'], ['ports']]);
+  read.mockClear();
+  Reflect.deleteProperty(main.Self.CapMap, 'funnel');
+  expect(await inspectGeminiRoute({ ...route, issuer: '' }, false, read)).toEqual({
+    state: 'unavailable', reason: 'funnel-policy', issuer
+  });
+  expect(read.mock.calls).toEqual([['self'], ['serve']]);
 });

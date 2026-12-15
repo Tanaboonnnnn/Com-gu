@@ -9,6 +9,7 @@ import { resolvePath } from '../sandbox.js';
 import { adaptNewlines, preferredNewline } from '../text-match.js';
 import { effectiveRootsForCall, fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { claimPatchPaths } from './patch-claims.js';
+import { currentCall } from './call-context.js';
 
 const tool = 'files_patch_v1';
 const patchLimit = 32 * 1024;
@@ -122,6 +123,8 @@ export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void
           current.ctimeNs !== entry.ctimeNs || current.mtimeNs !== entry.mtimeNs) return conflict();
       try { grant.assertStillEnabled(tool); }
       catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+      const receipt = currentCall()?.deviceActivity;
+      receipt?.workStarted();
       try {
         await write(file, after);
       } catch {
@@ -135,6 +138,7 @@ export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void
       if (!verified?.equals(after) || !final || final.dev !== opened.dev || final.ino !== opened.ino || final.nlink !== 1n) {
         return fail('PATCH_UNCONFIRMED: read the file before trying again.');
       }
+      receipt?.confirmWrites(1);
       const result = { status: 'updated', path: relative, sha256: digest(after) };
       return { ...ok(JSON.stringify(result)), structuredContent: result };
     } finally {

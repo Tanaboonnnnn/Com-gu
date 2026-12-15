@@ -17,6 +17,7 @@ import { geminiMode } from '../shared/gemini-roots.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
 import type { AppState, Capability, GeminiSetupStatus, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
 import {
+  ACTIVITY_LIMIT,
   CAPABILITY_DETAILS,
   CAPABILITY_LABELS,
   CAPABILITY_TOOLS,
@@ -27,6 +28,7 @@ import { t, type Locale, type MessageKey } from '../shared/i18n/index.js';
 import { $, el, icon, run, toast, type IpcFailure } from './dom.js';
 import { applyStaticTranslations } from './i18n.js';
 import { createGeminiRouteEditor } from './gemini-route-editor.js';
+import { paintDeviceReceipt, runningReceipt } from './device-activity.js';
 
 declare global {
   interface Window {
@@ -727,6 +729,7 @@ function apply(next: AppState): void {
   // placeholders; doing this at the end used to turn Connected back into Not connected and
   // Disconnect back into Connect on every state push.
   applyStaticTranslations(document, locale);
+  if (locale !== (previousState?.config.ui.locale ?? 'en')) repaintDeviceRows();
   syncGeminiSetup(next);
   $('themeIcon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
   $('themeBtn').title = dark ? tr('setup.switchLight') : tr('setup.switchDark');
@@ -1200,6 +1203,43 @@ function logRow(entry: LogEntry): HTMLElement {
 }
 
 const FEEDS = ['homeFeed', 'fullFeed'];
+const deviceRows = new Map<number, { entry: LogEntry; view: HTMLElement }>();
+let logFilter: 'device' | 'all' | 'bad' = 'device';
+
+function paintDevicePanel(): void {
+  $('activityDeviceEmpty').hidden = logFilter !== 'device' || deviceRows.size > 0;
+  $('activityDeviceScope').hidden = logFilter !== 'device';
+  const count = $('activeDeviceRows').childElementCount;
+  $('activityRunning').hidden = logFilter === 'bad' || count === 0;
+  const liveLabel = tr('activity.activeCount', { count });
+  if ($('activityRunningTitle').textContent !== liveLabel) $('activityRunningTitle').textContent = liveLabel;
+}
+
+function repaintDeviceRows(): void {
+  for (const { entry, view } of deviceRows.values()) paintDeviceReceipt(view, entry, tr);
+  paintDevicePanel();
+}
+
+function updateDeviceRow(entry: LogEntry): void {
+  const action = entry.deviceAction!;
+  const previous = deviceRows.get(action.id);
+  if (previous && (previous.entry.sequence ?? 0) >= (entry.sequence ?? 0)) return;
+  const view = previous?.view ?? el('p');
+  paintDeviceReceipt(view, entry, tr);
+  deviceRows.delete(action.id);
+  deviceRows.set(action.id, { entry, view });
+  $(runningReceipt(action) ? 'activeDeviceRows' : 'fullFeed').append(view);
+  if (deviceRows.size > ACTIVITY_LIMIT) {
+    const evict = [...deviceRows.entries()].find(([, r]) => !runningReceipt(r.entry.deviceAction!)) ?? deviceRows.entries().next().value;
+    if (evict) {
+      deviceRows.delete(evict[0]);
+      evict[1].view.remove();
+    }
+  }
+  paintDevicePanel();
+  paintProblems();
+  stickToNewest('fullFeed');
+}
 
 /**
  * Whether each feed is following the newest line.
@@ -1237,14 +1277,17 @@ for (const id of FEEDS) {
 }
 
 function addLogLine(entry: LogEntry): void {
+  if (entry.deviceAction) return updateDeviceRow(entry);
   let evicted = false;
   for (const id of FEEDS) {
     const view = $(id);
     const row = logRow(entry);
+    row.dataset.systemLog = '';
     view.append(row);
-    while (view.childElementCount > 500) {
-      if (id === 'fullFeed' && view.firstElementChild?.classList.contains('bad')) evicted = true;
-      view.firstElementChild?.remove();
+    const rows = view.querySelectorAll('p[data-system-log]');
+    if (rows.length > ACTIVITY_LIMIT) {
+      if (id === 'fullFeed' && rows[0]?.classList.contains('bad')) evicted = true;
+      rows[0]?.remove();
     }
     stickToNewest(id);
   }
@@ -1256,11 +1299,16 @@ function addLogLine(entry: LogEntry): void {
 
 $('logFilter').addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-filter]');
-  if (!button) return;
+  const selected = button?.dataset.filter;
+  if (selected !== 'device' && selected !== 'all' && selected !== 'bad') return;
+  logFilter = selected;
   for (const other of $('logFilter').querySelectorAll('button')) {
     other.classList.toggle('is-sel', other === button);
+    other.setAttribute('aria-pressed', String(other === button));
   }
-  $('fullFeed').classList.toggle('only-bad', button.dataset.filter === 'bad');
+  $('fullFeed').classList.toggle('only-bad', selected === 'bad');
+  $('fullFeed').classList.toggle('only-device', selected === 'device');
+  paintDevicePanel();
   // Hiding most of the rows changes what "the bottom" is, so re-pin rather than leaving
   // the view parked at an offset that now belongs to a line the filter removed.
   stickToNewest('fullFeed');
@@ -1458,20 +1506,30 @@ function paintGeminiStages() {
   const paired = active && status.paired === true;
   const read = paired && status.readSucceeded === true;
   $('geminiStages').hidden = !valid;
-  const stage = (id: string, key: MessageKey, complete: boolean) => {
+  const mapped = routeEditor.mapped;
+  const stage = (id: string, key: MessageKey, complete: boolean, confirmed: MessageKey = 'setup.geminiConfirmed') => {
     const label = $(id);
     label.dataset.complete = String(complete);
-    label.textContent = tr(key) + ': ' + tr(complete ? 'setup.geminiConfirmed' : 'setup.geminiPending');
+    label.textContent = tr(key) + ': ' + tr(complete ? confirmed : 'setup.geminiPending');
   };
   stage('geminiLocalStage', 'setup.geminiLocalStage', active);
-  stage('geminiHttpsStage', 'setup.geminiHttpsStage', routeEditor.mapped);
+  // Reading the local route does not prove Gemini can reach or authorize it.
+  stage('geminiHttpsStage', 'setup.geminiHttpsStage', mapped, 'setup.geminiMappingCheckedLocally');
   stage('geminiOAuthStage', 'setup.geminiOAuthStage', paired);
   stage('geminiReadStage', 'setup.geminiReadStage', read);
-  const firstRead = $('geminiFirstRead');
-  firstRead.hidden = !active;
-  firstRead.textContent = !active ? '' : !routeEditor.mapped && !(routeEditor.legacy && paired) ? tr('setup.geminiRoutePublished')
-    : !state?.config.capabilities.read ? tr('setup.geminiNeedRead')
-    : tr('setup.geminiFirstRead', { root: status.root ?? '' });
+
+  let next: MessageKey | undefined;
+  if (active) {
+    if (!mapped && !(routeEditor.legacy && paired)) next = 'setup.geminiRoutePublished';
+    else if (!paired) next = $('geminiCandidateDetails').hidden ? 'setup.geminiOAuthDetailsMissing' : 'setup.geminiOAuthNext';
+    else if (read) next = 'setup.geminiReadComplete';
+    else if (!state?.config.capabilities.read) next = 'setup.geminiNeedRead';
+    else next = 'setup.geminiFirstRead';
+  }
+  const guide = $('geminiFirstRead');
+  guide.hidden = !next;
+  const text = next ? tr(next, { root: status?.root ?? '' }) : '';
+  if (guide.textContent !== text) guide.textContent = text;
 }
 
 function paintGeminiSetup(): void {
@@ -1479,7 +1537,8 @@ function paintGeminiSetup(): void {
   const details = !$('geminiCandidateDetails').hidden;
   const busy = geminiChecking || geminiPairing || geminiDisconnecting;
   routeEditor.paint(busy);
-  geminiPairButton.disabled = local !== 'ready' || busy || routeEditor.busy || routeEditor.dirty || details;
+  geminiPairButton.disabled = busy || routeEditor.busy || details ||
+    (!routeEditor.reservationDraft && (local !== 'ready' || routeEditor.dirty));
   geminiCheckButton.disabled = busy || routeEditor.busy;
   geminiDisconnectButton.hidden = !geminiStatus?.listening && local !== 'ready';
   geminiDisconnectButton.disabled = busy || routeEditor.busy;
@@ -1495,7 +1554,8 @@ function paintGeminiSetup(): void {
     (local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
       : routeEditor.dirty ? 'setup.geminiRouteDirty' : geminiStatus?.listening && geminiStatus.paired
         ? geminiStatus.readSucceeded ? 'setup.geminiReadDone' : 'setup.geminiAuthorized'
-        : details ? 'setup.geminiDetails' : geminiStatus?.listening ? 'setup.geminiActive' : geminiMessages.ready);
+        : details && !routeEditor.mapped ? 'setup.geminiDetails'
+        : geminiStatus?.listening ? 'setup.geminiActive' : geminiMessages.ready);
   const status = $('geminiStatus');
   status.dataset.state = local;
   const text = tr(message, { root: geminiStatus?.root ?? '' });
@@ -1584,12 +1644,13 @@ geminiDisconnectButton.addEventListener('click', async () => {
     : cancelled ? 'setup.geminiDisconnectCancelled' : 'setup.geminiDisconnectFailed', cancelled);
 });
 geminiPairButton.addEventListener('click', async () => {
-  if (geminiPairButton.disabled || geminiStatus?.state !== 'ready' || state?.platform?.family !== 'windows') return;
+  const draft = routeEditor.reservationDraft;
+  if (geminiPairButton.disabled || (!draft && geminiStatus?.state !== 'ready') || state?.platform?.family !== 'windows') return;
   const generation = geminiGeneration;
   geminiPairing = true;
   geminiNotice = undefined;
   paintGeminiSetup();
-  const reply = await api.beginGeminiCandidateSetup().catch(() => null);
+  const reply = await (draft ? api.connectGeminiDraft(draft) : api.beginGeminiCandidateSetup()).catch(() => null);
   geminiPairing = false;
   if (generation !== geminiGeneration) return paintGeminiSetup();
   if (!reply?.ok) {
@@ -1600,6 +1661,15 @@ geminiPairButton.addEventListener('click', async () => {
     return;
   }
   const next = reply.data;
+  if (draft) {
+    if (!next.setup || next.setup.state !== 'ready' || !next.setup.listening ||
+        next.setup.issuer !== draft.issuer || next.setup.port !== draft.port || next.setup.root !== draft.selectedRoot) {
+      await checkGeminiSetup('setup.geminiRouteUnknown');
+      return;
+    }
+    // Advance the local profile view before showing credentials for a new URL.
+    applyGeminiStatus(next.setup);
+  }
   const reused = next.reused === true;
   $('geminiReuseHint').hidden = !reused;
   $('geminiNewClientHint').hidden = reused;
@@ -1651,7 +1721,7 @@ $('launchAtLogin').addEventListener('change', async () => {
 
 for (const id of ['copyLog', 'copyLogText']) {
   $(id).addEventListener('click', async () => {
-    const text = await run(api.getLogText());
+    const text = await run(api.getLogText(id === 'copyLogText' && logFilter === 'device' ? 'device' : 'all'));
     if (text === null) return;
     const copied = await run(api.writeClipboard(text));
     if (copied) toast(tr('home.activityCopied'));
@@ -1659,7 +1729,7 @@ for (const id of ['copyLog', 'copyLogText']) {
 }
 
 $('copyLogJson').addEventListener('click', async () => {
-  const text = await run(api.getLogJson());
+  const text = await run(api.getLogJson(logFilter === 'device' ? 'device' : 'all'));
   if (text === null) return;
   const copied = await run(api.writeClipboard(text));
   if (copied) toast(tr('home.activityJsonCopied'));
@@ -1719,7 +1789,15 @@ document.addEventListener('click', (event) => {
 });
 
 api.onStateChanged(apply);
-api.onLogEntry(addLogLine);
+// A renderer can receive live updates while loading its initial snapshot.
+// Apply the snapshot once, then only newer observations so a running row
+// cannot reappear after its exit was already delivered.
+let earlyLogs: LogEntry[] | null = [];
+api.onLogEntry(entry => {
+  if (earlyLogs === null) return addLogLine(entry);
+  earlyLogs.push(entry);
+  if (earlyLogs.length > ACTIVITY_LIMIT * 2) earlyLogs.shift();
+});
 api.onUpdateStateChanged(paintUpdate);
 
 async function refresh(): Promise<void> {
@@ -1737,6 +1815,14 @@ void (async () => {
   if (update) paintUpdate(update);
   // A first run has nothing set up, so open on the wizard rather than an empty Home.
   if (state && missingStep(state)?.step === 'folder') showTab('setup');
-  const entries = await run(api.getLog());
-  for (const entry of entries ?? []) addLogLine(entry);
+  try {
+    const entries = await run(api.getLog());
+    for (const entry of entries ?? []) addLogLine(entry);
+    const latestSequence = entries?.at(-1)?.sequence ?? 0;
+    for (const entry of earlyLogs ?? []) {
+      if ((entry.sequence ?? Infinity) > latestSequence) addLogLine(entry);
+    }
+  } finally {
+    earlyLogs = null;
+  }
 })();

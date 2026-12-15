@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { GeminiRouteCheck } from '../shared/types.js';
 import { inheritedChildEnvironment } from './child-env-policy.js';
 import { envValue, normalizeEnvironment } from './env.js';
-import { inspectPathMapping } from './gemini-path.js';
+import { classifyPathMapping } from './gemini-path.js';
 
 // Bare :443 remains a legacy local-only profile. A path is not an arbitrary
 // origin extension: only the canonical, issuer-scoped /comgu route is valid.
@@ -156,10 +156,14 @@ export async function inspectGeminiRoute(
   if (!guidedIssuer(address)) return { state: 'conflict' };
   try {
     const data: unknown = JSON.parse(await read('serve'));
-    const result = isPathIssuer(address) ? inspectPathMapping(data, name, route.port) : mapping(data, url, route.port);
+    const pathCheck = isPathIssuer(address) ? classifyPathMapping(data, name, route.port, true) : undefined;
+    // Do not let a stopped profile adopt a matching but unowned public map.
+    if (pathCheck?.state === 'mapped' && pathCheck.genericRoot && !listening)
+      return { state: 'conflict', issuer: address, reason: 'namespace-conflict' };
+    const result = pathCheck?.state ?? mapping(data, url, route.port);
     const state = result === 'foreground' ? 'mapped' : result;
-    if (isPathIssuer(address) && (state === 'available' || state === 'mapped') && !permits443(self.Self))
-      return { state: 'unavailable', issuer: address };
+    if (pathCheck && (state === 'available' || state === 'mapped') && !permits443(self.Self))
+      return { state: 'unavailable', reason: 'funnel-policy', issuer: address };
     if (!listening && (state === 'available' || state === 'mapped')) {
       // On Windows a listening TCP row has a wildcard peer with port zero.
       // Connections (including TIME_WAIT after a restart) have a real peer;
@@ -172,6 +176,8 @@ export async function inspectGeminiRoute(
       if (rows.some(([, local, peer]) => local?.endsWith(':' + route.port) && peer?.endsWith(':0')))
         return { state: 'port-busy', issuer: address };
     }
-    return { state, issuer: address, ...(result === 'foreground' ? { foreground: true as const } : {}) };
+    return { state, issuer: address, ...(pathCheck?.reason ? { reason: pathCheck.reason } : {}),
+      ...(pathCheck?.genericRoot ? { reservationRequired: true as const } : {}),
+      ...(result === 'foreground' ? { foreground: true as const } : {}) };
   } catch { return { state: 'unavailable' }; }
 }

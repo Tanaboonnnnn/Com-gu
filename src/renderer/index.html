@@ -193,12 +193,16 @@
               <p id="geminiStatus" role="status"></p>
               <p class="hint" id="geminiPublication" data-i18n="setup.geminiPublication" hidden></p>
               <div class="step-actions">
-                <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus geminiPublication" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
+                <button class="btn btn-solid" id="geminiPair" type="button" aria-describedby="geminiStatus geminiPublication geminiRouteFeedback" disabled data-i18n="setup.geminiConnect">Connect Gemini</button>
                 <button class="btn" id="geminiCheck" type="button" data-i18n="setup.geminiCheck">Check again</button>
                 <button class="btn" id="geminiDisconnect" type="button" data-i18n="setup.geminiDisconnect" hidden></button>
               </div>
+              <p id="geminiRouteFeedback" role="status" hidden></p>
               <div id="geminiMigration" hidden>
-                <button class="btn" id="geminiUsePath" type="button" aria-describedby="geminiMigrationHint" disabled data-i18n="setup.geminiUsePath"></button>
+                <div class="step-actions">
+                  <button class="btn" id="geminiUsePath" type="button" aria-describedby="geminiMigrationHint geminiRouteFeedback" disabled data-i18n="setup.geminiUsePath"></button>
+                  <button class="btn" id="geminiDiscardDraft" type="button" aria-describedby="geminiMigrationHint" hidden disabled data-i18n="setup.geminiDiscardDraft"></button>
+                </div>
                 <p class="hint" id="geminiMigrationHint"></p>
               </div>
               <ul id="geminiStages" hidden>
@@ -234,11 +238,10 @@
                 <p class="hint" id="geminiIssuerHint" data-i18n="setup.geminiGuideIssuer"></p>
                 <p class="hint" data-i18n="setup.geminiGuidePort"></p>
                 <div class="step-actions">
-                  <button class="btn" id="geminiRouteCheck" type="button" disabled data-i18n="setup.geminiRouteCheck"></button>
+                  <button class="btn" id="geminiRouteCheck" type="button" aria-describedby="geminiRouteFeedback" disabled data-i18n="setup.geminiRouteCheck"></button>
                   <button class="btn btn-solid" id="geminiRouteSave" type="button" disabled data-i18n="setup.geminiRouteSave"></button>
                 </div>
               </details>
-              <p id="geminiRouteFeedback" role="status" hidden></p>
               <div id="geminiConfigFile"></div>
               <div class="connector" id="geminiCandidateDetails" hidden>
                 <div class="connector-head"><h4 data-i18n="setup.geminiName">Gemini</h4><span class="tag" id="geminiCandidateWorkspace"></span></div>
@@ -451,8 +454,9 @@
               <span data-i18n="activity.title">Activity</span>
               <span class="acts">
                 <span class="seg" id="logFilter">
-                  <button class="is-sel" data-filter="all" type="button" data-i18n="activity.all">All</button>
-                  <button data-filter="bad" type="button" data-i18n="activity.problems">Problems</button>
+                  <button class="is-sel" data-filter="device" type="button" aria-pressed="true" data-i18n="activity.device">Device actions</button>
+                  <button data-filter="all" type="button" aria-pressed="false" data-i18n="activity.all">All</button>
+                  <button data-filter="bad" type="button" aria-pressed="false" data-i18n="activity.problems">Problems</button>
                 </span>
                 <span class="problems" id="logProblems" hidden></span>
                 <button class="btn" id="copyLogJson" type="button">
@@ -463,7 +467,14 @@
                 </button>
               </span>
             </h2>
-            <div class="scroll feed" id="fullFeed"></div>
+            <section class="device-live" id="activityRunning" hidden aria-labelledby="activityRunningTitle">
+              <p class="foot" id="activityRunningTitle" role="status"></p>
+              <div class="scroll feed" id="activeDeviceRows"></div>
+            </section>
+            <div class="scroll feed only-device" id="fullFeed">
+              <span class="device-empty" id="activityDeviceEmpty" data-i18n="activity.deviceEmpty">No device actions observed since ComGu opened.</span>
+            </div>
+            <p class="foot device-note" id="activityDeviceScope" data-i18n="activity.deviceScope">Local history since ComGu opened. Arguments, typed text, and output stay hidden. Shell file changes and child processes are not tracked.</p>
             <p class="foot" id="versionLine"></p>
           </section>
         </section>

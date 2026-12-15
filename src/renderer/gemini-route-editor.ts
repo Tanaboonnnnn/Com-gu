@@ -1,6 +1,6 @@
 import type { AppApi } from '../preload/index.js';
 import type { MessageKey } from '../shared/i18n/index.js';
-import type { GeminiRouteCheck, GeminiRouteInput, GeminiSetupStatus, Root } from '../shared/types.js';
+import type { GeminiRouteCheck, GeminiRouteInput, GeminiRouteReason, GeminiSetupStatus, Root } from '../shared/types.js';
 import { $ } from './dom.js';
 
 const routeMessages: Record<GeminiRouteCheck['state'], MessageKey> = {
@@ -8,6 +8,22 @@ const routeMessages: Record<GeminiRouteCheck['state'], MessageKey> = {
   'not-installed': 'setup.geminiRouteMissing', 'not-running': 'setup.geminiRouteStopped',
   'wrong-host': 'setup.geminiRouteWrongHost', 'port-busy': 'setup.geminiRouteOccupied',
   invalid: 'setup.geminiRouteInvalid', unavailable: 'setup.geminiRouteUnknown'
+};
+
+// Only fixed, state-appropriate labels can reach the status line, even if an IPC
+// reply contains an unknown reason. Never render data from Tailscale here.
+const routeReasons: Record<GeminiRouteReason, { state: 'conflict' | 'unavailable'; text: MessageKey }> = {
+  'foreground-443': { state: 'conflict', text: 'setup.geminiRouteForeground443' },
+  'other-host-443': { state: 'conflict', text: 'setup.geminiRouteOtherHost443' },
+  'incompatible-443': { state: 'conflict', text: 'setup.geminiRouteIncompatible443' },
+  'private-443': { state: 'conflict', text: 'setup.geminiRoutePrivate443' },
+  'root-fallback': { state: 'conflict', text: 'setup.geminiRouteRootFallback' },
+  'ambiguous-mount': { state: 'conflict', text: 'setup.geminiRouteAmbiguousMount' },
+  'namespace-conflict': { state: 'conflict', text: 'setup.geminiRouteNamespaceConflict' },
+  'partial-namespace': { state: 'conflict', text: 'setup.geminiRoutePartialNamespace' },
+  'local-port-reserved': { state: 'conflict', text: 'setup.geminiRouteReservedPort' },
+  'unsupported-config': { state: 'unavailable', text: 'setup.geminiRouteUnsupportedConfig' },
+  'funnel-policy': { state: 'unavailable', text: 'setup.geminiRouteFunnelPolicy' }
 };
 
 type SetupUI = {
@@ -33,12 +49,14 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
   const save = $<HTMLButtonElement>('geminiRouteSave');
   const feedback = $('geminiRouteFeedback');
   const usePath = $<HTMLButtonElement>('geminiUsePath');
+  const discard = $<HTMLButtonElement>('geminiDiscardDraft');
   let current: GeminiSetupStatus | null = null;
   let checked: GeminiRouteInput | undefined;
   let assessment: GeminiRouteCheck['state'] | undefined;
   let message: MessageKey | undefined;
   let generation = 0;
   let draft = false;
+  let reservationRequired = false;
   let legacyFolder = false;
   let operation: 'check' | 'save' | undefined;
 
@@ -49,6 +67,7 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
   function invalidate() {
     ++generation;
     assessment = checked = message = undefined;
+    reservationRequired = false;
     operation = undefined;
   }
 
@@ -110,17 +129,20 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
     // disconnecting (which revokes), editing JSON or changing any grants.
     const old = activeRoute();
     const migration = $('geminiMigration');
-    migration.hidden = !old || !/:(8443|10000)$/.test(old.issuer) || draft;
-    usePath.disabled = migration.hidden || readOnly || legacyFolder || old?.selectedRoot !== folder.value;
+    migration.hidden = !old || !/:(8443|10000)$/.test(old.issuer);
+    usePath.disabled = migration.hidden || draft || readOnly || legacyFolder || old?.selectedRoot !== folder.value;
+    discard.hidden = migration.hidden || !draft;
+    discard.disabled = discard.hidden || readOnly;
     $('geminiMigrationHint').textContent = tr(current?.listening ? 'setup.geminiQuitToSwitch'
-      : legacyFolder ? 'setup.geminiRegrantFolder' : 'setup.geminiMigrationHint');
+      : draft ? 'setup.geminiMigrationDraft' : legacyFolder ? 'setup.geminiRegrantFolder' : 'setup.geminiMigrationHint');
     check.disabled = locked || (current?.listening === true && !activeRoute());
-    save.disabled = readOnly || !checked || !sameRoute(checked, values()) || !folder.value;
+    save.disabled = readOnly || reservationRequired || !checked || !sameRoute(checked, values()) || !folder.value;
     $('geminiPublication').hidden = !guided() || !!current?.listening || draft;
     const key = operation === 'check' ? 'setup.geminiRouteBusy' : operation === 'save' ? 'setup.geminiRouteSaving'
       : message ?? (assessment ? routeMessages[assessment] : undefined);
     feedback.hidden = !key;
-    feedback.textContent = key ? tr(key) : '';
+    const text = key ? tr(key) : '';
+    if (feedback.textContent !== text) feedback.textContent = text;
   }
 
   async function probe(active?: GeminiRouteInput) {
@@ -139,7 +161,11 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
       : { ok: true as const, data: { state: 'invalid' as const, issuer: undefined, foreground: undefined } };
     if (request !== generation) return;
     operation = undefined;
-    assessment = response?.ok && response.data ? response.data.state : 'unavailable';
+    const data = response?.ok ? response.data : undefined;
+    assessment = data?.state ?? 'unavailable';
+    const reason = data?.reason;
+    if (typeof reason === 'string' && Object.hasOwn(routeReasons, reason) && routeReasons[reason].state === assessment)
+      message = routeReasons[reason].text;
     // Show the address actually inspected on this device, not a guessed
     // substitute. An alternative still needs a user edit and its own check.
     if (!active && assessment === 'conflict' && response?.ok
@@ -154,6 +180,8 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
         assessment = 'wrong-host';
       } else {
         checked = { ...input, issuer: origin };
+        reservationRequired = assessment === 'available' && data?.reservationRequired === true && origin.endsWith('.ts.net/comgu');
+        if (reservationRequired && input.selectedRoot) message = 'setup.geminiRouteReservation';
         if (!active) {
           if (!input.issuer) issuer.value = origin;
           const currentRoute = activeRoute();
@@ -203,6 +231,18 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
     saved(reply.data);
   }
   save.addEventListener('click', () => void saveChecked());
+  discard.addEventListener('click', () => {
+    const old = activeRoute();
+    if (!old || discard.disabled || !draft) return;
+    invalidate();
+    // Restore only the visible draft. No save, reconnect, or pairing change.
+    folder.value = Array.from(folder.options).some(option => option.value === old.selectedRoot) ? old.selectedRoot : '';
+    issuer.value = old.issuer;
+    port.value = String(old.port);
+    draft = false;
+    changed();
+    (usePath.disabled ? check : usePath).focus();
+  });
   usePath.addEventListener('click', async () => {
     const old = activeRoute();
     if (!old || usePath.disabled || !sameRoute(old, values())) return;
@@ -225,6 +265,11 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
     load, invalidate, paint,
     get busy() { return !!operation; },
     get dirty() { return draft; },
+    get reservationDraft() {
+      return draft && reservationRequired && !operation && !current?.listening &&
+        (current?.state === 'ready' || current?.state === 'missing') && checked?.selectedRoot &&
+        sameRoute(checked, values()) ? checked : undefined;
+    },
     get legacy() { return legacy(); },
     get mapped() {
       const active = activeRoute();

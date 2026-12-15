@@ -60,16 +60,21 @@ const api = {
   runDiagnostics: () => call<Diagnosis>('diagnostics:run'),
   recoverSystem: (operation: RecoveryOperation) => call<RecoveryUiResult>('recovery:run', operation),
   getLog: () => call<LogEntry[]>('log:get'),
-  getLogText: () => call<string>('log:text'),
-  getLogJson: () => call<string>('log:json'),
+  getLogText: (scope?: 'all' | 'device') => call<string>('log:text', scope),
+  getLogJson: (scope?: 'all' | 'device') => call<string>('log:json', scope),
   writeClipboard: (text: string) => call<boolean>('clipboard:write', { text }),
   openLink: (url: string) => call<boolean>('link:open', { url }),
   getGeminiCandidateSetup: () => call<GeminiSetupStatus | null>('gemini-candidate:status'),
   checkGeminiRoute: (route: GeminiRouteInput) => call<GeminiRouteCheck>('gemini-candidate:check-route', route),
   saveGeminiRoute: (route: GeminiRouteInput) => call<GeminiSetupStatus>('gemini-candidate:save-route', route),
   disconnectGemini: () => call<void>('gemini-candidate:disconnect'),
+  connectGeminiDraft: (route: GeminiRouteInput) => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiSetupStatus;
+  }>('gemini-candidate:connect-draft', route),
   beginGeminiCandidateSetup: () => call<{
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup?: never;
   }>('gemini-candidate:begin'),
 
   prepareCommandSandbox: () => call<AppState>('commandSandbox:prepare'),

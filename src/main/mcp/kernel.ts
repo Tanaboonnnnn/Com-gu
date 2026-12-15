@@ -81,6 +81,7 @@ import {
   type CallContext
 } from './call-context.js';
 import type { StoredText } from '../../shared/session.js';
+import { createDeviceAction, isDeviceTool } from '../device-activity.js';
 
 export interface ToolContext {
   roots: Root[];
@@ -208,12 +209,13 @@ export function resetToolClock(): void {
 
 /**
  * Turns any thrown error into a tool execution error the model can act on, and keeps
- * unexpected internals out of the response. Error results are logged with only their
- * first line, so Activity stays useful without copying command output or file contents.
+ * unexpected internals out of the response. Device-tool log lines say what
+ * failed without copying error payloads that can contain paths, argv or terminal IDs.
  */
 export async function guard(name: string, fn: () => Promise<ToolResult>): Promise<ToolResult> {
   const started = Date.now();
-  const detail = (message?: string) => message && !currentCall()?.workspaceOnly ? ': ' + message : '';
+  const hidePayload = currentCall()?.workspaceOnly || isDeviceTool(name);
+  const detail = (message?: string) => message && !hidePayload ? ': ' + message : '';
   try {
     const result = await fn();
     const elapsed = Date.now() - started;
@@ -413,7 +415,7 @@ async function dispatch(
     evidence: emptyEvidence()
   };
   return trackMcpRequest(() =>
-    trackInFlight(context, () => dispatchTracked(context, name, args, transportKey, requestId, surface, ctx.machine, run))
+    trackInFlight(context, () => dispatchTracked(context, name, args, transportKey, requestId, surface, ctx.machine, ctx.runtimeProfile !== 'cli', run))
   );
 }
 
@@ -425,6 +427,7 @@ async function dispatchTracked(
   requestId: string | null,
   surface: SurfaceId,
   machine: MachineIdentity | null | undefined,
+  auditLocally: boolean,
   run: () => Promise<ToolResult>
 ): Promise<ToolResult> {
   noteTransportIdentity(transportKey);
@@ -509,6 +512,10 @@ async function dispatchTracked(
   // exact caller lookup timed out: its workspace is part of the requested operation. Falling
   // back to the first approved root turns an attribution outage into wrong-project mutation.
   // Refuse and let the model retry once page evidence is healthy instead.
+  if (auditLocally) {
+    context.deviceActivity = createDeviceAction(surface, name, args,
+      context.caller.conversationId && context.caller.requestId ? context.agent : null);
+  }
   const result = await runInCallContext(context, () =>
       dormantWorker
         ? Promise.resolve(fail(dormantWorker))
@@ -539,7 +546,13 @@ async function dispatchTracked(
             )
           )
         : run()
-  );
+  ).then(result => {
+    context.deviceActivity?.finish(result.isError === true);
+    return result;
+  }, error => {
+    context.deviceActivity?.finish(true);
+    throw error;
+  });
   // Identity, once, from this call's own evidence — see callerConversation. `agents` has
   // already established its own inside the call and adopted it, and re-reading here would
   // only be able to disagree with the stronger answer it waited for.
@@ -882,12 +895,21 @@ async function dispatchGranted(
   const context: CallContext = {
     startedAt: Date.now(), transportKey: null, agent: null, workspaceOnly: true,
     caller: { transportKey: null, requestId: null, conversationId: null },
-    outcome: null, evidence: emptyEvidence()
+    outcome: null, evidence: emptyEvidence(), deviceActivity: createDeviceAction('gemini', name, undefined)
   };
   return trackMcpRequest(() => trackInFlight(context, async () => {
     try { await grant.requireTool(name); }
-    catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
-    const result = await runInCallContext(context, run);
+    catch {
+      context.deviceActivity?.finish(true);
+      return fail('TOOL_DISABLED: workspace or permission is no longer available.');
+    }
+    const result = await runInCallContext(context, run).then(outcome => {
+      context.deviceActivity?.finish(outcome.isError === true);
+      return outcome;
+    }, error => {
+      context.deviceActivity?.finish(true);
+      throw error;
+    });
     // Read/search can be slow: do not publish data after its grant was revoked.
     if (name === 'read' || name === 'find') {
       try { await grant.requireTool(name); }

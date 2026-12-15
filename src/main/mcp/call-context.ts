@@ -14,6 +14,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AssetRef, FileChange, ToolOutcome } from '../../shared/session.js';
+import type { DeviceActionRecorder } from '../device-activity.js';
 
 export interface CallEvidence {
   changes: FileChange[];
@@ -78,6 +79,8 @@ export interface CallContext {
   evidence: CallEvidence;
   /** Scoped OAuth calls must not log caller-provided paths, content, or error fragments. */
   workspaceOnly?: true;
+  /** Renderer-only observation; never supplies execution authority or stores request payloads. */
+  deviceActivity?: DeviceActionRecorder;
   /**
    * An agent whose chat this call would identify, if the recorder can place the call.
    *

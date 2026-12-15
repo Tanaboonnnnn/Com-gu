@@ -241,20 +241,29 @@ const geminiProbe = geminiRoute.extend({
   issuer: geminiRoute.shape.issuer.or(z.literal(''))
 });
 
+type LocalGeminiPairing = {
+  mcpUrl: string;
+  workspaceLabel: string;
+  clientId?: string;
+  clientSecret?: string;
+  pin?: string;
+  reused?: boolean;
+};
 type LocalGeminiSetup = {
   status: () => Promise<GeminiSetupStatus>;
   checkRoute?: (route: GeminiRouteInput) => Promise<GeminiRouteCheck>;
   saveRoute?: (route: GeminiRouteInput) => Promise<GeminiSetupStatus>;
+  connectDraft?: (route: GeminiRouteInput) => Promise<LocalGeminiPairing & { setup: GeminiSetupStatus }>;
   disconnect?: () => Promise<void>;
-  begin: () => Promise<{
-    mcpUrl: string;
-    workspaceLabel: string;
-    clientId?: string;
-    clientSecret?: string;
-    pin?: string;
-    reused?: boolean;
-  }>;
+  begin: () => Promise<LocalGeminiPairing>;
 };
+function safeGeminiPairError(error: unknown): Error {
+  // Filesystem, OAuth and listener errors may contain private details.
+  const code = error instanceof Error ? error.message : '';
+  if (['GEMINI_ROUTE_INVALID', 'GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN'].includes(code))
+    return new Error(code);
+  return new Error(code === 'Gemini connection was not approved' ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
+}
 let geminiCandidateSetup: LocalGeminiSetup | null = null;
 
 /** Only the main process can install this lifecycle. No renderer-provided profile paths or capabilities. */
@@ -583,8 +592,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   handle('recovery:run', async (payload) => recoverSystem(recoveryOperation.parse(payload)));
 
   handle('log:get', async () => getLog());
-  handle('log:text', async () => formatLogForClipboard());
-  handle('log:json', async () => formatLogAsJson());
+  const logScope = z.enum(['all', 'device']).optional();
+  handle('log:text', async (scope) => formatLogForClipboard(logScope.parse(scope)));
+  handle('log:json', async (scope) => formatLogAsJson(logScope.parse(scope)));
   handle('clipboard:write', async (payload) => {
     const { text } = z.object({ text: z.string().max(1_000_000) }).parse(payload);
     clipboard.writeText(text);
@@ -624,13 +634,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   handle('gemini-candidate:begin', async payload => {
     if (payload !== undefined || !geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
     try { return await geminiCandidateSetup.begin(); }
-    catch (error) {
-      // Filesystem, OAuth and listener errors may contain private details.
-      if (error instanceof Error && ['GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN'].includes(error.message))
-        throw new Error(error.message);
-      throw new Error(error instanceof Error && error.message === 'Gemini connection was not approved'
-        ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
-    }
+    catch (error) { throw safeGeminiPairError(error); }
+  }, geminiSender);
+  handle('gemini-candidate:connect-draft', async payload => {
+    const route = geminiRoute.safeParse(payload);
+    if (!route.success || !route.data.issuer.endsWith('.ts.net/comgu')) throw new Error('GEMINI_ROUTE_INVALID');
+    if (!geminiCandidateSetup?.connectDraft) throw new Error('GEMINI_PAIR_FAILED');
+    try { return await geminiCandidateSetup.connectDraft(route.data); }
+    catch (error) { throw safeGeminiPairError(error); }
   }, geminiSender);
 
   handle('link:open', async (payload) => {

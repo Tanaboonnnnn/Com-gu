@@ -10,12 +10,13 @@
  * startup, the tunnel, the servers — stay unattributed, because they genuinely are.
  */
 
-import type { LogEntry } from '../shared/types.js';
+import { ACTIVITY_LIMIT, type DeviceAction, type LogEntry } from '../shared/types.js';
 import { currentAgent } from './mcp/call-context.js';
 
-const MAX_ENTRIES = 500;
-
 const entries: LogEntry[] = [];
+// Running device commands must not roll out of view because of tunnel health messages.
+const deviceReceipts = new Map<number, LogEntry>();
+let sequence = 0;
 const listeners = new Set<(entry: LogEntry) => void>();
 
 /** Masks anything shaped like a credential, wherever it appears in a message. */
@@ -40,13 +41,18 @@ export function log(level: LogEntry['level'], message: string): void {
   const agent = currentAgent();
   const entry: LogEntry = {
     time: Date.now(),
+    sequence: ++sequence,
     level,
     message: redact(message),
     ...(agent ? { agent } : {})
   };
   entries.push(entry);
-  if (entries.length > MAX_ENTRIES) entries.shift();
+  if (entries.length > ACTIVITY_LIMIT) entries.shift();
   if (ECHO_TO_CONSOLE) process.stderr.write(`[${level}] ${entry.message}\n`);
+  publish(entry);
+}
+
+function publish(entry: LogEntry): void {
   for (const listener of listeners) {
     try {
       listener(entry);
@@ -66,8 +72,48 @@ export const logInfo = (message: string): void => log('info', message);
 export const logWarn = (message: string): void => log('warn', message);
 export const logError = (message: string): void => log('error', message);
 
+export function logDeviceAction(action: DeviceAction): void {
+  const { id, action: tool, source, requested, batchSize, shell, launcher, actor, phase, exitCode, signal,
+    changedFiles, elapsedMs, startedAt } = action;
+  // Project only declared fields, even if some future call site passes a wider object.
+  const receipt: DeviceAction = Object.freeze({ id, action: tool, source, phase,
+    ...(requested ? { requested } : {}), ...(batchSize ? { batchSize } : {}),
+    ...(shell ? { shell } : {}), ...(launcher ? { launcher } : {}), ...(actor ? { actor } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}), ...(signal !== undefined ? { signal } : {}),
+    ...(changedFiles !== undefined ? { changedFiles } : {}), ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {})
+  });
+  const bad = phase === 'failed' || phase === 'unknown' || phase === 'not_started' ||
+    (phase === 'exited' && (exitCode !== 0 || signal !== undefined));
+  const parts = [
+    `#${id} ${tool}`, source + (actor ? ' / ' + actor : ' / caller not identified'),
+    shell ? (launcher === 'sandbox' ? 'sandbox launcher for ' : '') + shell : null,
+    requested ? 'request: ' + requested + ' (args hidden)' : batchSize ? 'request batch: ' + batchSize : null,
+    phase.replaceAll('_', ' '),
+    signal === undefined ? null : 'signal ' + signal,
+    exitCode === undefined ? null : 'exit ' + exitCode,
+    action.startedAt !== undefined && phase !== 'running' ? 'started ' + new Date(action.startedAt).toISOString() : null,
+    elapsedMs === undefined ? null : elapsedMs + 'ms',
+    changedFiles ? 'file changes observed: ' + changedFiles
+      : tool === 'exec_command' && phase !== 'not_started' ? 'shell file changes not tracked' : null
+  ];
+  const entry: LogEntry = { time: Date.now(), sequence: ++sequence, level: bad ? 'warn' : 'info',
+    message: parts.filter(Boolean).join(' · '), deviceAction: receipt };
+  // Preserve recent terminal rows as well as in-flight ones. At an extreme
+  // cap of active tool calls, the app still bounds the Activity projection.
+  deviceReceipts.delete(id);
+  deviceReceipts.set(id, entry);
+  if (deviceReceipts.size > ACTIVITY_LIMIT) {
+    const oldestFinished = [...deviceReceipts.values()].find(row =>
+      row.deviceAction?.phase !== 'running' && row.deviceAction?.phase !== 'launch_unconfirmed');
+    const evict = oldestFinished?.deviceAction?.id ?? deviceReceipts.keys().next().value;
+    if (evict !== undefined) deviceReceipts.delete(evict);
+  }
+  publish(entry);
+}
+
 export function getLog(): LogEntry[] {
-  return [...entries];
+  return [...entries, ...deviceReceipts.values()].sort((a, b) => a.sequence! - b.sequence!);
 }
 
 export function onLog(listener: (entry: LogEntry) => void): () => void {
@@ -75,19 +121,20 @@ export function onLog(listener: (entry: LogEntry) => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function formatLogForClipboard(): string {
-  return entries
+export function formatLogForClipboard(scope: 'all' | 'device' = 'all'): string {
+  return (scope === 'device' ? [...deviceReceipts.values()] : getLog())
     .map((e) => `${new Date(e.time).toISOString()}  ${e.level.padEnd(5)}  ${e.message}`)
     .join('\n');
 }
 
 /** Machine-readable diagnostics export. Messages are already redacted on insertion. */
-export function formatLogAsJson(): string {
+export function formatLogAsJson(scope: 'all' | 'device' = 'all'): string {
   return JSON.stringify(
-    entries.map((e) => ({
+    (scope === 'device' ? [...deviceReceipts.values()] : getLog()).map((e) => ({
       time: new Date(e.time).toISOString(),
       level: e.level,
-      message: e.message
+      ...(scope === 'all' || !e.deviceAction ? { message: e.message } : {}),
+      ...(e.deviceAction ? { deviceAction: e.deviceAction } : {})
     })),
     null,
     2

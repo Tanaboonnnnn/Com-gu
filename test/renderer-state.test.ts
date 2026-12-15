@@ -1029,11 +1029,13 @@ it('keeps Gemini registration details private and distinguishes local, mapping, 
     route.readSucceeded = false;
     return okRoute(undefined);
   });
-  const { get } = await setupCard({
+  const saveGeminiRoute = vi.fn();
+  const { get, state, push } = await setupCard({
     getGeminiCandidateSetup: () => okRoute({ ...route }), beginGeminiCandidateSetup, disconnectGemini,
-    checkGeminiRoute: () => okRoute({ state: 'mapped', issuer: sampleRoute.issuer })
+    checkGeminiRoute: () => okRoute({ state: 'mapped', issuer: sampleRoute.issuer }), saveGeminiRoute
   });
   expect(get('geminiStages')).toBeTruthy();
+  expect(get('geminiFirstRead').hidden).toBe(true);
   get('geminiPair').click();
   await settle();
   expect(get('geminiClientSecret').type).toBe('password');
@@ -1049,16 +1051,38 @@ it('keeps Gemini registration details private and distinguishes local, mapping, 
   expect(get('geminiClientSecret')).toBeTruthy();
   expect(get('geminiOAuthStage').dataset.complete).toBe('false');
   expect(get('geminiReadStage').dataset.complete).toBe('false');
+  expect(get('geminiHttpsStage').textContent).toContain('Checked locally');
+  expect(get('geminiFirstRead').textContent).toMatch(/authorize.+Gemini/i);
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
   route.paired = true;
   get('geminiCheck').click();
   await settle();
   expect(get('geminiOAuthStage').dataset.complete).toBe('true');
   expect(get('geminiReadStage').dataset.complete).toBe('false');
   expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiFirstRead').textContent).toContain('/sample/hello.txt');
+  state.config.capabilities.read = false;
+  push(state);
+  await settle();
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiFirstRead').textContent).toContain('Read files');
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
+  state.config.capabilities.read = true;
+  push(state);
+  await settle();
   route.readSucceeded = true;
   get('geminiCheck').click();
   await settle();
   expect(get('geminiReadStage').dataset.complete).toBe('true');
+  expect(get('geminiFirstRead').textContent).toMatch(/successful read was recorded/i);
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiHttpsStage').textContent).toContain('ตรวจในเครื่อง');
+  expect(get('geminiFirstRead').textContent).toContain('อ่านไฟล์สำเร็จ');
   get('geminiDisconnect').click();
   get('geminiDisconnect').click();
   await settle();
@@ -1294,4 +1318,147 @@ it('never auto-switches or publishes over a private 443 and requires an inactive
   expect(get('geminiRouteFeedback').textContent).toMatch(/conflict/i);
   expect(get('geminiRouteSave').disabled).toBe(true);
   expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('diagnostic Check explains the blocked switch by Connect and can restore the saved route without IPC', async () => {
+  const saveGeminiRoute = vi.fn();
+  const beginGeminiCandidateSetup = vi.fn();
+  const disconnectGemini = vi.fn();
+  const checkGeminiRoute = vi.fn(async () => okRoute({
+    state: 'conflict', issuer: 'https://machine.example.ts.net/comgu', reason: 'root-fallback'
+  }));
+  const { get, state, push, window } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute), checkGeminiRoute,
+    saveGeminiRoute, disconnectGemini, beginGeminiCandidateSetup
+  });
+  get('geminiPort').value = '443';
+  get('geminiPort').dispatchEvent(new window.Event('input'));
+  expect(get('geminiMigration').hidden).toBe(false);
+  expect(get('geminiUsePath').disabled).toBe(true);
+  expect(get('geminiMigrationHint').textContent).toMatch(/unsaved/i);
+  expect(get('geminiDiscardDraft').hidden).toBe(false);
+  get('geminiDiscardDraft').click();
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiUsePath').disabled).toBe(false);
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+
+  get('geminiUsePath').click();
+  await settle();
+  expect(checkGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: '', port: 43828 });
+  const feedback = get('geminiRouteFeedback');
+  expect(feedback.hidden).toBe(false);
+  expect(feedback.textContent).toMatch(/route at \/ could already use/i);
+  expect(feedback.textContent).not.toMatch(/\.ts\.net|43828|root-fallback/);
+  expect(get('geminiPair').getAttribute('aria-describedby')?.split(' ')).toContain('geminiRouteFeedback');
+  expect(get('geminiPair').parentElement?.nextElementSibling).toBe(feedback);
+  expect(get('geminiPair').disabled).toBe(true);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(get('geminiMigration').hidden).toBe(false);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(feedback.textContent).toMatch(/เส้นทาง \/.+อาจใช้/);
+  get('geminiDiscardDraft').click();
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiPair').disabled).toBe(false);
+  expect(get('geminiRouteFeedback').hidden).toBe(true);
+  expect(get('geminiDiscardDraft').hidden).toBe(true);
+  expect(checkGeminiRoute).toHaveBeenCalledTimes(1);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+});
+
+it.each(['__proto__', 'constructor', 'private-looking-fixture', 'funnel-policy'])(
+  'diagnostic Check renders only a recognized reason for its own state (%s)', async reason => {
+    const checkGeminiRoute = vi.fn(async () => okRoute({
+      state: 'conflict', issuer: 'https://machine.example.ts.net/comgu', reason
+    }));
+    const { get } = await setupCard({ getGeminiCandidateSetup: () => okRoute(validRoute), checkGeminiRoute });
+    get('geminiUsePath').click();
+    await settle();
+    const feedback = get('geminiRouteFeedback').textContent ?? '';
+    expect(feedback).toMatch(/conflicts with another service or a private port/i);
+    expect(feedback).not.toContain(reason);
+  }
+);
+
+it('stages a public-root reservation for Connect instead of saving or replacing the legacy route', async () => {
+  const staged = { selectedRoot: 'sample', issuer: 'https://machine.example.ts.net/comgu', port: 43828 };
+  const next = { ...validRoute, root: staged.selectedRoot, issuer: staged.issuer, port: staged.port, listening: true };
+  let settings = validRoute;
+  const beginGeminiCandidateSetup = vi.fn();
+  const saveGeminiRoute = vi.fn();
+  const disconnectGemini = vi.fn();
+  const connectGeminiDraft = vi.fn().mockResolvedValueOnce({ ok: false, error: 'GEMINI_CANCELLED' })
+    .mockImplementationOnce(() => {
+      settings = next;
+      return okRoute({ setup: next, mcpUrl: staged.issuer + '/mcp', workspaceLabel: 'sample',
+        clientId: 'synthetic-client', clientSecret: 'synthetic-secret', pin: 'sample-pin' });
+    });
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(settings),
+    checkGeminiRoute: () => okRoute({ state: settings === next ? 'mapped' : 'available',
+      issuer: staged.issuer, reservationRequired: true }),
+    beginGeminiCandidateSetup, saveGeminiRoute, disconnectGemini, connectGeminiDraft
+  });
+  const stage = async () => {
+    get('geminiUsePath').click();
+    await settle();
+    expect(get('geminiRouteFeedback').textContent).toMatch(/existing public app.+reserve the paths/i);
+    expect(get('geminiRouteSave').disabled).toBe(true);
+    expect(get('geminiPair').disabled).toBe(false);
+    expect(get('geminiIssuer').value).toBe(staged.issuer);
+    expect(get('geminiPort').value).toBe('43828');
+    expect(get('geminiClientSecret')).toBeNull();
+    expect(saveGeminiRoute).not.toHaveBeenCalled();
+  };
+  await stage();
+  expect(connectGeminiDraft).not.toHaveBeenCalled();
+  get('geminiPair').click();
+  await settle();
+  expect(connectGeminiDraft).toHaveBeenCalledExactlyOnceWith(staged);
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiStatus').textContent).toMatch(/cancelled/i);
+  expect(get('geminiClientSecret')).toBeNull();
+
+  await stage();
+  get('geminiPair').click();
+  await settle();
+  expect(connectGeminiDraft).toHaveBeenCalledTimes(2);
+  expect(connectGeminiDraft).toHaveBeenLastCalledWith(staged);
+  expect(get('geminiClientSecret').type).toBe('password');
+  expect(get('geminiMcpUrl').value).toBe(staged.issuer + '/mcp');
+  expect(get('geminiHttpsStage').textContent).toContain('Checked locally');
+  expect(get('geminiOAuthStage').dataset.complete).toBe('false');
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('ignores a late successful reservation reply after the approved folder selection changes', async () => {
+  const draft = { selectedRoot: 'sample', issuer: 'https://machine.example.ts.net/comgu', port: 43828 };
+  const next = { ...validRoute, root: draft.selectedRoot, issuer: draft.issuer, port: draft.port, listening: true };
+  let resolve!: (value: unknown) => void;
+  const connectGeminiDraft = vi.fn(() => new Promise(resolveReply => { resolve = resolveReply; }));
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute),
+    checkGeminiRoute: () => okRoute({ state: 'available', issuer: draft.issuer, reservationRequired: true }),
+    connectGeminiDraft
+  });
+  get('geminiUsePath').click();
+  await settle();
+  get('geminiPair').click();
+  expect(connectGeminiDraft).toHaveBeenCalledExactlyOnceWith(draft);
+  state.config.roots[0].gemini = 'off';
+  push(state);
+  await settle();
+  resolve(await okRoute({ setup: next, mcpUrl: draft.issuer + '/mcp', workspaceLabel: 'sample',
+    clientId: 'new-client', clientSecret: 'late-synthetic-secret', pin: 'late-synthetic-pin' }));
+  await settle();
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiPin')).toBeNull();
+  expect(get('geminiMcpUrl')).toBeNull();
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
 });

@@ -47,6 +47,7 @@ import {
 import { terminateProcessTree } from '../exec.js';
 import { spawnSandboxedCommand } from '../run/command-sandbox.js';
 import { prefixPowershellScriptWithUtf8, type ShellType } from './shell.js';
+import type { ProcessActivity, ProcessObserver } from '../device-activity.js';
 
 // --------------------------------------------------------------------------- errors
 
@@ -242,6 +243,7 @@ export interface SpawnParams {
   env: NodeJS.ProcessEnv;
   tty: boolean;
   sandboxRoots?: readonly string[];
+  observeProcess?: ProcessObserver;
 }
 
 const EARLY_EXIT_GRACE_PERIOD_MS = 150;
@@ -290,9 +292,81 @@ class UnifiedExecProcess {
   readonly tty: boolean;
   private readonly spawnPid: number;
 
-  private constructor(tty: boolean, pid: number) {
+  private stopPtyAudit?: () => void;
+
+  private constructor(tty: boolean, pid: number, private readonly audit?: {
+    shell: ShellType; launcher: 'sandbox' | 'shell'; report: ProcessObserver;
+  }) {
     this.tty = tty;
     this.spawnPid = pid;
+  }
+
+  private activity(event: ProcessActivity): void {
+    try { this.audit?.report(event); }
+    catch { /* Inspection must never change what a terminal is allowed to do. */ }
+  }
+
+  private trackPty(handle: PtyProcess): () => void {
+    const audit = this.audit;
+    if (!audit) return () => {};
+    const { shell, launcher } = audit;
+    const scope = { shell, launcher };
+    let seen = false;
+    const check = () => {
+      if (seen || this.pid <= 0) return;
+      seen = true;
+      this.stopPtyAudit?.();
+      this.activity({ phase: 'running', ...scope });
+    };
+    check();
+    // Windows ConPTY may return a handle before it has an inner PID. The
+    // returned handle (or the MCP's first yield) is not proof of a shell.
+    if (!seen) {
+      this.activity({ phase: 'launch_unconfirmed', ...scope });
+      // ConPTY publishes the PID asynchronously, even for a silent process.
+      // Sample only this already-owned handle, only during its native startup window.
+      let attempts = 0;
+      const watcher = setInterval(() => {
+        check();
+        if (!seen && ++attempts >= 55) {
+          this.stopPtyAudit?.();
+          this.activity({ phase: 'unknown' });
+        }
+      }, 100);
+      watcher.unref();
+      this.stopPtyAudit = () => {
+        clearInterval(watcher);
+        this.stopPtyAudit = undefined;
+      };
+    }
+    handle.onExit(event => {
+      check();
+      this.stopPtyAudit?.();
+      this.activity(seen
+        ? { phase: 'exited', exitCode: event.exitCode, signal: event.signal }
+        : { phase: 'unknown' });
+    });
+    return check;
+  }
+
+  private trackChild(child: ChildProcess): void {
+    const audit = this.audit;
+    if (!audit) return;
+    const { shell, launcher } = audit;
+    const scope = { shell, launcher };
+    let seen = false;
+    const started = () => {
+      if (seen) return;
+      seen = true;
+      this.activity({ phase: 'running', ...scope });
+    };
+    child.once('spawn', started);
+    // The MXC wrapper may resolve after the local launcher's spawn event.
+    // A positive Node ChildProcess.pid is assigned only on successful spawn.
+    if (launcher === 'sandbox' && (child.pid ?? 0) > 0 &&
+        typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') started();
+    child.once('exit', (exitCode, signal) => this.activity({ phase: 'exited', exitCode, signal, ...scope }));
+    child.once('error', () => { if (seen) this.activity({ phase: 'unknown' }); });
   }
 
   /**
@@ -317,6 +391,10 @@ class UnifiedExecProcess {
     const file = params.command[0];
     if (file === undefined || params.command.length === 0) throw UnifiedExecError.missingCommandLine();
     const args = params.command.slice(1);
+    const audit = params.observeProcess ? {
+      shell: params.shellType, launcher: params.sandboxRoots ? 'sandbox' as const : 'shell' as const,
+      report: params.observeProcess
+    } : undefined;
 
     if (params.sandboxRoots) {
       let sandboxed;
@@ -334,20 +412,23 @@ class UnifiedExecProcess {
 
       if (sandboxed.kind === 'pty') {
         const handle = sandboxed.process;
-        const managed = new UnifiedExecProcess(true, handle.pid);
+        const managed = new UnifiedExecProcess(true, handle.pid, audit);
         managed.pty = handle;
-        handle.onData((data) => managed.pushChunk(Buffer.from(data, 'utf8')));
+        const check = managed.trackPty(handle);
+        handle.onData((data) => { check(); managed.pushChunk(Buffer.from(data, 'utf8')); });
         handle.onExit((event) => {
           managed.signalExit(event.exitCode);
           managed.closeOutput();
         });
         await managed.waitForEarlyExit();
+        check();
         return managed;
       }
 
       const child = sandboxed.process;
-      const managed = new UnifiedExecProcess(false, child.pid ?? -1);
+      const managed = new UnifiedExecProcess(false, child.pid ?? -1, audit);
       managed.child = child;
+      managed.trackChild(child);
       for (const stream of [child.stdout, child.stderr]) {
         if (!stream) continue;
         managed.openStreams += 1;
@@ -364,6 +445,14 @@ class UnifiedExecProcess {
       child.once('exit', (code, signal) => {
         managed.signalExit(code === null && signal ? null : code);
       });
+      // The async SDK may resolve after its launcher exited. ChildProcess keeps
+      // that native evidence even when our listener could not see the event.
+      if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+        const code = child.exitCode ?? null;
+        // Exit-only evidence does not supply an observed start time.
+        managed.activity({ phase: 'exited', exitCode: code, signal: child.signalCode, shell: params.shellType, launcher: 'sandbox' });
+        managed.signalExit(code);
+      }
       await managed.waitForEarlyExit();
       if (managed.failure !== null && child.pid === undefined) {
         throw UnifiedExecError.createProcess(managed.failure);
@@ -396,14 +485,16 @@ class UnifiedExecProcess {
       } catch (error) {
         throw UnifiedExecError.createProcess(error instanceof Error ? error.message : String(error));
       }
-      const managed = new UnifiedExecProcess(true, handle.pid);
+      const managed = new UnifiedExecProcess(true, handle.pid, audit);
       managed.pty = handle;
-      handle.onData((data) => managed.pushChunk(Buffer.from(data, 'utf8')));
+      const check = managed.trackPty(handle);
+      handle.onData((data) => { check(); managed.pushChunk(Buffer.from(data, 'utf8')); });
       handle.onExit((event) => {
         managed.signalExit(event.exitCode);
         managed.closeOutput();
       });
       await managed.waitForEarlyExit();
+      check();
       return managed;
     }
 
@@ -428,8 +519,9 @@ class UnifiedExecProcess {
       throw UnifiedExecError.createProcess(error instanceof Error ? error.message : String(error));
     }
 
-    const managed = new UnifiedExecProcess(false, child.pid ?? -1);
+    const managed = new UnifiedExecProcess(false, child.pid ?? -1, audit);
     managed.child = child;
+    managed.trackChild(child);
     // stdout and stderr are combined into one stream, exactly as `combine_output_receivers`
     // does on the local Codex path, so interleaving is preserved in arrival order.
     for (const stream of [child.stdout, child.stderr]) {
@@ -623,6 +715,9 @@ class UnifiedExecProcess {
       await terminateProcessTree(this.child.pid, true);
     }
     if (childClose) await childClose;
+    // A synthetic manager shutdown cannot supply an OS exit code.
+    this.stopPtyAudit?.();
+    this.activity({ phase: 'unknown' });
     this.signalExit(this.exit);
     this.closeOutput();
   }
@@ -734,6 +829,7 @@ export interface ExecCommandRequest {
   displayCwd: string;
   env: NodeJS.ProcessEnv;
   tty: boolean;
+  observeProcess?: ProcessObserver;
   sandbox?: Readonly<{
     roots: readonly string[];
     authority: TerminalAuthority;
@@ -826,6 +922,7 @@ export class UnifiedExecProcessManager {
         cwd: request.cwd,
         env: request.env,
         tty: request.tty,
+        observeProcess: request.observeProcess,
         ...(request.sandbox ? { sandboxRoots: request.sandbox.roots } : {})
       });
       // Do not publish a late launch after shutdown or overwrite a replacement

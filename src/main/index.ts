@@ -8,6 +8,7 @@ import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
+import { GEMINI_SHARED_MOUNTS } from './gemini-path.js';
 import { createGeminiSetup } from './gemini-setup.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
@@ -330,14 +331,22 @@ void app.whenReady().then(async () => {
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
   if (process.platform === 'win32') {
-    geminiSetup = createGeminiSetup(userData, async (route, purpose) => {
+    geminiSetup = createGeminiSetup(userData, async (route, purpose, reservation) => {
       if (!window || window.isDestroyed()) return false;
       const owner = window;
-      const { roots, capabilities, readOnly } = getConfig();
+      const { roots, capabilities, readOnly, ui } = getConfig();
       const selected = geminiRoots(roots, route.selectedRoot);
       if (!purpose && !selected.length) return false;
       const endpoint = 'Public HTTPS endpoint: ' + route.issuer +
         '\nGemini only: 127.0.0.1:' + route.port;
+      const thai = ui.locale === 'th';
+      const reserveButton = thai ? 'ยืนยันและสงวนพาธ' : 'Trust and reserve paths';
+      const reservationText = reservation === 'shared-root' ? (thai
+        ? '\nคุณต้องควบคุม HTTPS สาธารณะนี้และเชื่อถือแอป สคริปต์ และ Service Worker ทั้งหมดบนโดเมนเดียวกัน รวมถึงแอปที่ /. ยืนยันว่าพาธต่อไปนี้และพาธย่อยยังไม่ถูกใช้และสงวนไว้ให้ ComGu เท่านั้น:\n'
+        : '\nYou must control this public HTTPS origin and trust all apps, scripts and service workers on it, including the app at /. Confirm these paths and their subpaths are unused and reserved for ComGu only:\n')
+        + GEMINI_SHARED_MOUNTS.join('\n') + (thai
+          ? '\nComGu ไม่เปลี่ยนแอปที่ / หรือเส้นทางอื่น การสงวนพาธไม่ใช่การอนุญาต OAuth ใน Gemini'
+          : '\nComGu does not change the / app or other routes. Reserving paths does not authorize OAuth in Gemini.') : '';
       const publication = isPathIssuer(route.issuer)
         ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
         : selected[0]?.gemini && new URL(route.issuer).port
@@ -365,15 +374,17 @@ void app.whenReady().then(async () => {
         const result = await dialog.showMessageBox(owner, {
           type: 'warning', defaultId: 0, cancelId: 0,
           buttons: ['Cancel', purpose === 'disconnect' ? 'Disconnect Gemini' :
-            purpose === 'repair' ? 'Repair configuration' : i + 1 < pages.length ? 'Next' : 'Allow Gemini'],
+            purpose === 'repair' ? 'Repair configuration' : i + 1 < pages.length ? 'Next' :
+            reservation === 'shared-root' ? reserveButton : 'Allow Gemini'],
           message: purpose === 'disconnect' ? 'Revoke this Gemini pairing?' :
             purpose === 'repair' ? 'Replace the invalid Gemini setup file?' :
+            reservation === 'shared-root' ? (thai ? 'สงวนเส้นทาง Gemini บน HTTPS เดิมหรือไม่?' : 'Reserve Gemini paths on this public HTTPS origin?') :
             selected.length === 1 ? 'Allow Gemini to use this workspace?' : 'Allow Gemini to use these workspaces?',
           detail: purpose === 'disconnect' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
             '\nThis revokes Gemini and stops only the Funnel started by ComGu. Other routes and ChatGPT stay unchanged.' :
             purpose === 'repair' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
             '\nThe previous local file will be preserved as a .bak file. This does not start a listener or create a public route.' :
-            step + page.join('\n') + '\n\n' + endpoint + publication +
+            step + page.join('\n') + '\n\n' + endpoint + reservationText + publication +
             '\nNo image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
         });
         if (result.response !== 1 || window !== owner || owner.isDestroyed()) return false;

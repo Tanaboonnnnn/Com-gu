@@ -3,6 +3,8 @@ import { link, lstat, open, realpath, rename, stat, unlink } from 'node:fs/promi
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { openGeminiFunnel, type FunnelLease } from './gemini-funnel.js';
+import { authorizeGeminiPathReservation, type GeminiReservationApproval } from './gemini-path.js';
+import { serveConfig } from './gemini-serve-client.js';
 import { isContained } from './sandbox.js';
 import { geminiRoots } from '../shared/gemini-roots.js';
 import type { GeminiRouteCheck, GeminiSetupStatus, Root } from '../shared/types.js';
@@ -13,13 +15,15 @@ type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
 type Ingress = {
   lease?: FunnelLease;
   verify(initial: boolean): Promise<void>;
-  matches(check: GeminiRouteCheck): boolean;
+  matches(check: GeminiRouteCheck): Promise<boolean>;
 };
 type Pairing = Awaited<ReturnType<Active['begin']>>;
 type Settings = {
   roots: Root[]; capabilities: { read: boolean; search: boolean; edit?: boolean }; readOnly?: boolean;
 };
-type Confirm = (route: Route, purpose?: 'disconnect' | 'repair') => Promise<boolean>;
+type Confirm = (route: Route, purpose?: 'disconnect' | 'repair', reservation?: 'shared-root') => Promise<boolean>;
+type AuthorizeReservation = (route: Route, current: () => Promise<boolean>, consent: () => Promise<boolean>) =>
+  Promise<GeminiReservationApproval | undefined>;
 type Probe = (input: unknown, listening: boolean) => Promise<GeminiRouteCheck>;
 const unavailable = () => new Error('GEMINI_ROUTE_NOT_READY');
 
@@ -114,12 +118,15 @@ function ready(check: GeminiRouteCheck, route: Route): boolean {
 // A route check is an explicit action, and never creates/modifies any mapping.
 export function createGeminiSetup(
   profileDirectory: string, confirm: Confirm, settings: () => Settings, start = startGeminiConnection,
-  probe: Probe = inspectGeminiRoute, openFunnel = openGeminiFunnel
+  probe: Probe = inspectGeminiRoute, openFunnel = openGeminiFunnel,
+  reserve: AuthorizeReservation = (route, valid, consent) => authorizeGeminiPathReservation(route, valid, consent, serveConfig)
 ) {
   const configPath = path.join(profileDirectory, 'gemini-route.json');
   let current: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
   let approvedScope: string | undefined;
   let approvedIds: string | undefined;
+  let approvedReservation: GeminiReservationApproval | undefined;
+  let draftVersion: string | undefined;
   let closed = false;
   let busy = false;
 
@@ -141,22 +148,52 @@ export function createGeminiSetup(
     return { ...info, ...stages, state: 'ready' };
   }
 
+  async function selectedRouteUnchanged(route: Route): Promise<boolean> {
+    const owner = current;
+    if (closed || !owner?.matches(route)) return false;
+    const pending = draftVersion;
+    if (pending !== undefined) {
+      return pending === await version(configPath) && draftVersion === pending && owner === current && !closed;
+    }
+    const saved = await readRoute(configPath);
+    return typeof saved !== 'string' && owner.matches(saved) && owner === current && !closed;
+  }
+
   async function approve(route: Route) {
+    approvedReservation = undefined;
     const { roots, key } = scope(settings(), route.selectedRoot);
     const ids = await identities(roots);
-    if (!ids || key !== scope(settings(), route.selectedRoot).key || closed || !await confirm(route) || closed) return false;
+    const setupStillCurrent = async () => !!ids && !closed && key === scope(settings(), route.selectedRoot).key &&
+      ids === await identities(roots) && await selectedRouteUnchanged(route) &&
+      !closed && key === scope(settings(), route.selectedRoot).key;
+    if (!ids || key !== scope(settings(), route.selectedRoot).key || closed) return false;
+    let approval: GeminiReservationApproval | undefined;
+    if (isPathIssuer(route.issuer)) {
+      if (!roots[0]?.gemini || !await setupStillCurrent()) throw unavailable();
+      const before = await probe(route, false);
+      if (!ready(before, route) || before.foreground) throw unavailable();
+      // An unsaved draft can only use the dedicated, consent-bound migration.
+      if (draftVersion !== undefined && !before.reservationRequired) throw unavailable();
+      if (before.reservationRequired) {
+        if (before.state !== 'available') throw unavailable();
+        approval = await reserve(route, setupStillCurrent, () => confirm(route, undefined, 'shared-root'));
+        if (!approval) return false;
+      } else if (!await confirm(route)) return false;
+    } else if (!await confirm(route)) return false;
+    if (closed) return false;
     // Legacy profiles can still be used for local pairing without a Tailscale
     // install. Guided routes must pass a fresh, read-only check after approval.
     if (roots[0]?.gemini && guidedIssuer(route.issuer)) {
       const check = await probe(route, false);
-      if (!ready(check, route)) throw unavailable();
-      // Never take ownership of another process (including the old manual command).
+      if (!ready(check, route) || !!check.reservationRequired !== !!approval || (approval && check.state !== 'available'))
+        throw unavailable();
       if (check.foreground) throw new Error('GEMINI_EXTERNAL_FUNNEL');
     }
-    if (closed || (await status()).state !== 'ready' || ids !== await identities(roots) ||
-        closed || key !== scope(settings(), route.selectedRoot).key) return false;
+    if (draftVersion === undefined && (await status()).state !== 'ready') return false;
+    if (!await setupStillCurrent()) return false;
     approvedScope = key;
     approvedIds = ids;
+    approvedReservation = approval;
     return true;
   }
 
@@ -167,8 +204,7 @@ export function createGeminiSetup(
     const ids = approvedIds;
     const valid = () => !closed && key === approvedScope && key === scope(settings(), route.selectedRoot).key;
     async function unchanged() {
-      const saved = await readRoute(configPath);
-      return typeof saved !== 'string' && current?.matches(saved) && ids && ids === await identities(roots) && valid();
+      return await selectedRouteUnchanged(route) && ids && ids === await identities(roots) && valid();
     }
     if (!await unchanged()) throw unavailable();
     // Inherited local-only permissions and legacy port 443 are not consent
@@ -176,15 +212,19 @@ export function createGeminiSetup(
     if (!roots[0]?.gemini && isPathIssuer(route.issuer)) throw unavailable();
     if (!roots[0]?.gemini || !guidedIssuer(route.issuer)) return;
     const before = await probe(route, true);
-    if (!ready(before, route) || !await unchanged()) throw unavailable();
+    const reservation = approvedReservation;
+    if (!ready(before, route) || !await unchanged() || !!before.reservationRequired !== !!reservation ||
+        (reservation && before.state !== 'available')) throw unavailable();
     if (before.foreground) throw new Error('GEMINI_EXTERNAL_FUNNEL');
-    const lease = before.state === 'available' ? await openFunnel(route, valid).catch(error => {
+    const lease = before.state === 'available' ? await (reservation
+      ? openFunnel(route, valid, reservation) : openFunnel(route, valid)).catch(error => {
       if (error instanceof Error && error.message === 'GEMINI_PATH_UNCERTAIN') throw error;
       throw unavailable();
     }) : undefined;
     const alive = () => valid() && (!lease || lease.alive());
-    const matches = (check: GeminiRouteCheck) =>
-      check.state === 'mapped' && check.issuer === route.issuer && !!check.foreground === (!!lease && !isPathIssuer(route.issuer));
+    const matches = async (check: GeminiRouteCheck) =>
+      check.state === 'mapped' && check.issuer === route.issuer && !!check.foreground === (!!lease && !isPathIssuer(route.issuer)) &&
+      !!check.reservationRequired === !!reservation && (!reservation || await lease?.verifyReservation?.() === true);
     return {
       lease, matches,
       async verify(initial) {
@@ -204,7 +244,7 @@ export function createGeminiSetup(
             await wait(180);
           }
         }
-        if (!matches(check) || !await unchanged() || !alive()) throw unavailable();
+        if (!await matches(check) || !await unchanged() || !alive()) throw unavailable();
       }
     };
   }
@@ -223,8 +263,9 @@ export function createGeminiSetup(
       if (closed || (listening && (owner !== current || !owner?.hasListener()))) return { state: 'unavailable' };
       // Check is diagnostic only. An externally changed route is not verified
       // just because its target is unchanged, but do not stop or claim it here.
-      if (listening && check.state === 'mapped' && !owner?.matchesMapping(check))
+      if (listening && check.state === 'mapped' && !await owner?.matchesMapping(check))
         return { state: 'conflict', issuer: check.issuer };
+      if (closed || (listening && (owner !== current || !owner?.hasListener()))) return { state: 'unavailable' };
       return check;
     } finally { busy = false; }
   }
@@ -255,7 +296,9 @@ export function createGeminiSetup(
       const previous = await readRoute(configPath);
       if (previous === 'unreadable' || !valid()) throw unavailable();
       if (previous === 'invalid' && !await confirm(route, 'repair')) throw new Error('GEMINI_CANCELLED');
-      if (!valid() || !ready(await probe(route, false), route) || ids !== await identities(roots)) throw unavailable();
+      if (!valid()) throw unavailable();
+      const check = await probe(route, false);
+      if (!ready(check, route) || check.reservationRequired || ids !== await identities(roots)) throw unavailable();
       await persist(configPath, route, before, previous === 'invalid', valid);
       return await status();
     } finally { busy = false; }
@@ -279,7 +322,7 @@ export function createGeminiSetup(
         const running = current;
         try { await running.revoke(); }
         finally {
-          approvedScope = approvedIds = undefined;
+          approvedScope = approvedIds = approvedReservation = undefined;
           // Keep the cleanup handle until close succeeds. On a cleanup error
           // do not silently start a new listener or report a successful quit.
           await running.close();
@@ -294,8 +337,54 @@ export function createGeminiSetup(
     } finally { busy = false; }
   }
 
+  // An eligible public catch-all is the only unsaved route that can start.
+  // Until native consent, exact daemon publication and local pairing
+  // preparation succeed, the previous profile file and its pairing stay put.
+  async function connectDraft(input: unknown) {
+    const parsed = routeSchema.safeParse(input);
+    if (!parsed.success || !isPathIssuer(parsed.data.issuer)) throw new Error('GEMINI_ROUTE_INVALID');
+    if (closed || busy || current?.hasListener()) throw unavailable();
+    busy = true;
+    try {
+      await drainInactive();
+      const before = await version(configPath);
+      const previous = await readRoute(configPath);
+      if (closed || previous === 'invalid' || previous === 'unreadable' || before !== await version(configPath))
+        throw unavailable();
+      const route = parsed.data;
+      const { roots, key } = scope(settings(), route.selectedRoot);
+      const { read, search } = settings().capabilities;
+      const ids = await identities(roots);
+      if (!roots[0]?.gemini || !ids || (!read && !search) || closed || key !== scope(settings(), route.selectedRoot).key)
+        throw unavailable();
+
+      const candidate = setupGeminiSession(profileDirectory, route, approve, start, publish);
+      current = candidate;
+      draftVersion = before;
+      const valid = () => !closed && candidate === current && candidate.hasListener() &&
+        key === approvedScope && ids === approvedIds && key === scope(settings(), route.selectedRoot).key;
+      try {
+        const pairing = await candidate.begin();
+        const stages = await candidate.diagnostics().catch(() => undefined);
+        const checked = await probe(route, true);
+        if (!valid() || !await candidate.matchesMapping(checked) || ids !== await identities(roots)) throw unavailable();
+        // Native approval is not a Google OAuth exchange. Report the actual
+        // pairing status, and only disclose prepared details after commit.
+        await persist(configPath, route, before, false, valid);
+        const setup: GeminiSetupStatus = { ...stages, configPath, root: route.selectedRoot, issuer: route.issuer,
+          port: route.port, listening: true, state: 'ready' };
+        return { ...pairing, setup };
+      } catch (error) {
+        await candidate.close();
+        if (current === candidate) current = null;
+        approvedScope = approvedIds = approvedReservation = undefined;
+        throw error;
+      } finally { draftVersion = undefined; }
+    } finally { busy = false; }
+  }
+
   return {
-    status, checkRoute, saveRoute, disconnect,
+    status, checkRoute, saveRoute, disconnect, connectDraft,
     async begin() {
       if (closed || busy) throw new Error('GEMINI_CANDIDATE_NOT_READY');
       busy = true;
@@ -324,7 +413,13 @@ export async function loadGeminiSetup(
 ) {
   const loaded = await readRoute(path.join(profileDirectory, 'gemini-route.json'));
   if (typeof loaded === 'string') return null;
-  const route = loaded;
+  return setupGeminiSession(profileDirectory, loaded, confirm, start, publish);
+}
+
+function setupGeminiSession(
+  profileDirectory: string, route: Route, confirm: Confirm, start: typeof startGeminiConnection,
+  publish?: (route: Route) => Promise<Ingress | undefined>
+) {
   let closed = false;
   type Session = { run: Active; ingress?: Ingress; stopping?: Promise<void> };
   let active: Session | undefined;
@@ -402,7 +497,7 @@ export async function loadGeminiSetup(
     },
     matches: (next: Route) => route.selectedRoot === next.selectedRoot && route.issuer === next.issuer && route.port === next.port,
     hasListener: () => active !== undefined,
-    matchesMapping: (check: GeminiRouteCheck) => active?.ingress?.matches(check) ?? true,
+    matchesMapping: async (check: GeminiRouteCheck) => await active?.ingress?.matches(check) ?? true,
     async begin() {
       if (closed) throw new Error('Gemini connection is closing');
       if (inFlight) throw new Error('Gemini connection approval is already in progress');

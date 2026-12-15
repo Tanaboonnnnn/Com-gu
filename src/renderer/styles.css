@@ -1168,8 +1168,61 @@ main {
   display: none;
 }
 
+.feed.only-device p:not([data-device-action]) {
+  display: none;
+}
+
+.feed [data-device-action] .what {
+  white-space: normal;
+}
+
+.feed .device-state {
+  color: var(--ink);
+}
+
+.feed .bad .device-state {
+  color: inherit;
+}
+
+.device-empty {
+  display: block;
+  padding: 16px 8px;
+}
+
+.device-empty[hidden] {
+  display: none;
+}
+
+.device-live {
+  border-bottom: 1px solid var(--line);
+}
+
+.device-live[hidden] {
+  display: none;
+}
+
+.device-live .feed {
+  max-height: min(26vh, 160px);
+}
+
 [data-panel='activity'] .card {
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+
+#activityRunning {
+  grid-row: 2;
+}
+
+#fullFeed {
+  grid-row: 3;
+}
+
+#activityDeviceScope {
+  grid-row: 4;
+}
+
+#versionLine {
+  grid-row: 5;
 }
 
 .foot {

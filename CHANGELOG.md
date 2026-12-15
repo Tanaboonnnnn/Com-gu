@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.3]
+
+- Explain why a Windows Gemini HTTPS route was blocked and show the next step only after each setup milestone is reached.
+- Let an eligible already-public HTTPS root coexist with the three scoped ComGu routes only after explicit Windows approval. Keep unrelated mappings, earlier pairings, and previous settings on cancellation.
+- Show supported local connector actions and live command status in Activity. Device receipts and their copy formats do not include command arguments, output, or credentials.
+
 ## [4.1.2] - Unreleased
 
 - Offer a standard HTTPS Gemini MCP URL on Windows at `/comgu/mcp`. Detect it for new setups and offer existing dedicated-port profiles an explicit switch without revoking old credentials.
