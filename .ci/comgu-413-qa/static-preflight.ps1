@@ -9,7 +9,7 @@ if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_ACTOR -cne 'Tanaboonnnnn' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'Tanaboonnnnn' -or
     $env:COMGU_STAGE_413_SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$' -or
-    $env:COMGU_STAGE_413_SOURCE_TREE -cne '69ba36b33716b7eaf556c94537383eddb24930fa') {
+    $env:COMGU_STAGE_413_SOURCE_TREE -cne '293115a9f3c1c4a239bfda262239b66125fd35fc') {
   throw 'Static gate not in admitted disposable Windows runner'
 }
 $expected = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'

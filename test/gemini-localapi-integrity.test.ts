@@ -53,8 +53,11 @@ function candidateFile(machine=0x8664) {
 function setup(t:TestContext, options: {
   payload?:Buffer; expected?:Buffer; arch?:'x64'|'arm64'; junction?:boolean; pin?:Record<string,unknown>;
 }={}) {
-  const tmp=realpathSync(mkdtempSync(path.join(tmpdir(),'comgu-localapi-trust-')));
-  t.onTestFinished(()=>rmSync(tmp,{recursive:true,force:true}));
+  const created=mkdtempSync(path.join(tmpdir(),'comgu-localapi-trust-'));
+  t.onTestFinished(()=>rmSync(created,{recursive:true,force:true}));
+  // Match the native resolver behind original-fs.promises.realpath. In
+  // particular, Windows' temporary directory can start at a path alias.
+  const tmp=realpathSync.native(created);
   const resources=path.join(tmp,'resources');
   const archive=path.join(resources,'app.asar');
   mkdirSync(resources);

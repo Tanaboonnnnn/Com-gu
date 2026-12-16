@@ -7,10 +7,13 @@ const actorId = '160036858';
 const workflowId = 455543379;
 const branch = 'candidate/gemini-activity-v4.1.3-qa';
 const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
-const expectedPrior = 'f5f02cb8fd5c01e417ca6c00bfeecc2104bc30ad';
+const expectedPrior = 'c6693dbf995aea53abc7cdc4e5e0cd2634687f58';
+const expectedPriorTree = '7081f785f3206bc4ea6345710f4460aabba1a32f';
+const exactArchiveProduct = 'a0ea71b86dd6aad0aa452f7822404b1b9d3dc814';
+const exactArchiveTree = '69ba36b33716b7eaf556c94537383eddb24930fa';
 const exactRendererProduct = 'bdba5b5a096977b41fded27acad87a335eac5295';
 const baseProduct = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
-const productTree = '69ba36b33716b7eaf556c94537383eddb24930fa';
+const productTree = '293115a9f3c1c4a239bfda262239b66125fd35fc';
 const frozenProduct = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9';
 const shaPattern = /^[a-f0-9]{40}$/;
 const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
@@ -38,11 +41,13 @@ function environment(env) {
       env.GITHUB_REF !== 'refs/heads/' + branch || env.GITHUB_REPOSITORY !== repository ||
       env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
       env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_RUN_ATTEMPT !== '1' ||
-      env.COMGU_STAGE_413_PRIOR_QA_SHA !== expectedPrior || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      env.COMGU_STAGE_413_PRIOR_QA_SHA !== expectedPrior || env.COMGU_STAGE_413_PRIOR_QA_TREE !== expectedPriorTree ||
+      env.COMGU_STAGE_413_ARCHIVE_PRODUCT_SHA !== exactArchiveProduct ||
+      env.COMGU_STAGE_413_ARCHIVE_PRODUCT_TREE !== exactArchiveTree || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
       env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_RENDERER_PRODUCT_SHA !== exactRendererProduct ||
       env.COMGU_STAGE_413_RENDERER_PRODUCT_TREE !== 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' ||
       !shaPattern.test(env.COMGU_STAGE_413_SOURCE_SHA || '') ||
-      [env.GITHUB_SHA, originalHead, exactRendererProduct, baseProduct, frozenProduct].includes(env.COMGU_STAGE_413_SOURCE_SHA) ||
+      [env.GITHUB_SHA, originalHead, exactArchiveProduct, exactRendererProduct, baseProduct, frozenProduct].includes(env.COMGU_STAGE_413_SOURCE_SHA) ||
       env.COMGU_STAGE_413_FROZEN_PRODUCT_SHA !== frozenProduct || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
     throw Error('unexpected-run-context');
   }

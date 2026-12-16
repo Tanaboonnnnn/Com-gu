@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -59,8 +59,11 @@ it('rejects a snapshot with the wrong digest before inspecting any Windows execu
 });
 
 it.skipIf(process.platform !== 'win32')('uses the signed Windows archive tool for ordinary ZIP and tar.gz bytes in a working directory with spaces', async () => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'comgu archive with spaces '));
+  const created = await fs.mkdtemp(path.join(os.tmpdir(), 'comgu archive with spaces '));
   try {
+    // The production extractor deliberately rejects aliases. Prepare the
+    // test-owned directory using the same native resolver, including on Windows.
+    const tmp = realpathSync.native(created);
     const { executable, systemRoot } = verifiedWindowsArchiveTool();
     await fs.mkdir(path.join(tmp, 'package'));
     await fs.writeFile(path.join(tmp, 'package', 'A harmless file.txt'), 'fixture bytes\n');
@@ -73,13 +76,14 @@ it.skipIf(process.platform !== 'win32')('uses the signed Windows archive tool fo
       });
       const bytes = await fs.readFile(path.join(tmp, name));
       const digest = createHash(algorithm).update(bytes).digest('hex');
-      const output = path.join(tmp, 'output for ' + name);
-      await fs.mkdir(output);
+      const createdOutput = path.join(tmp, 'output for ' + name);
+      await fs.mkdir(createdOutput);
+      const output = realpathSync.native(createdOutput);
       await extractWindowsPackagingArchive(bytes, output, algorithm, digest);
       expect(await fs.readdir(output)).toEqual(['package']);
       expect(await fs.readFile(path.join(output, 'package', 'A harmless file.txt'), 'utf8')).toBe('fixture bytes\n');
     }
   } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
+    await fs.rm(created, { recursive: true, force: true });
   }
 }, 45_000);
