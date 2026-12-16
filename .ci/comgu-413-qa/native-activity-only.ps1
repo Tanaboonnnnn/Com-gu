@@ -4,8 +4,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ProgressPreference = 'SilentlyContinue'
 $branch = 'refs/heads/candidate/gemini-activity-v4.1.3-qa'
 $base = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
-$parent = 'c111fe913b0eb0daf3b330fd7c02a9df06d1e2ca'
-$expectedMarker = '[diagnose-comgu-4.1.3-x64-activity-phase-once]'
+$parent = '4d4b6999cd19b446ea2de542240573061c5ef766'
+$expectedMarker = '[diagnose-comgu-4.1.3-x64-pinned-node-once]'
 try {
   if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
       $env:GITHUB_JOB -cne 'activity-only' -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -266,9 +266,9 @@ if ($Standard) {
       if ($origInfo.PSIsContainer -or $copyInfo.PSIsContainer -or
           $origInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
           $copyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 12802 -or (Test-Path -LiteralPath $report) -or
+          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 14650 -or (Test-Path -LiteralPath $report) -or
           (Get-FileHash -LiteralPath $activityOriginal -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7' -or
-          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '35023bcb660c798096f2d62bfd7220fe8599f237360a6be70b10b69f7064524b') {
+          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '7c9e205f0461b83227ed6580d0b80c101eeff8dd58a049068249dc2dbb77a8e3') {
         throw 'Native QA Activity file identity changed'
       }
     } catch {
