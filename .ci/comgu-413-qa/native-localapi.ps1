@@ -270,7 +270,7 @@ function Assert-QaPinnedFile([string]$Path, [string]$Sha, [string]$Unavailable, 
 $expectedBoot = @('bootstrap-entered','fixture-loaded','electron-ready','sid-check-start','sid-check-passed','repo-check-start','repo-check-passed','stock-check-start','stock-check-passed','assertions-passed','completion-written')
 $qaBootPrefix = 'Native Electron boot: '
 $sidBootFailures = @('sid-pwsh-pin','sid-child-missing','sid-child-access','sid-child-launch','sid-child-timeout','sid-child-output-limit','sid-child-signal','sid-token-mismatch','sid-token-privileged','sid-runtime-mismatch','sid-token-query','sid-child-exit','sid-child-stderr','sid-child-receipt','sid-receipt-write')
-$bootAllow = '^(?:bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed|' + ($sidBootFailures -join '|') + ')
+$bootAllow = '^(?:bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed|' + ($sidBootFailures -join '|') + ')$'
 function Read-QaSafeFile([string]$Name,[int]$Cap) {
   if ($Name -cnotin @('native-electron-boot.txt','native-electron-result.txt','native-phases.txt')) { throw 'Unknown fixture receipt name' }
   $file = Get-Item -LiteralPath (Join-Path $Scratch $Name) -ErrorAction Stop
@@ -556,9 +556,9 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-qa-link-sid-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-parser-verified-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48' -or
+  if ($priorQA -cne '18c8992605b44cfad168eca46fad66d685419ddc' -or
       $base -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -590,13 +590,17 @@ try {
   $lastCompletionQA = $env:COMGU_STAGE_413_LAST_COMPLETION_QA_SHA
   $failedFullQA = $env:COMGU_STAGE_413_LAST_ACTIVITY_FULL_QA_SHA
   $frozenSource = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
+  $parserOnlyBase = '3ea86f9d093aa2c38f80894f92a87164b867abbc'
+  $formerLinkQA = 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
   $rendererQualificationPrior = '386f98c3574618181ba3c165deae20e6dda47890'
   $sealed1 = $env:COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA
   $sealed2 = $env:COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_SHA
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = ($rendererQualificationPrior + ' ' + $base); Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $parserOnlyBase; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $parserOnlyBase; Parents = $formerLinkQA; Tree = $env:COMGU_STAGE_413_PARSER_BASE_QA_TREE }
+    @{ Ref = $formerLinkQA; Parents = ($rendererQualificationPrior + ' ' + $base); Tree = $env:COMGU_STAGE_413_LINK_PRIOR_QA_TREE }
     @{ Ref = $rendererQualificationPrior; Parents = $sealed1; Tree = $env:COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE }
     @{ Ref = $sealed1; Parents = $sealed2; Tree = $env:COMGU_STAGE_413_GUARDED_PRIOR_QA_TREE }
     @{ Ref = $sealed2; Parents = $sealed3; Tree = $env:COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_TREE }
