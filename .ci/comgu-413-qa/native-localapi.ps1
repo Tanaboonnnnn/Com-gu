@@ -556,11 +556,23 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
+  $firstArmAB = $env:COMGU_STAGE_413_FIRST_ARM_AB_SHA
+  $lastFullQA = $env:COMGU_STAGE_413_LAST_FULL_QA_SHA
+  $canonicalPriorQA = $env:COMGU_STAGE_413_CANONICAL_PRIOR_QA_SHA
+  $canonicalProduct = $env:COMGU_STAGE_413_CANONICAL_PRODUCT_SHA
   $archiveQA = $env:COMGU_STAGE_413_ARCHIVE_PRIOR_QA_SHA
   $archiveProduct = $env:COMGU_STAGE_413_ARCHIVE_PRODUCT_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-canonical-fixtures-node-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-guarded-inbox-and-exec-fixture-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne 'c6693dbf995aea53abc7cdc4e5e0cd2634687f58' -or
+  if ($priorQA -cne '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886' -or
+      $firstArmAB -cne 'fc6b32039990ca1d7752f5d2208f96575b3d97d1' -or
+      $env:COMGU_STAGE_413_FIRST_ARM_AB_TREE -cne 'cfaff818eb46c324a2a81850c8c043f667fed3d7' -or
+      $lastFullQA -cne 'ee5e52a748c76d41b2da8100dcc6befc0c9415e3' -or
+      $env:COMGU_STAGE_413_LAST_FULL_QA_TREE -cne '60cb55f25e64326bcb07f64fcd48a39fcb54f81b' -or
+      $canonicalPriorQA -cne 'c6693dbf995aea53abc7cdc4e5e0cd2634687f58' -or
+      $env:COMGU_STAGE_413_CANONICAL_PRIOR_QA_TREE -cne '7081f785f3206bc4ea6345710f4460aabba1a32f' -or
+      $canonicalProduct -cne '866b7f6e4de71c28de06db6250a5d15104191713' -or
+      $env:COMGU_STAGE_413_CANONICAL_PRODUCT_TREE -cne '293115a9f3c1c4a239bfda262239b66125fd35fc' -or
       $archiveQA -cne 'f5f02cb8fd5c01e417ca6c00bfeecc2104bc30ad' -or
       $env:COMGU_STAGE_413_ARCHIVE_PRIOR_QA_TREE -cne '3734698fbc1e001c1c8c1aae4ff62239d67f9013' -or
       $archiveProduct -cne 'a0ea71b86dd6aad0aa452f7822404b1b9d3dc814' -or
@@ -568,10 +580,10 @@ try {
       $base -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
       $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or
       $env:COMGU_STAGE_413_RENDERER_PRODUCT_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' -or
-      $env:COMGU_STAGE_413_SOURCE_TREE -cne '293115a9f3c1c4a239bfda262239b66125fd35fc' -or
+      $env:COMGU_STAGE_413_SOURCE_TREE -cne 'f43bd6a44b4acfe63e380203a193ce58bef3758f' -or
       $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA -cne '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' -or
       $env:COMGU_STAGE_413_LAST_STOCK_QA_TREE -cne 'd3c06b549f98db31e459706e1b8c94c4d3c7215d' -or
-      $env:COMGU_STAGE_413_PRIOR_QA_TREE -cne '7081f785f3206bc4ea6345710f4460aabba1a32f' -or
+      $env:COMGU_STAGE_413_PRIOR_QA_TREE -cne 'd7086d2773694622be70d76546d5b9908a200f82' -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
   }
@@ -614,7 +626,10 @@ try {
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = ($archiveQA + ' ' + $archiveProduct); Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $firstArmAB; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $firstArmAB; Parents = $lastFullQA; Tree = $env:COMGU_STAGE_413_FIRST_ARM_AB_TREE }
+    @{ Ref = $lastFullQA; Parents = ($canonicalPriorQA + ' ' + $canonicalProduct); Tree = $env:COMGU_STAGE_413_LAST_FULL_QA_TREE }
+    @{ Ref = $canonicalPriorQA; Parents = ($archiveQA + ' ' + $archiveProduct); Tree = $env:COMGU_STAGE_413_CANONICAL_PRIOR_QA_TREE }
     @{ Ref = $archiveQA; Parents = $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA; Tree = $env:COMGU_STAGE_413_ARCHIVE_PRIOR_QA_TREE }
     @{ Ref = $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA; Parents = $lastExitAttempt; Tree = $env:COMGU_STAGE_413_LAST_STOCK_QA_TREE }
     @{ Ref = $lastExitAttempt; Parents = $lastProvenParser; Tree = $env:COMGU_STAGE_413_LAST_DIRECT_QA_TREE }
@@ -638,7 +653,8 @@ try {
     @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
     @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
     @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $formerSource); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
-    @{ Ref = $base; Parents = $archiveProduct; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $base; Parents = $canonicalProduct; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $canonicalProduct; Parents = $archiveProduct; Tree = $env:COMGU_STAGE_413_CANONICAL_PRODUCT_TREE }
     @{ Ref = $archiveProduct; Parents = $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA; Tree = $env:COMGU_STAGE_413_ARCHIVE_PRODUCT_TREE }
     @{ Ref = $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA; Parents = $frozenSource; Tree = $env:COMGU_STAGE_413_RENDERER_PRODUCT_TREE }
     @{ Ref = $frozenSource; Parents = $formerSource; Tree = 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025' }
