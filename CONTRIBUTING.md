@@ -32,7 +32,17 @@ npm run dist:linux:x64
 npm run dist:linux:arm64
 ```
 
-Release CI builds and smoke-tests Windows and Linux x64/arm64 and macOS arm64 on native runners. A tag alone does not publish a release; follow the tagged publish workflow. Packaging downloads/stages pinned external assets and verifies their checksums, so the first packaging run needs network access. Do not claim a cross-OS package is validated merely because electron-builder can sometimes emit it from another host.
+Use native runners for each platform and architecture selected for the release; source build targets do not guarantee a download for that release. A matching tag push can trigger the publish workflow; push a release tag only under that version's explicitly approved release procedure. Verify the GitHub Release itself rather than treating a Git tag as evidence of publication. Packaging downloads/stages pinned external assets and verifies their checksums, so the first packaging run needs network access. Do not claim a cross-OS package is validated merely because electron-builder can sometimes emit it from another host.
+
+## Release README checklist
+
+Do this for every Stable release before closing out the release task:
+
+- Check the intended tag and source commit, then confirm GitHub Releases publishes that tag as Latest, not as a draft or pre-release.
+- Match each README Desktop/CLI row to the actual uploaded asset names by OS and architecture. Keep any omitted target clearly marked with a known-good tagged older download, or mark it unavailable. Do not point an omitted asset at `latest/download`.
+- Check that every download and installer script resolves to the intended tag, with `SHA256SUMS.txt` from that same tag. Verify the release payload against that checksum file and check which script/npm channels were actually published.
+- Update the quick-start steps, supported targets and verification limits to match release notes and evidence. Separate local/CI checks from unverified hosted services, real user consent or in-app updates.
+- Review the README links and anchors on the default branch after publication. Keep the documented release tag distinct from the source currently on that branch.
 
 ## Pull requests
 

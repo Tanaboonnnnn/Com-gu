@@ -1,11 +1,12 @@
 <div align="center">
-  <img src="extension/icons/icon128.png" width="96" alt="ComGu logo" />
+  <img src="artwork/comgu-logo.jpg" width="96" alt="ComGu logo" />
   <h1>ComGu</h1>
   <p><strong>ให้ ChatGPT ทำงานกับเครื่องของเราได้จริง โดยยังคุมสิทธิ์และขอบเขตไว้ที่เครื่องเรา</strong></p>
-  <p>Files · Terminal · Durable Run · Compact & Resume · Multi-machine CLI · Desktop control</p>
+  <p>Files · Terminal · Multi-machine CLI · Desktop control</p>
   <p>
-    <a href="../../releases/latest"><strong>Download</strong></a>
+    <a href="#download"><strong>Download</strong></a>
     · <a href="#quick-start">Quick start</a>
+    · <a href="#gemini-windows">Gemini (Windows)</a>
     · <a href="#security-model">Security</a>
     · <a href="#build-from-source">Build</a>
   </p>
@@ -15,146 +16,115 @@
 
 ComGu คือ desktop bridge ที่เราใช้ให้ ChatGPT เชื่อมกับเครื่องพัฒนาแบบควบคุมได้ผ่าน MCP โดยตัวแอปเป็นคนถือสิทธิ์จริงทั้งหมด ไม่ใช่เว็บ ChatGPT เอง
 
-ตัว desktop app จัดการไฟล์ คำสั่ง terminal session history และ permission ส่วน Chrome companion extension ทำหน้าที่ผูก activity บนหน้า ChatGPT เข้ากับ local session เพิ่ม Compact & Resume, Goal loop, richer tool activity และระบบ worker chat แบบทดลอง
+ตัวแอปจัดการโฟลเดอร์ที่อนุญาต สิทธิ์ การเชื่อมต่อ และ terminal โดยตรงผ่าน MCP ไม่ต้องลงส่วนขยาย Chrome และเชื่อม Gemini แยกได้บน Windows
 
-โปรเจกต์นี้ทำไว้เพื่อใช้งานจริงในกลุ่มของเราเองก่อน จึงเน้นความสามารถ ความโปร่งใสของ permission และการ recover งานยาว มากกว่าความเป็นผลิตภัณฑ์ commercial ที่ polish ทุกจุด
+โปรเจกต์ยังเป็น beta สำหรับใช้งานในกลุ่ม ให้ตรวจสิทธิ์และขอบเขตทุกครั้งก่อนเชื่อมกับเครื่อง
 
 ## Download
 
-หน้านี้ลิงก์ไปยัง ComGu รุ่นล่าสุดที่เผยแพร่แล้ว โดย GitHub release workflow จะสร้าง native packages บน runner ของแต่ละ OS/CPU ก่อนเผยแพร่
+**Stable: [ComGu 4.1.3](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.3)** เลือกไฟล์ให้ตรงระบบและสถาปัตยกรรม ตารางนี้ลิงก์ไปยังรุ่นที่ระบุในแต่ละช่อง
 
 | Platform | x64 | ARM64 |
 | --- | --- | --- |
-| **Windows** | [EXE](../../releases/latest/download/ComGu-Setup-x64.exe) | [EXE](../../releases/latest/download/ComGu-Setup-arm64.exe) |
-| **macOS** | — | [DMG](../../releases/latest/download/ComGu-macOS-arm64.dmg) · [ZIP](../../releases/latest/download/ComGu-macOS-arm64.zip) |
-| **Linux** | [AppImage](../../releases/latest/download/ComGu-Linux-x64.AppImage) · [DEB](../../releases/latest/download/ComGu-Linux-x64.deb) | [AppImage](../../releases/latest/download/ComGu-Linux-arm64.AppImage) · [DEB](../../releases/latest/download/ComGu-Linux-arm64.deb) |
+| **Windows** | [EXE](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-Setup-x64.exe) | [EXE · 4.1.2](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.2/ComGu-Setup-arm64.exe) |
+| **macOS** | — | [DMG](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-macOS-arm64.dmg) · [ZIP](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-macOS-arm64.zip) (Apple silicon) |
+| **Linux** | [AppImage](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-Linux-x64.AppImage) · [DEB](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-Linux-x64.deb) | [AppImage](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-Linux-arm64.AppImage) · [DEB](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-Linux-arm64.deb) |
+
+**Windows ARM64:** รุ่น 4.1.3 ไม่มีทั้งตัวติดตั้ง Desktop และ CLI สำหรับ Windows ARM64 ให้ใช้ [4.1.2](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.2) ในตาราง ไม่ต้องใช้ตัวติดตั้ง x64 แทน
 
 ### ComGu CLI
 
-CLI เป็น standalone runtime/admin client สำหรับ Windows และ Linux เหมาะกับเครื่อง server/VM ที่ไม่ต้องการเปิด Desktop UI และใช้ profile ownership/control channel ชุดเดียวกับ Desktop เพื่อป้องกันการมี runtime สองตัวเขียน profile เดียวกันพร้อมกัน
-
-ติดตั้งแบบแนะนำ:
-
-```sh
-npm install -g comgu-cli
-```
-
-Linux แบบไม่ต้องใช้ npm package installer:
-
-```sh
-curl -fsSL https://github.com/Tanaboonnnnn/Com-gu/releases/latest/download/install.sh | sh
-```
-
-Headless Linux setup is self-contained in v3.3.1: run `comgu setup --name <machine-name>` and then `comgu doctor`. When no stronger credential source is available, setup creates a validated user-private `0600` profile key automatically; no manual `COMGU_CREDENTIAL_KEY` export is required.
-
-
-Windows PowerShell:
-
-```powershell
-irm https://github.com/Tanaboonnnnn/Com-gu/releases/latest/download/install.ps1 | iex
-```
-
-ทั้ง npm, shell และ PowerShell ใช้ CLI artifact ชุดเดียวกับที่ GitHub Release workflow build/smoke และตรวจ SHA-256 แล้ว ไม่ได้มี CLI implementation แยกกัน. ใช้ `comgu update` เพื่ออัปเดตตาม channel ที่ติดตั้ง และ `comgu uninstall` สำหรับ one-line installs; npm-managed install ใช้ `npm uninstall -g comgu-cli`.
+CLI ใช้กับ Windows และ Linux โดยไม่ต้องเปิด Desktop UI และใช้กฎการเป็นเจ้าของโปรไฟล์ชุดเดียวกับ Desktop เพื่อไม่ให้สองโปรแกรมเขียนโปรไฟล์เดียวกันพร้อมกัน
 
 | CLI | x64 | ARM64 |
 | --- | --- | --- |
-| **Windows** | [ZIP](../../releases/latest/download/ComGu-CLI-windows-x64.zip) | [ZIP](../../releases/latest/download/ComGu-CLI-windows-arm64.zip) |
-| **Linux** | [TAR.GZ](../../releases/latest/download/ComGu-CLI-linux-x64.tar.gz) | [TAR.GZ](../../releases/latest/download/ComGu-CLI-linux-arm64.tar.gz) |
+| **Windows** | [ZIP](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-CLI-windows-x64.zip) | [ZIP · 4.1.2](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.2/ComGu-CLI-windows-arm64.zip) |
+| **Linux** | [TAR.GZ](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-CLI-linux-x64.tar.gz) | [TAR.GZ](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/ComGu-CLI-linux-arm64.tar.gz) |
 
-CLI ต้องใช้ **Node.js 22+**. ใช้ `comgu --version` ตรวจรุ่น, `comgu setup` สำหรับตั้งค่า profile ครั้งแรก และ `comgu status` เพื่อตรวจ runtime ที่กำลังถือ profile อยู่. หากเครื่องดับระหว่าง stale-owner recovery จน `.comgu-control.recovery` ค้าง ให้ใช้ `comgu doctor --repair-ownership` ซึ่งจะลบ marker เฉพาะเมื่อยืนยันแล้วว่า endpoint, owner และ recovery contender ไม่ได้มีชีวิตอยู่. Direct ZIP/TAR.GZ ด้านล่างยังคงไว้เป็น manual fallback.
+CLI ต้องใช้ **Node.js 22 ขึ้นไป** ใช้ `comgu --version` ตรวจรุ่น, `comgu setup` ตั้งค่าโปรไฟล์ครั้งแรก และ `comgu status` ตรวจว่าโปรแกรมไหนกำลังใช้โปรไฟล์อยู่
 
-ทุก release มี `SHA256SUMS.txt` สำหรับตรวจ hash และมี `ComGu-Extension.zip` สำหรับโหลด companion extension แยกต่างหาก
+ทางเลือก: [สคริปต์ Linux](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/install.sh) หรือ [สคริปต์ Windows PowerShell (x64)](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/install.ps1). สคริปต์เลือก Stable ล่าสุดถ้าไม่ได้ระบุ `COMGU_VERSION` สำหรับ Windows ARM64 ให้ใช้ ZIP 4.1.2 จากตาราง ส่วน npm เป็นช่องทางแยกและไม่ได้เผยแพร่ 4.1.3 ในรอบนี้
 
-> Release binaries ตอนนี้ยัง **unsigned** และ macOS ยัง **unnotarized** ดังนั้น Windows SmartScreen / macOS Gatekeeper อาจเตือน นี่เป็น build สำหรับใช้งานในกลุ่ม ไม่ใช่ signed commercial distribution
+ตรวจ SHA-256 จากรุ่นเดียวกับไฟล์ที่ดาวน์โหลด: [4.1.3](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.3/SHA256SUMS.txt) · [4.1.2 (Windows ARM64)](https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.2/SHA256SUMS.txt)
 
-macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหรับ Linux, AppImage ใช้ static launcher ของ electron-builder; ถ้าเครื่องปิด **unprivileged user namespaces** launcher อาจ fallback ไปเปิด Chromium ด้วย `--no-sandbox` ดังนั้นบน Debian/Ubuntu ที่จำกัด sandbox แนะนำใช้ DEB แทน
+> แอป Desktop ยังไม่มีลายเซ็นจากผู้เผยแพร่ และ macOS ยังไม่ผ่าน notarization จึงอาจมีคำเตือนจาก Windows SmartScreen หรือ macOS Gatekeeper
+
+ถ้า AppImage ใช้ไม่ได้บน Debian/Ubuntu ที่จำกัด user namespaces ให้เลือก DEB แทน
 
 ## จุดเด่นของเวอร์ชันนี้
 
-- **ComGu branding** ทั้ง desktop app, MCP connector, extension และ installer
-- **English / ไทย** สลับภาษาได้ในตัวแอปและ extension
-- **Core tools** สำหรับอ่าน/ค้น/patch ไฟล์และใช้ terminal ใน approved folders
-- **Durable sessions** เก็บประวัติและ tool activity ไว้ฝั่งเครื่อง
-- **Durable Run + Checkpoint + Recovery** ให้งานยาว recover ต่อได้หลัง turn จบ, browser reconnect หรือ app restart โดยไม่ replay mutation ที่ผลลัพธ์ยังไม่แน่ชัด
-- **Standalone multi-machine CLI** สำหรับ Windows/Linux พร้อม profile ownership ร่วมกับ Desktop, machine identity ที่เสถียร และ admin control channel
-- **Compact & Resume** ย้ายงานยาวไปแชตใหม่พร้อม handoff
-- **Safe auto-compaction** ถึง threshold แล้วจะ arm ไว้ก่อน ไม่กด Stop ตัด ChatGPT กลาง turn; รอ turn และ local tools จบก่อนค่อย compact
-- **Goal loop** ให้โมเดลช่วยส่งข้อความต่อจนถึงเป้าหมายที่กำหนด
-- **Multi-agent** ให้ prime chat เปิด worker chats และส่งงานหากันได้
-- **Enabled folder allowlist** ใช้สวิตช์ ON/OFF ที่หน้า Home เป็น authority ของ file tools โดยตรง ไม่ต้องผูก Primary/Shared กับแต่ละแชท; Active Run จะ snapshot เฉพาะ roots ที่ ON และ Worker ลด scope ต่อได้แต่ขยายเข้า root ที่ OFF ไม่ได้
-- **Windows Run command sandbox** ใช้ MXC ProcessContainer จำกัด process tree ให้อยู่ใน WorkspaceScope; ถ้ายืนยัน confinement ไม่ได้ ระบบจะปิด Run-scoped commands แบบ fail closed แทนการรัน unrestricted
-- **System Health v1** แยกสถานะ Desktop, MCP Core, Tunnel, Browser bridge, Extension, Prime และ Workers ออกจากกัน
-- **Desktop automation แบบ capability-gated** — Windows รองรับ screen/windows/input/clipboard เต็มชุด; Linux มี X11 และ Wayland adapter ที่ fail closed เมื่อยังพิสูจน์ capture/coordinate authority ไม่ได้
+- **ComGu Core** อ่าน ค้น และแก้ไฟล์ในโฟลเดอร์ที่อนุญาต รวมถึงใช้ terminal ผ่าน `exec_command` และ `write_stdin`
+- **โฟลเดอร์สำหรับ GPT และ Gemini** ตั้งสิทธิ์แยกกัน หรือใช้โฟลเดอร์เดียวกันผ่านสวิตช์ **ใช้ทั้งคู่** ใน Windows
+- **Activity → Device actions** แสดงการเริ่มและจบคำสั่งที่แอปสังเกตได้ บางรายการมีตัวอย่างชื่อคำสั่งที่ผ่านการคัดกรอง แต่ไม่มีอาร์กิวเมนต์ดิบ ข้อความเอาต์พุต หรือข้อมูลลับ และไม่ใช่ประวัติถาวรทั้งเครื่อง
+- **Desktop control** ใช้ได้บน Windows และ Linux เฉพาะเมื่อระบบยืนยันความสามารถที่ต้องใช้ได้ ส่วน macOS ใช้ Core เท่านั้น
+- **CLI แยกจาก Desktop** สำหรับ Windows และ Linux ตัวแอป Desktop รองรับทั้งภาษาไทยและอังกฤษ
 
 ## Quick start
 
+ถ้าจะเชื่อม **Gemini** ให้เริ่มที่ [Gemini (Windows)](#gemini-windows) ได้เลย ไม่ต้องสร้าง OpenAI Tunnel หรือกรอกคีย์ของ ChatGPT ก่อน
+
+### ChatGPT
+
 1. ดาวน์โหลด build ให้ตรง OS/CPU แล้วเปิด **ComGu**
-2. ตรวจ permission ในหน้า Home, เพิ่ม project folders ที่ต้องการ แล้วเปิด/ปิดสิทธิ์แต่ละโฟลเดอร์ด้วยสวิตช์ ON/OFF; แชทไม่ต้องเลือก workspace ซ้ำ
+2. เพิ่มโฟลเดอร์ที่ต้องการในหน้า Home แล้วเปิดสิทธิ์เท่าที่ใช้ ถ้ามีหลายโฟลเดอร์ ให้ระบุชื่อโฟลเดอร์เมื่อขอให้ ChatGPT ทำงาน
 3. ตั้งค่า OpenAI Secure MCP Tunnel หรือ HTTPS tunnel ที่ต้องการ
 4. ใน ChatGPT เปิด Developer mode แล้วเพิ่ม **ComGu Core**; เพิ่ม **ComGu Desktop** เมื่อ host/runtime รายงาน Desktop capability ที่ใช้งานได้
-5. ใน ComGu กด **Open extension folder** แล้วไป `chrome://extensions`
-6. เปิด Developer mode → **Load unpacked** → เลือกโฟลเดอร์ extension ที่ ComGu เปิดให้
-7. หลังอัปเดต ComGu ตัวแอปจะ sync extension folder และ extension จะ reload ตัวเองเมื่อไฟล์รุ่นใหม่พร้อม; ถ้าต้องการบังคับซ่อมเองใช้ **Reload extension** ใน popup
+5. ลองอ่านไฟล์ในโฟลเดอร์ที่เปิดสิทธิ์ไว้ แล้วตรวจในหน้า Setup ว่า connector ได้รับคำขอแล้ว
+
+### Gemini (Windows)
+
+เริ่มจาก **หน้าหลัก → โฟลเดอร์** อนุญาตโฟลเดอร์ทดสอบที่มีไฟล์ `hello.txt` และไม่ใส่ข้อมูลลับ เริ่มด้วยสิทธิ์อ่าน/ค้นก่อน แล้วไปที่ **Setup → Connect Gemini** ไม่ต้องตั้งค่า ChatGPT หรือต่อ OpenAI Tunnel ก่อน
+
+- **Tailscale:** กด **Check Tailscale** เพื่อดูสถานะและสาเหตุที่ติด หากจะย้ายจากที่อยู่เดิมที่กำลังเชื่อมอยู่ ให้ **Quit** จากไอคอน ComGu แล้วเปิดใหม่ ไม่ต้องกด Disconnect จากนั้นเลือก **Use standard URL (443)** และ **Connect Gemini** ที่อยู่ Funnel สาธารณะจะลงท้ายด้วย `/comgu/mcp` โดยไม่ต้องเปิด Terminal เอง ถ้าใช้ HTTPS ร่วมกับแอปอื่นอยู่ ให้ยืนยันเฉพาะเมื่อคุณคุมพาธที่จะสงวนและเชื่อถือทุกแอปที่ใช้ต้นทางเดียวกัน การยกเลิกไม่เปลี่ยนค่าที่บันทึกหรือคู่เดิม
+- **zrok v2 (ทางเลือก):** ใน Setup เปิด **Use an existing zrok v2 address** สำหรับ Reserved Name สาธารณะเฉพาะของคุณที่ลงท้ายด้วย `.shares.zrok.io` ต้องมี share ที่ชี้มายัง ComGu อยู่แล้ว จากนั้นเลือก **Verify public link and connect** และยืนยันตามขอบเขตที่แอปแสดง ComGu ไม่สร้าง share ให้และไม่เปลี่ยน Tailscale หากเจอหน้าคำเตือนหรือหน้าเข้าสู่ระบบ การเชื่อมต่อจะหยุด
+
+นำ MCP URL, Client ID และ Client Secret ของการเชื่อมต่อนี้ไปใส่ใน [Gemini บนเว็บ](https://gemini.google.com/apps) ส่วน Pairing code ใช้เฉพาะที่หน้าอนุญาตของ ComGu ไม่ใส่ค่าเหล่านี้ในแชต ถ้าเปลี่ยนที่อยู่ต้องจับคู่ใหม่ เมื่ออนุญาตแล้วให้ลองอ่าน `hello.txt` จริง สถานะเส้นทางที่ตรวจผ่านในเครื่องอย่างเดียวไม่ใช่หลักฐานว่า Gemini อ่านได้
+
+ดู [วิธีตั้งค่าและแก้ปัญหา Gemini](https://github.com/Tanaboonnnnn/Com-gu/blob/v4.1.3/extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) และ [เงื่อนไขของ Google](https://support.google.com/gemini/answer/17209137?hl=en) หากไม่พบ Custom apps
+
+**ผลทดสอบของ 4.1.3:** [CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/49892630133) ใช้ตัวติดตั้ง Windows x64 ที่เผยแพร่จริงเพื่อทดสอบการติดตั้ง อัปเกรดจาก 3.3.12/4.1.2 และย้อนกลับ การทดสอบ OAuth ใช้ข้อมูลจำลองใน CI ยังไม่ยืนยัน Funnel จริง, zrok ที่โฮสต์จริง, Gemini Web ที่ที่อยู่ของคุณ, การกดยินยอมด้วยมือ หรือปุ่ม Update ในแอป ดู [รายละเอียดและข้อจำกัดใน release notes](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.3)
 
 ## MCP surfaces
 
 | Connector | ใช้ทำอะไร | Tools |
 | --- | --- | --- |
-| **ComGu Core** | files, search, patch, terminal, sessions, workers | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin`, `session`, `agents` |
+| **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
+| **Gemini (Windows)** | เลือกทีละโฟลเดอร์จากชุดที่อนุญาต แยกสิทธิ์อ่าน/แก้ไข ไม่มี shell, รูปภาพ หรือ Desktop | `read`, `find`, `files_patch_v1` |
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 
-## Compact & Resume
+## อัปเกรดจากรุ่นที่มีส่วนขยาย
 
-ComGu ประเมิน context pressure จาก session ที่บันทึกในเครื่อง ค่านี้เป็น **local estimate** ไม่ใช่ private context counter ของ ChatGPT
+รุ่นนี้ไม่มี Chrome companion, ประวัติแชตใหม่, worker tabs, Compact & Resume หรือ Goal loop และไม่ส่งคำขอไปยัง OpenRouter หากเคยติดตั้งส่วนขยายแบบ Load unpacked ให้ปิดหรือลบส่วนขยายเดิมจากหน้า Extensions ของเบราว์เซอร์เอง แอปจะไม่แก้โปรไฟล์เบราว์เซอร์ ไม่ลบไฟล์ประวัติ และไม่ลบคีย์เดิมอัตโนมัติ
 
-เมื่อเปิด Auto Compact และแตะ threshold ระหว่างที่ ChatGPT ยังตอบอยู่ ระบบจะไม่กด Stop อีกแล้ว แต่จะจอง compaction ไว้ รอ current turn และ local tool calls จบแบบธรรมชาติ จากนั้นค่อยเริ่ม Compact & Resume หนึ่งครั้ง ส่วนปุ่ม Compact & Resume ที่ผู้ใช้กดเองยังเป็น manual action ตามเดิม
-
-## Goal loop
-
-Goal loop เป็นฟีเจอร์ optional ที่ใช้โมเดลอีกตัวช่วยตัดสินว่าควรส่งข้อความอะไรต่อให้ ChatGPT หรือควรหยุด สามารถตั้ง goal ต่อแชตได้ และ goal จะตามไปยังแชตใหม่เมื่อ Compact & Resume สำเร็จ
-
-ฟีเจอร์นี้ต้องใช้ OpenRouter API key และมีค่าใช้จ่ายตาม provider/model ที่เลือก
-
-### Durable long-running goals
-
-Specific goals use a **Durable Run** control record. The run survives ComGu restarts and
-Compact & Resume chat replacement by following the stable local session identity rather than a
-single browser tab. ComGu checkpoints control state before exposing a continuation to the browser.
-If a user-message send may have happened but its acknowledgement is lost, the run enters
-`needs-reconciliation`; ComGu does not draft or replay another mutation until the existing outcome
-is proven. This is recoverable orchestration, not one HTTP/model request kept open for hours.
-
-## Multi-agent
-
-Prime chat สามารถ spawn worker chats, ส่งข้อความหา worker และรับผลกลับผ่าน local broker ได้ Worker แต่ละตัวมี conversation identity ของตัวเองและไม่สามารถคุยกันเองโดยตรง
-
-ตอนเริ่ม Run ระบบจะ snapshot โฟลเดอร์ที่เปิด **ON** อยู่ในหน้า Home เป็น authority ceiling ของ Prime อัตโนมัติ ส่วน Worker แต่ละตัวรับ scope เดิมหรือ subset ที่แคบกว่าได้ แต่เพิ่ม root ที่ปิด OFF เองไม่ได้ จึงไม่ต้องเลือก Primary/Shared folder ต่อแชทอีก
-
-ระบบนี้ยัง experimental และอาจเปิดหลาย ChatGPT tabs พร้อมกัน ควรใช้กับ repo/workspace ที่ recover ได้และหลีกเลี่ยงการให้ workers แก้ไฟล์ชุดเดียวกันโดยไม่มีการแบ่ง ownership
+รีเฟรชรายการเครื่องมือของ ComGu ใน ChatGPT แล้วเปิดแชตใหม่ หากยังเห็น `session` หรือ `agents` ให้ตรวจว่าเชื่อมกับเวอร์ชันที่ถูกต้อง ไม่ต้องสร้าง API key หรือ tunnel ใหม่เพียงเพราะปิดส่วนขยาย
 
 ## Security model
 
 ComGu ไม่ใช่ VM เต็มรูปแบบ สิทธิ์พื้นฐานยังเป็นสิทธิ์ของ user account ที่รันโปรแกรม แต่ใน active Run ระบบใช้ WorkspaceScope เป็น authority ของ file tools และใช้ OS process sandbox สำหรับ Run-scoped commands บน Windows
 
-- File operations ถูกจำกัดด้วย approved roots ที่เปิด ON อยู่และ canonical path checks; root ที่ OFF ใช้ไม่ได้ทั้ง virtual และ native path
+- File tools เข้าถึงได้เฉพาะโฟลเดอร์ที่อนุญาตให้ connector นั้นและผ่านการตรวจ canonical path การปิดโฟลเดอร์ของ GPT ไม่ได้ปิดสิทธิ์ Gemini ที่อนุญาตแยกไว้ (และกลับกัน)
 - ใน active Run บน Windows, terminal process และ descendants ถูกจำกัดด้วย MXC ProcessContainer ให้อยู่ใน effective WorkspaceScope ถ้า backend/host preparation ยังยืนยันไม่ได้ Run-scoped command จะ fail closed
-- คำสั่งที่รันนอก active Run ยังเป็นสิทธิ์ของ user account ปัจจุบันและไม่ได้รับ WorkspaceScope confinement ของ Run
+- **คำสั่ง shell ปกติของ ChatGPT ใช้สิทธิ์บัญชีที่รัน ComGu** จึงเข้าถึงไฟล์นอกโฟลเดอร์ที่อนุญาตได้ แม้หน้า Setup จะแสดงว่า Sandbox พร้อมใช้งาน ระบบปฏิบัติการจำกัดขอบเขต WorkspaceScope เฉพาะคำสั่งที่ผูกกับ Run เท่านั้น
 - Desktop control เป็นสิทธิ์ระดับ desktop/session และไม่ได้ถูกจำกัดด้วย project folder; capability ที่ expose ขึ้นกับ host adapter และ permission ปัจจุบัน
-- MCP server และ browser bridge bind บน loopback และแยก threat boundary ออกจากกัน
-- Secrets ใช้ Electron `safeStorage` / OS credential backend
+- MCP server รับการเชื่อมต่อบน loopback ส่วนการเข้าถึงจากภายนอกผ่าน tunnel ที่ตั้งค่าไว้เท่านั้น
+- ข้อมูลลับที่จัดเก็บด้วย Electron ใช้ `safeStorage` / OS credential backend ส่วนข้อมูลจับคู่ Gemini เก็บแยกจากไฟล์ตั้งค่าในโปรไฟล์ของเครื่อง อย่าแชร์โฟลเดอร์โปรไฟล์
 - Read-only mode เป็น kill switch สำหรับ mutation หลัก เช่น file write, command execution และ desktop input
 
 อย่า approve ทั้ง drive หรือ home/profile ทั้งก้อนถ้าไม่จำเป็น และควรใช้กับงานที่มี backup หรือ version control
 
-Windows บางเครื่องที่ MXC ใช้ AppContainer+DACL fallback ต้องทำ one-time **Prepare Windows host** ผ่านปุ่มใน ComGu และ UAC ก่อนเปิด Run-scoped commands ขั้นตอนนี้เป็น explicit user action; build, test และ startup จะไม่ยกระดับสิทธิ์หรือเตรียม host ให้อัตโนมัติ
+Windows บางเครื่องที่ MXC ใช้ AppContainer+DACL fallback ต้องทำ one-time **Prepare Windows host** ผ่านปุ่มใน ComGu และ UAC ก่อนเปิด Run-scoped commands การกดปุ่มนี้ไม่ได้จำกัดสิทธิ์ของ shell ปกติ ขั้นตอนนี้ต้องให้ผู้ใช้อนุมัติเอง การ build, test และเปิดแอปจะไม่ยกระดับสิทธิ์หรือเตรียม host ให้อัตโนมัติ
 
-รายละเอียดเพิ่มอยู่ใน [`SECURITY.md`](SECURITY.md)
+ดู [นโยบายความปลอดภัยของ 4.1.3](https://github.com/Tanaboonnnnn/Com-gu/blob/v4.1.3/SECURITY.md) และ [วิธีแจ้งปัญหาส่วนตัว](SECURITY.md#reporting-a-vulnerability)
 
 ## Development
 
+README นี้อธิบายรุ่นที่เผยแพร่ ซอร์สบน `main` อาจเป็นคนละรุ่น หากต้องการรันหรือ build 4.1.3 ให้ใช้ tag นี้
+
 ```sh
+git clone --branch v4.1.3 --depth 1 https://github.com/Tanaboonnnnn/Com-gu.git
+cd Com-gu
 npm ci
 npm run dev
 npm run typecheck
@@ -163,14 +133,13 @@ npm test
 
 ## Build from source
 
-Packaging ควรรันบน OS เป้าหมายจริง โดย release workflow ของ repo จะแยก native runners ต่อ platform/architecture
+ใช้ Node.js 22 ขึ้นไปและ OS/CPU ตรงกับแพ็กเกจที่จะ build สำหรับ Windows ต้องใช้ Go 1.27.5 ตามที่รุ่นนี้กำหนด รายการด้านล่างคือเป้าหมายของ Desktop ที่เผยแพร่ใน 4.1.3
 
 ```sh
-# Windows
+# Windows x64
 npm run dist:x64
-npm run dist:arm64
 
-# macOS (Apple silicon; Intel is not included in official release CI)
+# macOS (Apple silicon)
 npm run dist:mac:arm64
 
 # Linux
@@ -178,11 +147,11 @@ npm run dist:linux:x64
 npm run dist:linux:arm64
 ```
 
-Outputs อยู่ใน `release/`
+ผลลัพธ์อยู่ใน `release/` ดู [เกณฑ์เช็กลิงก์และข้อมูลก่อนปิดงานรีลีส](CONTRIBUTING.md#release-readme-checklist)
 
 ## Project status
 
-ComGu ยังเป็น beta สำหรับใช้งานในกลุ่ม ฟีเจอร์ browser augmentation เช่น session observation, Compact & Resume และ worker tabs อาศัย ChatGPT web UI ซึ่งสามารถเปลี่ยนได้โดยไม่แจ้งล่วงหน้า
+ติดตามรุ่นใหม่ที่ [GitHub Releases](https://github.com/Tanaboonnnnn/Com-gu/releases/latest)
 
 ถ้า permission หรือ connector schema เปลี่ยน ให้ refresh/recreate custom app ใน ChatGPT และเริ่ม conversation ใหม่เพื่อให้ schema ที่เห็นตรงกับ runtime ปัจจุบัน
 
