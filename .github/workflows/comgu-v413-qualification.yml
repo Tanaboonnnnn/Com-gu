@@ -1,6 +1,6 @@
 name: ComGu 4.1.3 qualification
 
-# One authorized first-attempt combined QA: exact renderer-only product, both native results, then same-byte installers.
+# One authorized first-attempt QA-only correction: unchanged renderer product, both native results, then same-byte installers.
 # Native/packaging QA only. No releases, credentials, user files, or deployments.
 on:
   push:
@@ -11,8 +11,11 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '386f98c3574618181ba3c165deae20e6dda47890'
-  COMGU_STAGE_413_PRIOR_QA_TREE: '61733972daefb3260f54383602ec0e48eed6b452'
+  COMGU_STAGE_413_PRIOR_QA_SHA: 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
+  COMGU_STAGE_413_PRIOR_QA_TREE: 'b7029661cc67be8bcbe239c39bd50a9a291ecb26'
+  COMGU_STAGE_413_RENDERER_PRIOR_QA_SHA: '386f98c3574618181ba3c165deae20e6dda47890'
+  COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE: '61733972daefb3260f54383602ec0e48eed6b452'
+  COMGU_STAGE_413_VERIFIED_PRODUCT_SHA: 'bdba5b5a096977b41fded27acad87a335eac5295'
   COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA: 'c92c7b1c7f5443524ef9324fc88c6cbb9f9c12e9'
   COMGU_STAGE_413_GUARDED_PRIOR_QA_TREE: '0bb2acedcf621167c9783253df68f860c5872ff3'
   COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_SHA: '45753e02fcefbc675d87887cf9ec8b4cb3d73adf'
@@ -53,7 +56,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-activity-placement-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-qa-link-sid-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -68,13 +71,13 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '386f98c3574618181ba3c165deae20e6dda47890' &&
+      github.event.before == 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id != '' && github.event.commits[1].id != '' && !github.event.commits[2] &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-activity-placement-once]')
-    name: Static Windows preflight (parse and cross-compile only)
+      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-qa-link-sid-once]')
+    name: Static Windows preflight (type-check, parse and cross-compile)
     runs-on: windows-2025
     timeout-minutes: 30
     outputs:
@@ -97,15 +100,19 @@ jobs:
           previous="$COMGU_STAGE_413_PRIOR_QA_SHA"
           former="$COMGU_STAGE_413_BASE_PRODUCT_SHA"
           frozen="$COMGU_STAGE_413_FROZEN_PRODUCT_SHA"
-          read -r first product extra <<< "$(git show -s --format=%P HEAD)"
-          [[ "$first" = "$previous" && "$product" =~ ^[0-9a-f]{40}$ && -z "$extra" && "$product" != "$former" && "$product" != "$frozen" ]]
+          product="$COMGU_STAGE_413_VERIFIED_PRODUCT_SHA"
+          placement="$COMGU_STAGE_413_RENDERER_PRIOR_QA_SHA"
+          test "$product" = 'bdba5b5a096977b41fded27acad87a335eac5295'
+          test "$placement" = '386f98c3574618181ba3c165deae20e6dda47890'
+          test "$(git show -s --format=%P HEAD)" = "$previous"
           prove_pin() {
             local ref="$1" parents="$2" tree="$3"
             [[ "$ref" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
             test "$(git rev-parse "$ref^{tree}")" = "$tree"
             test "$(git show -s --format=%P "$ref")" = "$parents"
           }
-          prove_pin "$previous" "$COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$previous" "$placement $product" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$placement" "$COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA" "$COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE"
           prove_pin "$COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA" "$COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_SHA" "$COMGU_STAGE_413_GUARDED_PRIOR_QA_TREE"
           prove_pin "$COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_SHA" "$COMGU_STAGE_413_PINNED_FULL_QA_SHA" "$COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_TREE"
           prove_pin "$COMGU_STAGE_413_PINNED_FULL_QA_SHA" "$COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA" "$COMGU_STAGE_413_PINNED_FULL_QA_TREE"
@@ -134,7 +141,7 @@ jobs:
             bash_event="$(cygpath -w "$GITHUB_EVENT_PATH")"
           fi
           test -d "$bash_temp"
-          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const p=process.argv[2],prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; const commits=e.commits?.map(x=>x.id).sort(); if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||JSON.stringify(commits)!==JSON.stringify([p,head].sort()))throw Error("Exact reviewed push projection not admitted")' "$bash_event" "$product"
+          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||!Array.isArray(e.commits)||e.commits.length!==1||e.commits[0]?.id!==head)throw Error("Exact reviewed push projection not admitted")' "$bash_event"
           LC_ALL=C git diff --no-renames --name-status "$frozen" "$product" > "$bash_temp/comgu-v413-renderer-exact-delta"
           cat > "$bash_temp/comgu-v413-renderer-allowed-delta" <<'EOF'
           M	src/renderer/device-activity.ts
@@ -143,14 +150,12 @@ jobs:
           git diff --no-index --exit-code -- "$bash_temp/comgu-v413-renderer-allowed-delta" "$bash_temp/comgu-v413-renderer-exact-delta"
           test "$(git rev-parse "$product:src/renderer/device-activity.ts")" = '6f3919ee2f45df2dc7d3f528c04884e1790ec864'
           test "$(git rev-parse "$product:test/renderer-state.test.ts")" = 'ee98888e36806a801ad9fc43a07f78b6822a1d3b'
-          LC_ALL=C git diff --no-renames --name-status "$previous" HEAD -- .ci .github > "$bash_temp/comgu-v413-actual-prior-qa-delta"
+          LC_ALL=C git diff --no-renames --name-status "$previous" HEAD > "$bash_temp/comgu-v413-actual-prior-qa-delta"
           cat > "$bash_temp/comgu-v413-expected-prior-qa-delta" <<'EOF'
           M	.ci/comgu-413-qa/device-activity-native-qa.test.ts
+          M	.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           M	.ci/comgu-413-qa/native-localapi.ps1
-          M	.ci/comgu-413-qa/qa-activity-report.cjs
-          M	.ci/comgu-413-qa/qa-product-localapi.ps1
           M	.ci/comgu-413-qa/qa-run-admission.cjs
-          M	.ci/comgu-413-qa/static-preflight.ps1
           M	.github/workflows/comgu-v413-qualification.yml
           EOF
           git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-prior-qa-delta" "$bash_temp/comgu-v413-actual-prior-qa-delta"
@@ -187,18 +192,18 @@ jobs:
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
-          e7cf22f377f5b59f00be0d894193251bb1aa0303b1d19c8267c7797c001ecbbd  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
+          a80c474ce0ae7027b48149c6e111cfc667483d34ed38858bda748483f9feb021  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
-          98fd24ca09aaab74843cb2ff652e9903eeb5cefba1e29284387a87759b79c633  .ci/comgu-413-qa/device-activity-native-qa.test.ts
+          81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571  .ci/comgu-413-qa/device-activity-native-qa.test.ts
           715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449  .ci/comgu-413-qa/native-activity-only.ps1
-          edadc4ef373a8b66d21c2f71ddeb4fde101956b195b76c4ba6e4157554d13a9b  .ci/comgu-413-qa/native-localapi.ps1
+          b2625030930d401c8c9cd123863d7f9b20cde373b27b9fe008ca1ae5bb85902c  .ci/comgu-413-qa/native-localapi.ps1
           237edf982ef97bb614e6785d810290ce96eac57b17de05b9d813ae61f5341ca7  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
           ab353cc7a6a2a7f0096b66b35f4d7403def3e756469099eaf3cd7e8d49956ad4  .ci/comgu-413-qa/qa-activity-report.cjs
           a4ad1c5adc47ce16fa19c4d68e1cc0fb95b29756ca6d8a876ede66e66a4ec894  .ci/comgu-413-qa/qa-localapi-binding.mjs
           889291f886d901de9964b420922ebe50fc3eb782eae8bfb0d0c4e978d328c745  .ci/comgu-413-qa/qa-product-localapi.ps1
-          33907478ae0e6523260f728926a50f74cce4107236742d2a0d79b882b3a86158  .ci/comgu-413-qa/qa-run-admission.cjs
+          7dcc653e8196b8ff533439c7ae9143a1cebacf3223db125f59c2be0bbb23fa9c  .ci/comgu-413-qa/qa-run-admission.cjs
           2b7f3712a9743f646fe866edba946b47ec1cf90167de90223016dfe1ac7f63d8  .ci/comgu-413-qa/qa-native-launch.cjs
           149e30ee122cf8b87126ad7458fbe427bdb5f38e77e22d10c604bff47bc5820d  .ci/comgu-413-qa/qa-stage-localapi-electron.mjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
@@ -262,21 +267,6 @@ jobs:
           & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $folder 'static-preflight.ps1') -Mode Parse
           if ($LASTEXITCODE -ne 0) { throw 'Static syntax gate failed' }
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: '1.27.5'
-          cache: false
-
-      - name: Cross-compile both native Windows test helpers without running them
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $folder = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
-          . (Join-Path $folder 'qa-toolchain.ps1')
-          $engine = Resolve-QaPowerShell
-          & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $folder 'static-preflight.ps1') -Mode Go
-          if ($LASTEXITCODE -ne 0) { throw 'Static compile failed; no native test, installer or artifact will run' }
-
       - name: Install exact lockfile dependencies for the static ASAR verifier, without lifecycle scripts
         shell: pwsh
         run: |
@@ -299,6 +289,69 @@ jobs:
             throw 'Exact static ASAR verifier dependency unavailable'
           }
           Write-Output 'Static dependencies: reviewed lockfile unchanged, ASAR 3.4.1 present, no lifecycle scripts ran'
+
+      - name: Parse the exact nested SID script and type-check the exact copied Activity fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $qa 'qa-toolchain.ps1')
+          $null = Resolve-QaPowerShell
+          $node = Resolve-QaNode
+          $npm = Join-Path (Split-Path -Parent $node) 'node_modules/npm/bin/npm-cli.js'
+          $native = Join-Path $qa 'gemini-native-localapi-ci.test.ts'
+          $fixture = Join-Path $qa 'device-activity-native-qa.test.ts'
+          $destination = Join-Path $env:GITHUB_WORKSPACE 'test/device-activity-native-qa.test.ts'
+          $want = '81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571'
+          $sourceItem = Get-Item -LiteralPath $fixture -ErrorAction Stop
+          $nativeItem = Get-Item -LiteralPath $native -ErrorAction Stop
+          $npmItem = Get-Item -LiteralPath $npm -ErrorAction Stop
+          if ($sourceItem.PSIsContainer -or $sourceItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              $nativeItem.PSIsContainer -or $nativeItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              $npmItem.PSIsContainer -or $npmItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              $sourceItem.Length -ne 25236 -or $nativeItem.Length -ne 22473 -or
+              (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want -or
+              (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a80c474ce0ae7027b48149c6e111cfc667483d34ed38858bda748483f9feb021' -or
+              (Test-Path -LiteralPath $destination)) { throw 'Exact QA fixture bytes or clean static test path unavailable' }
+          $script = [regex]::Matches([IO.File]::ReadAllText($native), '(?m)^const sidChildScript = \x60([\x20-\x5f\x61-\x7e]{1,4096})\x60;\r?$')
+          if ($script.Count -ne 1) { throw 'Missing sole exact nested SID script' }
+          $sidPayload = $script[0].Groups[1].Value
+          $sidSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($sidPayload))).ToLowerInvariant()
+          if ($sidSha -cne 'f38ed269057865bbb89159a1b19c9604731cace54ad005c7c6044eaa0940e5f2') { throw 'Nested SID script identity changed' }
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseInput($sidPayload, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count) { throw 'Nested SID script failed parse; no fixture executed' }
+          [IO.File]::Copy($fixture, $destination, $false)
+          try {
+            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want) {
+              throw 'Static Activity test copy changed before typecheck'
+            }
+            & $node $npm run typecheck --silent > $null 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Exact copied Activity fixture failed TypeScript linking; no Go, MSI or native execution'
+            }
+          } finally { [IO.File]::Delete($destination) }
+          if ((Test-Path -LiteralPath $destination) -or @(& git status --porcelain).Count -ne 0 -or $LASTEXITCODE -ne 0) {
+            throw 'Disposable static fixture touched the detached product'
+          }
+          Write-Output 'Static QA: exact nested SID script parsed and exact copied Activity fixture type-checked, no test or native process ran'
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Cross-compile both native Windows test helpers without running them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $folder 'qa-toolchain.ps1')
+          $engine = Resolve-QaPowerShell
+          & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $folder 'static-preflight.ps1') -Mode Go
+          if ($LASTEXITCODE -ne 0) { throw 'Static compile failed; no native test, installer or artifact will run' }
 
       - name: Reproduce both reviewed official-client helpers from exact source
         id: exact_helpers
@@ -421,7 +474,7 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $qa 'gemini-native-localapi-ci.test.ts') -Destination 'test/gemini-native-localapi-ci.test.ts'
           & $engine -NoLogo -NoProfile -NonInteractive -File 'scripts/qa-native-localapi.ps1'
           if ($LASTEXITCODE -ne 0) { throw 'Required native LocalAPI or Activity gate failed; no package jobs may start' }
-          $activity = @('activity-15', $env:COMGU_STAGE_413_SOURCE_SHA, $env:GITHUB_SHA, $env:GITHUB_RUN_ID, $env:COMGU_QA_NATIVE_TARGET, '98fd24ca09aaab74843cb2ff652e9903eeb5cefba1e29284387a87759b79c633') -join ':'
+          $activity = @('activity-15', $env:COMGU_STAGE_413_SOURCE_SHA, $env:GITHUB_SHA, $env:GITHUB_RUN_ID, $env:COMGU_QA_NATIVE_TARGET, '81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571') -join ':'
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value "activity=$activity"
 
   native-win-arm64:
@@ -532,8 +585,8 @@ jobs:
         run: |
           set -euo pipefail
           prefix="activity-15:$COMGU_STAGE_413_SOURCE_SHA:$GITHUB_SHA:$GITHUB_RUN_ID"
-          test "$COMGU_QA_NATIVE_ACTIVITY_X64" = "$prefix:x64:98fd24ca09aaab74843cb2ff652e9903eeb5cefba1e29284387a87759b79c633"
-          test "$COMGU_QA_NATIVE_ACTIVITY_ARM64" = "$prefix:arm64:98fd24ca09aaab74843cb2ff652e9903eeb5cefba1e29284387a87759b79c633"
+          test "$COMGU_QA_NATIVE_ACTIVITY_X64" = "$prefix:x64:81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571"
+          test "$COMGU_QA_NATIVE_ACTIVITY_ARM64" = "$prefix:arm64:81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571"
           test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
           test ! -e test/device-activity-native-qa.test.ts
           test ! -e scripts/qa-activity-report.cjs

@@ -43,8 +43,13 @@ const qaScratch = process.env.TEMP ?? '';
 if (!/^[a-f0-9]{32}$/.test(nonce) || !isAbsolute(qaScratch) ||
     boot !== join(qaScratch, 'native-electron-boot.txt') ||
     result !== join(qaScratch, 'native-electron-result.txt')) throw deny();
+const sidBootFailures = ['sid-pwsh-pin', 'sid-child-missing', 'sid-child-access', 'sid-child-launch', 'sid-child-timeout', 'sid-child-output-limit', 'sid-child-signal', 'sid-token-mismatch', 'sid-token-privileged', 'sid-runtime-mismatch', 'sid-token-query', 'sid-child-exit', 'sid-child-stderr', 'sid-child-receipt', 'sid-receipt-write'] as const;
+type SidBootFailure = typeof sidBootFailures[number];
+class SidProbeRefusal extends Error {
+  constructor(readonly receipt: SidBootFailure) { super('Native SID attestation refused'); }
+}
 const bootStages = ['electron-ready', 'sid-check-start', 'sid-check-passed', 'repo-check-start', 'repo-check-passed',
-  'stock-check-start', 'stock-check-passed', 'assertions-passed', 'completion-written', 'app-gate-failed'] as const;
+  'stock-check-start', 'stock-check-passed', 'assertions-passed', 'completion-written', 'app-gate-failed', ...sidBootFailures] as const;
 const bootPhase = (marker: typeof bootStages[number]) => {
   appendFileSync(boot, marker + '\n', {encoding:'ascii'});
 };
@@ -128,16 +133,53 @@ function checkExactRawRead(exe: string, observed: { config: unknown; etag: strin
   assert.equal(tag, observed.etag, 'App adapter lost the daemon snapshot tag');
   assert.deepEqual(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), observed.config);
 }
+const sidChildScript = `$ErrorActionPreference = 'Stop'; try { $u=[Security.Principal.WindowsIdentity]::GetCurrent(); $p=[Security.Principal.WindowsPrincipal]::new($u); if($u.User.Value -cne $env:COMGU_QA_SID){exit 71}; if($u.IsSystem -or $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){exit 72}; if($PSVersionTable.PSEdition -cne 'Core' -or $PSVersionTable.PSVersion.Major -ne 7 -or [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant() -cne $env:RUNNER_ARCH){exit 73}; Write-Output 'standard-user'; exit 0 } catch { exit 74 }`;
+function classifySidProbe(result: {error?: NodeJS.ErrnoException; status: number | null; signal: NodeJS.Signals | null;
+    stderr: string; stdout: string}): SidBootFailure | null {
+  if (result.error) {
+    if (result.error.code === 'ENOENT') return 'sid-child-missing';
+    if (result.error.code === 'EACCES' || result.error.code === 'EPERM') return 'sid-child-access';
+    if (result.error.code === 'ETIMEDOUT') return 'sid-child-timeout';
+    if (result.error.code === 'ENOBUFS') return 'sid-child-output-limit';
+    return 'sid-child-launch';
+  }
+  if (result.signal !== null) return 'sid-child-signal';
+  if (result.status === 71) return 'sid-token-mismatch';
+  if (result.status === 72) return 'sid-token-privileged';
+  if (result.status === 73) return 'sid-runtime-mismatch';
+  if (result.status === 74) return 'sid-token-query';
+  if (result.status !== 0) return 'sid-child-exit';
+  if (result.stderr !== '') return 'sid-child-stderr';
+  return result.stdout === 'standard-user\r\n' || result.stdout === 'standard-user\n'
+    ? null : 'sid-child-receipt';
+}
+function verifyInnerSid(): void {
+  const pwsh = process.env.COMGU_QA_SID_PWSH ?? '', wanted = process.env.COMGU_QA_SID_PWSH_SHA256 ?? '';
+  try {
+    const expected = join(process.env.ProgramFiles ?? '', 'PowerShell', '7', 'pwsh.exe');
+    assert.ok(isAbsolute(expected) && isAbsolute(pwsh) && expected.toLowerCase() === pwsh.toLowerCase());
+    assert.match(wanted, /^[a-f0-9]{64}$/);
+    const pin = physicalFs.lstatSync(pwsh);
+    assert.ok(pin.isFile() && !pin.isSymbolicLink() && pin.size > 0 && pin.size <= 4 * 1024 * 1024 &&
+      physicalFs.realpathSync.native(pwsh).toLowerCase() === pwsh.toLowerCase());
+    const bytes = physicalFs.readFileSync(pwsh);
+    assert.ok(bytes.length === pin.size && digest(bytes) === wanted);
+  } catch { throw new SidProbeRefusal('sid-pwsh-pin'); }
+  // Same absolute official PowerShell 7 as the non-admin parent. Independently
+  // observe the nested process's real token and Core/architecture, not a parent receipt.
+  let result;
+  try {
+    result = spawnSync(pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', sidChildScript],
+      { encoding: 'utf8', timeout: 15000, windowsHide: true, maxBuffer: 4096, shell: false });
+  } catch { throw new SidProbeRefusal('sid-child-launch'); }
+  const refused = classifySidProbe(result);
+  if (refused) throw new SidProbeRefusal(refused);
+}
 const verifyHost = () => {
   bootPhase('sid-check-start');
-  const powershell = process.env.SystemRoot + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-  const authority = execFileSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    '$u=[Security.Principal.WindowsIdentity]::GetCurrent();' +
-    '$p=[Security.Principal.WindowsPrincipal]::new($u);' +
-    'if($u.User.Value -ne $env:COMGU_QA_SID -or $u.IsSystem -or $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){exit 1};Write-Output "standard-user"'],
-    { encoding: 'utf8', timeout: 5000, windowsHide: true, maxBuffer: 4096 }).trim();
-  assert.equal(authority, 'standard-user');
-  bootPhase('sid-check-passed');
+  verifyInnerSid();
+  try { bootPhase('sid-check-passed'); }
+  catch { throw new SidProbeRefusal('sid-receipt-write'); }
   bootPhase('repo-check-start');
   const repo = process.env.COMGU_QA_NATIVE_REPO ?? '';
   assert.ok(isAbsolute(repo), 'Expected exact detached synthetic checkout');
@@ -331,7 +373,8 @@ void app.whenReady().then(async () => {
     { encoding:'ascii', flag:'wx' });
   bootPhase('completion-written');
   app.exit(0);
-}).catch(() => {
-  try { bootPhase('app-gate-failed'); } catch { /* fixed exit only */ }
+}).catch((error: unknown) => {
+  try { bootPhase(error instanceof SidProbeRefusal ? error.receipt : 'app-gate-failed'); }
+  catch { /* fixed exit only */ }
   app.exit(51);
 });
