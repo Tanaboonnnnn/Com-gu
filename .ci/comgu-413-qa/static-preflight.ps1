@@ -34,7 +34,7 @@ if ($Mode -ceq 'Parse') {
     }
     Write-Output ('PREFLIGHT PS PARSE PASS ' + $name)
   }
-  foreach ($name in @('native-login.mjs','packaged-zrok-smoke.mjs','qa-localapi-binding.mjs','qa-stage-localapi-electron.mjs','qa-native-launch.cjs','qa-run-admission.cjs')) {
+  foreach ($name in @('native-login.mjs','packaged-zrok-smoke.mjs','qa-localapi-binding.mjs','qa-stage-localapi-electron.mjs','qa-native-launch.cjs','qa-activity-report.cjs','qa-run-admission.cjs')) {
     $lines = & $node --check (Join-Path $expected $name) 2>&1
     if ($LASTEXITCODE -ne 0) {
       $first = $lines | ForEach-Object {"$_"} | Where-Object {$_ -cmatch '[.]mjs:([0-9]{1,6})(:[0-9]{1,6})?$'} | Select-Object -First 1
@@ -44,6 +44,12 @@ if ($Mode -ceq 'Parse') {
     }
     Write-Output ('PREFLIGHT JS PARSE PASS ' + $name)
   }
+  $receipt = & $node (Join-Path $expected 'qa-activity-report.cjs') --self-check 2>&1
+  if ($LASTEXITCODE -ne 0 -or $receipt -isnot [string] -or
+      $receipt -cne 'Activity report classifier: 22 redaction and receipt checks passed.') {
+    throw 'Activity report classifier did not pass its fixed redaction cases'
+  }
+  Write-Output $receipt
   exit 0
 }
 
