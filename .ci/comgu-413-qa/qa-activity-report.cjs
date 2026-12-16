@@ -11,6 +11,18 @@ const categories = new Map([
   ['does not turn a lost exit into success and lets later observed signal replace uncertainty for the same id', 'activity-lost-exit'],
   ['keeps virtual image names out of both Device and legacy Activity diagnostics', 'activity-image-redaction'],
 ]);
+const lifecycleStages = new Set([
+  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup'
+]);
+function lifecycleCategory(entry, category) {
+  if (category !== 'activity-shell-lifecycle' || !Array.isArray(entry.failureMessages) ||
+      typeof entry.failureMessages[0] !== 'string') return category;
+  // Only the first line can contain our fixture's bounded enum. Never pass
+  // through report text, actual exit values, other assertions, or stack.
+  const first = entry.failureMessages[0].split('\n', 1)[0].replace(/\r$/, '');
+  const match = /^(?:Error: )?COMGU_QA_ACTIVITY_STAGE:([a-z-]{1,40})$/.exec(first);
+  return match && lifecycleStages.has(match[1]) ? 'activity-lifecycle-' + match[1] : category;
+}
 const vocabulary = 'exposes only safe operation vocabulary from ';
 const statuses = new Set(['passed', 'failed', 'skipped', 'pending', 'todo', 'disabled']);
 const counters = ['numTotalTests', 'numPassedTests', 'numFailedTests', 'numPendingTests', 'numTodoTests'];
@@ -51,7 +63,7 @@ function classify(raw, exit, exact) {
     }
     if (!category || vocabCount > 10) return 'activity-unexpected-inventory';
     if (entry.status === 'passed') passed++;
-    else if (entry.status === 'failed') { failed++; failures.add(category); }
+    else if (entry.status === 'failed') { failed++; failures.add(lifecycleCategory(entry, category)); }
     else if (entry.status === 'todo') todo++;
     else if (entry.status === 'disabled') disabled++;
     else pending++;
@@ -130,6 +142,18 @@ function selfCheck() {
   };
   assert(run(fail), 'activity-shell-lifecycle');
   assert(run(fail, 0), 'activity-report-invalid');
+  const marker = 'COMGU_QA_ACTIVITY_STAGE:';
+  const markFailed = (r, s) => { fail(r); r.testResults[0].assertionResults[0].failureMessages = [s]; };
+  assert(run(r => markFailed(r, 'Error: ' + marker + 'spawn-count\n at ' + dummy)), 'activity-lifecycle-spawn-count');
+  assert(run(r => markFailed(r, marker + 'terminal-code-one\r\n at ' + dummy)), 'activity-lifecycle-terminal-code-one');
+  assert(run(r => markFailed(r, marker + 'child-timeout')), 'activity-lifecycle-child-timeout');
+  assert(run(r => markFailed(r, marker + dummy)), 'activity-shell-lifecycle');
+  assert(run(r => markFailed(r, dummy + '\nError: ' + marker + 'mcp-call')), 'activity-shell-lifecycle');
+  assert(run(r => {
+    markFailed(r, marker + 'session-result');
+    const list = r.testResults[0].assertionResults; list[2].status = 'failed';
+    list[2].failureMessages = [marker + 'spawn-count']; r.numPassedTests--; r.numFailedTests++;
+  }), 'activity-file-receipt,activity-lifecycle-session-result');
   assert(run(r => { fail(r); r.testResults[0].assertionResults[2].status = 'failed'; r.numPassedTests--; r.numFailedTests++; }),
     'activity-file-receipt,activity-shell-lifecycle');
   assert(run(r => { r.success = false; r.testResults[0].status = 'failed'; }), 'activity-suite-hook-failed');
@@ -162,8 +186,8 @@ module.exports = { classify, readLocal, selfCheck };
 if (require.main === module) {
   try {
     if (process.argv.length === 3 && process.argv[2] === '--self-check') {
-      if (selfCheck() !== 22) throw Error('Unexpected self-check inventory');
-      process.stdout.write('Activity report classifier: 22 redaction and receipt checks passed.\n');
+      if (selfCheck() !== 28) throw Error('Unexpected self-check inventory');
+      process.stdout.write('Activity report classifier: 28 redaction and receipt checks passed.\n');
     } else {
       const [, , mode, report, scratch, exact, child] = process.argv;
       if (process.platform !== 'win32' || process.argv.length !== 7 || mode !== 'read' ||

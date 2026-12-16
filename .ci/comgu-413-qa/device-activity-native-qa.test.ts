@@ -46,6 +46,31 @@ async function call(name: string, args: Record<string, unknown>) {
 const events = () => getLog().flatMap(entry => entry.deviceAction ? [entry.deviceAction] : []);
 const afterEvent = (last: number) => events().filter(e => e.id > last);
 
+// QA-only failure categories. They do not expose paths, arguments, child
+// output, session handles, raw errors, or the actual process ID.
+const activityStages = [
+  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup'
+] as const;
+type ActivityStage = typeof activityStages[number];
+const activityMarker = (stage: ActivityStage) => new Error('COMGU_QA_ACTIVITY_STAGE:' + stage);
+function classifyLifecycleWait(e: {
+  childStarted: boolean; childReleased: boolean; childTimedOut: boolean; phase: string | undefined;
+  exitCode: number | undefined;
+}): ActivityStage {
+  if (e.childTimedOut) return 'child-timeout';
+  if (!e.childStarted) return 'child-not-started';
+  if (!e.childReleased) return 'child-not-released';
+  if (e.phase !== 'exited') return 'terminal-missing';
+  if (e.exitCode === 1) return 'terminal-code-one';
+  if (e.exitCode === 3) return 'terminal-code-three';
+  if (e.exitCode !== 4) return 'terminal-code-other';
+  return 'terminal-identity';
+}
+async function exactChildMarker(dir: string, file: string, expected: string): Promise<boolean> {
+  try { return await fs.readFile(path.join(dir, file), 'utf8') === expected; }
+  catch { return false; }
+}
+
 it('links a real shell start to a later nonzero exit even when no client polls the yielded process', async () => {
   const last = events().at(-1)?.id ?? 0;
   const windows = process.platform === 'win32';
@@ -53,15 +78,22 @@ it('links a real shell start to a later nonzero exit even when no client polls t
   // installed shell's real event and propagate the synthetic child's exact
   // exit status through PowerShell's -Command boundary.
   const qaPowerShell = process.env.COMGU_QA_ACTIVITY_PWSH;
-  if (windows && (!qaPowerShell || !path.isAbsolute(qaPowerShell) ||
-      path.basename(qaPowerShell).toLowerCase() !== 'pwsh.exe')) {
-    throw new Error('activity-qa-powershell-attestation-required');
-  }
-  const plain = 'node wait.cjs testArgNotForActivity';
-  const command = windows ? plain + '; exit $LASTEXITCODE' : plain;
-  await fs.writeFile(path.join(dir, 'wait.cjs'), `
+  let stage: ActivityStage = 'shell-selection';
+  try {
+    if (windows && (!qaPowerShell || !path.isAbsolute(qaPowerShell) ||
+        path.basename(qaPowerShell).toLowerCase() !== 'pwsh.exe')) {
+      throw activityMarker('shell-selection');
+    }
+    const plain = 'node wait.cjs testArgNotForActivity';
+    const command = windows ? plain + '; exit $LASTEXITCODE' : plain;
+    stage = 'setup';
+    await fs.writeFile(path.join(dir, 'wait.cjs'), `
     const fs = require('node:fs');
-    const deadline = setTimeout(() => process.exit(3), 12000);
+    fs.writeFileSync('child-started.txt', 'comgu-activity-child-started', { flag: 'wx' });
+    const deadline = setTimeout(() => {
+      try { fs.writeFileSync('child-timedout.txt', 'comgu-activity-child-timeout', { flag: 'wx' }); }
+      finally { process.exit(3); }
+    }, 12000);
     deadline.unref();
     const poll = setInterval(() => {
       if (fs.existsSync('release.txt')) {
@@ -72,30 +104,41 @@ it('links a real shell start to a later nonzero exit even when no client polls t
         process.exitCode = 4;
       }
     }, 25);
-  `);
-  try {
+    `);
+    stage = 'mcp-call';
     const reply = await call('exec_command', {
       cmd: command, workdir: '/workspace', login: false, yield_time_ms: 250,
       ...(windows ? { shell: qaPowerShell } : {})
     });
+    stage = 'session-result';
     expect(typeof reply.structuredContent.session_id).toBe('number');
+    stage = 'session-redaction';
     expect(formatLogForClipboard()).not.toContain(' -> ' + reply.structuredContent.session_id);
+    stage = 'spawn-count';
     const beforeExit = afterEvent(last);
     expect(beforeExit).toHaveLength(1);
     const started = beforeExit[0]!;
+    stage = 'spawn-identity';
     expect(started).toMatchObject({ action: 'exec_command', phase: 'running', source: 'core' });
+    stage = 'command-preview';
     expect(commandPreview(plain)).toBe('node');
     if (windows) {
+      stage = 'launcher-receipt';
       expect(started).toMatchObject({ shell: 'powershell', launcher: 'shell' });
+      stage = 'command-preview';
       expect(commandPreview(command)).toBeUndefined();
       expect(started).not.toHaveProperty('requested');
     } else expect(started).toHaveProperty('requested', 'node');
+    stage = 'running-redaction';
     expect(started).not.toHaveProperty('actor');
     expect(started).not.toHaveProperty('changedFiles');
+    stage = 'running-retention';
     for (let i = 0; i < 501; i++) logInfo('fixture system noise ' + i);
     expect(JSON.parse(formatLogAsJson('device'))).toMatchObject([{ deviceAction: { id: started.id, phase: 'running' } }]);
     expect(formatLogForClipboard('device')).not.toContain('system noise');
+    stage = 'release-write';
     await fs.writeFile(path.join(dir, 'release.txt'), '', { flag: 'wx' });
+    stage = 'waiting';
     await vi.waitFor(async () => {
       // A timeout cannot satisfy the release proof, even if a shell reports
       // the same nonzero status. Only this actual child writes the sentinel.
@@ -105,12 +148,27 @@ it('links a real shell start to a later nonzero exit even when no client polls t
         { id: started.id, phase: 'exited', exitCode: 4, startedAt: started.startedAt, elapsedMs: expect.any(Number) }
       ]);
     }, { timeout: 6000 });
+    stage = 'terminal-redaction';
     for (const rendered of [JSON.stringify(getLog()), formatLogAsJson(), formatLogForClipboard()])
       for (const privateValue of ['testOutputNotForActivity', 'testArgNotForActivity', 'wfr_not_an_agent_identity',
         reply.structuredContent.terminal_handle ?? 'fixture_no_handle'])
         expect(rendered).not.toContain(privateValue);
+  } catch {
+    if (stage === 'waiting') {
+      // Observe only local fixture markers and the existing server audit;
+      // this is deliberately not an MCP session/status poll.
+      const event = afterEvent(last).at(-1);
+      stage = classifyLifecycleWait({
+        childStarted: await exactChildMarker(dir, 'child-started.txt', 'comgu-activity-child-started'),
+        childReleased: await exactChildMarker(dir, 'release-observed.txt', 'comgu-native-activity-released'),
+        childTimedOut: await exactChildMarker(dir, 'child-timedout.txt', 'comgu-activity-child-timeout'),
+        phase: event?.phase, exitCode: event?.exitCode
+      });
+    }
+    throw activityMarker(stage);
   } finally {
-    await unifiedExecManager.terminateAllProcesses();
+    try { await unifiedExecManager.terminateAllProcesses(); }
+    catch { throw activityMarker('cleanup'); }
   }
 });
 
