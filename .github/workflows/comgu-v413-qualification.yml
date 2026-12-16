@@ -11,8 +11,10 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '2572f16d28891b80d967e735fdda7e5695a5a947'
-  COMGU_STAGE_413_PRIOR_QA_TREE: '4a5f01d6f78bc7f3087985f634cece28a3fbb958'
+  COMGU_STAGE_413_PRIOR_QA_SHA: 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc'
+  COMGU_STAGE_413_PRIOR_QA_TREE: 'ac8b4b28f1cae31d6541b018d7ab243ef75cb511'
+  COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR: '2572f16d28891b80d967e735fdda7e5695a5a947'
+  COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR_TREE: '4a5f01d6f78bc7f3087985f634cece28a3fbb958'
   COMGU_STAGE_413_GRAPH_NTFS_PRIOR: 'a32b533b4d240226787b371f1db4ebc56b10bdf2'
   COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE: '07c034895d15c499fddc35cf6e11bd526d89bace'
   COMGU_STAGE_413_TOOLCHAIN_PRIOR: '183de33405569f183524a1c5206f6c7792b81d07'
@@ -24,7 +26,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'd0fcf5715d789ec155f2a6cccb55cecb56753b53'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-release-public-4.1.3-verified-windows-graph-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-release-public-4.1.3-one-shot-dispatch-recovery]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -39,12 +41,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '2572f16d28891b80d967e735fdda7e5695a5a947' &&
+      github.event.before == 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-verified-windows-graph-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-release-public-4.1.3-one-shot-dispatch-recovery]')
     name: Static Windows preflight (parse and cross-compile only)
     runs-on: windows-2025
     timeout-minutes: 15
@@ -65,14 +67,16 @@ jobs:
           [[ "$product" =~ ^[0-9a-f]{40}$ ]]
           test "$(git show -s --format=%P HEAD)" = "$previous"
           test "$(git rev-parse "$previous^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$previous")" = "$COMGU_STAGE_413_GRAPH_NTFS_PRIOR"
+          test "$(git show -s --format=%P "$previous")" = "$COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR"
+          test "$(git rev-parse "$COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR^{tree}")" = "$COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR_TREE"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR")" = "$COMGU_STAGE_413_GRAPH_NTFS_PRIOR"
           test "$(git rev-parse "$COMGU_STAGE_413_GRAPH_NTFS_PRIOR^{tree}")" = "$COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_GRAPH_NTFS_PRIOR")" = "$COMGU_STAGE_413_TOOLCHAIN_PRIOR"
           test "$(git rev-parse "$COMGU_STAGE_413_TOOLCHAIN_PRIOR^{tree}")" = "$COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_TOOLCHAIN_PRIOR")" = "$COMGU_STAGE_413_COMBINED_PRIOR"
           test "$(git rev-parse "$COMGU_STAGE_413_COMBINED_PRIOR^{tree}")" = "$COMGU_STAGE_413_COMBINED_PRIOR_TREE"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_COMBINED_PRIOR")" = "$COMGU_STAGE_413_FIRST_PRIOR $product"
-          test "$(LC_ALL=C git diff --no-renames --name-status "$previous" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.ci/comgu-413-qa/testcontrol/go.mod\nM\t.github/workflows/comgu-v413-qualification.yml')"
+          test "$(LC_ALL=C git diff --no-renames --name-status "$previous" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nA\t.ci/comgu-413-qa/qa-run-admission.cjs\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git rev-parse "$product^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
           test "$(git show -s --format=%P "$product")" = "$COMGU_STAGE_413_PARENT"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_PARENT")" = "$COMGU_STAGE_413_STABLE"
@@ -94,6 +98,7 @@ jobs:
           A	.ci/comgu-413-qa/native-login.mjs
           A	.ci/comgu-413-qa/package-budget.mjs
           A	.ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          A	.ci/comgu-413-qa/qa-run-admission.cjs
           A	.ci/comgu-413-qa/qa-toolchain.ps1
           A	.ci/comgu-413-qa/static-preflight.ps1
           A	.ci/comgu-413-qa/testcontrol/go.mod
@@ -113,10 +118,11 @@ jobs:
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
-          cd84723c4d40e1524017a0a3d2f6677c04e1ffc1c100012bf6a428fb436a9682  .ci/comgu-413-qa/native-localapi.ps1
+          7a65351150cf543ee102bfd19c8a4e7154d86782ad879739cbbc3910d08d9570  .ci/comgu-413-qa/native-localapi.ps1
           c37a989b7078f04ac1e9979969d3a9f8b8ee5b07c9f801bfb4df96a8a6d8e13c  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          1471ae57dbc108b925153769989631c7b791dc930e236f4c6c6244b834fc4257  .ci/comgu-413-qa/qa-run-admission.cjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
           da3193e871ae82d2c0eb4a99dcbf9dd185e64b5010238147412e90ad553b2bc6  .ci/comgu-413-qa/static-preflight.ps1
           40c0a648db676cb8ed0e930a9384990eecc87a456b79fd4964dfa8b3ae3d29b8  .ci/comgu-413-qa/testcontrol/go.mod
@@ -127,6 +133,15 @@ jobs:
           23fb0432dd9aa9ee477507b579c25370091cb989159b4f094b9f474464554c65  .ci/comgu-413-qa/windows-upgrade.patch
           EOF
           )
+          admission="$qa/.ci/comgu-413-qa/qa-run-admission.cjs"
+          if [ "$RUNNER_OS" = Windows ]; then
+            admission="$(cygpath -w "$admission")"
+          fi
+          case "$GITHUB_JOB" in
+            static-preflight) node "$admission" initial ;;
+            native) node "$admission" checkpoint ;;
+          esac
+          printf 'COMGU_QA_ADMISSION_JS=%s\n' "$admission" >> "$GITHUB_ENV"
           git checkout --detach "$product"
           test "$(git rev-parse HEAD)" = "$product"
           test "$(node -p "require('./package.json').version")" = '4.1.3'
@@ -651,6 +666,13 @@ jobs:
             ${{ steps.stable_release_installer_receipt.outputs.receipt }}
         run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
 
+      - name: Re-check recorded original and unique current run before artifact staging
+        shell: bash
+        run: &admission-before-upload |
+          set -euo pipefail
+          test -n "${COMGU_QA_ADMISSION_JS:-}"
+          node "$COMGU_QA_ADMISSION_JS" checkpoint
+
       - name: Upload package artifacts
         if: success() && steps.desktop_budget.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -741,6 +763,10 @@ jobs:
           COMGU_QA_UPLOAD_PATHS: ${{ matrix.file }}
         run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" '${{ matrix.artifact }}'
 
+      - name: Re-check recorded original and unique current run before artifact staging
+        shell: bash
+        run: *admission-before-upload
+
       - name: Upload CLI artifact
         if: success() && steps.cli_budget.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -756,6 +782,9 @@ jobs:
     if: *admitted
     name: Assemble release candidate
     needs: [package, cli-package]
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -857,35 +886,8 @@ jobs:
           sha256sum release/SHA256SUMS.txt
 
 
-      - name: Enforce authorized aggregate upload byte cap and exact paths
-        id: aggregate_budget
+      - name: Record the nine exact component archives for same-byte promotion (no additional upload)
         shell: bash
         env:
-          COMGU_QA_UPLOAD_PATHS: &release_paths |
-              release/ComGu-Setup-x64.exe
-              release/ComGu-Setup-arm64.exe
-              release/ComGu-macOS-arm64.dmg
-              release/ComGu-macOS-arm64.zip
-              release/ComGu-Linux-x64.AppImage
-              release/ComGu-Linux-x64.deb
-              release/ComGu-Linux-arm64.AppImage
-              release/ComGu-Linux-arm64.deb
-              release/ComGu-CLI-windows-x64.zip
-              release/ComGu-CLI-windows-arm64.zip
-              release/ComGu-CLI-linux-x64.tar.gz
-              release/ComGu-CLI-linux-arm64.tar.gz
-              release/install.sh
-              release/install.ps1
-              release/SHA256SUMS.txt
-        run: node "$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/package-budget.mjs" candidate
-
-      - name: Upload release candidate
-        if: success() && steps.aggregate_budget.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: comgu-candidate-${{ github.run_id }}
-          path: *release_paths
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: false
+          COMGU_QA_ARTIFACTS_READ_TOKEN: ${{ github.token }}
+        run: node "$COMGU_QA_ADMISSION_JS" receipt

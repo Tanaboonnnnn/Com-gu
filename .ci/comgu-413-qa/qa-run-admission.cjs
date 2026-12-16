@@ -1,0 +1,193 @@
+'use strict';
+
+// One exact QA replacement. Observe the original; never cancel, dispatch, publish or delete.
+const repository = 'Tanaboonnnnn/Com-gu';
+const repositoryId = '1350683466';
+const actorId = '160036858';
+const workflowId = 455543379;
+const branch = 'candidate/gemini-activity-v4.1.3-qa';
+const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
+const product = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
+const productTree = 'd0fcf5715d789ec155f2a6cccb55cecb56753b53';
+const shaPattern = /^[a-f0-9]{40}$/;
+const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
+const caps = Object.freeze({
+  'package-windows-x64': 175_000_000, 'package-windows-arm64': 162_000_000,
+  'package-linux-x64': 350_000_000, 'package-linux-arm64': 330_000_000,
+  'package-macos-arm64': 360_000_000,
+  'cli-package-windows-x64': 62_000_000, 'cli-package-windows-arm64': 62_000_000,
+  'cli-package-linux-x64': 62_000_000, 'cli-package-linux-arm64': 62_000_000,
+});
+const files = Object.freeze([
+  'ComGu-Setup-x64.exe', 'ComGu-Setup-arm64.exe', 'ComGu-macOS-arm64.dmg',
+  'ComGu-macOS-arm64.zip', 'ComGu-Linux-x64.AppImage', 'ComGu-Linux-x64.deb',
+  'ComGu-Linux-arm64.AppImage', 'ComGu-Linux-arm64.deb', 'ComGu-CLI-windows-x64.zip',
+  'ComGu-CLI-windows-arm64.zip', 'ComGu-CLI-linux-x64.tar.gz', 'ComGu-CLI-linux-arm64.tar.gz',
+  'install.sh', 'install.ps1',
+]);
+const holdCap = 1_625_000_000;
+const dayMs = 86_400_000;
+const originalSingleRunCap = 3_300_000_000;
+
+function environment(env) {
+  if (!shaPattern.test(env.GITHUB_SHA || '') || env.GITHUB_SHA === originalHead ||
+      !/^[1-9][0-9]{0,17}$/.test(env.GITHUB_RUN_ID || '') ||
+      env.GITHUB_REF !== 'refs/heads/' + branch || env.GITHUB_REPOSITORY !== repository ||
+      env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
+      env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_RUN_ATTEMPT !== '1' ||
+      env.COMGU_STAGE_413_PRIOR_QA_SHA !== originalHead || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      env.COMGU_STAGE_413_SOURCE_SHA !== product || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
+    throw Error('unexpected-run-context');
+  }
+  return { head: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID };
+}
+
+function matchesRun(run, sha) {
+  return run?.workflow_id === workflowId && run.run_attempt === 1 && run.event === 'push' &&
+    run.head_sha === sha && run.head_branch === branch && String(run.repository?.id) === repositoryId &&
+    String(run.actor?.id) === actorId && String(run.triggering_actor?.id) === actorId &&
+    Number.isSafeInteger(run.id) && run.id > 0;
+}
+
+function evaluate(context, expectedRef, old, current) {
+  if (expectedRef?.ref !== 'refs/heads/' + branch || expectedRef?.object?.type !== 'commit' ||
+      expectedRef.object.sha !== context.head) throw Error('branch-head-moved');
+  if (!Array.isArray(current?.workflow_runs) || current.total_count !== 1 || current.workflow_runs.length !== 1) {
+    throw Error('missing-or-duplicate-recovery-run');
+  }
+  const run = current.workflow_runs[0];
+  if (!matchesRun(run, context.head) || String(run.id) !== context.runId || !live.has(run.status)) {
+    throw Error('recovery-run-identity-mismatch');
+  }
+  if (!Array.isArray(old?.workflow_runs) || ![0, 1].includes(old.total_count) ||
+      old.workflow_runs.length !== old.total_count) throw Error('unexpected-original-inventory');
+  const observed = old.workflow_runs[0];
+  if (!observed) return null;
+  if (!matchesRun(observed, originalHead) || String(observed.id) === context.runId ||
+      ![...live, 'completed'].includes(observed.status)) throw Error('unexpected-original-inventory');
+  return { id: observed.id, state: observed.status }; // Only the exact owner-approved original can be observed.
+}
+
+function inspectArchives(c, payload, now) {
+  if (Object.values(caps).reduce((p, n) => p + n, 0) !== holdCap ||
+      holdCap + originalSingleRunCap > 4_930_000_000 ||
+      payload?.total_count !== 9 || !Array.isArray(payload.artifacts) || payload.artifacts.length !== 9) {
+    throw Error('archive-inventory-invalid');
+  }
+  const seenNames = new Set(), seenIds = new Set();
+  const out = payload.artifacts.map(a => {
+    const owner = a?.workflow_run, made = Date.parse(a?.created_at), expires = Date.parse(a?.expires_at);
+    if (!a || !Object.hasOwn(caps, a.name) || seenNames.has(a.name) || seenIds.has(a.id) ||
+        !Number.isSafeInteger(a.id) || a.id <= 0 || !Number.isSafeInteger(a.size_in_bytes) ||
+        a.size_in_bytes <= 0 || a.size_in_bytes > caps[a.name] ||
+        !/^sha256:[a-f0-9]{64}$/.test(a.digest || '') || a.expired !== false ||
+        !Number.isFinite(made) || !(expires > now && expires > made && expires - made <= dayMs) ||
+        String(owner?.id) !== c.runId || String(owner.repository_id) !== repositoryId ||
+        String(owner.head_repository_id) !== repositoryId || owner.head_branch !== branch ||
+        owner.head_sha !== c.head) throw Error('archive-inventory-invalid');
+    seenNames.add(a.name); seenIds.add(a.id);
+    return { name: a.name, id: a.id, bytes: a.size_in_bytes, digest: a.digest, expires: a.expires_at };
+  }).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const bytes = out.reduce((sum, a) => sum + a.bytes, 0);
+  if (bytes > holdCap || seenNames.size !== 9 || seenIds.size !== 9) throw Error('archive-inventory-invalid');
+  return { bytes, slots: out };
+}
+
+function inspectManifest(manifest) {
+  if (manifest.length > 4096 || !manifest.endsWith('\n')) throw Error('assembly-manifest-invalid');
+  const rows = manifest.slice(0,-1).split('\n');
+  if (rows.length !== files.length) throw Error('assembly-manifest-invalid');
+  return rows.map((line, i) => {
+    const m = /^([a-f0-9]{64})  ([a-zA-Z0-9._-]+)$/.exec(line);
+    if (!m || m[2] !== files[i]) throw Error('assembly-manifest-invalid');
+    return { name: m[2], sha256: m[1] };
+  });
+}
+
+async function get(path, token) {
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'ComGu-QA-read-only-qualification',
+    'x-github-api-version': '2022-11-28',
+    'cache-control': 'no-cache',
+  };
+  if (token) headers.authorization = 'Bearer ' + token;
+  const res = await fetch('https://api.github.com/repos/' + repository + path, {
+    headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
+  });
+  if (res.status !== 200 || !res.headers.get('content-type')?.includes('json') || !res.body) {
+    throw Error('github-observation-unavailable');
+  }
+  const r = res.body.getReader(), chunks = [];
+  let length = 0;
+  try {
+    while (true) {
+      const next = await r.read();
+      if (next.done) break;
+      length += next.value.byteLength;
+      if (length > 300000) {
+        await r.cancel().catch(() => {});
+        throw Error('github-observation-size');
+      }
+      chunks.push(Buffer.from(next.value));
+    }
+  } finally { r.releaseLock(); }
+  try { return JSON.parse(Buffer.concat(chunks, length).toString('utf8')); }
+  catch { throw Error('github-response-not-json'); }
+}
+
+async function main() {
+  const c = environment(process.env), mode = process.argv[2];
+  if (process.argv.length !== 3 || !['initial', 'checkpoint', 'receipt'].includes(mode)) throw Error('bad-observation-mode');
+  const runs = '/actions/runs?head_sha=', refPath = '/git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/');
+  const [ref, old, current] = await Promise.all([
+    get(refPath), get(runs + originalHead + '&per_page=2'), get(runs + c.head + '&per_page=2'),
+  ]);
+  const original = evaluate(c, ref, old, current);
+  console.log('QA admission: one exact replacement run; original observation ' +
+    (original ? original.state + ' / ' + original.id : 'not listed') + '.');
+  if (mode !== 'receipt') return;
+  const token = process.env.COMGU_QA_ARTIFACTS_READ_TOKEN || '';
+  if (process.env.GITHUB_JOB !== 'assemble' || process.env.RUNNER_OS !== 'Linux' ||
+      !/^[\x21-\x7e]{20,1024}$/.test(token)) throw Error('unexpected-assembly-context');
+  const archiveData = await get('/actions/runs/' + c.runId + '/artifacts?per_page=12', token);
+  const bundle = inspectArchives(c, archiveData, Date.now());
+  const { readFile, lstat } = require('node:fs/promises');
+  const { createHash } = require('node:crypto');
+  const bytes = await readFile('release/SHA256SUMS.txt');
+  const manifest = inspectManifest(bytes.toString('utf8'));
+  for (const record of manifest) {
+    const file = await lstat('release/' + record.name);
+    if (!file.isFile() || file.isSymbolicLink() || !Number.isSafeInteger(file.size) || file.size <= 0) {
+      throw Error('assembly-manifest-invalid');
+    }
+    record.bytes = file.size;
+  }
+  const windows = {};
+  for (const arch of ['x64', 'arm64']) {
+    const name = 'ComGu-Setup-' + arch + '.exe', expected = manifest.find(m => m.name === name).sha256;
+    const contents = await readFile('release/comgu-verified-windows-' + arch + '.sha256', 'utf8');
+    if (contents !== expected + '  ' + name + '\n') throw Error('assembly-manifest-invalid');
+    windows[arch] = expected;
+  }
+  const receipt = {
+    version: '4.1.3', repositoryId, workflowId, runId: c.runId, runAttempt: 1,
+    head: c.head, product, productTree, bytes: bundle.bytes, slots: bundle.slots, files: manifest,
+    manifestSha256: createHash('sha256').update(bytes).digest('hex'), installedWindows: windows,
+  };
+  const json = JSON.stringify(receipt);
+  if (json.length > 10000) throw Error('assembly-manifest-invalid');
+  console.log('COMGU-4.1.3-QUALIFIED-ARCHIVES ' + json);
+}
+
+module.exports = { environment, evaluate, inspectArchives, inspectManifest, caps, files };
+if (require.main === module) {
+  const safe = new Set(['unexpected-run-context', 'bad-observation-mode', 'branch-head-moved',
+    'missing-or-duplicate-recovery-run', 'recovery-run-identity-mismatch', 'unexpected-original-inventory',
+    'archive-inventory-invalid', 'assembly-manifest-invalid', 'github-observation-unavailable',
+    'github-observation-size', 'github-response-not-json', 'unexpected-assembly-context']);
+  main().catch(error => {
+    console.error('QA admission blocked: ' + (safe.has(error?.message) ? error.message : 'observation-failed'));
+    process.exitCode = 1;
+  });
+}

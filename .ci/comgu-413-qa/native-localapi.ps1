@@ -143,7 +143,7 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-release-public-4.1.3-verified-windows-graph-once]'
+  $expectedMarker = '[stage-full-release-public-4.1.3-one-shot-dispatch-recovery]'
   $shaPattern = '^[a-f0-9]{40}$'
   if ($priorQA -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -160,12 +160,14 @@ try {
   if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
     throw 'Expected sole QA predecessor'
   }
+  $graphVerified = $env:COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR
   $graphFailed = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR
   $toolchain = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR
   $combined = $env:COMGU_STAGE_413_COMBINED_PRIOR
   $sourceParent = $env:COMGU_STAGE_413_PARENT
   $chain = @(
-    @{ Ref = $priorQA; Parents = $graphFailed; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $graphVerified; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $graphVerified; Parents = $graphFailed; Tree = $env:COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR_TREE }
     @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
     @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
     @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $base); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
