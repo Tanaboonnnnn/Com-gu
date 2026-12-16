@@ -9,7 +9,7 @@ const { performance } = require('node:perf_hooks');
 const seen = new Set();
 let phase = 'admission';
 const pinBranch = 'refs/heads/candidate/gemini-activity-v4.1.3-qa';
-const first = 'ee5e52a748c76d41b2da8100dcc6befc0c9415e3';
+const first = 'fc6b32039990ca1d7752f5d2208f96575b3d97d1';
 const roles = ['stable', 'candidate'];
 const files = Object.freeze({
   'cli-owner.test.ts': ['1070125797bcf7992dcee3b12296fe9558153770', 10],
@@ -128,34 +128,61 @@ function runBound(file,args,{cwd,ms,bound=1024*1024,env=ctx}={}) {
   });
 }
 async function boot() {
+  phase='admission-github-actions';
   assert.equal(ctx.GITHUB_ACTIONS,'true');
+  phase='admission-repository';
   assert.equal(ctx.GITHUB_REPOSITORY,'Tanaboonnnnn/Com-gu');
+  phase='admission-actor';
   assert.equal(ctx.GITHUB_ACTOR,'Tanaboonnnnn');
+  phase='admission-ref';
   assert.equal(ctx.GITHUB_REF,pinBranch);
+  phase='admission-event';
   assert.equal(ctx.GITHUB_EVENT_NAME,'push');
+  phase='admission-attempt';
   assert.equal(ctx.GITHUB_RUN_ATTEMPT,'1');
+  phase='admission-job';
   assert.equal(ctx.GITHUB_JOB,'arm64-package-ab');
+  phase='admission-runner-kind';
   assert.equal(ctx.RUNNER_ENVIRONMENT,'github-hosted');
+  phase='admission-runner-os';
   assert.equal(ctx.RUNNER_OS,'Windows');
+  phase='admission-runner-arch';
   assert.equal(ctx.RUNNER_ARCH,'ARM64');
+  phase='admission-loopback-pin';
   assert.equal(ctx.COMGU_TEST_LOCAL_FETCH,'1');
+  phase='admission-worker-pin';
   assert.equal(ctx.VITEST_MAX_WORKERS,'1');
+  phase='admission-platform';
   assert.equal(process.platform,'win32');
+  phase='admission-process-arch';
   assert.equal(process.arch,'arm64');
+  phase='admission-node-version';
   assert.equal(process.version,'v22.24.0');
+  phase='admission-workspace-directory';
   const cwd=physicalDir(ctx.GITHUB_WORKSPACE);
+  phase='admission-workspace-cwd';
   if(real(process.cwd())!==cwd)throw Error('workdir');
+  phase='admission-toolcache-directory';
   const root=physicalDir(ctx.RUNNER_TOOL_CACHE);
   const node=path.join(root,'node','22.24.0','arm64','node.exe');
+  phase='admission-node-physical-file';
   regular(node,128*1024*1024);
+  phase='admission-node-running-path';
   if(real(process.execPath)!==node)throw Error('node');
   const npm=path.join(path.dirname(node),'node_modules','npm','bin','npm-cli.js');
+  phase='admission-npm-physical-file';
   regular(npm,1024*1024);
-  const inGit=ctx.COMGU_ARM_AB_GIT;
-  if(!getVolumeString(inGit))throw Error('git');
-  const git=real(inGit);
-  const gitBase=physicalDir(path.join(ctx.ProgramFiles,'Git'));
-  if(!['bin\\git.exe','cmd\\git.exe','mingw64\\bin\\git.exe'].includes(path.relative(gitBase,git).toLowerCase()))throw Error('git');
+  phase='admission-git-stock-directory';
+  const declaredGit=path.join(physicalDir(ctx.ProgramFiles),'Git');
+  const gitBase=physicalDir(declaredGit);
+  phase='admission-git-stock-installation';
+  if(gitBase!==declaredGit || fs.lstatSync(declaredGit).isSymbolicLink())throw Error('git');
+  const expectedGit=path.join(gitBase,'bin','git.exe');
+  phase='admission-git-native-resolution';
+  const git=real(expectedGit);
+  phase='admission-git-stock-relative-path';
+  if(git!==expectedGit || path.relative(gitBase,git)!=='bin\\git.exe')throw Error('git');
+  phase='admission-git-physical-file';
   regular(git,32*1024*1024);
   const command=async(args,dir=cwd)=>{
     if(!args.every(tinyGitArg)) throw Error('git-arg');
@@ -167,7 +194,7 @@ async function boot() {
   if(!/^[a-f0-9]{40}$/.test(ctx.GITHUB_SHA)||await command(['rev-parse','HEAD'])!==ctx.GITHUB_SHA||
      await command(['rev-parse','HEAD^'])!==first||await command(['show','-s','--format=%P','HEAD'])!==first)throw Error('ancestry');
   if(await command(['diff','--no-renames','--name-status','HEAD^','HEAD'])!==
-     'A\t.ci/comgu-413-qa/qa-arm-package-ab.cjs\nM\t.github/workflows/comgu-v413-qualification.yml')throw Error('overlay');
+     'M\t.ci/comgu-413-qa/qa-arm-package-ab.cjs\nM\t.github/workflows/comgu-v413-qualification.yml')throw Error('overlay');
   const image=ctx.ImageVersion||ctx.IMAGE_VERSION||'unknown';
   const release=os.release();
   console.log('ARM AB environment: image='+(/^[0-9]{8}\.[0-9]{1,5}\.[0-9]{1,4}$/.test(image)?image:'unknown')+

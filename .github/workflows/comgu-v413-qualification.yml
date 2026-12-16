@@ -17,11 +17,11 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' &&
       github.event.ref == github.ref && github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == 'ee5e52a748c76d41b2da8100dcc6befc0c9415e3' && github.event.after == github.sha &&
+      github.event.before == 'fc6b32039990ca1d7752f5d2208f96575b3d97d1' && github.event.after == github.sha &&
       github.event.head_commit.id == github.sha && github.event.commits[0].id == github.sha &&
       !github.event.commits[1] && toJSON(github.event.forced) == 'false' &&
       toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[probe-comgu-4.1.3-arm64-package-ab-once]')
+      endsWith(github.event.head_commit.message, '[probe-comgu-4.1.3-arm64-approved-git-once]')
     name: Same stock Windows ARM64 host, stable vs candidate (no uploads)
     runs-on: windows-11-arm
     timeout-minutes: 27
@@ -40,8 +40,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git_bin="$(command -v git.exe)"
-          test -n "$git_bin"
-          export COMGU_ARM_AB_GIT="$(cygpath -w "$git_bin")"
-          printf '%s  %s\n' 'b66ffd883bc80ff96c1dcdaa22cbba17e03943179f8233f6671eb270d3984836' '.ci/comgu-413-qa/qa-arm-package-ab.cjs' | sha256sum -c --strict
+          printf '%s  %s\n' 'a730df69fea3f6ca92a6ab861aba154e86fd519fe72d9ad7c9ea13ed9b59ed0e' '.ci/comgu-413-qa/qa-arm-package-ab.cjs' | sha256sum -c --strict
           exec node .ci/comgu-413-qa/qa-arm-package-ab.cjs
