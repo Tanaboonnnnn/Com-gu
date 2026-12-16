@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RIPGREP } from './packaging-versions.mjs';
 import { parseTarget, PLATFORM_INFO } from './packaging-targets.mjs';
+import { extractWindowsPackagingArchive } from './windows-packaging-archive.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stagingRoot = path.join(root, 'resources', 'packaging', 'rg');
@@ -29,11 +30,10 @@ async function download(url, target) {
 
 function extractArchive(archivePath, extension, outDir) {
   if (extension === 'zip') {
-    if (process.platform === 'win32') execFileSync('tar.exe', ['-xf', archivePath, '-C', outDir], { stdio: 'inherit' });
-    else execFileSync('unzip', ['-q', '-o', archivePath, '-d', outDir], { stdio: 'inherit' });
+    execFileSync('unzip', ['-q', '-o', archivePath, '-d', outDir], { stdio: 'inherit' });
     return;
   }
-  execFileSync(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xzf', archivePath, '-C', outDir], { stdio: 'inherit' });
+  execFileSync('tar', ['-xzf', archivePath, '-C', outDir], { stdio: 'inherit' });
 }
 
 async function flattenSingleDirectory(outDir) {
@@ -59,7 +59,8 @@ async function main() {
   const url = `https://github.com/BurntSushi/ripgrep/releases/download/${version}/${assetName}`;
   await download(url, archivePath);
 
-  const actual = createHash('sha256').update(await readFile(archivePath)).digest('hex');
+  const archiveBytes = await readFile(archivePath);
+  const actual = createHash('sha256').update(archiveBytes).digest('hex');
   if (actual !== target.sha256) {
     await rm(archivePath, { force: true });
     throw new Error(`Checksum mismatch for ${assetName}\n  expected ${target.sha256}\n  got      ${actual}`);
@@ -68,7 +69,8 @@ async function main() {
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
-  extractArchive(archivePath, target.extension, outDir);
+  if (process.platform === 'win32') await extractWindowsPackagingArchive(archiveBytes, outDir, 'sha256', target.sha256);
+  else extractArchive(archivePath, target.extension, outDir);
   await flattenSingleDirectory(outDir);
 
   const executable = path.join(outDir, `rg${PLATFORM_INFO[platform].executableSuffix}`);

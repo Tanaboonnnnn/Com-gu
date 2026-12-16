@@ -556,24 +556,32 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-stock-ast-patch-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-signed-archive-observation-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' -or
-      $base -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
+  if ($priorQA -cne 'f5f02cb8fd5c01e417ca6c00bfeecc2104bc30ad' -or
+      $base -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
+      $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or
+      $env:COMGU_STAGE_413_RENDERER_PRODUCT_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' -or
+      $env:COMGU_STAGE_413_SOURCE_TREE -cne '69ba36b33716b7eaf556c94537383eddb24930fa' -or
+      $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA -cne '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' -or
+      $env:COMGU_STAGE_413_LAST_STOCK_QA_TREE -cne 'd3c06b549f98db31e459706e1b8c94c4d3c7215d' -or
+      $env:COMGU_STAGE_413_PRIOR_QA_TREE -cne '3734698fbc1e001c1c8c1aae4ff62239d67f9013' -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
   }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+  $eventCommits = @($e.commits | ForEach-Object { $_.id } | Sort-Object -CaseSensitive)
+  $expectedCommits = @(@($base, $env:GITHUB_SHA) | Sort-Object -CaseSensitive)
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
+      $eventCommits.Count -ne 2 -or ($eventCommits -join ' ') -cne ($expectedCommits -join ' ') -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
   $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
-  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
-    throw 'Expected a single QA successor on the unchanged reviewed renderer product'
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne ($priorQA + ' ' + $base)) {
+    throw 'Expected exact ordered QA and packaging-only product parents'
   }
   $diagnosedPrior = $env:COMGU_STAGE_413_DIAGNOSED_SHA
   $formerSource = $env:COMGU_STAGE_413_BASE_PRODUCT_SHA
@@ -600,11 +608,12 @@ try {
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $lastExitAttempt; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA; Parents = $lastExitAttempt; Tree = $env:COMGU_STAGE_413_LAST_STOCK_QA_TREE }
     @{ Ref = $lastExitAttempt; Parents = $lastProvenParser; Tree = $env:COMGU_STAGE_413_LAST_DIRECT_QA_TREE }
     @{ Ref = $lastProvenParser; Parents = $parserOnlyBase; Tree = $env:COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE }
     @{ Ref = $parserOnlyBase; Parents = $formerLinkQA; Tree = $env:COMGU_STAGE_413_PARSER_BASE_QA_TREE }
-    @{ Ref = $formerLinkQA; Parents = ($rendererQualificationPrior + ' ' + $base); Tree = $env:COMGU_STAGE_413_LINK_PRIOR_QA_TREE }
+    @{ Ref = $formerLinkQA; Parents = ($rendererQualificationPrior + ' ' + $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA); Tree = $env:COMGU_STAGE_413_LINK_PRIOR_QA_TREE }
     @{ Ref = $rendererQualificationPrior; Parents = $sealed1; Tree = $env:COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE }
     @{ Ref = $sealed1; Parents = $sealed2; Tree = $env:COMGU_STAGE_413_GUARDED_PRIOR_QA_TREE }
     @{ Ref = $sealed2; Parents = $sealed3; Tree = $env:COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_TREE }
@@ -622,7 +631,8 @@ try {
     @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
     @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
     @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $formerSource); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
-    @{ Ref = $base; Parents = $frozenSource; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $base; Parents = $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA; Parents = $frozenSource; Tree = $env:COMGU_STAGE_413_RENDERER_PRODUCT_TREE }
     @{ Ref = $frozenSource; Parents = $formerSource; Tree = 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025' }
     @{ Ref = $formerSource; Parents = $sourceParent; Tree = $env:COMGU_STAGE_413_BASE_PRODUCT_TREE }
     @{ Ref = $sourceParent; Parents = $env:COMGU_STAGE_413_STABLE; Tree = '9b91e94c8aeadf1bed70c6b9509de279f15b49a1' }

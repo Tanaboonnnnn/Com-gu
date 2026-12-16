@@ -7,10 +7,10 @@ const actorId = '160036858';
 const workflowId = 455543379;
 const branch = 'candidate/gemini-activity-v4.1.3-qa';
 const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
-const expectedPrior = '99ad9165bd51ae8e52b12c6338ea8d9a834321e8';
+const expectedPrior = 'f5f02cb8fd5c01e417ca6c00bfeecc2104bc30ad';
 const exactRendererProduct = 'bdba5b5a096977b41fded27acad87a335eac5295';
 const baseProduct = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
-const productTree = 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db';
+const productTree = '69ba36b33716b7eaf556c94537383eddb24930fa';
 const frozenProduct = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9';
 const shaPattern = /^[a-f0-9]{40}$/;
 const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
@@ -39,7 +39,11 @@ function environment(env) {
       env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
       env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_RUN_ATTEMPT !== '1' ||
       env.COMGU_STAGE_413_PRIOR_QA_SHA !== expectedPrior || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
-      env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_SOURCE_SHA !== exactRendererProduct || env.COMGU_STAGE_413_FROZEN_PRODUCT_SHA !== frozenProduct || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
+      env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_RENDERER_PRODUCT_SHA !== exactRendererProduct ||
+      env.COMGU_STAGE_413_RENDERER_PRODUCT_TREE !== 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' ||
+      !shaPattern.test(env.COMGU_STAGE_413_SOURCE_SHA || '') ||
+      [env.GITHUB_SHA, originalHead, exactRendererProduct, baseProduct, frozenProduct].includes(env.COMGU_STAGE_413_SOURCE_SHA) ||
+      env.COMGU_STAGE_413_FROZEN_PRODUCT_SHA !== frozenProduct || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
     throw Error('unexpected-run-context');
   }
   return { head: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, product: env.COMGU_STAGE_413_SOURCE_SHA };
@@ -107,7 +111,100 @@ function inspectManifest(manifest) {
   });
 }
 
-async function get(path, token) {
+const roles = new Set(['ref', 'original', 'current']);
+const categories = new Set([
+  'invalid-request', 'token-missing-or-invalid', 'timeout', 'transport',
+  'redirect-or-response-url', 'http-401', 'http-403', 'http-404', 'http-429', 'http-5xx', 'http-other',
+  'response-type', 'body-absent', 'body-size', 'json-invalid',
+]);
+const tokenShape = /^[\x21-\x7e]{20,1024}$/;
+const maxBytes = 300_000;
+const base = 'https://api.github.com/repos/Tanaboonnnnn/Com-gu';
+const refPath = '/git/ref/heads/candidate/gemini-activity-v4.1.3-qa';
+class ObservationFailure extends Error {
+  constructor(role, category) {
+    super('observation refusal');
+    this.role = role;
+    this.category = category;
+  }
+}
+function safeObservationFailure(err) {
+  if (!(err instanceof ObservationFailure) || !roles.has(err.role) || !categories.has(err.category)) {
+    return 'observation-failed';
+  }
+  return err.role + ':' + err.category;
+}
+function requestUrl(context, role) {
+  // Environment and run identity are verified before this read.
+  if (!roles.has(role) || !shaPattern.test(context?.head || '') || context.head === originalHead) {
+    throw new ObservationFailure(role, 'invalid-request');
+  }
+  if (role === 'ref') return base + refPath;
+  const head = role === 'original' ? originalHead : context.head;
+  return base + '/actions/runs?head_sha=' + head + '&per_page=2';
+}
+function requestCategory(error) {
+  return error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'transport';
+}
+function httpCategory(status) {
+  if ([401,403,404,429].includes(status)) return 'http-' + status;
+  if (Number.isInteger(status) && status >= 500 && status <= 599) return 'http-5xx';
+  return 'http-other';
+}
+async function observeExact(context, role, token, authenticated, fetchRequest = fetch) {
+  const url = requestUrl(context, role);
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'ComGu-QA-read-only-qualification',
+    'x-github-api-version': '2022-11-28',
+    'cache-control': 'no-cache',
+  };
+  if (authenticated === true) {
+    if (typeof token !== 'string' || !tokenShape.test(token)) {
+      throw new ObservationFailure(role, 'token-missing-or-invalid');
+    }
+    headers.authorization = 'Bearer ' + token;
+  } else if (authenticated !== false || token != null) {
+    throw new ObservationFailure(role, 'invalid-request');
+  }
+  let res;
+  try {
+    res = await fetchRequest(url, {
+      method: 'GET', headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8_000),
+    });
+  } catch (error) {
+    throw new ObservationFailure(role, requestCategory(error));
+  }
+  if (res?.url !== url || res?.redirected !== false) throw new ObservationFailure(role, 'redirect-or-response-url');
+  if (res.status !== 200) throw new ObservationFailure(role, httpCategory(res.status));
+  const media = res.headers.get('content-type') || '';
+  if (!/^application\/(?:json|vnd\.github\+json)(?:[ \t]*;|$)/i.test(media)) {
+    throw new ObservationFailure(role, 'response-type');
+  }
+  if (!res.body) throw new ObservationFailure(role, 'body-absent');
+  const reader = res.body.getReader(), chunks = [];
+  let length = 0;
+  try {
+    while (true) {
+      let next;
+      try { next = await reader.read(); }
+      catch (error) { throw new ObservationFailure(role, requestCategory(error)); }
+      if (next.done) break;
+      length += next.value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ObservationFailure(role, 'body-size');
+      }
+      chunks.push(Buffer.from(next.value));
+    }
+  } finally { reader.releaseLock(); }
+  if (length === 0) throw new ObservationFailure(role, 'body-absent');
+  try { return JSON.parse(Buffer.concat(chunks, length).toString('utf8')); }
+  catch { throw new ObservationFailure(role, 'json-invalid'); }
+}
+
+async function getArtifactInventoryForReceipt(context, token) {
+  const path = '/actions/runs/' + context.runId + '/artifacts?per_page=12';
   const headers = {
     accept: 'application/vnd.github+json',
     'user-agent': 'ComGu-QA-read-only-qualification',
@@ -141,19 +238,27 @@ async function get(path, token) {
 
 async function main() {
   const c = environment(process.env), mode = process.argv[2];
-  if (process.argv.length !== 3 || !['initial', 'checkpoint', 'receipt'].includes(mode)) throw Error('bad-observation-mode');
-  const runs = '/actions/runs?head_sha=', refPath = '/git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/');
+  if (process.argv.length !== 3 || !['initial', 'checkpoint', 'staging', 'receipt'].includes(mode)) throw Error('bad-observation-mode');
+  const staging = mode === 'staging', receiving = mode === 'receipt';
+  const job = process.env.GITHUB_JOB;
+  if (staging && !['package','cli-package'].includes(job)) throw Error('unexpected-staging-context');
+  if (receiving && (job !== 'assemble' || process.env.RUNNER_OS !== 'Linux')) throw Error('unexpected-assembly-context');
+  const observeKey = process.env.COMGU_QA_OBSERVE_READ_TOKEN;
+  const receiptKey = process.env.COMGU_QA_ARTIFACTS_READ_TOKEN;
+  if ((!staging && observeKey !== undefined) || (!receiving && receiptKey !== undefined) ||
+      (staging && receiptKey !== undefined) || (receiving && observeKey !== undefined)) throw Error('unexpected-observation-credentials');
+  const token = staging ? observeKey : receiving ? receiptKey : undefined;
+  const authenticated = staging || receiving;
   const [ref, old, current] = await Promise.all([
-    get(refPath), get(runs + originalHead + '&per_page=2'), get(runs + c.head + '&per_page=2'),
+    observeExact(c, 'ref', token, authenticated),
+    observeExact(c, 'original', token, authenticated),
+    observeExact(c, 'current', token, authenticated),
   ]);
   const original = evaluate(c, ref, old, current);
   console.log('QA admission: one exact replacement run; original observation ' +
     (original ? original.state + ' / ' + original.id : 'not listed') + '.');
-  if (mode !== 'receipt') return;
-  const token = process.env.COMGU_QA_ARTIFACTS_READ_TOKEN || '';
-  if (process.env.GITHUB_JOB !== 'assemble' || process.env.RUNNER_OS !== 'Linux' ||
-      !/^[\x21-\x7e]{20,1024}$/.test(token)) throw Error('unexpected-assembly-context');
-  const archiveData = await get('/actions/runs/' + c.runId + '/artifacts?per_page=12', token);
+  if (!receiving) return;
+  const archiveData = await getArtifactInventoryForReceipt(c, token);
   const bundle = inspectArchives(c, archiveData, Date.now());
   const { readFile, lstat } = require('node:fs/promises');
   const { createHash } = require('node:crypto');
@@ -189,14 +294,16 @@ async function main() {
   console.log('COMGU-4.1.3-QUALIFIED-ARCHIVES ' + json);
 }
 
-module.exports = { environment, evaluate, inspectArchives, inspectManifest, caps, files };
+module.exports = { environment, evaluate, inspectArchives, inspectManifest, caps, files, requestUrl, observeExact, safeObservationFailure };
 if (require.main === module) {
   const safe = new Set(['unexpected-run-context', 'bad-observation-mode', 'branch-head-moved',
     'missing-or-duplicate-recovery-run', 'recovery-run-identity-mismatch', 'unexpected-original-inventory',
     'archive-inventory-invalid', 'assembly-manifest-invalid', 'github-observation-unavailable',
-    'github-observation-size', 'github-response-not-json', 'unexpected-assembly-context']);
+    'github-observation-size', 'github-response-not-json', 'unexpected-assembly-context', 'unexpected-staging-context',
+    'unexpected-observation-credentials']);
   main().catch(error => {
-    console.error('QA admission blocked: ' + (safe.has(error?.message) ? error.message : 'observation-failed'));
+    console.error('QA admission blocked: ' + (error instanceof ObservationFailure ? safeObservationFailure(error) :
+      safe.has(error?.message) ? error.message : 'observation-failed'));
     process.exitCode = 1;
   });
 }
