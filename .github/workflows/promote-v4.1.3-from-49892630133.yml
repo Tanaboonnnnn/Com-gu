@@ -1,4 +1,4 @@
-name: Promote qualified ComGu 4.1.3 to GitHub only
+name: Continue qualified ComGu 4.1.3 existing draft only
 # No build, npm, checkout, cache, QA rerun, main change, personal or connector release token.
 'on':
   push:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   verify:
     name: Recheck eleven jobs and seven exact component archives
-    if: &admitted ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' && github.actor == 'Tanaboonnnnn' && github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' && github.ref == 'refs/heads/ops/promote-v4.1.3-from-49892630133' && github.event.ref == github.ref && github.event.before == 'cf6afe780dc0219a19cb134637aa5637022311ae' && github.event.after == github.sha && toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' && github.event.commits[0].id == github.sha && !github.event.commits[1] && github.event.head_commit.id == github.sha && endsWith(github.event.head_commit.message, '[promote-qualified-comgu-4.1.3-49892630133-once]') && github.run_attempt == '1' }}
+    if: &admitted ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' && github.actor == 'Tanaboonnnnn' && github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' && github.ref == 'refs/heads/ops/promote-v4.1.3-from-49892630133' && github.event.ref == github.ref && github.event.before == 'c0a561d4e83b97abfd56b91dabfd75b67666c040' && github.event.after == github.sha && toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' && github.event.commits[0].id == github.sha && !github.event.commits[1] && github.event.head_commit.id == github.sha && endsWith(github.event.head_commit.message, '[continue-qualified-comgu-4.1.3-draft-485453932-once]') && github.run_attempt == '1' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     permissions:
@@ -22,7 +22,7 @@ jobs:
         env: &repo-token
           COMGU_EPHEMERAL_REPO_TOKEN: ${{ github.token }}
         run: &verified-bytes |
-          """One-use GitHub release-only transport for authenticated 49892630133.
+          """One-use continuation of an existing draft from qualified run 49892630133.
           Requires the independently sealed actual 11-job/7-archive receipt.
           No subprocesses, builds, npm, deployment, third-party scripts or artifact execution.
           """
@@ -101,7 +101,7 @@ jobs:
               must(resp.getheader('Content-Encoding') in (None, 'identity'), 'body-encoding-not-allowed')
 
           @contextlib.contextmanager
-          def https(host, method, target, *, token=None, code=200, data=None, mime=None, size=None):
+          def https(host, method, target, *, token=None, code=200, data=None, mime=None, size=None, draft_binary=False):
               # This transport does not consult proxy config, follow redirects, or print request URLs.
               must(method in ('GET', 'POST', 'PATCH') and target.startswith('/') and not target.startswith('//') and
                    re.fullmatch(r'[\x21-\x7e]{1,12000}', target) and '\\' not in target and '#' not in target, 'invalid-request-target')
@@ -110,6 +110,12 @@ jobs:
                    'write-from-read-only-job')
               h = {'User-Agent': 'ComGu-reviewed-same-byte-release', 'Accept': 'application/vnd.github+json' if token is not None else '*/*',
                    'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache'}
+              if draft_binary:
+                  must(host == API and method == 'GET' and token is not None and code == (200,302) and
+                       target == ROOT + '/releases/assets/' + str(RESUMED_ASSET), 'unexpected-draft-binary-request')
+                  h['Accept'] = 'application/octet-stream'
+              else:
+                  must(type(code) is int,'unexpected-http-shape')
               if token is not None:
                   must(re.fullmatch(r'[\x21-\x7e]{24,1024}', token), 'ephemeral-token-missing-or-invalid')
                   h.update(Authorization='Bearer '+token)
@@ -124,7 +130,7 @@ jobs:
               try:
                   conn.request(method, target, body=data, headers=h)
                   resp = conn.getresponse()
-                  must(resp.status == code, 'http-' + str(resp.status))
+                  must(resp.status in code if draft_binary else resp.status == code, 'http-' + str(resp.status))
                   yield resp
               finally:
                   if resp is not None:
@@ -249,7 +255,7 @@ jobs:
               if latest_is_old:
                   must(js_api('/releases/latest',token)['id']==OLD_ID,'unexpected-latest')
 
-          def check_namespace(token, *, draft_id=None, tag_created=False):
+          def check_namespace(token, *, draft_id=None, tag_created=False, tag_only=False):
               for alias in ('V4.1.3','4.1.3'):
                   must(js_api('/git/matching-refs/tags/'+alias,token)==[],'tag-alias-conflict')
               refs=js_api('/git/matching-refs/tags/'+TAG,token)
@@ -258,6 +264,9 @@ jobs:
                        refs[0]['object']['sha']==PRODUCT,'new-tag-readback')
               else:
                   must(refs==[],'tag-conflict')
+              if tag_only:
+                  must(os.environ.get('GITHUB_JOB')=='verify' and draft_id is None and not tag_created,'public-preflight-scope')
+                  return   # GitHub does not expose draft listings to read-only roles.
               hits=[]
               for i in range(1,6):
                   page=js_api('/releases?per_page=50&page='+str(i),token,cap=8_000_000)
@@ -283,11 +292,36 @@ jobs:
                       must(0<len(raw)<=65536,'upload-response-size')
                       return json.loads(raw)
 
-          def match_asset(a,n,s,h,asset_id=None):
+          def match_asset(a,n,s,h,asset_id=None, *, segment=TAG):
               must(type(a.get('id')) is int and a['id']>0 and (asset_id is None or a['id']==asset_id) and
+                   a.get('url')=='https://api.github.com'+ROOT+'/releases/assets/'+str(a['id']) and
                    a.get('name')==n and a.get('state')=='uploaded' and a.get('size')==s and a.get('digest')=='sha256:'+h and
-                   a.get('uploader',{}).get('id')==BOT and
-                   a.get('browser_download_url')=='https://github.com/'+REPO+'/releases/download/'+TAG+'/'+n,'release-asset-readback')
+                   a.get('uploader',{}).get('id')==BOT,'release-asset-identity-readback')
+              if segment is not None:
+                  must(a.get('browser_download_url')=='https://github.com/'+REPO+'/releases/download/'+segment+'/'+n,
+                       'release-asset-browser-readback')
+
+          def check_existing_binary(token, size, digest):
+              must(size==158660333 and digest=='89ae78bfe1f66d71b852abf9cbc16f56e0e56339b6ade3fbfb47d60d2b73c1df',
+                   'existing-asset-bytes-scope')
+              with https(API, 'GET', ROOT+'/releases/assets/'+str(RESUMED_ASSET), token=token,
+                         code=(200,302), draft_binary=True) as r:
+                  if r.status==302:
+                      locations=[v for k,v in r.getheaders() if k.lower()=='location']
+                      must(len(locations)==1,'draft-asset-redirect-count')
+                      h,t=signed_target(locations[0],'public')
+                  else:
+                      response_length(r,exact=size)
+                      count=0
+                      start=time.monotonic()
+                      accum=hashlib.sha256()
+                      while block := r.read1(min(1024*1024,size+1-count)):
+                          count+=len(block)
+                          must(count<=size and time.monotonic()-start<180,'draft-asset-size-or-time')
+                          accum.update(block)
+                      must(count==size and accum.hexdigest()==digest,'draft-asset-sha-or-size')
+                      return
+              remote_bytes(h,t,size,digest)   # New connection to approved GitHub storage; no token.
 
           def public_x64_readback(n,size,digest):
               # Root may opt into this same single verified public file read, after Stable exists.
@@ -338,7 +372,16 @@ jobs:
 
           OPS = 'ops/promote-v4.1.3-from-49892630133'
           WF = '.github/workflows/promote-v4.1.3-from-49892630133.yml'
-          MARK = '[promote-qualified-comgu-4.1.3-49892630133-once]'
+          MARK = '[continue-qualified-comgu-4.1.3-draft-485453932-once]'
+          PREV_MARK = '[promote-qualified-comgu-4.1.3-49892630133-once]'
+          PREV_HEAD = 'c0a561d4e83b97abfd56b91dabfd75b67666c040'
+          PREV_TREE = '5c2954346d24175fe55f2f1b05773fde524c5ed2'
+          PREV_BLOB = '4f34523881d6e81dff83785680fda68d95186f1e'
+          PREV_RUN = 49902968297
+          OPS_WORKFLOW_ID = 457077538
+          RESUMED_DRAFT = 485453932
+          RESUMED_ASSET = 892438440
+          RESUMED_NAME = 'ComGu-Setup-x64.exe'
           RID = 1350683466
           OWNER = 'Tanaboonnnnn'
           OWNER_ID = 160036858
@@ -356,8 +399,8 @@ jobs:
               head = env.get('GITHUB_SHA','')
               job = env.get('GITHUB_JOB','')
               run_id = env.get('GITHUB_RUN_ID','')
-              must(job in ('verify','publish') and HEX40.fullmatch(head) and head not in {QUAL_HEAD,PRODUCT} and
-                   re.fullmatch('[1-9][0-9]{0,17}',run_id) and int(run_id)!=QUAL_RUN and
+              must(job in ('verify','publish') and HEX40.fullmatch(head) and head not in {QUAL_HEAD,PRODUCT,PREV_HEAD} and
+                   re.fullmatch('[1-9][0-9]{0,17}',run_id) and int(run_id) not in (QUAL_RUN,PREV_RUN) and
                    env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_EVENT_NAME')=='push' and
                    env.get('GITHUB_RUN_ATTEMPT')=='1' and env.get('GITHUB_REF')==REF and
                    env.get('GITHUB_WORKFLOW_REF')==REPO+'/'+WF+'@'+REF and env.get('GITHUB_WORKFLOW_SHA')==head and
@@ -371,7 +414,7 @@ jobs:
                   raw=fp.read(500001)
               must(0<len(raw)<=500000,'event-size')
               e=json.loads(raw)
-              must(e.get('ref')==REF and e.get('before')==PRODUCT and e.get('after')==head and
+              must(e.get('ref')==REF and e.get('before')==PREV_HEAD and e.get('after')==head and
                    e.get('forced') is False and e.get('created') is False and e.get('deleted') is False and
                    e.get('repository',{}).get('id')==RID and e.get('sender',{}).get('id')==OWNER_ID and
                    e.get('head_commit',{}).get('id')==head and
@@ -385,22 +428,46 @@ jobs:
                    'promotion-ref-moved')
               c=js_api('/git/commits/'+head,token)
               must(c['sha']==head and c['message'].endswith(MARK) and
-                   [x['sha'] for x in c['parents']]==[PRODUCT],'promotion-parent')
+                   [x['sha'] for x in c['parents']]==[PREV_HEAD],'promotion-parent')
+              prev=js_api('/git/commits/'+PREV_HEAD, token)
+              must(prev['sha']==PREV_HEAD and prev['tree']['sha']==PREV_TREE and prev['message'].endswith(PREV_MARK) and
+                   [x['sha'] for x in prev['parents']]==[PRODUCT],'prior-release-ops-identity')
+              prior_file=js_api('/contents/'+WF+'?ref='+PREV_HEAD,token)
+              must(prior_file['path']==WF and prior_file['type']=='file' and prior_file['sha']==PREV_BLOB,
+                   'prior-release-ops-workflow')
               comparison=js_api('/compare/'+PRODUCT+'...'+head+'?per_page=2',token)
               changed=comparison.get('files',[])
-              must(comparison['status']=='ahead' and comparison['ahead_by']==1 and comparison['behind_by']==0 and
+              must(comparison['status']=='ahead' and comparison['ahead_by']==2 and comparison['behind_by']==0 and
                    comparison['base_commit']['sha']==PRODUCT and comparison['merge_base_commit']['sha']==PRODUCT and
-                   comparison['total_commits']==1 and [x['sha'] for x in comparison['commits']]==[head] and
+                   comparison['total_commits']==2 and [x['sha'] for x in comparison['commits']]==[PREV_HEAD,head] and
                    len(changed)==1 and changed[0]['filename']==WF and changed[0]['status']=='added',
                    'promotion-sole-file-projection')
               runs=js_api('/actions/runs?head_sha='+head+'&per_page=2',token)
               must(runs['total_count']==len(runs['workflow_runs'])==1,'unexpected-promotion-run-inventory')
               run=runs['workflow_runs'][0]
               must(run['id']==run_id and run['head_sha']==head and run['head_branch']==OPS and run['path']==WF and
-                   run['workflow_id']>0 and run['event']=='push' and run['run_attempt']==1 and
+                   run['workflow_id']==OPS_WORKFLOW_ID and run['event']=='push' and run['run_attempt']==1 and
                    run['repository']['id']==run['head_repository']['id']==RID and
                    run['actor']['id']==run['triggering_actor']['id']==OWNER_ID and run['status']=='in_progress',
                    'not-exact-promotion-run')
+
+          def verify_failed_predecessor(token):
+              u='/actions/runs/'+str(PREV_RUN)
+              r=js_api(u,token)
+              must(r['id']==PREV_RUN and r['workflow_id']==OPS_WORKFLOW_ID and r['path']==WF and r['run_attempt']==1 and
+                   r['head_sha']==PREV_HEAD and r['head_branch']==OPS and r['event']=='push' and
+                   r['status']=='completed' and r['conclusion']=='failure' and r['repository']['id']==RID and
+                   r['head_repository']['id']==RID and r['actor']['id']==r['triggering_actor']['id']==OWNER_ID,
+                   'prior-promotion-not-exact-terminal-failure')
+              j=js_api(u+'/attempts/1/jobs?per_page=100',token)
+              must(j['total_count']==len(j['jobs'])==2 and
+                   { (x['id'],x['name'],x['status'],x['conclusion'],x['run_id'],x['run_attempt'],x['head_sha'])
+                     for x in j['jobs'] } == {
+                      (153794883992,'Recheck eleven jobs and seven exact component archives','completed','success',PREV_RUN,1,PREV_HEAD),
+                      (153795630971,'Revalidate same bytes, attach verified draft and publish one Stable','completed','failure',PREV_RUN,1,PREV_HEAD),
+                   },'prior-promotion-jobs')
+              a=js_api(u+'/artifacts?per_page=2',token)
+              must(a['total_count']==0 and a['artifacts']==[],'unexpected-prior-promotion-storage')
 
           def verify_qualification(token):
               p=js_api('/git/commits/'+PRODUCT,token)
@@ -435,16 +502,17 @@ jobs:
                            s[0]['conclusion']=='success','qualified-required-step')
                       last=s[0]['number']
 
-          def assert_draft(rec, rid, notes, expected, ids, *, published=False):
+          def assert_draft(rec, rid, notes, expected, ids, *, published=False, segment=None):
               must(rec['id']==rid and (rec['draft'] is (not published)) and rec['prerelease'] is False and
                    rec['tag_name']==TAG and rec['target_commitish']==PRODUCT and rec['name']==TITLE and
-                   rec['body']==notes and rec['author']['id']==BOT and
+                   rec['body']==notes and rec['author']['id']==BOT and rid==RESUMED_DRAFT and
+                   (rec['published_at'] is not None if published else rec['published_at'] is None) and
                    rec['upload_url']=='https://uploads.github.com'+ROOT+'/releases/'+str(rid)+'/assets{?name,label}',
                    'release-envelope-readback')
               must(len(rec['assets'])==len(ids) and {a['name'] for a in rec['assets']}==set(ids),'release-assets-readback')
               for a in rec['assets']:
                   n=a['name']
-                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'],ids[n])
+                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'],ids[n],segment=TAG if published else segment)
 
           def publish_once(d, token, head, run_id, payloads, notes):
               must(payloads==NAMES+(SUMS,) and sha(notes.encode('utf-8'))==NOTE_SHA,'publication-scope')
@@ -458,32 +526,43 @@ jobs:
                        filedig(p)==expected[n]['sha256'],'publication-payload-changed')
               verify_promotion_ref(head,run_id,token)
               check_old(token,latest_is_old=True)
-              check_namespace(token)
-              draft=js_api('/releases',token,method='POST',code=201,data={
-                  'tag_name': TAG, 'target_commitish':PRODUCT, 'name':TITLE,
-                  'body':notes, 'draft':True, 'prerelease':False, 'generate_release_notes':False,
-              })
-              rid=draft.get('id')
-              must(type(rid) is int and rid>0 and rid!=OLD_ID,'draft-id-identity')
+              rid=RESUMED_DRAFT
               ep='/releases/'+str(rid)
-              print('Draft readback ID:',rid,flush=True)
-              ids={}
-              assert_draft(draft,rid,notes,expected,ids)
               check_namespace(token,draft_id=rid)
-              for n in payloads:
+              prior=js_api(ep,token)
+              must(prior['created_at']=='2026-12-16T20:59:54Z','existing-draft-instance')
+              ids={RESUMED_NAME:RESUMED_ASSET}
+              assert_draft(prior,rid,notes,expected,ids)
+              previous=prior['assets'][0]
+              segment=re.fullmatch(r'https://github\.com/'+re.escape(REPO)+'/releases/download/(untagged-[0-9a-f]{20})/'+
+                                   re.escape(RESUMED_NAME),previous.get('browser_download_url',''))
+              must(segment is not None and previous['created_at']=='2026-12-16T20:59:56Z','existing-draft-asset-identity')
+              slug=segment.group(1)   # Do not store or log this draft-only identifier.
+              by_id=js_api('/releases/assets/'+str(RESUMED_ASSET),token)
+              match_asset(by_id,RESUMED_NAME,expected[RESUMED_NAME]['bytes'],expected[RESUMED_NAME]['sha256'],RESUMED_ASSET,segment=slug)
+              must(by_id['created_at']=='2026-12-16T20:59:56Z','existing-draft-asset-instance')
+              check_existing_binary(token,expected[RESUMED_NAME]['bytes'],expected[RESUMED_NAME]['sha256'])
+              print('EXISTING-DRAFT-X64-SAME-BYTE',RESUMED_ASSET,expected[RESUMED_NAME]['bytes'],expected[RESUMED_NAME]['sha256'],flush=True)
+              must(payloads[0]==RESUMED_NAME and len(payloads[1:])==12,'missing-assets-scope')
+              for n in payloads[1:]:
+                  must(n not in ids,'asset-write-already-present')
+                  assert_draft(js_api(ep,token),rid,notes,expected,ids,segment=slug)
                   a=upload(rid,d/n,token,publication=True)
-                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'])
+                  # The 201 envelope proves the exact new asset; the draft inventory then proves its URL.
+                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'],segment=None)
                   must(a['id'] not in ids.values(),'duplicate-asset-id')
                   ids[n]=a['id']
-                  assert_draft(js_api(ep,token),rid,notes,expected,ids)
-                  print('Verified uploaded draft asset:',ids[n],n,flush=True)
-              must(len(ids)==13,'not-thirteen-verified-assets')
+                  assert_draft(js_api(ep,token),rid,notes,expected,ids,segment=slug)
+                  print('Verified newly attached draft asset:',ids[n],n,flush=True)
+              must(len(ids)==13 and ids[RESUMED_NAME]==RESUMED_ASSET,'not-thirteen-verified-assets')
               verify_promotion_ref(head,run_id,token)
               check_namespace(token,draft_id=rid)
               check_old(token,latest_is_old=True)
+              assert_draft(js_api(ep,token),rid,notes,expected,ids,segment=slug)
               tag=js_api('/git/refs',token,method='POST',code=201,data={'ref':'refs/tags/'+TAG,'sha':PRODUCT})
               must(tag['ref']=='refs/tags/'+TAG and tag['object']['type']=='commit' and tag['object']['sha']==PRODUCT,'tag-target')
               check_namespace(token,draft_id=rid,tag_created=True)
+              assert_draft(js_api(ep,token),rid,notes,expected,ids,segment=None)
               result=js_api(ep,token,method='PATCH',data={'draft':False,'make_latest':'true'})
               assert_draft(result,rid,notes,expected,ids,published=True)
               latest=js_api('/releases/latest',token)
@@ -504,9 +583,13 @@ jobs:
               notes=base64.b64decode(PINSET['notes_base64'],validate=True).decode('utf-8','strict')
               must(sha(notes.encode('utf-8'))==NOTE_SHA,'approved-note-bytes')
               verify_promotion_ref(head,run_id,token)
+              verify_failed_predecessor(token)
               verify_qualification(token)
               check_old(token,latest_is_old=True)
-              check_namespace(token)
+              if job=='verify':
+                  check_namespace(token,tag_only=True)
+              else:
+                  check_namespace(token,draft_id=RESUMED_DRAFT)
               with tempfile.TemporaryDirectory(prefix='comgu-promote-413-') as tmp:
                   d=Path(tmp)
                   payloads=stage_no_build(d,PINSET,token,remaining_seconds=3000 if job=='verify' else 1500)
@@ -525,7 +608,7 @@ jobs:
                   print('STOP: transport or validation exception; reconcile read-only, never retry a mutation.',flush=True)
                   raise SystemExit(1)
   publish:
-    name: Revalidate same bytes, attach verified draft and publish one Stable
+    name: Revalidate seven ZIPs and existing x64, attach 12 absent files once and publish
     if: *admitted
     needs: [verify]
     runs-on: ubuntu-24.04
@@ -534,7 +617,7 @@ jobs:
       actions: read
       contents: write
     steps:
-      - name: Promote exact draft once using ephemeral GitHub token
+      - name: Continue exact existing draft using ephemeral GitHub token
         shell: python3 -I -B {0}
         env: *repo-token
         run: *verified-bytes
