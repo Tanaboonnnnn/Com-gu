@@ -12,8 +12,10 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '45b06777bfb8ce73e6563d64140d52c5c00ecbc0'
-  COMGU_STAGE_413_PRIOR_QA_TREE: 'a12e6d3fde7c8a530b2d726580a11158e1c1ee6a'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '3e750551ea66a59bb9611274833c811a5ff243e4'
+  COMGU_STAGE_413_PRIOR_QA_TREE: '853c8cd8be1fd7f4f17b8ab7d4d7ade97dd2863f'
+  COMGU_STAGE_413_ENUM_PRIOR_SHA: '45b06777bfb8ce73e6563d64140d52c5c00ecbc0'
+  COMGU_STAGE_413_ENUM_PRIOR_TREE: 'a12e6d3fde7c8a530b2d726580a11158e1c1ee6a'
   COMGU_STAGE_413_PREVIOUS_FULL_SHA: '6514f1fe70d44f9e08e7f2d0689fdb7b39213e42'
   COMGU_STAGE_413_PREVIOUS_FULL_TREE: '4967604644c0564a2ef032d3d81f3655cc212593'
   COMGU_STAGE_413_ORIGINAL_FULL: 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc'
@@ -31,7 +33,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'd0fcf5715d789ec155f2a6cccb55cecb56753b53'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[probe-comgu-v4.1.3-ordinary-node-arm64-enum-once]'
+  COMGU_STAGE_413_MARKER: '[probe-comgu-v4.1.3-ordinary-sid-stock-status-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -46,12 +48,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '45b06777bfb8ce73e6563d64140d52c5c00ecbc0' &&
+      github.event.before == '3e750551ea66a59bb9611274833c811a5ff243e4' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[probe-comgu-v4.1.3-ordinary-node-arm64-enum-once]')
+      endsWith(github.event.head_commit.message, '[probe-comgu-v4.1.3-ordinary-sid-stock-status-once]')
     name: Windows ARM64 native-only startup and protected login
     runs-on: windows-11-arm
     timeout-minutes: 20
@@ -78,7 +80,9 @@ jobs:
           [[ "$product" =~ ^[0-9a-f]{40}$ ]]
           test "$(git show -s --format=%P HEAD)" = "$previous"
           test "$(git rev-parse "$previous^{tree}")" = "$COMGU_STAGE_413_PRIOR_QA_TREE"
-          test "$(git show -s --format=%P "$previous")" = "$COMGU_STAGE_413_PREVIOUS_FULL_SHA"
+          test "$(git show -s --format=%P "$previous")" = "$COMGU_STAGE_413_ENUM_PRIOR_SHA"
+          test "$(git rev-parse "$COMGU_STAGE_413_ENUM_PRIOR_SHA^{tree}")" = "$COMGU_STAGE_413_ENUM_PRIOR_TREE"
+          test "$(git show -s --format=%P "$COMGU_STAGE_413_ENUM_PRIOR_SHA")" = "$COMGU_STAGE_413_PREVIOUS_FULL_SHA"
           test "$(git rev-parse "$COMGU_STAGE_413_PREVIOUS_FULL_SHA^{tree}")" = "$COMGU_STAGE_413_PREVIOUS_FULL_TREE"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_PREVIOUS_FULL_SHA")" = "$COMGU_STAGE_413_ORIGINAL_FULL"
           test "$(git rev-parse "$COMGU_STAGE_413_ORIGINAL_FULL^{tree}")" = "$COMGU_STAGE_413_ORIGINAL_FULL_TREE"
@@ -91,7 +95,7 @@ jobs:
           test "$(git show -s --format=%P "$COMGU_STAGE_413_TOOLCHAIN_PRIOR")" = "$COMGU_STAGE_413_COMBINED_PRIOR"
           test "$(git rev-parse "$COMGU_STAGE_413_COMBINED_PRIOR^{tree}")" = "$COMGU_STAGE_413_COMBINED_PRIOR_TREE"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_COMBINED_PRIOR")" = "$COMGU_STAGE_413_FIRST_PRIOR $product"
-          test "$(LC_ALL=C git diff --no-renames --name-status "$previous" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.github/workflows/comgu-v413-qualification.yml')"
+          test "$(LC_ALL=C git diff --no-renames --name-status "$previous" HEAD)" = "$(printf 'M\t.ci/comgu-413-qa/native-localapi.ps1\nM\t.ci/comgu-413-qa/native-login.mjs\nM\t.github/workflows/comgu-v413-qualification.yml')"
           test "$(git rev-parse "$product^{tree}")" = "$COMGU_STAGE_413_SOURCE_TREE"
           test "$(git show -s --format=%P "$product")" = "$COMGU_STAGE_413_PARENT"
           test "$(git show -s --format=%P "$COMGU_STAGE_413_PARENT")" = "$COMGU_STAGE_413_STABLE"
@@ -133,8 +137,8 @@ jobs:
             cat <<'EOF' | sha256sum -c --strict -
           e8ce830953646004732536db992f75c745c7d935def5bcc19117ac40d12f7d1c  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
-          169db6e1c6deb5463c5108af3c7f12f3703ede9f67c6709d7752dd3bd08b1f72  .ci/comgu-413-qa/native-localapi.ps1
-          86f6182bd9b13d919fe9e2f2a7e66b5c5f1b1870adc465e8a4783d7003740aa7  .ci/comgu-413-qa/native-login.mjs
+          039def48e389f88c0f6d82ddfad2cb018f2298cdb4d8b879c15aedc5728ef2ca  .ci/comgu-413-qa/native-localapi.ps1
+          4b3ca57e979535cc013a40d98237256e971e41bf31713b0ef66bf5cae208a0f9  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
           1471ae57dbc108b925153769989631c7b791dc930e236f4c6c6244b834fc4257  .ci/comgu-413-qa/qa-run-admission.cjs
@@ -151,7 +155,7 @@ jobs:
           node - <<'COMGU_ONCE'
           const e = process.env, repo = 'Tanaboonnnnn/Com-gu', ref = 'candidate/gemini-activity-v4.1.3-qa';
           const rid = '1350683466', owner = '160036858', wid = 455543379, checked = e.GITHUB_SHA;
-          const baseRun = 49765310601;
+          const baseRun = 49766290161;
           const SHA = /^[a-f0-9]{40}$/;
           const positiveId = /^[1-9][0-9]{0,17}$/;
           const failed = e.COMGU_STAGE_413_PRIOR_QA_SHA, older = e.COMGU_STAGE_413_ORIGINAL_FULL;

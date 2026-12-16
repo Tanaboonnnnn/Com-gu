@@ -50,7 +50,9 @@ $qaLoginAllowed = @(
   'cli-permission', 'cli-preferences', 'cli-nonzero', 'telemetry-no-node',
   'telemetry-wrong-node', 'telemetry-registered-no-map', 'telemetry-mapped-no-relay', 'telemetry-invalid',
   'post-unavailable', 'post-interactive-auth', 'post-running', 'post-starting',
-  'post-needs-login', 'post-other-state', 'post-dns-mismatch', 'probe-error'
+  'post-needs-login', 'post-other-state', 'post-dns-mismatch', 'probe-error',
+  'status-http-401', 'status-http-403', 'direct-status-refused', 'stock-status-unverified-binary', 'stock-status-launch-failed', 'stock-status-timeout',
+  'stock-status-output-limit', 'stock-status-read-denied-or-failed', 'stock-status-unexpected-stderr', 'stock-status-invalid', 'stock-status-readable-clean', 'stock-status-readable-other'
 )
 $qaLoginPass = @('module-entered','backend-ready','ordinary-login-required','cli-starting','cli-succeeded','telemetry-relay-bound','owned-running-dns')
 function Write-QaNodeCode([string]$Code) {
@@ -316,7 +318,7 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[probe-comgu-v4.1.3-ordinary-node-arm64-enum-once]'
+  $expectedMarker = '[probe-comgu-v4.1.3-ordinary-sid-stock-status-once]'
   $shaPattern = '^[a-f0-9]{40}$'
   if ($priorQA -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -333,6 +335,7 @@ try {
   if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
     throw 'Expected sole QA predecessor'
   }
+  $enumPrior = $env:COMGU_STAGE_413_ENUM_PRIOR_SHA
   $previousFull = $env:COMGU_STAGE_413_PREVIOUS_FULL_SHA
   $original = $env:COMGU_STAGE_413_ORIGINAL_FULL
   $graphVerified = $env:COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR
@@ -341,7 +344,8 @@ try {
   $combined = $env:COMGU_STAGE_413_COMBINED_PRIOR
   $sourceParent = $env:COMGU_STAGE_413_PARENT
   $chain = @(
-    @{ Ref = $priorQA; Parents = $previousFull; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $enumPrior; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $enumPrior; Parents = $previousFull; Tree = $env:COMGU_STAGE_413_ENUM_PRIOR_TREE }
     @{ Ref = $previousFull; Parents = $original; Tree = $env:COMGU_STAGE_413_PREVIOUS_FULL_TREE }
     @{ Ref = $original; Parents = $graphVerified; Tree = $env:COMGU_STAGE_413_ORIGINAL_FULL_TREE }
     @{ Ref = $graphVerified; Parents = $graphFailed; Tree = $env:COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR_TREE }
@@ -474,6 +478,9 @@ try {
   if ($nativeSvc.Status -eq 'Stopped') { Start-Service -InputObject $nativeSvc }
   $nativeSvc.WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
   Write-Output 'Native receipt: signed Windows daemon service running'
+  # Pin the CLI from the already verified signed MSI for the optional read-only comparison.
+  $approvedStockStatusSha = $null
+  try { $approvedStockStatusSha = (Get-FileHash -LiteralPath $ts -Algorithm SHA256).Hash.ToLowerInvariant() } catch {}
 
   $phase = 'create Windows standard account'
   $password = ConvertTo-SecureString (([guid]::NewGuid()).ToString('N') + 'Aa!2') -AsPlainText -Force
@@ -513,10 +520,14 @@ try {
     if (Test-Path -LiteralPath ("Env:" + $k)) { $psi.Environment[$k] = [Environment]::GetEnvironmentVariable($k) }
   }
   # Credentials, GitHub tokens, workflow env commands and customer profiles are not inherited.
+  if ($approvedStockStatusSha -cmatch '^[a-f0-9]{64}$') {
+    $psi.Environment['COMGU_QA_STOCK_STATUS_CLI'] = $ts
+    $psi.Environment['COMGU_QA_STOCK_STATUS_SHA256'] = $approvedStockStatusSha
+  }
   $psi.Environment['COMGU_QA_SID'] = $Sid
   $psi.Environment['COMGU_QA_NODE'] = $approvedNode
   $psi.Environment['COMGU_QA_NODE_SHA256'] = $approvedNodeSha
-  $psi.Environment['COMGU_QA_LOGIN_SHA256'] = '86f6182bd9b13d919fe9e2f2a7e66b5c5f1b1870adc465e8a4783d7003740aa7'
+  $psi.Environment['COMGU_QA_LOGIN_SHA256'] = '4b3ca57e979535cc013a40d98237256e971e41bf31713b0ef66bf5cae208a0f9'
   foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,
     '-Standard','-Scratch',$Scratch,'-Sid',$Sid)) { $psi.ArgumentList.Add($arg) }
   $child = [Diagnostics.Process]::Start($psi)
@@ -535,7 +546,7 @@ try {
   }
   $lines = @([regex]::Split([regex]::Replace($capture.Out,'\x1b\[[0-?]*[ -/]*[@-~]',''),'\r?\n') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
+  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
   $safe | Write-Output
   if ($capture.Err.Trim()) {
     Write-QaNodeCode 'standard-child-stderr-detected'

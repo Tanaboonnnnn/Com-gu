@@ -1,6 +1,8 @@
 // One-shot, official CLI and protected LocalAPI on disposable approved Windows QA only.
 import { spawnSync } from 'node:child_process';
 import { request } from 'node:http';
+import { statSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -54,6 +56,43 @@ const parse=r=>{
 	return {state:p.BackendState,hasKey:p.HaveNodeKey===true,dns:p.Self?.DNSName,
 		auth:typeof p.AuthURL==='string' && !!p.AuthURL,online:p.Self?.Online===true};
 };
+// Diagnostic comparison only after the real direct status read is denied. Never a fallback.
+function compareStockStatus() {
+	const expected=join(root,'Tailscale','tailscale.exe'), path=e.COMGU_QA_STOCK_STATUS_CLI??'';
+	const sha=e.COMGU_QA_STOCK_STATUS_SHA256??'', maxExe=128*1024*1024, maxOut=64*1024;
+	if(!isAbsolute(path)||path.toLowerCase()!==expected.toLowerCase()||!/^([a-f0-9]{64})$/.test(sha))
+		return 'stock-status-unverified-binary';
+	try {
+		const file=statSync(path);
+		if(!file.isFile()||file.size<1||file.size>maxExe||realpathSync(path).toLowerCase()!==expected.toLowerCase())
+			return 'stock-status-unverified-binary';
+		const bytes=readFileSync(path);
+		if(bytes.length!==file.size||createHash('sha256').update(bytes).digest('hex')!==sha)
+			return 'stock-status-unverified-binary';
+	} catch { return 'stock-status-unverified-binary'; }
+	let probe;
+	try {
+		probe=spawnSync(path,['status','--json','--peers=false'],{
+			shell:false,windowsHide:true,timeout:7000,maxBuffer:maxOut,stdio:['ignore','pipe','pipe'],
+		});
+	} catch { return 'stock-status-launch-failed'; }
+	if(!probe) return 'stock-status-launch-failed';
+	if(probe.error?.code==='ETIMEDOUT') return 'stock-status-timeout';
+	if(probe.error?.code==='ENOBUFS'||(probe.stdout?.length??0)>maxOut||(probe.stderr?.length??0)>maxOut)
+		return 'stock-status-output-limit';
+	if(probe.error) return 'stock-status-launch-failed';
+	if(probe.signal||probe.status!==0) return 'stock-status-read-denied-or-failed';
+	if(probe.stderr?.length) return 'stock-status-unexpected-stderr';
+	const state=parse({code:200,body:probe.stdout?.toString('utf8')??''});
+	if(!state) return 'stock-status-invalid';
+	return state.state==='NeedsLogin'&&!state.hasKey&&!state.auth&&!state.dns&&!state.online ?
+		'stock-status-readable-clean' : 'stock-status-readable-other';
+}
+function rejectDirectStatus(code) {
+	emit(code===401?'status-http-401':'status-http-403');
+	emit(compareStockStatus());
+	fail('direct-status-refused');
+}
 async function ready() {
 	const end=performance.now()+24000;
 	let announced=false,last='pipe-deadline';
@@ -65,7 +104,7 @@ async function ready() {
 		if(!announced){emit('backend-ready');announced=true;}
 		const q=await status();
 		if(transient.has(q.error)){last='pipe-deadline';await delay(250);continue;}
-		if([401,403].includes(q.code))fail('actor-denied');
+		if([401,403].includes(q.code))rejectDirectStatus(q.code);
 		const s=parse(q);if(!s)fail('status-invalid');
 		if(s.hasKey || s.auth || s.dns || s.state==='InUseOtherUser')fail('not-a-clean-profile');
 		if(s.state==='NoState'){last='backend-deadline';await delay(250);continue;}
@@ -109,7 +148,7 @@ async function main(){
 		stage=await telemetry(port);
 		if(stage==='wrong-node')fail('telemetry-wrong-node');
 		const q=await status(),s=parse(q);
-		if([401,403].includes(q.code))fail('actor-denied');
+		if([401,403].includes(q.code))rejectDirectStatus(q.code);
 		if(s?.auth)fail('post-interactive-auth');
 		if(s?.dns && s.dns!==expected)fail('post-dns-mismatch');
 		if(s?.state==='Running'&&s.hasKey&&s.online&&s.dns===expected&&stage==='relay-bound'){
