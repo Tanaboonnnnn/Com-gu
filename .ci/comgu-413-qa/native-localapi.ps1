@@ -5,7 +5,7 @@ $branch = 'refs/heads/candidate/gemini-activity-v4.1.3-qa'
 $base = $env:COMGU_STAGE_413_SOURCE_SHA
 if ($base -cnotmatch '^[a-f0-9]{40}$') { throw 'Unsealed source pin' }
 $arch = $env:RUNNER_ARCH
-if (!$IsWindows -or $arch -cne 'ARM64' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+if (!$IsWindows -or $arch -cnotin @('X64','ARM64') -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
     $env:GITHUB_REPOSITORY_ID -cne '1350683466' -or $env:GITHUB_REF -cne $branch -or
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
@@ -37,7 +37,8 @@ $qaNodeCodes = @(
   'node-loader-permission', 'node-loader-syntax', 'node-login-stderr', 'node-login-output-invalid',
   'node-login-exit', 'node-login-receipt-invalid', 'node-native-tests-exit',
   'standard-child-stderr-detected', 'standard-child-stdout-invalid', 'standard-child-process-timeout',
-  'standard-child-output-limit', 'standard-child-output-unavailable'
+  'standard-child-output-limit', 'standard-child-output-unavailable',
+  'electron-fixture-unavailable', 'electron-fixture-identity-mismatch', 'electron-native-app-exit'
 )
 $qaNodePrefix = 'Native Node diagnostic: '
 $qaLoginPrefix = 'Native login gate: '
@@ -107,8 +108,9 @@ function Read-QaBoundedProcess([Diagnostics.Process]$Process, [int]$Seconds) {
     }
   } catch { return @{ Code = 'unavailable' } }
 }
-function Invoke-QaPinnedNode([string[]]$Argv, [int]$Seconds) {
-  $start = [Diagnostics.ProcessStartInfo]::new($env:COMGU_QA_NODE)
+function Invoke-QaBoundedExecutable([string]$Executable, [string[]]$Argv, [int]$Seconds) {
+  if (![IO.Path]::IsPathFullyQualified($Executable)) { throw 'Executable is not a pinned absolute stage path' }
+  $start = [Diagnostics.ProcessStartInfo]::new($Executable)
   $start.WorkingDirectory = $repo
   $start.UseShellExecute = $false
   $start.CreateNoWindow = $true
@@ -180,7 +182,7 @@ if ($Standard) {
     Assert-QaPinnedFile $env:COMGU_QA_NODE $env:COMGU_QA_NODE_SHA256 'node-binary-unavailable' 'node-binary-identity-mismatch'
     Assert-QaPinnedFile $login $env:COMGU_QA_LOGIN_SHA256 'node-helper-unavailable' 'node-helper-identity-mismatch'
     $identityProbe = 'const fs=require("node:fs");const p=process.argv[1];if(process.platform!=="win32"||process.arch.toUpperCase()!==process.env.RUNNER_ARCH||!/^22\./.test(process.versions.node)||fs.realpathSync(p).toLowerCase()!==fs.realpathSync(process.execPath).toLowerCase())process.exit(17);console.log("comgu-node-runtime-ok");'
-    $runtime = Invoke-QaPinnedNode -Argv @('-e',$identityProbe,$env:COMGU_QA_NODE) -Seconds 12
+    $runtime = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @('-e',$identityProbe,$env:COMGU_QA_NODE) -Seconds 12
     Assert-QaNodeCapture $runtime
     if ($runtime.Err.Trim()) { Write-QaNodeCode 'node-runtime-stderr'; throw 'Unexpected stderr during runtime attestation' }
     if ($runtime.Exit -ne 0) { Write-QaNodeCode 'node-runtime-exit'; throw 'Ordinary-SID runtime attestation failed' }
@@ -189,7 +191,7 @@ if ($Standard) {
       throw 'Ordinary-SID runtime did not emit one exact receipt'
     }
     Write-QaNodeCode 'node-runtime-attested'
-    $probe = Invoke-QaPinnedNode -Argv @($login,$url) -Seconds 100
+    $probe = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @($login,$url) -Seconds 100
     Assert-QaNodeCapture $probe
     $seenLogin = @()
     $invalidLogin = $false
@@ -225,16 +227,24 @@ if ($Standard) {
     Set-Location -LiteralPath $repo
     $report = Join-Path $Scratch 'native-result.json'
     $env:COMGU_QA_PHASE_FILE = Join-Path $Scratch 'native-phases.txt'
-    $nativeTests = Invoke-QaPinnedNode -Argv @('node_modules\vitest\vitest.mjs','run',
-      'test\gemini-native-localapi-ci.test.ts','test\device-activity.test.ts','--maxWorkers=1','--reporter=json',('--outputFile=' + $report)) -Seconds 135
+    $electron = Join-Path (Split-Path $Scratch -Parent) 'native-electron\ComGu-QA-Native.exe'
+    if ($env:COMGU_QA_NATIVE_ELECTRON -ine $electron) { throw 'Wrong native Electron fixture path' }
+    Assert-QaPinnedFile $electron $env:COMGU_QA_NATIVE_ELECTRON_SHA256 'electron-fixture-unavailable' 'electron-fixture-identity-mismatch'
+    $nativeApp = Invoke-QaBoundedExecutable -Executable $electron -Argv @() -Seconds 120
+    Assert-QaNodeCapture $nativeApp
+    if ($nativeApp.Exit -ne 0 -or $nativeApp.Out -cnotmatch '\ACOMGU_NATIVE_ELECTRON_GATE_PASS\r?\n\z') {
+      Write-QaNodeCode 'electron-native-app-exit'
+      throw 'Actual packaged-shape Electron LocalAPI checks failed'
+    }
+    $nativeTests = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @('node_modules\vitest\vitest.mjs','run',
+      'test\device-activity.test.ts','--maxWorkers=1','--reporter=json',('--outputFile=' + $report)) -Seconds 135
     Assert-QaNodeCapture $nativeTests
-    if ($nativeTests.Exit -ne 0) { Write-QaNodeCode 'node-native-tests-exit'; throw 'Native checks failed' }
+    if ($nativeTests.Exit -ne 0) { Write-QaNodeCode 'node-native-tests-exit'; throw 'Native Activity checks failed' }
     $r = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-    $route = @($r.testResults | Where-Object {$_.name -match '[/\\]gemini-native-localapi-ci\.test\.ts$'})
     $device = @($r.testResults | Where-Object {$_.name -match '[/\\]device-activity\.test\.ts$'})
-    if ($route.Count -ne 1 -or $device.Count -ne 1 -or $route[0].status -cne 'passed' -or $device[0].status -cne 'passed' -or
-        !$r.success -or $r.numPassedTests -ne $r.numTotalTests -or $r.numFailedTests -ne 0 -or $r.numTotalTests -lt 4) {
-      throw 'Required tests did not all run'
+    if ($device.Count -ne 1 -or $device[0].status -cne 'passed' -or
+        !$r.success -or $r.numPassedTests -ne $r.numTotalTests -or $r.numFailedTests -ne 0 -or $r.numTotalTests -lt 3) {
+      throw 'Required Activity tests did not all run'
     }
     $deviceNames = @($device[0].assertionResults | Where-Object {$_.status -ceq 'passed'} | ForEach-Object {$_.title})
     foreach ($name in @('links a real shell start to a later nonzero exit even when no client polls the yielded process',
@@ -242,16 +252,16 @@ if ($Standard) {
       'states a file change only when the patch execution has observed it, without copying the path or content')) {
       if ($deviceNames -cnotcontains $name) { throw 'Required real Activity check missing' }
     }
-    Write-Output 'Native receipt: protected LocalAPI and real process/patch Activity checked as standard SID'
+    Write-Output 'Native receipt: protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID'
 
   } catch { Write-Output ('Fixture failed: ' + $phase); exit 1 }
   finally {
     if ($env:COMGU_QA_PHASE_FILE -and (Test-Path -LiteralPath $env:COMGU_QA_PHASE_FILE)) {
-      foreach ($line in (Get-Content -LiteralPath $env:COMGU_QA_PHASE_FILE -TotalCount 10)) {
-        if ($line -cmatch '^(standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)$') {
-          Write-Output ("Native LocalAPI gate: " + $line)
-        }
+      $phaseRows = @(Get-Content -LiteralPath $env:COMGU_QA_PHASE_FILE -TotalCount 16)
+      if ($phaseRows.Count -gt 14 -or @($phaseRows | Where-Object { $_ -cnotmatch '^(standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)$' }).Count -ne 0) {
+        throw 'Unrecognized native gate receipt'
       }
+      foreach ($line in $phaseRows) { Write-Output ("Native LocalAPI gate: " + $line) }
     }
     if ($registered) {
       $null = & $ts logout 2>&1
@@ -318,7 +328,7 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[probe-comgu-v4.1.3-ordinary-sid-stock-status-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-native-localapi-same-bytes-once]'
   $shaPattern = '^[a-f0-9]{40}$'
   if ($priorQA -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -327,14 +337,16 @@ try {
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
+      $e.commits.Length -ne 2 -or (($e.commits.id | Sort-Object -CaseSensitive) -join '|') -cne ((@($env:GITHUB_SHA,$base) | Sort-Object -CaseSensitive) -join '|') -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
   $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
-  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
-    throw 'Expected sole QA predecessor'
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne ($priorQA + ' ' + $base)) {
+    throw 'Expected ordered QA predecessor and exact repaired product'
   }
+  $diagnosedPrior = $env:COMGU_STAGE_413_DIAGNOSED_SHA
+  $formerSource = $env:COMGU_STAGE_413_BASE_PRODUCT_SHA
   $enumPrior = $env:COMGU_STAGE_413_ENUM_PRIOR_SHA
   $previousFull = $env:COMGU_STAGE_413_PREVIOUS_FULL_SHA
   $original = $env:COMGU_STAGE_413_ORIGINAL_FULL
@@ -344,15 +356,17 @@ try {
   $combined = $env:COMGU_STAGE_413_COMBINED_PRIOR
   $sourceParent = $env:COMGU_STAGE_413_PARENT
   $chain = @(
-    @{ Ref = $priorQA; Parents = $enumPrior; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $diagnosedPrior; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $diagnosedPrior; Parents = $enumPrior; Tree = $env:COMGU_STAGE_413_DIAGNOSED_TREE }
     @{ Ref = $enumPrior; Parents = $previousFull; Tree = $env:COMGU_STAGE_413_ENUM_PRIOR_TREE }
     @{ Ref = $previousFull; Parents = $original; Tree = $env:COMGU_STAGE_413_PREVIOUS_FULL_TREE }
     @{ Ref = $original; Parents = $graphVerified; Tree = $env:COMGU_STAGE_413_ORIGINAL_FULL_TREE }
     @{ Ref = $graphVerified; Parents = $graphFailed; Tree = $env:COMGU_STAGE_413_GRAPH_VERIFIED_PRIOR_TREE }
     @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
     @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
-    @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $base); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
-    @{ Ref = $base; Parents = $sourceParent; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $formerSource); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
+    @{ Ref = $base; Parents = $formerSource; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $formerSource; Parents = $sourceParent; Tree = $env:COMGU_STAGE_413_BASE_PRODUCT_TREE }
     @{ Ref = $sourceParent; Parents = $env:COMGU_STAGE_413_STABLE; Tree = '9b91e94c8aeadf1bed70c6b9509de279f15b49a1' }
   )
   foreach ($pin in $chain) {
@@ -384,6 +398,16 @@ try {
   $null = New-Item -Path $outer -ItemType Directory
   $Scratch = Join-Path $outer 'fixture'
   $null = New-Item -Path $Scratch -ItemType Directory
+  $phase = 'stage real disposable Electron archive before daemon installation'
+  & $approvedNode (Join-Path $PSScriptRoot 'qa-stage-localapi-electron.mjs') $outer ($arch.ToLowerInvariant())
+  if ($LASTEXITCODE -ne 0) { throw 'Could not stage real Electron fixture' }
+  $electron = Join-Path $outer 'native-electron\ComGu-QA-Native.exe'
+  $electronSha = (Get-FileHash -LiteralPath $electron -Algorithm SHA256).Hash.ToLowerInvariant()
+  $trialHelper = Join-Path $outer 'native-electron\resources\tailscale-localapi\comgu-tailscale-localapi.exe'
+  if ((Get-FileHash -LiteralPath $trialHelper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:COMGU_QA_EXPECT_HELPER_SHA256) {
+    throw 'Staged fixture helper did not match reserved exact bytes'
+  }
+  $phase = 'official MSI'
   $msi = Join-Path $outer 'tailscale.msi'
   $platform = if ($arch -ceq 'X64') { 'amd64' } else { 'arm64' }
   $sha = if ($arch -ceq 'X64') {'9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b'}
@@ -495,6 +519,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not limit fixture user file access' }
   }
 
+  # Grant writes only to the one disposable helper copy so negatives can swap
+  # bytes; stock Windows service, protected pipe, archive pin and tools are unchanged.
+  $null = & "$env:SystemRoot\System32\icacls.exe" $trialHelper /grant ("*${Sid}:(W)") /Q
+  if ($LASTEXITCODE -ne 0) { throw 'Could not restrict mutable helper fixture to the intended ordinary SID' }
   Write-Output 'Native receipt: standard account and ephemeral checkout ACLs ready'
   $phase = 'verify disposable Windows Secondary Logon availability'
   $secondary = Get-Service -Name seclogon
@@ -524,17 +552,24 @@ try {
     $psi.Environment['COMGU_QA_STOCK_STATUS_CLI'] = $ts
     $psi.Environment['COMGU_QA_STOCK_STATUS_SHA256'] = $approvedStockStatusSha
   }
+  $psi.Environment['COMGU_QA_NATIVE_REPO'] = $repo
+  $psi.Environment['COMGU_QA_NATIVE_ELECTRON'] = $electron
+  $psi.Environment['COMGU_QA_NATIVE_ELECTRON_SHA256'] = $electronSha
+  $psi.Environment['COMGU_QA_LOCALAPI_RESOURCES'] = (Join-Path $outer 'native-electron\resources')
+  $psi.Environment['COMGU_QA_LOCALAPI_SHA256'] = $env:COMGU_QA_EXPECT_HELPER_SHA256
+  $psi.Environment['COMGU_QA_LOCALAPI_PIN_SHA256'] = $env:COMGU_QA_EXPECT_PIN_SHA256
+  if ($arch -ceq 'ARM64') { $psi.Environment['COMGU_QA_LOCALAPI_X64_SHA256'] = $env:COMGU_QA_LOCALAPI_X64_SHA256 }
   $psi.Environment['COMGU_QA_SID'] = $Sid
   $psi.Environment['COMGU_QA_NODE'] = $approvedNode
   $psi.Environment['COMGU_QA_NODE_SHA256'] = $approvedNodeSha
-  $psi.Environment['COMGU_QA_LOGIN_SHA256'] = '4b3ca57e979535cc013a40d98237256e971e41bf31713b0ef66bf5cae208a0f9'
+  $psi.Environment['COMGU_QA_LOGIN_SHA256'] = '237edf982ef97bb614e6785d810290ce96eac57b17de05b9d813ae61f5341ca7'
   foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-File',$PSCommandPath,
     '-Standard','-Scratch',$Scratch,'-Sid',$Sid)) { $psi.ArgumentList.Add($arg) }
   $child = [Diagnostics.Process]::Start($psi)
   $child.StandardInput.Close()
   Write-Output 'Native receipt: standard-token process launched'
   $phase = 'await native standard-token assertions and cleanup'
-  $capture = Read-QaBoundedProcess $child 300
+  $capture = Read-QaBoundedProcess $child 405
   if ($capture.Code -cne 'complete') {
     $diagnostic = switch -CaseSensitive ($capture.Code) {
       'deadline' { 'standard-child-process-timeout' }
@@ -546,7 +581,7 @@ try {
   }
   $lines = @([regex]::Split([regex]::Replace($capture.Out,'\x1b\[[0-?]*[ -/]*[@-~]',''),'\r?\n') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|empty-get|seed-post|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
+  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
   $safe | Write-Output
   if ($capture.Err.Trim()) {
     Write-QaNodeCode 'standard-child-stderr-detected'
@@ -556,20 +591,25 @@ try {
     Write-QaNodeCode 'standard-child-stdout-invalid'
     throw 'Ordinary Windows host emitted an unrecognized stdout record'
   }
-  $gates = @('standard-sid','empty-get','seed-post','decline-unchanged','private-unchanged','invalidated-proof','exact-three-mounts','stale-412','sibling-cleanup')
+  $gates = @('standard-sid','helper-bound')
+  if ($arch -ceq 'ARM64') { $gates += 'wrong-pe-no-spawn' }
+  $gates += @('changed-sha-no-spawn','helper-restored','empty-get','seed-post','raw-get-nonempty','decline-unchanged','private-unchanged','invalidated-proof','exact-three-mounts','stale-412','sibling-cleanup')
   $expected = @(
     'Native receipt: ordinary SID reached the local controller'
     ($qaNodePrefix + 'node-runtime-attested')
     $qaLoginPass | ForEach-Object { $qaLoginPrefix + $_ }
     'Native receipt: ordinary SID owned the synthetic daemon profile'
-    'Native receipt: protected LocalAPI and real process/patch Activity checked as standard SID'
+    'Native receipt: protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID'
     $gates | ForEach-Object { 'Native LocalAPI gate: ' + $_ }
     'Native receipt: synthetic-only profile logged out'
   )
   if ($capture.Exit -ne 0 -or ($safe -join '|') -cne ($expected -join '|')) {
     throw 'Missing, extra, or reordered ordinary Windows success/cleanup receipt'
   }
-  Write-Output 'PASS Windows standard-user LocalAPI, 443 reservation/decline/412/yielded process Activity on an authenticated loopback relay and synthetic control plane. Not live Funnel, zrok, Gemini, or native consent.'
+  if ((Get-FileHash -LiteralPath $trialHelper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:COMGU_QA_EXPECT_HELPER_SHA256) {
+    throw 'Original exact helper did not survive the fixture-only negative'
+  }
+  Write-Output 'PASS Windows standard-user packaged-shape Electron LocalAPI, no-spawn negatives, 443 reservation/decline/412 and real Activity. Not live Funnel, zrok, Gemini, or native consent.'
 } catch {
   if ($phase.StartsWith('fence egress: ',[StringComparison]::Ordinal)) {
     FenceFailure 'qualification-egress' $phase $_

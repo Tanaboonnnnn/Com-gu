@@ -7,8 +7,9 @@ const actorId = '160036858';
 const workflowId = 455543379;
 const branch = 'candidate/gemini-activity-v4.1.3-qa';
 const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
-const product = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
-const productTree = 'd0fcf5715d789ec155f2a6cccb55cecb56753b53';
+const expectedPrior = 'f284dbf603f4b9fe056d532bb0114e4d20d00b64';
+const baseProduct = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
+const productTree = 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025';
 const shaPattern = /^[a-f0-9]{40}$/;
 const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
 const caps = Object.freeze({
@@ -35,11 +36,12 @@ function environment(env) {
       env.GITHUB_REF !== 'refs/heads/' + branch || env.GITHUB_REPOSITORY !== repository ||
       env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
       env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_RUN_ATTEMPT !== '1' ||
-      env.COMGU_STAGE_413_PRIOR_QA_SHA !== originalHead || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
-      env.COMGU_STAGE_413_SOURCE_SHA !== product || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
+      env.COMGU_STAGE_413_PRIOR_QA_SHA !== expectedPrior || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_SOURCE_SHA === baseProduct ||
+      !shaPattern.test(env.COMGU_STAGE_413_SOURCE_SHA || '') || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
     throw Error('unexpected-run-context');
   }
-  return { head: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID };
+  return { head: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, product: env.COMGU_STAGE_413_SOURCE_SHA };
 }
 
 function matchesRun(run, sha) {
@@ -167,12 +169,18 @@ async function main() {
   for (const arch of ['x64', 'arm64']) {
     const name = 'ComGu-Setup-' + arch + '.exe', expected = manifest.find(m => m.name === name).sha256;
     const contents = await readFile('release/comgu-verified-windows-' + arch + '.sha256', 'utf8');
-    if (contents !== expected + '  ' + name + '\n') throw Error('assembly-manifest-invalid');
-    windows[arch] = expected;
+    const helper = process.env['COMGU_QA_ASSEMBLE_HELPER_' + arch.toUpperCase()] ?? '';
+    const pin = process.env['COMGU_QA_ASSEMBLE_PIN_' + arch.toUpperCase()] ?? '';
+    const safeDigest = /^[a-f0-9]{64}$/;
+    if (!safeDigest.test(helper) || !safeDigest.test(pin) ||
+        contents !== expected + '  ' + name + '\nhelper-sha256:' + helper + '\napp-asar-pin-sha256:' + pin + '\n') {
+      throw Error('assembly-manifest-invalid');
+    }
+    windows[arch] = { installerSha256: expected, helperSha256: helper, archivePinSha256: pin };
   }
   const receipt = {
     version: '4.1.3', repositoryId, workflowId, runId: c.runId, runAttempt: 1,
-    head: c.head, product, productTree, bytes: bundle.bytes, slots: bundle.slots, files: manifest,
+    head: c.head, product: c.product, productTree, bytes: bundle.bytes, slots: bundle.slots, files: manifest,
     manifestSha256: createHash('sha256').update(bytes).digest('hex'), installedWindows: windows,
   };
   const json = JSON.stringify(receipt);

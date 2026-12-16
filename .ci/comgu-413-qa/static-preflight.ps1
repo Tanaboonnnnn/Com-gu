@@ -9,7 +9,7 @@ if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_ACTOR -cne 'Tanaboonnnnn' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'Tanaboonnnnn' -or
     $env:COMGU_STAGE_413_SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$' -or
-    $env:COMGU_STAGE_413_SOURCE_TREE -cne 'd0fcf5715d789ec155f2a6cccb55cecb56753b53') {
+    $env:COMGU_STAGE_413_SOURCE_TREE -cne 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025') {
   throw 'Static gate not in admitted disposable Windows runner'
 }
 $expected = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
@@ -21,7 +21,7 @@ if ($Mode -ceq 'Parse') {
   Test-QaSingleApplicationSelection
   $node = Resolve-QaNode
   Write-Output 'PREFLIGHT NODE TOOL PASS one official Node 22 cache binary confirmed by runtime identity'
-  foreach ($name in @('native-localapi.ps1','static-preflight.ps1','qa-toolchain.ps1')) {
+  foreach ($name in @('native-localapi.ps1','static-preflight.ps1','qa-toolchain.ps1','qa-product-localapi.ps1')) {
     $tokens = $null
     $errors = $null
     $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $expected $name), [ref]$tokens,[ref]$errors)
@@ -34,7 +34,7 @@ if ($Mode -ceq 'Parse') {
     }
     Write-Output ('PREFLIGHT PS PARSE PASS ' + $name)
   }
-  foreach ($name in @('native-login.mjs','packaged-zrok-smoke.mjs')) {
+  foreach ($name in @('native-login.mjs','packaged-zrok-smoke.mjs','qa-localapi-binding.mjs','qa-stage-localapi-electron.mjs','qa-run-admission.cjs')) {
     $lines = & $node --check (Join-Path $expected $name) 2>&1
     if ($LASTEXITCODE -ne 0) {
       $first = $lines | ForEach-Object {"$_"} | Where-Object {$_ -cmatch '[.]mjs:([0-9]{1,6})(:[0-9]{1,6})?$'} | Select-Object -First 1

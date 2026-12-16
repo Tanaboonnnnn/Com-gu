@@ -94,10 +94,10 @@ index 2171ce7..2afafbc 100644
          if (await readFile(path.join(root.path, 'kept.txt'), 'utf8') !== root.name + '-workspace-ok') {
            throw new Error('Existing provider-specific workspace changed');
 diff --git a/scripts/smoke-windows-update.mjs b/scripts/smoke-windows-update.mjs
-index 1096314..2852f49 100644
+index 1096314d67a223af0d56df703218a83e440dbc97..51dd789b8a69fbc79f49271507832377670935ef 100644
 --- a/scripts/smoke-windows-update.mjs
 +++ b/scripts/smoke-windows-update.mjs
-@@ -17,11 +17,12 @@ import { extractFile, uncache } from '@electron/asar';
+@@ -17,11 +17,12 @@
  import { stripTypeScriptTypes } from 'node:module';
  import { RawMcpClient } from './mcp-http-client.mjs';
  import { coreSmokeConfig, expectedCoreTools, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
@@ -111,7 +111,7 @@ index 1096314..2852f49 100644
  const geminiUpgradeRef = 'refs/heads/candidate/gemini-upgrade-windows-qa';
  // Each probe starts at its own published release. An upgrade-only check is
  // not a substitute for native consent, and never changes an existing gate.
-@@ -43,7 +44,8 @@ const current = {
+@@ -43,7 +44,8 @@
    },
    sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
  };
@@ -121,7 +121,7 @@ index 1096314..2852f49 100644
    probe === 'gemini-upgrade' ? from410 :
    probe === 'prepair' || probe === 'upgrade' ? current : legacy;
  const site = 'https://github.com/' + repo + '/releases';
-@@ -72,9 +74,10 @@ export async function stableUpdater(probe) {
+@@ -72,9 +74,10 @@
  // even if the candidate later changes the file format. Only Node builtins.
  export const pairingFrom410 = () => pinnedPairing(from410);
  export const pairingFrom411 = () => pinnedPairing(from411);
@@ -133,7 +133,7 @@ index 1096314..2852f49 100644
      'Unexpected ' + release.stable + ' pairing source');
    return (await import('data:text/javascript;base64,' + source.toString('base64'))).createPairing;
  }
-@@ -82,12 +85,17 @@ async function pinnedPairing(release) {
+@@ -82,12 +85,17 @@
  // Fail before touching a native installer and at the standalone updater seam.
  // An equal-version replacement is never evidence for this branch's upgrade.
  function needsBuildReceipt(probe, ref) {
@@ -153,7 +153,7 @@ index 1096314..2852f49 100644
    if (probe === 'gemini-path-upgrade') {
      required(ref === pathUpgradeRef && baseline(probe).stable === '4.1.1' && version === '4.1.2',
        'Expected the 4.1.1 to 4.1.2 path upgrade on its dedicated QA branch');
-@@ -212,7 +220,7 @@ async function verifyProfile(phase, exe, profile, marker, previous, existing) {
+@@ -212,7 +220,7 @@
    } finally {
      terminateTree(child);
      required(await waitForExit(child, 15_000), 'Test app did not exit');
@@ -162,7 +162,7 @@ index 1096314..2852f49 100644
    }
  }
  
-@@ -230,19 +238,24 @@ export function setupProbe(args, ref) {
+@@ -230,19 +238,24 @@
        ref === geminiUpgradeRef) return 'gemini-upgrade';
    if (args.length === 1 && args[0] === '--gemini-path-upgrade-qa' &&
        ref === pathUpgradeRef) return 'gemini-path-upgrade';
@@ -189,7 +189,7 @@ index 1096314..2852f49 100644
      required(process.env.GITHUB_EVENT_NAME === 'push', 'Expected opt-in QA push');
      execFileSync('git', ['merge-base', '--is-ancestor', pin, 'HEAD']);
    }
-@@ -266,6 +279,7 @@ async function main() {
+@@ -266,6 +279,7 @@
    const response = await fetch(site + '/download/v' + stable + '/' + name, { signal: AbortSignal.timeout(240_000) });
    required(response.ok && response.body, 'Stable release installer unavailable');
    await pipeline(Readable.fromWeb(response.body), createWriteStream(stableFile, { flags: 'wx' }));
@@ -197,7 +197,7 @@ index 1096314..2852f49 100644
    required(await digest(stableFile) === stableDigest[arch], 'Incorrect stable release digest');
    console.log('Stable baseline pinned:', pin, arch, stableDigest[arch]);
    const install = async (file, wanted, hash) => {
-@@ -289,8 +303,10 @@ async function main() {
+@@ -289,8 +303,10 @@
    await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
    await writeFile(path.join(profile, 'sessions', 'preserve.txt'), 'legacy');
    // Dormant fixture: no pairing UI, listener or public route is started here.
@@ -210,7 +210,22 @@ index 1096314..2852f49 100644
    if (!existing) await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
    const previous = await verifyProfile('baseline', exe, profile, marker, undefined, existing);
    await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
-@@ -334,6 +350,8 @@ async function main() {
+@@ -314,6 +330,14 @@
+       await install(artifact, version, expected);
+     }
+     required(!verifyArchives || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
++    const expectedHelper = process.env.COMGU_QA_EXPECT_HELPER_SHA256;
++    const expectedPin = process.env.COMGU_QA_EXPECT_PIN_SHA256;
++    required(/^[a-f0-9]{64}$/.test(expectedHelper ?? '') && /^[a-f0-9]{64}$/.test(expectedPin ?? ''),
++      'Missing native helper/embedded manifest same-byte receipt');
++    const { explicitlyExpected, verifyArchived } = await import('./qa-localapi-binding.mjs');
++    const resources = path.join(target, 'resources');
++    explicitlyExpected(await verifyArchived(resources, arch), expectedHelper, expectedPin);
++    console.log('Verified installed LocalAPI helper/ASAR pin matches the native byte receipt:', arch, expectedHelper);
+     await verifyProfile('candidate', exe, profile, marker, previous, existing);
+     console.log(mode === 'updater' ? 'PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:'
+       : 'PASS direct same-version replacement and installed profile, NOT an updater upgrade; candidate:', expected);
+@@ -334,6 +358,8 @@
    }
    if (probe === 'upgrade') {
      console.log('PASS 4.0.0 to 4.1.0 and snapshot rollback (in-memory feed, silent NSIS):', arch, expected);

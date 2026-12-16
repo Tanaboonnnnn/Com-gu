@@ -42,7 +42,6 @@ function get(target,path) {
 	});
 }
 const pipeGet=p=>get({socketPath:pipe,host:'local-tailscaled.sock'},p);
-const status=()=>pipeGet('/localapi/v0/status?peers=false');
 const telemetry=async(port)=>{
 	const t=await get({hostname:'127.0.0.1',port},'/fixture-phase');
 	return t.code===200 && telemetryNames.has(t.body)?t.body:'invalid';
@@ -56,42 +55,47 @@ const parse=r=>{
 	return {state:p.BackendState,hasKey:p.HaveNodeKey===true,dns:p.Self?.DNSName,
 		auth:typeof p.AuthURL==='string' && !!p.AuthURL,online:p.Self?.Online===true};
 };
-// Diagnostic comparison only after the real direct status read is denied. Never a fallback.
-function compareStockStatus() {
+// Signed stock status is used only to authenticate and check this synthetic profile.
+// App ServeConfig reads/writes must pass separately through the exact candidate helper.
+let pinnedStockPath;
+function stockCLI() {
+	if(pinnedStockPath) return pinnedStockPath;
 	const expected=join(root,'Tailscale','tailscale.exe'), path=e.COMGU_QA_STOCK_STATUS_CLI??'';
-	const sha=e.COMGU_QA_STOCK_STATUS_SHA256??'', maxExe=128*1024*1024, maxOut=64*1024;
-	if(!isAbsolute(path)||path.toLowerCase()!==expected.toLowerCase()||!/^([a-f0-9]{64})$/.test(sha))
-		return 'stock-status-unverified-binary';
+	const sha=e.COMGU_QA_STOCK_STATUS_SHA256??'', maxExe=128*1024*1024;
+	if(!isAbsolute(path)||path.toLowerCase()!==expected.toLowerCase()||!/^[a-f0-9]{64}$/.test(sha))
+		fail('stock-status-unverified-binary');
 	try {
 		const file=statSync(path);
 		if(!file.isFile()||file.size<1||file.size>maxExe||realpathSync(path).toLowerCase()!==expected.toLowerCase())
-			return 'stock-status-unverified-binary';
+			fail('stock-status-unverified-binary');
 		const bytes=readFileSync(path);
 		if(bytes.length!==file.size||createHash('sha256').update(bytes).digest('hex')!==sha)
-			return 'stock-status-unverified-binary';
-	} catch { return 'stock-status-unverified-binary'; }
+			fail('stock-status-unverified-binary');
+	} catch(err) {
+		if(err?.message==='fixture stop') throw err;
+		fail('stock-status-unverified-binary');
+	}
+	pinnedStockPath=path;
+	return path;
+}
+function officialStatus() {
+	const path=stockCLI(), maxOut=64*1024;
 	let probe;
 	try {
 		probe=spawnSync(path,['status','--json','--peers=false'],{
 			shell:false,windowsHide:true,timeout:7000,maxBuffer:maxOut,stdio:['ignore','pipe','pipe'],
 		});
-	} catch { return 'stock-status-launch-failed'; }
-	if(!probe) return 'stock-status-launch-failed';
-	if(probe.error?.code==='ETIMEDOUT') return 'stock-status-timeout';
+	} catch { fail('stock-status-launch-failed'); }
+	if(!probe) fail('stock-status-launch-failed');
+	if(probe.error?.code==='ETIMEDOUT') fail('stock-status-timeout');
 	if(probe.error?.code==='ENOBUFS'||(probe.stdout?.length??0)>maxOut||(probe.stderr?.length??0)>maxOut)
-		return 'stock-status-output-limit';
-	if(probe.error) return 'stock-status-launch-failed';
-	if(probe.signal||probe.status!==0) return 'stock-status-read-denied-or-failed';
-	if(probe.stderr?.length) return 'stock-status-unexpected-stderr';
+		fail('stock-status-output-limit');
+	if(probe.error) fail('stock-status-launch-failed');
+	if(probe.signal||probe.status!==0) fail('stock-status-read-denied-or-failed');
+	if(probe.stderr?.length) fail('stock-status-unexpected-stderr');
 	const state=parse({code:200,body:probe.stdout?.toString('utf8')??''});
-	if(!state) return 'stock-status-invalid';
-	return state.state==='NeedsLogin'&&!state.hasKey&&!state.auth&&!state.dns&&!state.online ?
-		'stock-status-readable-clean' : 'stock-status-readable-other';
-}
-function rejectDirectStatus(code) {
-	emit(code===401?'status-http-401':'status-http-403');
-	emit(compareStockStatus());
-	fail('direct-status-refused');
+	if(!state) fail('stock-status-invalid');
+	return state;
 }
 async function ready() {
 	const end=performance.now()+24000;
@@ -102,10 +106,7 @@ async function ready() {
 		if(r.code===503){last='backend-deadline';await delay(250);continue;}
 		if(r.code!==200)fail(r.error?'pipe-denied':'server-unexpected');
 		if(!announced){emit('backend-ready');announced=true;}
-		const q=await status();
-		if(transient.has(q.error)){last='pipe-deadline';await delay(250);continue;}
-		if([401,403].includes(q.code))rejectDirectStatus(q.code);
-		const s=parse(q);if(!s)fail('status-invalid');
+		const s=officialStatus();
 		if(s.hasKey || s.auth || s.dns || s.state==='InUseOtherUser')fail('not-a-clean-profile');
 		if(s.state==='NoState'){last='backend-deadline';await delay(250);continue;}
 		if(s.state!=='NeedsLogin')fail('profile-unexpected');
@@ -127,7 +128,7 @@ async function main(){
 	emit('cli-starting');
 	let cli;
 	try {
-		cli=spawnSync(join(root,'Tailscale','tailscale.exe'),[
+		cli=spawnSync(stockCLI(),[
 			'up','--login-server='+origin,'--hostname=comgu-native-fixture','--accept-dns=false','--accept-routes=false',
 			'--unattended','--timeout=35s'
 		],{shell:false,windowsHide:true,timeout:44000,maxBuffer:limit,stdio:['ignore','pipe','pipe']});
@@ -139,7 +140,7 @@ async function main(){
 			/(?:another user|in use|running in server mode|access is denied)/i.test(privateError)?'cli-permission':
 			/(?:all non-default settings|without --force-reauth)/i.test(privateError)?'cli-preferences':'cli-nonzero');
 		emit('telemetry-'+await telemetry(port));
-		fail(statusClass(parse(await status())));
+		fail(statusClass(officialStatus()));
 	}
 	emit('cli-succeeded');
 	const end=performance.now()+8500;
@@ -147,8 +148,7 @@ async function main(){
 	while(performance.now()<end){
 		stage=await telemetry(port);
 		if(stage==='wrong-node')fail('telemetry-wrong-node');
-		const q=await status(),s=parse(q);
-		if([401,403].includes(q.code))rejectDirectStatus(q.code);
+		const s=officialStatus();
 		if(s?.auth)fail('post-interactive-auth');
 		if(s?.dns && s.dns!==expected)fail('post-dns-mismatch');
 		if(s?.state==='Running'&&s.hasKey&&s.online&&s.dns===expected&&stage==='relay-bound'){
