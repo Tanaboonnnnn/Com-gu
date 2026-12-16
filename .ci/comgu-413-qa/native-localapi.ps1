@@ -38,7 +38,10 @@ $qaNodeCodes = @(
   'node-login-exit', 'node-login-receipt-invalid', 'node-native-tests-exit',
   'standard-child-stderr-detected', 'standard-child-stdout-invalid', 'standard-child-process-timeout',
   'standard-child-output-limit', 'standard-child-output-unavailable',
-  'electron-fixture-unavailable', 'electron-fixture-identity-mismatch', 'electron-native-app-exit'
+  'electron-fixture-unavailable', 'electron-fixture-identity-mismatch', 'electron-native-app-exit',
+  'electron-exit-launch-guard', 'electron-exit-bootstrap-protocol', 'electron-exit-fixture-loader',
+  'electron-exit-app-assertion', 'electron-exit-unclassified', 'electron-boot-incomplete',
+  'electron-result-unavailable', 'electron-result-invalid', 'electron-cleanup-refused', 'electron-phase-format'
 )
 $qaNodePrefix = 'Native Node diagnostic: '
 $qaLoginPrefix = 'Native login gate: '
@@ -169,6 +172,35 @@ function Assert-QaPinnedFile([string]$Path, [string]$Sha, [string]$Unavailable, 
   }
 }
 
+$expectedBoot = @('bootstrap-entered','fixture-loaded','electron-ready','sid-check-start','sid-check-passed','repo-check-start','repo-check-passed','stock-check-start','stock-check-passed','assertions-passed','completion-written')
+$bootAllow = '^(?:bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed)$'
+function Read-QaSafeFile([string]$Name,[int]$Cap) {
+  if ($Name -cnotin @('native-electron-boot.txt','native-electron-result.txt','native-phases.txt')) { throw 'Unknown fixture receipt name' }
+  $file = Get-Item -LiteralPath (Join-Path $Scratch $Name) -ErrorAction Stop
+  if ($file.PSIsContainer -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt $Cap) {
+    throw 'Fixture receipt not a bounded regular file'
+  }
+  $r = [IO.File]::OpenRead($file.FullName)
+  try {
+    $b = [byte[]]::new([int]$file.Length)
+    $r.ReadExactly($b, 0, $b.Length)
+    if ($r.ReadByte() -ne -1 -or @($b | Where-Object { $_ -ne 10 -and ($_ -lt 32 -or $_ -gt 126) }).Count) {
+      throw 'Fixture receipt changed or contained non-ASCII data'
+    }
+    [Text.Encoding]::ASCII.GetString($b)
+  } finally { $r.Dispose() }
+}
+function Assert-QaBootPrefix([string[]]$Rows) {
+  if ($Rows.Count -lt 1 -or $Rows.Count -gt 12 -or @($Rows | Where-Object {$_ -cnotmatch $bootAllow}).Count) {
+    throw 'Unrecognized Electron boot receipt'
+  }
+  for ($i=0; $i -lt $Rows.Count; $i++) {
+    if ($i -lt $expectedBoot.Count -and $Rows[$i] -ceq $expectedBoot[$i]) { continue }
+    $terminalLoader = $i -eq 1 -and $Rows[$i] -cin @('fixture-load-module','fixture-load-permission','fixture-load-other')
+    $terminalAssertion = $i -ge 2 -and $Rows[$i] -ceq 'app-gate-failed'
+    if ($i -ne $Rows.Count - 1 -or !($terminalLoader -or $terminalAssertion)) { throw 'Wrong Electron boot receipt order' }
+  }
+}
 if ($Standard) {
   if ($admin -or $id.IsSystem -or $id.User.Value -cne $Sid -or $Sid -cne $env:COMGU_QA_SID -or
       (Split-Path (Split-Path $Scratch -Parent) -Parent) -ine $env:RUNNER_TEMP) { throw 'Not the expected fixture user' }
@@ -227,14 +259,37 @@ if ($Standard) {
     Set-Location -LiteralPath $repo
     $report = Join-Path $Scratch 'native-result.json'
     $env:COMGU_QA_PHASE_FILE = Join-Path $Scratch 'native-phases.txt'
+    $env:COMGU_QA_BOOT_FILE = Join-Path $Scratch 'native-electron-boot.txt'
+    $env:COMGU_QA_ELECTRON_RESULT = Join-Path $Scratch 'native-electron-result.txt'
+    $env:COMGU_QA_ELECTRON_NONCE = ([guid]::NewGuid()).ToString('N')
+    foreach ($empty in @($env:COMGU_QA_PHASE_FILE,$env:COMGU_QA_BOOT_FILE,$env:COMGU_QA_ELECTRON_RESULT)) {
+      if (Test-Path -LiteralPath $empty) { throw 'Native receipt files must be fresh for this single process' }
+    }
     $electron = Join-Path (Split-Path $Scratch -Parent) 'native-electron\ComGu-QA-Native.exe'
     if ($env:COMGU_QA_NATIVE_ELECTRON -ine $electron) { throw 'Wrong native Electron fixture path' }
     Assert-QaPinnedFile $electron $env:COMGU_QA_NATIVE_ELECTRON_SHA256 'electron-fixture-unavailable' 'electron-fixture-identity-mismatch'
     $nativeApp = Invoke-QaBoundedExecutable -Executable $electron -Argv @() -Seconds 120
     Assert-QaNodeCapture $nativeApp
-    if ($nativeApp.Exit -ne 0 -or $nativeApp.Out -cnotmatch '\ACOMGU_NATIVE_ELECTRON_GATE_PASS\r?\n\z') {
-      Write-QaNodeCode 'electron-native-app-exit'
-      throw 'Actual packaged-shape Electron LocalAPI checks failed'
+    if ($nativeApp.Exit -ne 0) {
+      $exitKind = switch ($nativeApp.Exit) {
+        41 { 'electron-exit-launch-guard' }
+        42 { 'electron-exit-bootstrap-protocol' }
+        43 { 'electron-exit-fixture-loader' }
+        51 { 'electron-exit-app-assertion' }
+        default { 'electron-exit-unclassified' }
+      }
+      Write-QaNodeCode $exitKind
+      throw 'Real Electron exited unsuccessfully; raw inner output withheld'
+    }
+    $want = 'COMGU-NATIVE-PROOF-2|' + $env:COMGU_QA_ELECTRON_NONCE + '|' + $base + '|' + $arch.ToLowerInvariant() + [char]10
+    try { $actual = Read-QaSafeFile 'native-electron-result.txt' 256 }
+    catch { Write-QaNodeCode 'electron-result-unavailable'; throw 'Exact Electron completion file missing or unsafe' }
+    if ($actual -cne $want) { Write-QaNodeCode 'electron-result-invalid'; throw 'Exact Electron completion proof did not match this run' }
+    try { $boot = Read-QaSafeFile 'native-electron-boot.txt' 1024 }
+    catch { Write-QaNodeCode 'electron-boot-incomplete'; throw 'Exact native bootstrap proof missing or unsafe' }
+    if ($boot -cne (($expectedBoot -join [char]10) + [char]10)) {
+      Write-QaNodeCode 'electron-boot-incomplete'
+      throw 'Electron startup attestation did not complete in expected order'
     }
     $nativeTests = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @('node_modules\vitest\vitest.mjs','run',
       'test\device-activity.test.ts','--maxWorkers=1','--reporter=json',('--outputFile=' + $report)) -Seconds 135
@@ -254,22 +309,36 @@ if ($Standard) {
     }
     Write-Output 'Native receipt: protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID'
 
-  } catch { Write-Output ('Fixture failed: ' + $phase); exit 1 }
+    $qaChildExit = 0
+  } catch { Write-Output ('Fixture failed: ' + $phase); $qaChildExit = 1 }
   finally {
-    if ($env:COMGU_QA_PHASE_FILE -and (Test-Path -LiteralPath $env:COMGU_QA_PHASE_FILE)) {
-      $phaseRows = @(Get-Content -LiteralPath $env:COMGU_QA_PHASE_FILE -TotalCount 16)
-      if ($phaseRows.Count -gt 14 -or @($phaseRows | Where-Object { $_ -cnotmatch '^(standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)$' }).Count -ne 0) {
-        throw 'Unrecognized native gate receipt'
+    try {
+      if ($env:COMGU_QA_BOOT_FILE -and (Test-Path -LiteralPath $env:COMGU_QA_BOOT_FILE)) {
+        $rows = @((Read-QaSafeFile 'native-electron-boot.txt' 1024) -split [char]10 | Where-Object { $_ })
+        Assert-QaBootPrefix $rows
+        foreach ($line in $rows) { Write-Output ('Native Electron boot: ' + $line) }
       }
-      foreach ($line in $phaseRows) { Write-Output ("Native LocalAPI gate: " + $line) }
-    }
+      if ($env:COMGU_QA_PHASE_FILE -and (Test-Path -LiteralPath $env:COMGU_QA_PHASE_FILE)) {
+        $phaseRows = @((Read-QaSafeFile 'native-phases.txt' 1024) -split [char]10 | Where-Object { $_ })
+        if ($phaseRows.Count -gt 14 -or @($phaseRows | Where-Object { $_ -cnotmatch '^(standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)$' }).Count -ne 0) {
+          throw 'Unrecognized native gate receipt'
+        }
+        foreach ($line in $phaseRows) { Write-Output ("Native LocalAPI gate: " + $line) }
+      }
+    } catch { Write-QaNodeCode 'electron-phase-format'; $qaChildExit = 1 }
     if ($registered) {
-      $null = & $ts logout 2>&1
-      if ($LASTEXITCODE -ne 0) { throw 'Synthetic logout failed' }
-      Write-Output 'Native receipt: synthetic-only profile logged out'
+      try {
+        if ($env:COMGU_QA_STOCK_STATUS_SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+            (Get-FileHash -LiteralPath $ts -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:COMGU_QA_STOCK_STATUS_SHA256) {
+          throw 'Pinned synthetic logout executable changed'
+        }
+        $done = Invoke-QaBoundedExecutable -Executable $ts -Argv @('logout') -Seconds 15
+        if ($done.Code -cne 'complete' -or $done.Exit -ne 0) { throw 'Synthetic logout failed' }
+        Write-Output 'Native receipt: synthetic-only profile logged out'
+      } catch { Write-QaNodeCode 'electron-cleanup-refused'; $qaChildExit = 1 }
     }
   }
-  exit 0
+  exit $qaChildExit
 }
 
 function RangeSet([string[]]$terms) {
@@ -328,7 +397,7 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-native-localapi-same-bytes-once]'
+  $expectedMarker = '[diagnose-comgu-v4.1.3-native-electron-completion-once]'
   $shaPattern = '^[a-f0-9]{40}$'
   if ($priorQA -cnotmatch $shaPattern -or $env:GITHUB_SHA -cnotmatch $shaPattern -or $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -337,13 +406,13 @@ try {
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $e.commits.Length -ne 2 -or (($e.commits.id | Sort-Object -CaseSensitive) -join '|') -cne ((@($env:GITHUB_SHA,$base) | Sort-Object -CaseSensitive) -join '|') -or
+      $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
   $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
-  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne ($priorQA + ' ' + $base)) {
-    throw 'Expected ordered QA predecessor and exact repaired product'
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
+    throw 'Expected sole predecessor with the verified earlier ordered QA plus product ancestry'
   }
   $diagnosedPrior = $env:COMGU_STAGE_413_DIAGNOSED_SHA
   $formerSource = $env:COMGU_STAGE_413_BASE_PRODUCT_SHA
@@ -355,8 +424,10 @@ try {
   $toolchain = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR
   $combined = $env:COMGU_STAGE_413_COMBINED_PRIOR
   $sourceParent = $env:COMGU_STAGE_413_PARENT
+  $previousDiagnostic = $env:COMGU_STAGE_413_LAST_DIAG_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $diagnosedPrior; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = ($previousDiagnostic + ' ' + $base); Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $previousDiagnostic; Parents = $diagnosedPrior; Tree = $env:COMGU_STAGE_413_LAST_DIAG_TREE }
     @{ Ref = $diagnosedPrior; Parents = $enumPrior; Tree = $env:COMGU_STAGE_413_DIAGNOSED_TREE }
     @{ Ref = $enumPrior; Parents = $previousFull; Tree = $env:COMGU_STAGE_413_ENUM_PRIOR_TREE }
     @{ Ref = $previousFull; Parents = $original; Tree = $env:COMGU_STAGE_413_PREVIOUS_FULL_TREE }
@@ -581,7 +652,7 @@ try {
   }
   $lines = @([regex]::Split([regex]::Replace($capture.Out,'\x1b\[[0-?]*[ -/]*[@-~]',''),'\r?\n') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native LocalAPI gate: (standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
+  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native Electron boot: (bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed)|Native LocalAPI gate: (standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
   $safe | Write-Output
   if ($capture.Err.Trim()) {
     Write-QaNodeCode 'standard-child-stderr-detected'
@@ -600,6 +671,7 @@ try {
     $qaLoginPass | ForEach-Object { $qaLoginPrefix + $_ }
     'Native receipt: ordinary SID owned the synthetic daemon profile'
     'Native receipt: protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID'
+    $expectedBoot | ForEach-Object { 'Native Electron boot: ' + $_ }
     $gates | ForEach-Object { 'Native LocalAPI gate: ' + $_ }
     'Native receipt: synthetic-only profile logged out'
   )

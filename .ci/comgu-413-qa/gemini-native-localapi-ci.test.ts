@@ -35,6 +35,20 @@ if (!controlled || (process.env.GITHUB_ACTIONS !== 'true' ||
     process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch) ||
     process.arch.toUpperCase() !== process.env.RUNNER_ARCH || !/^[a-f0-9]{40}$/.test(source))) throw deny();
 
+
+const boot = process.env.COMGU_QA_BOOT_FILE ?? '';
+const result = process.env.COMGU_QA_ELECTRON_RESULT ?? '';
+const nonce = process.env.COMGU_QA_ELECTRON_NONCE ?? '';
+const qaScratch = process.env.TEMP ?? '';
+if (!/^[a-f0-9]{32}$/.test(nonce) || !isAbsolute(qaScratch) ||
+    boot !== join(qaScratch, 'native-electron-boot.txt') ||
+    result !== join(qaScratch, 'native-electron-result.txt')) throw deny();
+const bootStages = ['electron-ready', 'sid-check-start', 'sid-check-passed', 'repo-check-start', 'repo-check-passed',
+  'stock-check-start', 'stock-check-passed', 'assertions-passed', 'completion-written', 'app-gate-failed'] as const;
+const bootPhase = (marker: typeof bootStages[number]) => {
+  appendFileSync(boot, marker + '\n', {encoding:'ascii'});
+};
+
 const host = 'comgu-native-fixture.comgu-fixture-invalid.ts.net';
 const issuer = 'https://' + host + '/comgu';
 const hostPort = `${host}:443` as const;
@@ -115,6 +129,7 @@ function checkExactRawRead(exe: string, observed: { config: unknown; etag: strin
   assert.deepEqual(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), observed.config);
 }
 const verifyHost = () => {
+  bootPhase('sid-check-start');
   const powershell = process.env.SystemRoot + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
   const authority = execFileSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
     '$u=[Security.Principal.WindowsIdentity]::GetCurrent();' +
@@ -122,6 +137,8 @@ const verifyHost = () => {
     'if($u.User.Value -ne $env:COMGU_QA_SID -or $u.IsSystem -or $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){exit 1};Write-Output "standard-user"'],
     { encoding: 'utf8', timeout: 5000, windowsHide: true, maxBuffer: 4096 }).trim();
   assert.equal(authority, 'standard-user');
+  bootPhase('sid-check-passed');
+  bootPhase('repo-check-start');
   const repo = process.env.COMGU_QA_NATIVE_REPO ?? '';
   assert.ok(isAbsolute(repo), 'Expected exact detached synthetic checkout');
   const head = execFileSync('git', ['-c', 'safe.directory=' + repo.replaceAll('\\', '/'), 'rev-parse', 'HEAD'], {
@@ -129,6 +146,8 @@ const verifyHost = () => {
     windowsHide: true, maxBuffer: 4096,
   });
   assert.equal(head.trim(), source);
+  bootPhase('repo-check-passed');
+  bootPhase('stock-check-start');
   const tailscale = (process.env.ProgramW6432 || process.env.ProgramFiles) + '\\Tailscale\\tailscale.exe';
   const vendorSha = process.env.COMGU_QA_STOCK_STATUS_SHA256 ?? '';
   assert.ok(/^[a-f0-9]{64}$/.test(vendorSha) && isAbsolute(tailscale) &&
@@ -139,6 +158,7 @@ const verifyHost = () => {
   assert.equal(self.BackendState, 'Running');
   assert.equal(self.Self.DNSName, host + '.');
   assert.notEqual(self.Self.Online, false);
+  bootPhase('stock-check-passed');
 };
 async function runActualElectronNativeFixture() {
   verifyHost();
@@ -301,8 +321,17 @@ const profile = join(process.env.TEMP!, 'comgu-qa-electron-profile');
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.disableHardwareAcceleration();
-void app.whenReady().then(runActualElectronNativeFixture).then(() => {
-  process.stdout.write('COMGU_NATIVE_ELECTRON_GATE_PASS\n', () => app.exit(0));
-}, () => {
-  process.stderr.write('COMGU_NATIVE_ELECTRON_GATE_FAILED\n', () => app.exit(1));
+void app.whenReady().then(async () => {
+  bootPhase('electron-ready');
+  await runActualElectronNativeFixture();
+  bootPhase('assertions-passed');
+  // Windows GUI stdout is not a completion channel. The parent must observe
+  // exact file bytes, completed ordered phase receipts and actual process exit 0.
+  writeFileSync(result, ['COMGU-NATIVE-PROOF-2', nonce, source, process.arch].join('|') + '\n',
+    { encoding:'ascii', flag:'wx' });
+  bootPhase('completion-written');
+  app.exit(0);
+}).catch(() => {
+  try { bootPhase('app-gate-failed'); } catch { /* fixed exit only */ }
+  app.exit(51);
 });

@@ -33,7 +33,8 @@ renameSync(path.join(runtime, 'electron.exe'), path.join(runtime, 'ComGu-QA-Nati
 const resources = path.join(runtime, 'resources');
 const loose = path.join(resources, 'tailscale-localapi');
 const content = path.join(root, 'qa-asar-source');
-const main = path.join('out', 'main', 'qa-native-fixture.cjs');
+const main = path.join('out', 'main', 'qa-native-launch.cjs');
+const bodyMain = path.join('out', 'main', 'qa-native-fixture.cjs');
 mkdirSync(path.dirname(path.join(content, main)), { recursive: true });
 mkdirSync(path.join(content, ...archiveRelative.slice(0, -1)), { recursive: true });
 mkdirSync(loose, { recursive: true });
@@ -42,8 +43,9 @@ mkdirSync(loose, { recursive: true });
 await build({
   entryPoints: [path.resolve('test', 'gemini-native-localapi-ci.test.ts')],
   bundle: true, platform: 'node', target: 'node22', format: 'cjs', logLevel: 'silent',
-  external: ['electron', 'node:original-fs', 'original-fs'], outfile: path.join(content, main)
+  external: ['electron', 'node:original-fs', 'original-fs'], outfile: path.join(content, bodyMain)
 });
+copyFileSync(path.join(import.meta.dirname, 'qa-native-launch.cjs'), path.join(content, main));
 writeFileSync(path.join(content, 'package.json'),
   JSON.stringify({ name: 'comgu-qa-native', version: '0.0.0', main: main.split(path.sep).join('/') }) + '\n');
 copyFileSync(path.join(stageDirectory(arch), helperExe), path.join(loose, helperExe));
