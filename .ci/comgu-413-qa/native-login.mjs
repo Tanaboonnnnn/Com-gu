@@ -119,4 +119,4 @@ async function main(){
 	}
 	emit('telemetry-'+stage);fail(why);
 }
-try {await main();}catch(e){if(e?.message!=='fixture stop')emit('probe-error');process.exitCode=1;}
+try {emit('module-entered');await main();}catch(e){if(e?.message!=='fixture stop')emit('probe-error');process.exitCode=1;}
