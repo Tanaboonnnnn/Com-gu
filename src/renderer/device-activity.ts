@@ -34,14 +34,22 @@ export function paintDeviceReceipt(row: HTMLElement, entry: LogEntry, tr: Text):
   row.classList.toggle('bad', entry.level !== 'info');
   const what = el('span', 'what', `#${id} ${tr(tools[action.action])}`);
   const headline = el('span', 'device-state', tr(states[phase]));
-  const info = [
-    sources[source], actor ?? tr('activity.unknownActor'),
-    shell && launcher === 'sandbox' ? tr('activity.sandboxLauncher', { shell: shellLabels[shell] }) : shell && shellLabels[shell],
-    requested ? tr('activity.commandPreview', { command: requested })
-      : batchSize ? tr('activity.commandBatch', { count: batchSize })
-      : action.action === 'exec_command' ? tr('activity.commandHidden') : '',
+  const isCommand = action.action === 'exec_command';
+  const request = requested ? tr('activity.commandPreview', { command: requested })
+    : batchSize ? tr('activity.commandBatch', { count: batchSize })
+    : isCommand ? tr('activity.commandHidden') : '';
+  const outcome = [
     exitCode === undefined ? '' : tr('activity.exitCode', { code: exitCode }),
-    signal === undefined ? '' : tr('activity.signal', { signal }),
+    signal === undefined ? '' : tr('activity.signal', { signal })
+  ];
+  const origin = [
+    sources[source], actor ?? tr('activity.unknownActor'),
+    shell && launcher === 'sandbox' ? tr('activity.sandboxLauncher', { shell: shellLabels[shell] }) : shell && shellLabels[shell]
+  ];
+  const info = [
+    // Keep the observed run result and the redacted request next to the status,
+    // ahead of provenance that can otherwise bury the exit code in a narrow row.
+    ...(isCommand ? [...outcome, request, ...origin] : [...origin, request, ...outcome]),
     startedAt !== undefined && !runningReceipt(action) ? tr('activity.startedTime', { time: new Date(startedAt).toLocaleTimeString() }) : '',
     elapsedMs === undefined ? '' : elapsedMs < 1000 ? elapsedMs + ' ms' : (elapsedMs / 1000).toFixed(1) + ' s',
     changedFiles !== undefined ? tr('activity.filesObserved', { count: changedFiles })

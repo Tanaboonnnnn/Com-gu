@@ -14,16 +14,21 @@ const categories = new Map([
 const lifecycleStages = new Set([
   'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup',
   'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid',
-  'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started'
+  'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started',
+  'terminal-code-zero', 'terminal-code-five', 'terminal-code-six', 'terminal-code-seven', 'terminal-code-eight', 'terminal-signal-without-code', 'terminal-code-missing', 'terminal-code-four-native-mismatch'
 ]);
+const nativeReturnKinds = new Set(['zero', 'one', 'three', 'four', 'five', 'six', 'seven', 'eight', 'other', 'unavailable']);
 function lifecycleCategory(entry, category) {
   if (category !== 'activity-shell-lifecycle' || !Array.isArray(entry.failureMessages) ||
-      typeof entry.failureMessages[0] !== 'string') return category;
-  // Only the first line can contain our fixture's bounded enum. Never pass
-  // through report text, actual exit values, other assertions, or stack.
+      typeof entry.failureMessages[0] !== 'string') return [category];
+  // Only re-emit fixed first-line markers, never actual output, values or stack.
   const first = entry.failureMessages[0].split('\n', 1)[0].replace(/\r$/, '');
-  const match = /^(?:Error: )?COMGU_QA_ACTIVITY_STAGE:([a-z-]{1,40})$/.exec(first);
-  return match && lifecycleStages.has(match[1]) ? 'activity-lifecycle-' + match[1] : category;
+  const match = /^(?:Error: )?COMGU_QA_ACTIVITY_STAGE:([a-z-]{1,40})(?:\|native-([a-z-]{1,12}))?$/.exec(first);
+  if (!match || !lifecycleStages.has(match[1])) return [category];
+  const outcome = 'activity-lifecycle-' + match[1];
+  if (match[2] === undefined) return [outcome];
+  return match[1].startsWith('terminal-') && nativeReturnKinds.has(match[2])
+    ? [outcome, 'activity-native-return-' + match[2]] : [category];
 }
 const vocabulary = 'exposes only safe operation vocabulary from ';
 const statuses = new Set(['passed', 'failed', 'skipped', 'pending', 'todo', 'disabled']);
@@ -65,7 +70,10 @@ function classify(raw, exit, exact) {
     }
     if (!category || vocabCount > 10) return 'activity-unexpected-inventory';
     if (entry.status === 'passed') passed++;
-    else if (entry.status === 'failed') { failed++; failures.add(lifecycleCategory(entry, category)); }
+    else if (entry.status === 'failed') {
+      failed++;
+      for (const outcome of lifecycleCategory(entry, category)) failures.add(outcome);
+    }
     else if (entry.status === 'todo') todo++;
     else if (entry.status === 'disabled') disabled++;
     else pending++;
@@ -154,6 +162,16 @@ function selfCheck() {
   for (const shape of ['session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid', 'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started']) {
     assert(run(r => markFailed(r, 'Error: ' + marker + shape + '\n at ' + dummy)), 'activity-lifecycle-' + shape);
   }
+  for (const e of ['terminal-code-zero', 'terminal-code-five', 'terminal-code-six', 'terminal-code-seven', 'terminal-code-eight', 'terminal-signal-without-code', 'terminal-code-missing', 'terminal-code-four-native-mismatch']) {
+    assert(run(r => markFailed(r, 'Error: ' + marker + e + '\n at ' + dummy)), 'activity-lifecycle-' + e);
+  }
+  for (const v of ['zero', 'one', 'three', 'four', 'five', 'six', 'seven', 'eight', 'other', 'unavailable']) {
+    assert(run(r => markFailed(r, marker + 'terminal-code-zero|native-' + v + '\n at ' + dummy)),
+      'activity-lifecycle-terminal-code-zero,activity-native-return-' + v);
+  }
+  assert(run(r => markFailed(r, marker + 'terminal-code-zero|native-' + dummy)), 'activity-shell-lifecycle');
+  assert(run(r => markFailed(r, marker + 'shell-entry-absent|native-four')), 'activity-shell-lifecycle');
+  assert(run(r => markFailed(r, marker + 'terminal-code-zero|native-four|extra')), 'activity-shell-lifecycle');
   assert(run(r => {
     markFailed(r, marker + 'session-result');
     const list = r.testResults[0].assertionResults; list[2].status = 'failed';
@@ -191,8 +209,8 @@ module.exports = { classify, readLocal, selfCheck };
 if (require.main === module) {
   try {
     if (process.argv.length === 3 && process.argv[2] === '--self-check') {
-      if (selfCheck() !== 58) throw Error('Unexpected self-check inventory');
-      process.stdout.write('Activity report classifier: 58 redaction and receipt checks passed.\n');
+      if (selfCheck() !== 79) throw Error('Unexpected self-check inventory');
+      process.stdout.write('Activity report classifier: 79 redaction and receipt checks passed.\n');
     } else {
       const [, , mode, report, scratch, exact, child] = process.argv;
       if (process.platform !== 'win32' || process.argv.length !== 7 || mode !== 'read' ||

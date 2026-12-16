@@ -9,7 +9,7 @@ if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_ACTOR -cne 'Tanaboonnnnn' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'Tanaboonnnnn' -or
     $env:COMGU_STAGE_413_SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$' -or
-    $env:COMGU_STAGE_413_SOURCE_TREE -cne 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025') {
+    $env:COMGU_STAGE_413_SOURCE_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db') {
   throw 'Static gate not in admitted disposable Windows runner'
 }
 $expected = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
@@ -46,7 +46,7 @@ if ($Mode -ceq 'Parse') {
   }
   $receipt = & $node (Join-Path $expected 'qa-activity-report.cjs') --self-check 2>&1
   if ($LASTEXITCODE -ne 0 -or $receipt -isnot [string] -or
-      $receipt -cne 'Activity report classifier: 28 redaction and receipt checks passed.') {
+      $receipt -cne 'Activity report classifier: 79 redaction and receipt checks passed.') {
     throw 'Activity report classifier did not pass its fixed redaction cases'
   }
   Write-Output $receipt

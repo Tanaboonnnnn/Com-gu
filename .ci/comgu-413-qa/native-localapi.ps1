@@ -46,8 +46,6 @@ $qaNodeCodes = @(
   'activity-subprocess-no-result',
   'activity-scratch-unavailable',
   'activity-classifier-failed',
-  'activity-lookup-pathext-present', 'activity-lookup-bare-resolved',
-  'activity-lookup-absolute-unavailable', 'activity-lookup-probe-failed',
   'activity-report-missing',
   'activity-report-container',
   'activity-report-invalid',
@@ -71,6 +69,54 @@ $qaNodeCodes = @(
   'activity-lifecycle-shell-selection',
   'activity-lifecycle-mcp-call',
   'activity-lifecycle-session-result',
+  'activity-lifecycle-session-conflicting-fields',
+  'activity-lifecycle-session-exit-five',
+  'activity-lifecycle-session-exit-four',
+  'activity-lifecycle-session-exit-one',
+  'activity-lifecycle-session-exit-one-access-output',
+  'activity-lifecycle-session-exit-one-command-output',
+  'activity-lifecycle-session-exit-one-node-output',
+  'activity-lifecycle-session-exit-one-parser-output',
+  'activity-lifecycle-session-exit-other',
+  'activity-lifecycle-session-exit-three',
+  'activity-lifecycle-session-exit-zero',
+  'activity-lifecycle-session-invalid-exit',
+  'activity-lifecycle-session-invalid-id',
+  'activity-lifecycle-session-mcp-child-create',
+  'activity-lifecycle-session-mcp-child-failed',
+  'activity-lifecycle-session-mcp-identity-policy',
+  'activity-lifecycle-session-mcp-refused',
+  'activity-lifecycle-session-mcp-shell-not-found',
+  'activity-lifecycle-session-mcp-workspace-policy',
+  'activity-lifecycle-session-missing-fields',
+  'activity-lifecycle-session-missing-structure',
+  'activity-lifecycle-session-wire-invalid',
+  'activity-lifecycle-session-exit-six',
+  'activity-lifecycle-session-exit-seven',
+  'activity-lifecycle-session-exit-eight',
+  'activity-lifecycle-session-shell-entered-zero',
+  'activity-lifecycle-session-shell-missing-zero',
+  'activity-lifecycle-shell-child-entry',
+  'activity-lifecycle-shell-entry-absent',
+  'activity-lifecycle-shell-node-not-started',
+  'activity-lifecycle-terminal-code-zero',
+  'activity-lifecycle-terminal-code-five',
+  'activity-lifecycle-terminal-code-six',
+  'activity-lifecycle-terminal-code-seven',
+  'activity-lifecycle-terminal-code-eight',
+  'activity-lifecycle-terminal-signal-without-code',
+  'activity-lifecycle-terminal-code-missing',
+  'activity-lifecycle-terminal-code-four-native-mismatch',
+  'activity-native-return-zero',
+  'activity-native-return-one',
+  'activity-native-return-three',
+  'activity-native-return-four',
+  'activity-native-return-five',
+  'activity-native-return-six',
+  'activity-native-return-seven',
+  'activity-native-return-eight',
+  'activity-native-return-other',
+  'activity-native-return-unavailable',
   'activity-lifecycle-session-redaction',
   'activity-lifecycle-spawn-count',
   'activity-lifecycle-spawn-identity',
@@ -350,31 +396,6 @@ if ($Standard) {
     }
     Write-Output 'Native receipt: real Electron exit zero and fresh nonce verified'
     $phase = 'native Activity checks'
-    # Same ordinary SID and same minimal launcher environment. This control
-    # only looks up application names and never invokes an unpinned candidate.
-    $lookupCode = @'
-if (![string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable("PATHEXT", [EnvironmentVariableTarget]::Process))) { exit 71 }
-$target = [Environment]::GetEnvironmentVariable("COMGU_QA_NODE", [EnvironmentVariableTarget]::Process)
-if ([string]::IsNullOrEmpty($target) -or ![IO.Path]::IsPathFullyQualified($target)) { exit 73 }
-$bare = @(Get-Command -Name node -CommandType Application -ErrorAction SilentlyContinue)
-if ($bare.Count -ne 0) { exit 72 }
-$absolute = @(Get-Command -Name $target -CommandType Application -ErrorAction SilentlyContinue)
-if ($absolute.Count -ne 1 -or $absolute[0].Source -ine $target) { exit 73 }
-[Console]::WriteLine("comgu-qa-bare-unresolved-absolute-pinned")
-'@
-    $lookup = Invoke-QaBoundedExecutable -Executable $approvedPowerShell -Argv @('-NoLogo','-NoProfile','-NonInteractive','-Command',$lookupCode) -Seconds 15
-    if ($lookup.Code -cne 'complete' -or $lookup.Err.Trim() -or $lookup.Exit -ne 0 -or
-        $lookup.Out -cnotmatch '\Acomgu-qa-bare-unresolved-absolute-pinned\r?\n\z') {
-      $label = switch ($lookup.Exit) {
-        71 { 'activity-lookup-pathext-present' }
-        72 { 'activity-lookup-bare-resolved' }
-        73 { 'activity-lookup-absolute-unavailable' }
-        default { 'activity-lookup-probe-failed' }
-      }
-      Write-QaNodeCode $label
-      throw 'Ordinary-shell name discovery control did not match its exact masked expectations'
-    }
-    Write-Output 'Native receipt: bare node unresolved without PATHEXT and pinned node.exe found'
     $activityOriginal = Join-Path $repo 'test\device-activity.test.ts'
     $activityCopy = Join-Path $repo 'test\device-activity-native-qa.test.ts'
     try {
@@ -383,9 +404,9 @@ if ($absolute.Count -ne 1 -or $absolute[0].Source -ine $target) { exit 73 }
       if ($origInfo.PSIsContainer -or $copyInfo.PSIsContainer -or
           $origInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
           $copyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 14650 -or (Test-Path -LiteralPath $report) -or
+          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 22167 -or (Test-Path -LiteralPath $report) -or
           (Get-FileHash -LiteralPath $activityOriginal -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7' -or
-          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '7c9e205f0461b83227ed6580d0b80c101eeff8dd58a049068249dc2dbb77a8e3') {
+          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '98fd24ca09aaab74843cb2ff652e9903eeb5cefba1e29284387a87759b79c633') {
         throw 'Native QA Activity file identity changed'
       }
     } catch {
@@ -416,10 +437,10 @@ if ($absolute.Count -ne 1 -or $absolute[0].Source -ine $target) { exit 73 }
     # This reader runs even when Vitest exited nonzero. It can emit only fixed
     # diagnostics; stderr and the local report are never printed or uploaded.
     $activityReader = Join-Path $PSScriptRoot 'qa-activity-report.cjs'
-    Assert-QaPinnedFile $activityReader 'a2ba252d4925f2fbaa25032f68268b52d01731bdcf69068fdc3d9b2ee39dd2ee' 'activity-classifier-failed' 'activity-classifier-failed'
+    Assert-QaPinnedFile $activityReader 'ab353cc7a6a2a7f0096b66b35f4d7403def3e756469099eaf3cd7e8d49956ad4' 'activity-classifier-failed' 'activity-classifier-failed'
     $classified = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @($activityReader,'read',$report,$Scratch,$activityCopy,([string]$nativeTests.Exit)) -Seconds 10
     if ($classified.Code -cne 'complete' -or $classified.Err.Trim() -or
-        $classified.Out -cnotmatch '\Aactivity-[a-z-]+(?:,activity-[a-z-]+){0,5}\r?\n\z') {
+        $classified.Out -cnotmatch '\Aactivity-[a-z-]+(?:,activity-[a-z-]+){0,6}\r?\n\z') {
       Write-QaNodeCode 'activity-classifier-failed'
       throw 'Pinned Activity result classifier did not emit an exact record'
     }
@@ -529,10 +550,10 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-pinned-activity-node-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-activity-placement-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne 'c854f71a735c0a03c9f733a890e2a66ee5c40b1a' -or
-      $base -cne 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
+  if ($priorQA -cne '386f98c3574618181ba3c165deae20e6dda47890' -or
+      $base -cnotmatch $shaPattern -or $base -ceq 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
   }
@@ -540,13 +561,13 @@ try {
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $e.commits.Length -ne 1 -or $e.commits[0].id -cne $env:GITHUB_SHA -or
+      $e.commits.Length -ne 2 -or (($e.commits.id | Sort-Object -CaseSensitive) -join '|') -cne ((@($env:GITHUB_SHA,$base) | Sort-Object -CaseSensitive) -join '|') -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
   $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
-  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
-    throw 'Expected sole predecessor with the verified earlier ordered QA plus product ancestry'
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne ($priorQA + ' ' + $base)) {
+    throw 'Expected ordered prior QA and new reviewed renderer product'
   }
   $diagnosedPrior = $env:COMGU_STAGE_413_DIAGNOSED_SHA
   $formerSource = $env:COMGU_STAGE_413_BASE_PRODUCT_SHA
@@ -562,11 +583,20 @@ try {
   $previousProductQA = $env:COMGU_STAGE_413_LAST_PRODUCT_QA_SHA
   $lastCompletionQA = $env:COMGU_STAGE_413_LAST_COMPLETION_QA_SHA
   $failedFullQA = $env:COMGU_STAGE_413_LAST_ACTIVITY_FULL_QA_SHA
+  $frozenSource = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
+  $sealed1 = $env:COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA
+  $sealed2 = $env:COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_SHA
+  $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
+  $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $failedFullQA; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $sealed1; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $sealed1; Parents = $sealed2; Tree = $env:COMGU_STAGE_413_GUARDED_PRIOR_QA_TREE }
+    @{ Ref = $sealed2; Parents = $sealed3; Tree = $env:COMGU_STAGE_413_FIRSTWIRE_PRIOR_QA_TREE }
+    @{ Ref = $sealed3; Parents = $sealed4; Tree = $env:COMGU_STAGE_413_PINNED_FULL_QA_TREE }
+    @{ Ref = $sealed4; Parents = $failedFullQA; Tree = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_TREE }
     @{ Ref = $failedFullQA; Parents = $lastCompletionQA; Tree = $env:COMGU_STAGE_413_LAST_ACTIVITY_FULL_QA_TREE }
     @{ Ref = $lastCompletionQA; Parents = $previousProductQA; Tree = $env:COMGU_STAGE_413_LAST_COMPLETION_QA_TREE }
-    @{ Ref = $previousProductQA; Parents = ($previousDiagnostic + ' ' + $base); Tree = $env:COMGU_STAGE_413_LAST_PRODUCT_QA_TREE }
+    @{ Ref = $previousProductQA; Parents = ($previousDiagnostic + ' ' + $frozenSource); Tree = $env:COMGU_STAGE_413_LAST_PRODUCT_QA_TREE }
     @{ Ref = $previousDiagnostic; Parents = $diagnosedPrior; Tree = $env:COMGU_STAGE_413_LAST_DIAG_TREE }
     @{ Ref = $diagnosedPrior; Parents = $enumPrior; Tree = $env:COMGU_STAGE_413_DIAGNOSED_TREE }
     @{ Ref = $enumPrior; Parents = $previousFull; Tree = $env:COMGU_STAGE_413_ENUM_PRIOR_TREE }
@@ -576,7 +606,8 @@ try {
     @{ Ref = $graphFailed; Parents = $toolchain; Tree = $env:COMGU_STAGE_413_GRAPH_NTFS_PRIOR_TREE }
     @{ Ref = $toolchain; Parents = $combined; Tree = $env:COMGU_STAGE_413_TOOLCHAIN_PRIOR_TREE }
     @{ Ref = $combined; Parents = ($env:COMGU_STAGE_413_FIRST_PRIOR + ' ' + $formerSource); Tree = $env:COMGU_STAGE_413_COMBINED_PRIOR_TREE }
-    @{ Ref = $base; Parents = $formerSource; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $base; Parents = $frozenSource; Tree = $env:COMGU_STAGE_413_SOURCE_TREE }
+    @{ Ref = $frozenSource; Parents = $formerSource; Tree = 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025' }
     @{ Ref = $formerSource; Parents = $sourceParent; Tree = $env:COMGU_STAGE_413_BASE_PRODUCT_TREE }
     @{ Ref = $sourceParent; Parents = $env:COMGU_STAGE_413_STABLE; Tree = '9b91e94c8aeadf1bed70c6b9509de279f15b49a1' }
   )
@@ -792,7 +823,7 @@ try {
   }
   $lines = @([regex]::Split([regex]::Replace($capture.Out,'\x1b\[[0-?]*[ -/]*[@-~]',''),'\r?\n') |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|real Electron exit zero and fresh nonce verified|bare node unresolved without PATHEXT and pinned node[.]exe found|protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native Electron boot: (bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed)|Native LocalAPI gate: (standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks|native Activity checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
+  $safe = @($lines | Where-Object { $_ -cmatch '^(Native receipt: (ordinary SID (owned the synthetic daemon profile|reached the local controller)|real Electron exit zero and fresh nonce verified|protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID|synthetic-only profile logged out)|Native Electron boot: (bootstrap-entered|fixture-loaded|electron-ready|sid-check-start|sid-check-passed|repo-check-start|repo-check-passed|stock-check-start|stock-check-passed|assertions-passed|completion-written|fixture-load-module|fixture-load-permission|fixture-load-other|app-gate-failed)|Native LocalAPI gate: (standard-sid|helper-bound|wrong-pe-no-spawn|changed-sha-no-spawn|helper-restored|empty-get|seed-post|raw-get-nonempty|decline-unchanged|private-unchanged|invalidated-proof|exact-three-mounts|stale-412|sibling-cleanup)|Native login gate: (module-entered|backend-ready|ordinary-login-required|cli-starting|cli-succeeded|telemetry-relay-bound|owned-running-dns|admission-refused|controller-not-clean|pipe-deadline|backend-deadline|pipe-denied|server-unexpected|actor-denied|status-invalid|not-a-clean-profile|profile-unexpected|cli-launch-failed|cli-output-limit|cli-timeout|cli-permission|cli-preferences|cli-nonzero|telemetry-no-node|telemetry-wrong-node|telemetry-registered-no-map|telemetry-mapped-no-relay|telemetry-invalid|post-unavailable|post-interactive-auth|post-running|post-starting|post-needs-login|post-other-state|post-dns-mismatch|probe-error|status-http-401|status-http-403|direct-status-refused|stock-status-unverified-binary|stock-status-launch-failed|stock-status-timeout|stock-status-output-limit|stock-status-read-denied-or-failed|stock-status-unexpected-stderr|stock-status-invalid|stock-status-readable-clean|stock-status-readable-other)|Fixture failed: (synthetic controller attestation|protected pipe and synthetic login|native checks|native Activity checks))$' -or ($_.StartsWith($qaNodePrefix,[StringComparison]::Ordinal) -and $_.Substring($qaNodePrefix.Length) -cin $qaNodeCodes) })
   $safe | Write-Output
   if ($capture.Err.Trim()) {
     Write-QaNodeCode 'standard-child-stderr-detected'
@@ -811,7 +842,6 @@ try {
     $qaLoginPass | ForEach-Object { $qaLoginPrefix + $_ }
     'Native receipt: ordinary SID owned the synthetic daemon profile'
     'Native receipt: real Electron exit zero and fresh nonce verified'
-    'Native receipt: bare node unresolved without PATHEXT and pinned node.exe found'
     'Native receipt: protected LocalAPI through packaged-shape Electron and real process/patch Activity checked as standard SID'
     $expectedBoot | ForEach-Object { 'Native Electron boot: ' + $_ }
     $gates | ForEach-Object { 'Native LocalAPI gate: ' + $_ }

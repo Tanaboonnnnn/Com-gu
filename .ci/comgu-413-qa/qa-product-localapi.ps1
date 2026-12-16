@@ -20,7 +20,7 @@ if ($native -cne $Arch -or $env:GITHUB_JOB -cne $gate -or
     $env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or $env:GITHUB_REPOSITORY_ID -cne '1350683466' -or
     $env:GITHUB_ACTOR_ID -cne '160036858' -or $env:GITHUB_REF -cne 'refs/heads/candidate/gemini-activity-v4.1.3-qa' -or
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
-    $exact -cnotmatch '^[0-9a-f]{40}$' -or $expectedTree -cne 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025' -or
+    $exact -cnotmatch '^[0-9a-f]{40}$' -or $expectedTree -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' -or
     [IO.Path]::GetFullPath($root) -ine [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE) -or
     ((& git rev-parse HEAD | Out-String).Trim()) -cne $exact -or
     ((& git rev-parse 'HEAD^{tree}' | Out-String).Trim()) -cne $expectedTree) {

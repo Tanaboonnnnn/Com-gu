@@ -7,9 +7,10 @@ const actorId = '160036858';
 const workflowId = 455543379;
 const branch = 'candidate/gemini-activity-v4.1.3-qa';
 const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
-const expectedPrior = 'c92c7b1c7f5443524ef9324fc88c6cbb9f9c12e9';
+const expectedPrior = '386f98c3574618181ba3c165deae20e6dda47890';
 const baseProduct = 'c1ed34ae8bad50e2e617c5e348a308de6c7ca137';
-const productTree = 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025';
+const productTree = 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db';
+const frozenProduct = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9';
 const shaPattern = /^[a-f0-9]{40}$/;
 const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
 const caps = Object.freeze({
@@ -37,7 +38,7 @@ function environment(env) {
       env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
       env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_RUN_ATTEMPT !== '1' ||
       env.COMGU_STAGE_413_PRIOR_QA_SHA !== expectedPrior || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
-      env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_SOURCE_SHA !== 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9' || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
+      env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || !shaPattern.test(env.COMGU_STAGE_413_SOURCE_SHA || '') || env.COMGU_STAGE_413_SOURCE_SHA === frozenProduct || env.COMGU_STAGE_413_FROZEN_PRODUCT_SHA !== frozenProduct || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
     throw Error('unexpected-run-context');
   }
   return { head: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, product: env.COMGU_STAGE_413_SOURCE_SHA };

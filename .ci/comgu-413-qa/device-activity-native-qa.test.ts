@@ -51,63 +51,37 @@ const afterEvent = (last: number) => events().filter(e => e.id > last);
 const activityStages = [
   'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup',
   'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid',
-  'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started'
+  'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started',
+  'terminal-code-zero', 'terminal-code-five', 'terminal-code-six', 'terminal-code-seven', 'terminal-code-eight', 'terminal-signal-without-code', 'terminal-code-missing', 'terminal-code-four-native-mismatch'
 ] as const;
 type ActivityStage = typeof activityStages[number];
-const activityMarker = (stage: ActivityStage) => new Error('COMGU_QA_ACTIVITY_STAGE:' + stage);
+const fixedNativeKinds = ['zero', 'one', 'three', 'four', 'five', 'six', 'seven', 'eight', 'other', 'unavailable'] as const;
+type QaNativeKind = typeof fixedNativeKinds[number];
+const activityMarker = (stage: ActivityStage, native?: QaNativeKind) =>
+  new Error('COMGU_QA_ACTIVITY_STAGE:' + stage + (native ? '|native-' + native : ''));
 function classifyLifecycleWait(e: {
-  childStarted: boolean; childReleased: boolean; childTimedOut: boolean; phase: string | undefined;
-  exitCode: number | undefined;
+  childStarted: boolean; childReleased: boolean; childTimedOut: boolean;
+  sameAction: boolean; phase: string | undefined; exitCode: number | undefined;
+  signalNoted: boolean; requireNativeProof: boolean; nativeReturn: QaNativeKind | undefined;
 }): ActivityStage {
   if (e.childTimedOut) return 'child-timeout';
   if (!e.childStarted) return 'child-not-started';
   if (!e.childReleased) return 'child-not-released';
+  if (!e.sameAction) return 'terminal-identity';
   if (e.phase !== 'exited') return 'terminal-missing';
+  if (!Number.isSafeInteger(e.exitCode)) {
+    return e.signalNoted ? 'terminal-signal-without-code' : 'terminal-code-missing';
+  }
+  if (e.exitCode === 0) return 'terminal-code-zero';
   if (e.exitCode === 1) return 'terminal-code-one';
   if (e.exitCode === 3) return 'terminal-code-three';
+  if (e.exitCode === 5) return 'terminal-code-five';
+  if (e.exitCode === 6) return 'terminal-code-six';
+  if (e.exitCode === 7) return 'terminal-code-seven';
+  if (e.exitCode === 8) return 'terminal-code-eight';
   if (e.exitCode !== 4) return 'terminal-code-other';
+  if (e.requireNativeProof && e.nativeReturn !== 'four') return 'terminal-code-four-native-mismatch';
   return 'terminal-identity';
-}
-// Record only a fixed first-wire outcome in this disposable private test.
-// No raw output, handles, physical paths, or arbitrary status values leave it.
-function classifyFirstMcpSession(value: unknown): ActivityStage | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'session-wire-invalid';
-  const reply = value as { isError?: unknown; content?: unknown; structuredContent?: unknown };
-  if (reply.isError !== undefined && typeof reply.isError !== 'boolean') return 'session-wire-invalid';
-  if (reply.isError) {
-    const item = Array.isArray(reply.content) ? reply.content[0] : null;
-    const summary = item?.type === 'text' && typeof item.text === 'string' ? item.text.slice(0, 2048) : '';
-    if (/^(?:INVALID_COMMAND_PATH\b|WORKSPACE_SCOPE_REQUIRED:|WORKSPACE_SESSION_STALE:)/.test(summary)) return 'session-mcp-workspace-policy';
-    if (summary.startsWith('CALLER_IDENTITY_REQUIRED:')) return 'session-mcp-identity-policy';
-    if (summary.startsWith('SHELL_NOT_FOUND:')) return 'session-mcp-shell-not-found';
-    if (/^exec_command failed for [^\r\n]{1,1400}: CreateProcess \{ message: /.test(summary)) return 'session-mcp-child-create';
-    if (/^exec_command failed for [^\r\n]{1,1400}: ProcessFailed \{ message: /.test(summary)) return 'session-mcp-child-failed';
-    return 'session-mcp-refused';
-  }
-  const valueOfResult = reply.structuredContent;
-  if (!valueOfResult || typeof valueOfResult !== 'object' || Array.isArray(valueOfResult)) return 'session-missing-structure';
-  const s = valueOfResult as Record<string, unknown>;
-  const hasId = Object.hasOwn(s, 'session_id'), hasExit = Object.hasOwn(s, 'exit_code');
-  if (hasId && hasExit) return 'session-conflicting-fields';
-  if (hasId) return typeof s.session_id === 'number' && Number.isSafeInteger(s.session_id) && s.session_id > 0 ? null : 'session-invalid-id';
-  if (!hasExit) return 'session-missing-fields';
-  if (typeof s.exit_code !== 'number' || !Number.isSafeInteger(s.exit_code)) return 'session-invalid-exit';
-  if (s.exit_code === 0) return 'session-exit-zero';
-  if (s.exit_code === 1) {
-    const head = typeof s.output === 'string' ? s.output.slice(0, 4096).replace(/\x1b\[[0-9;]{0,24}m/g, '') : '';
-    if (/(?:^|\r?\n)[\t ]*ParserError(?::|\b)/m.test(head)) return 'session-exit-one-parser-output';
-    if (/\bCommandNotFoundException\b/.test(head)) return 'session-exit-one-command-output';
-    if (/(?:^|\r?\n)[\t ]*code:[\t ]*['"](?:MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND)['"](?:,|[ \t]*$)/m.test(head)) return 'session-exit-one-node-output';
-    if (/(?:^|\r?\n)[\t ]*Error:[ \t]+(?:EACCES|EPERM):/.test(head)) return 'session-exit-one-access-output';
-    return 'session-exit-one';
-  }
-  if (s.exit_code === 3) return 'session-exit-three';
-  if (s.exit_code === 4) return 'session-exit-four';
-  if (s.exit_code === 5) return 'session-exit-five';
-  if (s.exit_code === 6) return 'session-exit-six';
-  if (s.exit_code === 7) return 'session-exit-seven';
-  if (s.exit_code === 8) return 'session-exit-eight';
-  return 'session-exit-other';
 }
 function qaPowerShellLiteral(value: string): string {
   if (!value || /[\u0000-\u001f\u2018-\u201f]/.test(value)) throw new Error('Invalid fixture literal');
@@ -138,7 +112,14 @@ function qaGuardedNativeInvocation(bin: string, root: string): string {
     "  $global:LASTEXITCODE = 125",
     "  & $qaPinnedExecutable $qaPinnedEntry 'testArgNotForActivity'",
     "  $qaNativeExit = $LASTEXITCODE",
-    "  if ($null -eq $qaNativeExit -or $qaNativeExit -eq 125) { exit 6 }",
+    "  if ($qaNativeExit -isnot [int] -or $qaNativeExit -eq 125) { exit 6 }",
+    "  $qaReturnKind = switch -Exact ($qaNativeExit) { 0 { 'zero' } 1 { 'one' } 3 { 'three' } 4 { 'four' } 5 { 'five' } 6 { 'six' } 7 { 'seven' } 8 { 'eight' } default { 'other' } }",
+    "  $qaReturnPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-native-return.txt')",
+    "  $qaReturnMarker = [IO.File]::Open($qaReturnPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)",
+    "  try {",
+    "    $qaReturnMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-native-' + $qaReturnKind)",
+    "    $qaReturnMarker.Write($qaReturnMark, 0, $qaReturnMark.Length)",
+    "  } finally { $qaReturnMarker.Dispose() }",
     "  exit $qaNativeExit",
     "} catch { exit 7 }"
   ].join('\n');
@@ -154,6 +135,29 @@ async function exactChildMarker(dir: string, file: string, expected: string): Pr
   catch { return false; }
 }
 
+// This receipt records only a fixed class chosen after the real native return.
+// Read at most 65 bytes from a fresh regular file in this same test directory.
+async function readQaNativeReturn(dir: string): Promise<QaNativeKind> {
+  const markerPath = path.join(dir, 'qa-native-return.txt');
+  try {
+    const item = await fs.lstat(markerPath);
+    if (!item.isFile() || item.isSymbolicLink() || item.size < 1 || item.size > 64) return 'unavailable';
+    const opened = await fs.open(markerPath, 'r');
+    try {
+      const stat = await opened.stat();
+      if (!stat.isFile() || stat.dev !== item.dev || stat.ino !== item.ino || stat.size !== item.size) return 'unavailable';
+      const bytes = Buffer.alloc(65);
+      const read = await opened.read(bytes, 0, bytes.length, 0);
+      if (read.bytesRead !== item.size) return 'unavailable';
+      const prefix = 'comgu-activity-native-';
+      const raw = bytes.subarray(0, read.bytesRead).toString('utf8');
+      if (!raw.startsWith(prefix)) return 'unavailable';
+      const kind = fixedNativeKinds.find(value => raw === prefix + value);
+      return kind ?? 'unavailable';
+    } finally { await opened.close(); }
+  } catch { return 'unavailable'; }
+}
+
 it('links a real shell start to a later nonzero exit even when no client polls the yielded process', async () => {
   const last = events().at(-1)?.id ?? 0;
   const windows = process.platform === 'win32';
@@ -162,6 +166,8 @@ it('links a real shell start to a later nonzero exit even when no client polls t
   // exit status through PowerShell's -Command boundary.
   const qaPowerShell = process.env.COMGU_QA_ACTIVITY_PWSH;
   let stage: ActivityStage = 'shell-selection';
+  let expectedTerminal: { id: number; startedAt: number | undefined } | undefined;
+  let nativeDiagnostic: QaNativeKind | undefined;
   try {
     if (windows && (!qaPowerShell || !path.isAbsolute(qaPowerShell) ||
         path.basename(qaPowerShell).toLowerCase() !== 'pwsh.exe')) {
@@ -229,6 +235,8 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     const started = beforeExit[0]!;
     stage = 'spawn-identity';
     expect(started).toMatchObject({ action: 'exec_command', phase: 'running', source: 'core' });
+    expect(Number.isSafeInteger(started.startedAt)).toBe(true);
+    expectedTerminal = { id: started.id, startedAt: started.startedAt };
     stage = 'command-preview';
     expect(commandPreview(plain)).toBe('node');
     if (windows) {
@@ -264,6 +272,7 @@ it('links a real shell start to a later nonzero exit even when no client polls t
       expect(afterEvent(last)).toMatchObject([
         { id: started.id, phase: 'exited', exitCode: 4, startedAt: started.startedAt, elapsedMs: expect.any(Number) }
       ]);
+      if (windows) expect(await readQaNativeReturn(dir)).toBe('four');
     }, { timeout: 6000 });
     stage = 'terminal-redaction';
     for (const rendered of [JSON.stringify(getLog()), formatLogAsJson(), formatLogForClipboard()])
@@ -284,15 +293,21 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     if (stage === 'waiting') {
       // Observe only local fixture markers and the existing server audit;
       // this is deliberately not an MCP session/status poll.
-      const event = afterEvent(last).at(-1);
+      const candidates = afterEvent(last);
+      // Match identity first. A different or duplicate action is not our result.
+      const event = candidates.length === 1 && expectedTerminal &&
+        candidates[0]?.id === expectedTerminal.id && candidates[0].startedAt === expectedTerminal.startedAt
+        ? candidates[0] : undefined;
+      if (windows && event?.phase === 'exited') nativeDiagnostic = await readQaNativeReturn(dir);
       stage = classifyLifecycleWait({
         childStarted: await exactChildMarker(dir, 'child-started.txt', 'comgu-activity-child-started'),
         childReleased: await exactChildMarker(dir, 'release-observed.txt', 'comgu-native-activity-released'),
         childTimedOut: await exactChildMarker(dir, 'child-timedout.txt', 'comgu-activity-child-timeout'),
-        phase: event?.phase, exitCode: event?.exitCode
+        sameAction: !!event, phase: event?.phase, exitCode: event?.exitCode,
+        signalNoted: event?.signal !== undefined, requireNativeProof: windows, nativeReturn: nativeDiagnostic
       });
     }
-    throw activityMarker(stage);
+    throw activityMarker(stage, stage.startsWith('terminal-') ? nativeDiagnostic : undefined);
   } finally {
     try { await unifiedExecManager.terminateAllProcesses(); }
     catch { throw activityMarker('cleanup'); }

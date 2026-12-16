@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_GOAL_SYSTEM_PROMPT } from '../src/shared/goal.js';
 import { t } from '../src/shared/i18n/index.js';
+import type { LogEntry } from '../src/shared/types.js';
 
 let dom: JSDOM | null = null;
 afterEach(() => {
@@ -1461,4 +1462,57 @@ it('ignores a late successful reservation reply after the approved folder select
   expect(get('geminiPin')).toBeNull();
   expect(get('geminiMcpUrl')).toBeNull();
   expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+});
+
+
+it.each(['en', 'th'] as const)('shows the same %s command run and exact outcome first in Activity, with no Chat or duplicate row', async locale => {
+  let deliver: (entry: LogEntry) => void = () => undefined;
+  const surface = await mountDesktop({}, {
+    onLogEntry: (listener: (entry: LogEntry) => void) => {
+      deliver = listener;
+      return () => undefined;
+    }
+  });
+  const next = structuredClone(surface.state);
+  next.config.ui.locale = locale;
+  surface.push(next);
+  const doc = surface.window.document;
+  doc.querySelector<HTMLButtonElement>('[data-tab="activity"]')!.click();
+  const active = doc.getElementById('activeDeviceRows')!;
+  const history = doc.getElementById('fullFeed')!;
+  const start: LogEntry = {
+    time: 100, sequence: 10, level: 'info', message: 'private-output-fixture-not-for-activity',
+    deviceAction: { id: 314, source: 'core', action: 'exec_command', phase: 'running',
+      requested: 'git status', shell: 'powershell', launcher: 'shell', startedAt: 100 }
+  };
+  deliver(start);
+  const row = active.querySelector('[data-device-action="314"]')!;
+  const shown = () => row.querySelector('.rest')!.textContent!.split(' · ');
+  const safePreview = t(locale, 'activity.commandPreview', { command: 'git status' });
+  expect(shown().slice(0, 2)).toEqual([t(locale, 'activity.running'), safePreview]);
+  expect(shown()).toContain('ComGu Core');
+  expect(row.textContent).not.toContain(start.message);
+  expect(doc.querySelector('[data-panel="chat"]')).toBeNull();
+
+  deliver({
+    ...start, time: 150, sequence: 11, level: 'warn',
+    deviceAction: { ...start.deviceAction!, phase: 'exited', exitCode: 7, elapsedMs: 50 }
+  });
+  expect(history.querySelector('[data-device-action="314"]')).toBe(row);
+  expect(active.querySelector('[data-device-action="314"]')).toBeNull();
+  expect(shown().slice(0, 3)).toEqual([
+    t(locale, 'activity.exited'), t(locale, 'activity.exitCode', { code: 7 }), safePreview
+  ]);
+  // A stale push cannot roll the same row back or expose its raw log message.
+  deliver(start);
+  expect(doc.querySelectorAll('[data-device-action="314"]')).toHaveLength(1);
+  expect(shown()[1]).toBe(t(locale, 'activity.exitCode', { code: 7 }));
+
+  deliver({
+    ...start, time: 151, sequence: 12,
+    deviceAction: { id: 315, source: 'desktop', action: 'observe', phase: 'completed' }
+  });
+  const desktop = history.querySelector('[data-device-action="315"] .rest')!.textContent;
+  expect(desktop).toContain(t(locale, 'activity.completed'));
+  expect(desktop).toContain('ComGu Desktop');
 });
