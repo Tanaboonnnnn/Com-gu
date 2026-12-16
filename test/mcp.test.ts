@@ -15,7 +15,7 @@
  */
 
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -331,25 +331,105 @@ beforeEach(async () => {
 // ------------------------------------------------------------------- tests
 
 describe('enabled folder authority', () => {
+  async function standaloneCore(name: string, args: Record<string, unknown>) {
+    const id = nextId++;
+    const reply = await rawPost(endpoint.urls.core, JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args }
+    }), { 'x-request-id': 'wfr_standalone_' + name + '_no_page_' + id + '/att1' });
+    return { status: reply.status, body: decode(reply) };
+  }
+
+  async function expectStandaloneCommandOutput(started: Awaited<ReturnType<typeof standaloneCore>>, expected: string) {
+    expect(failed(started), textOf(started)).toBe(false);
+    let report = started.body.result?.structuredContent;
+    let wireText = textOf(started);
+    const id = report?.session_id;
+    if (id !== undefined) {
+      // A one-shot command may still yield before its output is ready. Use the
+      // exact opaque continuation handle issued to this standalone request.
+      expect(Number.isInteger(id) && id > 0).toBe(true);
+      const handle = report?.terminal_handle;
+      expect(typeof handle === 'string' && handle.length === 36).toBe(true);
+      for (let poll = 0; poll < 3 && report?.session_id !== undefined; poll += 1) {
+        expect(report.session_id).toBe(id);
+        const next = await standaloneCore('write_stdin', { session_id: id, terminal_handle: handle });
+        expect(failed(next), textOf(next)).toBe(false);
+        report = next.body.result?.structuredContent;
+        wireText += '\n' + textOf(next);
+      }
+    }
+    expect(report?.session_id).toBeUndefined();
+    expect(report?.exit_code).toBe(0);
+    expect(wireText).toContain(expected);
+  }
+
   it('does not wait for optional page attribution before an explicit standalone read or one-shot command', async () => {
     ctx.caps = withCaps({ read: true, command: true });
     const wait = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin').mockResolvedValue(null);
     try {
-      const calls = [
-        { name: 'read', arguments: { paths: ['/workspace/notes.txt'] }, expected: 'note line 1' },
-        { name: 'exec_command', arguments: { cmd: 'echo standalone-command-ok', workdir: '/workspace', login: false }, expected: 'standalone-command-ok' }
-      ];
-      for (const { name, arguments: args, expected } of calls) {
-        const reply = await rawPost(endpoint.urls.core, JSON.stringify({
-          jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args }
-        }), { 'x-request-id': `wfr_standalone_${name}_no_page/att1` });
-        const result = { status: reply.status, body: decode(reply) };
-        expect(failed(result), textOf(result)).toBe(false);
-        expect(textOf(result)).toContain(expected);
-      }
+      const read = await standaloneCore('read', { paths: ['/workspace/notes.txt'] });
+      expect(failed(read), textOf(read)).toBe(false);
+      expect(textOf(read)).toContain('note line 1');
+      const exec = await standaloneCore('exec_command', {
+        cmd: 'echo standalone-command-ok', workdir: '/workspace', login: false
+      });
+      await expectStandaloneCommandOutput(exec, 'standalone-command-ok');
       expect(wait).not.toHaveBeenCalled();
     } finally {
       wait.mockRestore();
+    }
+  });
+
+  it('collects a deliberately yielded standalone command only with its issued terminal handle', async () => {
+    ctx.caps = withCaps({ read: true, command: true });
+    const stem = 'standalone-yield-' + randomBytes(6).toString('hex');
+    const releaseName = stem + '.release';
+    const releaseFile = path.join(approved, releaseName);
+    const output = 'standalone-yield-drained-ok';
+    // A local file latch forces the first receipt to yield, regardless of
+    // scheduler speed. The benign child also exits if the test fails to release it.
+    await fs.writeFile(path.join(approved, stem + '.cjs'), [
+      "const fs = require('node:fs');",
+      'const timer = setInterval(() => {',
+      '  if (!fs.existsSync(' + JSON.stringify(releaseName) + ')) return;',
+      '  clearInterval(timer);',
+      '  process.stdout.write(' + JSON.stringify(output + '\n') + ');',
+      '}, 10);',
+      'setTimeout(() => { clearInterval(timer); process.exitCode = 72; }, 15000).unref();'
+    ].join('\n'), { flag: 'wx' });
+    const wait = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin').mockResolvedValue(null);
+    let released = false;
+    try {
+      const start = await standaloneCore('exec_command', {
+        cmd: 'node ' + stem + '.cjs', workdir: '/workspace', login: false
+      });
+      expect(failed(start), textOf(start)).toBe(false);
+      const first = start.body.result?.structuredContent;
+      const id = first?.session_id;
+      expect(Number.isInteger(id) && id > 0).toBe(true);
+      expect(first?.exit_code).toBeUndefined();
+      expect(typeof first?.terminal_handle === 'string' && first.terminal_handle.length === 36).toBe(true);
+      expect(first?.status_handle).toBeUndefined();
+      expect(textOf(start)).toContain('Process running with session ID');
+      expect(textOf(start)).not.toContain(output);
+      expect(wait).not.toHaveBeenCalled();
+
+      await fs.writeFile(releaseFile, '', { flag: 'wx' });
+      released = true;
+      const unrelatedHandle = randomUUID();
+      expect(unrelatedHandle === first.terminal_handle).toBe(false);
+      for (const args of [{ session_id: id }, { session_id: id, terminal_handle: unrelatedHandle }]) {
+        const refused = await standaloneCore('write_stdin', args);
+        expect(failed(refused), textOf(refused)).toBe(true);
+        expect(textOf(refused)).toContain('is not proven to belong to this ChatGPT conversation.');
+        expect(textOf(refused)).not.toContain(output);
+        expect(refused.body.result?.structuredContent).toBeUndefined();
+      }
+      await expectStandaloneCommandOutput(start, output);
+      expect(wait).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+      if (!released) await fs.writeFile(releaseFile, '', { flag: 'wx' }).catch(() => {});
     }
   });
 
