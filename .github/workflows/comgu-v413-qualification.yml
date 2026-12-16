@@ -11,8 +11,10 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '18c8992605b44cfad168eca46fad66d685419ddc'
-  COMGU_STAGE_413_PRIOR_QA_TREE: 'aa050b2ec721f3b14c0a77b53676a96213c72524'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '49e4abfa4207950028f5be32d2ae8acdf03bd265'
+  COMGU_STAGE_413_PRIOR_QA_TREE: 'e454e4af1ab01505a2c1a78a7f4a97ed70947498'
+  COMGU_STAGE_413_PROVEN_PARSER_PRIOR_SHA: '18c8992605b44cfad168eca46fad66d685419ddc'
+  COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE: 'aa050b2ec721f3b14c0a77b53676a96213c72524'
   COMGU_STAGE_413_PARSER_BASE_QA_SHA: '3ea86f9d093aa2c38f80894f92a87164b867abbc'
   COMGU_STAGE_413_PARSER_BASE_QA_TREE: '15a1fabf32ec204d8ada75b9992be39860f9098b'
   COMGU_STAGE_413_LINK_PRIOR_QA_SHA: 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
@@ -60,7 +62,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-parser-verified-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-direct-native-exit-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -75,12 +77,13 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '18c8992605b44cfad168eca46fad66d685419ddc' &&
+      github.event.before == '49e4abfa4207950028f5be32d2ae8acdf03bd265' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-parser-verified-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-direct-native-exit-once]')
+    needs: [official-arm64-ast]
     name: Static Windows preflight (type-check, parse and cross-compile)
     runs-on: windows-2025
     timeout-minutes: 30
@@ -119,7 +122,10 @@ jobs:
           test "$former_link" = 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
           parser_base="$COMGU_STAGE_413_PARSER_BASE_QA_SHA"
           test "$parser_base" = '3ea86f9d093aa2c38f80894f92a87164b867abbc'
-          prove_pin "$previous" "$parser_base" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          last_parser="$COMGU_STAGE_413_PROVEN_PARSER_PRIOR_SHA"
+          test "$last_parser" = '18c8992605b44cfad168eca46fad66d685419ddc'
+          prove_pin "$previous" "$last_parser" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$last_parser" "$parser_base" "$COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE"
           prove_pin "$parser_base" "$former_link" "$COMGU_STAGE_413_PARSER_BASE_QA_TREE"
           prove_pin "$former_link" "$placement $product" "$COMGU_STAGE_413_LINK_PRIOR_QA_TREE"
           prove_pin "$placement" "$COMGU_STAGE_413_GUARDED_PRIOR_QA_SHA" "$COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE"
@@ -162,6 +168,7 @@ jobs:
           test "$(git rev-parse "$product:test/renderer-state.test.ts")" = 'ee98888e36806a801ad9fc43a07f78b6822a1d3b'
           LC_ALL=C git diff --no-renames --name-status "$previous" HEAD > "$bash_temp/comgu-v413-actual-prior-qa-delta"
           cat > "$bash_temp/comgu-v413-expected-prior-qa-delta" <<'EOF'
+          M	.ci/comgu-413-qa/device-activity-native-qa.test.ts
           M	.ci/comgu-413-qa/native-localapi.ps1
           M	.ci/comgu-413-qa/qa-run-admission.cjs
           M	.github/workflows/comgu-v413-qualification.yml
@@ -202,16 +209,16 @@ jobs:
             cat <<'EOF' | sha256sum -c --strict -
           a80c474ce0ae7027b48149c6e111cfc667483d34ed38858bda748483f9feb021  .ci/comgu-413-qa/gemini-native-localapi-ci.test.ts
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
-          81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571  .ci/comgu-413-qa/device-activity-native-qa.test.ts
+          6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58  .ci/comgu-413-qa/device-activity-native-qa.test.ts
           715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449  .ci/comgu-413-qa/native-activity-only.ps1
-          c8a630c6e6f5fb5328af5b79baa4ef4aca7b89f9696704ab195ec3b8f8f42573  .ci/comgu-413-qa/native-localapi.ps1
+          5edfff66e105fb6fcff856d9023d2def10ec843e19578505198aae7fe7fcaad8  .ci/comgu-413-qa/native-localapi.ps1
           237edf982ef97bb614e6785d810290ce96eac57b17de05b9d813ae61f5341ca7  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
           ab353cc7a6a2a7f0096b66b35f4d7403def3e756469099eaf3cd7e8d49956ad4  .ci/comgu-413-qa/qa-activity-report.cjs
           a4ad1c5adc47ce16fa19c4d68e1cc0fb95b29756ca6d8a876ede66e66a4ec894  .ci/comgu-413-qa/qa-localapi-binding.mjs
           889291f886d901de9964b420922ebe50fc3eb782eae8bfb0d0c4e978d328c745  .ci/comgu-413-qa/qa-product-localapi.ps1
-          8ff9b846e0080f07164e70c29759536eb1aa97cc2f1c889a8e4095110703b148  .ci/comgu-413-qa/qa-run-admission.cjs
+          ffe92bebd15c1afc9069e4f9a5b18a586f0daa959dd91c935ee57456aa9114b0  .ci/comgu-413-qa/qa-run-admission.cjs
           2b7f3712a9743f646fe866edba946b47ec1cf90167de90223016dfe1ac7f63d8  .ci/comgu-413-qa/qa-native-launch.cjs
           149e30ee122cf8b87126ad7458fbe427bdb5f38e77e22d10c604bff47bc5820d  .ci/comgu-413-qa/qa-stage-localapi-electron.mjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
@@ -311,14 +318,14 @@ jobs:
           $native = Join-Path $qa 'gemini-native-localapi-ci.test.ts'
           $fixture = Join-Path $qa 'device-activity-native-qa.test.ts'
           $destination = Join-Path $env:GITHUB_WORKSPACE 'test/device-activity-native-qa.test.ts'
-          $want = '81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571'
+          $want = '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58'
           $sourceItem = Get-Item -LiteralPath $fixture -ErrorAction Stop
           $nativeItem = Get-Item -LiteralPath $native -ErrorAction Stop
           $npmItem = Get-Item -LiteralPath $npm -ErrorAction Stop
           if ($sourceItem.PSIsContainer -or $sourceItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
               $nativeItem.PSIsContainer -or $nativeItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
               $npmItem.PSIsContainer -or $npmItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-              $sourceItem.Length -ne 25236 -or $nativeItem.Length -ne 22473 -or
+              $sourceItem.Length -ne 27003 -or $nativeItem.Length -ne 22473 -or
               (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want -or
               (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a80c474ce0ae7027b48149c6e111cfc667483d34ed38858bda748483f9feb021' -or
               (Test-Path -LiteralPath $destination)) { throw 'Exact QA fixture bytes or clean static test path unavailable' }
@@ -371,6 +378,193 @@ jobs:
           $engine = Resolve-QaPowerShell
           & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $qa 'qa-product-localapi.ps1') -Mode Static -Arch x64
           if ($LASTEXITCODE -ne 0) { throw 'Exact helper stage did not pass; no native or installer actions allowed' }
+
+  official-arm64-ast:
+    if: *admitted
+    name: Official ARM64 PowerShell 7.6.11 AST preflight only
+    runs-on: windows-11-arm
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Prove staging projection and pin product source
+        shell: bash
+        run: *product-projection
+
+      - name: Extract exact archived QA and product PowerShell sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$COMGU_QA_BASH_TEMP/comgu-v413-direct-ast"
+          mkdir "$out"
+          git archive --format=tar "$GITHUB_SHA" .ci/comgu-413-qa .github/workflows/comgu-v413-qualification.yml |
+            (cd -- "$out" && tar -xf -)
+          git archive --format=tar "$COMGU_STAGE_413_SOURCE_SHA" extras/gemini-preview/Setup-Gemini.ps1 install.ps1 |
+            (cd -- "$out" && tar -xf -)
+          blob="$(git rev-parse "$GITHUB_SHA:.github/workflows/comgu-v413-qualification.yml")"
+          [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git hash-object --no-filters "$out/.github/workflows/comgu-v413-qualification.yml")" = "$blob"
+          printf 'COMGU_QA_AST_WORKFLOW_BLOB=%s\n' "$blob" >> "$GITHUB_ENV"
+
+      - name: Parse exact fixture renders, all PowerShell and both architecture workflow bodies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'ARM64' -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_JOB -cne 'official-arm64-ast' -or
+              $env:COMGU_STAGE_413_SOURCE_SHA -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or
+              $env:COMGU_STAGE_413_SOURCE_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db') { throw 'Unadmitted official parser step' }
+          $engine = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell\7\pwsh.exe'
+          $engineInfo = Get-Item -LiteralPath $engine -ErrorAction Stop
+          if ($engineInfo.PSIsContainer -or $engineInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              [Environment]::ProcessPath -ine $engine -or $PSVersionTable.PSEdition -cne 'Core' -or
+              $PSVersionTable.PSVersion.ToString() -cne '7.6.11' -or
+              [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant() -cne 'ARM64') {
+            throw 'Exact official PowerShell 7.6.11 ARM64 was not present; no alternate parser'
+          }
+          $engineSha = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($engineSha -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing PowerShell interpreter identity' }
+          Write-Output ('PARSER ENGINE 7.6.11 ARM64 SHA256 {0}' -f $engineSha)
+          $root = Join-Path $env:RUNNER_TEMP 'comgu-v413-direct-ast'
+          $utf = [Text.UTF8Encoding]::new($false,$true)
+          function DigestBytes([byte[]]$Data) {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant()
+          }
+          function DigestText([string]$Text) {
+            DigestBytes ($utf.GetBytes($Text))
+          }
+          function ReadPinned([string]$Rel, [string]$Expected, [int]$Bytes) {
+            if ($Rel -cnotmatch '^(?:\.ci/comgu-413-qa/[A-Za-z0-9._-]+|\.github/workflows/comgu-v413-qualification\.yml|extras/gemini-preview/Setup-Gemini\.ps1|install\.ps1)$') {
+              throw 'Unknown parser input path'
+            }
+            $path = Join-Path $root $Rel
+            $item = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+                $Bytes -lt 1 -or $Bytes -gt 100000 -or $item.Length -ne $Bytes) { throw 'Parser input is not exact bounded bytes' }
+            $raw = [IO.File]::ReadAllBytes($item.FullName)
+            if ($raw.Length -ne $Bytes -or (DigestBytes $raw) -cne $Expected) { throw 'Parser input digest mismatch' }
+            $utf.GetString($raw)
+          }
+          function DecodeExact([string]$Value) {
+            $utf.GetString([Convert]::FromBase64String($Value))
+          }
+          function ReplaceOnce([string]$Text, [string]$From, [string]$To) {
+            $i = $Text.IndexOf($From, [StringComparison]::Ordinal)
+            if (!$From.Length -or $i -lt 0 -or $Text.IndexOf($From, $i + $From.Length, [StringComparison]::Ordinal) -ge 0) {
+              throw 'Unexpected exact transformation context'
+            }
+            $Text.Substring(0,$i) + $To + $Text.Substring($i + $From.Length)
+          }
+          function ParseExact([string]$Label,[string]$Text,[switch]$Reject) {
+            if ($Label -cnotmatch '^[A-Za-z0-9._/-]{1,100}$' -or !$Text.Length -or $Text.Length -gt 100000) {
+              throw 'Invalid parser input bounds'
+            }
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Text,[ref]$tokens,[ref]$errors)
+            if ($Reject) {
+              if (!$errors -or !$errors.Count) { throw 'Broken-driver control was unexpectedly accepted' }
+              Write-Output ('PARSER NEGATIVE CONTROL REJECTED {0} SHA256 {1}' -f $Label,(DigestText $Text))
+              return
+            }
+            if ($errors -and $errors.Count) {
+              foreach ($e in @($errors | Select-Object -First 4)) {
+                $kind = if ($e.ErrorId -cmatch '^[A-Za-z0-9_]{1,80}$') { $e.ErrorId } else { 'unclassified' }
+                Write-Output ('PARSER FAIL {0}:{1}:{2} {3}' -f $Label,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$kind)
+              }
+              throw 'Exact PowerShell syntax failed; no script was executed'
+            }
+            Write-Output ('PARSER PASS {0} SHA256 {1}' -f $Label,(DigestText $Text))
+          }
+
+          $ps = @(
+            @{ Path = '.ci/comgu-413-qa/module-graph-probe.ps1'; Sha = '7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a'; Bytes = 11299 }
+            @{ Path = '.ci/comgu-413-qa/native-activity-only.ps1'; Sha = '715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449'; Bytes = 24757 }
+            @{ Path = '.ci/comgu-413-qa/native-localapi.ps1'; Sha = '5edfff66e105fb6fcff856d9023d2def10ec843e19578505198aae7fe7fcaad8'; Bytes = 54871 }
+            @{ Path = '.ci/comgu-413-qa/qa-product-localapi.ps1'; Sha = '889291f886d901de9964b420922ebe50fc3eb782eae8bfb0d0c4e978d328c745'; Bytes = 8931 }
+            @{ Path = '.ci/comgu-413-qa/qa-toolchain.ps1'; Sha = 'baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771'; Bytes = 5396 }
+            @{ Path = '.ci/comgu-413-qa/static-preflight.ps1'; Sha = 'eb311f519f5e88f2ab40c628a252f17338ac80b9802a618e1088c0441b560145'; Bytes = 5845 }
+            @{ Path = 'extras/gemini-preview/Setup-Gemini.ps1'; Sha = '54f9672f0e93f9da1afa8db807d99928b54c770b8e7e267e22607bd9b8afa50a'; Bytes = 4247 }
+            @{ Path = 'install.ps1'; Sha = '4dca44848a964e68616a9ece41be67a3d27d1261ff7e6c83c28eef419a4916f1'; Bytes = 6142 }
+          )
+          foreach ($item in $ps) { ParseExact $item.Path (ReadPinned $item.Path $item.Sha $item.Bytes) }
+          $native = ReadPinned '.ci/comgu-413-qa/gemini-native-localapi-ci.test.ts' 'a80c474ce0ae7027b48149c6e111cfc667483d34ed38858bda748483f9feb021' 22473
+          $sid = [regex]::Matches($native, '(?m)^const sidChildScript = \x60([\x20-\x5f\x61-\x7e]{1,4096})\x60;\r?$')
+          if ($sid.Count -ne 1 -or (DigestText $sid[0].Groups[1].Value) -cne 'f38ed269057865bbb89159a1b19c9604731cace54ad005c7c6044eaa0940e5f2') {
+            throw 'Nested SID proof bytes do not match'
+          }
+          ParseExact 'nested-sid-child-exact' $sid[0].Groups[1].Value
+
+          $activity = ReadPinned '.ci/comgu-413-qa/device-activity-native-qa.test.ts' '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58' 27003
+          $contained = [regex]::Matches($activity, '(?ms)^const qaWindowsNativeExitTemplate = String\.raw\x60([^\x60]{1,12000})\x60;\r?$')
+          $nodePayload = [regex]::Matches($activity, '(?ms)await fs\.writeFile\(path\.join\(dir, ''wait\.cjs''\), \x60([^\x60]{1,4096})\x60\);')
+          if ($contained.Count -ne 1 -or (DigestText $contained[0].Groups[1].Value) -cne '331d392104d46ac5209ca1d91a6cdc54c65ea8b003ac21f7308482e73cd286b4' -or
+              $nodePayload.Count -ne 1 -or (DigestText $nodePayload[0].Groups[1].Value) -cne '69300be153d409db325a1f5a82bb6da764a25c1c5bcfb961b8201d4f953cdfe5') {
+            throw 'Nested direct child or actual timeout/release fixture bytes changed'
+          }
+          $wrapper = $contained[0].Groups[1].Value
+          $shapes = @(
+            @{ Label = 'direct-child-normal-path'; Cwd = 'J0M6XHRtcFx3b3Jrc3BhY2Un'; Node = 'J0M6XHRvb2xcbm9kZS5leGUn'; Sha = 'f706e2edcae8fb4b363d7a501254ec65ff7d85ca9a54736fb5cc8ae45fc40f2a' }
+            @{ Label = 'direct-child-quoted-path'; Cwd = 'J0Q6XFFBIHBhdGhcb3duZXInJ3Mgd29yayc='; Node = 'J0M6XFByb2dyYW0gRmlsZXNcT2ZmaWNpYWwgTm9kZVxub2RlLmV4ZSc='; Sha = '482f96a7c5f38e77df05c8841d41d4ad0178baecbdac0e50590e482df323cae7' }
+          )
+          $last = $null
+          foreach ($item in $shapes) {
+            $last = ReplaceOnce $wrapper '__COMGU_QA_NATIVE_CWD_LITERAL__' (DecodeExact $item.Cwd)
+            $last = ReplaceOnce $last '__COMGU_QA_NATIVE_NODE_LITERAL__' (DecodeExact $item.Node)
+            if ($last.Contains('__COMGU_QA_NATIVE_') -or (DigestText $last) -cne $item.Sha) {
+              throw 'Runtime generated PowerShell fixture rendering is not exactly what was reviewed'
+            }
+            ParseExact $item.Label $last
+          }
+          if (!$last -or !$last.EndsWith('}',[StringComparison]::Ordinal)) { throw 'Syntax refusal control absent' }
+          ParseExact 'direct-wrapper-malformed-negative' ($last.Substring(0,$last.Length-1)) -Reject
+
+          $workflowFile = Join-Path $root '.github/workflows/comgu-v413-qualification.yml'
+          $workflow = Get-Item -LiteralPath $workflowFile -ErrorAction Stop
+          $knownBlob = $env:COMGU_QA_AST_WORKFLOW_BLOB
+          if ($workflow.PSIsContainer -or $workflow.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              $workflow.Length -lt 1 -or $workflow.Length -gt 100000 -or $knownBlob -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'Full archived workflow AST bytes missing'
+          }
+          $gotBlob = @(& git hash-object --no-filters $workflow.FullName)
+          if ($LASTEXITCODE -ne 0 -or $gotBlob.Count -ne 1 -or $gotBlob[0] -cne $knownBlob) {
+            throw 'Full workflow AST blob not exact'
+          }
+          $oldWorkflow = $utf.GetString([IO.File]::ReadAllBytes($workflow.FullName))
+          $rows = $oldWorkflow.Split([char]10)
+          $seen = 0
+          for ($i=0; $i -lt $rows.Count; $i++) {
+            if ($rows[$i] -cne '        shell: pwsh') { continue }
+            $cursor = $i + 1
+            while ($cursor -lt $rows.Count -and $rows[$cursor] -cne '        run: |') {
+              if (!$rows[$cursor].StartsWith('        ',[StringComparison]::Ordinal)) { throw 'Unmapped PowerShell workflow step' }
+              $cursor++
+            }
+            if ($cursor -ge $rows.Count) { throw 'PowerShell workflow block missing' }
+            $parts = [Collections.Generic.List[string]]::new()
+            for ($j=$cursor+1; $j -lt $rows.Count; $j++) {
+              $line = $rows[$j]
+              if ($line.StartsWith('          ',[StringComparison]::Ordinal)) { $parts.Add($line.Substring(10)) }
+              elseif ($line -ceq '') { $parts.Add('') }
+              else { break }
+            }
+            $block = ($parts -join [char]10).TrimEnd([char]10) + [char]10
+            if (!$parts.Count -or $block.Length -lt 2) { throw 'Empty PowerShell workflow block' }
+            $seen++
+            foreach ($arch in @('x64','arm64')) {
+              $expr = [string][char]36 + '{{'
+              $expanded = $block.Replace($expr + ' env.COMGU_QA_NATIVE_TARGET }}',$arch).Replace($expr + ' matrix.arch }}',$arch)
+              if ($expanded.Contains($expr)) { throw 'Unbound PowerShell workflow expression' }
+              ParseExact ("full-workflow-{0}-{1}" -f $seen,$arch) $expanded
+            }
+          }
+          if ($seen -ne 17) { throw 'PowerShell workflow block inventory mismatch' }
+          Write-Output ('COMGU DIRECT AST QUALIFIED 7.6.11 ARM64 HEAD={0} TEMPLATE_SHA={1} WRAPPERS=2 WORKFLOW_PS_BLOCKS={2} NATIVE=NO UPLOADS=NO' -f $env:GITHUB_SHA,(DigestText $wrapper),$seen)
+
 
   native-win-x64:
     if: *admitted
@@ -482,7 +676,7 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $qa 'gemini-native-localapi-ci.test.ts') -Destination 'test/gemini-native-localapi-ci.test.ts'
           & $engine -NoLogo -NoProfile -NonInteractive -File 'scripts/qa-native-localapi.ps1'
           if ($LASTEXITCODE -ne 0) { throw 'Required native LocalAPI or Activity gate failed; no package jobs may start' }
-          $activity = @('activity-15', $env:COMGU_STAGE_413_SOURCE_SHA, $env:GITHUB_SHA, $env:GITHUB_RUN_ID, $env:COMGU_QA_NATIVE_TARGET, '81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571') -join ':'
+          $activity = @('activity-15', $env:COMGU_STAGE_413_SOURCE_SHA, $env:GITHUB_SHA, $env:GITHUB_RUN_ID, $env:COMGU_QA_NATIVE_TARGET, '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58') -join ':'
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value "activity=$activity"
 
   native-win-arm64:
@@ -593,8 +787,8 @@ jobs:
         run: |
           set -euo pipefail
           prefix="activity-15:$COMGU_STAGE_413_SOURCE_SHA:$GITHUB_SHA:$GITHUB_RUN_ID"
-          test "$COMGU_QA_NATIVE_ACTIVITY_X64" = "$prefix:x64:81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571"
-          test "$COMGU_QA_NATIVE_ACTIVITY_ARM64" = "$prefix:arm64:81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571"
+          test "$COMGU_QA_NATIVE_ACTIVITY_X64" = "$prefix:x64:6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58"
+          test "$COMGU_QA_NATIVE_ACTIVITY_ARM64" = "$prefix:arm64:6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58"
           test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
           test ! -e test/device-activity-native-qa.test.ts
           test ! -e scripts/qa-activity-report.cjs

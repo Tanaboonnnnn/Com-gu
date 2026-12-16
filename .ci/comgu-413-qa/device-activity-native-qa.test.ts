@@ -129,43 +129,88 @@ function qaPowerShellLiteral(value: string): string {
   if (!value || /[\u0000-\u001f\u2018-\u201f]/.test(value)) throw new Error('Invalid fixture literal');
   return "'" + value.replaceAll("'", "''") + "'";
 }
+const qaWindowsNativeExitTemplate = String.raw`$ErrorActionPreference = 'Stop'
+try {
+  $qaWindowsRoot = __COMGU_QA_NATIVE_CWD_LITERAL__
+  if ([IO.Path]::GetFullPath([Environment]::CurrentDirectory) -ine $qaWindowsRoot -or $PWD.ProviderPath -ine $qaWindowsRoot) { exit 5 }
+  $qaShellPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-shell-entered.txt')
+  $qaShellMarker = [IO.File]::Open($qaShellPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  try {
+    $qaMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-shell-entered')
+    $qaShellMarker.Write($qaMark, 0, $qaMark.Length)
+  } finally { $qaShellMarker.Dispose() }
+  $qaPinnedExecutable = __COMGU_QA_NATIVE_NODE_LITERAL__
+  $qaPinnedEntry = [IO.Path]::Combine($qaWindowsRoot, 'wait.cjs')
+  if (![IO.File]::Exists($qaPinnedExecutable) -or ![IO.File]::Exists($qaPinnedEntry)) { exit 8 }
+  $qaStart = [System.Diagnostics.ProcessStartInfo]::new($qaPinnedExecutable)
+  $qaStart.WorkingDirectory = $qaWindowsRoot
+  $qaStart.UseShellExecute = $false
+  $qaStart.CreateNoWindow = $true
+  $qaStart.RedirectStandardOutput = $true
+  $qaStart.RedirectStandardError = $true
+  $qaStart.ArgumentList.Add($qaPinnedEntry)
+  $qaStart.ArgumentList.Add('testArgNotForActivity')
+  $qaChild = [System.Diagnostics.Process]::new()
+  $qaChild.StartInfo = $qaStart
+  $qaStarted = $false
+  $qaCaptured = $false
+  $qaNativeExit = $null
+  $qaOutput = ''
+  try {
+    $qaStarted = $qaChild.Start()
+    if ($qaStarted) {
+      $qaOutBuf = [char[]]::new(257)
+      $qaErrBuf = [char[]]::new(257)
+      $qaOutRead = $qaChild.StandardOutput.ReadBlockAsync($qaOutBuf, 0, $qaOutBuf.Length)
+      $qaErrRead = $qaChild.StandardError.ReadBlockAsync($qaErrBuf, 0, $qaErrBuf.Length)
+      if ($qaChild.WaitForExit(16000) -and $qaOutRead.Wait(1200) -and $qaErrRead.Wait(1200)) {
+        $qaNativeExit = $qaChild.ExitCode
+        if ($qaOutRead.Result -lt $qaOutBuf.Length -and $qaErrRead.Result -eq 0) {
+          $qaOutput = [string]::new($qaOutBuf, 0, $qaOutRead.Result)
+          $qaCaptured = $true
+        }
+      }
+    }
+  } finally {
+    try {
+      if ($qaStarted -and !$qaChild.HasExited) {
+        try { $qaChild.Kill() } catch { if (!$qaChild.HasExited) { throw } }
+        if (!$qaChild.WaitForExit(2200)) { throw 'Fixture child cleanup did not complete' }
+      }
+    } finally { $qaChild.Dispose() }
+  }
+  if (!$qaCaptured -or $qaNativeExit -isnot [int]) { exit 6 }
+  if ($qaNativeExit -eq 4) {
+    if ($qaOutput -cne 'testOutputNotForActivity') { exit 7 }
+    [Console]::Out.Write('testOutputNotForActivity')
+  } elseif ($qaOutput -cne '') { exit 7 }
+  $qaReturnKind = switch -Exact ($qaNativeExit) { 0 { 'zero' } 1 { 'one' } 3 { 'three' } 4 { 'four' } 5 { 'five' } 6 { 'six' } 7 { 'seven' } 8 { 'eight' } default { 'other' } }
+  $qaReturnPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-native-return.txt')
+  $qaReturnMarker = [IO.File]::Open($qaReturnPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  try {
+    $qaReturnMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-native-' + $qaReturnKind)
+    $qaReturnMarker.Write($qaReturnMark, 0, $qaReturnMark.Length)
+  } finally { $qaReturnMarker.Dispose() }
+  exit $qaNativeExit
+} catch { exit 7 }`;
+
+function qaOrdinalOnce(source: string, token: string, literal: string): string {
+  const split = source.split(token);
+  if (split.length !== 2) throw new Error('Expected exactly one fixture literal placeholder');
+  return split.join(literal);
+}
 function qaGuardedNativeInvocation(bin: string, root: string): string {
   if (!/^[A-Za-z]:\\/.test(bin) || !/(?:^|\\)node\.exe$/i.test(bin) || !/^[A-Za-z]:\\[^\\]/.test(root)) {
     throw new Error('Expected verified native fixture paths');
   }
-  const e = qaPowerShellLiteral(bin), d = qaPowerShellLiteral(root);
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    // Preserve the actual child 4 instead of converting it to a throw.
-    "$PSNativeCommandUseErrorActionPreference = $false",
-    "try {",
-    "  $qaWindowsRoot = " + d,
-    "  if ([IO.Path]::GetFullPath([Environment]::CurrentDirectory) -ine $qaWindowsRoot -or $PWD.ProviderPath -ine $qaWindowsRoot) { exit 5 }",
-    "  $qaShellPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-shell-entered.txt')",
-    "  $qaShellMarker = [IO.File]::Open($qaShellPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)",
-    "  try {",
-    "    $qaMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-shell-entered')",
-    "    $qaShellMarker.Write($qaMark, 0, $qaMark.Length)",
-    "  } finally { $qaShellMarker.Dispose() }",
-    "  $qaPinnedExecutable = " + e,
-    "  $qaPinnedEntry = [IO.Path]::Combine($qaWindowsRoot, 'wait.cjs')",
-    "  if (![IO.File]::Exists($qaPinnedExecutable) -or ![IO.File]::Exists($qaPinnedEntry)) { exit 8 }",
-    // An absent native exit used to silently become exit 0 with exit $null.
-    "  $global:LASTEXITCODE = 125",
-    "  & $qaPinnedExecutable $qaPinnedEntry 'testArgNotForActivity'",
-    "  $qaNativeExit = $LASTEXITCODE",
-    "  if ($qaNativeExit -isnot [int] -or $qaNativeExit -eq 125) { exit 6 }",
-    "  $qaReturnKind = switch -Exact ($qaNativeExit) { 0 { 'zero' } 1 { 'one' } 3 { 'three' } 4 { 'four' } 5 { 'five' } 6 { 'six' } 7 { 'seven' } 8 { 'eight' } default { 'other' } }",
-    "  $qaReturnPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-native-return.txt')",
-    "  $qaReturnMarker = [IO.File]::Open($qaReturnPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)",
-    "  try {",
-    "    $qaReturnMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-native-' + $qaReturnKind)",
-    "    $qaReturnMarker.Write($qaReturnMark, 0, $qaReturnMark.Length)",
-    "  } finally { $qaReturnMarker.Dispose() }",
-    "  exit $qaNativeExit",
-    "} catch { exit 7 }"
-  ].join('\n');
+  // Keep the real approved shell launch and workspace; read the pinned test
+  // child's own native process exit rather than ambient PowerShell state.
+  return qaOrdinalOnce(
+    qaOrdinalOnce(qaWindowsNativeExitTemplate, '__COMGU_QA_NATIVE_CWD_LITERAL__', qaPowerShellLiteral(root)),
+    '__COMGU_QA_NATIVE_NODE_LITERAL__', qaPowerShellLiteral(bin)
+  );
 }
+
 function samePinnedNode(first: string, running: string): boolean {
   const normalized = (s: string) => s.replaceAll('/', '\\').toLowerCase();
   return /^[A-Za-z]:\\/.test(first) && !/[\u0000-\u001f]/.test(first) &&

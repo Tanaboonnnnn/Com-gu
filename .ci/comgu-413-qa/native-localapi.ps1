@@ -410,9 +410,9 @@ if ($Standard) {
       if ($origInfo.PSIsContainer -or $copyInfo.PSIsContainer -or
           $origInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
           $copyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 25236 -or (Test-Path -LiteralPath $report) -or
+          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 27003 -or (Test-Path -LiteralPath $report) -or
           (Get-FileHash -LiteralPath $activityOriginal -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7' -or
-          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '81365d77b80fe7e32ce6dbe95f4411ea08fe17082945737975f8e405e8539571') {
+          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58') {
         throw 'Native QA Activity file identity changed'
       }
     } catch {
@@ -556,9 +556,9 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-parser-verified-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-direct-native-exit-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne '18c8992605b44cfad168eca46fad66d685419ddc' -or
+  if ($priorQA -cne '49e4abfa4207950028f5be32d2ae8acdf03bd265' -or
       $base -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -590,6 +590,7 @@ try {
   $lastCompletionQA = $env:COMGU_STAGE_413_LAST_COMPLETION_QA_SHA
   $failedFullQA = $env:COMGU_STAGE_413_LAST_ACTIVITY_FULL_QA_SHA
   $frozenSource = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
+  $lastProvenParser = '18c8992605b44cfad168eca46fad66d685419ddc'
   $parserOnlyBase = '3ea86f9d093aa2c38f80894f92a87164b867abbc'
   $formerLinkQA = 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
   $rendererQualificationPrior = '386f98c3574618181ba3c165deae20e6dda47890'
@@ -598,7 +599,8 @@ try {
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $parserOnlyBase; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $lastProvenParser; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $lastProvenParser; Parents = $parserOnlyBase; Tree = $env:COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE }
     @{ Ref = $parserOnlyBase; Parents = $formerLinkQA; Tree = $env:COMGU_STAGE_413_PARSER_BASE_QA_TREE }
     @{ Ref = $formerLinkQA; Parents = ($rendererQualificationPrior + ' ' + $base); Tree = $env:COMGU_STAGE_413_LINK_PRIOR_QA_TREE }
     @{ Ref = $rendererQualificationPrior; Parents = $sealed1; Tree = $env:COMGU_STAGE_413_RENDERER_PRIOR_QA_TREE }
