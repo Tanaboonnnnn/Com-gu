@@ -556,15 +556,20 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
+  $packagePredecessor = $env:COMGU_STAGE_413_PACKAGE_PREDECESSOR_SHA
+  $expectedProduct = $env:COMGU_STAGE_413_REVIEWED_PRODUCT_SHA
   $firstArmAB = $env:COMGU_STAGE_413_FIRST_ARM_AB_SHA
   $lastFullQA = $env:COMGU_STAGE_413_LAST_FULL_QA_SHA
   $canonicalPriorQA = $env:COMGU_STAGE_413_CANONICAL_PRIOR_QA_SHA
   $canonicalProduct = $env:COMGU_STAGE_413_CANONICAL_PRODUCT_SHA
   $archiveQA = $env:COMGU_STAGE_413_ARCHIVE_PRIOR_QA_SHA
   $archiveProduct = $env:COMGU_STAGE_413_ARCHIVE_PRODUCT_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-guarded-inbox-and-exec-fixture-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-windows-x64-zrok-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886' -or
+  if ($priorQA -cne '3b8ba1e9e6995bd076ef9a343302c9813a304ab8' -or
+      $packagePredecessor -cne '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886' -or
+      $env:COMGU_STAGE_413_PACKAGE_PREDECESSOR_TREE -cne 'd7086d2773694622be70d76546d5b9908a200f82' -or
+      $expectedProduct -cne 'cf6afe780dc0219a19cb134637aa5637022311ae' -or $base -cne $expectedProduct -or
       $firstArmAB -cne 'fc6b32039990ca1d7752f5d2208f96575b3d97d1' -or
       $env:COMGU_STAGE_413_FIRST_ARM_AB_TREE -cne 'cfaff818eb46c324a2a81850c8c043f667fed3d7' -or
       $lastFullQA -cne 'ee5e52a748c76d41b2da8100dcc6befc0c9415e3' -or
@@ -583,23 +588,22 @@ try {
       $env:COMGU_STAGE_413_SOURCE_TREE -cne 'f43bd6a44b4acfe63e380203a193ce58bef3758f' -or
       $env:COMGU_STAGE_413_LAST_STOCK_QA_SHA -cne '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' -or
       $env:COMGU_STAGE_413_LAST_STOCK_QA_TREE -cne 'd3c06b549f98db31e459706e1b8c94c4d3c7215d' -or
-      $env:COMGU_STAGE_413_PRIOR_QA_TREE -cne 'd7086d2773694622be70d76546d5b9908a200f82' -or
+      $env:COMGU_STAGE_413_PRIOR_QA_TREE -cne '22342adf078754828c5656b5beb8f036e9069533' -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
   }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-  $eventCommits = @($e.commits | ForEach-Object { $_.id } | Sort-Object -CaseSensitive)
-  $expectedCommits = @(@($base, $env:GITHUB_SHA) | Sort-Object -CaseSensitive)
+  $eventCommits = @($e.commits | ForEach-Object { $_.id })
   if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $eventCommits.Count -ne 2 -or ($eventCommits -join ' ') -cne ($expectedCommits -join ' ') -or
+      $eventCommits.Count -ne 1 -or $eventCommits[0] -cne $env:GITHUB_SHA -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
     throw 'Expected the one reviewed same-branch recovery push'
   }
   $parentsAtHead = @(& git show -s --format=%P $env:GITHUB_SHA)
-  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne ($priorQA + ' ' + $base)) {
-    throw 'Expected exact ordered QA and fixture-only product parents'
+  if ($LASTEXITCODE -ne 0 -or $parentsAtHead.Count -ne 1 -or $parentsAtHead[0] -cne $priorQA) {
+    throw 'Expected the exact sole QA predecessor'
   }
   $diagnosedPrior = $env:COMGU_STAGE_413_DIAGNOSED_SHA
   $formerSource = $env:COMGU_STAGE_413_BASE_PRODUCT_SHA
@@ -626,7 +630,8 @@ try {
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $firstArmAB; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = ($packagePredecessor + ' ' + $base); Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $packagePredecessor; Parents = $firstArmAB; Tree = $env:COMGU_STAGE_413_PACKAGE_PREDECESSOR_TREE }
     @{ Ref = $firstArmAB; Parents = $lastFullQA; Tree = $env:COMGU_STAGE_413_FIRST_ARM_AB_TREE }
     @{ Ref = $lastFullQA; Parents = ($canonicalPriorQA + ' ' + $canonicalProduct); Tree = $env:COMGU_STAGE_413_LAST_FULL_QA_TREE }
     @{ Ref = $canonicalPriorQA; Parents = ($archiveQA + ' ' + $archiveProduct); Tree = $env:COMGU_STAGE_413_CANONICAL_PRIOR_QA_TREE }

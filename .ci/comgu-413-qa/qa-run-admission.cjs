@@ -7,8 +7,9 @@ const actorId = '160036858';
 const workflowId = 455543379;
 const branch = 'candidate/gemini-activity-v4.1.3-qa';
 const originalHead = 'f1707949a2600c38c7bf91cec9fdd80370ab0ffc';
-const expectedPrior = '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886';
-const expectedPriorTree = 'd7086d2773694622be70d76546d5b9908a200f82';
+const expectedPrior = '3b8ba1e9e6995bd076ef9a343302c9813a304ab8';
+const expectedPriorTree = '22342adf078754828c5656b5beb8f036e9069533';
+const reviewedProduct = 'cf6afe780dc0219a19cb134637aa5637022311ae';
 const exactCanonicalProduct = '866b7f6e4de71c28de06db6250a5d15104191713';
 const exactCanonicalTree = '293115a9f3c1c4a239bfda262239b66125fd35fc';
 const exactArchiveProduct = 'a0ea71b86dd6aad0aa452f7822404b1b9d3dc814';
@@ -20,25 +21,25 @@ const frozenProduct = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9';
 const shaPattern = /^[a-f0-9]{40}$/;
 const live = new Set(['requested', 'waiting', 'queued', 'pending', 'in_progress']);
 const caps = Object.freeze({
-  'package-windows-x64': 175_000_000, 'package-windows-arm64': 162_000_000,
+  'package-windows-x64': 175_000_000,
   'package-linux-x64': 350_000_000, 'package-linux-arm64': 330_000_000,
   'package-macos-arm64': 360_000_000,
-  'cli-package-windows-x64': 62_000_000, 'cli-package-windows-arm64': 62_000_000,
+  'cli-package-windows-x64': 62_000_000,
   'cli-package-linux-x64': 62_000_000, 'cli-package-linux-arm64': 62_000_000,
 });
 const files = Object.freeze([
-  'ComGu-Setup-x64.exe', 'ComGu-Setup-arm64.exe', 'ComGu-macOS-arm64.dmg',
+  'ComGu-Setup-x64.exe', 'ComGu-macOS-arm64.dmg',
   'ComGu-macOS-arm64.zip', 'ComGu-Linux-x64.AppImage', 'ComGu-Linux-x64.deb',
   'ComGu-Linux-arm64.AppImage', 'ComGu-Linux-arm64.deb', 'ComGu-CLI-windows-x64.zip',
-  'ComGu-CLI-windows-arm64.zip', 'ComGu-CLI-linux-x64.tar.gz', 'ComGu-CLI-linux-arm64.tar.gz',
+  'ComGu-CLI-linux-x64.tar.gz', 'ComGu-CLI-linux-arm64.tar.gz',
   'install.sh', 'install.ps1',
 ]);
-const holdCap = 1_625_000_000;
+const holdCap = 1_401_000_000;
 const dayMs = 86_400_000;
 const originalSingleRunCap = 3_300_000_000;
 
 function environment(env) {
-  if (!shaPattern.test(env.GITHUB_SHA || '') || env.GITHUB_SHA === originalHead ||
+  if (!shaPattern.test(env.GITHUB_SHA || '') || [originalHead, expectedPrior, reviewedProduct].includes(env.GITHUB_SHA) ||
       !/^[1-9][0-9]{0,17}$/.test(env.GITHUB_RUN_ID || '') ||
       env.GITHUB_REF !== 'refs/heads/' + branch || env.GITHUB_REPOSITORY !== repository ||
       env.GITHUB_REPOSITORY_ID !== repositoryId || env.GITHUB_ACTOR_ID !== actorId ||
@@ -50,8 +51,7 @@ function environment(env) {
       env.COMGU_STAGE_413_ARCHIVE_PRODUCT_TREE !== exactArchiveTree || env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
       env.COMGU_STAGE_413_BASE_PRODUCT_SHA !== baseProduct || env.COMGU_STAGE_413_RENDERER_PRODUCT_SHA !== exactRendererProduct ||
       env.COMGU_STAGE_413_RENDERER_PRODUCT_TREE !== 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' ||
-      !shaPattern.test(env.COMGU_STAGE_413_SOURCE_SHA || '') ||
-      [env.GITHUB_SHA, originalHead, exactCanonicalProduct, exactArchiveProduct, exactRendererProduct, baseProduct, frozenProduct].includes(env.COMGU_STAGE_413_SOURCE_SHA) ||
+      env.COMGU_STAGE_413_REVIEWED_PRODUCT_SHA !== reviewedProduct || env.COMGU_STAGE_413_SOURCE_SHA !== reviewedProduct ||
       env.COMGU_STAGE_413_FROZEN_PRODUCT_SHA !== frozenProduct || env.COMGU_STAGE_413_SOURCE_TREE !== productTree) {
     throw Error('unexpected-run-context');
   }
@@ -87,7 +87,7 @@ function evaluate(context, expectedRef, old, current) {
 function inspectArchives(c, payload, now) {
   if (Object.values(caps).reduce((p, n) => p + n, 0) !== holdCap ||
       holdCap + originalSingleRunCap > 4_930_000_000 ||
-      payload?.total_count !== 9 || !Array.isArray(payload.artifacts) || payload.artifacts.length !== 9) {
+      payload?.total_count !== 7 || !Array.isArray(payload.artifacts) || payload.artifacts.length !== 7) {
     throw Error('archive-inventory-invalid');
   }
   const seenNames = new Set(), seenIds = new Set();
@@ -105,7 +105,7 @@ function inspectArchives(c, payload, now) {
     return { name: a.name, id: a.id, bytes: a.size_in_bytes, digest: a.digest, expires: a.expires_at };
   }).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const bytes = out.reduce((sum, a) => sum + a.bytes, 0);
-  if (bytes > holdCap || seenNames.size !== 9 || seenIds.size !== 9) throw Error('archive-inventory-invalid');
+  if (bytes > holdCap || seenNames.size !== 7 || seenIds.size !== 7) throw Error('archive-inventory-invalid');
   return { bytes, slots: out };
 }
 
@@ -246,9 +246,14 @@ async function getArtifactInventoryForReceipt(context, token) {
 }
 
 function stagingJobAllowed(job, env) {
-  if (job === 'package' || job === 'cli-package') return true;
+  const slot = env.COMGU_QA_RELEASE_SLOT;
+  if (job === 'package') return slot === 'package-windows-x64' && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'X64';
+  if (job === 'cli-package') {
+    return (slot === 'cli-package-windows-x64' && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'X64') ||
+      (slot === 'cli-package-linux-x64' && env.RUNNER_OS === 'Linux' && env.RUNNER_ARCH === 'X64') ||
+      (slot === 'cli-package-linux-arm64' && env.RUNNER_OS === 'Linux' && env.RUNNER_ARCH === 'ARM64');
+  }
   if (job !== 'package-other') return false;
-  const slot = env.COMGU_QA_DESKTOP_SLOT;
   return (slot === 'package-macos-arm64' && env.RUNNER_OS === 'macOS' && env.RUNNER_ARCH === 'ARM64') ||
     (slot === 'package-linux-x64' && env.RUNNER_OS === 'Linux' && env.RUNNER_ARCH === 'X64') ||
     (slot === 'package-linux-arm64' && env.RUNNER_OS === 'Linux' && env.RUNNER_ARCH === 'ARM64');
@@ -290,7 +295,7 @@ async function main() {
     record.bytes = file.size;
   }
   const windows = {};
-  for (const arch of ['x64', 'arm64']) {
+  for (const arch of ['x64']) {
     const name = 'ComGu-Setup-' + arch + '.exe', expected = manifest.find(m => m.name === name).sha256;
     const contents = await readFile('release/comgu-verified-windows-' + arch + '.sha256', 'utf8');
     const helper = process.env['COMGU_QA_ASSEMBLE_HELPER_' + arch.toUpperCase()] ?? '';

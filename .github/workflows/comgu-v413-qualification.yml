@@ -1,6 +1,6 @@
 name: ComGu 4.1.3 qualification
 
-# One first-attempt full QA after the ARM64 A/B: same package tests and gated archive staging.
+# One first-attempt v4.1.3 QA for Windows x64 and the unchanged macOS/Linux targets.
 # No releases, long-lived credentials, user files, or deployments. Step-only scoped GitHub reads.
 on:
   push:
@@ -11,8 +11,11 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886'
-  COMGU_STAGE_413_PRIOR_QA_TREE: 'd7086d2773694622be70d76546d5b9908a200f82'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '3b8ba1e9e6995bd076ef9a343302c9813a304ab8'
+  COMGU_STAGE_413_PRIOR_QA_TREE: '22342adf078754828c5656b5beb8f036e9069533'
+  COMGU_STAGE_413_PACKAGE_PREDECESSOR_SHA: '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886'
+  COMGU_STAGE_413_PACKAGE_PREDECESSOR_TREE: 'd7086d2773694622be70d76546d5b9908a200f82'
+  COMGU_STAGE_413_REVIEWED_PRODUCT_SHA: 'cf6afe780dc0219a19cb134637aa5637022311ae'
   COMGU_STAGE_413_FIRST_ARM_AB_SHA: 'fc6b32039990ca1d7752f5d2208f96575b3d97d1'
   COMGU_STAGE_413_FIRST_ARM_AB_TREE: 'cfaff818eb46c324a2a81850c8c043f667fed3d7'
   COMGU_STAGE_413_LAST_FULL_QA_SHA: 'ee5e52a748c76d41b2da8100dcc6befc0c9415e3'
@@ -79,7 +82,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'f43bd6a44b4acfe63e380203a193ce58bef3758f'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-guarded-inbox-and-exec-fixture-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-windows-x64-zrok-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -94,13 +97,13 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886' &&
+      github.event.before == '3b8ba1e9e6995bd076ef9a343302c9813a304ab8' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id != '' && github.event.commits[1].id != '' && !github.event.commits[2] &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-guarded-inbox-and-exec-fixture-once]')
-    needs: [official-arm64-ast]
+      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-windows-x64-zrok-once]')
+    needs: [official-x64-ast]
     name: Static Windows preflight (type-check, parse and cross-compile)
     runs-on: windows-2025
     timeout-minutes: 30
@@ -122,6 +125,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           previous="$COMGU_STAGE_413_PRIOR_QA_SHA"
+          package_predecessor="$COMGU_STAGE_413_PACKAGE_PREDECESSOR_SHA"
+          product="$COMGU_STAGE_413_REVIEWED_PRODUCT_SHA"
+          test "$previous" = '3b8ba1e9e6995bd076ef9a343302c9813a304ab8'
+          test "$package_predecessor" = '97e547ff6ea199dd45a5c7a12ee8f84c91dfe886'
+          test "$product" = 'cf6afe780dc0219a19cb134637aa5637022311ae'
           first_arm_ab="$COMGU_STAGE_413_FIRST_ARM_AB_SHA"
           last_full="$COMGU_STAGE_413_LAST_FULL_QA_SHA"
           canonical_qa="$COMGU_STAGE_413_CANONICAL_PRIOR_QA_SHA"
@@ -140,8 +148,7 @@ jobs:
           test "$archive" = 'a0ea71b86dd6aad0aa452f7822404b1b9d3dc814'
           test "$renderer" = 'bdba5b5a096977b41fded27acad87a335eac5295'
           test "$placement" = '386f98c3574618181ba3c165deae20e6dda47890'
-          read -r first product extra <<< "$(git show -s --format=%P HEAD)"
-          [[ "$first" = "$previous" && "$product" =~ ^[0-9a-f]{40}$ && -z "$extra" && "$product" != "$canonical_product" && "$product" != "$archive" && "$product" != "$renderer" && "$product" != "$frozen" ]]
+          test "$(git show -s --format=%P HEAD)" = "$previous"
           prove_pin() {
             local ref="$1" parents="$2" tree="$3"
             [[ "$ref" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
@@ -158,7 +165,8 @@ jobs:
           test "$last_direct" = '49e4abfa4207950028f5be32d2ae8acdf03bd265'
           last_stock="$COMGU_STAGE_413_LAST_STOCK_QA_SHA"
           test "$last_stock" = '99ad9165bd51ae8e52b12c6338ea8d9a834321e8'
-          prove_pin "$previous" "$first_arm_ab" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$previous" "$package_predecessor $product" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$package_predecessor" "$first_arm_ab" "$COMGU_STAGE_413_PACKAGE_PREDECESSOR_TREE"
           prove_pin "$first_arm_ab" "$last_full" "$COMGU_STAGE_413_FIRST_ARM_AB_TREE"
           prove_pin "$last_full" "$canonical_qa $canonical_product" "$COMGU_STAGE_413_LAST_FULL_QA_TREE"
           prove_pin "$canonical_qa" "$archive_qa $archive" "$COMGU_STAGE_413_CANONICAL_PRIOR_QA_TREE"
@@ -200,7 +208,7 @@ jobs:
             bash_event="$(cygpath -w "$GITHUB_EVENT_PATH")"
           fi
           test -d "$bash_temp"
-          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const p=process.argv[2],prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; const commits=e.commits?.map(x=>x.id).sort(); if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||JSON.stringify(commits)!==JSON.stringify([p,head].sort()))throw Error("Exact reviewed push projection not admitted")' "$bash_event" "$product"
+          node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const prev=process.env.COMGU_STAGE_413_PRIOR_QA_SHA,head=process.env.GITHUB_SHA; if(e.before!==prev||e.after!==head||e.head_commit?.id!==head||e.ref!==process.env.GITHUB_REF||e.forced!==false||e.created!==false||e.deleted!==false||e.repository?.id!==1350683466||e.sender?.id!==160036858||!e.head_commit.message.endsWith(process.env.COMGU_STAGE_413_MARKER)||!Array.isArray(e.commits)||e.commits.length!==1||e.commits[0]?.id!==head)throw Error("Exact reviewed push projection not admitted")' "$bash_event"
           LC_ALL=C git diff --no-renames --name-status "$frozen" "$renderer" > "$bash_temp/comgu-v413-renderer-exact-delta"
           cat > "$bash_temp/comgu-v413-renderer-allowed-delta" <<'EOF'
           M	src/renderer/device-activity.ts
@@ -246,12 +254,9 @@ jobs:
           LC_ALL=C git diff --no-renames --name-status "$previous" HEAD -- .ci .github > "$bash_temp/comgu-v413-actual-prior-qa-delta"
           cat > "$bash_temp/comgu-v413-expected-prior-qa-delta" <<'EOF'
           M	.ci/comgu-413-qa/native-localapi.ps1
-          A	.ci/comgu-413-qa/qa-arm-inbox-probe.ps1
-          A	.ci/comgu-413-qa/qa-arm-inbox-ready.cjs
-          D	.ci/comgu-413-qa/qa-arm-package-ab.cjs
-          M	.ci/comgu-413-qa/qa-product-localapi.ps1
+          M	.ci/comgu-413-qa/package-budget.mjs
+          A	.ci/comgu-413-qa/qa-packaged-zrok-launch.cjs
           M	.ci/comgu-413-qa/qa-run-admission.cjs
-          M	.ci/comgu-413-qa/static-preflight.ps1
           M	.github/workflows/comgu-v413-qualification.yml
           EOF
           git diff --no-index --exit-code -- "$bash_temp/comgu-v413-expected-prior-qa-delta" "$bash_temp/comgu-v413-actual-prior-qa-delta"
@@ -270,6 +275,7 @@ jobs:
           A	.ci/comgu-413-qa/qa-arm-inbox-ready.cjs
           A	.ci/comgu-413-qa/qa-localapi-binding.mjs
           A	.ci/comgu-413-qa/qa-native-launch.cjs
+          A	.ci/comgu-413-qa/qa-packaged-zrok-launch.cjs
           A	.ci/comgu-413-qa/qa-product-localapi.ps1
           A	.ci/comgu-413-qa/qa-run-admission.cjs
           A	.ci/comgu-413-qa/qa-stage-localapi-electron.mjs
@@ -294,16 +300,17 @@ jobs:
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
           6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58  .ci/comgu-413-qa/device-activity-native-qa.test.ts
           715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449  .ci/comgu-413-qa/native-activity-only.ps1
-          04da3c91693363e5ed1c49fb33c8018d71fc608e3e928fb5b0a253001982e34f  .ci/comgu-413-qa/native-localapi.ps1
+          cde24bce684a1f03128b3299247ce24e0f62c2e33f74bc5c1e175b6ec6dab71b  .ci/comgu-413-qa/native-localapi.ps1
           237edf982ef97bb614e6785d810290ce96eac57b17de05b9d813ae61f5341ca7  .ci/comgu-413-qa/native-login.mjs
-          d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
+          52c58628ce76e41175975dcf853fe52ff3b5e2b26218a1761ee40b4533a43a5d  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
+          11f1eecf4a3c935fe747b971daffc40a1a4cfd6472f307f429cdcef0b53ff8dd  .ci/comgu-413-qa/qa-packaged-zrok-launch.cjs
           ab353cc7a6a2a7f0096b66b35f4d7403def3e756469099eaf3cd7e8d49956ad4  .ci/comgu-413-qa/qa-activity-report.cjs
           ccfe1296a06ac91589956534b7a231ec2eb8d03576dc1276e8a3da4c447a378b  .ci/comgu-413-qa/qa-arm-inbox-probe.ps1
           7fdde2113d5b9d6cda4634e468510892f493cf576601878a47161ec4eca9bd91  .ci/comgu-413-qa/qa-arm-inbox-ready.cjs
           a4ad1c5adc47ce16fa19c4d68e1cc0fb95b29756ca6d8a876ede66e66a4ec894  .ci/comgu-413-qa/qa-localapi-binding.mjs
           9409423a6aee62d265cc50089aac71a5381e26b270953a4e03f183ac0a81896e  .ci/comgu-413-qa/qa-product-localapi.ps1
-          09f01fafaea6d7efebc02e933f245e835b7ca84ac52814e48ef1719ee6f23a9d  .ci/comgu-413-qa/qa-run-admission.cjs
+          0da552ac97c111d872112fbad09473839f4d48cc5bd8fa86cbc670ae99b7060b  .ci/comgu-413-qa/qa-run-admission.cjs
           2b7f3712a9743f646fe866edba946b47ec1cf90167de90223016dfe1ac7f63d8  .ci/comgu-413-qa/qa-native-launch.cjs
           149e30ee122cf8b87126ad7458fbe427bdb5f38e77e22d10c604bff47bc5820d  .ci/comgu-413-qa/qa-stage-localapi-electron.mjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
@@ -322,7 +329,7 @@ jobs:
           fi
           case "$GITHUB_JOB" in
             static-preflight) COMGU_STAGE_413_SOURCE_SHA="$product" node "$admission" initial ;;
-            native-win-x64|native-win-arm64) COMGU_STAGE_413_SOURCE_SHA="$product" node "$admission" checkpoint ;;
+            native-win-x64) COMGU_STAGE_413_SOURCE_SHA="$product" node "$admission" checkpoint ;;
           esac
           printf 'COMGU_QA_ADMISSION_JS=%s\n' "$admission" >> "$GITHUB_ENV"
           git checkout --detach "$product"
@@ -464,10 +471,10 @@ jobs:
           & $engine -NoLogo -NoProfile -NonInteractive -File (Join-Path $qa 'qa-product-localapi.ps1') -Mode Static -Arch x64
           if ($LASTEXITCODE -ne 0) { throw 'Exact helper stage did not pass; no native or installer actions allowed' }
 
-  official-arm64-ast:
+  official-x64-ast:
     if: *admitted
-    name: Official ARM64 PowerShell 7.6.10 or 7.6.11 AST preflight only
-    runs-on: windows-11-arm
+    name: Official X64 PowerShell 7.6.10 or 7.6.11 AST preflight only
+    runs-on: windows-2025
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -499,8 +506,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'ARM64' -or
-              $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_JOB -cne 'official-arm64-ast' -or
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_JOB -cne 'official-x64-ast' -or
               $env:COMGU_STAGE_413_SOURCE_SHA -cnotmatch '^[a-f0-9]{40}$' -or
               $env:COMGU_STAGE_413_RENDERER_PRODUCT_SHA -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or
               $env:COMGU_STAGE_413_RENDERER_PRODUCT_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db' -or
@@ -514,8 +521,8 @@ jobs:
               [Environment]::ProcessPath -ine $engine -or $engineInfo.FullName -ine $engine -or
               $PSVersionTable.PSEdition -cne 'Core' -or $version.Major -ne 7 -or $version.Minor -ne 6 -or
               $exactVersion -cnotin $approved -or
-              [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant() -cne 'ARM64') {
-            throw 'No approved physical hosted PowerShell Core ARM64 patch (7.6.10 or 7.6.11); no alternate parser'
+              [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant() -cne 'X64') {
+            throw 'No approved physical hosted PowerShell Core X64 patch (7.6.10 or 7.6.11); no alternate parser'
           }
           $assembly = [System.Management.Automation.Language.Parser].Assembly.Location
           $expectedAssembly = Join-Path $engineInfo.DirectoryName 'System.Management.Automation.dll'
@@ -528,7 +535,7 @@ jobs:
           if ($engineSha -cnotmatch '^[a-f0-9]{64}$' -or $assemblySha -cnotmatch '^[a-f0-9]{64}$') {
             throw 'Missing PowerShell interpreter or in-process parser identity'
           }
-          Write-Output ('PARSER ENGINE {0} ARM64 SHA256 {1} ASSEMBLY SHA256 {2}' -f $exactVersion,$engineSha,$assemblySha)
+          Write-Output ('PARSER ENGINE {0} X64 SHA256 {1} ASSEMBLY SHA256 {2}' -f $exactVersion,$engineSha,$assemblySha)
           $root = Join-Path $env:RUNNER_TEMP 'comgu-v413-direct-ast'
           $utf = [Text.UTF8Encoding]::new($false,$true)
           function DigestBytes([byte[]]$Data) {
@@ -584,7 +591,7 @@ jobs:
           $ps = @(
             @{ Path = '.ci/comgu-413-qa/module-graph-probe.ps1'; Sha = '7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a'; Bytes = 11299 }
             @{ Path = '.ci/comgu-413-qa/native-activity-only.ps1'; Sha = '715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449'; Bytes = 24757 }
-            @{ Path = '.ci/comgu-413-qa/native-localapi.ps1'; Sha = '04da3c91693363e5ed1c49fb33c8018d71fc608e3e928fb5b0a253001982e34f'; Bytes = 58228 }
+            @{ Path = '.ci/comgu-413-qa/native-localapi.ps1'; Sha = 'cde24bce684a1f03128b3299247ce24e0f62c2e33f74bc5c1e175b6ec6dab71b'; Bytes = 58605 }
             @{ Path = '.ci/comgu-413-qa/qa-arm-inbox-probe.ps1'; Sha = 'ccfe1296a06ac91589956534b7a231ec2eb8d03576dc1276e8a3da4c447a378b'; Bytes = 553 }
             @{ Path = '.ci/comgu-413-qa/qa-product-localapi.ps1'; Sha = '9409423a6aee62d265cc50089aac71a5381e26b270953a4e03f183ac0a81896e'; Bytes = 8931 }
             @{ Path = '.ci/comgu-413-qa/qa-toolchain.ps1'; Sha = 'baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771'; Bytes = 5396 }
@@ -677,7 +684,7 @@ jobs:
             }
           }
           if ($seen -ne 17) { throw 'PowerShell workflow block inventory mismatch' }
-          Write-Output ('COMGU DIRECT AST QUALIFIED PS={0} ARM64 HEAD={1} TEMPLATE_SHA={2} WRAPPERS=2 WORKFLOW_PS_BLOCKS={3} NATIVE=NO UPLOADS=NO' -f $exactVersion,$env:GITHUB_SHA,(DigestText $wrapper),$seen)
+          Write-Output ('COMGU DIRECT AST QUALIFIED PS={0} X64 HEAD={1} TEMPLATE_SHA={2} WRAPPERS=2 WORKFLOW_PS_BLOCKS={3} NATIVE=NO UPLOADS=NO' -f $exactVersion,$env:GITHUB_SHA,(DigestText $wrapper),$seen)
 
 
   native-win-x64:
@@ -696,7 +703,7 @@ jobs:
       COMGU_QA_STATIC_PIN_X64: ${{ needs['static-preflight'].outputs.pin_x64 }}
       COMGU_QA_STATIC_HELPER_ARM64: ${{ needs['static-preflight'].outputs.helper_arm64 }}
       COMGU_QA_STATIC_PIN_ARM64: ${{ needs['static-preflight'].outputs.pin_arm64 }}
-    steps: &native-steps
+    steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -793,27 +800,9 @@ jobs:
           $activity = @('activity-15', $env:COMGU_STAGE_413_SOURCE_SHA, $env:GITHUB_SHA, $env:GITHUB_RUN_ID, $env:COMGU_QA_NATIVE_TARGET, '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58') -join ':'
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value "activity=$activity"
 
-  native-win-arm64:
-    if: *admitted
-    name: Official Windows LocalAPI and Activity / arm64
-    needs: [static-preflight]
-    runs-on: windows-11-arm
-    timeout-minutes: 32
-    outputs:
-      helper: ${{ steps.exact_helper.outputs.helper_arm64 }}
-      pin: ${{ steps.exact_helper.outputs.pin_arm64 }}
-      activity: ${{ steps.native_certificate.outputs.activity }}
-    env:
-      COMGU_QA_NATIVE_TARGET: 'arm64'
-      COMGU_QA_STATIC_HELPER_X64: ${{ needs['static-preflight'].outputs.helper_x64 }}
-      COMGU_QA_STATIC_PIN_X64: ${{ needs['static-preflight'].outputs.pin_x64 }}
-      COMGU_QA_STATIC_HELPER_ARM64: ${{ needs['static-preflight'].outputs.helper_arm64 }}
-      COMGU_QA_STATIC_PIN_ARM64: ${{ needs['static-preflight'].outputs.pin_arm64 }}
-    steps: *native-steps
-
   package:
     if: *admitted
-    needs: [native-win-x64, native-win-arm64]
+    needs: [native-win-x64]
     permissions:
       contents: read
       actions: read
@@ -829,13 +818,6 @@ jobs:
             script: dist:x64
             artifact: package-windows-x64
             files: release/ComGu-Setup-x64.exe
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            script: dist:arm64
-            artifact: package-windows-arm64
-            files: release/ComGu-Setup-arm64.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
 
@@ -856,20 +838,6 @@ jobs:
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
 
-      - name: Require actual ARM64 inbox PowerShell 5.1 readiness before package work
-        if: runner.os == 'Windows' && matrix.arch == 'arm64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -z "${COMGU_QA_ARM_INBOX_READY:-}"
-          probe="$COMGU_QA_BASH_TEMP/comgu-v413-qa/.ci/comgu-413-qa/qa-arm-inbox-ready.cjs"
-          test -f "$probe"
-          receipt="$(node "$(cygpath -w "$probe")")"
-          expected="inbox-ps51:$COMGU_STAGE_413_SOURCE_SHA:$GITHUB_SHA:$GITHUB_RUN_ID:1"
-          test "$receipt" = "$expected"
-          printf 'COMGU_QA_ARM_INBOX_READY=%s\n' "$receipt" >> "$GITHUB_ENV"
-          echo 'Same ARM64 package VM: stock inbox PowerShell 5.1 readiness proved.'
-
       - name: Install dependencies
         run: npm ci
       - name: Prepare Windows command confinement runner
@@ -880,15 +848,12 @@ jobs:
         if: runner.os != 'Windows'
         run: npm run verify:ci
 
-      - name: Verify all remaining Windows checks after both native Activity receipts
+      - name: Verify all remaining Windows x64 checks after its native Activity receipt
         if: runner.os == 'Windows'
         shell: bash
         env:
           COMGU_QA_WINDOWS_PACKAGE_ARCH: ${{ matrix.arch }}
-          # Same original serialization for PowerShell-heavy ARM64 suites.
-          VITEST_MAX_WORKERS: ${{ matrix.arch == 'arm64' && '1' || '' }}
           COMGU_QA_NATIVE_ACTIVITY_X64: ${{ needs['native-win-x64'].outputs.activity }}
-          COMGU_QA_NATIVE_ACTIVITY_ARM64: ${{ needs['native-win-arm64'].outputs.activity }}
         run: |
           set -euo pipefail
           # Attest the actual Node selected by this Windows Bash step before any verification npm call.
@@ -898,7 +863,7 @@ jobs:
           const arch = process.env.COMGU_QA_WINDOWS_PACKAGE_ARCH;
           let phase = 'runner-context';
           try {
-            if (!['x64', 'arm64'].includes(arch) || process.env.GITHUB_ACTIONS !== 'true' ||
+            if (arch !== 'x64' || process.env.GITHUB_ACTIONS !== 'true' ||
                 process.env.GITHUB_JOB !== 'package' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
                 process.env.RUNNER_OS !== 'Windows' || process.env.RUNNER_ARCH !== arch.toUpperCase()) throw Error();
             phase = 'version-architecture';
@@ -919,14 +884,9 @@ jobs:
             process.exitCode = 1;
           }
           COMGU_QA_NODE
-          if [ "$COMGU_QA_WINDOWS_PACKAGE_ARCH" = arm64 ]; then
-            test "${COMGU_QA_ARM_INBOX_READY:-}" = "inbox-ps51:$COMGU_STAGE_413_SOURCE_SHA:$GITHUB_SHA:$GITHUB_RUN_ID:1"
-          else
-            test -z "${COMGU_QA_ARM_INBOX_READY:-}"
-          fi
+          test -z "${COMGU_QA_ARM_INBOX_READY:-}"
           prefix="activity-15:$COMGU_STAGE_413_SOURCE_SHA:$GITHUB_SHA:$GITHUB_RUN_ID"
           test "$COMGU_QA_NATIVE_ACTIVITY_X64" = "$prefix:x64:6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58"
-          test "$COMGU_QA_NATIVE_ACTIVITY_ARM64" = "$prefix:arm64:6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58"
           test "$(git rev-parse HEAD)" = "$COMGU_STAGE_413_SOURCE_SHA"
           test ! -e test/device-activity-native-qa.test.ts
           test ! -e scripts/qa-activity-report.cjs
@@ -936,7 +896,7 @@ jobs:
           EOF
           # The byte-pinned npm verify:ci sequence below is unchanged except
           # the one original Windows Activity file. Its entire 15-case equivalent
-          # ran as the ordinary SID on BOTH architectures, as proven above.
+          # ran as the ordinary Windows x64 SID, as proven above.
           npm run verify:security
           npm run verify:installers
           npm run rg
@@ -1011,8 +971,6 @@ jobs:
         env:
           COMGU_QA_WIN_HELPER_X64: ${{ needs['native-win-x64'].outputs.helper }}
           COMGU_QA_WIN_PIN_X64: ${{ needs['native-win-x64'].outputs.pin }}
-          COMGU_QA_WIN_HELPER_ARM64: ${{ needs['native-win-arm64'].outputs.helper }}
-          COMGU_QA_WIN_PIN_ARM64: ${{ needs['native-win-arm64'].outputs.pin }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1021,7 +979,7 @@ jobs:
           $node = Resolve-QaNode
           Copy-Item -LiteralPath (Join-Path $qa 'qa-localapi-binding.mjs') -Destination 'scripts/qa-localapi-binding.mjs'
           $suffix = '${{ matrix.arch }}'.ToUpperInvariant()
-          if ($suffix -cnotin @('X64','ARM64')) { throw 'Unknown packaging architecture' }
+          if ($suffix -cne 'X64') { throw 'Unexpected Windows architecture for v4.1.3' }
           $env:COMGU_QA_EXPECT_HELPER_SHA256 = [Environment]::GetEnvironmentVariable("COMGU_QA_WIN_HELPER_$suffix")
           $env:COMGU_QA_EXPECT_PIN_SHA256 = [Environment]::GetEnvironmentVariable("COMGU_QA_WIN_PIN_$suffix")
           $got = & $node scripts/qa-localapi-binding.mjs unpacked '${{ matrix.arch }}'
@@ -1084,21 +1042,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          $list = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
-            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
-          if ($list.Count -ne 1) { throw 'Expected exactly one packaged Windows app' }
-          $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa/packaged-zrok-smoke.mjs'
-          $resources = Join-Path (Split-Path -Parent $list[0]) 'resources/gemini-preview'
-          $env:ELECTRON_RUN_AS_NODE = '1'
-          try {
-            $out = & $list[0] $qa $resources 2>&1
-            $code = $LASTEXITCODE
-            $safe = @($out | ForEach-Object {"$_"} | Where-Object {$_ -cmatch '^(PASS packaged zrok2 local gateway, confidential PKCE, issuer isolation and revocation[.] No hosted zrok or Gemini[.]|Packaged zrok fixture failed: (admission|packaged-dependencies|pre-admission|local-admission|local-confidential-pkce|cross-provider-scope))$'})
-            $safe | Write-Output
-            if ($code -ne 0 -or $safe -cnotcontains 'PASS packaged zrok2 local gateway, confidential PKCE, issuer isolation and revocation. No hosted zrok or Gemini.') {
-              throw 'Packaged zrok smoke failed or missed its exact receipt'
+          $qa = Join-Path $env:RUNNER_TEMP 'comgu-v413-qa/.ci/comgu-413-qa'
+          . (Join-Path $qa 'qa-toolchain.ps1')
+          $node = Resolve-QaNode
+          $out = @(& $node (Join-Path $qa 'qa-packaged-zrok-launch.cjs') 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($out | ForEach-Object {"$_"})
+          $pass = 'PASS packaged zrok2 local gateway, confidential PKCE, issuer isolation and revocation. No hosted zrok or Gemini.'
+          if ($code -eq 0 -and $lines.Count -eq 1 -and $lines[0] -ceq $pass) {
+            Write-Output $pass
+          } else {
+            if ($code -ne 0 -and $lines.Count -eq 1 -and $lines[0] -cmatch '^Packaged zrok QA refused: (runner-context|node-runtime|node-cache|fixture-pin|package-layout|child-launch|child-timeout|child-output-cap|child-signal|child-exit|receipt-missing|receipt-invalid|fixture-(admission|packaged-dependencies|pre-admission|local-admission|local-confidential-pkce|cross-provider-scope)|unexpected)$') {
+              Write-Output $lines[0]
             }
-          } finally { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
+            throw 'Packaged zrok smoke failed or missed its exact receipt'
+          }
 
       - name: Apply exact QA-only upgrade fixture after package hashing
         if: runner.os == 'Windows'
@@ -1305,7 +1263,7 @@ jobs:
         shell: bash
         env:
           COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
-          COMGU_QA_DESKTOP_SLOT: ${{ matrix.artifact }}
+          COMGU_QA_RELEASE_SLOT: ${{ matrix.artifact }}
         run: &admission-before-upload |
           set -euo pipefail
           test -n "${COMGU_QA_ADMISSION_JS:-}"
@@ -1326,7 +1284,7 @@ jobs:
 
   package-other:
     if: *admitted
-    needs: [native-win-x64, native-win-arm64, package]
+    needs: [native-win-x64, package]
     permissions:
       contents: read
       actions: read
@@ -1369,7 +1327,7 @@ jobs:
 
   cli-package:
     if: *admitted
-    needs: [native-win-x64, native-win-arm64, package]
+    needs: [native-win-x64, package]
     permissions:
       contents: read
       actions: read
@@ -1384,12 +1342,6 @@ jobs:
             runner: windows-2025
             file: release/ComGu-CLI-windows-x64.zip
             artifact: cli-package-windows-x64
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            file: release/ComGu-CLI-windows-arm64.zip
-            artifact: cli-package-windows-arm64
           - name: Linux x64
             platform: linux
             arch: x64
@@ -1451,6 +1403,7 @@ jobs:
         shell: bash
         env:
           COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
+          COMGU_QA_RELEASE_SLOT: ${{ matrix.artifact }}
         run: *admission-before-upload
 
       - name: Upload CLI artifact
@@ -1467,7 +1420,7 @@ jobs:
   assemble:
     if: *admitted
     name: Assemble release candidate
-    needs: [native-win-x64, native-win-arm64, package, package-other, cli-package]
+    needs: [native-win-x64, package, package-other, cli-package]
     permissions:
       contents: read
       actions: read
@@ -1507,13 +1460,17 @@ jobs:
         env:
           COMGU_QA_ASSEMBLE_HELPER_X64: ${{ needs['native-win-x64'].outputs.helper }}
           COMGU_QA_ASSEMBLE_PIN_X64: ${{ needs['native-win-x64'].outputs.pin }}
-          COMGU_QA_ASSEMBLE_HELPER_ARM64: ${{ needs['native-win-arm64'].outputs.helper }}
-          COMGU_QA_ASSEMBLE_PIN_ARM64: ${{ needs['native-win-arm64'].outputs.pin }}
         working-directory: release
         shell: bash
         run: |
           set -euo pipefail
-          for arch in x64 arm64; do
+          for omitted in ComGu-Setup-arm64.exe ComGu-CLI-windows-arm64.zip comgu-verified-windows-arm64.sha256; do
+            if [ -e "$omitted" ] || [ -L "$omitted" ]; then
+              echo 'Unexpected Windows ARM64 artifact in Windows-x64-only release qualification.' >&2
+              exit 1
+            fi
+          done
+          for arch in x64; do
             file="ComGu-Setup-$arch.exe"
             receipt="comgu-verified-windows-$arch.sha256"
             if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
@@ -1545,7 +1502,6 @@ jobs:
           set -euo pipefail
           files=(
             release/ComGu-Setup-x64.exe
-            release/ComGu-Setup-arm64.exe
             release/ComGu-macOS-arm64.dmg
             release/ComGu-macOS-arm64.zip
             release/ComGu-Linux-x64.AppImage
@@ -1553,7 +1509,6 @@ jobs:
             release/ComGu-Linux-arm64.AppImage
             release/ComGu-Linux-arm64.deb
             release/ComGu-CLI-windows-x64.zip
-            release/ComGu-CLI-windows-arm64.zip
             release/ComGu-CLI-linux-x64.tar.gz
             release/ComGu-CLI-linux-arm64.tar.gz
             release/install.sh
@@ -1562,7 +1517,6 @@ jobs:
           for file in "${files[@]}"; do test -f "$file" || { echo "Missing $file" >&2; exit 1; }; done
           (cd release && sha256sum \
             ComGu-Setup-x64.exe \
-            ComGu-Setup-arm64.exe \
             ComGu-macOS-arm64.dmg \
             ComGu-macOS-arm64.zip \
             ComGu-Linux-x64.AppImage \
@@ -1570,25 +1524,22 @@ jobs:
             ComGu-Linux-arm64.AppImage \
             ComGu-Linux-arm64.deb \
             ComGu-CLI-windows-x64.zip \
-            ComGu-CLI-windows-arm64.zip \
             ComGu-CLI-linux-x64.tar.gz \
             ComGu-CLI-linux-arm64.tar.gz \
             install.sh \
             install.ps1 > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
           (cd release && sha256sum -c --strict SHA256SUMS.txt)
-          test "$(wc -l < release/SHA256SUMS.txt)" -eq 14
+          test "$(wc -l < release/SHA256SUMS.txt)" -eq 12
           echo "Candidate source: $(git rev-parse HEAD) / $(git rev-parse 'HEAD^{tree}')"
           echo "Candidate workflow: $GITHUB_SHA"
           sha256sum release/SHA256SUMS.txt
 
 
-      - name: Record the nine exact component archives for same-byte promotion (no additional upload)
+      - name: Record the seven exact component archives for same-byte promotion (no additional upload)
         shell: bash
         env:
           COMGU_QA_ASSEMBLE_HELPER_X64: ${{ needs['native-win-x64'].outputs.helper }}
           COMGU_QA_ASSEMBLE_PIN_X64: ${{ needs['native-win-x64'].outputs.pin }}
-          COMGU_QA_ASSEMBLE_HELPER_ARM64: ${{ needs['native-win-arm64'].outputs.helper }}
-          COMGU_QA_ASSEMBLE_PIN_ARM64: ${{ needs['native-win-arm64'].outputs.pin }}
           COMGU_QA_ARTIFACTS_READ_TOKEN: ${{ github.token }}
         run: node "$COMGU_QA_ADMISSION_JS" receipt
