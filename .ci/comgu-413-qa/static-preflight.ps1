@@ -46,7 +46,7 @@ if ($Mode -ceq 'Parse') {
   }
   $receipt = & $node (Join-Path $expected 'qa-activity-report.cjs') --self-check 2>&1
   if ($LASTEXITCODE -ne 0 -or $receipt -isnot [string] -or
-      $receipt -cne 'Activity report classifier: 22 redaction and receipt checks passed.') {
+      $receipt -cne 'Activity report classifier: 28 redaction and receipt checks passed.') {
     throw 'Activity report classifier did not pass its fixed redaction cases'
   }
   Write-Output $receipt

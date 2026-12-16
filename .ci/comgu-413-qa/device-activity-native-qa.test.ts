@@ -66,6 +66,20 @@ function classifyLifecycleWait(e: {
   if (e.exitCode !== 4) return 'terminal-code-other';
   return 'terminal-identity';
 }
+function qaPowerShellLiteral(value: string): string {
+  if (!value || /[\u0000-\u001f]/.test(value)) throw new Error('Invalid literal');
+  return "'" + value.replaceAll("'", "''") + "'";
+}
+function qaAbsoluteNodeInvocation(nodePath: string): string {
+  if (!/^[A-Za-z]:\\/.test(nodePath) || !/(?:^|\\)node\.exe$/i.test(nodePath)) throw new Error('Expected absolute native node.exe');
+  return '& ' + qaPowerShellLiteral(nodePath) + " 'wait.cjs' 'testArgNotForActivity'; exit $LASTEXITCODE";
+}
+function samePinnedNode(first: string, running: string): boolean {
+  const normalized = (s: string) => s.replaceAll('/', '\\').toLowerCase();
+  return /^[A-Za-z]:\\/.test(first) && !/[\u0000-\u001f]/.test(first) &&
+    normalized(first) === normalized(running) && normalized(first).endsWith('\\node.exe');
+}
+
 async function exactChildMarker(dir: string, file: string, expected: string): Promise<boolean> {
   try { return await fs.readFile(path.join(dir, file), 'utf8') === expected; }
   catch { return false; }
@@ -85,10 +99,25 @@ it('links a real shell start to a later nonzero exit even when no client polls t
       throw activityMarker('shell-selection');
     }
     const plain = 'node wait.cjs testArgNotForActivity';
-    const command = windows ? plain + '; exit $LASTEXITCODE' : plain;
+    let command = plain;
+    let pinnedNodeForRedaction: string | undefined;
+    if (windows) {
+      const selected = process.env.COMGU_QA_NODE;
+      if (!selected || !path.win32.isAbsolute(selected)) throw activityMarker('shell-selection');
+      const pinned = await fs.realpath(selected);
+      const running = await fs.realpath(process.execPath);
+      if (!samePinnedNode(pinned, running)) throw activityMarker('shell-selection');
+      // This driver already verifies the binary's exact SHA before running
+      // Vitest. Do not synthesize PATHEXT, change the application, or hope
+      // the ordinary profile resolves an extensionless command name.
+      command = qaAbsoluteNodeInvocation(pinned);
+      pinnedNodeForRedaction = pinned;
+    }
     stage = 'setup';
     await fs.writeFile(path.join(dir, 'wait.cjs'), `
     const fs = require('node:fs');
+    const compare = p => process.platform === 'win32' ? p.toLowerCase() : p;
+    if (compare(fs.realpathSync(process.cwd())) !== compare(fs.realpathSync(__dirname))) process.exit(5);
     fs.writeFileSync('child-started.txt', 'comgu-activity-child-started', { flag: 'wx' });
     const deadline = setTimeout(() => {
       try { fs.writeFileSync('child-timedout.txt', 'comgu-activity-child-timeout', { flag: 'wx' }); }
@@ -151,7 +180,9 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     stage = 'terminal-redaction';
     for (const rendered of [JSON.stringify(getLog()), formatLogAsJson(), formatLogForClipboard()])
       for (const privateValue of ['testOutputNotForActivity', 'testArgNotForActivity', 'wfr_not_an_agent_identity',
-        reply.structuredContent.terminal_handle ?? 'fixture_no_handle'])
+        reply.structuredContent.terminal_handle ?? 'fixture_no_handle',
+        ...(pinnedNodeForRedaction ? [pinnedNodeForRedaction, JSON.stringify(pinnedNodeForRedaction).slice(1, -1),
+          pinnedNodeForRedaction.replaceAll('\\', '/')] : [])])
         expect(rendered).not.toContain(privateValue);
   } catch {
     if (stage === 'waiting') {
