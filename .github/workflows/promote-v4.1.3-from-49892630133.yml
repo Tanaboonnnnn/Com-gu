@@ -1,0 +1,540 @@
+name: Promote qualified ComGu 4.1.3 to GitHub only
+# No build, npm, checkout, cache, QA rerun, main change, personal or connector release token.
+'on':
+  push:
+    branches: [ops/promote-v4.1.3-from-49892630133]
+permissions: {}
+concurrency:
+  group: comgu-publish-v4.1.3
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Recheck eleven jobs and seven exact component archives
+    if: &admitted ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.repository_id == '1350683466' && github.actor == 'Tanaboonnnnn' && github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' && github.ref == 'refs/heads/ops/promote-v4.1.3-from-49892630133' && github.event.ref == github.ref && github.event.before == 'cf6afe780dc0219a19cb134637aa5637022311ae' && github.event.after == github.sha && toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' && toJSON(github.event.deleted) == 'false' && github.event.commits[0].id == github.sha && !github.event.commits[1] && github.event.head_commit.id == github.sha && endsWith(github.event.head_commit.message, '[promote-qualified-comgu-4.1.3-49892630133-once]') && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify exact no-build public payload
+        shell: python3 -I -B {0}
+        env: &repo-token
+          COMGU_EPHEMERAL_REPO_TOKEN: ${{ github.token }}
+        run: &verified-bytes |
+          """One-use GitHub release-only transport for authenticated 49892630133.
+          Requires the independently sealed actual 11-job/7-archive receipt.
+          No subprocesses, builds, npm, deployment, third-party scripts or artifact execution.
+          """
+          import base64
+          import contextlib
+          import datetime as dt
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import ssl
+          import stat
+          import tempfile
+          import time
+          import urllib.parse
+          import zipfile
+          from pathlib import Path
+
+          REPO = 'Tanaboonnnnn/Com-gu'
+          API = 'api.github.com'
+          UPLOAD = 'uploads.github.com'
+          ROOT = '/repos/' + REPO
+          VERSION = '4.1.3'
+          TAG = 'v' + VERSION
+          PRODUCT = 'cf6afe780dc0219a19cb134637aa5637022311ae'
+          QUAL_RUN = 49892630133
+          QUAL_HEAD = 'bf7483f60b8d2c150b1ab02de563f90837d6aca0'
+          OLD_COMMIT = '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
+          OLD_ID = 483573730
+          BOT = 41898282
+          LIMIT = 1_401_000_000
+          MAX = 512 * 1024 * 1024
+          CAPS = {
+              'package-windows-x64': (175_000_000, ('ComGu-Setup-x64.exe', 'comgu-verified-windows-x64.sha256')),
+              'package-macos-arm64': (360_000_000, ('ComGu-macOS-arm64.dmg', 'ComGu-macOS-arm64.zip')),
+              'package-linux-x64': (350_000_000, ('ComGu-Linux-x64.AppImage', 'ComGu-Linux-x64.deb')),
+              'package-linux-arm64': (330_000_000, ('ComGu-Linux-arm64.AppImage', 'ComGu-Linux-arm64.deb')),
+              'cli-package-windows-x64': (62_000_000, ('ComGu-CLI-windows-x64.zip',)),
+              'cli-package-linux-x64': (62_000_000, ('ComGu-CLI-linux-x64.tar.gz',)),
+              'cli-package-linux-arm64': (62_000_000, ('ComGu-CLI-linux-arm64.tar.gz',)),
+          }
+          NAMES = tuple(name for _, names in CAPS.values() for name in names if not name.endswith('.sha256')) + ('install.sh', 'install.ps1')
+          SUMS = 'SHA256SUMS.txt'
+          PINSET = json.loads(base64.b64decode('eyJyZWNlaXB0Ijp7InZlcnNpb24iOiI0LjEuMyIsInJlcG9zaXRvcnlJZCI6IjEzNTA2ODM0NjYiLCJ3b3JrZmxvd0lkIjo0NTU1NDMzNzksInJ1bklkIjoiNDk4OTI2MzAxMzMiLCJydW5BdHRlbXB0IjoxLCJoZWFkIjoiYmY3NDgzZjYwYjhkMmMxNTBiMWFiMDJkZTU2M2Y5MDgzN2Q2YWNhMCIsInByb2R1Y3QiOiJjZjZhZmU3ODBkYzAyMTlhMTljYjEzNDYzN2FhNTYzNzAyMjMxMWFlIiwicHJvZHVjdFRyZWUiOiJmNDNiZDZhNDRiNGFjZmU2M2UzODAyMDNhMTkzY2U1OGJlZjM3NThmIiwiYnl0ZXMiOjEyNjI3Mzc5MDUsInNsb3RzIjpbeyJuYW1lIjoiY2xpLXBhY2thZ2UtbGludXgtYXJtNjQiLCJpZCI6MTcwNDc3NjA0NjEsImJ5dGVzIjo1MTg5Mzg5MiwiZGlnZXN0Ijoic2hhMjU2OjIxOWRiMjQzYTM1NzUyYzk3YTQ1NTFmOWQ1ZmVjZGE0YWU4MjA4ZDM0N2E3Zjc1MDE2YzY4NTI0NDBhNzBlMjMiLCJleHBpcmVzIjoiMjAyNi0xMi0xN1QyMDozOTo0MVoifSx7Im5hbWUiOiJjbGktcGFja2FnZS1saW51eC14NjQiLCJpZCI6MTcwNDc0ODU3MjEsImJ5dGVzIjo1MTgwNjE4MywiZGlnZXN0Ijoic2hhMjU2OjdmZmQzMjc2ZDQ0ZmRlYjdlZDRmOWE2YWMyMDJmZTU4YTQ5MGNiNzkzNjA5MTU2ODVmNjFkZjgzMGJhNDZjOTQiLCJleHBpcmVzIjoiMjAyNi0xMi0xN1QyMDozOTo0OFoifSx7Im5hbWUiOiJjbGktcGFja2FnZS13aW5kb3dzLXg2NCIsImlkIjoxNzA0NzQyNjEwMiwiYnl0ZXMiOjUzNDIyOTE1LCJkaWdlc3QiOiJzaGEyNTY6YTUyZTgyYmYwNWE4YTFjM2U1ZGIzZjVhZGQ1OWUwNzE1YzQ3OTUzNTUwN2Y3MzJiYWRmODQ5OGJjYzY0MTgwOSIsImV4cGlyZXMiOiIyMDI2LTEyLTE3VDIwOjQxOjAzWiJ9LHsibmFtZSI6InBhY2thZ2UtbGludXgtYXJtNjQiLCJpZCI6MTcwNDU5MTg2NzEsImJ5dGVzIjoyOTg3NjQwNDcsImRpZ2VzdCI6InNoYTI1Njo2YTYyNWMwYTI2YzRhMzU2ZjBiNTkzMjE5OTk0NTFkM2RhYjMzOTlmNDE1M2NiYzIyYjI1ZWU5MTM0OTg4ODE0IiwiZXhwaXJlcyI6IjIwMjYtMTItMTdUMjA6NDQ6MDdaIn0seyJuYW1lIjoicGFja2FnZS1saW51eC14NjQiLCJpZCI6MTcwNDc2NTYxNjYsImJ5dGVzIjozMTkwMzE5MjEsImRpZ2VzdCI6InNoYTI1NjoyYjRkNGI3OTI5OWM0M2U2YzAzMDFiMjY3MGUxZmI0NDk5ZjY5ZWZiOTViM2E0MzI3MGE3YzA1YWRiNDBjZjc3IiwiZXhwaXJlcyI6IjIwMjYtMTItMTdUMjA6NDM6NDdaIn0seyJuYW1lIjoicGFja2FnZS1tYWNvcy1hcm02NCIsImlkIjoxNzA0Nzg5NzI0NCwiYnl0ZXMiOjMyOTE1ODA1NCwiZGlnZXN0Ijoic2hhMjU2OmJmMDQ2MjVjYmFiZjk0MTI3MWNjMWIxOTEyODVjNTU3ODg3OThjY2NjMGUyNmQyOTExNjZiM2UzYzhkNjBjMWUiLCJleHBpcmVzIjoiMjAyNi0xMi0xN1QyMDo0OTozOFoifSx7Im5hbWUiOiJwYWNrYWdlLXdpbmRvd3MteDY0IiwiaWQiOjE3MDQ2MDA0NjYzLCJieXRlcyI6MTU4NjYwODkzLCJkaWdlc3QiOiJzaGEyNTY6ODBlZmNhNDQxMzBkNGU0NWQ3OTRhNTA4ZjBjNGE5YmU0ZTAyMDJlMmQxZTNjZTE3M2RiZTQzOTc1NzkzZGM2MyIsImV4cGlyZXMiOiIyMDI2LTEyLTE3VDIwOjM5OjAxWiJ9XSwiZmlsZXMiOlt7Im5hbWUiOiJDb21HdS1TZXR1cC14NjQuZXhlIiwic2hhMjU2IjoiODlhZTc4YmZlMWY2NmQ3MWI4NTJhYmY5Y2JjMTZmNTZlMGU1NjMzOWI2YWRlM2ZiZmI0N2Q2MGQyYjczYzFkZiIsImJ5dGVzIjoxNTg2NjAzMzN9LHsibmFtZSI6IkNvbUd1LW1hY09TLWFybTY0LmRtZyIsInNoYTI1NiI6IjA4ZDA2Mjc1MGZhOWQ2ODcxNTFiMzVkNTAxOTk3MDc1NDg1ZTgyZGRmNjdmZjI5OGY0YmJkNzlhMjY1ZDAxOGQiLCJieXRlcyI6MTYyMjM5NDg1fSx7Im5hbWUiOiJDb21HdS1tYWNPUy1hcm02NC56aXAiLCJzaGEyNTYiOiJlMzkzOWRmZTAwYzcyN2JmNjc4NjhjM2Q5NDgwNDEwOTJhNjU0ZTZlNWY1MjJiZTRiZjA2Mjk1MzZhOGU3OTNkIiwiYnl0ZXMiOjE2NjkxODI3OX0seyJuYW1lIjoiQ29tR3UtTGludXgteDY0LkFwcEltYWdlIiwic2hhMjU2IjoiMGExODI1MDI1MjA5MDJhNmUzZDVhODI3ZDNlMDRhYjAzMWY0NGEzNDNiYWJhYWI2ZWE0OWUzNjhiYWRjNmNiMSIsImJ5dGVzIjoxNzI5MjAyMDV9LHsibmFtZSI6IkNvbUd1LUxpbnV4LXg2NC5kZWIiLCJzaGEyNTYiOiI5YzY1YTlmYjFkY2QyNDI2ZWVkODc2ODYwZDgyOGFkMmQyODU5NTkwODAxZjY1MTQ1ZTQzOGRiY2U1YzI5NDc0IiwiYnl0ZXMiOjE0NjExMTQyNH0seyJuYW1lIjoiQ29tR3UtTGludXgtYXJtNjQuQXBwSW1hZ2UiLCJzaGEyNTYiOiJkZDRlNjk3NjJkM2JmMDFhMmE5NjY4N2JkOThjZjRjNWZlZTM0NDA2MjM3MzlhNjFlNzliMDczNjBhMDQyYTdiIiwiYnl0ZXMiOjE2NTU5MDQ5OX0seyJuYW1lIjoiQ29tR3UtTGludXgtYXJtNjQuZGViIiwic2hhMjU2IjoiMmZmMzM3YTM1YWQzYmVhYjMwNzZjZDA1Y2UxMzc3N2MyZjIyODQ1YTczNGNhZjJiNTYzNGZkZGM5YjRmMzQwMSIsImJ5dGVzIjoxMzMxNzMyNDh9LHsibmFtZSI6IkNvbUd1LUNMSS13aW5kb3dzLXg2NC56aXAiLCJzaGEyNTYiOiI0ZGI3ZTBmM2IzYjFkYjE3MzI0ZmRkZTU2MDAyNTgzNzA2Y2U4NjVlMjhhYWIwYjZiZDZjNTRlMzBlNjQwOGM2IiwiYnl0ZXMiOjUzNDIyNzUxfSx7Im5hbWUiOiJDb21HdS1DTEktbGludXgteDY0LnRhci5neiIsInNoYTI1NiI6ImE4NGViYTZjZjE2ODY4OGUzZDg4NDc1ZTgwMjYzZTgzMzIzNzkyMTZmYzU2YWE1MGI4N2U2ZGE2Y2Q4NzY5ZDkiLCJieXRlcyI6NTE4MDYwMTd9LHsibmFtZSI6IkNvbUd1LUNMSS1saW51eC1hcm02NC50YXIuZ3oiLCJzaGEyNTYiOiI3OTlkZjhiYTdmNjA2YzIyNjczNTIyM2VlMmQ4MDViOTRkMmQwNjNhYzE0ZWY3MjlhNjcwZDVmNzVlOGVjYzkwIiwiYnl0ZXMiOjUxODkzNzIyfSx7Im5hbWUiOiJpbnN0YWxsLnNoIiwic2hhMjU2IjoiNDYwMzAyOTI5Mjg4YzY4YTgyMDU1MTJhNmEzMWIwNmI2YzYyMTNjZTdjMjc4M2E5N2NjYjVmOGRlYWQ3MmUxMiIsImJ5dGVzIjo0Mjg1fSx7Im5hbWUiOiJpbnN0YWxsLnBzMSIsInNoYTI1NiI6IjRkY2E0NDg0OGE5NjRlNjg2MTZhOWVjZTQxYmU2N2EzZDI3ZDEyNjFmZjdlNmM4M2MyOGVlZjQxOWE0OTE2ZjEiLCJieXRlcyI6NjE0Mn1dLCJtYW5pZmVzdFNoYTI1NiI6ImU3MzE4ZGRlNDlmYTgxMDk5OThlNjIyZjFhNTAzZDVkNzUxYjExMTU3N2JmNGE2YTZjM2U0NjM0OTFjMDc3ZjYiLCJpbnN0YWxsZWRXaW5kb3dzIjp7Ing2NCI6eyJpbnN0YWxsZXJTaGEyNTYiOiI4OWFlNzhiZmUxZjY2ZDcxYjg1MmFiZjljYmMxNmY1NmUwZTU2MzM5YjZhZGUzZmJmYjQ3ZDYwZDJiNzNjMWRmIiwiaGVscGVyU2hhMjU2IjoiYTBmY2I0ZTRiZjgzYjIzYzc5ODZiNDQ5NWZmYjkzODhlN2ZjYjkwOWZkMTI1OThlYmYxMjI5ZjgxYTUyZTczMSIsImFyY2hpdmVQaW5TaGEyNTYiOiI2ZDE1M2UyZWRiYTY0ZjMwMmI5MmUyMGQyOWY0NmZmOTM5YzQ0MDcxNDMwMDNiNjFkMWExNzMwNTRiYTUyMTg2In19fSwiam9icyI6eyJPZmZpY2lhbCBYNjQgUG93ZXJTaGVsbCA3LjYuMTAgb3IgNy42LjExIEFTVCBwcmVmbGlnaHQgb25seSI6WzE1Mzc1NzM5MzA1MSxbIndpbmRvd3MtMjAyNSJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJFeHRyYWN0IGV4YWN0IGFyY2hpdmVkIFFBIGFuZCBwcm9kdWN0IFBvd2VyU2hlbGwgc291cmNlcyIsIlBhcnNlIGV4YWN0IGZpeHR1cmUgcmVuZGVycywgYWxsIFBvd2VyU2hlbGwgYW5kIGJvdGggYXJjaGl0ZWN0dXJlIHdvcmtmbG93IGJvZGllcyJdXSwiU3RhdGljIFdpbmRvd3MgcHJlZmxpZ2h0ICh0eXBlLWNoZWNrLCBwYXJzZSBhbmQgY3Jvc3MtY29tcGlsZSkiOlsxNTM3NTc3NDIxODIsWyJ3aW5kb3dzLTIwMjUiXSxbIlByb3ZlIHN0YWdpbmcgcHJvamVjdGlvbiBhbmQgcGluIHByb2R1Y3Qgc291cmNlIiwiUGFyc2UgUUEgc3ludGF4IHdpdGhvdXQgaW52b2tpbmcgbmF0aXZlIGxhdW5jaGVyIG9yIHBhY2thZ2Ugc2NyaXB0cyIsIkluc3RhbGwgZXhhY3QgbG9ja2ZpbGUgZGVwZW5kZW5jaWVzIGZvciB0aGUgc3RhdGljIEFTQVIgdmVyaWZpZXIsIHdpdGhvdXQgbGlmZWN5Y2xlIHNjcmlwdHMiLCJQYXJzZSB0aGUgZXhhY3QgbmVzdGVkIFNJRCBzY3JpcHQgYW5kIHR5cGUtY2hlY2sgdGhlIGV4YWN0IGNvcGllZCBBY3Rpdml0eSBmaXh0dXJlIiwiQ3Jvc3MtY29tcGlsZSBib3RoIG5hdGl2ZSBXaW5kb3dzIHRlc3QgaGVscGVycyB3aXRob3V0IHJ1bm5pbmcgdGhlbSIsIlJlcHJvZHVjZSBib3RoIHJldmlld2VkIG9mZmljaWFsLWNsaWVudCBoZWxwZXJzIGZyb20gZXhhY3Qgc291cmNlIl1dLCJPZmZpY2lhbCBXaW5kb3dzIExvY2FsQVBJIGFuZCBBY3Rpdml0eSAvIHg2NCI6WzE1Mzc2MDcyNTAxNCxbIndpbmRvd3MtMjAyNSJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJDb25maXJtIGV4YWN0IFdpbmRvd3MgYXJjaGl0ZWN0dXJlIGFuZCBvZmZpY2lhbCBzZWxlY3RlZCBOb2RlIiwiSW5zdGFsbCBkZXBlbmRlbmNpZXMiLCJQcmVwYXJlIG5hdGl2ZSBjb21tYW5kIGNvbmZpbmVtZW50IGZpeHR1cmUiLCJSZXByb2R1Y2UgbmF0aXZlIGhlbHBlciBieXRlcyBiZWZvcmUgV2luZG93cyBzZXJ2aWNlIGluc3RhbGxhdGlvbiIsIlZlcmlmeSBleGFjdCBUTFMgcGluIGFuZCBTVFVOIGZpeHR1cmUsIHRoZW4gYnVpbGQgbG9jYWwtb25seSBjb250cm9sbGVyIiwiT2ZmaWNpYWwgTVNJLCBzdGFuZGFyZC11c2VyIExvY2FsQVBJIGFuZCBBY3Rpdml0eSByZWdyZXNzaW9ucyAobG9vcGJhY2sgY29udHJvbCBvbmx5KSJdXSwiUGFja2FnZSBXaW5kb3dzIHg2NCI6WzE1Mzc3MDUxMDg5MCxbIndpbmRvd3MtMjAyNSJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJJbnN0YWxsIGRlcGVuZGVuY2llcyIsIlByZXBhcmUgV2luZG93cyBjb21tYW5kIGNvbmZpbmVtZW50IHJ1bm5lciIsIlZlcmlmeSBhbGwgcmVtYWluaW5nIFdpbmRvd3MgeDY0IGNoZWNrcyBhZnRlciBpdHMgbmF0aXZlIEFjdGl2aXR5IHJlY2VpcHQiLCJFeGVyY2lzZSBpc29sYXRlZCBHZW1pbmkgcGFpcmluZyBhbmQgcmVjb3ZlcnkgZml4dHVyZXMiLCJFeGVyY2lzZSBpc29sYXRlZCBHZW1pbmkgNDQzIHBhdGggYW5kIGNvbmZsaWN0IGZpeHR1cmVzIiwiUmVxdWlyZSB0aGUgaXNvbGF0ZWQgenJvayBwcm92aWRlciwgcmVuZGVyZXIgYW5kIHZlcmlmaWVyIHRlc3RzIHdpdGhvdXQgc2tpcHMiLCJQcm92ZSBuYXRpdmUgcnVubmVyIHRhcmdldCIsIkh5ZHJhdGUgZXhhY3RseSByZXZpZXdlZCBwcm9kdWN0IG1vZHVsZXMgYmVmb3JlIFdpbmRvd3MgcGFja2FnZSBidWlsZCIsIlBhY2thZ2UiLCJSZWNvcmQgdGhpcyBqb2IncyBXaW5kb3dzIGluc3RhbGxlciBTSEEtMjU2IiwiQmluZCB1bnBhY2tlZCBwcm9kdWN0IGhlbHBlciBhbmQgcGh5c2ljYWwgQVNBUiBwaW4gdG8gbmF0aXZlIHJlY2VpcHRzIiwiU21va2UgcGFja2FnZWQgcnVudGltZSBuYXRpdmVseSIsIldpbmRvd3MgcGFja2FnZWQgR1BUIHNoZWxsIGFuZCBzY29wZWQgR2VtaW5pIE9BdXRoIChsb2NhbCBmaXh0dXJlcykiLCJXaW5kb3dzIHBhY2thZ2VkIENvcmUgd2l0aCBsb2NhbCA0NDMgcGF0aCBPQXV0aCwgcmVzdGFydCBhbmQgcmV2b2NhdGlvbiIsIldpbmRvd3MgZXhhY3QgcGFja2FnZWQgenJvayBnYXRld2F5IChzeW50aGV0aWMgbG9vcGJhY2sgb25seSkiLCJBcHBseSBleGFjdCBRQS1vbmx5IHVwZ3JhZGUgZml4dHVyZSBhZnRlciBwYWNrYWdlIGhhc2hpbmciLCJQaW5uZWQgaW5zdGFsbGVyIGludGVncml0eSBhbmQgZG93bmdyYWRlIG5lZ2F0aXZlIGNoZWNrcyIsIkluLXBsYWNlIFdpbmRvd3MgdXBkYXRlIGZyb20gcGlubmVkIDMuMy4xMiBhcnRpZmFjdCBhbmQgcm9sbGJhY2sgc25hcHNob3QiLCJVcGRhdGUgZnJvbSBwaW5uZWQgNC4xLjIgdXNpbmcgdGhpcyBleGFjdCA0LjEuMyBpbnN0YWxsZXIsIHRoZW4gcm9sbCBiYWNrIiwiUmVoYXNoIHRoZSBzYW1lLWpvYiBXaW5kb3dzIGluc3RhbGxlciBmb3IgZnVsbCByZWxlYXNlIHF1YWxpZmljYXRpb24iLCJFbmZvcmNlIGF1dGhvcml6ZWQgZGVza3RvcCB1cGxvYWQgYnl0ZSBjYXAgYW5kIGV4YWN0IHBhdGhzIiwiUmUtY2hlY2sgcmVjb3JkZWQgb3JpZ2luYWwgYW5kIHVuaXF1ZSBjdXJyZW50IHJ1biBiZWZvcmUgYXJ0aWZhY3Qgc3RhZ2luZyIsIlVwbG9hZCBwYWNrYWdlIGFydGlmYWN0cyJdXSwiUGFja2FnZSBtYWNPUyBhcm02NCI6WzE1Mzc4MTk2NjkxMixbIm1hY29zLTE1Il0sWyJQcm92ZSBzdGFnaW5nIHByb2plY3Rpb24gYW5kIHBpbiBwcm9kdWN0IHNvdXJjZSIsIkluc3RhbGwgZGVwZW5kZW5jaWVzIiwiVmVyaWZ5IiwiRXhlcmNpc2UgaXNvbGF0ZWQgR2VtaW5pIHBhaXJpbmcgYW5kIHJlY292ZXJ5IGZpeHR1cmVzIiwiRXhlcmNpc2UgaXNvbGF0ZWQgR2VtaW5pIDQ0MyBwYXRoIGFuZCBjb25mbGljdCBmaXh0dXJlcyIsIlBhY2thZ2UiLCJTbW9rZSBwYWNrYWdlZCBydW50aW1lIG5hdGl2ZWx5IiwiQXVkaXQgcGFja2FnZWQgbWFjT1MgYnVuZGxlIG1ldGFkYXRhIGFuZCBNYWNoLU8gcGF5bG9hZHMiLCJWZXJpZnkgZ2VuZXJhdGVkIG1hY09TIGFyY2hpdmVzIiwiTGF1bmNoIHBhY2thZ2VkIG1hY09TIGFwcCBub3JtYWxseSIsIkVuZm9yY2UgYXV0aG9yaXplZCBkZXNrdG9wIHVwbG9hZCBieXRlIGNhcCBhbmQgZXhhY3QgcGF0aHMiLCJSZS1jaGVjayByZWNvcmRlZCBvcmlnaW5hbCBhbmQgdW5pcXVlIGN1cnJlbnQgcnVuIGJlZm9yZSBhcnRpZmFjdCBzdGFnaW5nIiwiVXBsb2FkIHBhY2thZ2UgYXJ0aWZhY3RzIl1dLCJQYWNrYWdlIExpbnV4IHg2NCI6WzE1Mzc4MTk2Njg2MixbInVidW50dS0yNC4wNCJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJJbnN0YWxsIGRlcGVuZGVuY2llcyIsIlZlcmlmeSIsIkV4ZXJjaXNlIGlzb2xhdGVkIEdlbWluaSBwYWlyaW5nIGFuZCByZWNvdmVyeSBmaXh0dXJlcyIsIkV4ZXJjaXNlIGlzb2xhdGVkIEdlbWluaSA0NDMgcGF0aCBhbmQgY29uZmxpY3QgZml4dHVyZXMiLCJQYWNrYWdlIiwiU21va2UgcGFja2FnZWQgcnVudGltZSBuYXRpdmVseSIsIkluc3RhbGwgZ2VuZXJhdGVkIERFQiBvbiB0YXJnZXQgZGlzdHJvIiwiTGF1bmNoIGluc3RhbGxlZCBERUIgbm9ybWFsbHkgdW5kZXIgWHZmYiIsIkV4ZWN1dGUgZ2VuZXJhdGVkIHN0YXRpYy1ydW50aW1lIEFwcEltYWdlIiwiRW5mb3JjZSBhdXRob3JpemVkIGRlc2t0b3AgdXBsb2FkIGJ5dGUgY2FwIGFuZCBleGFjdCBwYXRocyIsIlJlLWNoZWNrIHJlY29yZGVkIG9yaWdpbmFsIGFuZCB1bmlxdWUgY3VycmVudCBydW4gYmVmb3JlIGFydGlmYWN0IHN0YWdpbmciLCJVcGxvYWQgcGFja2FnZSBhcnRpZmFjdHMiXV0sIlBhY2thZ2UgTGludXggYXJtNjQiOlsxNTM3ODE5NjY3OTcsWyJ1YnVudHUtMjQuMDQtYXJtIl0sWyJQcm92ZSBzdGFnaW5nIHByb2plY3Rpb24gYW5kIHBpbiBwcm9kdWN0IHNvdXJjZSIsIkluc3RhbGwgZGVwZW5kZW5jaWVzIiwiVmVyaWZ5IiwiRXhlcmNpc2UgaXNvbGF0ZWQgR2VtaW5pIHBhaXJpbmcgYW5kIHJlY292ZXJ5IGZpeHR1cmVzIiwiRXhlcmNpc2UgaXNvbGF0ZWQgR2VtaW5pIDQ0MyBwYXRoIGFuZCBjb25mbGljdCBmaXh0dXJlcyIsIlBhY2thZ2UiLCJTbW9rZSBwYWNrYWdlZCBydW50aW1lIG5hdGl2ZWx5IiwiSW5zdGFsbCBnZW5lcmF0ZWQgREVCIG9uIHRhcmdldCBkaXN0cm8iLCJMYXVuY2ggaW5zdGFsbGVkIERFQiBub3JtYWxseSB1bmRlciBYdmZiIiwiRXhlY3V0ZSBnZW5lcmF0ZWQgc3RhdGljLXJ1bnRpbWUgQXBwSW1hZ2UiLCJFbmZvcmNlIGF1dGhvcml6ZWQgZGVza3RvcCB1cGxvYWQgYnl0ZSBjYXAgYW5kIGV4YWN0IHBhdGhzIiwiUmUtY2hlY2sgcmVjb3JkZWQgb3JpZ2luYWwgYW5kIHVuaXF1ZSBjdXJyZW50IHJ1biBiZWZvcmUgYXJ0aWZhY3Qgc3RhZ2luZyIsIlVwbG9hZCBwYWNrYWdlIGFydGlmYWN0cyJdXSwiUGFja2FnZSBDTEkgV2luZG93cyB4NjQiOlsxNTM3ODE5NjY5MTksWyJ3aW5kb3dzLTIwMjUiXSxbIlByb3ZlIHN0YWdpbmcgcHJvamVjdGlvbiBhbmQgcGluIHByb2R1Y3Qgc291cmNlIiwiSW5zdGFsbCBkZXBlbmRlbmNpZXMiLCJWZXJpZnkgQ0xJIHBhY2thZ2luZyBjb250cmFjdCIsIlByb3ZlIG5hdGl2ZSBydW5uZXIgdGFyZ2V0IiwiQnVpbGQgQ0xJIGFydGlmYWN0IiwiU21va2UgQ0xJIG93bmVyIGFuZCBhZG1pbiBjaGFubmVsIiwiU21va2UgcHJvZmVzc2lvbmFsIENMSSBpbnN0YWxsZXIgY2hhbm5lbCIsIkVuZm9yY2UgYXV0aG9yaXplZCBDTEkgdXBsb2FkIGJ5dGUgY2FwIGFuZCBleGFjdCBwYXRoIiwiUmUtY2hlY2sgcmVjb3JkZWQgb3JpZ2luYWwgYW5kIHVuaXF1ZSBjdXJyZW50IHJ1biBiZWZvcmUgYXJ0aWZhY3Qgc3RhZ2luZyIsIlVwbG9hZCBDTEkgYXJ0aWZhY3QiXV0sIlBhY2thZ2UgQ0xJIExpbnV4IHg2NCI6WzE1Mzc4MTk2NzEwNixbInVidW50dS0yNC4wNCJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJJbnN0YWxsIGRlcGVuZGVuY2llcyIsIlZlcmlmeSBDTEkgcGFja2FnaW5nIGNvbnRyYWN0IiwiUHJvdmUgbmF0aXZlIHJ1bm5lciB0YXJnZXQiLCJCdWlsZCBDTEkgYXJ0aWZhY3QiLCJTbW9rZSBDTEkgb3duZXIgYW5kIGFkbWluIGNoYW5uZWwiLCJTbW9rZSBwcm9mZXNzaW9uYWwgQ0xJIGluc3RhbGxlciBjaGFubmVsIiwiRW5mb3JjZSBhdXRob3JpemVkIENMSSB1cGxvYWQgYnl0ZSBjYXAgYW5kIGV4YWN0IHBhdGgiLCJSZS1jaGVjayByZWNvcmRlZCBvcmlnaW5hbCBhbmQgdW5pcXVlIGN1cnJlbnQgcnVuIGJlZm9yZSBhcnRpZmFjdCBzdGFnaW5nIiwiVXBsb2FkIENMSSBhcnRpZmFjdCJdXSwiUGFja2FnZSBDTEkgTGludXggYXJtNjQiOlsxNTM3ODE5NjcwMDAsWyJ1YnVudHUtMjQuMDQtYXJtIl0sWyJQcm92ZSBzdGFnaW5nIHByb2plY3Rpb24gYW5kIHBpbiBwcm9kdWN0IHNvdXJjZSIsIkluc3RhbGwgZGVwZW5kZW5jaWVzIiwiVmVyaWZ5IENMSSBwYWNrYWdpbmcgY29udHJhY3QiLCJQcm92ZSBuYXRpdmUgcnVubmVyIHRhcmdldCIsIkJ1aWxkIENMSSBhcnRpZmFjdCIsIlNtb2tlIENMSSBvd25lciBhbmQgYWRtaW4gY2hhbm5lbCIsIlNtb2tlIHByb2Zlc3Npb25hbCBDTEkgaW5zdGFsbGVyIGNoYW5uZWwiLCJFbmZvcmNlIGF1dGhvcml6ZWQgQ0xJIHVwbG9hZCBieXRlIGNhcCBhbmQgZXhhY3QgcGF0aCIsIlJlLWNoZWNrIHJlY29yZGVkIG9yaWdpbmFsIGFuZCB1bmlxdWUgY3VycmVudCBydW4gYmVmb3JlIGFydGlmYWN0IHN0YWdpbmciLCJVcGxvYWQgQ0xJIGFydGlmYWN0Il1dLCJBc3NlbWJsZSByZWxlYXNlIGNhbmRpZGF0ZSI6WzE1Mzc4OTcwOTIyOSxbInVidW50dS0yNC4wNCJdLFsiUHJvdmUgc3RhZ2luZyBwcm9qZWN0aW9uIGFuZCBwaW4gcHJvZHVjdCBzb3VyY2UiLCJWZXJpZnkgcHJvZmVzc2lvbmFsIENMSSBpbnN0YWxsZXIgY29udHJhY3QiLCJBdWRpdCBucG0gYm9vdHN0cmFwIHBhY2thZ2UgY29udGVudHMiLCJEb3dubG9hZCBwYWNrYWdlcyIsIkRvd25sb2FkIENMSSBwYWNrYWdlcyIsIlZlcmlmeSBzYW1lLWpvYiBXaW5kb3dzIGluc3RhbGxlciBhbmQgbmF0aXZlIGlucHV0IHJlY2VpcHRzIiwiU3RhZ2UgQ0xJIGluc3RhbGxlcnMiLCJDcmVhdGUgU0hBLTI1NiBjaGVja3N1bXMiLCJSZWNvcmQgdGhlIHNldmVuIGV4YWN0IGNvbXBvbmVudCBhcmNoaXZlcyBmb3Igc2FtZS1ieXRlIHByb21vdGlvbiAobm8gYWRkaXRpb25hbCB1cGxvYWQpIl1dfSwic291cmNlX3NjcmlwdF9ibG9icyI6eyJpbnN0YWxsLnNoIjoiNmM4MWM0NGYyMGRhNjNmMmMwMmEzMzM2NmNjNjZmMjY4ZmQyZGI3YSIsImluc3RhbGwucHMxIjoiY2Y4ZGE2MDBmNjkyY2MyZDRkYzFiODU3MmRjY2NmMmI4NGE0MzM1NiJ9LCJub3Rlc19iYXNlNjQiOiJJeU1nUTI5dFIzVWdOQzR4TGpNS0Npb3FWMmx1Wkc5M2N5QmtiM2R1Ykc5aFpITWdhVzRnZEdocGN5QnlaV3hsWVhObElHRnlaU0I0TmpRZ2IyNXNlUzRxS2lCSlppQjViM1VnZFhObElHNWhkR2wyWlNCWGFXNWtiM2R6SUVGU1RUWTBMQ0J6ZEdGNUlHOXVJRFF1TVM0eU9pQmJSR1Z6YTNSdmNDQnBibk4wWVd4c1pYSmRLR2gwZEhCek9pOHZaMmwwYUhWaUxtTnZiUzlVWVc1aFltOXZibTV1Ym00dlEyOXRMV2QxTDNKbGJHVmhjMlZ6TDJSdmQyNXNiMkZrTDNZMExqRXVNaTlEYjIxSGRTMVRaWFIxY0MxaGNtMDJOQzVsZUdVcElNSzNJRnREVEVsZEtHaDBkSEJ6T2k4dloybDBhSFZpTG1OdmJTOVVZVzVoWW05dmJtNXVibTR2UTI5dExXZDFMM0psYkdWaGMyVnpMMlJ2ZDI1c2IyRmtMM1kwTGpFdU1pOURiMjFIZFMxRFRFa3RkMmx1Wkc5M2N5MWhjbTAyTkM1NmFYQXBJTUszSUZzMExqRXVNaUJqYUdWamEzTjFiWE5kS0doMGRIQnpPaTh2WjJsMGFIVmlMbU52YlM5VVlXNWhZbTl2Ym01dWJtNHZRMjl0TFdkMUwzSmxiR1ZoYzJWekwyUnZkMjVzYjJGa0wzWTBMakV1TWk5VFNFRXlOVFpUVlUxVExuUjRkQ2t1SUcxaFkwOVRJRUZ3Y0d4bElITnBiR2xqYjI0Z1lXNWtJRXhwYm5WNElIZzJOQ0JoYm1RZ1FWSk5OalFnWkc5M2JteHZZV1J6SUdGeVpTQnBibU5zZFdSbFpDNGdUbThnTkM0eExqTWdWMmx1Wkc5M2N5QkJVazAyTkNCcGJuTjBZV3hzWlhJZ2IzSWdRMHhKSUdseklIQnliM1pwWkdWa0xnb0tJeU1qSUZkb1lYUW5jeUJqYUdGdVoyVmtDZ290SUNvcVIyVnRhVzVwSUZObGRIVndJRzl1SUZkcGJtUnZkM002S2lvZ1EyaGxZMnNnVkdGcGJITmpZV3hsSUc1dmR5QmxlSEJzWVdsdWN5QjNhR0YwSUdKc2IyTnJjeUIwYUdVZ2MzUmhibVJoY21RZ1NGUlVVRk1nWVdSa2NtVnpjeUJoYm1RZ1pHbHpkR2x1WjNWcGMyaGxjeUJoSUd4dlkyRnNiSGtnWTJobFkydGxaQ0J5YjNWMFpTQm1jbTl0SUVkbGJXbHVhU0JoZFhSb2IzSnBlbUYwYVc5dUlHRnVaQ0JoSUhOMVkyTmxjM05tZFd3Z2NtVmhaQzRnVG04Z2RHVnliV2x1WVd3Z2FYTWdibVZsWkdWa0xnb3RJQ29xVTJoaGNtVmtJRWhVVkZCVE9pb3FJRVp2Y2lCaGJpQmxiR2xuYVdKc1pTQnliM1YwWlNCMGFHRjBJR2x6SUdGc2NtVmhaSGtnY0hWaWJHbGpMQ0JqYUc5dmMyVWdLaXBWYzJVZ2MzUmhibVJoY21RZ1ZWSk1JQ2cwTkRNcEtpb2dZVzVrSUhSb1pXNGdLaXBEYjI1dVpXTjBJRWRsYldsdWFTb3FMaUJEYjIxSGRTQnlaWEYxWlhOMGN5QndaWEp0YVhOemFXOXVJR1p2Y2lCcGRITWdkR2h5WldVZ2MyTnZjR1ZrSUhCaGRHaHpJR0Z1WkNCc1pXRjJaWE1nZEdobElHVjRhWE4wYVc1bklHRndjQ0JoYm1RZ2IzUm9aWElnYldGd2NHbHVaM01nYVc0Z2NHeGhZMlV1SUVGd2NISnZkbVVnYjI1c2VTQnBaaUI1YjNVZ1kyOXVkSEp2YkNCMGFHOXpaU0J3WVhSb2N5QmhibVFnZEhKMWMzUWdZV3hzSUdGd2NITWdjMmhoY21sdVp5QjBhR1VnYjNKcFoybHVMaUJEWVc1alpXeHNhVzVuSUd4bFlYWmxjeUJ6WVhabFpDQnpaWFIwYVc1bmN5QmhibVFnY0hKbGRtbHZkWE1nY0dGcGNtbHVaeUJwYm5SaFkzUXVJRUVnWkdsbVptVnlaVzUwSUhCMVlteHBZeUJoWkdSeVpYTnpJRzVsWldSeklHbDBjeUJ2ZDI0Z1IyVnRhVzVwSUdOdmJtNWxZM1JwYjI0dUNpMGdLaXBQY0hScGIyNWhiQ0I2Y205cklIWXlPaW9xSUZWelpTQmhiaUJsZUdsemRHbHVaeUJrWldScFkyRjBaV1FnYUc5emRHVmtJRkpsYzJWeWRtVmtJRTVoYldVZ2RXNWtaWElnWUM1emFHRnlaWE11ZW5KdmF5NXBiMkF1SUVOdmJVZDFJSFpsY21sbWFXVnpJR2wwSUc5dWJIa2dZV1owWlhJZ2VXOTFjaUJoY0hCeWIzWmhiQ3dnZDJsMGFHOTFkQ0J5WlhObGNuWnBibWNnWVNCdVlXMWxJRzl5SUdOb1lXNW5hVzVuSUZSaGFXeHpZMkZzWlM0Z1FTQjNZWEp1YVc1bklHOXlJSE5wWjI0dGFXNGdjR0ZuWlNCemRHOXdjeUIwYUdVZ1kyOXVibVZqZEdsdmJpNEtMU0FxS2tGamRHbDJhWFI1T2lvcUlFUmxkbWxqWlNCaFkzUnBiMjV6SUhOb2IzY2diMkp6WlhKMlpXUWdZMjl0YldGdVpDQnpkR0Z5ZEhNZ1lXNWtJR1Y0YVhSeklIZG9aVzRnWVhaaGFXeGhZbXhsTGlCVWFHbHpJSFpwWlhjZ2FYTWdibTkwSUdFZ1kyOXRjR3hsZEdVZ1kyOXRiV0Z1WkN3Z2IzVjBjSFYwTENCdmNpQnplWE4wWlcwZ2FHbHpkRzl5ZVRzZ2RHaGxJSEpsWTJWcGNIUnpJRzl0YVhRZ2NtRjNJR0Z5WjNWdFpXNTBjeUJoYm1RZ1kzSmxaR1Z1ZEdsaGJITXVDZ29qSXlNZ1JHOTNibXh2WVdSekNnb3RJRmRwYm1SdmQzTWdlRFkwT2lCZ1EyOXRSM1V0VTJWMGRYQXRlRFkwTG1WNFpXQUtMU0J0WVdOUFV5QkJjSEJzWlNCemFXeHBZMjl1T2lCZ1EyOXRSM1V0YldGalQxTXRZWEp0TmpRdVpHMW5ZQ3dnWUVOdmJVZDFMVzFoWTA5VExXRnliVFkwTG5wcGNHQUtMU0JNYVc1MWVDQjROalE2SUdCRGIyMUhkUzFNYVc1MWVDMTROalF1UVhCd1NXMWhaMlZnTENCZ1EyOXRSM1V0VEdsdWRYZ3RlRFkwTG1SbFltQUtMU0JNYVc1MWVDQkJVazAyTkRvZ1lFTnZiVWQxTFV4cGJuVjRMV0Z5YlRZMExrRndjRWx0WVdkbFlDd2dZRU52YlVkMUxVeHBiblY0TFdGeWJUWTBMbVJsWW1BS0xTQkRURWs2SUdCRGIyMUhkUzFEVEVrdGQybHVaRzkzY3kxNE5qUXVlbWx3WUN3Z1lFTnZiVWQxTFVOTVNTMXNhVzUxZUMxNE5qUXVkR0Z5TG1kNllDd2dZRU52YlVkMUxVTk1TUzFzYVc1MWVDMWhjbTAyTkM1MFlYSXVaM3BnQ2kwZ1NXNXpkR0ZzYkNCelkzSnBjSFJ6T2lCZ2FXNXpkR0ZzYkM1emFHQXNJR0JwYm5OMFlXeHNMbkJ6TVdBdUlGWmxjbWxtZVNCaGJHd2daRzkzYm14dllXUnpJR0ZuWVdsdWMzUWdZRk5JUVRJMU5sTlZUVk11ZEhoMFlDNEtDaW9xVm1WeWFXWnBZMkYwYVc5dUlHeHBiV2wwY3pvcUtpQkliM04wWldRZ1YybHVaRzkzY3lCNE5qUWdhVzV6ZEdGc2JDQmhibVFnZFhCbmNtRmtaWE1nWm5KdmJTQTBMakV1TWlCaGJtUWdNeTR6TGpFeUlIZGxjbVVnWTJobFkydGxaQ0IzYVhSb0lISnZiR3hpWVdOcklIVnphVzVuSUhSb1pTQnlaV3hsWVhObElHbHVjM1JoYkd4bGNpNGdURzlqWVd3Z1lYVjBhR1Z1ZEdsallYUnBiMjRnZEdWemRITWdaRzhnYm05MElIWmxjbWxtZVNCc2FYWmxJRlJoYVd4elkyRnNaU0JHZFc1dVpXd3NJR0VnYUc5emRHVmtJSHB5YjJzZ2MyaGhjbVVzSUVkbGJXbHVhU0JYWldJZ1lYUWdlVzkxY2lCaFpHUnlaWE56TENCcGJuUmxjbUZqZEdsMlpTQmpiMjV6Wlc1MExDQnZjaUIwYUdVZ2FXNHRZWEJ3SUZWd1pHRjBaU0JpZFhSMGIyNHVJRVJsYzJ0MGIzQWdjR0ZqYTJGblpYTWdZWEpsSUhCMVlteHBjMmhsY2kxMWJuTnBaMjVsWkRzZ2JXRmpUMU1nY0dGamEyRm5aWE1nWVhKbElIVnVibTkwWVhKcGVtVmtMZz09In0=',validate=True))
+          NOTE_SHA = '5376c03e65fd50a13be31d2d6c2be91b8f4d540a131bfd22068e1007c622ac86'
+          WINDOWS_RECEIPT = 'comgu-verified-windows-x64.sha256'
+          OLD_FP = 'cb20515e589c2a04b91bf065ef51c2d120a71c8858a9f75c8db811351932200d'
+          H64 = re.compile(r'[0-9a-f]{64}\Z')
+          TLS = ssl.create_default_context()
+
+          class Held(RuntimeError):
+              pass
+
+          def must(ok, label):
+              if not ok:
+                  raise Held(label)
+
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def filedig(path):
+              with path.open('rb') as src:
+                  return hashlib.file_digest(src, 'sha256').hexdigest()
+
+          def git_blob(data):
+              return hashlib.sha1(b'blob ' + str(len(data)).encode('ascii') + b'\0' + data).hexdigest()
+
+          def response_length(resp, *, exact=None, cap=None):
+              fields = [v for k, v in resp.getheaders() if k.lower() == 'content-length']
+              if fields:
+                  v = fields[0]
+                  must(len(fields) == 1 and re.fullmatch(r'[0-9]{1,12}', v), 'bad-length-header')
+                  n = int(v)
+                  must((exact is None or n == exact) and (cap is None or n <= cap), 'bad-length-header')
+              must(resp.getheader('Content-Encoding') in (None, 'identity'), 'body-encoding-not-allowed')
+
+          @contextlib.contextmanager
+          def https(host, method, target, *, token=None, code=200, data=None, mime=None, size=None):
+              # This transport does not consult proxy config, follow redirects, or print request URLs.
+              must(method in ('GET', 'POST', 'PATCH') and target.startswith('/') and not target.startswith('//') and
+                   re.fullmatch(r'[\x21-\x7e]{1,12000}', target) and '\\' not in target and '#' not in target, 'invalid-request-target')
+              must(token is None or host in (API, UPLOAD), 'token-origin')
+              must(method == 'GET' or (token and host in (API, UPLOAD) and os.environ.get('GITHUB_JOB') == 'publish'),
+                   'write-from-read-only-job')
+              h = {'User-Agent': 'ComGu-reviewed-same-byte-release', 'Accept': 'application/vnd.github+json' if token is not None else '*/*',
+                   'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache'}
+              if token is not None:
+                  must(re.fullmatch(r'[\x21-\x7e]{24,1024}', token), 'ephemeral-token-missing-or-invalid')
+                  h.update(Authorization='Bearer '+token)
+                  if host == API:
+                      h['X-GitHub-Api-Version'] = '2022-11-28'
+              if mime is not None:
+                  h['Content-Type'] = mime
+              if size is not None:
+                  h['Content-Length'] = str(size)
+              conn = http.client.HTTPSConnection(host, port=443, context=TLS, timeout=25)
+              resp = None
+              try:
+                  conn.request(method, target, body=data, headers=h)
+                  resp = conn.getresponse()
+                  must(resp.status == code, 'http-' + str(resp.status))
+                  yield resp
+              finally:
+                  if resp is not None:
+                      resp.close()
+                  conn.close()
+
+          def js_api(path, token, *, method='GET', data=None, code=200, cap=3_000_000):
+              payload = None if data is None else json.dumps(data, ensure_ascii=True, separators=(',',':')).encode('ascii')
+              with https(API, method, ROOT + path, token=token, data=payload, code=code,
+                         mime=None if payload is None else 'application/json') as r:
+                  must(r.getheader('Content-Type', '').split(';',1)[0] in ('application/json','application/vnd.github+json'), 'api-mime')
+                  response_length(r, cap=cap)
+                  actual = r.read(cap + 1)
+                  must(0 < len(actual) <= cap, 'api-size')
+                  return json.loads(actual)
+
+          def signed_target(raw, purpose):
+              must(isinstance(raw,str) and re.fullmatch(r'https://[\x21-\x7e]{1,10000}',raw) and
+                   '\\' not in raw, 'signed-location-refused')
+              u = urllib.parse.urlsplit(raw)
+              host = u.hostname
+              must(host and u.netloc == host and not u.fragment and u.path.startswith('/') and not u.path.startswith('//') and
+                   bool(u.query), 'signed-location-refused')
+              valid = (host == 'results-receiver.actions.githubusercontent.com' or
+                       re.fullmatch(r'[a-z0-9]{3,24}\.blob\.core\.windows\.net', host)) if purpose == 'artifact' else (
+                       purpose == 'public' and host in ('release-assets.githubusercontent.com','objects.githubusercontent.com'))
+              must(valid, 'signed-storage-host-refused')
+              return host, u.path+'?'+u.query
+
+          def remote_bytes(host, target, expected, digest, *, path=None):
+              # Size/digest are exact independently observed pins; never execute decoded contents.
+              must(type(expected) is int and 0 < expected <= MAX and H64.fullmatch(digest), 'stream-pins')
+              h = hashlib.sha256()
+              count = 0
+              started = time.monotonic()
+              sink = path.open('xb') if path else contextlib.nullcontext()
+              with sink as out:
+                  with https(host,'GET',target) as r:
+                      response_length(r, exact=expected)
+                      while block := r.read1(min(1024*1024,expected+1-count)):
+                          count += len(block)
+                          must(count <= expected and time.monotonic() - started < 180, 'stream-size-or-time')
+                          h.update(block)
+                          if out is not None:
+                              out.write(block)
+              must(count == expected and h.hexdigest() == digest, 'stream-sha-or-size')
+
+          def download(slot, s, d, token):
+              archive_id, size, digest = s['id'], s['bytes'], s['digest']
+              must(type(archive_id) is int and archive_id > 0 and slot in CAPS and
+                   s['name'] == slot and type(size) is int and 0 < size <= CAPS[slot][0] and
+                   isinstance(digest,str) and digest.startswith('sha256:') and H64.fullmatch(digest[7:]),
+                   'archive-pins')
+              name = d / (slot+'.zip')
+              with https(API, 'GET', ROOT + '/actions/artifacts/' + str(archive_id) + '/zip', token=token, code=302) as r:
+                  locations = [v for k,v in r.getheaders() if k.lower() == 'location']
+                  must(len(locations) == 1, 'signed-location-count')
+                  host, target = signed_target(locations[0], 'artifact')
+              remote_bytes(host,target,size,digest[7:],path=name)  # Separate TLS request, NO bearer.
+              return name
+
+          def exact_members(zip_path, slot, d, byname, w):
+              int_receipt = (w['installerSha256'] + '  ComGu-Setup-x64.exe\nhelper-sha256:' + w['helperSha256'] +
+                             '\napp-asar-pin-sha256:' + w['archivePinSha256'] + '\n').encode('ascii')
+              wanted = CAPS[slot][1]
+              with zipfile.ZipFile(zip_path) as z:
+                  items = z.infolist()
+                  must(len(items)==len(wanted) and set(z.namelist())==set(wanted), 'unexpected-zip-members')
+                  for m in items:
+                      must(m.orig_filename == m.filename and re.fullmatch(r'[A-Za-z0-9._-]+',m.filename) and not m.is_dir() and
+                           not (m.external_attr & 16) and stat.S_IFMT(m.external_attr >> 16) in (0,stat.S_IFREG) and
+                           not (m.flag_bits & 0x41) and m.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED) and
+                           0 < m.compress_size <= zip_path.stat().st_size, 'zip-member-type')
+                      with z.open(m) as fp:
+                          if m.filename == WINDOWS_RECEIPT:
+                              must(m.file_size == len(int_receipt) and fp.read(len(int_receipt)+1) == int_receipt, 'internal-x64-receipt')
+                              continue     # This file never enters public staging.
+                          info = byname[m.filename]
+                          must(type(info['bytes']) is int and 0 < m.file_size == info['bytes'] <= MAX and H64.fullmatch(info['sha256']),
+                               'zip-member-pin')
+                          name = d/m.filename
+                          count = 0
+                          checksum = hashlib.sha256()
+                          with name.open('xb') as out:
+                              while block := fp.read(min(1024*1024,m.file_size+1-count)):
+                                  count += len(block)
+                                  must(count <= m.file_size, 'expanded-size')
+                                  checksum.update(block)
+                                  out.write(block)
+                          must(count == m.file_size and checksum.hexdigest() == info['sha256'], 'zip-member-sha-or-size')
+
+          def scripts_and_manifest(d, token, receipt, script_blobs):
+              byname = {row['name']:row for row in receipt['files']}
+              must(tuple(byname)==NAMES and len(receipt['files'])==12 and set(script_blobs)==set(NAMES[-2:]),'checksum-layout')
+              for name in NAMES[-2:]:
+                  s=js_api('/contents/'+name+'?ref='+PRODUCT, token, cap=64000)
+                  must(s.get('path')==name and s.get('type')=='file' and s.get('encoding')=='base64' and
+                       s.get('sha')==script_blobs[name],'source-script-pin')
+                  raw=base64.b64decode(s['content'].replace('\n',''), validate=True)
+                  must(len(raw)==s['size']==byname[name]['bytes'] and git_blob(raw)==script_blobs[name] and
+                       sha(raw)==byname[name]['sha256'],'source-script-bytes')
+                  with (d/name).open('xb') as out:
+                      out.write(raw)
+              expected=tuple(NAMES)+(SUMS,)
+              rows=''.join(byname[n]['sha256']+'  '+n+'\n' for n in NAMES).encode('ascii')
+              must(sha(rows)==receipt['manifestSha256'],'canonical-manifest-sha')
+              with (d/SUMS).open('xb') as out:
+                  out.write(rows)
+              for n in NAMES:
+                  p=d/n
+                  must(p.lstat().st_size==byname[n]['bytes'] and p.is_file() and not p.is_symlink() and
+                       filedig(p)==byname[n]['sha256'],'final-local-payload-sha')
+              return expected
+
+          def check_old(token, *, latest_is_old):
+              x=js_api('/git/ref/tags/v4.1.2', token)
+              must(x['ref']=='refs/tags/v4.1.2' and x['object']['type']=='commit' and x['object']['sha']==OLD_COMMIT,'old-tag-identity')
+              p=js_api('/releases/tags/v4.1.2',token)
+              rows=sorted([a['id'],a['name'],a['size'],a['digest'],a['state']] for a in p['assets'])
+              must(p['id']==OLD_ID and p['tag_name']=='v4.1.2' and p['target_commitish']==OLD_COMMIT and p['draft'] is False and
+                   p['prerelease'] is False and len(rows)==15 and sha(json.dumps(rows,separators=(',',':')).encode('ascii'))==OLD_FP,'old-release-identity')
+              if latest_is_old:
+                  must(js_api('/releases/latest',token)['id']==OLD_ID,'unexpected-latest')
+
+          def check_namespace(token, *, draft_id=None, tag_created=False):
+              for alias in ('V4.1.3','4.1.3'):
+                  must(js_api('/git/matching-refs/tags/'+alias,token)==[],'tag-alias-conflict')
+              refs=js_api('/git/matching-refs/tags/'+TAG,token)
+              if tag_created:
+                  must(len(refs)==1 and refs[0]['ref']=='refs/tags/'+TAG and refs[0]['object']['type']=='commit' and
+                       refs[0]['object']['sha']==PRODUCT,'new-tag-readback')
+              else:
+                  must(refs==[],'tag-conflict')
+              hits=[]
+              for i in range(1,6):
+                  page=js_api('/releases?per_page=50&page='+str(i),token,cap=8_000_000)
+                  must(isinstance(page,list) and len(page)<=50,'release-list-not-bounded')
+                  hits.extend(r['id'] for r in page if r['draft'] or r['tag_name'].lower() in (TAG,TAG[1:]))
+                  if len(page)<50:
+                      break
+              else:
+                  raise Held('release-list-not-bounded')
+              must(hits==([] if draft_id is None else [draft_id]),'tag-or-draft-conflict')
+
+          def upload(rid, p, token, *, publication):
+              # Never retry a mutation or call this before the authorized full verifier.
+              must(publication is True and os.environ.get('GITHUB_JOB')=='publish' and type(rid) is int and rid > 0 and
+                   p.name in NAMES+(SUMS,) and not p.is_symlink(),'upload-scope')
+              size = p.stat().st_size
+              must(0<size<=MAX,'upload-size')
+              target=ROOT+'/releases/'+str(rid)+'/assets?name='+urllib.parse.quote(p.name, safe='')
+              with p.open('rb') as fp:
+                  with https(UPLOAD,'POST',target, token=token, code=201, data=fp, mime='application/octet-stream', size=size) as r:
+                      response_length(r,cap=65536)
+                      raw=r.read(65537)
+                      must(0<len(raw)<=65536,'upload-response-size')
+                      return json.loads(raw)
+
+          def match_asset(a,n,s,h,asset_id=None):
+              must(type(a.get('id')) is int and a['id']>0 and (asset_id is None or a['id']==asset_id) and
+                   a.get('name')==n and a.get('state')=='uploaded' and a.get('size')==s and a.get('digest')=='sha256:'+h and
+                   a.get('uploader',{}).get('id')==BOT and
+                   a.get('browser_download_url')=='https://github.com/'+REPO+'/releases/download/'+TAG+'/'+n,'release-asset-readback')
+
+          def public_x64_readback(n,size,digest):
+              # Root may opt into this same single verified public file read, after Stable exists.
+              must(n=='ComGu-Setup-x64.exe','public-readback-scope')
+              url='/'+REPO+'/releases/download/'+TAG+'/'+n
+              with https('github.com','GET',url,code=302) as r: # Anonymous, no bearer on this hop either.
+                  locations=[v for k,v in r.getheaders() if k.lower()=='location']
+                  must(len(locations)==1,'public-redirect-count')
+                  h,t=signed_target(locations[0],'public')
+              remote_bytes(h,t,size,digest)
+
+          def stage_no_build(d, pins, token, *, remaining_seconds):
+              # Caller already ran the exact 11-job evidence gate and pins authentically reviewed hashes.
+              r=pins['receipt']
+              must(r['version']==VERSION and r['runId']==str(QUAL_RUN) and r['runAttempt']==1 and
+                   r['head']==QUAL_HEAD and r['product']==PRODUCT and len(r['slots'])==7 and
+                   set(r['installedWindows'])=={'x64'}, 'not-exact-qa-pins')
+              manifest={x['name']:x for x in r['files']}
+              must(tuple(manifest)==NAMES and len(r['files'])==12 and 0<remaining_seconds<180*60, 'stage-inventory-scope')
+              w=r['installedWindows']['x64']
+              must(set(w)=={'installerSha256','helperSha256','archivePinSha256'} and
+                   all(H64.fullmatch(h) for h in w.values()) and
+                   manifest['ComGu-Setup-x64.exe']['sha256']==w['installerSha256'], 'assembly-native-receipt')
+              distinct_assets={s['name']:s for s in r['slots']}
+              must(set(distinct_assets)==set(CAPS) and len({s['id'] for s in r['slots']})==7 and
+                   sum(s['bytes'] for s in r['slots'])==r['bytes']<=LIMIT, 'archive-budget-aggregate')
+              p=js_api('/actions/runs/'+str(QUAL_RUN)+'/artifacts?per_page=100',token)
+              current=p['artifacts']
+              must(p['total_count']==len(current)==7 and len({a['name'] for a in current})==7, 'archive-reconciliation')
+              for a in current:
+                  s=distinct_assets.get(a['name'])
+                  must(s and a['id']==s['id'] and a['digest']==s['digest'] and a['size_in_bytes']==s['bytes'] and
+                       a['expires_at']==s['expires'] and a['expired'] is False and
+                       a['workflow_run']=={
+                           'id': QUAL_RUN, 'repository_id': 1350683466, 'head_repository_id': 1350683466,
+                           'head_branch': 'candidate/gemini-activity-v4.1.3-qa', 'head_sha': QUAL_HEAD,
+                       }, 'archive-reconciliation')
+                  now=dt.datetime.now(dt.timezone.utc)
+                  start=dt.datetime.fromisoformat(a['created_at'])
+                  end=dt.datetime.fromisoformat(a['expires_at'])
+                  must((end-now).total_seconds()>remaining_seconds and 0<(end-start).total_seconds()<=86400,
+                       'archive-expiry-budget')
+              for slot in CAPS:
+                  z=download(slot,distinct_assets[slot],d,token)
+                  exact_members(z,slot,d,manifest,w)
+                  z.unlink()  # Only exactly named test-owned scratch archive, never server retention.
+              return scripts_and_manifest(d,token,r,pins['source_script_blobs'])
+
+          OPS = 'ops/promote-v4.1.3-from-49892630133'
+          WF = '.github/workflows/promote-v4.1.3-from-49892630133.yml'
+          MARK = '[promote-qualified-comgu-4.1.3-49892630133-once]'
+          RID = 1350683466
+          OWNER = 'Tanaboonnnnn'
+          OWNER_ID = 160036858
+          PRODUCT_TREE = 'f43bd6a44b4acfe63e380203a193ce58bef3758f'
+          QA_TREE = '78bd6f667c09f6f6beeb634e3c17d3ef6d28b1f1'
+          QA_BLOB = '54555042bfe846ce0c9c6bec2bd776f335220a1b'
+          PRODUCT_PARENT = '866b7f6e4de71c28de06db6250a5d15104191713'
+          QA_PARENT = '3b8ba1e9e6995bd076ef9a343302c9813a304ab8'
+          TITLE = 'ComGu 4.1.3'
+          REF = 'refs/heads/' + OPS
+          HEX40 = re.compile('[a-f0-9]{40}\Z')
+
+          def local_event():
+              env = os.environ
+              head = env.get('GITHUB_SHA','')
+              job = env.get('GITHUB_JOB','')
+              run_id = env.get('GITHUB_RUN_ID','')
+              must(job in ('verify','publish') and HEX40.fullmatch(head) and head not in {QUAL_HEAD,PRODUCT} and
+                   re.fullmatch('[1-9][0-9]{0,17}',run_id) and int(run_id)!=QUAL_RUN and
+                   env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_EVENT_NAME')=='push' and
+                   env.get('GITHUB_RUN_ATTEMPT')=='1' and env.get('GITHUB_REF')==REF and
+                   env.get('GITHUB_WORKFLOW_REF')==REPO+'/'+WF+'@'+REF and env.get('GITHUB_WORKFLOW_SHA')==head and
+                   env.get('GITHUB_REPOSITORY')==REPO and env.get('GITHUB_REPOSITORY_ID')==str(RID) and
+                   env.get('GITHUB_ACTOR')==OWNER and env.get('GITHUB_TRIGGERING_ACTOR')==OWNER and
+                   env.get('GITHUB_ACTOR_ID')==str(OWNER_ID) and env.get('RUNNER_ENVIRONMENT')=='github-hosted' and
+                   env.get('RUNNER_OS')=='Linux' and env.get('RUNNER_ARCH')=='X64' and
+                   env.get('GITHUB_SERVER_URL')=='https://github.com' and env.get('GITHUB_API_URL')=='https://api.github.com',
+                   'not-exact-push-job')
+              with open(env['GITHUB_EVENT_PATH'],'rb') as fp:
+                  raw=fp.read(500001)
+              must(0<len(raw)<=500000,'event-size')
+              e=json.loads(raw)
+              must(e.get('ref')==REF and e.get('before')==PRODUCT and e.get('after')==head and
+                   e.get('forced') is False and e.get('created') is False and e.get('deleted') is False and
+                   e.get('repository',{}).get('id')==RID and e.get('sender',{}).get('id')==OWNER_ID and
+                   e.get('head_commit',{}).get('id')==head and
+                   e['head_commit'].get('message','').endswith(MARK) and [x.get('id') for x in e.get('commits',[])]==[head],
+                   'event-identity')
+              return job, head, int(run_id)
+
+          def verify_promotion_ref(head, run_id, token):
+              r=js_api('/git/ref/heads/'+OPS, token)
+              must(r['ref']==REF and r['object']=={'sha':head,'type':'commit','url':'https://api.github.com/repos/'+REPO+'/git/commits/'+head},
+                   'promotion-ref-moved')
+              c=js_api('/git/commits/'+head,token)
+              must(c['sha']==head and c['message'].endswith(MARK) and
+                   [x['sha'] for x in c['parents']]==[PRODUCT],'promotion-parent')
+              comparison=js_api('/compare/'+PRODUCT+'...'+head+'?per_page=2',token)
+              changed=comparison.get('files',[])
+              must(comparison['status']=='ahead' and comparison['ahead_by']==1 and comparison['behind_by']==0 and
+                   comparison['base_commit']['sha']==PRODUCT and comparison['merge_base_commit']['sha']==PRODUCT and
+                   comparison['total_commits']==1 and [x['sha'] for x in comparison['commits']]==[head] and
+                   len(changed)==1 and changed[0]['filename']==WF and changed[0]['status']=='added',
+                   'promotion-sole-file-projection')
+              runs=js_api('/actions/runs?head_sha='+head+'&per_page=2',token)
+              must(runs['total_count']==len(runs['workflow_runs'])==1,'unexpected-promotion-run-inventory')
+              run=runs['workflow_runs'][0]
+              must(run['id']==run_id and run['head_sha']==head and run['head_branch']==OPS and run['path']==WF and
+                   run['workflow_id']>0 and run['event']=='push' and run['run_attempt']==1 and
+                   run['repository']['id']==run['head_repository']['id']==RID and
+                   run['actor']['id']==run['triggering_actor']['id']==OWNER_ID and run['status']=='in_progress',
+                   'not-exact-promotion-run')
+
+          def verify_qualification(token):
+              p=js_api('/git/commits/'+PRODUCT,token)
+              q=js_api('/git/commits/'+QUAL_HEAD,token)
+              must(p['sha']==PRODUCT and p['tree']['sha']==PRODUCT_TREE and [x['sha'] for x in p['parents']]==[PRODUCT_PARENT] and
+                   q['sha']==QUAL_HEAD and q['tree']['sha']==QA_TREE and [x['sha'] for x in q['parents']]==[QA_PARENT],
+                   'qualification-git-identity')
+              f=js_api('/contents/.github/workflows/comgu-v413-qualification.yml?ref='+QUAL_HEAD,token)
+              must(f['sha']==QA_BLOB and f['type']=='file' and f['encoding']=='base64','qualification-workflow-blob')
+              wf=base64.b64decode(f['content'].replace('\n',''),validate=True)
+              must(len(wf)==f['size'] and git_blob(wf)==QA_BLOB and
+                   sha(wf)=='f410e700ba479aa12a814ffea171f2bdc07b5015c8dd9e978155bb700f1beaea',
+                   'qualification-workflow-bytes')
+              root='/actions/runs/'+str(QUAL_RUN)
+              r=js_api(root,token)
+              must(r['id']==QUAL_RUN and r['workflow_id']==455543379 and r['run_attempt']==1 and
+                   r['status']=='completed' and r['conclusion']=='success' and r['event']=='push' and r['head_sha']==QUAL_HEAD and
+                   r['head_branch']=='candidate/gemini-activity-v4.1.3-qa' and r['repository']['id']==r['head_repository']['id']==RID and
+                   r['actor']['id']==r['triggering_actor']['id']==OWNER_ID,'qualified-run-identity')
+              j=js_api(root+'/attempts/1/jobs?per_page=100',token)
+              must(j['total_count']==len(j['jobs'])==len(PINSET['jobs'])==11 and
+                   {x['name'] for x in j['jobs']}==set(PINSET['jobs']) and
+                   len({x['id'] for x in j['jobs']})==11,'qualified-jobs-count')
+              for x in j['jobs']:
+                  ident, labels, required=PINSET['jobs'][x['name']]
+                  must(x['id']==ident and x['labels']==labels and x['run_id']==QUAL_RUN and x['run_attempt']==1 and
+                       x['head_sha']==QUAL_HEAD and x['conclusion']=='success' and x['status']=='completed','qualified-job-identity')
+                  last=0
+                  for n in required:
+                      s=[y for y in x['steps'] if y['name']==n]
+                      must(len(s)==1 and s[0]['number']>last and s[0]['status']=='completed' and
+                           s[0]['conclusion']=='success','qualified-required-step')
+                      last=s[0]['number']
+
+          def assert_draft(rec, rid, notes, expected, ids, *, published=False):
+              must(rec['id']==rid and (rec['draft'] is (not published)) and rec['prerelease'] is False and
+                   rec['tag_name']==TAG and rec['target_commitish']==PRODUCT and rec['name']==TITLE and
+                   rec['body']==notes and rec['author']['id']==BOT and
+                   rec['upload_url']=='https://uploads.github.com'+ROOT+'/releases/'+str(rid)+'/assets{?name,label}',
+                   'release-envelope-readback')
+              must(len(rec['assets'])==len(ids) and {a['name'] for a in rec['assets']}==set(ids),'release-assets-readback')
+              for a in rec['assets']:
+                  n=a['name']
+                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'],ids[n])
+
+          def publish_once(d, token, head, run_id, payloads, notes):
+              must(payloads==NAMES+(SUMS,) and sha(notes.encode('utf-8'))==NOTE_SHA,'publication-scope')
+              r=PINSET['receipt']
+              sums=(d/SUMS)
+              expected={x['name']:x for x in r['files']}
+              expected[SUMS]={'bytes':sums.stat().st_size,'sha256':r['manifestSha256']}
+              for n in payloads:
+                  p=d/n
+                  must(p.is_file() and not p.is_symlink() and p.stat().st_size==expected[n]['bytes'] and
+                       filedig(p)==expected[n]['sha256'],'publication-payload-changed')
+              verify_promotion_ref(head,run_id,token)
+              check_old(token,latest_is_old=True)
+              check_namespace(token)
+              draft=js_api('/releases',token,method='POST',code=201,data={
+                  'tag_name': TAG, 'target_commitish':PRODUCT, 'name':TITLE,
+                  'body':notes, 'draft':True, 'prerelease':False, 'generate_release_notes':False,
+              })
+              rid=draft.get('id')
+              must(type(rid) is int and rid>0 and rid!=OLD_ID,'draft-id-identity')
+              ep='/releases/'+str(rid)
+              print('Draft readback ID:',rid,flush=True)
+              ids={}
+              assert_draft(draft,rid,notes,expected,ids)
+              check_namespace(token,draft_id=rid)
+              for n in payloads:
+                  a=upload(rid,d/n,token,publication=True)
+                  match_asset(a,n,expected[n]['bytes'],expected[n]['sha256'])
+                  must(a['id'] not in ids.values(),'duplicate-asset-id')
+                  ids[n]=a['id']
+                  assert_draft(js_api(ep,token),rid,notes,expected,ids)
+                  print('Verified uploaded draft asset:',ids[n],n,flush=True)
+              must(len(ids)==13,'not-thirteen-verified-assets')
+              verify_promotion_ref(head,run_id,token)
+              check_namespace(token,draft_id=rid)
+              check_old(token,latest_is_old=True)
+              tag=js_api('/git/refs',token,method='POST',code=201,data={'ref':'refs/tags/'+TAG,'sha':PRODUCT})
+              must(tag['ref']=='refs/tags/'+TAG and tag['object']['type']=='commit' and tag['object']['sha']==PRODUCT,'tag-target')
+              check_namespace(token,draft_id=rid,tag_created=True)
+              result=js_api(ep,token,method='PATCH',data={'draft':False,'make_latest':'true'})
+              assert_draft(result,rid,notes,expected,ids,published=True)
+              latest=js_api('/releases/latest',token)
+              assert_draft(latest,rid,notes,expected,ids,published=True)
+              tagged=js_api('/releases/tags/'+TAG,token)
+              assert_draft(tagged,rid,notes,expected,ids,published=True)
+              ref=js_api('/git/ref/tags/'+TAG,token)
+              must(ref['ref']=='refs/tags/'+TAG and ref['object']['sha']==PRODUCT and ref['object']['type']=='commit','actual-public-tag-target')
+              check_old(token,latest_is_old=False)
+              print('Stable Latest IDs and 13 assets verified; product tag:',PRODUCT,'release ID:',rid,flush=True)
+              n='ComGu-Setup-x64.exe'
+              public_x64_readback(n,expected[n]['bytes'],expected[n]['sha256'])
+              print('PUBLIC-X64-SAME-BYTE',expected[n]['bytes'],expected[n]['sha256'],flush=True)
+
+          def main():
+              job,head,run_id=local_event()
+              token=os.environ.get('COMGU_EPHEMERAL_REPO_TOKEN','')
+              notes=base64.b64decode(PINSET['notes_base64'],validate=True).decode('utf-8','strict')
+              must(sha(notes.encode('utf-8'))==NOTE_SHA,'approved-note-bytes')
+              verify_promotion_ref(head,run_id,token)
+              verify_qualification(token)
+              check_old(token,latest_is_old=True)
+              check_namespace(token)
+              with tempfile.TemporaryDirectory(prefix='comgu-promote-413-') as tmp:
+                  d=Path(tmp)
+                  payloads=stage_no_build(d,PINSET,token,remaining_seconds=3000 if job=='verify' else 1500)
+                  must(payloads==NAMES+(SUMS,),'stage-payload-order')
+                  print('Verified 7 qualified component ZIPs, 12 checksum rows and 13 same-byte public payloads.',flush=True)
+                  if job=='publish':
+                      publish_once(d,token,head,run_id,payloads,notes)
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except Held as e:
+                  print('STOP:',str(e),'; reconcile read-only, never retry a mutation.',flush=True)
+                  raise SystemExit(1)
+              except Exception:
+                  print('STOP: transport or validation exception; reconcile read-only, never retry a mutation.',flush=True)
+                  raise SystemExit(1)
+  publish:
+    name: Revalidate same bytes, attach verified draft and publish one Stable
+    if: *admitted
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Promote exact draft once using ephemeral GitHub token
+        shell: python3 -I -B {0}
+        env: *repo-token
+        run: *verified-bytes
