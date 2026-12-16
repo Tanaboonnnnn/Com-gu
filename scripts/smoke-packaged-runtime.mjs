@@ -5,6 +5,7 @@ import process from 'node:process';
 import { extractFile } from '@electron/asar';
 import { RIPGREP, TUNNEL_CLIENT } from './packaging-versions.mjs';
 import { normalizeArch, normalizePlatform, PLATFORM_INFO } from './packaging-targets.mjs';
+import { LOCALAPI_MANIFEST, readPackagedLocalAPIPin, verifyLocalAPIResources } from './tailscale-localapi-resource.mjs';
 
 const repository = path.resolve(import.meta.dirname, '..');
 const releaseDir = path.join(repository, 'release');
@@ -67,6 +68,14 @@ function required(relative) {
 }
 
 const appAsar = path.join(resourcesDir, 'app.asar');
+const localAPIDirectory = path.join(resourcesDir, 'tailscale-localapi');
+if (targetPlatform !== 'win32' && existsSync(localAPIDirectory))
+  throw new Error('Windows LocalAPI helper leaked into another platform');
+if (targetPlatform === 'win32' && existsSync(path.join(localAPIDirectory, LOCALAPI_MANIFEST)))
+  throw new Error('Windows LocalAPI pin must not ship next to the loose helper');
+const localAPIExecutable = targetPlatform === 'win32'
+  ? verifyLocalAPIResources(localAPIDirectory, targetArch, readPackagedLocalAPIPin(appAsar)) : null;
+
 function requiredAsar(relative) {
   try {
     // @electron/asar expects archive-internal separators in the host platform's spelling.
@@ -171,6 +180,12 @@ function runExecutable(executable, args, expectedText) {
 if (process.platform !== targetPlatform || process.arch !== targetArch) {
   process.stdout.write(`Packaged ${targetPlatform}-${targetArch} resources verified for ${expectedVersion}; native execution skipped on ${process.platform}-${process.arch}.\n`);
   process.exit(0);
+}
+
+if (localAPIExecutable) {
+  // With no operation the helper exits before reading input or contacting the daemon.
+  const rejected = spawnSync(localAPIExecutable, [], { stdio: 'ignore', timeout: 8_000, windowsHide: true });
+  if (rejected.error || rejected.status !== 2) throw new Error('Packaged LocalAPI helper did not start safely');
 }
 
 runExecutable(path.join(resourcesDir, 'rg', `rg${suffix}`), ['--version'], RIPGREP.version);

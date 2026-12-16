@@ -1,72 +1,86 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { request } from 'node:http';
-import { platform } from 'node:os';
+import path from 'node:path';
+import { verifiedLocalAPIExecutable } from './gemini-localapi-integrity.js';
 
 export interface ServeConfigClient {
   read(): Promise<{ config: unknown; etag: string }>;
   write(config: unknown, etag: string): Promise<void>;
 }
 
-// Tailscale LocalAPI: paths/paths.go, client/local/serve.go and ipn/ipnlocal/serve.go.
-// A CLI read followed by --set-path is NOT atomic: a sibling mount could
-// change between commands. Never write without the exact daemon snapshot tag.
-const pipe = String.raw`\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled`;
 const limit = 1024 * 1024;
+const etagSize = 64;
+const headerSize = etagSize + 1;
 const unavailable = () => new Error('GEMINI_ROUTE_NOT_READY');
+const validETag = (tag: unknown): tag is string =>
+  typeof tag === 'string' && tag.length === etagSize && /^[0-9a-f]+$/.test(tag);
 
-function exchange(post?: { body: string; etag: string }): Promise<{ data: Buffer; etag?: string }> {
+// The official Windows library establishes the same-account LocalAPI
+// connection. Never fall back to raw Node HTTP or independent CLI edits: a
+// read followed by CLI set-path cannot enforce our exact approved snapshot.
+async function exchange(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
+  const deadline = performance.now() + 4000;
+  const executable = await verifiedLocalAPIExecutable(deadline);
+  if (performance.now() >= deadline) throw unavailable();
   return new Promise((resolve, reject) => {
-    if (platform() !== 'win32') throw unavailable();
-    const req = request({
-      socketPath: pipe, agent: false, path: '/localapi/v0/serve-config', method: post ? 'POST' : 'GET',
-      headers: {
-        Host: 'local-tailscaled.sock',
-        ...(post && { 'If-Match': post.etag, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(post.body) })
-      }
-    }, res => {
-      res.on('error', fail);
-      if (res.statusCode !== 200) return fail(); // includes 412: re-evaluate, never replay
-      const parts: Buffer[] = [];
-      let size = 0;
-      res.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > limit) return fail();
-        parts.push(chunk);
-      });
-      res.once('end', () => {
-        if (!res.complete) return fail();
-        clearTimeout(timer);
-        resolve({ data: Buffer.concat(parts), etag: res.headers.etag });
-      });
+    const child = spawn(executable, [op], {
+      shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], cwd: path.dirname(executable),
+      // The helper uses the fixed vendor pipe; it does not inherit app/provider credentials.
+      env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}
     });
-    // Bound the entire operation, including pipe connect and a stalled body.
-    const timer = setTimeout(fail, 4000);
+    const parts: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const maxReply = op === 'read' ? headerSize + limit : 0;
+    const timer = setTimeout(fail, Math.max(0, deadline - performance.now()));
     function fail() {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      try { child.kill(); } catch { /* termination is scoped to this child */ }
       reject(unavailable());
-      req.destroy();
     }
-    req.on('error', fail);
-    req.end(post?.body);
+    child.on('error', fail);
+    child.stdin.on('error', fail);
+    child.stdout.on('error', fail);
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxReply) return fail();
+      parts.push(chunk);
+    });
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // All refusal/stale/interrupted completions use the existing safe
+      // reevaluation path. No daemon output or helper exception enters Activity.
+      if (code !== 0 || signal) reject(unavailable());
+      else resolve(Buffer.concat(parts, size));
+    });
+    child.stdin.end(input);
   });
 }
 
 export const serveConfig: ServeConfigClient = {
   async read() {
     try {
-      const { data, etag } = await exchange();
-      if (!etag || etag !== createHash('sha256').update(data).digest('hex')) throw unavailable();
+      const frame = await exchange('read');
+      const etag = frame.subarray(0, etagSize).toString('latin1');
+      const data = frame.subarray(headerSize);
+      if (!validETag(etag) || frame[etagSize] !== 10 ||
+          etag !== createHash('sha256').update(data).digest('hex')) throw unavailable();
       const config: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
       if (typeof config !== 'object' || Array.isArray(config)) throw unavailable();
-      return { config, etag }; // null is a valid, previously unused ServeConfig
-    } catch { throw unavailable(); } // no daemon diagnostics or secrets outside this boundary
+      return { config, etag };
+    } catch { throw unavailable(); }
   },
   async write(config, etag) {
     try {
-      if (typeof etag !== 'string' || !/^[0-9a-f]{64}$/.test(etag)) throw unavailable();
+      if (!validETag(etag)) throw unavailable();
       const body = JSON.stringify(config);
       if (!body?.startsWith('{') || Buffer.byteLength(body) > limit) throw unavailable();
-      await exchange({ body, etag });
+      await exchange('cas', Buffer.from(etag + '\n' + body));
     } catch { throw unavailable(); }
   }
 };

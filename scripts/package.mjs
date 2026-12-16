@@ -32,6 +32,7 @@ for (const arch of arches) {
   run(node, ['scripts/fetch-tunnel-client.mjs', ...targetArgs]);
   run(node, ['scripts/fetch-ripgrep.mjs', ...targetArgs]);
   run(node, ['scripts/prepare-packaging-native.mjs', ...targetArgs]);
+  if (platform === 'win32') run(node, ['scripts/build-tailscale-localapi.mjs', '--arch', arch]);
 
   const builderArgs = [
     path.join('node_modules', 'electron-builder', 'out', 'cli', 'cli.js'),

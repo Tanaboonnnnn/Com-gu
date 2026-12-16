@@ -64,6 +64,10 @@ win:
     - from: resources/packaging/native/win32/${arch}/node_modules
       to: node_modules
       filter: ['**/*']
+    # The executable's expected digest is packed with the executing app, not next to the loose helper.
+    - from: resources/packaging/tailscale-localapi/win32/${arch}
+      to: out/main/tailscale-localapi
+      filter: ['build.json']
   extraResources:
     - from: extras/gemini-preview
       to: gemini-preview
@@ -76,6 +80,9 @@ win:
     - from: resources/packaging/rg/win32/${arch}
       to: rg
       filter: ['**/*']
+    - from: resources/packaging/tailscale-localapi/win32/${arch}
+      to: tailscale-localapi
+      filter: ['comgu-tailscale-localapi.exe', 'THIRD-PARTY-NOTICES.txt']
 
 nsis:
   # Preserve the v2.x installer identity so Windows upgrades the existing installation instead
