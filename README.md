@@ -49,7 +49,8 @@ CLI ต้องใช้ **Node.js 22 ขึ้นไป** ใช้ `comgu --v
 
 > แอป Desktop ยังไม่มีลายเซ็นจากผู้เผยแพร่ และ macOS ยังไม่ผ่าน notarization จึงอาจมีคำเตือนจาก Windows SmartScreen หรือ macOS Gatekeeper
 
-ถ้า AppImage ใช้ไม่ได้บน Debian/Ubuntu ที่จำกัด user namespaces ให้เลือก DEB แทน
+- **macOS (Apple silicon):** ต้องใช้ macOS 12 Monterey or newer
+- **Linux:** ถ้าระบบปิด **unprivileged user namespaces** ตัวเปิด AppImage อาจใช้ `--no-sandbox` โดยอัตโนมัติ ซึ่งปิด Chromium sandbox บน Debian/Ubuntu ที่มีข้อจำกัดนี้ ให้เลือก DEB แทน อย่าปิด sandbox เอง
 
 ## จุดเด่นของเวอร์ชันนี้
 
