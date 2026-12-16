@@ -12,7 +12,8 @@ const categories = new Map([
   ['keeps virtual image names out of both Device and legacy Activity diagnostics', 'activity-image-redaction'],
 ]);
 const lifecycleStages = new Set([
-  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup'
+  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup',
+  'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid'
 ]);
 function lifecycleCategory(entry, category) {
   if (category !== 'activity-shell-lifecycle' || !Array.isArray(entry.failureMessages) ||
@@ -149,6 +150,9 @@ function selfCheck() {
   assert(run(r => markFailed(r, marker + 'child-timeout')), 'activity-lifecycle-child-timeout');
   assert(run(r => markFailed(r, marker + dummy)), 'activity-shell-lifecycle');
   assert(run(r => markFailed(r, dummy + '\nError: ' + marker + 'mcp-call')), 'activity-shell-lifecycle');
+  for (const shape of ['session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid']) {
+    assert(run(r => markFailed(r, 'Error: ' + marker + shape + '\n at ' + dummy)), 'activity-lifecycle-' + shape);
+  }
   assert(run(r => {
     markFailed(r, marker + 'session-result');
     const list = r.testResults[0].assertionResults; list[2].status = 'failed';
@@ -186,8 +190,8 @@ module.exports = { classify, readLocal, selfCheck };
 if (require.main === module) {
   try {
     if (process.argv.length === 3 && process.argv[2] === '--self-check') {
-      if (selfCheck() !== 28) throw Error('Unexpected self-check inventory');
-      process.stdout.write('Activity report classifier: 28 redaction and receipt checks passed.\n');
+      if (selfCheck() !== 50) throw Error('Unexpected self-check inventory');
+      process.stdout.write('Activity report classifier: 50 redaction and receipt checks passed.\n');
     } else {
       const [, , mode, report, scratch, exact, child] = process.argv;
       if (process.platform !== 'win32' || process.argv.length !== 7 || mode !== 'read' ||

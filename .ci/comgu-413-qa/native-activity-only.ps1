@@ -4,8 +4,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 $ProgressPreference = 'SilentlyContinue'
 $branch = 'refs/heads/candidate/gemini-activity-v4.1.3-qa'
 $base = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
-$parent = '4d4b6999cd19b446ea2de542240573061c5ef766'
-$expectedMarker = '[diagnose-comgu-4.1.3-x64-pinned-node-once]'
+$parent = '45753e02fcefbc675d87887cf9ec8b4cb3d73adf'
+$expectedMarker = '[diagnose-comgu-4.1.3-x64-activity-first-wire-once]'
 try {
   if (!$IsWindows -or $env:RUNNER_ARCH -cne 'X64' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
       $env:GITHUB_JOB -cne 'activity-only' -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -78,6 +78,28 @@ $qaNodeCodes = @(
   'activity-lifecycle-shell-selection',
   'activity-lifecycle-mcp-call',
   'activity-lifecycle-session-result',
+  'activity-lifecycle-session-conflicting-fields',
+  'activity-lifecycle-session-exit-five',
+  'activity-lifecycle-session-exit-four',
+  'activity-lifecycle-session-exit-one',
+  'activity-lifecycle-session-exit-one-access-output',
+  'activity-lifecycle-session-exit-one-command-output',
+  'activity-lifecycle-session-exit-one-node-output',
+  'activity-lifecycle-session-exit-one-parser-output',
+  'activity-lifecycle-session-exit-other',
+  'activity-lifecycle-session-exit-three',
+  'activity-lifecycle-session-exit-zero',
+  'activity-lifecycle-session-invalid-exit',
+  'activity-lifecycle-session-invalid-id',
+  'activity-lifecycle-session-mcp-child-create',
+  'activity-lifecycle-session-mcp-child-failed',
+  'activity-lifecycle-session-mcp-identity-policy',
+  'activity-lifecycle-session-mcp-refused',
+  'activity-lifecycle-session-mcp-shell-not-found',
+  'activity-lifecycle-session-mcp-workspace-policy',
+  'activity-lifecycle-session-missing-fields',
+  'activity-lifecycle-session-missing-structure',
+  'activity-lifecycle-session-wire-invalid',
   'activity-lifecycle-session-redaction',
   'activity-lifecycle-spawn-count',
   'activity-lifecycle-spawn-identity',
@@ -266,9 +288,9 @@ if ($Standard) {
       if ($origInfo.PSIsContainer -or $copyInfo.PSIsContainer -or
           $origInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
           $copyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 14650 -or (Test-Path -LiteralPath $report) -or
+          $origInfo.Length -ne 8389 -or $copyInfo.Length -ne 18309 -or (Test-Path -LiteralPath $report) -or
           (Get-FileHash -LiteralPath $activityOriginal -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7' -or
-          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne '7c9e205f0461b83227ed6580d0b80c101eeff8dd58a049068249dc2dbb77a8e3') {
+          (Get-FileHash -LiteralPath $activityCopy -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ed9cb1af8888b24bdcae9bc5cebfbc57887f9eca82f7ae03fdbffc33ea2cd354') {
         throw 'Native QA Activity file identity changed'
       }
     } catch {
@@ -299,7 +321,7 @@ if ($Standard) {
     # This reader runs even when Vitest exited nonzero. It can emit only fixed
     # diagnostics; stderr and the local report are never printed or uploaded.
     $activityReader = Join-Path $PSScriptRoot 'qa-activity-report.cjs'
-    Assert-QaPinnedFile $activityReader 'a2ba252d4925f2fbaa25032f68268b52d01731bdcf69068fdc3d9b2ee39dd2ee' 'activity-classifier-failed' 'activity-classifier-failed'
+    Assert-QaPinnedFile $activityReader '80b460f0d2810400094062baf41b01e841f3ff7318e4aacd1b090a8ba73a44a7' 'activity-classifier-failed' 'activity-classifier-failed'
     $classified = Invoke-QaBoundedExecutable -Executable $env:COMGU_QA_NODE -Argv @($activityReader,'read',$report,$Scratch,$activityCopy,([string]$nativeTests.Exit)) -Seconds 10
     if ($classified.Code -cne 'complete' -or $classified.Err.Trim() -or
         $classified.Out -cnotmatch '\Aactivity-[a-z-]+(?:,activity-[a-z-]+){0,5}\r?\n\z') {

@@ -49,7 +49,8 @@ const afterEvent = (last: number) => events().filter(e => e.id > last);
 // QA-only failure categories. They do not expose paths, arguments, child
 // output, session handles, raw errors, or the actual process ID.
 const activityStages = [
-  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup'
+  'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup',
+  'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid'
 ] as const;
 type ActivityStage = typeof activityStages[number];
 const activityMarker = (stage: ActivityStage) => new Error('COMGU_QA_ACTIVITY_STAGE:' + stage);
@@ -65,6 +66,44 @@ function classifyLifecycleWait(e: {
   if (e.exitCode === 3) return 'terminal-code-three';
   if (e.exitCode !== 4) return 'terminal-code-other';
   return 'terminal-identity';
+}
+// Record only a fixed first-wire outcome in this disposable private test.
+// No raw output, handles, physical paths, or arbitrary status values leave it.
+function classifyFirstMcpSession(value: unknown): ActivityStage | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'session-wire-invalid';
+  const reply = value as { isError?: unknown; content?: unknown; structuredContent?: unknown };
+  if (reply.isError !== undefined && typeof reply.isError !== 'boolean') return 'session-wire-invalid';
+  if (reply.isError) {
+    const item = Array.isArray(reply.content) ? reply.content[0] : null;
+    const summary = item?.type === 'text' && typeof item.text === 'string' ? item.text.slice(0, 2048) : '';
+    if (/^(?:INVALID_COMMAND_PATH\b|WORKSPACE_SCOPE_REQUIRED:|WORKSPACE_SESSION_STALE:)/.test(summary)) return 'session-mcp-workspace-policy';
+    if (summary.startsWith('CALLER_IDENTITY_REQUIRED:')) return 'session-mcp-identity-policy';
+    if (summary.startsWith('SHELL_NOT_FOUND:')) return 'session-mcp-shell-not-found';
+    if (/^exec_command failed for [^\r\n]{1,1400}: CreateProcess \{ message: /.test(summary)) return 'session-mcp-child-create';
+    if (/^exec_command failed for [^\r\n]{1,1400}: ProcessFailed \{ message: /.test(summary)) return 'session-mcp-child-failed';
+    return 'session-mcp-refused';
+  }
+  const valueOfResult = reply.structuredContent;
+  if (!valueOfResult || typeof valueOfResult !== 'object' || Array.isArray(valueOfResult)) return 'session-missing-structure';
+  const s = valueOfResult as Record<string, unknown>;
+  const hasId = Object.hasOwn(s, 'session_id'), hasExit = Object.hasOwn(s, 'exit_code');
+  if (hasId && hasExit) return 'session-conflicting-fields';
+  if (hasId) return typeof s.session_id === 'number' && Number.isSafeInteger(s.session_id) && s.session_id > 0 ? null : 'session-invalid-id';
+  if (!hasExit) return 'session-missing-fields';
+  if (typeof s.exit_code !== 'number' || !Number.isSafeInteger(s.exit_code)) return 'session-invalid-exit';
+  if (s.exit_code === 0) return 'session-exit-zero';
+  if (s.exit_code === 1) {
+    const head = typeof s.output === 'string' ? s.output.slice(0, 4096).replace(/\x1b\[[0-9;]{0,24}m/g, '') : '';
+    if (/(?:^|\r?\n)[\t ]*ParserError(?::|\b)/m.test(head)) return 'session-exit-one-parser-output';
+    if (/\bCommandNotFoundException\b/.test(head)) return 'session-exit-one-command-output';
+    if (/(?:^|\r?\n)[\t ]*code:[\t ]*['"](?:MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND)['"](?:,|[ \t]*$)/m.test(head)) return 'session-exit-one-node-output';
+    if (/(?:^|\r?\n)[\t ]*Error:[ \t]+(?:EACCES|EPERM):/.test(head)) return 'session-exit-one-access-output';
+    return 'session-exit-one';
+  }
+  if (s.exit_code === 3) return 'session-exit-three';
+  if (s.exit_code === 4) return 'session-exit-four';
+  if (s.exit_code === 5) return 'session-exit-five';
+  return 'session-exit-other';
 }
 function qaPowerShellLiteral(value: string): string {
   if (!value || /[\u0000-\u001f]/.test(value)) throw new Error('Invalid literal');
@@ -140,6 +179,11 @@ it('links a real shell start to a later nonzero exit even when no client polls t
       ...(windows ? { shell: qaPowerShell } : {})
     });
     stage = 'session-result';
+    const firstFailure = classifyFirstMcpSession(reply);
+    if (firstFailure !== null) {
+      stage = firstFailure;
+      throw activityMarker(stage);
+    }
     expect(typeof reply.structuredContent.session_id).toBe('number');
     stage = 'session-redaction';
     expect(formatLogForClipboard()).not.toContain(' -> ' + reply.structuredContent.session_id);
