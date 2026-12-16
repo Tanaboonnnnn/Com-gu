@@ -1,6 +1,6 @@
-name: ComGu 4.1.3 x64 Activity first-wire diagnostic
+name: ComGu 4.1.3 x64 guarded Activity lifecycle
 
-# One x64 ordinary-user run of the unchanged shell command with fixed first-wire Activity observations.
+# One x64 ordinary-user Activity lifecycle with real separate shell and Node proof.
 # No second architecture, public gateway, installed provider, package, upload, or release.
 on:
   push:
@@ -11,8 +11,10 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '45753e02fcefbc675d87887cf9ec8b4cb3d73adf'
-  COMGU_STAGE_413_PRIOR_QA_TREE: '3332c21f1e88cb0e5e2cd2bfbbfbd695c94a9f11'
+  COMGU_STAGE_413_PRIOR_QA_SHA: 'c92c7b1c7f5443524ef9324fc88c6cbb9f9c12e9'
+  COMGU_STAGE_413_PRIOR_QA_TREE: '0bb2acedcf621167c9783253df68f860c5872ff3'
+  COMGU_STAGE_413_LAST_PINNED_NARROW_SHA: '45753e02fcefbc675d87887cf9ec8b4cb3d73adf'
+  COMGU_STAGE_413_LAST_PINNED_NARROW_TREE: '3332c21f1e88cb0e5e2cd2bfbbfbd695c94a9f11'
   COMGU_STAGE_413_LAST_PINNED_FULL_SHA: '4d4b6999cd19b446ea2de542240573061c5ef766'
   COMGU_STAGE_413_LAST_PINNED_FULL_TREE: 'b4fb4cd306169de4465be3e278cb7a623459e79b'
   COMGU_STAGE_413_LAST_NARROW_QA_SHA: 'c854f71a735c0a03c9f733a890e2a66ee5c40b1a'
@@ -48,7 +50,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'ef09987cfdb4cfa7c59d3d869fc9588e1ca88025'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[diagnose-comgu-4.1.3-x64-activity-first-wire-once]'
+  COMGU_STAGE_413_MARKER: '[diagnose-comgu-4.1.3-x64-activity-guarded-child-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -63,12 +65,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '45753e02fcefbc675d87887cf9ec8b4cb3d73adf' &&
+      github.event.before == 'c92c7b1c7f5443524ef9324fc88c6cbb9f9c12e9' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[diagnose-comgu-4.1.3-x64-activity-first-wire-once]')
+      endsWith(github.event.head_commit.message, '[diagnose-comgu-4.1.3-x64-activity-guarded-child-once]')
     name: Real Windows x64 Activity under ordinary SID
     runs-on: windows-2025
     timeout-minutes: 18
@@ -101,7 +103,8 @@ jobs:
             test "$(git rev-parse "$ref^{tree}")" = "$tree"
             test "$(git show -s --format=%P "$ref")" = "$parents"
           }
-          prove_pin "$previous" "$COMGU_STAGE_413_LAST_PINNED_FULL_SHA" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$previous" "$COMGU_STAGE_413_LAST_PINNED_NARROW_SHA" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$COMGU_STAGE_413_LAST_PINNED_NARROW_SHA" "$COMGU_STAGE_413_LAST_PINNED_FULL_SHA" "$COMGU_STAGE_413_LAST_PINNED_NARROW_TREE"
           prove_pin "$COMGU_STAGE_413_LAST_PINNED_FULL_SHA" "$COMGU_STAGE_413_LAST_NARROW_QA_SHA" "$COMGU_STAGE_413_LAST_PINNED_FULL_TREE"
           prove_pin "$COMGU_STAGE_413_LAST_NARROW_QA_SHA" "$COMGU_STAGE_413_LAST_FULL_QA_SHA" "$COMGU_STAGE_413_LAST_NARROW_QA_TREE"
           prove_pin "$COMGU_STAGE_413_LAST_FULL_QA_SHA" "$COMGU_STAGE_413_LAST_COMPLETION_QA_SHA" "$COMGU_STAGE_413_LAST_FULL_QA_TREE"
@@ -170,10 +173,10 @@ jobs:
           (
             cd "$qa"
             cat <<'EOF' | sha256sum -c --strict -
-          ed9cb1af8888b24bdcae9bc5cebfbc57887f9eca82f7ae03fdbffc33ea2cd354  .ci/comgu-413-qa/device-activity-native-qa.test.ts
-          87d24dce5382f5001d0c8b04a4f56e92fb23884ddb743353b8895438d7fcd6fd  .ci/comgu-413-qa/native-activity-only.ps1
-          80b460f0d2810400094062baf41b01e841f3ff7318e4aacd1b090a8ba73a44a7  .ci/comgu-413-qa/qa-activity-report.cjs
-          b5f52db69d28891fe917ff42f89d19e36e9c31dc87a13f51621812c3db911180  .ci/comgu-413-qa/qa-run-admission.cjs
+          77f90ad83395f5d6e705ae2511f8235afc6cafdc769069a036a4ce91b80f9e65  .ci/comgu-413-qa/device-activity-native-qa.test.ts
+          715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449  .ci/comgu-413-qa/native-activity-only.ps1
+          ac9af95a0291bf15bebd7a032ba6d6840a12b1a10ea3823ddcdd9b2bef74e884  .ci/comgu-413-qa/qa-activity-report.cjs
+          c72e00311eb69d51dee8a89fc7b2d853d674ed40828ae5db4a8ea8127a81f8f6  .ci/comgu-413-qa/qa-run-admission.cjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
           EOF
           )
@@ -223,7 +226,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Sealed Activity report reader failed syntax check' }
           $proof = & $node $reader --self-check 2>&1
           if ($LASTEXITCODE -ne 0 -or $proof -isnot [string] -or
-              $proof -cne 'Activity report classifier: 50 redaction and receipt checks passed.') {
+              $proof -cne 'Activity report classifier: 58 redaction and receipt checks passed.') {
             throw 'Sealed Activity report redaction checks failed'
           }
           Write-Output $proof
@@ -265,9 +268,9 @@ jobs:
           $engine = Resolve-QaPowerShell
           $paths = @(
             @('qa-toolchain.ps1','scripts/qa-toolchain.ps1','baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771'),
-            @('native-activity-only.ps1','scripts/qa-native-activity-only.ps1','87d24dce5382f5001d0c8b04a4f56e92fb23884ddb743353b8895438d7fcd6fd'),
-            @('qa-activity-report.cjs','scripts/qa-activity-report.cjs','80b460f0d2810400094062baf41b01e841f3ff7318e4aacd1b090a8ba73a44a7'),
-            @('device-activity-native-qa.test.ts','test/device-activity-native-qa.test.ts','ed9cb1af8888b24bdcae9bc5cebfbc57887f9eca82f7ae03fdbffc33ea2cd354')
+            @('native-activity-only.ps1','scripts/qa-native-activity-only.ps1','715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449'),
+            @('qa-activity-report.cjs','scripts/qa-activity-report.cjs','ac9af95a0291bf15bebd7a032ba6d6840a12b1a10ea3823ddcdd9b2bef74e884'),
+            @('device-activity-native-qa.test.ts','test/device-activity-native-qa.test.ts','77f90ad83395f5d6e705ae2511f8235afc6cafdc769069a036a4ce91b80f9e65')
           )
           foreach ($entry in $paths) {
             if (Test-Path -LiteralPath $entry[1]) { throw 'Expected no preexisting QA destination' }

@@ -50,7 +50,8 @@ const afterEvent = (last: number) => events().filter(e => e.id > last);
 // output, session handles, raw errors, or the actual process ID.
 const activityStages = [
   'setup', 'shell-selection', 'mcp-call', 'session-result', 'session-redaction', 'spawn-count', 'spawn-identity', 'launcher-receipt', 'command-preview', 'running-redaction', 'running-retention', 'release-write', 'waiting', 'child-timeout', 'child-not-started', 'child-not-released', 'terminal-missing', 'terminal-code-one', 'terminal-code-three', 'terminal-code-other', 'terminal-identity', 'terminal-redaction', 'cleanup',
-  'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid'
+  'session-conflicting-fields', 'session-exit-five', 'session-exit-four', 'session-exit-one', 'session-exit-one-access-output', 'session-exit-one-command-output', 'session-exit-one-node-output', 'session-exit-one-parser-output', 'session-exit-other', 'session-exit-three', 'session-exit-zero', 'session-invalid-exit', 'session-invalid-id', 'session-mcp-child-create', 'session-mcp-child-failed', 'session-mcp-identity-policy', 'session-mcp-refused', 'session-mcp-shell-not-found', 'session-mcp-workspace-policy', 'session-missing-fields', 'session-missing-structure', 'session-wire-invalid',
+  'session-exit-six', 'session-exit-seven', 'session-exit-eight', 'session-shell-entered-zero', 'session-shell-missing-zero', 'shell-child-entry', 'shell-entry-absent', 'shell-node-not-started'
 ] as const;
 type ActivityStage = typeof activityStages[number];
 const activityMarker = (stage: ActivityStage) => new Error('COMGU_QA_ACTIVITY_STAGE:' + stage);
@@ -103,15 +104,44 @@ function classifyFirstMcpSession(value: unknown): ActivityStage | null {
   if (s.exit_code === 3) return 'session-exit-three';
   if (s.exit_code === 4) return 'session-exit-four';
   if (s.exit_code === 5) return 'session-exit-five';
+  if (s.exit_code === 6) return 'session-exit-six';
+  if (s.exit_code === 7) return 'session-exit-seven';
+  if (s.exit_code === 8) return 'session-exit-eight';
   return 'session-exit-other';
 }
 function qaPowerShellLiteral(value: string): string {
-  if (!value || /[\u0000-\u001f]/.test(value)) throw new Error('Invalid literal');
+  if (!value || /[\u0000-\u001f\u2018-\u201f]/.test(value)) throw new Error('Invalid fixture literal');
   return "'" + value.replaceAll("'", "''") + "'";
 }
-function qaAbsoluteNodeInvocation(nodePath: string): string {
-  if (!/^[A-Za-z]:\\/.test(nodePath) || !/(?:^|\\)node\.exe$/i.test(nodePath)) throw new Error('Expected absolute native node.exe');
-  return '& ' + qaPowerShellLiteral(nodePath) + " 'wait.cjs' 'testArgNotForActivity'; exit $LASTEXITCODE";
+function qaGuardedNativeInvocation(bin: string, root: string): string {
+  if (!/^[A-Za-z]:\\/.test(bin) || !/(?:^|\\)node\.exe$/i.test(bin) || !/^[A-Za-z]:\\[^\\]/.test(root)) {
+    throw new Error('Expected verified native fixture paths');
+  }
+  const e = qaPowerShellLiteral(bin), d = qaPowerShellLiteral(root);
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    // Preserve the actual child 4 instead of converting it to a throw.
+    "$PSNativeCommandUseErrorActionPreference = $false",
+    "try {",
+    "  $qaWindowsRoot = " + d,
+    "  if ([IO.Path]::GetFullPath([Environment]::CurrentDirectory) -ine $qaWindowsRoot -or $PWD.ProviderPath -ine $qaWindowsRoot) { exit 5 }",
+    "  $qaShellPath = [IO.Path]::Combine($qaWindowsRoot, 'qa-shell-entered.txt')",
+    "  $qaShellMarker = [IO.File]::Open($qaShellPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)",
+    "  try {",
+    "    $qaMark = [Text.Encoding]::UTF8.GetBytes('comgu-activity-shell-entered')",
+    "    $qaShellMarker.Write($qaMark, 0, $qaMark.Length)",
+    "  } finally { $qaShellMarker.Dispose() }",
+    "  $qaPinnedExecutable = " + e,
+    "  $qaPinnedEntry = [IO.Path]::Combine($qaWindowsRoot, 'wait.cjs')",
+    "  if (![IO.File]::Exists($qaPinnedExecutable) -or ![IO.File]::Exists($qaPinnedEntry)) { exit 8 }",
+    // An absent native exit used to silently become exit 0 with exit $null.
+    "  $global:LASTEXITCODE = 125",
+    "  & $qaPinnedExecutable $qaPinnedEntry 'testArgNotForActivity'",
+    "  $qaNativeExit = $LASTEXITCODE",
+    "  if ($null -eq $qaNativeExit -or $qaNativeExit -eq 125) { exit 6 }",
+    "  exit $qaNativeExit",
+    "} catch { exit 7 }"
+  ].join('\n');
 }
 function samePinnedNode(first: string, running: string): boolean {
   const normalized = (s: string) => s.replaceAll('/', '\\').toLowerCase();
@@ -140,17 +170,19 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     const plain = 'node wait.cjs testArgNotForActivity';
     let command = plain;
     let pinnedNodeForRedaction: string | undefined;
+    let fixtureDirForRedaction: string | undefined;
     if (windows) {
       const selected = process.env.COMGU_QA_NODE;
       if (!selected || !path.win32.isAbsolute(selected)) throw activityMarker('shell-selection');
       const pinned = await fs.realpath(selected);
       const running = await fs.realpath(process.execPath);
       if (!samePinnedNode(pinned, running)) throw activityMarker('shell-selection');
-      // This driver already verifies the binary's exact SHA before running
-      // Vitest. Do not synthesize PATHEXT, change the application, or hope
-      // the ordinary profile resolves an extensionless command name.
-      command = qaAbsoluteNodeInvocation(pinned);
+      // The driver already verifies the physical Node SHA. Start, CWD and
+      // real Node exit must be proven in the normal approved PowerShell process.
+      const root = await fs.realpath(dir);
+      command = qaGuardedNativeInvocation(pinned, root);
       pinnedNodeForRedaction = pinned;
+      fixtureDirForRedaction = root;
     }
     stage = 'setup';
     await fs.writeFile(path.join(dir, 'wait.cjs'), `
@@ -182,6 +214,10 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     const firstFailure = classifyFirstMcpSession(reply);
     if (firstFailure !== null) {
       stage = firstFailure;
+      if (windows && firstFailure === 'session-exit-zero') {
+        stage = await exactChildMarker(dir, 'qa-shell-entered.txt', 'comgu-activity-shell-entered')
+          ? 'session-shell-entered-zero' : 'session-shell-missing-zero';
+      }
       throw activityMarker(stage);
     }
     expect(typeof reply.structuredContent.session_id).toBe('number');
@@ -209,6 +245,14 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     for (let i = 0; i < 501; i++) logInfo('fixture system noise ' + i);
     expect(JSON.parse(formatLogAsJson('device'))).toMatchObject([{ deviceAction: { id: started.id, phase: 'running' } }]);
     expect(formatLogForClipboard('device')).not.toContain('system noise');
+    if (windows) {
+      stage = 'shell-child-entry';
+      // Only read scoped local witness files. The client never polls MCP.
+      await vi.waitFor(async () => {
+        expect(await exactChildMarker(dir, 'qa-shell-entered.txt', 'comgu-activity-shell-entered')).toBe(true);
+        expect(await exactChildMarker(dir, 'child-started.txt', 'comgu-activity-child-started')).toBe(true);
+      }, { timeout: 4000 });
+    }
     stage = 'release-write';
     await fs.writeFile(path.join(dir, 'release.txt'), '', { flag: 'wx' });
     stage = 'waiting';
@@ -226,9 +270,17 @@ it('links a real shell start to a later nonzero exit even when no client polls t
       for (const privateValue of ['testOutputNotForActivity', 'testArgNotForActivity', 'wfr_not_an_agent_identity',
         reply.structuredContent.terminal_handle ?? 'fixture_no_handle',
         ...(pinnedNodeForRedaction ? [pinnedNodeForRedaction, JSON.stringify(pinnedNodeForRedaction).slice(1, -1),
-          pinnedNodeForRedaction.replaceAll('\\', '/')] : [])])
+          pinnedNodeForRedaction.replaceAll('\\', '/')] : []),
+        ...(fixtureDirForRedaction ? [fixtureDirForRedaction, JSON.stringify(fixtureDirForRedaction).slice(1, -1),
+          fixtureDirForRedaction.replaceAll('\\', '/')] : [])])
         expect(rendered).not.toContain(privateValue);
   } catch {
+    if (stage === 'shell-child-entry') {
+      const entered = await exactChildMarker(dir, 'qa-shell-entered.txt', 'comgu-activity-shell-entered');
+      const childStarted = await exactChildMarker(dir, 'child-started.txt', 'comgu-activity-child-started');
+      if (!entered) stage = 'shell-entry-absent';
+      else if (!childStarted) stage = 'shell-node-not-started';
+    }
     if (stage === 'waiting') {
       // Observe only local fixture markers and the existing server audit;
       // this is deliberately not an MCP session/status poll.
