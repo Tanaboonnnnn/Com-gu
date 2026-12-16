@@ -11,8 +11,10 @@ permissions:
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_STAGE_413_PRIOR_QA_SHA: '49e4abfa4207950028f5be32d2ae8acdf03bd265'
-  COMGU_STAGE_413_PRIOR_QA_TREE: 'e454e4af1ab01505a2c1a78a7f4a97ed70947498'
+  COMGU_STAGE_413_PRIOR_QA_SHA: '99ad9165bd51ae8e52b12c6338ea8d9a834321e8'
+  COMGU_STAGE_413_PRIOR_QA_TREE: 'd3c06b549f98db31e459706e1b8c94c4d3c7215d'
+  COMGU_STAGE_413_LAST_DIRECT_QA_SHA: '49e4abfa4207950028f5be32d2ae8acdf03bd265'
+  COMGU_STAGE_413_LAST_DIRECT_QA_TREE: 'e454e4af1ab01505a2c1a78a7f4a97ed70947498'
   COMGU_STAGE_413_PROVEN_PARSER_PRIOR_SHA: '18c8992605b44cfad168eca46fad66d685419ddc'
   COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE: 'aa050b2ec721f3b14c0a77b53676a96213c72524'
   COMGU_STAGE_413_PARSER_BASE_QA_SHA: '3ea86f9d093aa2c38f80894f92a87164b867abbc'
@@ -62,7 +64,7 @@ env:
   COMGU_STAGE_413_SOURCE_TREE: 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db'
   COMGU_STAGE_413_PARENT: '8be0dff424858e1f4c72d46e7d42ca163b7b2cc3'
   COMGU_STAGE_413_STABLE: '6c0ae78610b1c7d1994d4bbdca9d3d3000728445'
-  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-direct-native-exit-once]'
+  COMGU_STAGE_413_MARKER: '[stage-full-comgu-4.1.3-stock-ast-patch-once]'
 
 concurrency:
   group: comgu-v413-qualify-${{ github.ref }}
@@ -77,12 +79,12 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/gemini-activity-v4.1.3-qa' && github.event.ref == github.ref &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '49e4abfa4207950028f5be32d2ae8acdf03bd265' &&
+      github.event.before == '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-direct-native-exit-once]')
+      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.3-stock-ast-patch-once]')
     needs: [official-arm64-ast]
     name: Static Windows preflight (type-check, parse and cross-compile)
     runs-on: windows-2025
@@ -124,7 +126,10 @@ jobs:
           test "$parser_base" = '3ea86f9d093aa2c38f80894f92a87164b867abbc'
           last_parser="$COMGU_STAGE_413_PROVEN_PARSER_PRIOR_SHA"
           test "$last_parser" = '18c8992605b44cfad168eca46fad66d685419ddc'
-          prove_pin "$previous" "$last_parser" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          last_direct="$COMGU_STAGE_413_LAST_DIRECT_QA_SHA"
+          test "$last_direct" = '49e4abfa4207950028f5be32d2ae8acdf03bd265'
+          prove_pin "$previous" "$last_direct" "$COMGU_STAGE_413_PRIOR_QA_TREE"
+          prove_pin "$last_direct" "$last_parser" "$COMGU_STAGE_413_LAST_DIRECT_QA_TREE"
           prove_pin "$last_parser" "$parser_base" "$COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE"
           prove_pin "$parser_base" "$former_link" "$COMGU_STAGE_413_PARSER_BASE_QA_TREE"
           prove_pin "$former_link" "$placement $product" "$COMGU_STAGE_413_LINK_PRIOR_QA_TREE"
@@ -168,7 +173,6 @@ jobs:
           test "$(git rev-parse "$product:test/renderer-state.test.ts")" = 'ee98888e36806a801ad9fc43a07f78b6822a1d3b'
           LC_ALL=C git diff --no-renames --name-status "$previous" HEAD > "$bash_temp/comgu-v413-actual-prior-qa-delta"
           cat > "$bash_temp/comgu-v413-expected-prior-qa-delta" <<'EOF'
-          M	.ci/comgu-413-qa/device-activity-native-qa.test.ts
           M	.ci/comgu-413-qa/native-localapi.ps1
           M	.ci/comgu-413-qa/qa-run-admission.cjs
           M	.github/workflows/comgu-v413-qualification.yml
@@ -211,14 +215,14 @@ jobs:
           7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a  .ci/comgu-413-qa/module-graph-probe.ps1
           6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58  .ci/comgu-413-qa/device-activity-native-qa.test.ts
           715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449  .ci/comgu-413-qa/native-activity-only.ps1
-          5edfff66e105fb6fcff856d9023d2def10ec843e19578505198aae7fe7fcaad8  .ci/comgu-413-qa/native-localapi.ps1
+          fd2c8016cf61e6a562afd0bd7ae5dd50508a8fa0301103f43d64a02a4668301e  .ci/comgu-413-qa/native-localapi.ps1
           237edf982ef97bb614e6785d810290ce96eac57b17de05b9d813ae61f5341ca7  .ci/comgu-413-qa/native-login.mjs
           d037dda327e4d88de13dbeb4cea1b6bf9d020ca1f8cc5499239ae7e6254b86f9  .ci/comgu-413-qa/package-budget.mjs
           0a35644b356baeea0ca06dab46be0cfe9baf8f8de2de6e7f8497db1161a8a5ff  .ci/comgu-413-qa/packaged-zrok-smoke.mjs
           ab353cc7a6a2a7f0096b66b35f4d7403def3e756469099eaf3cd7e8d49956ad4  .ci/comgu-413-qa/qa-activity-report.cjs
           a4ad1c5adc47ce16fa19c4d68e1cc0fb95b29756ca6d8a876ede66e66a4ec894  .ci/comgu-413-qa/qa-localapi-binding.mjs
           889291f886d901de9964b420922ebe50fc3eb782eae8bfb0d0c4e978d328c745  .ci/comgu-413-qa/qa-product-localapi.ps1
-          ffe92bebd15c1afc9069e4f9a5b18a586f0daa959dd91c935ee57456aa9114b0  .ci/comgu-413-qa/qa-run-admission.cjs
+          3d58edb505828f5658f1b7340468cce020d2a4101a13a982f6efbb4a406be379  .ci/comgu-413-qa/qa-run-admission.cjs
           2b7f3712a9743f646fe866edba946b47ec1cf90167de90223016dfe1ac7f63d8  .ci/comgu-413-qa/qa-native-launch.cjs
           149e30ee122cf8b87126ad7458fbe427bdb5f38e77e22d10c604bff47bc5820d  .ci/comgu-413-qa/qa-stage-localapi-electron.mjs
           baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771  .ci/comgu-413-qa/qa-toolchain.ps1
@@ -381,7 +385,7 @@ jobs:
 
   official-arm64-ast:
     if: *admitted
-    name: Official ARM64 PowerShell 7.6.11 AST preflight only
+    name: Official ARM64 PowerShell 7.6.10 or 7.6.11 AST preflight only
     runs-on: windows-11-arm
     timeout-minutes: 6
     steps:
@@ -420,15 +424,28 @@ jobs:
               $env:COMGU_STAGE_413_SOURCE_TREE -cne 'f74a03796710a0dddc3db9f9bf5ea9ac06a1a4db') { throw 'Unadmitted official parser step' }
           $engine = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell\7\pwsh.exe'
           $engineInfo = Get-Item -LiteralPath $engine -ErrorAction Stop
+          $version = $PSVersionTable.PSVersion
+          $exactVersion = $version.ToString()
+          $approved = @('7.6.10','7.6.11')
           if ($engineInfo.PSIsContainer -or $engineInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-              [Environment]::ProcessPath -ine $engine -or $PSVersionTable.PSEdition -cne 'Core' -or
-              $PSVersionTable.PSVersion.ToString() -cne '7.6.11' -or
+              [Environment]::ProcessPath -ine $engine -or $engineInfo.FullName -ine $engine -or
+              $PSVersionTable.PSEdition -cne 'Core' -or $version.Major -ne 7 -or $version.Minor -ne 6 -or
+              $exactVersion -cnotin $approved -or
               [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant() -cne 'ARM64') {
-            throw 'Exact official PowerShell 7.6.11 ARM64 was not present; no alternate parser'
+            throw 'No approved physical hosted PowerShell Core ARM64 patch (7.6.10 or 7.6.11); no alternate parser'
           }
-          $engineSha = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($engineSha -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing PowerShell interpreter identity' }
-          Write-Output ('PARSER ENGINE 7.6.11 ARM64 SHA256 {0}' -f $engineSha)
+          $assembly = [System.Management.Automation.Language.Parser].Assembly.Location
+          $expectedAssembly = Join-Path $engineInfo.DirectoryName 'System.Management.Automation.dll'
+          if ($assembly -ine $expectedAssembly) { throw 'Unexpected in-process PowerShell parser assembly origin' }
+          $assemblyInfo = Get-Item -LiteralPath $expectedAssembly -ErrorAction Stop
+          if ($assemblyInfo.PSIsContainer -or $assemblyInfo.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+              $assemblyInfo.FullName -ine $expectedAssembly) { throw 'In-process parser assembly is not the physical hosted file' }
+          $engineSha = (Get-FileHash -LiteralPath $engineInfo.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $assemblySha = (Get-FileHash -LiteralPath $assemblyInfo.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($engineSha -cnotmatch '^[a-f0-9]{64}$' -or $assemblySha -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Missing PowerShell interpreter or in-process parser identity'
+          }
+          Write-Output ('PARSER ENGINE {0} ARM64 SHA256 {1} ASSEMBLY SHA256 {2}' -f $exactVersion,$engineSha,$assemblySha)
           $root = Join-Path $env:RUNNER_TEMP 'comgu-v413-direct-ast'
           $utf = [Text.UTF8Encoding]::new($false,$true)
           function DigestBytes([byte[]]$Data) {
@@ -484,7 +501,7 @@ jobs:
           $ps = @(
             @{ Path = '.ci/comgu-413-qa/module-graph-probe.ps1'; Sha = '7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a'; Bytes = 11299 }
             @{ Path = '.ci/comgu-413-qa/native-activity-only.ps1'; Sha = '715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449'; Bytes = 24757 }
-            @{ Path = '.ci/comgu-413-qa/native-localapi.ps1'; Sha = '5edfff66e105fb6fcff856d9023d2def10ec843e19578505198aae7fe7fcaad8'; Bytes = 54871 }
+            @{ Path = '.ci/comgu-413-qa/native-localapi.ps1'; Sha = 'fd2c8016cf61e6a562afd0bd7ae5dd50508a8fa0301103f43d64a02a4668301e'; Bytes = 55041 }
             @{ Path = '.ci/comgu-413-qa/qa-product-localapi.ps1'; Sha = '889291f886d901de9964b420922ebe50fc3eb782eae8bfb0d0c4e978d328c745'; Bytes = 8931 }
             @{ Path = '.ci/comgu-413-qa/qa-toolchain.ps1'; Sha = 'baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771'; Bytes = 5396 }
             @{ Path = '.ci/comgu-413-qa/static-preflight.ps1'; Sha = 'eb311f519f5e88f2ab40c628a252f17338ac80b9802a618e1088c0441b560145'; Bytes = 5845 }
@@ -563,7 +580,7 @@ jobs:
             }
           }
           if ($seen -ne 17) { throw 'PowerShell workflow block inventory mismatch' }
-          Write-Output ('COMGU DIRECT AST QUALIFIED 7.6.11 ARM64 HEAD={0} TEMPLATE_SHA={1} WRAPPERS=2 WORKFLOW_PS_BLOCKS={2} NATIVE=NO UPLOADS=NO' -f $env:GITHUB_SHA,(DigestText $wrapper),$seen)
+          Write-Output ('COMGU DIRECT AST QUALIFIED PS={0} ARM64 HEAD={1} TEMPLATE_SHA={2} WRAPPERS=2 WORKFLOW_PS_BLOCKS={3} NATIVE=NO UPLOADS=NO' -f $exactVersion,$env:GITHUB_SHA,(DigestText $wrapper),$seen)
 
 
   native-win-x64:

@@ -556,9 +556,9 @@ try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
   $priorQA = $env:COMGU_STAGE_413_PRIOR_QA_SHA
-  $expectedMarker = '[stage-full-comgu-4.1.3-direct-native-exit-once]'
+  $expectedMarker = '[stage-full-comgu-4.1.3-stock-ast-patch-once]'
   $shaPattern = '^[a-f0-9]{40}$'
-  if ($priorQA -cne '49e4abfa4207950028f5be32d2ae8acdf03bd265' -or
+  if ($priorQA -cne '99ad9165bd51ae8e52b12c6338ea8d9a834321e8' -or
       $base -cne 'bdba5b5a096977b41fded27acad87a335eac5295' -or $env:GITHUB_SHA -cnotmatch $shaPattern -or
       $env:COMGU_STAGE_413_MARKER -cne $expectedMarker) {
     throw 'Unsealed QA predecessor, head, or recovery marker'
@@ -590,6 +590,7 @@ try {
   $lastCompletionQA = $env:COMGU_STAGE_413_LAST_COMPLETION_QA_SHA
   $failedFullQA = $env:COMGU_STAGE_413_LAST_ACTIVITY_FULL_QA_SHA
   $frozenSource = 'e73e5ddfc7a42c5815d83aa1e4b3a146d2f2cfd9'
+  $lastExitAttempt = '49e4abfa4207950028f5be32d2ae8acdf03bd265'
   $lastProvenParser = '18c8992605b44cfad168eca46fad66d685419ddc'
   $parserOnlyBase = '3ea86f9d093aa2c38f80894f92a87164b867abbc'
   $formerLinkQA = 'ad8f9f46787642d4c0f13799d1d6010f71c8ca48'
@@ -599,7 +600,8 @@ try {
   $sealed3 = $env:COMGU_STAGE_413_PINNED_FULL_QA_SHA
   $sealed4 = $env:COMGU_STAGE_413_ORIGINAL_NARROW_QA_SHA
   $chain = @(
-    @{ Ref = $priorQA; Parents = $lastProvenParser; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $priorQA; Parents = $lastExitAttempt; Tree = $env:COMGU_STAGE_413_PRIOR_QA_TREE }
+    @{ Ref = $lastExitAttempt; Parents = $lastProvenParser; Tree = $env:COMGU_STAGE_413_LAST_DIRECT_QA_TREE }
     @{ Ref = $lastProvenParser; Parents = $parserOnlyBase; Tree = $env:COMGU_STAGE_413_PROVEN_PARSER_PRIOR_TREE }
     @{ Ref = $parserOnlyBase; Parents = $formerLinkQA; Tree = $env:COMGU_STAGE_413_PARSER_BASE_QA_TREE }
     @{ Ref = $formerLinkQA; Parents = ($rendererQualificationPrior + ' ' + $base); Tree = $env:COMGU_STAGE_413_LINK_PRIOR_QA_TREE }
