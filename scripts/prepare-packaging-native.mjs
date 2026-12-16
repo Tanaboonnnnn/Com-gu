@@ -14,7 +14,8 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativePrebuildDir, parseTarget, sharpPackagesFor, tarExecutableForPlatform } from './packaging-targets.mjs';
+import { nativePrebuildDir, parseTarget, sharpPackagesFor } from './packaging-targets.mjs';
+import { extractWindowsPackagingArchive } from './windows-packaging-archive.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cacheDir = path.join(root, 'node_modules', '.cache', 'packaging-native');
@@ -123,7 +124,8 @@ async function stageSharpPackage(lock, packageName, platform, arch) {
   await download(lockEntry.resolved, tarball);
 
   const expected = sha512FromIntegrity(lockEntry.integrity);
-  const actual = createHash('sha512').update(await readFile(tarball)).digest('hex');
+  const archiveBytes = await readFile(tarball);
+  const actual = createHash('sha512').update(archiveBytes).digest('hex');
   if (actual !== expected) {
     await rm(tarball, { force: true });
     throw new Error(`Integrity mismatch for ${packageName}@${lockEntry.version}`);
@@ -135,7 +137,8 @@ async function stageSharpPackage(lock, packageName, platform, arch) {
   );
   await rm(extractDir, { recursive: true, force: true });
   await mkdir(extractDir, { recursive: true });
-  execFileSync(tarExecutableForPlatform(), ['-xzf', tarball, '-C', extractDir], { stdio: 'inherit' });
+  if (process.platform === 'win32') await extractWindowsPackagingArchive(archiveBytes, extractDir, 'sha512', expected);
+  else execFileSync('tar', ['-xzf', tarball, '-C', extractDir], { stdio: 'inherit' });
 
   const extracted = path.join(extractDir, 'package');
   const metadata = JSON.parse(await readFile(path.join(extracted, 'package.json'), 'utf8'));

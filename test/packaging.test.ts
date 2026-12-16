@@ -77,8 +77,11 @@ describe('cross-platform packaging targets', () => {
     expect(unpackedDirectoryPattern('linux').test('mac-arm64')).toBe(false);
   });
 
-  it('uses the host archive command spelling on every CI operating system', () => {
-    expect(tarExecutableForPlatform('win32')).toBe('tar.exe');
+  it('pins Windows extraction to the OS System32 archive executable, not the current PATH', () => {
+    expect(tarExecutableForPlatform('win32', 'D:\\Windows Folder')).toBe('D:\\Windows Folder\\System32\\tar.exe');
+    expect(() => tarExecutableForPlatform('win32', '')).toThrow(/SystemRoot/);
+    expect(() => tarExecutableForPlatform('win32', 'D:Windows')).toThrow(/SystemRoot/);
+    expect(() => tarExecutableForPlatform('win32', '\\\\server\\share')).toThrow(/SystemRoot/);
     expect(tarExecutableForPlatform('darwin')).toBe('tar');
     expect(tarExecutableForPlatform('linux')).toBe('tar');
   });
