@@ -215,6 +215,31 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor cf6afe780dc0219a19cb134637aa5637022311ae HEAD
           node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.3') process.exit(1)"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+          check-latest: false
+      - name: Preflight the exact native Windows Go compiler before full QA
+        id: localapi_go
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+              ![IO.Path]::IsPathFullyQualified($env:RUNNER_TOOL_CACHE)) { throw 'Expected the standard hosted Windows x64 tool cache' }
+          $expected = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TOOL_CACHE 'go\1.27.5\x64\bin\go.exe'))
+          $selected = Get-Command -All -Name go.exe -CommandType Application | Select-Object -First 1
+          if (!$selected -or ![IO.Path]::IsPathFullyQualified($selected.Path) -or
+              [IO.Path]::GetFullPath($selected.Path) -ine $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) {
+            throw 'The first Go executable is not the exact official 1.27.5 x64 cache binary'
+          }
+          $version = & $expected version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'go version go1.27.5 windows/amd64') {
+            throw 'Go version or native architecture differed from the required pin'
+          }
+          "executable=$expected" >> $env:GITHUB_OUTPUT
       - run: npm ci
       - run: node scripts/prepare-windows-command-sandbox-ci.mjs
       - name: Verify with the previously qualified Windows Activity receipt fixture
@@ -242,19 +267,121 @@ jobs:
       - name: Exercise nonce admission and OAuth with local fixtures only
         shell: bash
         run: node --test extras/gemini-preview/*.test.mjs
-      - run: npm run dist:x64
+      - name: Build Windows x64 from the authenticated, offline Go module cache
+        id: build_x64
+        shell: pwsh
+        env:
+          COMGU_LOCALAPI_GO: ${{ steps.localapi_go.outputs.executable }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $tool = $env:COMGU_LOCALAPI_GO
+          if (![IO.Path]::IsPathFullyQualified($tool) -or !(Test-Path -LiteralPath $tool -PathType Leaf)) {
+            throw 'The verified absolute Go executable is unavailable'
+          }
+          $module = Join-Path (Get-Location).Path 'packages/tailscale-localapi'
+          $scratch = Join-Path $env:RUNNER_TEMP 'comgu-zrok-localapi-go'
+          if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP) -or (Test-Path -LiteralPath $scratch) -or
+              (Get-Item -LiteralPath $env:RUNNER_TEMP).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw 'The disposable Go scratch path is not fresh and local'
+          }
+          $env:GOCACHE = Join-Path $scratch 'build'
+          $env:GOMODCACHE = Join-Path $scratch 'modules'
+          $download = Join-Path $scratch 'download'
+          foreach ($dir in @($env:GOCACHE, $env:GOMODCACHE, $download)) {
+            $null = [IO.Directory]::CreateDirectory($dir)
+          }
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          $env:GOWORK = 'off'
+          $env:GOFLAGS = ''
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $env:GOAMD64 = 'v1'
+          $env:GOARM64 = 'v8.0'
+          $env:GOEXPERIMENT = ''
+          $env:GOPRIVATE = ''
+          $env:GONOPROXY = 'none'
+          $env:GONOSUMDB = 'none'
+          $env:GOVCS = '*:off'
+          $env:GOAUTH = 'off'
+          $env:GOINSECURE = ''
+          $env:GOPROXY = 'https://proxy.golang.org'
+          $env:GOSUMDB = 'sum.golang.org'
+          function Assert-LocalAPILocks {
+            if ((Get-FileHash -LiteralPath (Join-Path $module 'go.mod') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e3768d0b75bb63c5c7d438775c898fa6cc9debe7a3e20b291f437b5704f29c6a' -or
+                (Get-FileHash -LiteralPath (Join-Path $module 'go.sum') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a34e538f77c86ca91fa757189c3a86fd3e742deb30561de538dc39f0184f0d71') {
+              throw 'The exact v4.1.3 LocalAPI locks changed'
+            }
+          }
+          Assert-LocalAPILocks
+          $rows = @(Get-Content -LiteralPath (Join-Path $module 'go.sum') -Encoding utf8)
+          $pins = [Collections.Generic.Dictionary[string,hashtable]]::new([StringComparer]::Ordinal)
+          if ($rows.Count -ne 172) { throw 'Unexpected exact Go lock inventory' }
+          foreach ($row in $rows) {
+            if ($row -cnotmatch '^([A-Za-z0-9][A-Za-z0-9._/-]*) (v[0-9][A-Za-z0-9.+-]*)(/go[.]mod)? (h1:[A-Za-z0-9+/]{43}=)$') {
+              throw 'Malformed Go module lock row'
+            }
+            $key = $Matches[1] + '@' + $Matches[2]
+            $kind = if ($Matches[3]) { 'GoModSum' } else { 'Sum' }
+            if (!$pins.ContainsKey($key)) { $pins.Add($key, @{}) }
+            if ($pins[$key].ContainsKey($kind)) { throw 'Duplicate Go module lock digest' }
+            $pins[$key].Add($kind, $Matches[4])
+          }
+          if ($pins.Count -ne 86 -or @($pins.Values | Where-Object { $_.Count -ne 2 }).Count) {
+            throw 'Incomplete Go module checksum pairs'
+          }
+          $specs = @($pins.Keys | Sort-Object -CaseSensitive)
+          Push-Location -LiteralPath $download
+          try {
+            $framed = & $tool mod download -json @specs 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'The pinned Go module download failed' }
+          } finally { Pop-Location }
+          $bounded = $framed -join [Environment]::NewLine
+          if ($bounded.Length -lt 100 -or $bounded.Length -gt 1MB) { throw 'Unexpected Go checksum receipt size' }
+          $objects = @(('[' + ($bounded -replace '(?m)^}\r?\n{', '},{') + ']') | ConvertFrom-Json -AsHashtable)
+          if ($objects.Count -ne $pins.Count) { throw 'Go checksum receipt count differs' }
+          $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($item in $objects) {
+            $key = [string]$item.Path + '@' + [string]$item.Version
+            if (!$seen.Add($key) -or !$pins.ContainsKey($key) -or $item.Contains('Error') -or
+                $item.Sum -cne $pins[$key].Sum -or $item.GoModSum -cne $pins[$key].GoModSum) {
+              throw 'A downloaded Go module does not match the exact checked-in lock'
+            }
+          }
+          $env:GOPROXY = 'off'
+          $env:GOSUMDB = 'off'
+          Push-Location -LiteralPath $module
+          try {
+            $answer = & $tool mod verify 2>$null
+            if ($LASTEXITCODE -ne 0 -or ($answer -join [Environment]::NewLine).Trim() -cne 'all modules verified') {
+              throw 'Authenticated offline Go module integrity check failed'
+            }
+          } finally { Pop-Location }
+          Assert-LocalAPILocks
+          Write-Output 'LocalAPI: verified 86 Go modules / 172 locked digests; offline Go build enabled'
+          npm run dist:x64
+          if ($LASTEXITCODE -ne 0) { throw 'Windows x64 packaging failed' }
+          Assert-LocalAPILocks
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
       - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch x64
       - name: Install those bytes on the disposable runner; verify installed runtime and handoff bundle
         shell: bash
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.build_x64.outputs.sha256 }}
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
           import { constants } from 'node:fs';
-          import { copyFile, lstat, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+          import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
           import path from 'node:path';
           import { extractFile } from '@electron/asar';
           import { digest } from './scripts/smoke-windows-update.mjs';
+          import { readPackagedLocalAPIPin, verifyLocalAPIResources } from './scripts/tailscale-localapi-resource.mjs';
 
           const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
             GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
@@ -273,13 +400,33 @@ jobs:
           const source = path.resolve('release', file);
           assert((await lstat(source)).isFile());
           const sha256 = await digest(source);
+          const built = process.env.COMGU_BUILT_INSTALLER_SHA256;
+          assert.match(built ?? '', /^[0-9a-f]{64}$/);
+          assert.equal(sha256, built, 'Installer differs from the same-job build receipt');
+          const expectedHelper = 'a0fcb4e4bf83b23c7986b4495ffb9388e7fcb909fd12598ebf1229f81a52e731';
+          const expectedPin = '6d153e2edba64f302b92e20d29f46ff939c4407143003b61d1a173054ba52186';
+          const verifyQualifiedHelper = async res => {
+            const asar = path.join(res, 'app.asar');
+            const pin = readPackagedLocalAPIPin(asar);
+            const helper = verifyLocalAPIResources(path.join(res, 'tailscale-localapi'), 'x64', pin);
+            assert.equal(await digest(helper), expectedHelper, 'LocalAPI helper differs from the qualified Windows x64 baseline');
+            assert.equal(createHash('sha256').update(pin).digest('hex'), expectedPin, 'LocalAPI ASAR pin differs from the qualified baseline');
+            return asar;
+          };
+          const candidates = (await readdir('release', { withFileTypes: true }))
+            .filter(item => item.isDirectory() && ['win-unpacked', 'win-x64-unpacked'].includes(item.name));
+          assert.equal(candidates.length, 1, 'Expected one exact unpacked Windows x64 package');
+          await verifyQualifiedHelper(path.resolve('release', candidates[0].name, 'resources'));
+          assert.equal(await digest(source), built, 'Installer changed before first execution');
           const root = await mkdtemp(path.join(RUNNER_TEMP, 'comgu-zrok-x64-'));
           const install = path.join(root, 'app');
           execFileSync(source, ['/S', '/currentuser', '/D=' + install],
-            { stdio: 'ignore', timeout: 180_000, windowsHide: true });
+            { stdio: 'ignore', timeout: 180_000, windowsHide: true, windowsVerbatimArguments: true });
           const exe = path.join(install, 'ComGu.exe');
           assert((await lstat(exe)).isFile());
-          const main = extractFile(path.join(install, 'resources', 'app.asar'), path.join('out', 'main', 'index.js')).toString('utf8');
+          const asar = await verifyQualifiedHelper(path.join(install, 'resources'));
+          assert.equal(JSON.parse(extractFile(asar, 'package.json').toString('utf8')).version, '4.1.3');
+          const main = extractFile(asar, path.join('out', 'main', 'index.js')).toString('utf8');
           assert(main.includes('public-link verifier') && main.includes('Open zrok page'));
           assert(!main.includes('Mozilla/5.0 (ComGu public-link verification)'));
 
@@ -304,6 +451,7 @@ jobs:
             scope: 'synthetic-zrok-windows-qa-not-release', target: 'win32-x64', file, sha256,
             base: 'cf6afe780dc0219a19cb134637aa5637022311ae', commit: GITHUB_SHA,
             runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
+            localapiHelperSha256: expectedHelper, localapiPinSha256: expectedPin,
             limits: 'No real hosted share, browser Visit Share, or live Google/Gemini OAuth.'
           };
           await writeFile(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
