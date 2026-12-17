@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.4]
+
+- Verify the zrok v2 route to this ComGu listener independently from browser access and Gemini authorization.
+- When the independent check receives a zrok warning, offer to open the original share for manual review. No pairing values are shown until a new verification passes.
+
 ## [4.1.3]
 
 - Explain why a Windows Gemini HTTPS route was blocked and show the next step only after each setup milestone is reached.

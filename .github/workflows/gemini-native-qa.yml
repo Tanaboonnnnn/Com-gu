@@ -191,9 +191,10 @@ jobs:
     if: >-
       github.repository == 'Tanaboonnnnn/Com-gu' &&
       github.event_name == 'push' &&
+      github.run_attempt == '1' &&
       github.ref == 'refs/heads/candidate/zrok-v413-windows-x64-qa' &&
-      contains(github.event.head_commit.message, '[zrok-windows-x64-qa]')
-    name: ComGu zrok Windows x64 (synthetic, NOT A RELEASE)
+      contains(github.event.head_commit.message, '[zrok-v414-windows-x64-qa]')
+    name: Qualify ComGu v4.1.4 Windows x64 (synthetic, NOT A RELEASE)
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -214,7 +215,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor cf6afe780dc0219a19cb134637aa5637022311ae HEAD
-          node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.3') process.exit(1)"
+          node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.4') process.exit(1)"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.5'
@@ -246,7 +247,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $fixture = 'test/device-activity.test.ts'
+          $fixture = '.ci/comgu-zrok-windows-x64/device-activity-native-qa.ts'
           $expected = '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58'
           if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
             throw 'Unqualified Activity fixture; do not skip this test'
@@ -262,8 +263,20 @@ jobs:
           $env:COMGU_QA_ACTIVITY_PWSH = $pwsh
           $env:COMGU_QA_NODE = $node
           # The fixture checks real child start, release, exit 4, the same Activity receipt and redaction.
-          npm run verify:ci
-          if ($LASTEXITCODE -ne 0) { throw 'Full Windows verification failed' }
+          $target = (Resolve-Path -LiteralPath 'test/device-activity.test.ts').Path
+          $baseHash = 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7'
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $baseHash) {
+            throw 'The unmodified product Activity test does not match the reviewed base'
+          }
+          $original = [IO.File]::ReadAllBytes($target)
+          try {
+            [IO.File]::WriteAllBytes($target, [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $fixture).Path))
+            npm run verify:ci
+            if ($LASTEXITCODE -ne 0) { throw 'Full Windows verification failed' }
+          } finally { [IO.File]::WriteAllBytes($target, $original) }
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $baseHash) {
+            throw 'The original Activity test was not restored before packaging'
+          }
       - name: Exercise nonce admission and OAuth with local fixtures only
         shell: bash
         run: node --test extras/gemini-preview/*.test.mjs
@@ -425,7 +438,7 @@ jobs:
           const exe = path.join(install, 'ComGu.exe');
           assert((await lstat(exe)).isFile());
           const asar = await verifyQualifiedHelper(path.join(install, 'resources'));
-          assert.equal(JSON.parse(extractFile(asar, 'package.json').toString('utf8')).version, '4.1.3');
+          assert.equal(JSON.parse(extractFile(asar, 'package.json').toString('utf8')).version, '4.1.4');
           const main = extractFile(asar, path.join('out', 'main', 'index.js')).toString('utf8');
           assert(main.includes('public-link verifier') && main.includes('Open zrok page'));
           assert(!main.includes('Mozilla/5.0 (ComGu public-link verification)'));
@@ -448,7 +461,7 @@ jobs:
           await copyFile(source, outputFile, constants.COPYFILE_EXCL);
           assert.equal(await digest(outputFile), sha256, 'Artifact must match these tested bytes');
           const receipt = {
-            scope: 'synthetic-zrok-windows-qa-not-release', target: 'win32-x64', file, sha256,
+            scope: 'comgu-v4.1.4-windows-x64-candidate-not-release', version: '4.1.4', target: 'win32-x64', file, sha256,
             base: 'cf6afe780dc0219a19cb134637aa5637022311ae', commit: GITHUB_SHA,
             runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
             localapiHelperSha256: expectedHelper, localapiPinSha256: expectedPin,
@@ -460,7 +473,7 @@ jobs:
       - name: Retain only the tested installer and receipt for 24 hours (NOT A RELEASE)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: NOT-RELEASE-comgu-zrok-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: NOT-RELEASE-comgu-v414-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             zrok-win64-qa-handoff/ComGu-Setup-x64.exe
             zrok-win64-qa-handoff/receipt.json

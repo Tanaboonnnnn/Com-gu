@@ -21,6 +21,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v4.1.4' # Manual Windows x64 hotfix uses scoped release-only promotion.
 
 permissions:
   contents: read
@@ -32,7 +33,7 @@ concurrency:
 jobs:
   preflight:
     name: Preflight
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -129,13 +130,13 @@ jobs:
   candidate:
     name: Build candidate
     needs: preflight
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     uses: ./.github/workflows/release.yml
 
   publish:
     name: Publish
     needs: candidate
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -216,7 +217,7 @@ jobs:
   npm-publish:
     name: Publish npm package
     needs: publish
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.npm_only }}
+    if: ${{ always() && github.ref_name != 'v4.1.4' && inputs.version != '4.1.4' && github.event_name == 'workflow_dispatch' && inputs.npm_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
