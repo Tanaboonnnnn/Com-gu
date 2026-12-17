@@ -217,7 +217,28 @@ jobs:
           node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.3') process.exit(1)"
       - run: npm ci
       - run: node scripts/prepare-windows-command-sandbox-ci.mjs
-      - run: npm run verify:ci
+      - name: Verify with the previously qualified Windows Activity receipt fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = 'test/device-activity.test.ts'
+          $expected = '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58'
+          if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+            throw 'Unqualified Activity fixture; do not skip this test'
+          }
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          if ($PSVersionTable.PSEdition -cne 'Core' -or -not (Test-Path -LiteralPath $pwsh -PathType Leaf)) {
+            throw 'The expected Windows PowerShell Core host is unavailable'
+          }
+          $node = (& node -p 'process.execPath').Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $node -PathType Leaf)) {
+            throw 'The setup-node executable was not resolved'
+          }
+          $env:COMGU_QA_ACTIVITY_PWSH = $pwsh
+          $env:COMGU_QA_NODE = $node
+          # The fixture checks real child start, release, exit 4, the same Activity receipt and redaction.
+          npm run verify:ci
+          if ($LASTEXITCODE -ne 0) { throw 'Full Windows verification failed' }
       - name: Exercise nonce admission and OAuth with local fixtures only
         shell: bash
         run: node --test extras/gemini-preview/*.test.mjs
