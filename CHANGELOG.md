@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.5]
+
+- Restore a previously verified and paired Gemini zrok v2 connection across ComGu restarts. A previously stopped or unverified route does not reopen.
+- Keep the verified route available when global tool capabilities are narrowed without changing the workspace grant. A changed grant, unapproved capability increase or failed proof remains blocked.
+
 ## [4.1.4]
 
 - Verify the zrok v2 route to this ComGu listener independently from browser access and Gemini authorization.

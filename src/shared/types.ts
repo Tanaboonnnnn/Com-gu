@@ -155,6 +155,8 @@ export interface GeminiZrokInput {
 export interface GeminiZrokStatus {
   saved?: GeminiZrokInput;
   listening: boolean;
+  autoResume?: boolean;
+  resumePending?: boolean;
   paired?: boolean;
   readSucceeded?: boolean;
   unavailable?: boolean;

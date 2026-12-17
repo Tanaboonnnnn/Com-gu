@@ -39,9 +39,20 @@ ComGu does not dismiss them.
 
 The resulting Gemini app uses the URL ending in `/mcp` on the reserved
 hostname. Changing that hostname means connecting a new Gemini app.
-**Stop this zrok connection** closes only the local listener; the saved
-address, provider share and pairing remain. Stop that external share in zrok
-before reusing local port 43829 for another application. Quit and reopen ComGu before
+After you pair successfully, ComGu tries to restore this verified address
+when it starts. It checks that the same pairing and workspace grants are
+still valid, and performs the same credential-free check before making Gemini
+routes available. No new credentials or browser window open at startup. For
+an address saved by an older version, verify it once in Settings to enable
+automatic reconnect. A valid existing pairing is reused. Older apps can still
+read the saved address and verify it manually; they do not manage the new
+automatic reconnect setting. If the share is
+offline, the check fails, or the workspace grant changed, ComGu does not open
+the Gemini routes; check the status or choose **Verify** again.
+
+**Stop this zrok connection** closes the local listener and turns off automatic
+reconnect; the saved address, provider share and pairing remain. Stop that
+external share in zrok before reusing local port 43829 for another application. Quit and reopen ComGu before
 switching from a running Tailscale connection without revoking it.
 The zrok setup does not modify the existing Tailscale route or pairing.
 

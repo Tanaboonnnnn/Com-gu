@@ -77,6 +77,9 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
       }
       return result;
     },
+    async canResume() {
+      return active && await pairing.canResume();
+    },
     async status() {
       const paired = active && (!ingress || ingress.ready()) && await pairing.canResume();
       return { paired, readSucceeded: paired && readSucceeded };

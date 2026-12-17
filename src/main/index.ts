@@ -349,8 +349,8 @@ void app.whenReady().then(async () => {
           ? '\nComGu ไม่เปลี่ยนแอปที่ / หรือเส้นทางอื่น การสงวนพาธไม่ใช่การอนุญาต OAuth ใน Gemini'
           : '\nComGu does not change the / app or other routes. Reserving paths does not authorize OAuth in Gemini.') : '';
       const publication = reservation === 'zrok' ? (thai
-        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจผ่าน HTTPS หนึ่งครั้งว่าชื่อนี้ชี้มาที่ ComGu เครื่องนี้ โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ ผลตรวจไม่ได้ยืนยันว่าเบราว์เซอร์เข้าได้หรือ Gemini อนุญาตแล้ว หากตรวจผ่าน หน้าลงชื่อเข้าใช้จะเปิดผ่านอินเทอร์เน็ต แต่การเข้าถึงโฟลเดอร์ยังต้องขออนุญาตผ่าน Gemini\nหากการตรวจเจอหน้าเตือนหรือไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale'
-        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check that this exact name routes to this ComGu listener. That does not verify browser access or Gemini authorization. If it passes, the sign-in endpoint is public; workspace access still requires Gemini authorization.\nIf this check fails or receives a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.')
+        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจผ่าน HTTPS หนึ่งครั้งว่าชื่อนี้ชี้มาที่ ComGu เครื่องนี้ โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ ผลตรวจไม่ได้ยืนยันว่าเบราว์เซอร์เข้าได้หรือ Gemini อนุญาตแล้ว หากตรวจผ่าน หน้าลงชื่อเข้าใช้จะเปิดผ่านอินเทอร์เน็ต แต่การเข้าถึงโฟลเดอร์ยังต้องขออนุญาตผ่าน Gemini\nหากการตรวจเจอหน้าเตือนหรือไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale\nหากจับคู่สำเร็จ ComGu จะตรวจที่อยู่เดิมอีกครั้งเมื่อเปิดแอปและใช้การจับคู่เดิมโดยไม่ขอรหัสใหม่ กดหยุดการเชื่อม zrok เพื่อปิดการเชื่อมใหม่อัตโนมัติ'
+        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check that this exact name routes to this ComGu listener. That does not verify browser access or Gemini authorization. If it passes, the sign-in endpoint is public; workspace access still requires Gemini authorization.\nIf this check fails or receives a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.\nAfter pairing, ComGu will check this same address when it starts and reuse the pairing without new credentials. Stop this zrok connection turns off automatic reconnect.')
         : isPathIssuer(route.issuer)
         ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
         : selected[0]?.gemini && new URL(route.issuer).port
@@ -415,6 +415,7 @@ void app.whenReady().then(async () => {
         }, origin => shell.openExternal(origin));
     });
     setGeminiCandidateSetup(geminiSetup);
+    void geminiSetup.restoreZrok();
   }
   registerIpc(() => window);
   windowActivation.enable();

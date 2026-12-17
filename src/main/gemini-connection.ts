@@ -225,11 +225,12 @@ export async function startGeminiConnection(options: Options) {
   }
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   const { workspaceGrant, workspaceCore } = workspace;
+  const db = geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey);
   try {
     const candidate = await startDesktopCandidate({
       issuer: options.issuer,
       // Pairing belongs to this exact workspace and issuer, not another HTTPS route.
-      db: geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey),
+      db,
       workspaceLabel: workspaceGrant.root.name,
       listenPort: options.port,
       onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
@@ -239,9 +240,17 @@ export async function startGeminiConnection(options: Options) {
     });
     let closing: Promise<void> | undefined;
     return {
-      ...({ status: candidate.status, proveZrok: candidate.proveZrok } as {
+      ...({ status: candidate.status, proveZrok: candidate.proveZrok,
+        canResume: zrok ? async () => {
+          if (!workspace.unchanged()) return false;
+          const file = await lstat(db).catch(() => undefined);
+          return !!file && file.isFile() && file.nlink === 1 &&
+            workspace.unchanged() && await candidate.canResume() && workspace.unchanged();
+        } : undefined
+      } as {
         status?: () => Promise<{ paired: boolean; readSucceeded: boolean }>;
         proveZrok?: (stillCurrent: () => Promise<boolean>) => Promise<void>;
+        canResume?: () => Promise<boolean>;
       }),
       async begin() {
         if (!workspace.unchanged()) throw new Error('GEMINI_CANDIDATE_NOT_READY');

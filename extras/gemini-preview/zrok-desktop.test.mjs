@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ async function createFixture(t, outcome) {
     await candidate?.close();
     await rm(dir, { recursive: true, force: true });
   });
-  candidate = await startDesktopCandidate({ issuer, db, workspaceLabel: 'Synthetic', provider: 'zrok',
+  const start = () => startDesktopCandidate({ issuer, db, workspaceLabel: 'Synthetic', provider: 'zrok',
     readFixture: () => 'synthetic fixture',
     verifyZrok: async proof => {
       assert.equal(proof.issuer, issuer);
@@ -47,7 +47,12 @@ async function createFixture(t, outcome) {
       await outcome?.();
     }
   });
-  return { db, candidate };
+  candidate = await start();
+  return { db, candidate, async restart() {
+    await candidate.close();
+    candidate = await start();
+    return candidate;
+  } };
 }
 
 test('operator-managed zrok exposes neither pairing nor OAuth/MCP before this listener proves its public route', async t => {
@@ -107,8 +112,8 @@ test('a hosted zrok address cannot fall into legacy and singular is not a hosted
     issuer: 'https://workspace-fixture.share.zrok.io' }), /Invalid|requires/);
 });
 
-test('verified zrok completes confidential PKCE and reads a synthetic file on the exact audience', async t => {
-  const { candidate } = await createFixture(t);
+test('verified zrok completes confidential PKCE and reuses the same pair across a fresh verified runtime', async t => {
+  const { candidate, db, restart } = await createFixture(t);
   await candidate.proveZrok(async () => true);
   const client = await candidate.begin();
   const verifier = 'X'.repeat(43);
@@ -159,4 +164,21 @@ test('verified zrok completes confidential PKCE and reads a synthetic file on th
   assert.equal(read.status, 200);
   assert.deepEqual(JSON.parse(read.body).result.content, [{ type: 'text', text: 'synthetic fixture' }]);
   assert.deepEqual(await candidate.status(), { paired: true, readSucceeded: false });
+  const pairBytes = await readFile(db);
+  const reopened = await restart();
+  assert.equal(await reopened.canResume(), true);
+  assert.equal((await web(reopened.port, resourceMetadata)).status, 404);
+  const closed = await web(reopened.port, '/mcp', rpc);
+  assert.equal(closed.status, 404);
+  assert.equal(closed.body, '');
+  assert.equal((await web(reopened.port, '/mcp', {
+    ...rpc, headers: { ...rpc.headers, Host: 'another-fixture.shares.zrok.io' }
+  })).status, 403);
+  await reopened.proveZrok(() => reopened.canResume());
+  assert.equal((await web(reopened.port, resourceMetadata)).status, 200);
+  assert.equal((await web(reopened.port, '/mcp', { method: 'POST' })).status, 401);
+  const after = await web(reopened.port, '/mcp', rpc);
+  assert.equal(after.status, 200);
+  assert.deepEqual(JSON.parse(after.body).result.content, [{ type: 'text', text: 'synthetic fixture' }]);
+  assert.deepEqual(await readFile(db), pairBytes, 'resume did not arm or rewrite the stored pair');
 });

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -10,7 +10,7 @@ import { geminiRoots } from '../shared/gemini-roots.js';
 import type { GeminiRouteCheck, GeminiSetupStatus, GeminiZrokInput, GeminiZrokStatus, Root } from '../shared/types.js';
 import { revokeStoredGeminiPairing, startGeminiConnection } from './gemini-connection.js';
 import { guidedIssuer, isPathIssuer, inspectGeminiRoute, routeSchema, type Route } from './gemini-route.js';
-import { ZROK_COMGU_PORT, zrokRouteSchema } from './gemini-zrok-route.js';
+import { ZROK_COMGU_PORT, zrokResumeSchema, zrokRouteSchema, type ZrokResume } from './gemini-zrok-route.js';
 
 type Active = Awaited<ReturnType<typeof startGeminiConnection>>;
 type Ingress = {
@@ -58,6 +58,7 @@ async function readLocalRoute<T>(
 
 const readRoute = (file: string) => readLocalRoute(file, input => routeSchema.parse(input));
 const readZrokRoute = (file: string) => readLocalRoute(file, input => zrokRouteSchema.parse(input));
+const readZrokResume = (file: string) => readLocalRoute(file, input => zrokResumeSchema.parse(input));
 const sameZrok = (a: GeminiZrokInput, b: GeminiZrokInput) => a.issuer === b.issuer && a.selectedRoot === b.selectedRoot;
 
 function scope(settings: Settings, name: string) {
@@ -65,9 +66,22 @@ function scope(settings: Settings, name: string) {
   const { read, search, edit } = settings.capabilities;
   // Compare immutable snapshots, not references to mutable settings. A user may
   // toggle another folder or adjust edit scope while the prompt is open.
-  const key = JSON.stringify([roots.map(r => [r.name, r.path, r.gemini, r.geminiGrantId, r.geminiEditId]),
-    read, search, edit, settings.readOnly]);
-  return { roots, key };
+  const workspace = roots.map(r => [r.name, r.path, r.gemini, r.geminiGrantId, r.geminiEditId]);
+  const key = JSON.stringify([workspace, read, search, edit, settings.readOnly]);
+  const capabilities = (read ? 1 : 0) | (search ? 2 : 0) |
+    (read && edit && !settings.readOnly && roots.some(r => r.gemini === 'edit') ? 4 : 0);
+  return { roots, key, workspace: JSON.stringify(workspace), capabilities };
+}
+
+// Bind startup to the exact grant generations and physical roots, without duplicating paths or IDs.
+const zrokScopeDigest = (workspace: string, ids: string) =>
+  createHash('sha256').update(JSON.stringify([workspace, ids])).digest('hex');
+const zrokRouteIdentity = ({ issuer, selectedRoot }: GeminiZrokInput, fileVersion: string) =>
+  createHash('sha256').update(JSON.stringify([issuer, selectedRoot, fileVersion])).digest('hex');
+
+function permitsZrok(approved: ReturnType<typeof scope>, current: ReturnType<typeof scope>) {
+  return approved.workspace === current.workspace && (current.capabilities & 3) !== 0 &&
+    (current.capabilities & ~approved.capabilities) === 0;
 }
 
 async function identities(roots: Root[]) {
@@ -98,7 +112,7 @@ async function version(file: string): Promise<string> {
   }
 }
 
-async function persist(file: string, route: Route | GeminiZrokInput, before: string, repair: boolean, stillValid: () => boolean) {
+async function persist(file: string, route: Route | GeminiZrokInput | ZrokResume, before: string, repair: boolean, stillValid: () => boolean) {
   const temp = file + '.' + randomUUID() + '.tmp';
   const handle = await open(temp, 'wx', 0o600);
   try {
@@ -131,7 +145,11 @@ export function createGeminiSetup(
 ) {
   const configPath = path.join(profileDirectory, 'gemini-route.json');
   const zrokPath = path.join(profileDirectory, 'gemini-zrok-route.json');
-  let zrok: { route: GeminiZrokInput; key: string; run: Active; ready: boolean } | undefined;
+  const zrokResumePath = path.join(profileDirectory, 'gemini-zrok-resume.json');
+  type ZrokSession = { route: GeminiZrokInput; allowed: () => boolean; stop: AbortController; run: Active; ready: boolean };
+  let zrok: ZrokSession | undefined;
+  let restoringZrok: Promise<void> | undefined;
+  let stoppingZrok: Promise<void> | undefined;
   let current: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
   let approvedScope: string | undefined;
   let approvedIds: string | undefined;
@@ -394,16 +412,28 @@ export function createGeminiSetup(
     } finally { busy = false; }
   }
 
+  async function matchingResume(route: GeminiZrokInput, routeVersion: string) {
+    const resumeVersion = await version(zrokResumePath);
+    const intent = await readZrokResume(zrokResumePath);
+    if (typeof intent === 'string' || !intent.active || !sameZrok(intent, route) ||
+        routeVersion === 'missing' || intent.routeIdentity !== zrokRouteIdentity(route, routeVersion) ||
+        routeVersion !== await version(zrokPath) || resumeVersion !== await version(zrokResumePath)) return;
+    return { intent, resumeVersion };
+  }
+
   async function zrokStatus(): Promise<GeminiZrokStatus> {
     const route = await readZrokRoute(zrokPath);
     const saved = typeof route === 'string' ? undefined : route;
+    const resume = saved ? await version(zrokPath).then(stamp => matchingResume(saved, stamp)).catch(() => undefined) : undefined;
     const owner = zrok;
     const matches = () => !!saved && zrok === owner && !!owner?.ready &&
-      sameZrok(owner.route, saved) && owner.key === scope(settings(), saved.selectedRoot).key;
+      sameZrok(owner.route, saved) && owner.allowed();
     const stages = matches() ? await owner?.run.status?.().catch(() => undefined) : undefined;
     const listening = zrok?.ready === true;
     const currentScope = matches();
     return { saved, listening, tailscaleActive: current?.hasListener() === true,
+      ...(resume ? { autoResume: true } : {}),
+      ...(restoringZrok ? { resumePending: true } : {}),
       ...(currentScope ? stages : listening ? { scopeChanged: true } : {}),
       ...(route === 'invalid' || route === 'unreadable' ? { unavailable: true } : {}) };
   }
@@ -421,21 +451,26 @@ export function createGeminiSetup(
       const previous = await readZrokRoute(zrokPath);
       if (previous === 'invalid' || previous === 'unreadable' || before !== await version(zrokPath))
         throw new Error('GEMINI_ZROK_SETTINGS');
-      const { roots, key } = scope(settings(), route.selectedRoot);
-      const { read, search } = settings().capabilities;
+      const resumeBefore = await version(zrokResumePath);
+      const approved = scope(settings(), route.selectedRoot);
+      const { roots, key } = approved;
       const ids = await identities(roots);
-      const allowed = () => !closed && key === scope(settings(), route.selectedRoot).key;
-      const unchanged = async () => !!ids && allowed() && ids === await identities(roots) &&
-        before === await version(zrokPath) && allowed();
+      const stop = new AbortController();
+      let established = false;
+      const active = () => !closed && !stop.signal.aborted;
+      const unchangedScope = () => !closed && key === scope(settings(), route.selectedRoot).key;
+      const allowed = () => active() && permitsZrok(approved, scope(settings(), route.selectedRoot));
+      const unchanged = async () => !!ids && unchangedScope() && ids === await identities(roots) &&
+        before === await version(zrokPath) && resumeBefore === await version(zrokResumePath) && unchangedScope();
 
-      if (!roots[0]?.gemini || (!read && !search) || !await unchanged()) throw unavailable();
+      if (!roots[0]?.gemini || !(approved.capabilities & 3) || !ids || !await unchanged()) throw unavailable();
       // This distinct action explicitly approves the one anonymous outbound HTTPS
       // check, not use of a provider account, any route change, or OAuth itself.
       if (!await confirm({ ...route, port: ZROK_COMGU_PORT }, undefined, 'zrok')) throw new Error('GEMINI_CANCELLED');
       if (!await unchanged()) throw unavailable();
 
-      const candidate = { route, key, ready: false, run: await start({
-        ...route, port: ZROK_COMGU_PORT, profileDirectory, provider: 'zrok', stillAllowed: allowed
+      const candidate = { route, allowed, stop, ready: false, run: await start({
+        ...route, port: ZROK_COMGU_PORT, profileDirectory, provider: 'zrok', stillAllowed: () => established ? allowed() : active() && unchangedScope()
       }).catch(error => {
         if ((error as NodeJS.ErrnoException)?.code === 'EADDRINUSE') throw new Error('GEMINI_ZROK_PORT_BUSY');
         throw error;
@@ -453,13 +488,28 @@ export function createGeminiSetup(
         const pairing = await candidate.run.begin();
         const stages = await candidate.run.status?.().catch(() => undefined);
         if (pairing.mcpUrl !== route.issuer + '/mcp' || !await unchanged()) throw unavailable();
-        // Keep the old Tailscale file and all previous issuer credentials. Do
-        // not rewrite even the zrok profile when an unchanged verified name is reused.
+        // An older app must still read and verify this same route. Commit the
+        // original two-field schema first; a torn two-file update cannot activate
+        // a new address because startup binds to the exact committed route file.
         if (typeof previous === 'string' || !sameZrok(previous, route))
-          await persist(zrokPath, route, before, false, allowed);
-        candidate.ready = true;
-        return { ...pairing, setup: { saved: route, listening: true, ...stages } };
+          await persist(zrokPath, route, before, false, unchangedScope);
+        const routeVersion = await version(zrokPath);
+        const committed = await readZrokRoute(zrokPath);
+        const committedCurrent = async () => unchangedScope() && ids === await identities(roots) &&
+          routeVersion === await version(zrokPath) && unchangedScope();
+        if (typeof committed === 'string' || !sameZrok(committed, route) || !await committedCurrent())
+          throw unavailable();
+        const intent: ZrokResume = { ...route, schema: 1, active: true,
+          routeIdentity: zrokRouteIdentity(route, routeVersion), scope: zrokScopeDigest(approved.workspace, ids),
+          capabilities: approved.capabilities };
+        await persist(zrokResumePath, intent, resumeBefore, false, unchangedScope);
+        const savedIntent = await matchingResume(route, routeVersion);
+        if (!savedIntent || savedIntent.intent.scope !== intent.scope ||
+            savedIntent.intent.capabilities !== intent.capabilities || !await committedCurrent()) throw unavailable();
+        established = candidate.ready = true;
+        return { ...pairing, setup: { saved: route, listening: true, autoResume: true, ...stages } };
       } catch (error) {
+        stop.abort();
         candidate.ready = false;
         await candidate.run.close();
         if (zrok === candidate) zrok = undefined;
@@ -481,20 +531,87 @@ export function createGeminiSetup(
     } finally { busy = false; }
   }
 
-  async function stopZrok(): Promise<void> {
-    if (closed || busy) throw new Error('GEMINI_ZROK_BUSY');
-    const owner = zrok;
-    if (!owner) return;
+  // Historical files did not remember Stop; one explicit verification upgrades
+  // an existing route without replacing a still-valid pairing.
+  function restoreZrok(): Promise<void> {
+    if (restoringZrok) return restoringZrok;
+    if (closed || busy || zrok || current?.hasListener()) return Promise.resolve();
     busy = true;
-    try {
-      owner.ready = false;
-      await owner.run.close();
-      if (zrok === owner) zrok = undefined;
-    } finally { busy = false; }
+    restoringZrok = (async () => {
+      let candidate: ZrokSession | undefined;
+      try {
+        const before = await version(zrokPath);
+        const route = await readZrokRoute(zrokPath);
+        if (typeof route === 'string' || closed) return;
+        const resume = await matchingResume(route, before);
+        if (!resume || closed) return;
+        const { intent, resumeVersion } = resume;
+        const live = scope(settings(), route.selectedRoot);
+        const approved = { ...live, capabilities: intent.capabilities };
+        const ids = await identities(live.roots);
+        const stop = new AbortController();
+        const allowed = () => !closed && !stop.signal.aborted && permitsZrok(approved, scope(settings(), route.selectedRoot));
+        const unchanged = async () => allowed() && ids === await identities(live.roots) &&
+          before === await version(zrokPath) && resumeVersion === await version(zrokResumePath) && allowed();
+        if (!live.roots[0]?.gemini || !ids || zrokScopeDigest(live.workspace, ids) !== intent.scope ||
+            !await unchanged()) return;
+        const run = await start({ ...route, port: ZROK_COMGU_PORT, profileDirectory, provider: 'zrok', stillAllowed: allowed });
+        candidate = { route, allowed, stop, ready: false, run };
+        zrok = candidate;
+        // No begin/arm or secret disclosure at startup. Keep the same one-time
+        // proof, authorized only while the existing exact pair is resumable.
+        const pairedAndCurrent = async () => await unchanged() && await run.canResume?.() === true && await unchanged();
+        if (!run.proveZrok || !await pairedAndCurrent()) return;
+        await run.proveZrok(pairedAndCurrent);
+        if (!await pairedAndCurrent()) return;
+        candidate.ready = true;
+      } catch {
+        // No automatic retry or browser handoff. Settings still exposes Stop
+        // and manual Verify for a saved route that did not resume.
+      } finally {
+        if (candidate && !candidate.ready) {
+          candidate.stop.abort();
+          await candidate.run.close().catch(() => undefined);
+          if (zrok === candidate) zrok = undefined;
+        }
+        busy = false;
+        restoringZrok = undefined;
+      }
+    })();
+    return restoringZrok;
+  }
+
+  function stopZrok(): Promise<void> {
+    if (stoppingZrok) return stoppingZrok;
+    if (closed || busy) return Promise.reject(new Error('GEMINI_ZROK_BUSY'));
+    const owner = zrok;
+    owner?.stop.abort();
+    busy = true;
+    stoppingZrok = (async () => {
+      try {
+        const before = await version(zrokResumePath);
+        // A Stop already initiated while the app was open still persists if
+        // Quit arrives in flight. The legacy route and OAuth files stay intact.
+        if (before !== 'missing')
+          await persist(zrokResumePath, { schema: 1, active: false }, before, false, () => true);
+      } finally {
+        try {
+          if (owner) {
+            owner.ready = false;
+            await owner.run.close();
+            if (zrok === owner) zrok = undefined;
+          }
+        } finally {
+          busy = false;
+          stoppingZrok = undefined;
+        }
+      }
+    })();
+    return stoppingZrok;
   }
 
   return {
-    status, checkRoute, saveRoute, disconnect, connectDraft, zrokStatus, connectZrok, stopZrok,
+    status, checkRoute, saveRoute, disconnect, connectDraft, zrokStatus, connectZrok, restoreZrok, stopZrok,
     async begin() {
       if (zrok) throw new Error('GEMINI_ZROK_BUSY');
       if (closed || busy) throw new Error('GEMINI_CANDIDATE_NOT_READY');
@@ -513,7 +630,7 @@ export function createGeminiSetup(
     },
     async close() {
       closed = true;
-      await Promise.all([current?.close(), zrok?.run.close()]);
+      await Promise.all([current?.close(), zrok?.run.close(), restoringZrok, stoppingZrok]);
     }
   };
 }

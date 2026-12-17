@@ -182,3 +182,20 @@ for (const paired of [false, true]) it(`keeps a running listener until explicitl
   expect(f.$<HTMLInputElement>('geminiZrokIssuer').value).toBe(host);
   expect(f.connect).not.toHaveBeenCalled();
 });
+
+
+it('offers persistent Stop after a failed automatic resume without exposing credentials or retrying', async t => {
+  const f = await fixture(t);
+  f.get.mockResolvedValueOnce({ ok: true, data: { saved: route, autoResume: true, listening: false } });
+  await f.open();
+  expect(f.$('geminiZrokFeedback').textContent).toMatch(/did not resume/i);
+  expect(f.$('geminiZrokDetails').hidden).toBe(true);
+  const stop = f.$<HTMLButtonElement>('geminiZrokStop');
+  expect(stop.hidden).toBe(false);
+  expect(f.connect).not.toHaveBeenCalled();
+  stop.click();
+  await tick();
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(stop.hidden).toBe(true);
+  expect(f.connect).not.toHaveBeenCalled();
+});

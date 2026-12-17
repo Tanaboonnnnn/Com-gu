@@ -30,7 +30,7 @@ function same(current: GeminiZrokInput | undefined, route: GeminiZrokInput) {
 }
 
 // A separate collapsed section: the existing Tailscale Setup remains the
-// default. The only outbound proof action is the labelled Verify button.
+// default. Verify explicitly approves this address and its future startup checks.
 export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleActive, copyRow }: Options) {
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const panel = $<HTMLDetailsElement>('geminiZrokSetup');
@@ -70,19 +70,21 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     const locked = tailscaleActive() || !!status.tailscaleActive;
     folder.disabled = busy || status.listening;
     issuer.disabled = busy || status.listening;
-    verify.disabled = busy || locked || status.listening || !details.hidden || !folder.value || !issuer.value.trim();
+    verify.disabled = busy || locked || !!status.resumePending || status.listening || !details.hidden || !folder.value || !issuer.value.trim();
     check.disabled = busy;
-    stop.disabled = busy;
-    stop.hidden = !status.listening;
-    check.hidden = !status.listening;
+    stop.disabled = busy || !!status.resumePending;
+    stop.hidden = !status.listening && !status.autoResume;
+    check.hidden = !status.listening && !status.autoResume;
     const message = action === 'verify' ? 'setup.geminiZrokChecking' : action === 'stop' ? 'setup.geminiZrokStopping'
       : notice ?? (status.unavailable ? 'setup.geminiZrokSettings'
         : locked ? 'setup.geminiZrokBusy'
+          : status.resumePending ? 'setup.geminiZrokChecking'
           : status.scopeChanged ? 'setup.geminiZrokScopeChanged'
           : status.readSucceeded && status.paired ? 'setup.geminiReadDone'
             : status.paired ? 'setup.geminiAuthorized'
               : status.listening ? (details.hidden ? 'setup.geminiZrokDetailsUnavailable' : 'setup.geminiZrokOAuth')
-                : folder.options.length < 2 ? 'setup.geminiZrokFolderNeeded' : 'setup.geminiZrokIdle');
+                : status.autoResume ? 'setup.geminiZrokResumeOffline'
+                  : folder.options.length < 2 ? 'setup.geminiZrokFolderNeeded' : 'setup.geminiZrokIdle');
     feedback.textContent = tr(message);
   }
 
@@ -135,7 +137,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     action = undefined;
     if (stamp === generation) {
       notice = reply?.ok ? 'setup.geminiZrokStopped' : 'setup.geminiZrokNotReady';
-      if (reply?.ok) status = { ...status, listening: false, paired: false, readSucceeded: false };
+      if (reply?.ok) status = { ...status, listening: false, autoResume: false, paired: false, readSucceeded: false };
     }
     changed();
     paint();
