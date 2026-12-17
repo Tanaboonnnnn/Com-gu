@@ -1,0 +1,451 @@
+--- a/scripts/gemini-upgrade-fixture.mjs
++++ b/scripts/gemini-upgrade-fixture.mjs
+@@ -26,6 +26,15 @@
+   sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
+ });
+ 
++export const from414 = Object.freeze({
++  stable: '4.1.4',
++  pin: 'b4186fd2882bc15ffcfd14dcd5f6b3d2ff8093db',
++  stableDigest: Object.freeze({ x64: '322243953d543106276a5f2385a99780858ec8218ef7b8fa9381cf637cb209e8' }),
++  stableSize: Object.freeze({ x64: 158661116 }),
++  sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f',
++  pairingDigest: '11b73234e6a8e14624c00d40fec736862f27825dcbef75373e6ee624283707fd'
++});
++
+ const hash = data => createHash('sha256').update(data).digest('hex');
+ const key = values => hash(JSON.stringify(values));
+ const opaque = () => randomBytes(32).toString('base64url');
+@@ -39,9 +48,13 @@
+ 
+ // Construct a real, resumable client with a local synthetic PKCE exchange.
+ // No production account, URL fetch, credentials from disk or consent UI.
++const redirect = 'https://oauth-redirect.googleusercontent.com/r/comgu-upgrade-fixture';
++const pairOptions = (db, issuer) => ({
++  db, issuer, acceptRedirect: value => value === redirect, pinStyle: 'grouped'
++});
++
+ async function seedPairing(db, issuer, pairingFactory) {
+-  const redirect = 'https://oauth-redirect.googleusercontent.com/r/comgu-upgrade-fixture';
+-  const pairing = await pairingFactory({ db, issuer, acceptRedirect: value => value === redirect, pinStyle: 'grouped' });
++  const pairing = await pairingFactory(pairOptions(db, issuer));
+   const { client, secret, pin } = await pairing.arm({ manual: true });
+   const verifier = opaque();
+   const resource = issuer + '/mcp';
+@@ -53,24 +66,26 @@
+   const saved = JSON.parse(await readFile(db, 'utf8'));
+   if (saved.version !== 1 || saved.redirect !== null || saved.issuer !== issuer ||
+       !await pairing.canResume() || !await pairing.verify(tokens.access_token)) {
+-    throw new Error('Expected a resumable dedicated-port profile');
++    throw new Error('Expected a resumable fixture profile');
+   }
+   return tokens.access_token;
+ }
+ 
+ // Fail on both a lost pair and an unexpected additional pair. Equality only:
+ // never print a file, token, identity or fingerprint to the Actions log.
+-async function fingerprint(dir) {
++async function fingerprint(dir, hasVerifiedResume = false) {
+   const files = ['config.json', 'machine.json', 'mcp-credentials.json',
+-    ...(await readdir(dir)).filter(name => name.startsWith('gemini-')).sort()];
++    ...(await readdir(dir)).filter(name => name.startsWith('gemini-') && (!hasVerifiedResume || name !== 'gemini-zrok-resume.json')).sort()];
+   return key(await Promise.all(files.map(async name => [name, hash(await readFile(path.join(dir, name)))])));
+ }
+ 
+ // Shallow source tests use the unchanged pairing module. The installed QA
+ // job supplies its pinned release copy, independent of the candidate's writer.
+ export async function seedUpgradeProfile(profile, workspace, port, httpsPort = 8443, pairingFactory = createPairing) {
+-  if (![8443, 10000].includes(httpsPort)) throw new Error('Expected a dedicated fixture route');
+-  const route = { issuer: 'https://fixture.tailnet.ts.net:' + httpsPort, port, selectedRoot: 'fixture' };
++  if (![443, 8443, 10000].includes(httpsPort)) throw new Error('Unexpected fixture scheme');
++  const origin = 'https://fixture.tailnet.ts.net';
++  const route = { issuer: origin + (httpsPort === 443 ? '/comgu' : ':' + httpsPort),
++    port, selectedRoot: 'fixture' };
+   const config = coreSmokeConfig(workspace, false);
+   const shared = { ...config.roots[0], enabled: true, gemini: 'read', geminiGrantId: randomUUID() };
+   const extra = { name: 'extra', path: path.join(path.dirname(workspace), 'extra'), enabled: false,
+@@ -93,13 +108,35 @@
+   await write('mcp-credentials.json', { core: opaque(), desktop: opaque() });
+   await write('gemini-route.json', route);
+   const scope = key(await Promise.all([shared, extra].map(scopePart)));
+-  const db = path.join(profile, 'gemini-' + key([route.issuer, scope]) + '.json');
+-  const token = await seedPairing(db, route.issuer, pairingFactory);
++  const zrok = 'https://upgrade-fixture.shares.zrok.io';
++  if (httpsPort === 443) await write('gemini-zrok-route.json', { issuer: zrok, selectedRoot: 'fixture' });
++  const issuers = httpsPort === 443 ? [route.issuer, origin + ':8443', origin + ':10000', zrok] : [route.issuer];
++  const pairs = [];
++  for (const issuer of issuers) {
++    const file = 'gemini-' + key([issuer, scope]) + '.json';
++    const token = await seedPairing(path.join(profile, file), issuer, pairingFactory);
++    pairs.push({ file, issuer, token });
++  }
++  const [{ token }] = pairs;
++  const zrokPair = pairs.find(pair => pair.issuer === zrok);
+   const expected = await fingerprint(profile);
+   return {
+     token, route,
+-    async verify(dir) {
+-      if (await fingerprint(dir) !== expected) throw new Error('Existing dedicated-port settings, identity, route or pairing changed');
++    ...(zrokPair ? { zrok: { issuer: zrok, selectedRoot: 'fixture', file: zrokPair.file } } : {}),
++    async verify(dir, candidate = false, expectedResume) {
++      if (expectedResume && (httpsPort !== 443 || hash(await readFile(path.join(dir, 'gemini-zrok-resume.json'))) !== expectedResume))
++        throw new Error('Expected only the verified startup intent in the evolved profile');
++      if (await fingerprint(dir, !!expectedResume) !== expected) throw new Error('Existing settings, identity, route or pairing changed');
++      if (httpsPort === 443) {
++        // Verify without refreshing/arming: unchanged issuer, existing PKCE-derived
++        // bearer, same approved workspace, separate dormant older clients.
++        const factory = candidate ? createPairing : pairingFactory;
++        for (const { file, issuer, token } of pairs) {
++          const pair = await factory(pairOptions(path.join(dir, file), issuer));
++          if (!await pair.canResume() || !await pair.verify(token) || await pair.verify(opaque()))
++            throw new Error('The installed upgrade pairing format no longer verifies existing fixtures');
++        }
++      }
+       for (const root of [extra, gpt]) {
+         if (await readFile(path.join(root.path, 'kept.txt'), 'utf8') !== root.name + '-workspace-ok') {
+           throw new Error('Existing provider-specific workspace changed');
+--- a/scripts/smoke-windows-gemini-setup.mjs
++++ b/scripts/smoke-windows-gemini-setup.mjs
+@@ -10,7 +10,7 @@
+ import { pathToFileURL } from 'node:url';
+ import { coreSmokeConfig, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
+ 
+-function requireQa(exe, profile) {
++function requireQa(exe, profile, zrokRollback = false) {
+   const env = process.env;
+   const temp = env.RUNNER_TEMP;
+   const isolated = file => path.isAbsolute(file) && path.resolve(file).toLowerCase()
+@@ -18,7 +18,10 @@
+   if (process.platform !== 'win32' || env.GITHUB_ACTIONS !== 'true' ||
+       env.RUNNER_ENVIRONMENT !== 'github-hosted' || env.GITHUB_REPOSITORY !== 'Tanaboonnnnn/Com-gu' ||
+       env.GITHUB_EVENT_NAME !== 'push' ||
+-      !['refs/heads/candidate/gemini-setup-windows-qa', 'refs/heads/candidate/gemini-combined-windows-qa'].includes(env.GITHUB_REF) ||
++      (zrokRollback ? env.GITHUB_REF !== 'refs/heads/candidate/zrok-v413-windows-x64-qa' ||
++        env.GITHUB_REPOSITORY_ID !== '1350683466' || env.GITHUB_ACTOR_ID !== '160036858' ||
++        env.GITHUB_JOB !== 'package' || env.GITHUB_RUN_ATTEMPT !== '1' :
++        !['refs/heads/candidate/gemini-setup-windows-qa', 'refs/heads/candidate/gemini-combined-windows-qa'].includes(env.GITHUB_REF)) ||
+       !temp || !path.isAbsolute(temp) || !isolated(exe) || !isolated(profile) ||
+       path.basename(exe) !== 'ComGu.exe' || env.ELECTRON_RENDERER_URL || env.ELECTRON_RUN_AS_NODE) {
+     throw new Error('Gemini Setup QA requires the isolated Windows candidate runner');
+@@ -90,8 +93,8 @@
+   return { evaluate, send };
+ }
+ 
+-async function withInstalledSetup(exe, profile, exercise) {
+-  requireQa(exe, profile);
++async function withInstalledSetup(exe, profile, exercise, zrokRollback = false) {
++  requireQa(exe, profile, zrokRollback);
+   const port = await testPort();
+   const child = spawn(exe, [
+     '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port
+@@ -223,3 +226,24 @@
+   const { runGeminiPair } = await import('./smoke-windows-gemini-pair.mjs');
+   await runGeminiPair({ exe, withInstalledSetup });
+ }
++
++export async function checkInstalledZrokRollback({ exe, profile, issuer, selectedRoot }) {
++  if (issuer !== 'https://upgrade-fixture.shares.zrok.io' || selectedRoot !== 'fixture' ||
++      (await realpath(profile)).toLowerCase() !== profile.toLowerCase() ||
++      (await realpath(exe)).toLowerCase() !== exe.toLowerCase())
++    throw new Error('Expected the exact physical rollback fixture');
++  await withInstalledSetup(exe, profile, async evaluate => {
++    await evaluate("document.getElementById('geminiZrokSetup').open = true");
++    const expected = JSON.stringify({ issuer, selectedRoot });
++    await eventually('old Verify enabled for evolved zrok profile', () => evaluate(`(async () => {
++      const expected = ${expected}, d = id => document.getElementById(id);
++      const reply = await window.api.getGeminiZrokStatus();
++      const status = reply?.ok ? reply.data : null;
++      const verify = d('geminiZrokVerify');
++      return status?.saved?.issuer === expected.issuer && status.saved.selectedRoot === expected.selectedRoot &&
++        status.listening === false && status.unavailable !== true &&
++        d('geminiZrokIssuer').value === expected.issuer && d('geminiZrokFolder').value === expected.selectedRoot &&
++        verify.checkVisibility() && !verify.disabled && d('geminiZrokDetails').hidden;
++    })()`));
++  }, true);
++}
+--- a/scripts/smoke-windows-update.mjs
++++ b/scripts/smoke-windows-update.mjs
+@@ -8,7 +8,7 @@
+ import { createHash } from 'node:crypto';
+ import { execFileSync } from 'node:child_process';
+ import { createReadStream, createWriteStream } from 'node:fs';
+-import { cp, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
++import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+ import path from 'node:path';
+ import { Readable } from 'node:stream';
+ import { pipeline } from 'node:stream/promises';
+@@ -17,11 +17,12 @@
+ import { stripTypeScriptTypes } from 'node:module';
+ import { RawMcpClient } from './mcp-http-client.mjs';
+ import { coreSmokeConfig, expectedCoreTools, launchApp, terminateTree, waitForExit } from './smoke-packaged-core.mjs';
+-import { from410, from411, seedUpgradeProfile } from './gemini-upgrade-fixture.mjs';
++import { from410, from411, from414, seedUpgradeProfile } from './gemini-upgrade-fixture.mjs';
+ 
+ const repo = 'Tanaboonnnnn/Com-gu';
+ const stableQaRef = 'refs/heads/candidate/v4.1.0-stable-qa';
+ const pathUpgradeRef = 'refs/heads/candidate/gemini-path-v4.1.2-qa';
++const geminiActivityRef = 'refs/heads/candidate/zrok-v413-windows-x64-qa';
+ const geminiUpgradeRef = 'refs/heads/candidate/gemini-upgrade-windows-qa';
+ // Each probe starts at its own published release. An upgrade-only check is
+ // not a substitute for native consent, and never changes an existing gate.
+@@ -43,7 +44,8 @@
+   },
+   sourceDigest: '76fca17dcfbfd9adc10317533e8dd3f18c9d1025cfdbdbd97d5116530544f56f'
+ };
+-const baseline = probe => probe === 'gemini-path-upgrade' ? from411 :
++const baseline = probe => probe === 'gemini-activity-upgrade' ? from414 :
++  probe === 'gemini-path-upgrade' ? from411 :
+   probe === 'gemini-upgrade' ? from410 :
+   probe === 'prepair' || probe === 'upgrade' ? current : legacy;
+ const site = 'https://github.com/' + repo + '/releases';
+@@ -72,9 +74,10 @@
+ // even if the candidate later changes the file format. Only Node builtins.
+ export const pairingFrom410 = () => pinnedPairing(from410);
+ export const pairingFrom411 = () => pinnedPairing(from411);
++export const pairingFrom414 = () => pinnedPairing(from414);
+ async function pinnedPairing(release) {
+   const source = execFileSync('git', ['show', release.pin + ':extras/gemini-preview/pairing.mjs']);
+-  required(sha(source) === '3db1db910417c3e624a15875504f8e782caff74da7f1775ef7e1c9643bfa60fb',
++  required(sha(source) === (release.pairingDigest ?? '3db1db910417c3e624a15875504f8e782caff74da7f1775ef7e1c9643bfa60fb'),
+     'Unexpected ' + release.stable + ' pairing source');
+   return (await import('data:text/javascript;base64,' + source.toString('base64'))).createPairing;
+ }
+@@ -82,12 +85,17 @@
+ // Fail before touching a native installer and at the standalone updater seam.
+ // An equal-version replacement is never evidence for this branch's upgrade.
+ function needsBuildReceipt(probe, ref) {
+-  return probe === 'gemini-path-upgrade' || probe === 'gemini-upgrade' || probe === 'upgrade' ||
+-    (probe === null && (ref === stableQaRef || ref === pathUpgradeRef));
++  return probe === 'gemini-activity-upgrade' || probe === 'gemini-path-upgrade' ||
++    probe === 'gemini-upgrade' || probe === 'upgrade' ||
++    (probe === null && (ref === stableQaRef || ref === pathUpgradeRef || ref === geminiActivityRef));
+ }
+ 
+ function checkBuildReceipt(probe, version, expected, builtDigest, ref) {
+   if (!needsBuildReceipt(probe, ref)) return;
++  if (probe === 'gemini-activity-upgrade') {
++    required(ref === geminiActivityRef && baseline(probe).stable === '4.1.4' && version === '4.1.5',
++      'Expected the 4.1.4 to 4.1.5 combined upgrade on its dedicated QA branch');
++  }
+   if (probe === 'gemini-path-upgrade') {
+     required(ref === pathUpgradeRef && baseline(probe).stable === '4.1.1' && version === '4.1.2',
+       'Expected the 4.1.1 to 4.1.2 path upgrade on its dedicated QA branch');
+@@ -212,7 +220,7 @@
+   } finally {
+     terminateTree(child);
+     required(await waitForExit(child, 15_000), 'Test app did not exit');
+-    await existing?.verify(profile);
++    await existing?.verify(profile, phase === 'candidate');
+   }
+ }
+ 
+@@ -230,19 +238,24 @@
+       ref === geminiUpgradeRef) return 'gemini-upgrade';
+   if (args.length === 1 && args[0] === '--gemini-path-upgrade-qa' &&
+       ref === pathUpgradeRef) return 'gemini-path-upgrade';
++  if (args.length === 1 && args[0] === '--gemini-activity-upgrade-qa' &&
++      ref === geminiActivityRef) return 'gemini-activity-upgrade';
+   throw new Error('Unexpected Windows Setup QA mode or branch');
+ }
+ 
+ async function main() {
+   const ref = process.env.GITHUB_REF;
+   const probe = setupProbe(process.argv.slice(2), ref);
+-  const { stable, pin, stableDigest } = baseline(probe);
++  const { stable, pin, stableDigest, stableSize } = baseline(probe);
+   const { GITHUB_ACTIONS, GITHUB_REPOSITORY, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
+   const arch = process.arch;
+   required(process.platform === 'win32' && Object.hasOwn(stableDigest, arch) && GITHUB_ACTIONS === 'true' &&
+     GITHUB_REPOSITORY === repo && RUNNER_ENVIRONMENT === 'github-hosted' && RUNNER_TEMP && path.isAbsolute(RUNNER_TEMP),
+   'Refusing to install outside an isolated GitHub-hosted Windows runner');
+-  if (probe === 'gemini-upgrade' || probe === 'gemini-path-upgrade') {
++  if (probe === 'gemini-activity-upgrade') {
++    required(process.env.GITHUB_RUN_ATTEMPT === '1', 'Expected first attempt of approved combined QA');
++  }
++  if (probe === 'gemini-upgrade' || probe === 'gemini-path-upgrade' || probe === 'gemini-activity-upgrade') {
+     required(process.env.GITHUB_EVENT_NAME === 'push', 'Expected opt-in QA push');
+     execFileSync('git', ['merge-base', '--is-ancestor', pin, 'HEAD']);
+   }
+@@ -266,6 +279,7 @@
+   const response = await fetch(site + '/download/v' + stable + '/' + name, { signal: AbortSignal.timeout(240_000) });
+   required(response.ok && response.body, 'Stable release installer unavailable');
+   await pipeline(Readable.fromWeb(response.body), createWriteStream(stableFile, { flags: 'wx' }));
++  required(!stableSize || (await stat(stableFile)).size === stableSize[arch], 'Wrong stable installer size');
+   required(await digest(stableFile) === stableDigest[arch], 'Incorrect stable release digest');
+   console.log('Stable baseline pinned:', pin, arch, stableDigest[arch]);
+   const install = async (file, wanted, hash) => {
+@@ -289,18 +303,28 @@
+   await writeFile(path.join(workspace, 'kept.txt'), 'updater-workspace-ok');
+   await writeFile(path.join(profile, 'sessions', 'preserve.txt'), 'legacy');
+   // Dormant fixture: no pairing UI, listener or public route is started here.
+-  const existing = probe === 'gemini-upgrade' || probe === 'gemini-path-upgrade'
+-    ? await seedUpgradeProfile(profile, workspace, 43827, 8443, await pinnedPairing(baseline(probe))) : null;
++  const pairedBaseline = probe === 'gemini-upgrade' || probe === 'gemini-path-upgrade' || probe === 'gemini-activity-upgrade';
++  const httpsPort = probe === 'gemini-activity-upgrade' ? 443 : 8443;
++  const existing = pairedBaseline
++    ? await seedUpgradeProfile(profile, workspace, 43827, httpsPort, await pinnedPairing(baseline(probe))) : null;
+   if (!existing) await writeFile(path.join(profile, 'config.json'), JSON.stringify(coreSmokeConfig(workspace, false)));
+   const previous = await verifyProfile('baseline', exe, profile, marker, undefined, existing);
+   await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
++  let evolvedDigest;
+   const rollback = async () => {
+-    // Binary-only rollback against the pre-upgrade snapshot. Never reuse a
+-    // migrated profile as proof that downgrade is supported.
++    // Keep the pre-upgrade snapshot check distinct from the narrow observation
++    // that the old zrok Setup still recognizes the same evolved fixture path.
+     await install(stableFile, stable, stableDigest[arch]);
+     required(!verifyArchives || await digest(archive) === baselineAsar, 'Wrong restored app archive');
+     await verifyProfile('rollback', exe, backup, marker, previous, existing);
+     console.log('PASS stable version reopened the pre-upgrade snapshot; workspace and Core identity preserved');
++    if (evolvedDigest) {
++      await existing.verify(profile, false, evolvedDigest);
++      const { checkInstalledZrokRollback } = await import('./smoke-windows-gemini-setup.mjs');
++      await checkInstalledZrokRollback({ exe, profile, ...existing.zrok });
++      await existing.verify(profile, false, evolvedDigest);
++      console.log('PASS installed 4.1.4 read the evolved 4.1.5 route with Verify enabled and unchanged pairing; no hosted proof.');
++    }
+   };
+   try {
+     const mode = await throughUpdater({
+@@ -314,7 +338,45 @@
+       await install(artifact, version, expected);
+     }
+     required(!verifyArchives || await digest(archive) === candidateAsar, 'Wrong installed candidate archive');
++    const expectedHelper = process.env.COMGU_QA_EXPECT_HELPER_SHA256;
++    const expectedPin = process.env.COMGU_QA_EXPECT_PIN_SHA256;
++    required(/^[a-f0-9]{64}$/.test(expectedHelper ?? '') && /^[a-f0-9]{64}$/.test(expectedPin ?? ''),
++      'Missing native helper/embedded manifest same-byte receipt');
++    const { explicitlyExpected, verifyArchived } = await import('./qa-localapi-binding.mjs');
++    const resources = path.join(target, 'resources');
++    explicitlyExpected(await verifyArchived(resources, arch), expectedHelper, expectedPin);
++    console.log('Verified installed LocalAPI helper/ASAR pin matches the native byte receipt:', arch, expectedHelper);
+     await verifyProfile('candidate', exe, profile, marker, previous, existing);
++    if (probe === 'gemini-activity-upgrade') {
++      const test = 'test/gemini-zrok-evolved-upgrade-qa.test.ts';
++      const report = path.join(root, 'zrok-evolved-receipt.json');
++      const zrok = existing?.zrok;
++      required(zrok && /^gemini-[a-f0-9]{64}\.json$/.test(zrok.file), 'Missing seeded zrok fixture pair');
++      const physicalTemp = await realpath(RUNNER_TEMP);
++      const source = path.join(physicalTemp, 'comgu-v415-full-qa', '.ci', 'comgu-v415-full-qa', path.basename(test));
++      const input = await lstat(source);
++      required(input.isFile() && input.nlink === 1 && input.size > 0 && input.size < 32768 &&
++        (await realpath(source)).toLowerCase() === source.toLowerCase(), 'Unexpected QA fixture source');
++      const contents = await readFile(source);
++      required(sha(contents) === '32189c1dee77011e4456259757f512401a7d6335d354de271b45700967964ac8', 'Unexpected QA fixture hash');
++      await writeFile(test, contents, { flag: 'wx' });
++      try {
++        try {
++          execFileSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', test, '--reporter=json', '--outputFile=' + report], {
++            stdio: 'ignore', windowsHide: true, timeout: 90_000,
++            env: { ...process.env, COMGU_QA_ZROK_EVOLVED_PROFILE: await realpath(profile), COMGU_QA_ZROK_EVOLVED_PAIR: zrok.file }
++          });
++        } catch { throw new Error('Synthetic coordinator activation of exact upgrade profile failed'); }
++        const result = JSON.parse(await readFile(report, 'utf8'));
++        required(result.success === true && result.numPassedTests === 1 && result.numTotalTests === 1 &&
++          result.testResults.length === 1 && path.basename(result.testResults[0].name) === path.basename(test),
++        'Missing exact synthetic coordinator activation receipt');
++        evolvedDigest = await digest(path.join(profile, 'gemini-zrok-resume.json'));
++        await existing.verify(profile, true, evolvedDigest);
++      } finally {
++        await unlink(test);
++      }
++    }
+     console.log(mode === 'updater' ? 'PASS stable updater, staged SHA-256, silent handoff, installed profile; candidate:'
+       : 'PASS direct same-version replacement and installed profile, NOT an updater upgrade; candidate:', expected);
+     if (probe === 'native' || probe === 'prepair') {
+@@ -334,6 +396,8 @@
+   }
+   if (probe === 'upgrade') {
+     console.log('PASS 4.0.0 to 4.1.0 and snapshot rollback (in-memory feed, silent NSIS):', arch, expected);
++  } else if (probe === 'gemini-activity-upgrade') {
++    console.log('PASS 4.1.4 to 4.1.5 and snapshot rollback; settings, Core, machine and 443/legacy and dormant zrok Gemini pairings preserved:', arch, expected);
+   } else if (probe === 'gemini-upgrade' || probe === 'gemini-path-upgrade') {
+     console.log('PASS ' + stable + ' to', version, 'and snapshot rollback; original settings, Core, machine and dormant Gemini profile preserved:', arch, expected);
+   }
+--- a/scripts/smoke-windows-update.test.mjs
++++ b/scripts/smoke-windows-update.test.mjs
+@@ -516,3 +516,84 @@
+     assert.equal(calls, 1);
+   });
+ }
++
++const combined415Ref = 'refs/heads/candidate/zrok-v413-windows-x64-qa';
++const combined415Flag = '--gemini-activity-upgrade-qa';
++
++test('combined 4.1.5 QA is pinned to public 4.1.4, Windows digests, and only its dedicated ref', async () => {
++  const { from414 } = await import('./gemini-upgrade-fixture.mjs');
++  const { pairingFrom414 } = await import('./smoke-windows-update.mjs');
++  assert.equal(setupProbe([combined415Flag], combined415Ref), 'gemini-activity-upgrade');
++  for (const wrong of [undefined, 'refs/heads/main', 'refs/tags/v4.1.5', 'refs/tags/v4.1.4', 'refs/heads/candidate/gemini-activity-v4.1.3-qa', stableRef, geminiUpgradeRef, pathUpgradeRef])
++    assert.throws(() => setupProbe([combined415Flag], wrong));
++  for (const wrong of [upgradeFlag, geminiUpgradeFlag, pathUpgradeFlag, '--gemini-prepair-qa', '--gemini-setup-qa'])
++    assert.throws(() => setupProbe([wrong], combined415Ref));
++  assert.throws(() => setupProbe([combined415Flag, combined415Flag], combined415Ref));
++  assert.equal(from414.pin, 'b4186fd2882bc15ffcfd14dcd5f6b3d2ff8093db');
++  assert.deepEqual(from414.stableDigest, {
++    x64: '322243953d543106276a5f2385a99780858ec8218ef7b8fa9381cf637cb209e8'
++  });
++  assert.deepEqual(from414.stableSize, { x64: 158661116 });
++  assert.equal(typeof await pairingFrom414(), 'function');
++});
++
++for (const arch of ['x64']) {
++  test('4.1.4 updater authenticates the exact 4.1.5 installer and refuses downgrade, pre-release, and changed ' + arch + ' bytes', async t => {
++    const dir = await mkdtemp(path.join(tmpdir(), 'comgu-414-updater-'));
++    t.after(() => rm(dir, { recursive: true, force: true }));
++    const artifact = path.join(dir, 'fixture.txt');
++    await writeFile(artifact, 'inert combined 4.1.5 bytes ' + arch);
++    const expected = await digest(artifact);
++    const probe = setupProbe([combined415Flag], combined415Ref);
++    const pinned = await stableUpdater(probe);
++    let launched = 0, checked = 0;
++    const options = {
++      probe, ref: combined415Ref, arch, artifact, expected, builtDigest: expected, version: '4.1.5',
++      stage: path.join(dir, 'stage'),
++      updater: { ...pinned, checkForUpdate: args => {
++        checked++;
++        assert.equal(args.currentVersion, '4.1.4');
++        assert.deepEqual(args.target, { platform: 'win32', arch });
++        return pinned.checkForUpdate(args);
++      } },
++      launch: async file => {
++        launched++;
++        assert.equal(file, path.join(dir, 'stage', 'ComGu-Setup-' + arch + '.exe'));
++        assert.equal(await digest(file), expected);
++      }
++    };
++    for (const version of ['4.0.0', '4.1.1', '4.1.2', '4.1.3', '4.1.4', '4.1.5-rc.1', '4.01.5', '4.1.6'])
++      await assert.rejects(throughUpdater({ ...options, version }), /4\.1\.4 to 4\.1\.5/);
++    await assert.rejects(throughUpdater({ ...options, ref: pathUpgradeRef }), /4\.1\.4 to 4\.1\.5/);
++    for (const builtDigest of [undefined, 'f'.repeat(64)])
++      await assert.rejects(throughUpdater({ ...options, builtDigest }), /same-job package digest/);
++    assert.equal(checked, 0);
++    assert.equal(launched, 0);
++    assert.equal(await throughUpdater(options), 'updater');
++    assert.equal(checked, 1);
++    await writeFile(artifact, 'changed fixture bytes');
++    await assert.rejects(throughUpdater(options), /refused candidate bytes/);
++    assert.equal(launched, 1);
++  });
++}
++
++test('4.1.4 fixture creates four distinct pairing identities and preserves the exact path profile through snapshot', async t => {
++  const [{ seedUpgradeProfile }, { pairingFrom414 }, { cp }] = await Promise.all([
++    import('./gemini-upgrade-fixture.mjs'), import('./smoke-windows-update.mjs'), import('node:fs/promises')
++  ]);
++  const root = await mkdtemp(path.join(tmpdir(), 'comgu-414-profile-'));
++  t.after(() => rm(root, { recursive: true, force: true }));
++  const work = path.join(root, 'workspace'), profile = path.join(root, 'profile'), backup = path.join(root, 'backup');
++  await mkdir(work);
++  await mkdir(profile);
++  const f = await seedUpgradeProfile(profile, work, 43827, 443, await pairingFrom414());
++  assert.equal(f.route.issuer, 'https://fixture.tailnet.ts.net/comgu');
++  assert.equal((await readdir(profile)).filter(n => /^gemini-[a-f0-9]{64}\.json$/.test(n)).length, 4);
++  await f.verify(profile);
++  await f.verify(profile, true);
++  await cp(profile, backup, { recursive: true, force: false, errorOnExist: true });
++  await f.verify(backup);
++  await writeFile(path.join(profile, 'gemini-route.json'), JSON.stringify({ ...f.route, port: 43828 }));
++  await assert.rejects(f.verify(profile, true), /identity, route or pairing changed/);
++  await f.verify(backup);
++});
