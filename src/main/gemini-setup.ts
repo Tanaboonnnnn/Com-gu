@@ -126,7 +126,8 @@ function ready(check: GeminiRouteCheck, route: Route): boolean {
 export function createGeminiSetup(
   profileDirectory: string, confirm: Confirm, settings: () => Settings, start = startGeminiConnection,
   probe: Probe = inspectGeminiRoute, openFunnel = openGeminiFunnel,
-  reserve: AuthorizeReservation = (route, valid, consent) => authorizeGeminiPathReservation(route, valid, consent, serveConfig)
+  reserve: AuthorizeReservation = (route, valid, consent) => authorizeGeminiPathReservation(route, valid, consent, serveConfig),
+  onZrokInterstitial?: (issuer: string, stillCurrent: () => Promise<boolean>) => Promise<void>
 ) {
   const configPath = path.join(profileDirectory, 'gemini-route.json');
   const zrokPath = path.join(profileDirectory, 'gemini-zrok-route.json');
@@ -440,9 +441,14 @@ export function createGeminiSetup(
         throw error;
       }) };
       zrok = candidate;
+      let interstitial = false;
       try {
         if (!await unchanged() || !candidate.run.proveZrok) throw unavailable();
-        await candidate.run.proveZrok(unchanged);
+        try { await candidate.run.proveZrok(unchanged); }
+        catch (error) {
+          interstitial = error instanceof Error && error.message === 'GEMINI_ZROK_INTERSTITIAL';
+          throw error;
+        }
         if (!await unchanged()) throw unavailable();
         const pairing = await candidate.run.begin();
         const stages = await candidate.run.status?.().catch(() => undefined);
@@ -457,6 +463,19 @@ export function createGeminiSetup(
         candidate.ready = false;
         await candidate.run.close();
         if (zrok === candidate) zrok = undefined;
+        if (interstitial && onZrokInterstitial) {
+          // Manual browser review never replaces proof. The candidate is closed
+          // before offering it, and a delayed click must still match this scope.
+          let pending = true;
+          const stillCurrent = async () => {
+            try { return pending && !zrok && await unchanged() && pending && !zrok; }
+            catch { return false; }
+          };
+          try {
+            if (await stillCurrent()) await onZrokInterstitial(route.issuer, stillCurrent);
+          } catch { /* Presentation failure must not replace the blocked proof result. */ }
+          finally { pending = false; }
+        }
         throw error;
       }
     } finally { busy = false; }

@@ -4,7 +4,7 @@ name: ComGu Windows Gemini Setup QA
 # No tag, deployment or release.
 on:
   push:
-    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa', 'candidate/gemini-upgrade-windows-qa']
+    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa', 'candidate/gemini-upgrade-windows-qa', 'candidate/zrok-v413-windows-x64-qa']
 
 permissions:
   contents: read
@@ -182,6 +182,119 @@ jobs:
           path: |
             gemini-handoff/ComGu-Setup-${{ matrix.arch }}.exe
             gemini-handoff/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+
+  zrok-windows-x64:
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/candidate/zrok-v413-windows-x64-qa' &&
+      contains(github.event.head_commit.message, '[zrok-windows-x64-qa]')
+    name: ComGu zrok Windows x64 (synthetic, NOT A RELEASE)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          architecture: x64
+          cache: npm
+      - name: Verify the exact v4.1.3 ancestry and standard native x64 runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor cf6afe780dc0219a19cb134637aa5637022311ae HEAD
+          node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.3') process.exit(1)"
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - run: npm run verify:ci
+      - name: Exercise nonce admission and OAuth with local fixtures only
+        shell: bash
+        run: node --test extras/gemini-preview/*.test.mjs
+      - run: npm run dist:x64
+      - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch x64
+      - name: Install those bytes on the disposable runner; verify installed runtime and handoff bundle
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { constants } from 'node:fs';
+          import { copyFile, lstat, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+          import path from 'node:path';
+          import { extractFile } from '@electron/asar';
+          import { digest } from './scripts/smoke-windows-update.mjs';
+
+          const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
+            GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
+          assert.equal(GITHUB_ACTIONS, 'true');
+          assert.equal(GITHUB_REPOSITORY, 'Tanaboonnnnn/Com-gu');
+          assert.equal(GITHUB_EVENT_NAME, 'push');
+          assert.equal(GITHUB_REF, 'refs/heads/candidate/zrok-v413-windows-x64-qa');
+          assert.equal(RUNNER_ENVIRONMENT, 'github-hosted');
+          assert.equal(process.platform + '-' + process.arch, 'win32-x64');
+          assert(path.isAbsolute(RUNNER_TEMP || ''));
+          assert.match(GITHUB_SHA, /^[0-9a-f]{40}$/);
+          assert.match(GITHUB_RUN_ID, /^[1-9][0-9]*$/);
+          assert.match(GITHUB_RUN_ATTEMPT, /^[1-9][0-9]*$/);
+
+          const file = 'ComGu-Setup-x64.exe';
+          const source = path.resolve('release', file);
+          assert((await lstat(source)).isFile());
+          const sha256 = await digest(source);
+          const root = await mkdtemp(path.join(RUNNER_TEMP, 'comgu-zrok-x64-'));
+          const install = path.join(root, 'app');
+          execFileSync(source, ['/S', '/currentuser', '/D=' + install],
+            { stdio: 'ignore', timeout: 180_000, windowsHide: true });
+          const exe = path.join(install, 'ComGu.exe');
+          assert((await lstat(exe)).isFile());
+          const main = extractFile(path.join(install, 'resources', 'app.asar'), path.join('out', 'main', 'index.js')).toString('utf8');
+          assert(main.includes('public-link verifier') && main.includes('Open zrok page'));
+          assert(!main.includes('Mozilla/5.0 (ComGu public-link verification)'));
+
+          execFileSync(process.execPath, ['scripts/smoke-packaged-core.mjs', '--exe', exe, '--timeout-ms', '60000'],
+            { stdio: 'inherit', timeout: 240_000, windowsHide: true });
+          const report = path.join(root, 'gemini-local-result.json');
+          execFileSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', 'test/gemini-workspace-acceptance.test.ts',
+            '--reporter=json', '--outputFile=' + report], { env: { ...process.env, COMGU_TEST_PACKAGED_EXE: exe },
+            stdio: 'ignore', timeout: 120_000, windowsHide: true });
+          const result = JSON.parse(await readFile(report, 'utf8'));
+          assert.equal(result.numTotalTests, 1, 'The installed local workspace fixture must run');
+          assert.equal(result.numPassedTests, 1, 'The installed local workspace fixture must pass');
+          assert.equal(result.numFailedTests, 0);
+
+          assert.equal(await digest(source), sha256, 'Installer changed during qualification');
+          const output = path.resolve('zrok-win64-qa-handoff');
+          await mkdir(output);
+          const outputFile = path.join(output, file);
+          await copyFile(source, outputFile, constants.COPYFILE_EXCL);
+          assert.equal(await digest(outputFile), sha256, 'Artifact must match these tested bytes');
+          const receipt = {
+            scope: 'synthetic-zrok-windows-qa-not-release', target: 'win32-x64', file, sha256,
+            base: 'cf6afe780dc0219a19cb134637aa5637022311ae', commit: GITHUB_SHA,
+            runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
+            limits: 'No real hosted share, browser Visit Share, or live Google/Gemini OAuth.'
+          };
+          await writeFile(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+          console.log('Installed Windows x64 local smoke passed; installer SHA-256 ' + sha256);
+          NODE
+      - name: Retain only the tested installer and receipt for 24 hours (NOT A RELEASE)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOT-RELEASE-comgu-zrok-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            zrok-win64-qa-handoff/ComGu-Setup-x64.exe
+            zrok-win64-qa-handoff/receipt.json
           if-no-files-found: error
           retention-days: 1
           compression-level: 0

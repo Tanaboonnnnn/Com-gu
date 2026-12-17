@@ -49,7 +49,8 @@ async function fixture(t: { onTestFinished: (action: () => void) => void }, loca
     folder.value = approved.name;
     folder.dispatchEvent(new dom.window.Event('change'));
   }
-  return { $, get, connect, stop, open, enter, editor };
+  return { $, get, connect, stop, open, enter, editor,
+    regainedFocus: () => dom.window.dispatchEvent(new dom.window.Event('focus')) };
 }
 
 it('opts in only by explicit click and shows masked setup details only after the verified route result', async t => {
@@ -74,17 +75,70 @@ it('opts in only by explicit click and shows masked setup details only after the
   expect(f.$('geminiZrokFeedback').textContent).not.toMatch(/successfully read/i);
 });
 
-it('warning states explain that the route is blocked and do not expose setup credentials or retry', async t => {
-  const f = await fixture(t, 'th');
-  await f.open();
-  f.enter();
-  f.connect.mockResolvedValueOnce({ ok: false, error: 'GEMINI_ZROK_INTERSTITIAL' });
-  f.$<HTMLButtonElement>('geminiZrokVerify').click();
-  await tick();
-  expect(f.$('geminiZrokFeedback').textContent).toMatch(/หน้าเตือน/);
-  expect(f.$('geminiZrokDetails').hidden).toBe(true);
-  expect(f.connect).toHaveBeenCalledOnce();
-});
+for (const locale of ['en', 'th'] as const) {
+  it(`requires a deliberate new verification after a zrok warning (${locale})`, async t => {
+    const f = await fixture(t, locale);
+    const verify = f.$<HTMLButtonElement>('geminiZrokVerify');
+    const feedback = f.$('geminiZrokFeedback');
+    const assertNoDetails = () => {
+      expect(f.$('geminiZrokDetails').hidden).toBe(true);
+      for (const id of ['geminiZrokMcpUrl', 'geminiZrokClient', 'geminiZrokSecret', 'geminiZrokPin']) {
+        expect(f.$(id)).toBeNull();
+      }
+    };
+    await f.open();
+    f.enter();
+    f.connect.mockResolvedValue({ ok: false, error: 'GEMINI_ZROK_INTERSTITIAL' });
+    verify.click();
+    await tick();
+    expect(feedback.textContent).toContain('Visit Share');
+    expect(feedback.textContent).toMatch(locale === 'en' ? /warning.*not verified/i : /หน้าเตือน.*ยังไม่ผ่านการตรวจ/);
+    expect(feedback.textContent).toMatch(locale === 'en' ? /recognize this as your own share/i : /แชร์ของคุณและรู้จักแชร์นี้/);
+    expect(feedback.textContent).toMatch(locale === 'en' ? /return.*Verify again/i : /กลับมา.*ตรวจอีกครั้ง/);
+    expect(feedback.textContent).toMatch(locale === 'en'
+      ? /browser visit alone does not verify the link/i : /การเปิดในเบราว์เซอร์ไม่ใช่การยืนยันลิงก์/);
+    assertNoDetails();
+
+    // Returning from a browser is not a proof or a new opt-in.
+    f.regainedFocus();
+    await f.open();
+    expect(f.connect).toHaveBeenCalledExactlyOnceWith(route);
+    expect(verify.disabled).toBe(false);
+    assertNoDetails();
+
+    // Even an explicit new check can still see the provider's warning.
+    verify.click();
+    await tick();
+    expect(f.connect).toHaveBeenCalledTimes(2);
+    expect(f.connect).toHaveBeenNthCalledWith(2, route);
+    expect(feedback.textContent).toContain('Visit Share');
+    assertNoDetails();
+
+    // Refusing the new native consent leaves the app idle and unpaired.
+    f.connect.mockResolvedValueOnce({ ok: false, error: 'GEMINI_CANCELLED' });
+    verify.click();
+    await tick();
+    f.regainedFocus();
+    await tick();
+    expect(f.connect).toHaveBeenCalledTimes(3);
+    expect(feedback.textContent).toBe((locale === 'th' ? TH : EN)['setup.geminiCancelled']);
+    assertNoDetails();
+
+    // A successful proof is distinct from Gemini authorization or a file read.
+    f.connect.mockResolvedValueOnce({ ok: true, data: { mcpUrl: host + '/mcp', workspaceLabel: 'repo',
+      clientId: 'fixture-id', clientSecret: 'fixture-secret', pin: 'fixture-pin',
+      setup: { saved: route, listening: true, paired: false } } });
+    verify.click();
+    await tick();
+    expect(f.connect).toHaveBeenCalledTimes(4);
+    expect(f.$('geminiZrokDetails').hidden).toBe(false);
+    expect(feedback.textContent).toMatch(locale === 'en'
+      ? /Public link routes to this ComGu listener.*Browser access and Gemini authorization are not yet verified/i
+      : /ลิงก์นี้ชี้มาที่ ComGu เครื่องนี้.*ยังไม่ได้ยืนยันว่าเบราว์เซอร์เข้าได้หรือ Gemini อนุญาตแล้ว/);
+    expect(feedback.textContent).toContain('Visit Share');
+    expect(feedback.textContent).toMatch(locale === 'en' ? /your own share/i : /แชร์ของคุณ/);
+  });
+}
 
 it('discards late credentials after a change to approved folders', async t => {
   const f = await fixture(t);

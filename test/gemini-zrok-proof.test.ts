@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import type { get } from 'node:https';
+import { APP_VERSION } from '../src/main/version.js';
 
 const host = 'comgu-proof-fixture.shares.zrok.io';
 const fixture = { issuer: 'https://' + host,
@@ -34,7 +35,7 @@ const proofModule = async () => {
 };
 
 describe('zrok public proof boundary', () => {
-  it('dials only a pinned public IP, and validates the original HTTPS authority without sending credentials', async () => {
+  it('uses an honestly identified machine request to the pinned HTTPS authority without browser headers or credentials', async () => {
     const verify = await proofModule();
     const t = transport(200, fixture.response);
     await verify(fixture, undefined, t.deps);
@@ -43,8 +44,8 @@ describe('zrok public proof boundary', () => {
     const request = t.get.mock.calls[0]![0] as { headers: Record<string, string> };
     expect(request).toMatchObject({ hostname: '8.8.8.8', port: 443, servername: host,
       path: fixture.path, method: 'GET', agent: false, rejectUnauthorized: true });
-    expect(request.headers).toEqual({ Host: host, 'User-Agent': expect.stringMatching(/^Mozilla\/5\.0\b/),
-      Accept: 'text/plain, text/html;q=0.8', 'Accept-Encoding': 'identity', 'Cache-Control': 'no-store' });
+    expect(request.headers).toEqual({ Host: host, 'User-Agent': 'ComGu/' + APP_VERSION + ' (public-link verifier)',
+      Accept: 'text/plain', 'Accept-Encoding': 'identity', 'Cache-Control': 'no-store' });
   });
 
   it('rejects an unsupported family, alias, port, path and userinfo before a lookup', async () => {
@@ -77,7 +78,8 @@ describe('zrok public proof boundary', () => {
     for (const [s, body, media, tls, error] of [
       [200, '<html><meta name="description" content="zrok interstitial"></html>', 'text/html', true, 'GEMINI_ZROK_INTERSTITIAL'],
       [200, '<html>Another application</html>', 'text/html', true, 'GEMINI_ZROK_TARGET'],
-      [302, '', 'text/html', true, 'GEMINI_ZROK_ACCESS'],
+      [200, fixture.response, 'text/html', true, 'GEMINI_ZROK_TARGET'],
+      [302, fixture.response, 'text/plain', true, 'GEMINI_ZROK_ACCESS'],
       [401, '', 'text/plain', true, 'GEMINI_ZROK_ACCESS'],
       [200, fixture.path, 'text/plain', true, 'GEMINI_ZROK_TARGET'],
       [200, 'a'.repeat(20000), 'text/plain', true, 'GEMINI_ZROK_TARGET'],

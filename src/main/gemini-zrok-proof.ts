@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import { get } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { checkServerIdentity, type TLSSocket } from 'node:tls';
+import { APP_VERSION } from './version.js';
 // @ts-expect-error The standalone desktop gateway uses the same hosted-issuer allowlist.
 import { isZrokIssuer, ZROK_PROOF_PREFIX } from '../../extras/gemini-preview/zrok-ingress.mjs';
 
@@ -100,10 +101,10 @@ export async function verifyZrokProof(
         checkServerIdentity: (_server, cert) => checkServerIdentity(hostname, cert),
         headers: {
           Host: hostname,
-          // Check how the user’s browser sees the public link. Do not change
-          // user agent to skip a provider warning or send access override headers.
-          'User-Agent': 'Mozilla/5.0 (ComGu public-link verification)',
-          Accept: 'text/plain, text/html;q=0.8', 'Accept-Encoding': 'identity', 'Cache-Control': 'no-store'
+          // zrok distinguishes interactive browsers from ordinary HTTP clients.
+          // This request proves the listener, not a browser visit or Gemini access.
+          'User-Agent': 'ComGu/' + APP_VERSION + ' (public-link verifier)',
+          Accept: 'text/plain', 'Accept-Encoding': 'identity', 'Cache-Control': 'no-store'
         }
       }, res => { void checkResponse(res, proof.response).then(resolve, reject); });
       request.once('error', (error: NodeJS.ErrnoException) => {

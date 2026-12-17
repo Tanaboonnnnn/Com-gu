@@ -22,11 +22,20 @@ In Setup, expand **Use an existing zrok v2 address**, choose an already
 approved Gemini folder, paste the HTTPS address without a path, and select
 **Verify public link and connect**. Approve the Windows prompt only for a
 name you control and a provider you trust with HTTPS traffic. ComGu sends
-one credential-free check to that exact public address; no setup values
-are available until it reaches the current local listener. If zrok shows a
-browser warning or sign-in page, or the route or certificate is wrong, the
-setup refuses it without bypassing it. A successful check does not verify
-that the name was reserved or that Google completed OAuth.
+one credential-free HTTPS check as an ordinary HTTP client to verify that
+the exact address reaches this ComGu listener. It does not verify browser
+access, Reserved Name ownership or Gemini authorization. No setup values
+are available until the check passes.
+
+If the check itself receives a zrok warning, the listener closes and ComGu
+offers **Open zrok page**. Review the exact HTTPS address before deciding
+whether to open it. If it is your own share and your browser shows zrok's
+warning, choose **Visit Share** yourself on zrok's page. Do not enter any
+Gemini credentials there. Return to ComGu and choose **Verify** to perform
+a fresh check; a browser visit does not count as verified. If that check
+still gets a warning, sign-in page, redirect or wrong route, setup stays
+closed. Browser warnings may also appear later during Gemini sign-in;
+ComGu does not dismiss them.
 
 The resulting Gemini app uses the URL ending in `/mcp` on the reserved
 hostname. Changing that hostname means connecting a new Gemini app.

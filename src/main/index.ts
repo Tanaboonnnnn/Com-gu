@@ -3,13 +3,14 @@
  */
 
 import path from 'node:path';
-import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session } from 'electron';
+import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session, shell } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
 import { GEMINI_SHARED_MOUNTS } from './gemini-path.js';
 import { createGeminiSetup } from './gemini-setup.js';
+import { offerZrokBrowserHandoff } from './gemini-zrok-handoff.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
 import { unifiedExecManager } from './codex/manager.js';
@@ -348,8 +349,8 @@ void app.whenReady().then(async () => {
           ? '\nComGu ไม่เปลี่ยนแอปที่ / หรือเส้นทางอื่น การสงวนพาธไม่ใช่การอนุญาต OAuth ใน Gemini'
           : '\nComGu does not change the / app or other routes. Reserving paths does not authorize OAuth in Gemini.') : '';
       const publication = reservation === 'zrok' ? (thai
-        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจลิงก์นี้หนึ่งครั้งผ่าน HTTPS โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ หากตรวจผ่าน ทุกคนที่มีอินเทอร์เน็ตเข้าถึงหน้าลงชื่อเข้าใช้ได้ แต่การเข้าถึงไฟล์ยังต้องได้รับอนุญาตผ่าน Gemini\nหากพบหน้าเตือนหรือตรวจไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale'
-        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check of this exact name. If it passes, anyone online can reach the sign-in page, but workspace access still requires Gemini authorization.\nIf the check fails or zrok shows a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.')
+        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจผ่าน HTTPS หนึ่งครั้งว่าชื่อนี้ชี้มาที่ ComGu เครื่องนี้ โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ ผลตรวจไม่ได้ยืนยันว่าเบราว์เซอร์เข้าได้หรือ Gemini อนุญาตแล้ว หากตรวจผ่าน หน้าลงชื่อเข้าใช้จะเปิดผ่านอินเทอร์เน็ต แต่การเข้าถึงโฟลเดอร์ยังต้องขออนุญาตผ่าน Gemini\nหากการตรวจเจอหน้าเตือนหรือไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale'
+        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check that this exact name routes to this ComGu listener. That does not verify browser access or Gemini authorization. If it passes, the sign-in endpoint is public; workspace access still requires Gemini authorization.\nIf this check fails or receives a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.')
         : isPathIssuer(route.issuer)
         ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
         : selected[0]?.gemini && new URL(route.issuer).port
@@ -395,7 +396,24 @@ void app.whenReady().then(async () => {
         if (result.response !== 1 || window !== owner || owner.isDestroyed()) return false;
       }
       return true;
-    }, getConfig);
+    }, getConfig, undefined, undefined, undefined, undefined, async (issuer, stillCurrent) => {
+      const owner = window;
+      if (!owner || owner.isDestroyed()) return;
+      const thai = getConfig().ui.locale === 'th';
+      await offerZrokBrowserHandoff(issuer,
+        async () => await stillCurrent() && window === owner && !owner.isDestroyed(),
+        async origin => {
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'warning', defaultId: 0, cancelId: 0,
+            buttons: thai ? ['ยกเลิก', 'เปิดหน้า zrok'] : ['Cancel', 'Open zrok page'],
+            message: thai ? 'zrok แสดงหน้าเตือน ลิงก์นี้ยังไม่ผ่านการตรวจ' : 'zrok showed a warning. The link is not verified.',
+            detail: origin + (thai
+              ? '\n\nถ้าเป็นแชร์ของคุณและคุณรู้จัก ให้เปิดในเบราว์เซอร์แล้วกด Visit Share บนหน้าของ zrok เอง ห้ามใส่รหัส Gemini บนหน้าเตือน จากนั้นกลับมากดตรวจลิงก์อีกครั้ง การเปิดเบราว์เซอร์ไม่ใช่การยืนยันลิงก์'
+              : '\n\nIf you recognize this as your own share, open it in your browser and choose Visit Share on zrok’s own page. Do not enter Gemini credentials on the warning page. Return to ComGu and run Verify again. Opening the browser does not verify the link.')
+          });
+          return response === 1;
+        }, origin => shell.openExternal(origin));
+    });
     setGeminiCandidateSetup(geminiSetup);
   }
   registerIpc(() => window);
