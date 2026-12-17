@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: false
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-  COMGU_V414_BUILD_SHA: '${{ github.event.commits[0].id == github.sha && github.event.commits[1].id || github.event.commits[0].id }}'
+  COMGU_V414_BUILD_SHA: 'b4186fd2882bc15ffcfd14dcd5f6b3d2ff8093db'
+  COMGU_V414_FAILED_QA: 'ff847c8b9f8a9ee438550692b86a5cd4d8965dc9'
   COMGU_V414_PRODUCT_TREE: '7492623e378acadb623b96cbae02a711e08a8636'
   COMGU_V414_PRIOR: '0c7264c3fca365de38dfb660a09d33d5be03eaac'
   COMGU_V414_EXPECTED_PWSH_BLOCKS: '17'
@@ -26,11 +27,9 @@ jobs:
       github.triggering_actor == 'Tanaboonnnnn' && toJSON(github.event.sender.id) == '160036858' &&
       github.ref == 'refs/heads/candidate/zrok-v413-windows-x64-qa' &&
       github.event_name == 'push' && github.run_attempt == '1' &&
-      github.event.before == '0c7264c3fca365de38dfb660a09d33d5be03eaac' &&
+      github.event.before == 'ff847c8b9f8a9ee438550692b86a5cd4d8965dc9' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id && github.event.commits[1].id && !github.event.commits[2] &&
-      github.event.commits[0].id != github.event.commits[1].id &&
-      (github.event.commits[0].id == github.sha || github.event.commits[1].id == github.sha) &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
       endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.4-windows-x64-once]')
@@ -59,7 +58,10 @@ jobs:
           [[ "$COMGU_V414_BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$COMGU_V414_PRODUCT_TREE" =~ ^[a-f0-9]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_V414_BUILD_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_V414_FAILED_QA"
+          test "$(git show -s --format=%P "$COMGU_V414_FAILED_QA")" = "$COMGU_V414_BUILD_SHA"
+          test "$(git rev-parse "$COMGU_V414_FAILED_QA^{tree}")" = cd0070a2a7aa242f57230a8d57176209149a861c
+          test "$(git diff --name-only "$COMGU_V414_FAILED_QA" "$GITHUB_SHA")" = "$(printf '%s\n' .ci/comgu-v414-full-qa/native-localapi.ps1 .github/workflows/comgu-v414-full-qa.yml)"
           test "$(git show -s --format=%P "$COMGU_V414_BUILD_SHA")" = "$COMGU_V414_PRIOR"
           test "$(git rev-parse "$COMGU_V414_BUILD_SHA^{tree}")" = "$COMGU_V414_PRODUCT_TREE"
           test "$(git diff --name-only "$COMGU_V414_PRIOR" "$COMGU_V414_BUILD_SHA")" = docs/release-notes/v4.1.4.md
@@ -71,14 +73,32 @@ jobs:
             esac
           done < <(git diff --name-only "$COMGU_V414_BUILD_SHA" "$GITHUB_SHA")
           test -n "$RUNNER_TEMP"
-          scratch="$RUNNER_TEMP/comgu-v414-full-qa"
           temp="$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then
             temp="$(cygpath -u "$RUNNER_TEMP")"
-            scratch="$temp/comgu-v414-full-qa"
+            [[ "$temp" =~ ^/[A-Za-z]/[^[:cntrl:]]+$ ]]
+            test -d "$temp"
+            test ! -L "$temp"
+            pwsh -NoProfile -NonInteractive -Command '
+              $ErrorActionPreference = "Stop"
+              if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) { throw "Runner temp must be absolute" }
+              $root = Get-Item -LiteralPath $env:RUNNER_TEMP
+              if (!$root.PSIsContainer -or $root.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+                throw "Runner temp must be a physical directory"
+              }
+              '
           fi
+          scratch="$temp/comgu-v414-full-qa"
           test ! -e "$scratch"
-          mkdir -m 700 -- "$scratch"
+          test ! -L "$scratch"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Native NTFS ACLs are inherited from the verified physical runner temp.
+            mkdir -- "$scratch"
+          else
+            mkdir -m 700 -- "$scratch"
+          fi
+          test -d "$scratch"
+          test ! -L "$scratch"
           git archive --format=tar "$GITHUB_SHA" -- .ci/comgu-v414-full-qa | tar -xf - -C "$scratch"
           test -f "$scratch/.ci/comgu-v414-full-qa/qa-admission.cjs"
           test ! -L "$scratch/.ci/comgu-v414-full-qa/qa-admission.cjs"
@@ -200,7 +220,7 @@ jobs:
           $ps = @(
             @{ Path = '.ci/comgu-v414-full-qa/module-graph-probe.ps1'; Sha = '7caaa67b5a96dffe333bcb1d95f3e90378783e94d090f58d23695188f1fde69a'; Bytes = 11299 }
             @{ Path = '.ci/comgu-v414-full-qa/native-activity-only.ps1'; Sha = '715928469659bc3e11897042345bb1c343190f033cadcba63e11e81169f7d449'; Bytes = 24757 }
-            @{ Path = '.ci/comgu-v414-full-qa/native-localapi.ps1'; Sha = '373c749975172816480d1fea5b855fcf45d0caf26ff63cdb3d44625ee2c49801'; Bytes = 50865 }
+            @{ Path = '.ci/comgu-v414-full-qa/native-localapi.ps1'; Sha = '3a4f87bc5fe62bb037c2cf84aa463185ea4d7728f4771817e63cb74361157907'; Bytes = 51102 }
             @{ Path = '.ci/comgu-v414-full-qa/qa-arm-inbox-probe.ps1'; Sha = 'ccfe1296a06ac91589956534b7a231ec2eb8d03576dc1276e8a3da4c447a378b'; Bytes = 553 }
             @{ Path = '.ci/comgu-v414-full-qa/qa-product-localapi.ps1'; Sha = '2a40e0a191696078dcb854d6ce82f28f4ebe64b7ae4ee1e24823493d4c95748f'; Bytes = 8900 }
             @{ Path = '.ci/comgu-v414-full-qa/qa-toolchain.ps1'; Sha = 'baaf1852137364fecc40086892a89ec454f4b112f9c5bd7c647c2e35f6df9771'; Bytes = 5396 }

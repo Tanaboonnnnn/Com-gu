@@ -555,25 +555,27 @@ $installed = $false
 try {
   if (!$admin -or $id.IsSystem -or (Get-Service -Name Tailscale -ErrorAction SilentlyContinue) -or
       (Test-Path -LiteralPath $ts)) { throw 'Expected a fresh administrator-owned disposable runner' }
-  # Exact tagged release-product ancestry. The non-force push carries a docs-only
-  # product parent, then one CI-only child; native coverage runs only on the product.
+  # One new QA-only commit after the failed attempt. The exact docs-only
+  # product parent of that failed attempt remains the only build input.
   $priorQA = '0c7264c3fca365de38dfb660a09d33d5be03eaac'
   $priorTree = '6f0cf753e50b9fb64980c14b63d7af9a99f1bd1b'
+  $failedQA = 'ff847c8b9f8a9ee438550692b86a5cd4d8965dc9'
+  $exactProduct = 'b4186fd2882bc15ffcfd14dcd5f6b3d2ff8093db'
   $expectedMarker = '[stage-full-comgu-4.1.4-windows-x64-once]'
   $shaPattern = '^[a-f0-9]{40}$'
   $productTree = $env:COMGU_V414_PRODUCT_TREE
   if ($base -cnotmatch $shaPattern -or $productTree -cnotmatch $shaPattern -or
-      $env:GITHUB_SHA -cnotmatch $shaPattern -or $base -ceq $priorQA -or $base -ceq $env:GITHUB_SHA -or
+      $env:GITHUB_SHA -cnotmatch $shaPattern -or $base -cne $exactProduct -or $env:COMGU_V414_FAILED_QA -cne $failedQA -or
       $env:GITHUB_ACTOR_ID -cne '160036858' -or $arch -cne 'X64' -or
       $env:GITHUB_JOB -cne 'native-win-x64') { throw 'Unsealed native Windows QA scope' }
   $e = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
   $eventCommits = @($e.commits | ForEach-Object { $_.id })
-  if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $priorQA -or
+  if ($e.repository.id -ne 1350683466 -or $e.sender.id -ne 160036858 -or $e.before -cne $failedQA -or
       $e.after -cne $env:GITHUB_SHA -or $e.head_commit.id -cne $env:GITHUB_SHA -or $e.ref -cne $branch -or
       $e.forced -cne $false -or $e.deleted -cne $false -or $e.created -cne $false -or
-      $eventCommits.Count -ne 2 -or $eventCommits -cnotcontains $base -or $eventCommits -cnotcontains $env:GITHUB_SHA -or
+      $eventCommits.Count -ne 1 -or $eventCommits[0] -cne $env:GITHUB_SHA -or
       !$e.head_commit.message.EndsWith($expectedMarker, [StringComparison]::Ordinal)) {
-    throw 'Expected the exact one approved same-branch product-plus-QA push'
+    throw 'Expected the exact one approved same-branch QA-only correction push'
   }
   function Assert-OneGit([string]$Expected,[string[]]$ArgsList) {
     $proof = @(& git @ArgsList)
@@ -581,7 +583,9 @@ try {
       throw 'Native QA checked-out source, tree, or exact commit projection mismatch'
     }
   }
-  Assert-OneGit $base @('show','-s','--format=%P',$env:GITHUB_SHA)
+  Assert-OneGit $failedQA @('show','-s','--format=%P',$env:GITHUB_SHA)
+  Assert-OneGit $base @('show','-s','--format=%P',$failedQA)
+  Assert-OneGit 'cd0070a2a7aa242f57230a8d57176209149a861c' @('rev-parse',($failedQA + '^{tree}'))
   Assert-OneGit $priorQA @('show','-s','--format=%P',$base)
   Assert-OneGit $priorTree @('rev-parse',($priorQA + '^{tree}'))
   Assert-OneGit $productTree @('rev-parse',($base + '^{tree}'))
