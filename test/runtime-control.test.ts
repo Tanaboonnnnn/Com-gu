@@ -130,6 +130,37 @@ describe('runtime local control channel', () => {
     }
   }, 5_000);
 
+  it('quiesces after an ordinary in-flight request and retains the lease until close', async () => {
+    let complete!: () => void;
+    const work = new Promise<void>((resolve) => { complete = resolve; });
+    const reload = vi.fn(() => work);
+    const handlers = { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload };
+    const server = createRuntimeControlServer({ profileDir: dir, handlers });
+    const successor = createRuntimeControlServer({ profileDir: dir, handlers });
+    let request: Promise<unknown> | undefined;
+    try {
+      await server.start();
+      request = sendRuntimeControlRequest(dir, 'reload');
+      // Observe the promise in cleanup as well, including if an earlier assertion throws.
+      void request.catch(() => undefined);
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+      const draining = server.quiesce();
+      await expect(successor.start()).rejects.toThrow(/already has an owner/i);
+      complete();
+      await expect(request).resolves.toBeNull();
+      await draining;
+      await expect(successor.start()).rejects.toThrow(/already has an owner/i);
+      await server.close();
+      await successor.start();
+      await expect(sendRuntimeControlRequest(dir, 'status')).resolves.toBe(true);
+    } finally {
+      complete();
+      await request?.catch(() => undefined);
+      await server.close();
+      await successor.close();
+    }
+  });
+
   it('honors close issued while ownership is being acquired', async () => {
     const handlers = { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload: vi.fn() };
     const server = createRuntimeControlServer({ profileDir: dir, handlers });

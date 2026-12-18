@@ -25,6 +25,8 @@ export interface RuntimeControlServer {
   readonly endpoint: string;
   readonly authPath: string;
   start(): Promise<void>;
+  /** Stop admission and finish accepted work without releasing the profile lease. */
+  quiesce(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -417,17 +419,24 @@ export function createRuntimeControlServer(options: {
     return result;
   };
 
+  const closeListener = (listener: net.Server): Promise<void> =>
+    new Promise((resolve) => listener.close(() => resolve()));
+
+  const quiesce = async (): Promise<void> => {
+    const current = server;
+    server = null;
+    if (current) {
+      const closed = closeListener(current);
+      for (const socket of reading) socket.destroy();
+      await closed;
+    }
+    // A disconnected client may have left a mutation running against this profile.
+    await Promise.allSettled(pending);
+  };
+
   const drain = async (): Promise<void> => {
+    await quiesce();
     try {
-      const current = server;
-      server = null;
-      if (current) {
-        const closed = new Promise<void>((resolve) => current.close(() => resolve()));
-        for (const socket of reading) socket.destroy();
-        await closed;
-        // A disconnected client may have left a mutation running against this profile.
-        await Promise.allSettled(pending);
-      }
       if (started && platform !== 'win32' && ownedEndpointIdentity) {
         const identity = await fs.stat(endpoint).then(
           (stat) => ({ dev: stat.dev, ino: stat.ino }),
@@ -550,7 +559,8 @@ export function createRuntimeControlServer(options: {
           releaseOwnershipGate = acquiredOwnership;
           acquiredOwnership = null;
         } catch (error) {
-          candidate.close();
+          // Do not release the lease until even an unpublished listener is disposed.
+          await closeListener(candidate);
           if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
             throw new Error('This ComGu profile already has an owner');
           }
@@ -560,6 +570,7 @@ export function createRuntimeControlServer(options: {
         await acquiredOwnership?.();
       }
     }),
+    quiesce: () => enqueue(quiesce),
     close: () => enqueue(drain)
   };
 }

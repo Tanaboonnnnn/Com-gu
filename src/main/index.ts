@@ -273,7 +273,8 @@ function refreshTray(): void {
 
 app.on('second-instance', windowActivation.request);
 
-void app.whenReady().then(async () => {
+let startupConnection: Promise<void> = Promise.resolve();
+const desktopBootstrap = app.whenReady().then(async () => {
   // This guard is intentionally before even app.getPath/init* calls. A secondary instance, or a
   // primary that was told to quit before ready, must never touch the primary's shared userData.
   if (!shouldBeginAppBootstrap(hasSingleInstanceLock, quitting)) return;
@@ -305,8 +306,8 @@ void app.whenReady().then(async () => {
   await loadConfig();
   if (windowActivation.isDisabled()) return;
   await desktopRuntime.start();
-  desktopControlReady = true;
   if (windowActivation.isDisabled()) return;
+  desktopControlReady = true;
   // The renderer has its own explicit light/dark palette, so native chrome must follow the same
   // user choice instead of Electron's default `system` theme. On macOS this controls the window
   // frame, application menus and OS dialogs; on Linux/Windows it covers Electron-native UI.
@@ -439,8 +440,13 @@ void app.whenReady().then(async () => {
   // for GitHub and never download or launch an installer without a later explicit user action.
   void checkForUpdatesInBackground();
 
-  if (getConfig().ui.autoConnect) void desktopRuntime.connect();
+  if (getConfig().ui.autoConnect) {
+    startupConnection = desktopRuntime.connect();
+    void startupConnection.catch(() => logError('desktop startup connection failed'));
+  }
 });
+// The shutdown fence also observes this result. Handle a boot failure during normal use.
+void desktopBootstrap.catch(() => logError('desktop startup failed'));
 
 app.on('before-quit', () => {
   if (!ownsAppRuntime(hasSingleInstanceLock)) return;
@@ -471,20 +477,47 @@ app.on('will-quit', (event) => {
   tray?.destroy();
   tray = null;
 
+  // Stop local control admission now, but retain the owner lease through all cleanup.
+  const controlDrained = Promise.all([
+    desktopBootstrap.catch(() => undefined),
+    desktopControlServer.quiesce()
+  ]);
+  void controlDrained.catch(() => undefined);
+  const writers: Promise<unknown>[] = [];
+  const afterControl = (...work: Array<() => Promise<unknown>>): Promise<unknown>[] => {
+    // Preserve ordering even if the shutdown budget stopped waiting for an earlier phase.
+    const preceding = Promise.allSettled(writers);
+    const tasks = work.map((operation) => controlDrained.then(() => preceding).then(operation));
+    writers.push(...tasks);
+    return tasks;
+  };
+
   void runShutdownSequence(
     [
       // Stop admission and allow the MCP endpoint's 30s drain before process cleanup.
-      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), geminiSetup?.close() ?? Promise.resolve()] },
+      { name: 'admission/drain', budgetMs: 40_000, run: () => afterControl(
+        () => desktopRuntime.shutdown(), () => geminiSetup?.close() ?? Promise.resolve()
+      ) },
       // Phase 2: only after request handlers are done may their owned child processes go.
       {
         name: 'process cleanup',
         budgetMs: 15_000,
-        run: () => [unifiedExecManager.terminateAllProcesses(), stopComputerHelper()]
+        run: () => afterControl(() => unifiedExecManager.terminateAllProcesses(), () => stopComputerHelper())
       },
-      { name: 'durable flush', budgetMs: 10_000, run: () => [flushDurable()] },
+      { name: 'durable flush', budgetMs: 10_000, run: () => afterControl(() => flushDurable()) },
       // Release frontend-independent profile ownership only after every mutable writer is done.
       // Otherwise a CLI could acquire the same profile while Desktop is still flushing state.
-      { name: 'profile ownership release', budgetMs: 5_000, run: () => [desktopControlServer.close()] }
+      {
+        name: 'profile ownership release',
+        budgetMs: 5_000,
+        run: () => [controlDrained.then(async () => {
+          // Timed-out phases may still be active. If they outlast the final budget,
+          // forced process exit keeps the generation held until the owner is dead.
+          await Promise.allSettled([startupConnection, ...writers]);
+          if (shutdownComplete) return;
+          await desktopControlServer.close();
+        })]
+      }
     ],
     {
       info: logInfo,
