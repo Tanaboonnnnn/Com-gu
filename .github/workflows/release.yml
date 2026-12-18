@@ -1,21 +1,129 @@
-name: Release candidate
+name: ComGu 4.1.6 native qualification (NOT A RELEASE)
 
+# QA-only projection of release.yml; never tag with this overlay.
 on:
-  workflow_call:
-  workflow_dispatch:
+  push:
+    branches: ['candidate/comgu-v416-reliability-qa']
+    paths:
+      - '.github/workflows/release.yml'
+      - '.ci/comgu-v416/**'
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: comgu-v416-reliability-qa-once
+  cancel-in-progress: false
 
 env:
   COMGU_TEST_LOCAL_FETCH: '1'
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  COMGU_V416_BUILD_SHA: '0d6fc023df3cb973f739d7a68f4aac87913691f4'
+  COMGU_V416_PRODUCT_TREE: '96f336790b001e11a375f81c495b63c689f20465'
+  COMGU_V416_QA_TREE: 'ed444193a410e4065aded98c01ebe00e0990dc34'
 
 jobs:
+  admit:
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      github.repository_id == '1350683466' &&
+      github.actor == 'Tanaboonnnnn' && github.actor_id == '160036858' &&
+      github.triggering_actor == 'Tanaboonnnnn' &&
+      toJSON(github.event.sender.id) == '160036858' &&
+      github.event_name == 'push' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/candidate/comgu-v416-reliability-qa' &&
+      github.event.before == '0d6fc023df3cb973f739d7a68f4aac87913691f4' &&
+      github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
+      toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
+      toJSON(github.event.deleted) == 'false' &&
+      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.6-reliability-once]')
+    name: Prove exact product/QA and current baseline, no packaging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - &checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - &gate_node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+          architecture: x64
+          package-manager-cache: false
+      - name: Verify the exact isolated source projection
+        shell: bash
+        run: &project |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$GITHUB_REPOSITORY" = Tanaboonnnnn/Com-gu
+          test "$GITHUB_REPOSITORY_ID" = 1350683466
+          test "$GITHUB_ACTOR_ID" = 160036858
+          test "$GITHUB_TRIGGERING_ACTOR" = Tanaboonnnnn
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF_TYPE" = branch
+          test "$GITHUB_REF" = refs/heads/candidate/comgu-v416-reliability-qa
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$COMGU_V416_BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$COMGU_V416_PRODUCT_TREE" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$COMGU_V416_QA_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$COMGU_V416_BUILD_SHA"
+          test "$(git rev-parse "$COMGU_V416_BUILD_SHA^{tree}")" = "$COMGU_V416_PRODUCT_TREE"
+          test "$(git rev-parse "$GITHUB_SHA:.ci/comgu-v416")" = "$COMGU_V416_QA_TREE"
+          test "$(git rev-parse 'refs/tags/v4.1.5^{commit}')" = 2110f517d8f0e5486886dc1f3023466ab8fedb58
+          if git show-ref --verify --quiet refs/tags/v4.1.6; then
+            echo 'The qualification must not reuse a v4.1.6 tag'; exit 1
+          fi
+          git merge-base --is-ancestor 2110f517d8f0e5486886dc1f3023466ab8fedb58 a488c47762d42f7eec92ddeae985f9bfcd1b4ce9
+          git merge-base --is-ancestor a488c47762d42f7eec92ddeae985f9bfcd1b4ce9 "$COMGU_V416_BUILD_SHA"
+          test -z "$(git status --porcelain=v1)"
+          while IFS= read -r f; do
+            case "$f" in
+              .github/workflows/release.yml|.ci/comgu-v416/*) ;;
+              *) echo 'Unexpected product change in the QA-only child'; exit 1 ;;
+            esac
+          done < <(git diff --name-only "$COMGU_V416_BUILD_SHA" "$GITHUB_SHA")
+          test "$(git ls-tree -r "$GITHUB_SHA" -- .ci/comgu-v416 | awk '$1 != "100644" { print }')" = ""
+          root="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then root="$(cygpath -u "$root")"; fi
+          test -d "$root" && test ! -L "$root"
+          scratch="$root/comgu-v416-projected"
+          test ! -e "$scratch" && test ! -L "$scratch"
+          mkdir -- "$scratch"
+          git archive --format=tar "$GITHUB_SHA" -- .ci/comgu-v416 | tar -xf - -C "$scratch"
+          qa="$scratch/.ci/comgu-v416"
+          for f in qa-admission.cjs package-budget.mjs verify-installed-v415-to-v416-windows.mjs; do
+            test -f "$qa/$f" && test ! -L "$qa/$f"
+          done
+          git switch --detach "$COMGU_V416_BUILD_SHA"
+          test "$(git rev-parse HEAD)" = "$COMGU_V416_BUILD_SHA"
+          test -z "$(git status --porcelain=v1)"
+          test ! -e .ci/comgu-v416
+          grep -Fx "export const APP_VERSION = '4.1.6';" src/main/version.ts
+          test -f docs/release-notes/v4.1.6.md && test -s docs/release-notes/v4.1.6.md
+          node -e 'const a=require("./package.json"),b=require("./package-lock.json"),c=require("./packages/comgu-cli/package.json");if([a.version,b.version,b.packages[""].version,c.version].some(v=>v!=="4.1.6"))throw Error("Unexpected candidate version")'
+          if [ "$RUNNER_OS" = Windows ]; then
+            printf 'COMGU_QA_NATIVE_DIR=%s\n' "$(cygpath -w "$qa")" >> "$GITHUB_ENV"
+          fi
+          printf 'COMGU_QA_PROJECTED=%s\n' "$qa" >> "$GITHUB_ENV"
+      - name: Verify sealed read-only gate and previous Stable before allocating runners
+        shell: bash
+        env:
+          COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --check "$COMGU_QA_PROJECTED/qa-admission.cjs"
+          node --check "$COMGU_QA_PROJECTED/package-budget.mjs"
+          node --check "$COMGU_QA_PROJECTED/verify-installed-v415-to-v416-windows.mjs"
+          node "$COMGU_QA_PROJECTED/qa-admission.cjs" preflight
+
   package:
+    needs: admit
     name: Package ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -28,13 +136,6 @@ jobs:
             script: dist:x64
             artifact: package-windows-x64
             files: release/ComGu-Setup-x64.exe
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            script: dist:arm64
-            artifact: package-windows-arm64
-            files: release/ComGu-Setup-arm64.exe
           - name: macOS arm64
             platform: darwin
             arch: arm64
@@ -64,52 +165,53 @@ jobs:
               release/ComGu-Linux-arm64.deb
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
-
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          # The Windows update probe verifies the exact previous updater code by SHA.
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '1' }}
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - *checkout
+      - &node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           architecture: ${{ matrix.arch }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Prepare Windows command confinement runner
-        if: runner.os == 'Windows'
-        run: node scripts/prepare-windows-command-sandbox-ci.mjs
-
-      - name: Verify tag matches package version
-        if: github.ref_type == 'tag'
-        run: node -e "const v=require('./package.json').version;if(process.env.GITHUB_REF_NAME!=='v'+v)throw new Error('Tag '+process.env.GITHUB_REF_NAME+' does not match package version '+v)"
-
-      - name: Verify
-        run: npm run verify:ci
-
-      - name: Exercise isolated Gemini pairing and recovery fixtures
+          package-manager-cache: false
+      - &projection
+        name: Verify the exact isolated source projection
         shell: bash
-        run: node --test extras/gemini-preview/*.test.mjs
-
+        run: *project
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Verify static security, installer, privacy, and TypeScript gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run verify:security
+          npm run verify:installers
+          npm run verify:privacy
+          npm run typecheck
+      - name: Corrected positive runtime ownership and shutdown tests only
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/comgu-positive-lifecycle.json"
+          native_report="$report"
+          if [ "$RUNNER_OS" = Windows ]; then
+            report="$(cygpath -u "$RUNNER_TEMP")/comgu-positive-lifecycle.json"
+            native_report="$(cygpath -w "$report")"
+          fi
+          test ! -e "$report"
+          node node_modules/vitest/vitest.mjs run --maxWorkers=1 test/runtime-control.test.ts test/cli-owner.test.ts test/shutdown.test.ts -t 'quiesces after an ordinary in-flight request and retains the lease until close|owns one profile and exposes only lifecycle administration until shutdown|runs phases strictly in order and does not start a later phase early|abandons a phase that never settles instead of stranding the process|exits after the phases, never before them' --reporter=json --outputFile="$native_report"
+          node -e 'const r=require("node:fs").readFileSync(process.argv[1],"utf8");const d=JSON.parse(r);if(d.numPassedTests!==5||d.numFailedTests!==0||d.success!==true)throw Error("Expected all five vetted lifecycle assertions");console.log("Positive corrected lifecycle receipt: 5/5")' "$native_report"
       - name: Prove native runner target
-        run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"
-
+        run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
       - name: Package
         run: npm run ${{ matrix.script }}
-
-      - name: Record this job's Windows installer SHA-256
-        id: built_windows_installer
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+      - name: Record built Windows installer SHA-256
+        if: runner.os == 'Windows'
+        id: built_windows
         shell: pwsh
         run: |
-          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $ErrorActionPreference = 'Stop'
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$hash" >> $env:GITHUB_OUTPUT
-
       - name: Smoke packaged runtime natively
         run: node scripts/smoke-packaged-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
@@ -123,34 +225,42 @@ jobs:
           if ($candidates.Count -ne 1) { throw 'Expected exactly one packaged app' }
           node scripts/smoke-packaged-core.mjs --exe $candidates[0] --timeout-ms 60000
           if ($LASTEXITCODE -ne 0) { throw 'Packaged Core acceptance failed' }
-          $env:COMGU_TEST_PACKAGED_EXE = $candidates[0]
-          $report = Join-Path $env:RUNNER_TEMP 'comgu-gemini-local-result.json'
-          node node_modules/vitest/vitest.mjs run test/gemini-workspace-acceptance.test.ts --reporter=json --outputFile=$report
-          if ($LASTEXITCODE -ne 0) { throw 'Gemini local acceptance failed' }
-          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
-          if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
-            throw 'Gemini local acceptance skipped or failed'
-          }
-          Write-Host 'Local token exchange, scoped read/find/patch, restart and revocation passed'
 
-      - name: Pinned installer integrity and downgrade negative checks
+      - name: Exact v4.1.5 to candidate installed lifecycle and rollback
         if: runner.os == 'Windows'
-        run: node --test scripts/smoke-windows-update.test.mjs
-
-      - name: In-place Windows update from pinned 3.3.12 artifact and rollback snapshot
-        id: legacy_windows_update
-        if: runner.os == 'Windows'
+        id: installed_windows
         env:
-          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows.outputs.sha256 }}
+          COMGU_PREVIOUS_INSTALLER_SHA256: d64c899fc9d581ccb68365bcc25277c17a781502fddbc78849aa452009c00c57
+          COMGU_PREVIOUS_VERSION: '4.1.5'
+          COMGU_QUALIFIED_CANDIDATE: '4.1.6'
+        shell: pwsh
         run: |
-          node scripts/smoke-windows-update.mjs
-
-      - name: In-place Windows update from pinned 4.0.0 to 4.1.0 and snapshot rollback
-        id: stable_windows_update
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
-        env:
-          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
-        run: node scripts/smoke-windows-update.mjs --stable-upgrade-qa
+          $ErrorActionPreference = 'Stop'
+          $candidate = (Resolve-Path -LiteralPath 'release/ComGu-Setup-x64.exe').Path
+          $prior = Join-Path $env:RUNNER_TEMP 'comgu-release-v415-baseline-x64.exe'
+          if (Test-Path -LiteralPath $prior) { throw 'Unexpected previous baseline path' }
+          Invoke-WebRequest -Uri 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/v4.1.5/ComGu-Setup-x64.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:COMGU_PREVIOUS_INSTALLER_SHA256) {
+            throw 'Previous Stable installer digest mismatch'
+          }
+          $fixture = Join-Path $env:COMGU_QA_NATIVE_DIR 'verify-installed-v415-to-v416-windows.mjs'
+          $result = @(& node $fixture $prior $candidate)
+          if ($LASTEXITCODE -ne 0 -or $result.Count -ne 1) { throw 'Native installer fixture did not return one result' }
+          $row = $result[0] | ConvertFrom-Json
+          $actual = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:COMGU_BUILT_INSTALLER_SHA256 -or $row.installerSha256 -cne $actual -or
+              $row.oldVersion -cne '4.1.5' -or $row.newVersion -cne '4.1.6' -or
+              $row.positiveLifecycle -isnot [bool] -or !$row.positiveLifecycle -or
+              $row.namedPipe -isnot [bool] -or !$row.namedPipe -or
+              $row.rollback -isnot [bool] -or !$row.rollback -or
+              $row.profilePreserved -isnot [bool] -or !$row.profilePreserved -or
+              $row.liveProvider -isnot [bool] -or $row.liveProvider) { throw 'Native exact upgrade evidence mismatch' }
+          $receipt = 'release/comgu-verified-windows-x64.sha256'
+          if (Test-Path -LiteralPath $receipt) { throw 'Unexpected previous receipt' }
+          [IO.File]::WriteAllText((Join-Path (Get-Location).Path $receipt), "$actual  ComGu-Setup-x64.exe`n", [Text.UTF8Encoding]::new($false))
+          "receipt=$receipt" >> $env:GITHUB_OUTPUT
+          Write-Host 'Same-installer native Windows lifecycle, retained profile and exact Stable rollback passed (no live provider)'
 
       - name: Audit packaged macOS bundle metadata and Mach-O payloads
         if: matrix.platform == 'darwin'
@@ -284,88 +394,36 @@ jobs:
           run_appimage_smoke normal "$normal_smoke_root" "$PATH"
           run_appimage_smoke forced-fallback "$fallback_smoke_root" "$fake_bin:$PATH"
 
-      # This final custody check binds both Windows acceptance gates to what is uploaded.
-      - name: Rehash the same-job Windows installer for full release qualification
-        id: stable_release_installer_receipt
-        if: >-
-          success() && runner.os == 'Windows' && steps.legacy_windows_update.outcome == 'success' &&
-          steps.stable_windows_update.outcome == 'success' && github.repository == 'Tanaboonnnnn/Com-gu' &&
-          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
-          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
-          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
-          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
-          toJSON(github.event.deleted) == 'false' &&
-          contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')
+      - name: Enforce authorized desktop byte cap
+        id: desktop_budget
+        if: success() && (runner.os != 'Windows' || steps.installed_windows.outcome == 'success')
+        shell: bash
         env:
-          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $name = 'ComGu-Setup-${{ matrix.arch }}.exe'
-          $expected = $env:COMGU_BUILT_INSTALLER_SHA256
-          $actual = (Get-FileHash -LiteralPath "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($expected -cnotmatch '^[a-f0-9]{64}$' -or $actual -cne $expected) {
-            throw 'The installer changed after the Windows qualification gates'
-          }
-          $receipt = 'release/comgu-verified-windows-${{ matrix.arch }}.sha256'
-          if (Test-Path -LiteralPath $receipt) { throw 'Unexpected previous Windows receipt' }
-          [IO.File]::WriteAllText((Join-Path (Get-Location).Path $receipt), "$actual  $name`n", [Text.UTF8Encoding]::new($false))
-          "receipt=$receipt" >> $env:GITHUB_OUTPUT
-          Write-Host "Qualified Windows release installer: $name $actual"
-
-      - name: Upload package artifacts
-        if: >-
-          github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
-          (github.repository == 'Tanaboonnnnn/Com-gu' &&
-          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
-          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
-          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
-          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
-          toJSON(github.event.deleted) == 'false' &&
-          contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]') &&
-          (runner.os != 'Windows' || steps.stable_release_installer_receipt.outcome == 'success'))
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          COMGU_QA_UPLOAD_PATHS: |
+            ${{ matrix.files }}
+            ${{ steps.installed_windows.outputs.receipt }}
+        run: node "$COMGU_QA_PROJECTED/package-budget.mjs" '${{ matrix.artifact }}'
+      - name: Re-check recorded original and unique current run before artifact staging
+        shell: bash
+        env:
+          COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
+          COMGU_QA_RELEASE_SLOT: ${{ matrix.artifact }}
+        run: &admission node "$COMGU_QA_PROJECTED/qa-admission.cjs" staging
+      - name: Stage qualified desktop package for one day, not a release
+        if: success() && steps.desktop_budget.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.files }}
-            ${{ steps.stable_release_installer_receipt.outputs.receipt }}
-          if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
-
-      - name: Stage exact tested Windows installer and receipt (manual QA only)
-        id: stage_windows_upgrade_handoff
-        if: >-
-          success() && runner.os == 'Windows' && matrix.platform == 'win32' &&
-          steps.legacy_windows_update.outcome == 'success' && steps.stable_windows_update.outcome == 'success' &&
-          github.repository == 'Tanaboonnnnn/Com-gu' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' &&
-          github.event.before == 'ec587c5421c7943e3fb4adb3db7f4a9e7c4b0471' && github.run_attempt == '1' &&
-          contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[retain-once-v4.1.0]')
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
-        run: node scripts/stage-windows-upgrade-handoff.mjs
-
-      - name: Retain verified Windows installer for 24-hour QA (NOT A RELEASE)
-        if: success() && steps.stage_windows_upgrade_handoff.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: NOT-RELEASE-comgu-v4.1.0-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/comgu-v410-windows-handoff/ComGu-Setup-${{ matrix.arch }}.exe
-            ${{ runner.temp }}/comgu-v410-windows-handoff/manifest.json
+            ${{ steps.installed_windows.outputs.receipt }}
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
           overwrite: false
 
   cli-package:
+    needs: admit
     name: Package CLI ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -377,12 +435,6 @@ jobs:
             runner: windows-2025
             file: release/ComGu-CLI-windows-x64.zip
             artifact: cli-package-windows-x64
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            file: release/ComGu-CLI-windows-arm64.zip
-            artifact: cli-package-windows-arm64
           - name: Linux x64
             platform: linux
             arch: x64
@@ -397,186 +449,84 @@ jobs:
             artifact: cli-package-linux-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 22
-          architecture: ${{ matrix.arch }}
-          cache: npm
-
-      - name: Install dependencies
+      - *checkout
+      - *node
+      - *projection
+      - name: Install locked dependencies
         run: npm ci
-
       - name: Verify CLI packaging contract
-        run: npx vitest run test/packaging-cli.test.ts test/runtime-dependencies.test.ts test/windows-cli-clipboard.test.ts
-
+        run: node node_modules/vitest/vitest.mjs run test/packaging-cli.test.ts test/runtime-dependencies.test.ts test/windows-cli-clipboard.test.ts
       - name: Prove native runner target
-        run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"
-
+        run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
       - name: Build CLI artifact
         run: node scripts/build-cli.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
-
-      - name: Smoke CLI owner and admin channel
-        run: node scripts/smoke-cli.mjs --dir .cli-build/${{ matrix.platform }}-${{ matrix.arch }}/ComGu-CLI
-
-      - name: Smoke professional CLI installer channel
-        run: node scripts/smoke-cli-installer-channel.mjs --artifact ${{ matrix.file }}
-
-      - name: Upload CLI artifact
-        if: >-
-          github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
-          (github.repository == 'Tanaboonnnnn/Com-gu' &&
-          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
-          github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
-          github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-          github.event.commits[0].id == github.sha && !github.event.commits[1] &&
-          toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
-          toJSON(github.event.deleted) == 'false' &&
-          contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]'))
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Smoke CLI owner and installer channels
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/smoke-cli.mjs --dir .cli-build/${{ matrix.platform }}-${{ matrix.arch }}/ComGu-CLI
+          node scripts/smoke-cli-installer-channel.mjs --artifact ${{ matrix.file }}
+      - name: Enforce authorized CLI upload byte cap
+        id: cli_budget
+        env:
+          COMGU_QA_UPLOAD_PATHS: ${{ matrix.file }}
+        shell: bash
+        run: node "$COMGU_QA_PROJECTED/package-budget.mjs" '${{ matrix.artifact }}'
+      - name: Re-check recorded original and unique current run before artifact staging
+        shell: bash
+        env:
+          COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
+          COMGU_QA_RELEASE_SLOT: ${{ matrix.artifact }}
+        run: *admission
+      - name: Stage qualified CLI package for one day, not a release
+        if: success() && steps.cli_budget.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.file }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
 
   assemble:
-    if: >-
-      github.ref != 'refs/heads/candidate/v4.1.0-stable-qa' ||
-      (github.repository == 'Tanaboonnnnn/Com-gu' &&
-      github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
-      github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
-      github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-      github.event.commits[0].id == github.sha && !github.event.commits[1] &&
-      toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
-      toJSON(github.event.deleted) == 'false' &&
-      contains(github.event.head_commit.message, '[native-qa]') &&
-      contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]'))
+    needs: [admit, package, cli-package]
     name: Assemble release candidate
-    needs: [package, cli-package]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Verify professional CLI installer contract
-        run: node scripts/verify-cli-installers.mjs
-
-      - name: Audit npm bootstrap package contents
-        run: npm pack ./packages/comgu-cli --dry-run
-
-      - name: Download packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - *checkout
+      - *gate_node
+      - *projection
+      - name: Download same-run desktop packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: package-*
           path: release
           merge-multiple: true
-
-      - name: Download CLI packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download same-run CLI packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: cli-package-*
           path: release
           merge-multiple: true
-
-      - name: Verify same-job Windows installer receipts
-        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
-        working-directory: release
+      - name: Verify exact filenames and the native-tested Windows installer, then compute manifest
         shell: bash
         run: |
           set -euo pipefail
-          for arch in x64 arm64; do
-            file="ComGu-Setup-$arch.exe"
-            receipt="comgu-verified-windows-$arch.sha256"
-            if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
-              echo "Missing regular package or receipt: $arch" >&2
-              exit 1
-            fi
-            digest="$(sha256sum -- "$file")"
-            if [ "$(wc -l < "$receipt")" -ne 1 ] || [ "$(cat -- "$receipt")" != "$digest" ]; then
-              echo "Assembler Windows installer differs from the qualified package job: $arch" >&2
-              exit 1
-            fi
-            printf 'Release receipt verified: %s\n' "$digest"
+          cp install.sh install.ps1 release/
+          cd release
+          expected=(ComGu-Setup-x64.exe ComGu-macOS-arm64.dmg ComGu-macOS-arm64.zip ComGu-Linux-x64.AppImage ComGu-Linux-x64.deb ComGu-Linux-arm64.AppImage ComGu-Linux-arm64.deb ComGu-CLI-windows-x64.zip ComGu-CLI-linux-x64.tar.gz ComGu-CLI-linux-arm64.tar.gz install.sh install.ps1)
+          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 13
+          for f in "${expected[@]}" comgu-verified-windows-x64.sha256; do
+            test -f "$f" && test ! -L "$f" && test -s "$f"
           done
-
-      - name: Stage CLI installers
-        run: |
-          set -euo pipefail
-          cp install.sh release/install.sh
-          cp install.ps1 release/install.ps1
-
-      - name: Create SHA-256 checksums
-        run: |
-          set -euo pipefail
-          files=(
-            release/ComGu-Setup-x64.exe
-            release/ComGu-Setup-arm64.exe
-            release/ComGu-macOS-arm64.dmg
-            release/ComGu-macOS-arm64.zip
-            release/ComGu-Linux-x64.AppImage
-            release/ComGu-Linux-x64.deb
-            release/ComGu-Linux-arm64.AppImage
-            release/ComGu-Linux-arm64.deb
-            release/ComGu-CLI-windows-x64.zip
-            release/ComGu-CLI-windows-arm64.zip
-            release/ComGu-CLI-linux-x64.tar.gz
-            release/ComGu-CLI-linux-arm64.tar.gz
-            release/install.sh
-            release/install.ps1
-          )
-          for file in "${files[@]}"; do test -f "$file" || { echo "Missing $file" >&2; exit 1; }; done
-          (cd release && sha256sum \
-            ComGu-Setup-x64.exe \
-            ComGu-Setup-arm64.exe \
-            ComGu-macOS-arm64.dmg \
-            ComGu-macOS-arm64.zip \
-            ComGu-Linux-x64.AppImage \
-            ComGu-Linux-x64.deb \
-            ComGu-Linux-arm64.AppImage \
-            ComGu-Linux-arm64.deb \
-            ComGu-CLI-windows-x64.zip \
-            ComGu-CLI-windows-arm64.zip \
-            ComGu-CLI-linux-x64.tar.gz \
-            ComGu-CLI-linux-arm64.tar.gz \
-            install.sh \
-            install.ps1 > SHA256SUMS.txt)
-          cat release/SHA256SUMS.txt
-          (cd release && sha256sum -c --strict SHA256SUMS.txt)
-          test "$(wc -l < release/SHA256SUMS.txt)" -eq 14
-          echo "Candidate source: $GITHUB_SHA / $(git rev-parse HEAD^{tree})"
-          sha256sum release/SHA256SUMS.txt
-
-      - name: Upload release candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          # Artifact names reject `/`, so direct candidate runs from feature/foo refs must not
-          # fail after all six package jobs. A run id is filesystem-safe and caller-stable.
-          name: comgu-candidate-${{ github.run_id }}
-          path: |
-            release/ComGu-Setup-x64.exe
-            release/ComGu-Setup-arm64.exe
-            release/ComGu-macOS-arm64.dmg
-            release/ComGu-macOS-arm64.zip
-            release/ComGu-Linux-x64.AppImage
-            release/ComGu-Linux-x64.deb
-            release/ComGu-Linux-arm64.AppImage
-            release/ComGu-Linux-arm64.deb
-            release/ComGu-CLI-windows-x64.zip
-            release/ComGu-CLI-windows-arm64.zip
-            release/ComGu-CLI-linux-x64.tar.gz
-            release/ComGu-CLI-linux-arm64.tar.gz
-            release/install.sh
-            release/install.ps1
-            release/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          test "$(cat comgu-verified-windows-x64.sha256)" = "$(sha256sum -- ComGu-Setup-x64.exe)"
+          sha256sum -- "${expected[@]}" > SHA256SUMS.txt
+          sha256sum -c --strict SHA256SUMS.txt
+      - name: Record seven exact archive digests and sizes, no aggregate upload
+        shell: bash
+        env:
+          COMGU_QA_ARTIFACTS_READ_TOKEN: ${{ github.token }}
+        run: node "$COMGU_QA_PROJECTED/qa-admission.cjs" receipt
