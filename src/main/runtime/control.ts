@@ -7,6 +7,7 @@ import path from 'node:path';
 const AUTH_FILE = 'control.auth';
 const OWNERSHIP_OWNER_FILE = '.comgu-control.owner';
 const OWNERSHIP_RECOVERY_FILE = '.comgu-control.recovery';
+const CONTROL_IO_TIMEOUT_MS = 2_000;
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const CONTROL_METHODS = new Set(['status', 'connect', 'disconnect', 'shutdown', 'reload']);
 
@@ -406,12 +407,26 @@ export function createRuntimeControlServer(options: {
   let ownedEndpointIdentity: { dev: number; ino: number } | null = null;
   let releaseOwnershipGate: (() => Promise<void>) | null = null;
 
-  const close = async (): Promise<void> => {
+  const reading = new Set<net.Socket>();
+  const pending = new Set<Promise<void>>();
+  // Order ownership acquisition and release even when callers overlap or startup fails.
+  let lifecycle = Promise.resolve();
+  const enqueue = (operation: () => Promise<void>): Promise<void> => {
+    const result = lifecycle.then(operation);
+    lifecycle = result.catch(() => {});
+    return result;
+  };
+
+  const drain = async (): Promise<void> => {
     try {
       const current = server;
       server = null;
       if (current) {
-        await new Promise<void>((resolve) => current.close(() => resolve())).catch(() => {});
+        const closed = new Promise<void>((resolve) => current.close(() => resolve()));
+        for (const socket of reading) socket.destroy();
+        await closed;
+        // A disconnected client may have left a mutation running against this profile.
+        await Promise.allSettled(pending);
       }
       if (started && platform !== 'win32' && ownedEndpointIdentity) {
         const identity = await fs.stat(endpoint).then(
@@ -434,33 +449,47 @@ export function createRuntimeControlServer(options: {
   return {
     endpoint,
     authPath,
-    async start() {
+    start: () => enqueue(async () => {
       if (started) return;
       let acquiredOwnership: (() => Promise<void>) | null = await acquireRuntimeControlOwnershipGate(options.profileDir);
       try {
         const token = await ensureToken(authPath);
         const candidate = net.createServer((socket) => {
+          // Unix listen precedes chmod/stat. Only a fully published owner can dispatch.
+          if (server !== candidate) {
+            socket.destroy();
+            return;
+          }
           let bytes = 0;
           let body = '';
-          let handled = false;
+          reading.add(socket);
+          socket.once('close', () => reading.delete(socket));
+          socket.on('error', () => socket.destroy());
+          socket.setTimeout(CONTROL_IO_TIMEOUT_MS, () => socket.destroy());
           const respond = (reply: unknown): void => {
-            if (handled) return;
-            handled = true;
-            socket.end(`${JSON.stringify(reply)}\n`);
+            if (socket.destroyed || socket.writableEnded) return;
+            const message = JSON.stringify(reply);
+            socket.setTimeout(CONTROL_IO_TIMEOUT_MS);
+            socket.end(`${message}\n`, () => socket.destroy());
           };
           socket.setEncoding('utf8');
           socket.on('data', (chunk: string) => {
-            if (handled) return;
+            if (socket.destroyed || !reading.has(socket)) return;
             bytes += Buffer.byteLength(chunk, 'utf8');
             if (bytes > MAX_MESSAGE_BYTES) {
+              reading.delete(socket);
               respond({ ok: false, error: 'Control request is too large' });
               return;
             }
             body += chunk;
             const newline = body.indexOf('\n');
             if (newline === -1) return;
+            // Claim the single frame before awaiting any handler. Later chunks cannot
+            // replay the first line or replace its result with a framing error.
+            reading.delete(socket);
+            socket.setTimeout(0);
             const row = body.slice(0, newline);
-            void (async () => {
+            const operation = (async () => {
               try {
                 const request = JSON.parse(row) as Record<string, unknown>;
                 if (request['token'] !== token) throw new Error('Local control authentication failed');
@@ -490,6 +519,8 @@ export function createRuntimeControlServer(options: {
                 respond({ ok: false, error: safeControlError(error) });
               }
             })();
+            pending.add(operation);
+            void operation.finally(() => pending.delete(operation));
           });
         });
 
@@ -528,8 +559,8 @@ export function createRuntimeControlServer(options: {
       } finally {
         await acquiredOwnership?.();
       }
-    },
-    close
+    }),
+    close: () => enqueue(drain)
   };
 }
 
@@ -553,7 +584,10 @@ export async function sendRuntimeControlRequest(
       else resolve(value);
     };
     socket.setEncoding('utf8');
-    socket.setTimeout(2_000, () => finish(new Error('ComGu runtime control timed out')));
+    socket.setTimeout(CONTROL_IO_TIMEOUT_MS, () => finish(new Error('ComGu runtime control timed out')));
+    socket.once('close', () => {
+      if (!settled) finish(new Error('ComGu runtime control closed before a complete reply'));
+    });
     socket.once('error', () => finish(new Error('No ComGu runtime owns this profile')));
     socket.once('connect', () => {
       socket.write(`${JSON.stringify({ token, method })}\n`);

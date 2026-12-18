@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import net from 'node:net';
 import { promises as fs } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -20,6 +22,154 @@ afterEach(async () => {
 });
 
 describe('runtime local control channel', () => {
+  it('dispatches a fragmented request once even when more bytes arrive during reload', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const reload = vi.fn(() => blocked);
+    const server = createRuntimeControlServer({
+      profileDir: dir,
+      handlers: { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload }
+    });
+    await server.start();
+    const client = net.createConnection(server.endpoint);
+    try {
+      await once(client, 'connect');
+      const token = (await fs.readFile(server.authPath, 'utf8')).trim();
+      client.write(JSON.stringify({ token, method: 'reload' }));
+      await sendRuntimeControlRequest(dir, 'status');
+      expect(reload).not.toHaveBeenCalled();
+      client.write('\n');
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+      client.write(' ');
+      await sendRuntimeControlRequest(dir, 'status');
+      let reply = '';
+      client.setEncoding('utf8');
+      client.on('data', (chunk) => { reply += chunk; });
+      const ended = once(client, 'end');
+      release();
+      await ended;
+      expect(JSON.parse(reply)).toEqual({ ok: true, data: null });
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      client.destroy();
+      await server.close();
+    }
+  });
+
+  it('retires partial requests during close and lets the next owner reuse the profile', async () => {
+    const handlers = { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload: vi.fn() };
+    const server = createRuntimeControlServer({ profileDir: dir, handlers });
+    await server.start();
+    const client = net.createConnection(server.endpoint);
+    await once(client, 'connect');
+    client.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ECONNRESET') throw error;
+    });
+    client.write('{');
+    await sendRuntimeControlRequest(dir, 'status');
+    const closing = server.close();
+    try {
+      await vi.waitFor(() => expect(client.destroyed).toBe(true));
+    } finally {
+      client.destroy();
+      await closing;
+    }
+    const next = createRuntimeControlServer({ profileDir: dir, handlers });
+    await next.start();
+    try {
+      expect(await sendRuntimeControlRequest(dir, 'status')).toBe(true);
+    } finally {
+      await next.close();
+    }
+  });
+
+  it('holds ownership through concurrent closes after the caller disconnects mid-reload', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const reload = vi.fn(() => blocked);
+    const server = createRuntimeControlServer({
+      profileDir: dir,
+      handlers: { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload }
+    });
+    await server.start();
+    const client = net.createConnection(server.endpoint);
+    try {
+      await once(client, 'connect');
+      const token = (await fs.readFile(server.authPath, 'utf8')).trim();
+      client.write(JSON.stringify({ token, method: 'reload' }) + '\n');
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce());
+      client.destroy();
+      await sendRuntimeControlRequest(dir, 'status');
+      const first = server.close();
+      const second = server.close();
+      try {
+        await expect(acquireRuntimeControlOwnershipGate(dir, 100)).rejects.toThrow(/already has an owner/i);
+      } finally {
+        release();
+        await Promise.all([first, second]);
+      }
+      const relinquish = await acquireRuntimeControlOwnershipGate(dir);
+      await relinquish();
+    } finally {
+      release();
+      client.destroy();
+      await server.close();
+    }
+  });
+
+  it('rejects an incomplete reply when the owner closes the connection', async () => {
+    await fs.writeFile(`${dir}/control.auth`, 'a'.repeat(64), { mode: 0o600 });
+    const peer = net.createServer((socket) => socket.once('data', () => socket.end('{')));
+    peer.listen(runtimeControlEndpoint(dir));
+    await once(peer, 'listening');
+    try {
+      await expect(sendRuntimeControlRequest(dir, 'status')).rejects.toThrow(/closed before/i);
+    } finally {
+      peer.close();
+    }
+  }, 5_000);
+
+  it('honors close issued while ownership is being acquired', async () => {
+    const handlers = { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload: vi.fn() };
+    const server = createRuntimeControlServer({ profileDir: dir, handlers });
+    try {
+      await Promise.all([server.start(), server.close()]);
+      const release = await acquireRuntimeControlOwnershipGate(dir);
+      await release();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.runIf(process.platform !== 'win32')('rejects requests until socket permissions are ready', async () => {
+    const reload = vi.fn();
+    const server = createRuntimeControlServer({
+      profileDir: dir,
+      handlers: { status: () => true, connect: vi.fn(), disconnect: vi.fn(), shutdown: vi.fn(), reload }
+    });
+    const chmod = fs.chmod;
+    const permissions = vi.spyOn(fs, 'chmod').mockImplementation(async (file, mode) => {
+      if (file !== server.endpoint) return chmod(file, mode);
+      await sendRuntimeControlRequest(dir, 'reload').catch(() => undefined);
+      throw new Error('socket permissions failed');
+    });
+    try {
+      await expect(server.start()).rejects.toThrow('socket permissions failed');
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      permissions.mockRestore();
+      await server.close();
+    }
+    await server.start();
+    try {
+      await sendRuntimeControlRequest(dir, 'reload');
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      await server.close();
+    }
+  });
+
   it('treats the same Linux pid and start ticks from a different boot as stale ownership', async () => {
     const ownerPid = 4201;
     const ownerIdentity = 'linux:BOOT-A:7350';
