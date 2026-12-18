@@ -1,4 +1,4 @@
-name: ComGu 4.1.6 native qualification (NOT A RELEASE)
+name: ComGu 4.1.6 Windows x64 qualification recovery (NOT A RELEASE)
 
 # QA-only projection of release.yml; never tag with this overlay.
 on:
@@ -20,7 +20,7 @@ env:
   COMGU_TEST_LOCAL_FETCH: '1'
   COMGU_V416_BUILD_SHA: '0d6fc023df3cb973f739d7a68f4aac87913691f4'
   COMGU_V416_PRODUCT_TREE: '96f336790b001e11a375f81c495b63c689f20465'
-  COMGU_V416_QA_TREE: 'ed444193a410e4065aded98c01ebe00e0990dc34'
+  COMGU_V416_QA_TREE: '73953d4ccd7e7cd377593ff6e17d3e5a4fb90101'
 
 jobs:
   admit:
@@ -32,12 +32,12 @@ jobs:
       toJSON(github.event.sender.id) == '160036858' &&
       github.event_name == 'push' && github.run_attempt == '1' &&
       github.ref == 'refs/heads/candidate/comgu-v416-reliability-qa' &&
-      github.event.before == '0d6fc023df3cb973f739d7a68f4aac87913691f4' &&
+      github.event.before == '97287bcf215974fb7c6439775f7cb0a89799a6c5' &&
       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
       github.event.commits[0].id == github.sha && !github.event.commits[1] &&
       toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
       toJSON(github.event.deleted) == 'false' &&
-      endsWith(github.event.head_commit.message, '[stage-full-comgu-4.1.6-reliability-once]')
+      endsWith(github.event.head_commit.message, '[stage-win-x64-comgu-4.1.6-recovery-once]')
     name: Prove exact product/QA and current baseline, no packaging
     runs-on: ubuntu-24.04
     timeout-minutes: 6
@@ -72,7 +72,9 @@ jobs:
           [[ "$COMGU_V416_PRODUCT_TREE" =~ ^[a-f0-9]{40}$ ]]
           [[ "$COMGU_V416_QA_TREE" =~ ^[a-f0-9]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$COMGU_V416_BUILD_SHA"
+          test "$(git show -s --format=%P HEAD)" = 97287bcf215974fb7c6439775f7cb0a89799a6c5
+           test "$(git show -s --format=%P 97287bcf215974fb7c6439775f7cb0a89799a6c5)" = "$COMGU_V416_BUILD_SHA"
+           test "$(git diff --name-only 97287bcf215974fb7c6439775f7cb0a89799a6c5 "$GITHUB_SHA")" = "$(printf "%s\n%s" .ci/comgu-v416/qa-admission.cjs .github/workflows/release.yml)"
           test "$(git rev-parse "$COMGU_V416_BUILD_SHA^{tree}")" = "$COMGU_V416_PRODUCT_TREE"
           test "$(git rev-parse "$GITHUB_SHA:.ci/comgu-v416")" = "$COMGU_V416_QA_TREE"
           test "$(git rev-parse 'refs/tags/v4.1.5^{commit}')" = 2110f517d8f0e5486886dc1f3023466ab8fedb58
@@ -124,7 +126,7 @@ jobs:
 
   package:
     needs: admit
-    name: Package ${{ matrix.name }}
+    name: Package Windows x64
     strategy:
       fail-fast: false
       matrix:
@@ -136,33 +138,6 @@ jobs:
             script: dist:x64
             artifact: package-windows-x64
             files: release/ComGu-Setup-x64.exe
-          - name: macOS arm64
-            platform: darwin
-            arch: arm64
-            runner: macos-15
-            script: dist:mac:arm64
-            artifact: package-macos-arm64
-            files: |
-              release/ComGu-macOS-arm64.dmg
-              release/ComGu-macOS-arm64.zip
-          - name: Linux x64
-            platform: linux
-            arch: x64
-            runner: ubuntu-24.04
-            script: dist:linux:x64
-            artifact: package-linux-x64
-            files: |
-              release/ComGu-Linux-x64.AppImage
-              release/ComGu-Linux-x64.deb
-          - name: Linux arm64
-            platform: linux
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            script: dist:linux:arm64
-            artifact: package-linux-arm64
-            files: |
-              release/ComGu-Linux-arm64.AppImage
-              release/ComGu-Linux-arm64.deb
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -202,14 +177,131 @@ jobs:
           node -e 'const r=require("node:fs").readFileSync(process.argv[1],"utf8");const d=JSON.parse(r);if(d.numPassedTests!==5||d.numFailedTests!==0||d.success!==true)throw Error("Expected all five vetted lifecycle assertions");console.log("Positive corrected lifecycle receipt: 5/5")' "$native_report"
       - name: Prove native runner target
         run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
-      - name: Package
-        run: npm run ${{ matrix.script }}
-      - name: Record built Windows installer SHA-256
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: runner.os == 'Windows'
-        id: built_windows
+        with:
+          go-version: '1.27.5'
+          cache: false
+          check-latest: false
+      - name: Preflight the exact native Windows Go compiler before full QA
+        if: runner.os == 'Windows'
+        id: localapi_go
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+              ![IO.Path]::IsPathFullyQualified($env:RUNNER_TOOL_CACHE)) { throw 'Expected the standard hosted Windows x64 tool cache' }
+          $expected = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TOOL_CACHE 'go\1.27.5\x64\bin\go.exe'))
+          $selected = Get-Command -All -Name go.exe -CommandType Application | Select-Object -First 1
+          if (!$selected -or ![IO.Path]::IsPathFullyQualified($selected.Path) -or
+              [IO.Path]::GetFullPath($selected.Path) -ine $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) {
+            throw 'The first Go executable is not the exact official 1.27.5 x64 cache binary'
+          }
+          $version = & $expected version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'go version go1.27.5 windows/amd64') {
+            throw 'Go version or native architecture differed from the required pin'
+          }
+          "executable=$expected" >> $env:GITHUB_OUTPUT
+      - name: Build Windows x64 from the authenticated, offline Go module cache
+        if: runner.os == 'Windows'
+        id: built_windows
+        shell: pwsh
+        env:
+          COMGU_LOCALAPI_GO: ${{ steps.localapi_go.outputs.executable }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $tool = $env:COMGU_LOCALAPI_GO
+          if (![IO.Path]::IsPathFullyQualified($tool) -or !(Test-Path -LiteralPath $tool -PathType Leaf)) {
+            throw 'The verified absolute Go executable is unavailable'
+          }
+          $module = Join-Path (Get-Location).Path 'packages/tailscale-localapi'
+          $scratch = Join-Path $env:RUNNER_TEMP 'comgu-zrok-localapi-go'
+          if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP) -or (Test-Path -LiteralPath $scratch) -or
+              (Get-Item -LiteralPath $env:RUNNER_TEMP).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw 'The disposable Go scratch path is not fresh and local'
+          }
+          $env:GOCACHE = Join-Path $scratch 'build'
+          $env:GOMODCACHE = Join-Path $scratch 'modules'
+          $download = Join-Path $scratch 'download'
+          foreach ($dir in @($env:GOCACHE, $env:GOMODCACHE, $download)) {
+            $null = [IO.Directory]::CreateDirectory($dir)
+          }
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          $env:GOWORK = 'off'
+          $env:GOFLAGS = ''
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $env:GOAMD64 = 'v1'
+          $env:GOARM64 = 'v8.0'
+          $env:GOEXPERIMENT = ''
+          $env:GOPRIVATE = ''
+          $env:GONOPROXY = 'none'
+          $env:GONOSUMDB = 'none'
+          $env:GOVCS = '*:off'
+          $env:GOAUTH = 'off'
+          $env:GOINSECURE = ''
+          $env:GOPROXY = 'https://proxy.golang.org'
+          $env:GOSUMDB = 'sum.golang.org'
+          function Assert-LocalAPILocks {
+            if ((Get-FileHash -LiteralPath (Join-Path $module 'go.mod') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e3768d0b75bb63c5c7d438775c898fa6cc9debe7a3e20b291f437b5704f29c6a' -or
+                (Get-FileHash -LiteralPath (Join-Path $module 'go.sum') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a34e538f77c86ca91fa757189c3a86fd3e742deb30561de538dc39f0184f0d71') {
+              throw 'The exact v4.1.3 LocalAPI locks changed'
+            }
+          }
+          Assert-LocalAPILocks
+          $rows = @(Get-Content -LiteralPath (Join-Path $module 'go.sum') -Encoding utf8)
+          $pins = [Collections.Generic.Dictionary[string,hashtable]]::new([StringComparer]::Ordinal)
+          if ($rows.Count -ne 172) { throw 'Unexpected exact Go lock inventory' }
+          foreach ($row in $rows) {
+            if ($row -cnotmatch '^([A-Za-z0-9][A-Za-z0-9._/-]*) (v[0-9][A-Za-z0-9.+-]*)(/go[.]mod)? (h1:[A-Za-z0-9+/]{43}=)$') {
+              throw 'Malformed Go module lock row'
+            }
+            $key = $Matches[1] + '@' + $Matches[2]
+            $kind = if ($Matches[3]) { 'GoModSum' } else { 'Sum' }
+            if (!$pins.ContainsKey($key)) { $pins.Add($key, @{}) }
+            if ($pins[$key].ContainsKey($kind)) { throw 'Duplicate Go module lock digest' }
+            $pins[$key].Add($kind, $Matches[4])
+          }
+          if ($pins.Count -ne 86 -or @($pins.Values | Where-Object { $_.Count -ne 2 }).Count) {
+            throw 'Incomplete Go module checksum pairs'
+          }
+          $specs = @($pins.Keys | Sort-Object -CaseSensitive)
+          Push-Location -LiteralPath $download
+          try {
+            $framed = & $tool mod download -json @specs 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'The pinned Go module download failed' }
+          } finally { Pop-Location }
+          $bounded = $framed -join [Environment]::NewLine
+          if ($bounded.Length -lt 100 -or $bounded.Length -gt 1MB) { throw 'Unexpected Go checksum receipt size' }
+          $objects = @(('[' + ($bounded -replace '(?m)^}\r?\n{', '},{') + ']') | ConvertFrom-Json -AsHashtable)
+          if ($objects.Count -ne $pins.Count) { throw 'Go checksum receipt count differs' }
+          $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($item in $objects) {
+            $key = [string]$item.Path + '@' + [string]$item.Version
+            if (!$seen.Add($key) -or !$pins.ContainsKey($key) -or $item.Contains('Error') -or
+                $item.Sum -cne $pins[$key].Sum -or $item.GoModSum -cne $pins[$key].GoModSum) {
+              throw 'A downloaded Go module does not match the exact checked-in lock'
+            }
+          }
+          $env:GOPROXY = 'off'
+          $env:GOSUMDB = 'off'
+          Push-Location -LiteralPath $module
+          try {
+            $answer = & $tool mod verify 2>$null
+            if ($LASTEXITCODE -ne 0 -or ($answer -join [Environment]::NewLine).Trim() -cne 'all modules verified') {
+              throw 'Authenticated offline Go module integrity check failed'
+            }
+          } finally { Pop-Location }
+          Assert-LocalAPILocks
+          Write-Output 'LocalAPI: verified 86 Go modules / 172 locked digests; offline Go build enabled'
+          npm run dist:x64
+          if ($LASTEXITCODE -ne 0) { throw 'Windows x64 packaging failed' }
+          Assert-LocalAPILocks
           $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$hash" >> $env:GITHUB_OUTPUT
       - name: Smoke packaged runtime natively
@@ -262,138 +354,6 @@ jobs:
           "receipt=$receipt" >> $env:GITHUB_OUTPUT
           Write-Host 'Same-installer native Windows lifecycle, retained profile and exact Stable rollback passed (no live provider)'
 
-      - name: Audit packaged macOS bundle metadata and Mach-O payloads
-        if: matrix.platform == 'darwin'
-        run: node scripts/smoke-macos-bundle.mjs ${{ matrix.arch }}
-
-      - name: Verify generated macOS archives
-        if: matrix.platform == 'darwin'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dmg="$PWD/release/ComGu-macOS-${{ matrix.arch }}.dmg"
-          zip="$PWD/release/ComGu-macOS-${{ matrix.arch }}.zip"
-          test -f "$dmg"
-          test -f "$zip"
-          hdiutil verify "$dmg"
-          # ZIP containers cannot be code-signed, but DMGs can. v2.0.2 explicitly promises a
-          # publisher-unsigned Mac distribution, so reject a signed outer disk image as well as
-          # the .app. Fail closed if codesign itself errors for any reason other than the expected
-          # unsigned-object result.
-          set +e
-          codesign --display --verbose=4 "$dmg" >dmg-codesign.log 2>&1
-          dmg_codesign_status=$?
-          set -e
-          if [ "$dmg_codesign_status" -eq 0 ]; then
-            cat dmg-codesign.log
-            echo "macOS DMG unexpectedly has a code signature; release metadata says publisher-unsigned" >&2
-            exit 1
-          fi
-          if [ "$dmg_codesign_status" -ne 1 ] || ! grep -Eqi 'code object is not signed( at all)?' dmg-codesign.log; then
-            cat dmg-codesign.log
-            echo "Could not prove the macOS DMG is unsigned (codesign status $dmg_codesign_status)" >&2
-            exit 1
-          fi
-          unzip -tq "$zip"
-          mount_dir="$(mktemp -d)"
-          zip_dir="$(mktemp -d)"
-          cleanup() {
-            hdiutil detach "$mount_dir" -quiet >/dev/null 2>&1 || true
-            rmdir "$mount_dir" >/dev/null 2>&1 || true
-            rm -rf "$zip_dir"
-          }
-          trap cleanup EXIT
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg" >/dev/null
-          test -d "$mount_dir/ComGu.app"
-          test -L "$mount_dir/Applications"
-          test "$(readlink "$mount_dir/Applications")" = /Applications
-          test -x "$mount_dir/ComGu.app/Contents/MacOS/ComGu"
-          test -f "$mount_dir/ComGu.app/Contents/Info.plist"
-          node scripts/smoke-macos-bundle.mjs '${{ matrix.arch }}' "$mount_dir/ComGu.app"
-          # ditto is the macOS-native ZIP extractor and preserves executable modes/metadata.
-          ditto -x -k "$zip" "$zip_dir"
-          test -d "$zip_dir/ComGu.app"
-          test -x "$zip_dir/ComGu.app/Contents/MacOS/ComGu"
-          test -f "$zip_dir/ComGu.app/Contents/Info.plist"
-          node scripts/smoke-macos-bundle.mjs '${{ matrix.arch }}' "$zip_dir/ComGu.app"
-
-      - name: Launch packaged macOS app normally
-        if: matrix.platform == 'darwin'
-        run: node scripts/smoke-macos-gui.mjs ${{ matrix.arch }}
-
-      - name: Install generated DEB on target distro
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          deb="$PWD/release/ComGu-Linux-${{ matrix.arch }}.deb"
-          test -f "$deb"
-          echo "Generated control metadata:"
-          dpkg-deb --field "$deb" Package Version Architecture Depends
-          test "$(dpkg-deb --field "$deb" Package)" = comgu
-          test "$(dpkg-deb --field "$deb" Version)" = "$(node -p "require('./package.json').version")"
-          expected_deb_arch=arm64
-          if [ '${{ matrix.arch }}' = x64 ]; then expected_deb_arch=amd64; fi
-          test "$(dpkg-deb --field "$deb" Architecture)" = "$expected_deb_arch"
-          depends="$(dpkg-deb --field "$deb" Depends)"
-          printf '%s\n' "$depends" | grep -Eq 'libgtk-3-0[[:space:]]*\|[[:space:]]*libgtk-3-0t64|libgtk-3-0t64[[:space:]]*\|[[:space:]]*libgtk-3-0'
-          printf '%s\n' "$depends" | grep -Eq 'libatspi2\.0-0[[:space:]]*\|[[:space:]]*libatspi2\.0-0t64|libatspi2\.0-0t64[[:space:]]*\|[[:space:]]*libatspi2\.0-0'
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "$deb"
-          sudo apt-get install -y --no-install-recommends xvfb xauth
-          dpkg-query -W -f='${Status}\n' comgu | grep -Fxq 'install ok installed'
-          desktop=/usr/share/applications/com.comgu.app.desktop
-          test -f "$desktop"
-          grep -Fxq 'Name=ComGu' "$desktop"
-          grep -Fxq 'Icon=comgu' "$desktop"
-          grep -Fxq 'StartupWMClass=com.comgu.app' "$desktop"
-          # electron-builder's DEB postinstall registers /usr/bin through update-alternatives.
-          # Prove package integration is present, then anchor the full runtime smoke at the
-          # package-owned resolved binary rather than assuming an /opt product-directory spelling.
-          test -L /usr/bin/comgu
-          ELECTRON_RUN_AS_NODE=1 /usr/bin/comgu -e "if(process.platform!=='linux'||process.arch!=='${{ matrix.arch }}')process.exit(9); console.log('deb-runtime-ok')" | grep -Fxq 'deb-runtime-ok'
-          installed_executable="$(readlink -f /usr/bin/comgu)"
-          test -x "$installed_executable"
-          dpkg-query -S "$installed_executable" | grep -Eq '^comgu:'
-          node scripts/smoke-packaged-runtime.mjs --platform linux --arch '${{ matrix.arch }}' --root "$(dirname "$installed_executable")"
-
-      - name: Launch installed DEB normally under Xvfb
-        if: matrix.platform == 'linux'
-        run: node scripts/smoke-linux-gui.mjs --label deb --executable /usr/bin/comgu
-
-      - name: Execute generated static-runtime AppImage
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          appimage="$PWD/release/ComGu-Linux-${{ matrix.arch }}.AppImage"
-          test -x "$appimage"
-          # Exercise the actual static-runtime artifact through Chromium/Electron startup and
-          # require renderer-state proof rather than accepting a process that merely hangs.
-          # Do not use Electron's Node mode through AppRun here: when user namespaces are blocked,
-          # the 1.0.3 launcher can prepend --no-sandbox, which Node mode rejects as a bad option.
-          # The unpacked native-runtime probe above already validates every native dependency.
-          # First launch with the runner's real namespace/tool environment. Then force the
-          # launcher's namespace probe to fail in a second, independently isolated profile so CI
-          # covers both the ordinary host decision and the documented --no-sandbox fallback.
-          fake_bin="$(mktemp -d)"
-          normal_smoke_root="$(mktemp -d)"
-          fallback_smoke_root="$(mktemp -d)"
-          cleanup() {
-            rm -rf "$fake_bin" "$normal_smoke_root" "$fallback_smoke_root"
-          }
-          trap cleanup EXIT
-          printf '#!/bin/sh\nexit 1\n' > "$fake_bin/unshare"
-          chmod +x "$fake_bin/unshare"
-          run_appimage_smoke() {
-            label="$1"
-            smoke_root="$2"
-            launch_path="$3"
-            node scripts/smoke-linux-gui.mjs --label "$label" --executable "$appimage" --path "$launch_path" --smoke-root "$smoke_root"
-          }
-          run_appimage_smoke normal "$normal_smoke_root" "$PATH"
-          run_appimage_smoke forced-fallback "$fallback_smoke_root" "$fake_bin:$PATH"
-
       - name: Enforce authorized desktop byte cap
         id: desktop_budget
         if: success() && (runner.os != 'Windows' || steps.installed_windows.outcome == 'success')
@@ -421,112 +381,3 @@ jobs:
           retention-days: 1
           compression-level: 0
           overwrite: false
-
-  cli-package:
-    needs: admit
-    name: Package CLI ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            platform: win32
-            arch: x64
-            runner: windows-2025
-            file: release/ComGu-CLI-windows-x64.zip
-            artifact: cli-package-windows-x64
-          - name: Linux x64
-            platform: linux
-            arch: x64
-            runner: ubuntu-24.04
-            file: release/ComGu-CLI-linux-x64.tar.gz
-            artifact: cli-package-linux-x64
-          - name: Linux arm64
-            platform: linux
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            file: release/ComGu-CLI-linux-arm64.tar.gz
-            artifact: cli-package-linux-arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - *checkout
-      - *node
-      - *projection
-      - name: Install locked dependencies
-        run: npm ci
-      - name: Verify CLI packaging contract
-        run: node node_modules/vitest/vitest.mjs run test/packaging-cli.test.ts test/runtime-dependencies.test.ts test/windows-cli-clipboard.test.ts
-      - name: Prove native runner target
-        run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
-      - name: Build CLI artifact
-        run: node scripts/build-cli.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
-      - name: Smoke CLI owner and installer channels
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/smoke-cli.mjs --dir .cli-build/${{ matrix.platform }}-${{ matrix.arch }}/ComGu-CLI
-          node scripts/smoke-cli-installer-channel.mjs --artifact ${{ matrix.file }}
-      - name: Enforce authorized CLI upload byte cap
-        id: cli_budget
-        env:
-          COMGU_QA_UPLOAD_PATHS: ${{ matrix.file }}
-        shell: bash
-        run: node "$COMGU_QA_PROJECTED/package-budget.mjs" '${{ matrix.artifact }}'
-      - name: Re-check recorded original and unique current run before artifact staging
-        shell: bash
-        env:
-          COMGU_QA_OBSERVE_READ_TOKEN: ${{ github.token }}
-          COMGU_QA_RELEASE_SLOT: ${{ matrix.artifact }}
-        run: *admission
-      - name: Stage qualified CLI package for one day, not a release
-        if: success() && steps.cli_budget.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.file }}
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: false
-
-  assemble:
-    needs: [admit, package, cli-package]
-    name: Assemble release candidate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - *checkout
-      - *gate_node
-      - *projection
-      - name: Download same-run desktop packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: package-*
-          path: release
-          merge-multiple: true
-      - name: Download same-run CLI packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: cli-package-*
-          path: release
-          merge-multiple: true
-      - name: Verify exact filenames and the native-tested Windows installer, then compute manifest
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp install.sh install.ps1 release/
-          cd release
-          expected=(ComGu-Setup-x64.exe ComGu-macOS-arm64.dmg ComGu-macOS-arm64.zip ComGu-Linux-x64.AppImage ComGu-Linux-x64.deb ComGu-Linux-arm64.AppImage ComGu-Linux-arm64.deb ComGu-CLI-windows-x64.zip ComGu-CLI-linux-x64.tar.gz ComGu-CLI-linux-arm64.tar.gz install.sh install.ps1)
-          test "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 13
-          for f in "${expected[@]}" comgu-verified-windows-x64.sha256; do
-            test -f "$f" && test ! -L "$f" && test -s "$f"
-          done
-          test "$(cat comgu-verified-windows-x64.sha256)" = "$(sha256sum -- ComGu-Setup-x64.exe)"
-          sha256sum -- "${expected[@]}" > SHA256SUMS.txt
-          sha256sum -c --strict SHA256SUMS.txt
-      - name: Record seven exact archive digests and sizes, no aggregate upload
-        shell: bash
-        env:
-          COMGU_QA_ARTIFACTS_READ_TOKEN: ${{ github.token }}
-        run: node "$COMGU_QA_PROJECTED/qa-admission.cjs" receipt

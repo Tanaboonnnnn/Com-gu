@@ -6,13 +6,14 @@ const {execFileSync} = require('node:child_process');
 const repo = 'Tanaboonnnnn/Com-gu', repoId = 1350683466;
 const branch = 'candidate/comgu-v416-reliability-qa';
 const workflow = '.github/workflows/release.yml';
+const originalRun = '50220704030', originalHead = '97287bcf215974fb7c6439775f7cb0a89799a6c5';
 const paths = new Set([workflow,workflow+'@'+branch,workflow+'@refs/heads/'+branch]);
 const caps = {'package-windows-x64':175000000,'package-linux-x64':350000000,'package-linux-arm64':330000000,'package-macos-arm64':360000000,'cli-package-windows-x64':62000000,'cli-package-linux-x64':62000000,'cli-package-linux-arm64':62000000};
 const allowed = ['ComGu-Setup-x64.exe','ComGu-macOS-arm64.dmg','ComGu-macOS-arm64.zip','ComGu-Linux-x64.AppImage','ComGu-Linux-x64.deb','ComGu-Linux-arm64.AppImage','ComGu-Linux-arm64.deb','ComGu-CLI-windows-x64.zip','ComGu-CLI-linux-x64.tar.gz','ComGu-CLI-linux-arm64.tar.gz','install.sh','install.ps1'];
 const fullHex = /^[a-f0-9]{40}$/;
 const digits = /^[1-9][0-9]{0,17}$/;
 const fileHash = /^sha256:[a-f0-9]{64}$/;
-const marker = '[stage-full-comgu-4.1.6-reliability-once]';
+const marker = '[stage-win-x64-comgu-4.1.6-recovery-once]';
 const date = (v)=> Date.parse(v);
 const git = (...a)=>execFileSync('git',a,{encoding:'utf8',maxBuffer:65536}).trim();
 const qaJobSlots = Object.freeze({
@@ -39,7 +40,7 @@ function expectedJob(mode, env) {
   const row = mode === 'staging' && Object.hasOwn(qaJobSlots, slot) ? qaJobSlots[slot] :
     mode === 'receipt' ? ['assemble', 'Assemble release candidate'] :
     mode === 'preflight' ? ['admit', 'Prove exact product/QA and current baseline, no packaging'] : null;
-  need(row && env.GITHUB_JOB === row[0], 'expected-job-scope');
+  need((mode === 'preflight' || (mode === 'staging' && slot === 'package-windows-x64')) && row && env.GITHUB_JOB === row[0], 'expected-job-scope');
   return { name: row[1], step: mode === 'staging' ? stageStep : mode === 'preflight' ? preflightStep : receiptStep };
 }
 function validateRunIdentity(r, id, sha) {
@@ -112,6 +113,44 @@ function validateArtifacts(all, id, sha, now) {
   }
   assert.ok(total <= 1401000000); return total;
 }
+async function validateOriginal(api) {
+  const [run, jobs, list]=await Promise.all([api('/actions/runs/'+originalRun),
+    api('/actions/runs/'+originalRun+'/attempts/1/jobs?per_page=100'),
+    api('/actions/runs/'+originalRun+'/artifacts?per_page=100')]);
+  validateRunIdentity(run,originalRun,originalHead);
+  assert.equal(run.status,'completed'); assert.equal(run.conclusion,'failure');
+  assert.ok(Array.isArray(jobs.jobs) && jobs.total_count===jobs.jobs.length && jobs.total_count===9);
+  const row = (id,name,want) => {
+    const matches=jobs.jobs.filter(j=>j?.id===id || j?.name===name); assert.equal(matches.length,1);
+    const j=matches[0]; assert.equal(j.id,id); assert.equal(j.name,name);
+    assert.equal(String(j.run_id),originalRun); assert.equal(j.head_sha,originalHead);
+    assert.equal(j.head_branch,branch); assert.equal(j.run_attempt,1);
+    assert.equal(j.status,'completed'); assert.equal(j.conclusion,want); return j;
+  };
+  row(154887281783,'Prove exact product/QA and current baseline, no packaging','success');
+  const w=row(154887390299,'Package Windows x64','failure');
+  assert.ok(w.steps.some(s=>s.name==='Package'&&s.status==='completed'&&s.conclusion==='failure'));
+  const assemble=jobs.jobs.filter(j=>j?.name==='Assemble release candidate'); assert.equal(assemble.length,1);
+  row(assemble[0].id,'Assemble release candidate','skipped');
+  const expected={"package-linux-x64":[154887390338,"Package Linux x64"],"package-linux-arm64":[154887390347,"Package Linux arm64"],"package-macos-arm64":[154887390350,"Package macOS arm64"],"cli-package-windows-x64":[154887390374,"Package CLI Windows x64"],"cli-package-linux-x64":[154887390289,"Package CLI Linux x64"],"cli-package-linux-arm64":[154887390369,"Package CLI Linux arm64"]};
+  const now=Date.now();
+  assert.ok(Array.isArray(list.artifacts)&&list.total_count===list.artifacts.length&&list.total_count===6);
+  const seen=new Set(), ids=new Set(); let total=0;
+  for(const item of list.artifacts) {
+    assert.ok(Object.hasOwn(expected,item.name)&&!seen.has(item.name)); seen.add(item.name);
+    const [jobId,jobName]=expected[item.name]; const j=row(jobId,jobName,'success');
+    assert.ok(j.steps.some(s=>s.name===(item.name.startsWith('cli-')?'Stage qualified CLI package for one day, not a release':'Stage qualified desktop package for one day, not a release')&&s.status==='completed'&&s.conclusion==='success'));
+    assert.ok(digits.test(String(item.id))&&!ids.has(item.id)); ids.add(item.id);
+    assert.ok(item.expired===false&&fileHash.test(item.digest)&&Number.isSafeInteger(item.size_in_bytes)&&item.size_in_bytes>0&&item.size_in_bytes<=caps[item.name]);
+    assert.ok(date(item.created_at)<=now&&now<date(item.expires_at));
+    assert.ok(date(item.expires_at)-date(item.created_at)>=86_380_000&&date(item.expires_at)-date(item.created_at)<=86_400_000);
+    assert.equal(String(item.workflow_run.id),originalRun); assert.equal(item.workflow_run.head_sha,originalHead);
+    assert.equal(item.workflow_run.head_branch,branch); assert.equal(item.workflow_run.repository_id,repoId);
+    assert.equal(item.workflow_run.head_repository_id,repoId); total+=item.size_in_bytes;
+  }
+  assert.ok(total<=1401000000-caps['package-windows-x64']);
+  console.log(JSON.stringify({scope:'unchanged-original-comgu-v4.1.6-archives',runId:originalRun,head:originalHead,archives:list.artifacts.map(item=>({id:item.id,name:item.name,bytes:item.size_in_bytes,sha256:item.digest,expires:item.expires_at}))}));
+}
 function validateManifest(raw) {
   assert.ok(raw.length > 100 && raw.length <= 8192);
   const lines = raw.toString('ascii').trimEnd().split('\n'), names = new Set();
@@ -124,7 +163,7 @@ function validateManifest(raw) {
 }
 async function main() {
   const e=process.env, mode=process.argv[2], id=e.GITHUB_RUN_ID, sha=e.GITHUB_SHA;
-  assert.ok(['preflight','staging','receipt'].includes(mode));
+  assert.ok(['preflight','staging'].includes(mode));
   assert.equal(e.GITHUB_REPOSITORY,repo); assert.equal(e.GITHUB_REPOSITORY_ID,String(repoId));
   assert.equal(e.GITHUB_REF,'refs/heads/'+branch); assert.equal(e.GITHUB_RUN_ATTEMPT,'1');
   assert.equal(e.GITHUB_REF_TYPE,'branch'); assert.equal(e.GITHUB_EVENT_NAME,'push'); assert.equal(e.GITHUB_ACTOR_ID,'160036858');
@@ -143,6 +182,7 @@ async function main() {
     try { return JSON.parse(body); } catch { need(false,'github-read-invalid'); }
   };
   await validateCurrentSnapshot(api,id,sha,expectedJob(mode,e));
+  await validateOriginal(api);
   if(mode==='preflight') { console.log('Exact single branch qualification admitted; artifact staging remains gated'); return; }
   if(mode==='staging') { assert.ok(Object.hasOwn(caps,e.COMGU_QA_RELEASE_SLOT)); return; }
   const row=await api('/actions/runs/'+id+'/artifacts?per_page=100'); assert.equal(row.total_count,7);
