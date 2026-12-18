@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.6]
+
+- Run each local control request once and report incomplete replies instead of leaving the client waiting.
+- Drain accepted Desktop and CLI control work before releasing profile ownership during shutdown, and keep ownership while timed-out cleanup is still running.
+
 ## [4.1.5]
 
 - Restore a previously verified and paired Gemini zrok v2 connection across ComGu restarts. A previously stopped or unverified route does not reopen.
