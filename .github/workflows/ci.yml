@@ -222,6 +222,39 @@ jobs:
           if [ "$cargo_rc" -ne 0 ]; then exit "$cargo_rc"; fi
           grep -Fxq 'test tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data ... ok' <<<"$output"
           grep -Fxq 'test tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release ... ok' <<<"$output"
+      - name: Exercise Linux approved-read text and metadata fixtures (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          checkout="$(pwd -P)"
+          scratch="$(mktemp -d /tmp/comgu-fd.XXXXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch/tmp"
+          export CARGO_TARGET_DIR="$scratch/target"
+          export COMGU_FILE_STAT_FIXTURE_ROOT="$scratch/stat"
+          mkdir -- "$TMPDIR" "$COMGU_FILE_STAT_FIXTURE_ROOT"
+          text_manifest=native/tests/reference/approved-read-text
+          composition_manifest=native/tests/reference/mcp/authorized-read-composition
+          for fixture in "$text_manifest" "$composition_manifest"; do
+            printf 'Checking tracked fixture hashes: %s\n' "$fixture"
+            (cd "$checkout/$fixture" && sha256sum --check --strict --quiet SHA256SUMS)
+          done
+          suite() {
+            local label="$1" expected="$2" output actual rc=0
+            shift 2
+            printf 'Fixture suite: %s (expected %s tests)\n' "$label" "$expected"
+            output="$(timeout --kill-after=5s 120s cargo +1.100.1 test --locked "$@" 2>&1)" || rc=$?
+            printf '%s\n' "$output"
+            if [ "$rc" -ne 0 ]; then return "$rc"; fi
+            actual="$(grep -Ec '^test [^ ]+ \.\.\. ok$' <<<"$output" || true)"
+            test "$actual" -eq "$expected" &&
+              grep -Eq "^test result: ok\\. ${expected} passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9.]+s$" <<<"$output"
+          }
+          suite text-golden 9 --manifest-path "$text_manifest/Cargo.toml" --test adapter -- --test-threads=1
+          suite authorized-composition 4 --manifest-path "$composition_manifest/Cargo.toml" --test combined -- --test-threads=1
+          suite approved-metadata 3 --manifest-path native/Cargo.toml -p comgu-approved-read --lib -- --ignored metadata::tests:: --test-threads=1
       - name: Verify Windows install-over and rollback decision models (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
