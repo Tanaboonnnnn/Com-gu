@@ -4,7 +4,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 
 | ID | v4.1.7 anchor | Contract to preserve | v5 and evidence |
 |---|---|---|---|
-| OWNER | src/main/index.ts, src/main/runtime/control.ts | Profile lease, authorized IPC, ordered shutdown | Unix v5-only lease tested on Debian; authenticated IPC/shutdown contract and native other platforms NOT_RUN |
+| OWNER | src/main/index.ts, src/main/runtime/control.ts | Profile lease, authorized IPC, ordered shutdown | Unix v5-only lease and pure bounded/authenticated intent framing tested; listener, dispatch, shutdown contract and full platform parity NOT_RUN |
 | CORE-MCP | src/main/mcp/server.ts, surfaces.ts, tools-core.ts | Before/after discovery freeze, live reauthorization, exact schemas and route tokens | Pure Core envelope matches 38 selected pinned v4 projections; pure route admission separates Core/Desktop and MCP vs metadata. Authenticated HTTP transport, live tool permissions and remaining descriptors are NOT_RUN |
 | OPENAI | src/main/connection.ts, tunnel providers | Existing provider and Core/Desktop URLs and tokens; no forced rotation | NOT_RUN |
 | DOTMAI | src/main/mcp/server.ts, tools-core.ts | Separate client compatibility row; no distinct shipped transport verified | NOT_RUN; do not assume a live account |

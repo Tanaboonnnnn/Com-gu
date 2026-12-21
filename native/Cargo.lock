@@ -49,6 +49,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-local-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "subtle",
+]
+
+[[package]]
 name = "comgu-profile"
 version = "0.1.0"
 dependencies = [
