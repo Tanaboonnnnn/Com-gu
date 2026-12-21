@@ -13,7 +13,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | ZROK2 | Gemini setup/zrok shared routing | Retain owner reservation, token proof and persisted Stop/resume intent | NOT_RUN |
 | FILES | src/main/sandbox.ts, src/main/codex/* | Virtual/native path parity, confinement and write-time recheck | NOT_RUN |
 | PTY+SCOPE | src/main/run/command-sandbox.ts, src/main/codex/unified-exec.ts | Owner-bound streams, cancellation and fail-closed OS confinement | NOT_RUN; PTY alone is not confinement |
-| LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Pure projection tests pass; persistence and runtime NOT_RUN |
+| LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Pure projection and transaction-boundary unit tests pass; real storage and runtime NOT_RUN |
 | GEMINI-JOB | extras/gemini-preview job registry | Persistent receipt, scope, ID, dedupe, exit and recovery without replay | NOT_RUN; distinct from logical runs |
 | ACTIVITY | src/main/device-activity.ts and its tests | Preserve redaction, exit evidence, retention and run ownership | NOT_RUN |
 | DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | NOT_RUN |

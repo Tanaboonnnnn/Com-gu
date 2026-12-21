@@ -1,0 +1,297 @@
+//! Single-owner transaction boundary for app Durable Run state and clocks.
+//!
+//! The caller must bind the verified actor and operation evidence to the request.
+//! The sink must prove durability or classify uncertainty. This module has no live
+//! storage adapter and does not authorize requests, decode legacy records, record
+//! operation IDs, or run/replay actions.
+
+use std::collections::BTreeSet;
+
+use crate::durable_run::{Event, Rejection, State, expired_state, transition};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: String,
+    pub owner: String,
+    pub state: State,
+    pub updated_at: u64,
+    pub lease_expires_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The durable backend proves that the proposed snapshot was not published.
+    NotWritten,
+    /// The outcome is unknown. Stop serving until the store is reopened/reconciled.
+    Unknown,
+}
+
+pub trait SnapshotSink {
+    fn save(&mut self, records: &[RunRecord]) -> Result<(), SaveError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Unavailable,
+    NotFound,
+    InvalidSnapshot,
+    InvalidClock,
+    Rejected(Rejection),
+    Save(SaveError),
+}
+
+pub struct RunStore<S> {
+    records: Vec<RunRecord>,
+    sink: S,
+    uncertain: bool,
+}
+
+impl<S: SnapshotSink> RunStore<S> {
+    pub fn from_snapshot(records: Vec<RunRecord>, sink: S) -> Result<Self, Error> {
+        let mut ids = BTreeSet::new();
+        if records
+            .iter()
+            .any(|r| r.id.is_empty() || r.owner.is_empty() || !ids.insert(r.id.as_str()))
+        {
+            return Err(Error::InvalidSnapshot);
+        }
+        Ok(Self {
+            records,
+            sink,
+            uncertain: false,
+        })
+    }
+
+    pub fn observe(&self, id: &str) -> Result<Option<&RunRecord>, Error> {
+        self.ensure_available()?;
+        Ok(self.records.iter().find(|r| r.id == id))
+    }
+
+    pub fn advance(
+        &mut self,
+        id: &str,
+        actor: &str,
+        event: Event,
+        now: u64,
+        lease_ms: u64,
+    ) -> Result<(), Error> {
+        self.ensure_available()?;
+        let position = self
+            .records
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or(Error::NotFound)?;
+        let current = &self.records[position];
+        let state =
+            transition(current.state, actor == current.owner, event).map_err(Error::Rejected)?;
+        // Persisted timestamps use wall time. An OS clock correction must not
+        // block an owner from cancelling or strand the rest of a due batch.
+        let expires_at = now.checked_add(lease_ms).ok_or(Error::InvalidClock)?;
+        let mut staged = self.records.clone();
+        staged[position].state = state;
+        staged[position].updated_at = now;
+        staged[position].lease_expires_at = expires_at;
+        self.publish(staged)
+    }
+
+    pub fn recover_leases(&mut self, now: u64) -> Result<(), Error> {
+        self.ensure_available()?;
+        let due = |r: &RunRecord| {
+            now >= r.lease_expires_at
+                && matches!(r.state, State::Running | State::Waiting | State::Suspended)
+        };
+        if !self.records.iter().any(due) {
+            return Ok(());
+        }
+        let mut staged = self.records.clone();
+        for record in staged.iter_mut().filter(|r| due(r)) {
+            record.state = expired_state(record.state, record.lease_expires_at, now);
+            record.updated_at = now;
+        }
+        self.publish(staged)
+    }
+
+    fn ensure_available(&self) -> Result<(), Error> {
+        if self.uncertain {
+            Err(Error::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn publish(&mut self, staged: Vec<RunRecord>) -> Result<(), Error> {
+        match self.sink.save(&staged) {
+            Ok(()) => {
+                self.records = staged;
+                Ok(())
+            }
+            Err(error) => {
+                if error == SaveError::Unknown {
+                    self.uncertain = true;
+                }
+                Err(Error::Save(error))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type Receipt = (Vec<Vec<RunRecord>>, Option<SaveError>);
+    #[derive(Clone, Default)]
+    struct TestSink(Rc<RefCell<Receipt>>);
+    impl SnapshotSink for TestSink {
+        fn save(&mut self, records: &[RunRecord]) -> Result<(), SaveError> {
+            let mut receipt = self.0.borrow_mut();
+            if let Some(error) = receipt.1.take() {
+                return Err(error);
+            }
+            receipt.0.push(records.to_vec());
+            Ok(())
+        }
+    }
+
+    fn row(state: State) -> RunRecord {
+        RunRecord {
+            id: "fixture-run".into(),
+            owner: "owner".into(),
+            state,
+            updated_at: 2,
+            lease_expires_at: 10,
+        }
+    }
+
+    #[test]
+    fn publishes_only_a_proven_snapshot_and_rejects_wrong_owner_without_io() {
+        let sink = TestSink::default();
+        let mut store = RunStore::from_snapshot(vec![row(State::Running)], sink.clone()).unwrap();
+        assert_eq!(
+            store.advance("fixture-run", "other", Event::Cancel, 3, 10),
+            Err(Error::Rejected(Rejection::WrongOwner))
+        );
+        assert!(sink.0.borrow().0.is_empty());
+        sink.0.borrow_mut().1 = Some(SaveError::NotWritten);
+        assert_eq!(
+            store.advance("fixture-run", "owner", Event::Wait, 3, 10),
+            Err(Error::Save(SaveError::NotWritten))
+        );
+        assert_eq!(
+            store.observe("fixture-run").unwrap(),
+            Some(&row(State::Running))
+        );
+        store
+            .advance("fixture-run", "owner", Event::Wait, 3, 10)
+            .unwrap();
+        let receipt = sink.0.borrow();
+        let committed = &receipt.0[0][0];
+        assert_eq!(
+            (
+                committed.state,
+                committed.updated_at,
+                committed.lease_expires_at
+            ),
+            (State::Waiting, 3, 13)
+        );
+        assert_eq!(store.observe("fixture-run").unwrap(), Some(committed));
+    }
+
+    #[test]
+    fn unknown_write_disables_observation_and_mutation_until_reopen() {
+        let sink = TestSink::default();
+        sink.0.borrow_mut().1 = Some(SaveError::Unknown);
+        let mut store = RunStore::from_snapshot(vec![row(State::Running)], sink.clone()).unwrap();
+        assert_eq!(
+            store.advance("fixture-run", "owner", Event::Complete, 3, 10),
+            Err(Error::Save(SaveError::Unknown))
+        );
+        assert_eq!(store.observe("fixture-run"), Err(Error::Unavailable));
+        assert_eq!(store.recover_leases(11), Err(Error::Unavailable));
+        assert_eq!(
+            store.advance("fixture-run", "owner", Event::Complete, 4, 10),
+            Err(Error::Unavailable)
+        );
+        assert!(sink.0.borrow().0.is_empty());
+    }
+
+    #[test]
+    fn recovery_persists_expired_metadata_even_for_already_suspended_rows() {
+        let sink = TestSink::default();
+        let mut ambiguous = row(State::NeedsReconciliation);
+        ambiguous.id = "unresolved".into();
+        let mut store =
+            RunStore::from_snapshot(vec![row(State::Suspended), ambiguous.clone()], sink.clone())
+                .unwrap();
+        store.recover_leases(15).unwrap();
+        let receipt = sink.0.borrow();
+        assert_eq!(receipt.0.len(), 1);
+        assert_eq!(
+            (
+                receipt.0[0][0].state,
+                receipt.0[0][0].updated_at,
+                receipt.0[0][0].lease_expires_at
+            ),
+            (State::Suspended, 15, 10)
+        );
+        assert_eq!(store.observe("unresolved").unwrap(), Some(&ambiguous));
+    }
+
+    #[test]
+    fn refuses_duplicate_or_empty_identity_and_unrepresentable_lease() {
+        assert!(matches!(
+            RunStore::from_snapshot(
+                vec![row(State::Running), row(State::Waiting)],
+                TestSink::default()
+            ),
+            Err(Error::InvalidSnapshot)
+        ));
+        let mut bad = row(State::Running);
+        bad.owner.clear();
+        assert!(matches!(
+            RunStore::from_snapshot(vec![bad], TestSink::default()),
+            Err(Error::InvalidSnapshot)
+        ));
+        let mut store =
+            RunStore::from_snapshot(vec![row(State::Running)], TestSink::default()).unwrap();
+        assert_eq!(
+            store.advance("fixture-run", "owner", Event::Renew, u64::MAX, 1),
+            Err(Error::InvalidClock)
+        );
+    }
+    #[test]
+    fn owner_can_cancel_after_wall_clock_rolls_back() {
+        let sink = TestSink::default();
+        let mut store = RunStore::from_snapshot(vec![row(State::Waiting)], sink.clone()).unwrap();
+        store
+            .advance("fixture-run", "owner", Event::Cancel, 1, 10)
+            .unwrap();
+        let receipt = sink.0.borrow();
+        let completed = &receipt.0[0][0];
+        assert_eq!(
+            (completed.state, completed.updated_at),
+            (State::Cancelled, 1)
+        );
+    }
+
+    #[test]
+    fn future_timestamp_after_clock_rollback_does_not_abort_mixed_expiry_batch() {
+        let sink = TestSink::default();
+        let mut suspended = row(State::Suspended);
+        suspended.updated_at = 20;
+        let mut waiting = row(State::Waiting);
+        waiting.id = "other".into();
+        let mut store = RunStore::from_snapshot(vec![suspended, waiting], sink.clone()).unwrap();
+        store.recover_leases(15).unwrap();
+        let receipt = sink.0.borrow();
+        assert_eq!(receipt.0.len(), 1);
+        assert_eq!(receipt.0[0].len(), 2);
+        assert!(
+            receipt.0[0]
+                .iter()
+                .all(|r| r.state == State::Suspended && r.updated_at == 15)
+        );
+    }
+}
