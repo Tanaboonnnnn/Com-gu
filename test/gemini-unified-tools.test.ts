@@ -11,6 +11,7 @@ async function fixture(confirm:Parameters<typeof createGeminiUnifiedTools>[0]['c
   let pinned=true;
   let actor='pair-one';
   const caps={job:true,observe:true,computer:true};
+  let readOnly=false;
   const auth=(principal=actor)=>({principal,stillAuthorized:async()=>principal===actor});
   const runner=vi.fn(async()=>({exitCode:0}));
   const driver=vi.fn(()=>({
@@ -18,20 +19,20 @@ async function fixture(confirm:Parameters<typeof createGeminiUnifiedTools>[0]['c
   } as unknown as DesktopDriver));
   const api=createGeminiUnifiedTools({
     driver,confirm,runner,workspaceNames:['repo','another'],workspaceKey:'pinned-scope',
-    journal:join(dir,'job.sqlite'),writable:()=>true,capability:name=>caps[name],
+    journal:join(dir,'job.sqlite'),writable:()=>!readOnly,capability:name=>caps[name],
     workspace:async name=>{if(!pinned)throw new Error('no grant');return {name:name!,path:join(dir,name!)};},
     principalCurrent:value=>value===actor
   });
   const value=(x:Awaited<ReturnType<typeof api.callTool>>)=>JSON.parse((x.content[0] as {text:string}).text);
   const start={workspace:'repo',task:'test',request_id:'stable-tests-01'};
   const cleanup=async()=>{await api.close();await rm(dir,{recursive:true,force:true});};
-  return {api,confirm,runner,driver,auth,value,start,cleanup,caps,change:()=>{actor='pair-two';},unpin:()=>{pinned=false;}};
+  return {api,confirm,runner,driver,auth,value,start,cleanup,caps,setReadOnly:()=>{readOnly=true;},change:()=>{actor='pair-two';},unpin:()=>{pinned=false;}};
 }
 
 test('advertises both desktop capabilities and scoped jobs without invoking or approving anything',async()=>{
   const f=await fixture();
   try{
-    expect(f.api.listTools().map(x=>x.name)).toEqual(['observe','computer','run_project_task','job_status','job_logs','cancel_job']);
+    expect((await f.api.listTools()).map(x=>x.name)).toEqual(['observe','computer','run_project_task','job_status','job_logs','cancel_job']);
     expect(f.confirm).not.toHaveBeenCalled();
     expect(f.driver).not.toHaveBeenCalled();
     expect((await f.api.callTool('computer',{frameId:'bad',actions:[]},f.auth())).isError).toBe(true);
@@ -90,5 +91,26 @@ test('disconnect aborts an open native desktop approval without granting control
     f.api.revoke();
     expect((await observed).isError).toBe(true);
     expect((await f.api.callTool('computer',{frameId:'guess',actions:[]},f.auth())).isError).toBe(true);
+  }finally{await f.cleanup();}
+});
+
+test('read-only connections expose no enhanced tools and cannot prompt, even with default host capabilities',async()=>{
+  const f=await fixture();
+  try{
+    f.setReadOnly();
+    expect(await f.api.listTools()).toEqual([]);
+    expect((await f.api.callTool('observe',{},f.auth())).isError).toBe(true);
+    expect((await f.api.callTool('run_project_task',f.start,f.auth())).isError).toBe(true);
+    expect(f.confirm).not.toHaveBeenCalled();
+    expect(f.runner).not.toHaveBeenCalled();
+  }finally{await f.cleanup();}
+});
+
+test('desktop discovery follows separate host capabilities; no project tools on read-only roots',async()=>{
+  const f=await fixture();
+  try{
+    f.unpin();
+    f.caps.computer=false;
+    expect((await f.api.listTools()).map(x=>x.name)).toEqual(['observe']);
   }finally{await f.cleanup();}
 });

@@ -1,5 +1,5 @@
 /** App version, checked against the package and lockfile by the release gate. */
-export const APP_VERSION = '4.1.6';
+export const APP_VERSION = '4.1.7';
 
 /**
  * 1 — original observations/activity bridge.

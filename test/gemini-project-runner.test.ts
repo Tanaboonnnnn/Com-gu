@@ -93,19 +93,63 @@ describe('Gemini authorized workspace project runner',()=>{
     await vi.waitFor(()=>expect(p.listenerCount('close')).toBe(1));
     p.emit('close',null,null);expect(await done).toEqual({exitCode:null});
   });
-  it.skipIf(process.platform!=='win32')('runs a fixed Node script in a real prepared Windows MXC container',async ctx=>{
+  it.skipIf(process.platform!=='win32')('runs a fixed Node script in a prepared native Windows container and confines workspace IO',async ctx=>{
     vi.unstubAllEnvs();
     const backend=await vi.importActual<typeof import('../src/main/run/command-sandbox.js')>('../src/main/run/command-sandbox.js');
     const exec=await vi.importActual<typeof import('../src/main/exec.js')>('../src/main/exec.js');
-    const capability=backend.commandSandboxCapability({roots:[root],cwd:root});
-    if(!capability.available){ctx.skip();return;}
-    native.preflight.mockImplementation(backend.requireCommandSandbox);
-    native.spawn.mockImplementation(backend.spawnSandboxedCommand);native.stop.mockImplementation(exec.terminateProcessTree);
-    await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'local-fixture',version:'1.0.0',scripts:{test:'node fixture.cjs'}}));
-    await fs.writeFile(path.join(root,'fixture.cjs'),"require('node:fs').writeFileSync('task-ran.txt','ok')");
-    const done=await runGeminiProjectTask({...input(),task:'test',signal:AbortSignal.timeout(40000)});
-    expect(done).toEqual({exitCode:0});expect(await fs.readFile(path.join(root,'task-ran.txt'),'utf8')).toBe('ok');
-  },60000);
+    // Match the packaged MXC smoke: AppContainer+DACL preparation only grants
+    // system-drive root metadata. Do not rely on an accessible user-profile
+    // ancestry or make extra ACL changes to run the test.
+    const systemDrive=path.parse(process.env.SystemRoot??'C:\\Windows').root;
+    let project:string|undefined, outside:string|undefined;
+    let diagnostics='';
+    try {
+      project=await fs.realpath(await fs.mkdtemp(path.join(systemDrive,'ComGuGeminiScope-')));
+      outside=await fs.realpath(await fs.mkdtemp(path.join(systemDrive,'ComGuGeminiOutside-')));
+      const capability=backend.commandSandboxCapability({roots:[project],cwd:project});
+      if(!capability.available){
+        if(process.env.GITHUB_ACTIONS==='true')throw new Error('Prepared Windows CI must exercise the native runner: '+capability.reason);
+        ctx.skip();return;
+      }
+      const outsideFile=path.join(outside,'outside-canary.txt'), outsideWrite=path.join(outside,'unexpected-write.txt');
+      await fs.writeFile(outsideFile,'fixture-canary');
+      native.preflight.mockImplementation(backend.requireCommandSandbox);
+      let pipesClosed:Promise<unknown>=Promise.resolve();
+      native.spawn.mockImplementation(async req=>{
+        const handle=await backend.spawnSandboxedCommand(req);
+        if(handle.kind==='child'){
+          const diag=(chunk:Buffer)=>{
+            if(diagnostics.length<2048)diagnostics+=chunk.subarray(0,2048-diagnostics.length).toString('utf8');
+          };
+          // This wrapper only runs the synthetic fixture, never user jobs.
+          handle.process.stdout?.on('data',diag);handle.process.stderr?.on('data',diag);
+          pipesClosed=new Promise(resolve=>{handle.process.once('close',resolve);});
+        }
+        return handle;
+      });
+      native.stop.mockImplementation(exec.terminateProcessTree);
+      await fs.writeFile(path.join(project,'package.json'),JSON.stringify({name:'local-fixture',version:'1.0.0',scripts:{test:'node fixture.cjs'}}));
+      await fs.writeFile(path.join(project,'fixture.cjs'),[
+        "const fs=require('node:fs');",
+        "const denied=new Set(['EACCES','EPERM','ENOENT']);",
+        "let deniedRead=false,deniedWrite=false;",
+        `try{fs.readFileSync(${JSON.stringify(outsideFile)});}catch(e){deniedRead=denied.has(e.code);}`,
+        `try{fs.writeFileSync(${JSON.stringify(outsideWrite)},'unexpected');}catch(e){deniedWrite=denied.has(e.code);}`,
+        "if(!deniedRead||!deniedWrite)process.exit(42);",
+        "fs.writeFileSync('task-ran.txt','inside-ok');"
+      ].join('\n'));
+      const done=await runGeminiProjectTask({...input(),root:project,task:'test',signal:AbortSignal.timeout(45000)});
+      await pipesClosed;
+      expect(done,'Bounded native fixture diagnostics: '+diagnostics).toEqual({exitCode:0});
+      expect(await fs.readFile(path.join(project,'task-ran.txt'),'utf8')).toBe('inside-ok');
+      expect(await fs.readFile(outsideFile,'utf8')).toBe('fixture-canary');
+      await expect(fs.access(outsideWrite)).rejects.toMatchObject({code:'ENOENT'});
+    } finally {
+      for (const dir of [project,outside]) {
+        if(dir)await fs.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+      }
+    }
+  },65000);
   it.skipIf(process.platform==='win32')('mirrors are pinned to each requested runtime and drive even across simultaneous calls; absent required source has no fallback',async()=>{
     // On POSIX, a Windows drive mirror name is a relative filename in this
     // private temporary cwd. Only inert text fixtures are copied, never executed.

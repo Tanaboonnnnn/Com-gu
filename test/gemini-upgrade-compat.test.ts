@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -173,6 +173,24 @@ test.each([
       const tools = (await listed.json()).result.tools;
       expect(tools.map((t: { name: string }) => t.name)).toEqual(['read', 'find']);
       for (const tool of tools) expect(tool.inputSchema.properties.workspace.enum).toEqual(['fixture', 'extra']);
+      // A restored read-only pair also rejects stale or guessed names from an
+      // upgraded client. No native input or job journal may come from discovery or calls.
+      const jobId = '00000000-0000-4000-8000-000000000001';
+      for (const [name, args] of [
+        ['observe', {}],
+        ['computer', { frameId: jobId, actions: [{ type: 'click', x: 0, y: 0 }] }],
+        ['run_project_task', { workspace: 'extra', task: 'test', request_id: 'upgrade-read-only' }],
+        ['job_status', { workspace: 'extra', job_id: jobId }],
+        ['job_logs', { workspace: 'extra', job_id: jobId, cursor: 0 }],
+        ['cancel_job', { workspace: 'extra', job_id: jobId }]
+      ] as const) {
+        const response = await rpc('tools/call', { name, arguments: args }, token);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ error: { code: -32602 } });
+      }
+      expect((await readdir(profile)).some(name => name.includes('.jobs.sqlite'))).toBe(false);
+      expect(await readFile(path.join(workspace, 'kept.txt'), 'utf8')).toBe('shared-workspace-ok');
+      expect(confirm).toHaveBeenCalledTimes(1);
       for (const [alias, marker] of [['fixture', 'shared-workspace-ok'], ['extra', 'extra-workspace-ok']] as const) {
         const response = await rpc('tools/call', { name: 'read', arguments: {
           workspace: alias, paths: ['kept.txt']

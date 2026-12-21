@@ -132,7 +132,20 @@ export function createGeminiUnifiedTools(options:Options){
     adapter=desktop();
   }
   return {
-    listTools(){return !closed?[...adapter.listTools(),...structuredClone(jobSchemas)]:[];},
+    async listTools(){
+      if(closed||!options.writable())return [];
+      const editable=options.capability('job')?(await Promise.all(options.workspaceNames.map(async name=>{
+        try{await options.workspace(name);return name;}catch{return null;}
+      }))).filter((name):name is string=>name!==null):[];
+      if(closed||!options.writable())return [];
+      const visible=adapter.listTools().filter(tool=>options.capability('observe')&&
+        (tool.name==='observe'||options.capability('computer')));
+      const jobs=editable.length&&options.capability('job')?structuredClone(jobSchemas):[];
+      for(const tool of jobs){
+        if(options.workspaceNames.length>1)tool.inputSchema.properties.workspace={type:'string',enum:editable};
+      }
+      return [...visible,...jobs];
+    },
     async callTool(name:string,args:unknown,auth:Auth){
       if(closed||!names.has(name)||!object(args)||!await auth.stillAuthorized())return fail('CAPABILITY_DENIED');
       if(principal!==auth.principal){revoke();principal=auth.principal;}

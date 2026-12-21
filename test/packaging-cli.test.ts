@@ -25,10 +25,14 @@ describe('CLI packaging contract', () => {
     ]));
   });
 
-  it('wires every CLI artifact through candidate checksums and release publishing', () => {
+  it('wires each qualified CLI artifact through candidate packaging and release publishing', () => {
     const release = readFileSync('.github/workflows/release.yml', 'utf8');
     const publish = readFileSync('.github/workflows/publish.yml', 'utf8');
-    for (const artifact of Object.values(CLI_TARGETS)) {
+    const previousReleaseOnly = 'ComGu-CLI-windows-arm64.zip';
+    expect(Object.values(CLI_TARGETS)).toContain(previousReleaseOnly); // The local build target remains.
+    expect(release).not.toContain(previousReleaseOnly);
+    expect(publish).not.toContain(previousReleaseOnly);
+    for (const artifact of Object.values(CLI_TARGETS).filter(name => name !== previousReleaseOnly)) {
       expect(release).toContain(artifact);
       expect(publish).toContain(artifact);
     }

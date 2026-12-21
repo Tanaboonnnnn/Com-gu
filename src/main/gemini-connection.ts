@@ -236,6 +236,7 @@ export async function startGeminiConnection(options: Options) {
   const { workspaceGrant, workspaceCore } = workspace;
   const db = geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey);
   let currentPrincipal: ((principal: string) => boolean) | undefined;
+  const startedReadOnly = getConfig().readOnly;
   const extensions = createGeminiUnifiedTools({
     driver: windowsDesktopDriver,
     workspaceNames: workspace.workspaceNames,
@@ -246,7 +247,7 @@ export async function startGeminiConnection(options: Options) {
       return name === 'job' ? caps.command : name === 'observe' ? caps.screen : caps.screen && caps.control;
     },
     journal: db + '.jobs.sqlite',
-    writable: () => workspace.unchanged() && !getConfig().readOnly,
+    writable: () => workspace.unchanged() && !startedReadOnly && !getConfig().readOnly,
     principalCurrent: principal => currentPrincipal?.(principal) === true,
     runner: runGeminiProjectTask,
     async confirm(request, signal) {

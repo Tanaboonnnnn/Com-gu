@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.7]
+
+- On Windows, one Gemini MCP adds separately approved window-scoped Computer Use and confined project tasks, while preserving the existing pairing and scoped file tools.
+- Project jobs return durable IDs, status and exit codes. Repeating the same request ID cannot cause another launch.
+- Read-only Gemini profiles retain their file-only discovery and deny stale Computer Use or job calls.
+
 ## [4.1.6]
 
 - Run each local control request once and report incomplete replies instead of leaving the client waiting.
