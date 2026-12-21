@@ -365,8 +365,6 @@ try {
     $sdk = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
     $phase = 'locate stock msvc x64 compiler'
     $cl = (Get-Command cl.exe -CommandType Application).Path
-    $phase = 'locate stock windows sdk x64 resource compiler'
-    $rc = (Get-Command rc.exe -CommandType Application).Path
     $phase = 'stock Visual Studio version'
     if ($env:VisualStudioVersion -notmatch '^18(?:\.\d+){1,3}$') { throw 'Reviewed stock build tool constraint not met.' }
     $phase = 'stock Visual Studio x64 target'
@@ -375,8 +373,17 @@ try {
     if ($env:WindowsSDKVersion -notmatch '^10\.0\.26100\.0[\\/]?$') { throw 'Reviewed stock build tool constraint not met.' }
     $phase = 'stock MSVC compiler path'
     if ($cl -notmatch "^$tool\\[0-9.]+\\bin\\Hostx64\\x64\\cl\.exe$") { throw 'Reviewed stock build tool constraint not met.' }
-    $phase = 'stock Windows SDK resource compiler path'
-    if ($rc -ne $sdk) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock Windows SDK resource compiler directory'
+    $sdkBin = Split-Path $sdk -Parent
+    $sdkDirectory = Get-Item -LiteralPath $sdkBin -Force
+    if (!$sdkDirectory.PSIsContainer -or ($sdkDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $sdkBin.Contains(';')) { throw 'Expected regular stock SDK compiler directory.' }
+    $phase = 'stock Windows SDK resource compiler leaf'
+    $rc = $sdk
+    $rcItem = Get-Item -LiteralPath $rc -Force
+    if ($rcItem.PSIsContainer -or ($rcItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Expected regular stock SDK resource compiler file.'
+    }
     $phase = 'stock MSVC toolset directory'
     if ($env:VCToolsInstallDir.TrimEnd('\') -ne (Split-Path (Split-Path (Split-Path (Split-Path $cl -Parent) -Parent) -Parent) -Parent)) { throw 'Reviewed stock build tool constraint not met.' }
     # link.exe also exists in other Windows tool suites. Derive only the
@@ -398,17 +405,15 @@ try {
     if ($libItem.PSIsContainer -or ($libItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       throw 'Expected regular stock librarian file.'
     }
-    $phase = 'stock compiler and resource compiler file types'
-    foreach ($toolFile in @($cl, $rc)) {
-      $leaf = Get-Item -LiteralPath $toolFile -Force
-      if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Expected regular stock build executable.'
-      }
+    $phase = 'stock compiler file type'
+    $leaf = Get-Item -LiteralPath $cl -Force
+    if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Expected regular stock build executable.'
     }
-    $phase = 'stock MSVC command precedence'
-    # Use the checked provider tools for child name lookups too. This is a
-    # process-local prepend only: no inherited PATH entry or policy is removed.
-    $env:Path = $compilerBin + ';' + $env:Path
+    $phase = 'stock MSVC and SDK command precedence'
+    # Only the two checked provider directories precede the old search path.
+    # This is process-local; all inherited PATH entries and policy are retained.
+    $env:Path = $compilerBin + ';' + $sdkBin + ';' + $env:Path
     if ((Get-Command cl.exe -CommandType Application).Path -ne $cl -or
         (Get-Command link.exe -CommandType Application).Path -ne $linker -or
         (Get-Command lib.exe -CommandType Application).Path -ne $librarian -or
