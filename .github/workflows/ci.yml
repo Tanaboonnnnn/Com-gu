@@ -45,7 +45,7 @@ on:
         default: false
         type: boolean
       v5_windows_desktop_reviewed_sha:
-        description: Exact reviewed commit, required only for Windows Home graph
+        description: Exact reviewed commit for the Windows Home graph, provenance or link-only job
         required: false
         type: string
 
@@ -55,16 +55,22 @@ on:
         default: false
         type: boolean
 
+      v5_windows_desktop_link:
+        description: Compile and link one reviewed Windows x64 Home binary; never launch, upload the binary, bundle or publish
+        required: false
+        default: false
+        type: boolean
+
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}
-  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}
+  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -104,7 +110,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -125,7 +131,7 @@ jobs:
 
   v5-native-probe:
     name: Verify v5 native prototype (${{ matrix.platform }})
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -192,7 +198,7 @@ jobs:
 
   v5-tauri-lock-probe:
     name: Resolve v5 Tauri fixture dependency metadata (no build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -233,7 +239,7 @@ jobs:
 
   v5-namespace-probe:
     name: Check disposable Linux namespace capability (no network or build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -255,7 +261,7 @@ jobs:
 
   v5-tauri-candidate-probe:
     name: Tauri dependency candidate metadata (no build, no kernel isolation claim)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     permissions:
@@ -307,7 +313,7 @@ jobs:
 
   v5-windows-desktop-presence:
     name: Windows x64 Desktop prerequisites (read-only; no WebView launch)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
     runs-on: windows-2025
     timeout-minutes: 5
     permissions:
@@ -339,8 +345,8 @@ jobs:
 
 
   v5-windows-desktop-graph:
-    name: Windows x64 v5 Native Home dependency graph only
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    name: ${{ inputs.v5_windows_desktop_link && 'Windows x64 v5 Native Home compile/link only' || 'Windows x64 v5 Native Home dependency graph only' }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != inputs.v5_windows_desktop_link) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe }}
     runs-on: windows-2025
     timeout-minutes: 35
     permissions:
@@ -353,10 +359,11 @@ jobs:
           persist-credentials: false
           submodules: false
           lfs: false
-      - name: Check reviewed revision and capture no-build public graph receipt
+      - name: Check reviewed revision and perform the selected graph, provenance or link-only work
         shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
         env:
           COMGU_WINDOWS_GRAPH_OPT_IN: ${{ inputs.v5_windows_desktop_graph }}
+          COMGU_WINDOWS_LINK_OPT_IN: ${{ inputs.v5_windows_desktop_link }}
           COMGU_WINDOWS_PROVENANCE_OPT_IN: ${{ inputs.v5_windows_desktop_hook_provenance }}
           COMGU_WINDOWS_HOME_REVIEWED_SHA: ${{ inputs.v5_windows_desktop_reviewed_sha }}
         run: |
@@ -368,13 +375,13 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-native-home-graph.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'b133478655ebfa26132b1a84862be6291d82c0459cbb4576fd55aa8ad82fc6c9') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5ddfda6fb838d498638a30c7460e9fac9ff2c31e06a76ab2e3f7638b16d09482') {
             throw 'Windows Home graph NOT_RUN: exact runner helper was not verified.'
           }
           & $path
           exit $LASTEXITCODE
       - name: Retain only normalized public Windows dependency graph and checksum
-        if: ${{ success() }}
+        if: ${{ success() && inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_link }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # existing frozen pin
         with:
           name: comgu-v5-windows-home-graph
@@ -386,7 +393,7 @@ jobs:
           overwrite: false
           if-no-files-found: error
       - name: Retain only public source provenance receipt and checksum
-        if: ${{ success() && inputs.v5_windows_desktop_hook_provenance }}
+        if: ${{ success() && inputs.v5_windows_desktop_graph && inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # existing frozen pin
         with:
           name: comgu-v5-windows-home-hook-provenance
