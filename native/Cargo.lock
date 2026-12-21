@@ -62,6 +62,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-mcp-discovery-cache"
+version = "0.1.0"
+
+[[package]]
 name = "comgu-profile"
 version = "0.1.0"
 dependencies = [

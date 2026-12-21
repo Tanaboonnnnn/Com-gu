@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/comgu-core", "crates/comgu-storage", "crates/comgu-profile", "crates/comgu-migration", "crates/comgu-mcp-envelope", "crates/comgu-mcp-admission", "crates/comgu-approved-read", "crates/comgu-local-control", "crates/comgu-cua-lifecycle"]
+members = ["crates/comgu-core", "crates/comgu-storage", "crates/comgu-profile", "crates/comgu-migration", "crates/comgu-mcp-envelope", "crates/comgu-mcp-admission", "crates/comgu-approved-read", "crates/comgu-local-control", "crates/comgu-cua-lifecycle", "crates/comgu-mcp-discovery"]
 resolver = "3"
 
 [workspace.package]
