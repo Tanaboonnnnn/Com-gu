@@ -19,6 +19,70 @@ function Verify-Inputs([string]$Path, $Pins) {
     if ((Hash-Of (Join-Path $Path $pair.Key)) -cne $pair.Value) { throw 'Exact source mismatch.' }
   }
 }
+
+# These call sites supply one vetted stock path and fixed argument arrays.
+function Invoke-BoundedProjectorPython([string]$Executable, [string]$WorkingDirectory, [string[]]$Argv, [int]$TimeoutMs) {
+  $start = [Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = $Executable
+  $start.WorkingDirectory = $WorkingDirectory
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.RedirectStandardInput = $true
+  foreach ($arg in $Argv) { $start.ArgumentList.Add($arg) }
+  $process = [Diagnostics.Process]::new()
+  $started = $false
+  $result = @{ Failure = 'child did not start'; ExitCode = $null }
+  try {
+    $process.StartInfo = $start
+    $started = $process.Start()
+    if ($started) {
+      $process.StandardInput.Close()
+      # Drain concurrently to a null stream; no console forwarding or retained log.
+      $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+      $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+      if ($process.WaitForExit($TimeoutMs)) {
+        if ($stdout.IsFaulted -or $stderr.IsFaulted) {
+          $result.Failure = 'child stream read failed'
+        } else {
+          $result = @{ Failure = $null; ExitCode = $process.ExitCode }
+        }
+      } else {
+        $result.Failure = 'child timed out'
+      }
+    }
+  } catch {
+    $native = $_.Exception.GetBaseException()
+    $result.Failure = 'child start or stream operation failed'
+    # Report only fixed Win32 categories, never exception text or paths.
+    if ($native -is [ComponentModel.Win32Exception]) {
+      $result.Failure = switch ($native.NativeErrorCode) {
+        2 { 'child executable missing' }
+        3 { 'child working directory or executable path missing' }
+        5 { 'child startup denied' }
+        126 { 'child runtime library missing' }
+        193 { 'child executable format unsupported' }
+        740 { 'child startup would require elevation' }
+        default { 'child Windows process operation failed' }
+      }
+    }
+  } finally {
+    try {
+      # Both owned invocations run stdlib or the fixed no-spawn projector only.
+      if ($started -and !$process.HasExited) {
+        $process.Kill()
+        if (!$process.WaitForExit(1500)) { $result.Failure = 'child termination unconfirmed' }
+      }
+    } catch {
+      $result.Failure = 'child termination unconfirmed'
+    } finally {
+      $process.Dispose()
+    }
+  }
+  return $result
+}
+
 try {
   if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
       $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
@@ -102,6 +166,31 @@ try {
       throw 'Unexpected ancestor Cargo configuration.'
     }
   }
+
+  $phase = 'projector Python inventory'
+  $stockCache = 'C:\hostedtoolcache\windows'
+  if ($env:RUNNER_TOOL_CACHE -ine $stockCache) { throw 'Expected hosted tool cache not identified.' }
+  $stockDirectories = @('C:\', 'C:\hostedtoolcache', $stockCache,
+    (Join-Path $stockCache 'Python'), (Join-Path $stockCache 'Python\3.12.10'),
+    (Join-Path $stockCache 'Python\3.12.10\x64'))
+  foreach ($stockDirectory in $stockDirectories) {
+    $cursor = Get-Item -LiteralPath $stockDirectory -Force
+    if (!$cursor.PSIsContainer) { throw 'Expected hosted tool cache directory not identified.' }
+    if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected tool cache entry.' }
+  }
+  $program = Get-Item -LiteralPath (Join-Path $stockCache 'Python\3.12.10\x64\python.exe') -Force
+  if ($program.PSIsContainer) { throw 'Expected stock interpreter is not a file.' }
+  if ($program.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected stock interpreter.' }
+  $python = $program.FullName
+  $invocationFlags = @('-I', '-B', '-S')
+  $phase = 'projector Python version and import check'
+  $checkCode = "import struct, sys, tomllib; sys.exit(17 if sys.platform == 'win32' and sys.version_info[:3] == (3, 12, 10) and struct.calcsize('P') == 8 else 20)"
+  $probeArguments = $invocationFlags + @('-c', $checkCode)
+  $probe = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $probeArguments -TimeoutMs 5000
+  if ($probe.Failure) { $phase = "projector Python version and import check: $($probe.Failure)"; throw 'Stock interpreter launch refused.' }
+  if ($probe.ExitCode -ne 17) { throw 'Stock interpreter version, host or import refused.' }
+
+  $phase = 'official pinned Cargo and Rust'
   & $rustup toolchain install $pin --profile minimal --no-self-update *> $null
   if ($LASTEXITCODE -ne 0) { throw 'Official pinned Rust unavailable.' }
   $rustc = & $rustup which --toolchain $pin rustc 2>$null
@@ -140,13 +229,16 @@ try {
   $phase = 'metadata bounds and source integrity'
   if ((Get-Item -LiteralPath $raw).Length -gt 16MB) { throw 'Metadata input exceeds the graph reader limit.' }
   Verify-Inputs $source $pins
-  $phase = 'locate stock Python'
-  $python = (Get-Command python.exe -CommandType Application).Path
-  $phase = 'run graph projector'
+  $phase = 'prepare exact graph projector arguments'
   $out = Join-Path $env:RUNNER_TEMP 'comgu-native-home-graph'
-  & $python -I -B -S $projector $raw (Join-Path $source 'Cargo.lock') $source (Join-Path $cargoHome 'registry\src') $out *> $null
-  if ($LASTEXITCODE -ne 0) {
-    $phase = switch ($LASTEXITCODE) {
+  $graphLock = Join-Path $source 'Cargo.lock'
+  $graphRegistry = Join-Path $cargoHome 'registry\src'
+  $graphArguments = $invocationFlags + @($projector, $raw, $graphLock, $source, $graphRegistry, $out)
+  $phase = 'run exact graph projector'
+  $projected = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $graphArguments -TimeoutMs 20000
+  if ($projected.Failure) { $phase = "run exact graph projector: $($projected.Failure)"; throw 'Graph projector launch or lifecycle failure.' }
+  if ($projected.ExitCode -ne 0) {
+    $phase = switch ($projected.ExitCode) {
       20 { 'projector interpreter or argument preflight' }
       21 { 'projector lock identity' }
       22 { 'projector Cargo JSON framing or version' }
