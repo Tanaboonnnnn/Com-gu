@@ -1,0 +1,44 @@
+[
+  {
+    "label": "ascii_no_final_newline",
+    "relative": "nested/plain.txt",
+    "requested": "/fixture/nested/plain.txt",
+    "bytesHex": "616c7068610a62657461"
+  },
+  {
+    "label": "crlf_and_trailing_cr",
+    "relative": "nested/windows.txt",
+    "requested": "/FIXTURE/nested/windows.txt",
+    "bytesHex": "66697273740d0a7365636f6e640d"
+  },
+  {
+    "label": "interior_and_final_blank_line",
+    "relative": "blanks.txt",
+    "requested": "/fixture/blanks.txt",
+    "bytesHex": "6f6e650a0a656e640a0a"
+  },
+  {
+    "label": "single_newline",
+    "relative": "one-empty-line.txt",
+    "requested": "/fixture/one-empty-line.txt",
+    "bytesHex": "0a"
+  },
+  {
+    "label": "utf8_bom_thai",
+    "relative": "unicode.txt",
+    "requested": "/fixture/unicode.txt",
+    "bytesHex": "efbbbfe0b8aae0b8a7e0b8b1e0b8aae0b894e0b8b520f09fa7aa0ae0b888e0b89a0a"
+  },
+  {
+    "label": "empty",
+    "relative": "empty.txt",
+    "requested": "/fixture/empty.txt",
+    "bytesHex": ""
+  },
+  {
+    "label": "bom_only",
+    "relative": "bom-only.txt",
+    "requested": "/fixture/bom-only.txt",
+    "bytesHex": "efbbbf"
+  }
+]
