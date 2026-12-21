@@ -119,5 +119,8 @@ jobs:
         run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
       - name: Native tests
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
+      - name: Linux owned local status fixture
+        if: runner.os == 'Linux'
+        run: cargo +1.100.1 test --manifest-path native/tests/reference/local-control/async-exchange/Cargo.toml --locked --test linux_owned_socket -- --ignored --test-threads=2
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
