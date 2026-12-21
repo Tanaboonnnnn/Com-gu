@@ -5,7 +5,13 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "../owner/main.rs"]
+mod dev_owner;
+
+#[cfg(target_os = "linux")]
 mod stored_profile;
+#[cfg(target_os = "linux")]
+mod view;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -655,8 +661,57 @@ mod linux {
             Ok("rolled-back")
         }
     }
+    fn owner_view(path: &Path, id: &std::ffi::OsStr) -> i32 {
+        use crate::view::{self, Output};
+        use std::time::{Duration, Instant};
+
+        let Ok(output) = Output::checked() else {
+            return 3; // no verified receiver; do not write to the nominated descriptor
+        };
+        let end = Instant::now() + view::HANDOFF;
+        let result = (|| {
+            if std::env::var(view::OPT_IN).ok().as_deref() != Some("1") {
+                return Err("view-opt-in-required");
+            }
+            let owner = id
+                .to_str()
+                .filter(|value| view::owner_id_valid(value))
+                .ok_or("invalid-view-owner")?;
+            let run = Run::open(path)?;
+            let verified = run.readback()?;
+            let presentation = view::present(owner, verified.presentation(), &output, end)?;
+            let receipt = wire(&json!({
+                "status": "verified-owner-view",
+                "presentation": presentation,
+            }))?;
+            // Publication linearizes at the successful pipe write, not at an
+            // uncommitted return to a print statement. Cooperating rollback
+            // cannot acquire the staging flock until after these bytes enter
+            // the verified result pipe; no promise about their later consumption.
+            output.publish(&receipt, end)?;
+            drop(run);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => 0,
+            Err(status) => {
+                // If the receiver is absent or still full, do not wait indefinitely
+                // or send a stale success. Errors are best-effort and hold no flock.
+                if let Ok(line) = wire(&json!({"status": status})) {
+                    let _ = output.publish(&line, Instant::now() + Duration::from_millis(150));
+                }
+                3
+            }
+        }
+    }
+
     pub fn main() -> i32 {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if let [path, action, id] = args.as_slice()
+            && action == "owner-view"
+        {
+            return owner_view(Path::new(path), id);
+        }
         let [p, o, f] = args.as_slice() else {
             return 2;
         };
@@ -758,5 +813,9 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("_owner")) {
+        std::process::exit(dev_owner::run(args.collect()));
+    }
     std::process::exit(linux::main());
 }

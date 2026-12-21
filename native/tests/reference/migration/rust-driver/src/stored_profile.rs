@@ -197,3 +197,19 @@ pub fn decode(id: &str, bytes: &[u8]) -> Result<StoredProfile, &'static str> {
     }
     Ok(value)
 }
+
+impl StoredProfile {
+    pub(crate) fn presentation(&self) -> crate::view::Presentation {
+        crate::view::Presentation {
+            theme: match self.ui.theme.value {
+                Theme::Light => crate::view::Theme::Light,
+                Theme::Dark => crate::view::Theme::Dark,
+            },
+            locale: match self.ui.locale.value {
+                Locale::En => crate::view::Locale::En,
+                Locale::Th => crate::view::Locale::Th,
+            },
+            minimize_to_tray: self.ui.minimize_to_tray,
+        }
+    }
+}

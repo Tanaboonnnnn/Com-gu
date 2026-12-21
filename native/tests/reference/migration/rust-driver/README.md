@@ -116,3 +116,29 @@ safeStorage/DPAPI/keychain, tunnel/URL reservation, live authentication,
 unknown feature policy, actual permissions/grants, other platforms and device
 power failures. No auto-reauth, rotation, endpoint wake, capability activation,
 release gate, public contract or production migration claim.
+
+
+## Disposable owner presentation
+
+The independently reviewed Linux-only `owner-view` fixture goes one step
+past read-back. It hands three finite display settings (theme, locale and
+minimize-to-tray) to a separately leased, status-only subprocess over a
+dedicated anonymous pipe. It authenticates the synthetic local status
+exchange and stops and reaps only its own child before publishing. The
+migration lock remains held until the verified display line is atomically
+written, including under backpressure. Rollback can proceed after that
+write, before the receiver reads; a later request after rollback is refused.
+
+This adds no setting to the public wire, launches no GUI and does not enable
+connectors, credentials, routes, grants or filesystem access. The launcher
+must provide a dedicated result writer because the fixture configures its
+open file description as nonblocking. The bounded I/O clock is cooperative,
+not a guarantee against filesystem/kernel stalls.
+
+After the locked/offline build above, run
+`python3 -B harness/staging-acceptance/test_owner_presentation.py` in this
+directory. Ten additional subprocess cases cover the typed payload, separate
+owner lease and migration lock, rollback exclusion during backpressure,
+missing backup, input EOF and readiness timeout. The generated disposable
+cases stay ignored; real profile, vault, installers and providers remain
+NOT_RUN.
