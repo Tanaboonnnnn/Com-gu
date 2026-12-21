@@ -18,6 +18,23 @@ function Hash-Of([string]$Path) {
   }
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
+function Get-FirstStockApplicationPath {
+  param([ValidateSet('rustup.exe','cl.exe','link.exe','lib.exe','rc.exe')][string]$Name)
+  # Specifying CommandType can otherwise enumerate multiple PATH matches.
+  # Require the first actual ApplicationInfo; never scan for a later match.
+  $command = Get-Command -Name $Name -CommandType Application -TotalCount 1 -ErrorAction Stop
+  if ($command -isnot [System.Management.Automation.ApplicationInfo] -or
+      $command.Path -isnot [string] -or [string]::IsNullOrWhiteSpace($command.Path)) {
+    throw 'Expected one first stock application.'
+  }
+  return $command.Path
+}
+function Assert-FirstStockApplicationPath([string]$Name, [string]$Expected) {
+  $actual = Get-FirstStockApplicationPath $Name
+  if (![string]::Equals($actual, $Expected, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Reviewed stock tool command resolution not met.'
+  }
+}
 function Verify-Inputs([string]$Path, $Pins) {
   foreach ($pair in $Pins.GetEnumerator()) {
     if ((Hash-Of (Join-Path $Path $pair.Key)) -cne $pair.Value) { throw 'Exact source mismatch.' }
@@ -153,7 +170,7 @@ try {
     if ($homePath -notmatch '^[A-Za-z]:\\' -or (Exists-Literal (Join-Path $homePath 'config')) -or
         (Exists-Literal (Join-Path $homePath 'config.toml'))) { throw 'Existing site Cargo configuration not ignored.' }
   }
-  $rustup = (Get-Command rustup.exe -CommandType Application).Path
+  $rustup = Get-FirstStockApplicationPath 'rustup.exe'
   if ($rustup -ne (Join-Path $stockCargo 'bin\rustup.exe') -or
       ($env:RUSTUP_HOME -and $env:RUSTUP_HOME -ne (Join-Path $env:USERPROFILE '.rustup'))) {
     throw 'Expected hosted Rustup provenance not available.'
@@ -364,7 +381,7 @@ try {
     $tool = [regex]::Escape((Join-Path $stockVS 'VC\Tools\MSVC'))
     $sdk = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
     $phase = 'locate stock msvc x64 compiler'
-    $cl = (Get-Command cl.exe -CommandType Application).Path
+    $cl = Get-FirstStockApplicationPath 'cl.exe'
     $phase = 'stock Visual Studio version'
     if ($env:VisualStudioVersion -notmatch '^18(?:\.\d+){1,3}$') { throw 'Reviewed stock build tool constraint not met.' }
     $phase = 'stock Visual Studio x64 target'
@@ -414,12 +431,14 @@ try {
     # Only the two checked provider directories precede the old search path.
     # This is process-local; all inherited PATH entries and policy are retained.
     $env:Path = $compilerBin + ';' + $sdkBin + ';' + $env:Path
-    if ((Get-Command cl.exe -CommandType Application).Path -ne $cl -or
-        (Get-Command link.exe -CommandType Application).Path -ne $linker -or
-        (Get-Command lib.exe -CommandType Application).Path -ne $librarian -or
-        (Get-Command rc.exe -CommandType Application).Path -ne $rc) {
-      throw 'Reviewed stock tool command resolution not met.'
-    }
+    $phase = 'stock MSVC first cl command'
+    Assert-FirstStockApplicationPath 'cl.exe' $cl
+    $phase = 'stock MSVC first link command'
+    Assert-FirstStockApplicationPath 'link.exe' $linker
+    $phase = 'stock MSVC first lib command'
+    Assert-FirstStockApplicationPath 'lib.exe' $librarian
+    $phase = 'stock SDK first rc command'
+    Assert-FirstStockApplicationPath 'rc.exe' $rc
     $phase = 'reviewed compile directory and source integrity'
     if ((Get-Location).Path -cne $source) { throw 'Unexpected compilation directory.' }
     Verify-Inputs $source $pins
