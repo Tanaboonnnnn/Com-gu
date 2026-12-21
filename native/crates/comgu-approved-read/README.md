@@ -1,7 +1,7 @@
 # Phase 6: Linux approved-root read-only candidate
 
 **Status:** x86_64 Linux fixture evidence only. Native workspace crate, not wired
-to a running owner/file tool. No file-write/list/search API, launching programs,
+to a running owner/file tool. No public file API, writes, search, launching programs,
 provider activation, profile read, or network. Not a replacement for the v4 file
 engine or a claim of feature parity.
 
@@ -14,6 +14,53 @@ verification exercised 12 ordinary tests, one compile-fail doctest, three
 explicitly opted-in synthetic metadata tests, nine text-fixture tests, and
 four scoped read-composition tests (the last suite uses a private socketpair,
 not a listener). None proves the production MCP adapter or Windows/macOS support.
+
+## Bounded one-level Browse candidate
+
+The [v4.1.7 Core read dispatch](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/tools-core.ts#L2087-L2116)
+resolves and classifies the requested path before requiring the separate Browse
+permission for directory enumeration; text-only workspace requests do not
+use that directory route. Its [backend](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/codex/read-backend.ts#L162-L196)
+sorts all entries (directories first, then locale comparison), returns at
+most 200 to that Core caller, and tries to obtain regular-file sizes.
+
+The native [Browse module](src/browse.rs) implements a narrower internal step:
+a trusted host supplies a separate, already Browse-authorized, owned local
+directory descriptor. Neither having file-read authority nor presenting a
+descriptor is proof of Browse authorization. `None` explicitly selects the
+held root; a supplied path is literal relative UTF-8, never an alias or an
+absolute path. A single directory lookup denies link/magic-link/mount
+traversal; it has no pathname fallback. A fixed 8 KiB rustix `RawDir` buffer
+enumerates only the opened descriptor and keeps stream errors separate
+from clean end-of-stream. A lookup ENOENT is NotFound; after open, reported
+ENOENT/ESTALE instead means Changed, and other stream failures are
+Unavailable. The same held descriptor is checked before enumeration and
+before returning: a missing directory link, changed observed identity,
+link count, mtime or ctime, or failed observation refuses the listing.
+The code never opens, stats, or traverses a child entry. The reported kind
+is a directory-entry hint, not evidence of identity, mount, safe later
+access, or live permission.
+
+At most 4,096 non-dot entries are inspected, plus one overflow sentinel.
+The expected dot entries may appear at most once each. The code retains
+at most 200 names, directory-first and then by UTF-8 byte
+ordering. It reports truncation after a complete bounded scan. If the scan
+exceeds its budget, a name cannot be represented safely, or returned names
+are ambiguous, it returns a path-free error rather than partial names or a
+false empty result. Result Debug does not print the names. This does not
+provide v4 locale collation, size formatting, an atomic view of a changing
+directory, or parity for directories above the scan bound.
+
+The caller must reauthorize before delivery; a held root can survive rename
+and is not a revocation check. Linux x64 tests cover a replaced pathname with
+the selected root still held, one-level entries including a non-followed link,
+denied relatives and unrepresentable names, bounded sorting and no partial
+overflow output, plus inert injected observations covering a failed
+stream, detached or changed end state, and unchanged state. They use only
+private synthetic directories and injected values; actual detach races, mount
+crossing, other platforms and deployment/auth/public file wiring remain
+NOT_RUN. No read content, command, profile discovery, or explicit mount test
+is performed by this candidate.
 
 ## Proposed internal API and boundaries
 

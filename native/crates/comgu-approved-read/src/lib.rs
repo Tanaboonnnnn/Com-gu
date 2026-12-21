@@ -12,6 +12,7 @@ use rustix::{
 };
 use std::{error::Error, fmt, fs::File, io::Read, os::fd::AsRawFd};
 
+pub mod browse;
 mod metadata;
 pub mod text;
 
