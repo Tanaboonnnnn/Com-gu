@@ -36,9 +36,7 @@ impl ProfileLease {
     /// last directory component and its lock are no-follow operations.
     #[cfg(unix)]
     pub fn try_acquire(profile: &Path) -> Result<Self, LeaseError> {
-        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat, statat};
-        use rustix::process::geteuid;
-        use std::fs::TryLockError;
+        use rustix::fs::{Mode, OFlags, open};
         use std::os::unix::ffi::OsStrExt;
 
         let raw = profile.as_os_str().as_bytes();
@@ -58,9 +56,45 @@ impl ProfileLease {
             Mode::empty(),
         )
         .map_err(|_| LeaseError::UnsafeProfile)?;
+        Self::lock_in_directory(directory)
+    }
+
+    /// Workspace owner boundary: consume an already opened, authorized local v5
+    /// profile directory. Only a trusted selector can establish that authority;
+    /// Unix descriptor flags, owner and permissions do not select a profile or
+    /// authorize a request. Never pass a caller-supplied or legacy profile.
+    ///
+    /// The descriptor must be owned and close-on-exec. The target is checked at
+    /// admission, not reopened by path. No lock is created before these checks.
+    ///
+    /// ```compile_fail
+    /// use comgu_profile::ProfileLease;
+    /// use std::os::fd::OwnedFd;
+    /// fn borrowed_is_not_accepted(directory: &OwnedFd) {
+    ///     let _ = ProfileLease::try_acquire_from_owned_directory(directory);
+    /// }
+    /// ```
+    #[cfg(unix)]
+    pub fn try_acquire_from_owned_directory(
+        directory: rustix::fd::OwnedFd,
+    ) -> Result<Self, LeaseError> {
+        let flags = rustix::io::fcntl_getfd(&directory).map_err(|_| LeaseError::Unavailable)?;
+        require_close_on_exec(flags)?;
+        Self::lock_in_directory(directory)
+    }
+
+    #[cfg(unix)]
+    fn lock_in_directory(directory: rustix::fd::OwnedFd) -> Result<Self, LeaseError> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+        use rustix::process::geteuid;
+        use std::fs::TryLockError;
+
         let profile_stat = fstat(&directory).map_err(|_| LeaseError::Unavailable)?;
         let owner = geteuid().as_raw();
-        if profile_stat.st_uid != owner || profile_stat.st_mode & 0o077 != 0 {
+        if FileType::from_raw_mode(profile_stat.st_mode) != FileType::Directory
+            || profile_stat.st_uid != owner
+            || profile_stat.st_mode & 0o077 != 0
+        {
             return Err(LeaseError::UnsafeProfile);
         }
 
@@ -111,6 +145,15 @@ impl ProfileLease {
 }
 
 #[cfg(unix)]
+fn require_close_on_exec(flags: rustix::io::FdFlags) -> Result<(), LeaseError> {
+    if flags.contains(rustix::io::FdFlags::CLOEXEC) {
+        Ok(())
+    } else {
+        Err(LeaseError::UnsafeProfile)
+    }
+}
+
+#[cfg(unix)]
 impl Drop for ProfileLease {
     fn drop(&mut self) {
         // Closing one handle can leave the shared kernel file description
@@ -146,6 +189,96 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    fn open_synthetic_directory(path: &Path) -> rustix::fd::OwnedFd {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn approved_fd_lease_stays_on_selected_directory_after_path_replacement() {
+        let scratch = Profile::new();
+        let selected = scratch.0.join("selected");
+        let moved = scratch.0.join("moved");
+        fs::DirBuilder::new().mode(0o700).create(&selected).unwrap();
+        let descriptor = open_synthetic_directory(&selected);
+        fs::rename(&selected, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&selected).unwrap();
+
+        let lease = ProfileLease::try_acquire_from_owned_directory(descriptor).unwrap();
+        assert!(moved.join(LOCK_NAME).is_file());
+        assert!(!selected.join(LOCK_NAME).exists());
+        assert_eq!(
+            ProfileLease::try_acquire_from_owned_directory(open_synthetic_directory(&moved))
+                .unwrap_err(),
+            LeaseError::Busy
+        );
+        assert_eq!(
+            ProfileLease::try_acquire(&moved).unwrap_err(),
+            LeaseError::Busy
+        );
+
+        drop(lease);
+        let next = ProfileLease::try_acquire_from_owned_directory(open_synthetic_directory(&moved))
+            .unwrap();
+        drop(next);
+        assert!(!selected.join(LOCK_NAME).exists());
+    }
+
+    #[test]
+    fn approved_fd_checks_current_type_and_private_mode_before_creating_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Profile::new();
+        let inert = scratch.0.join("inert");
+        fs::write(&inert, b"synthetic").unwrap();
+        fs::set_permissions(&inert, fs::Permissions::from_mode(0o600)).unwrap();
+        let file = fs::File::open(inert).unwrap().into();
+        assert_eq!(
+            ProfileLease::try_acquire_from_owned_directory(file).unwrap_err(),
+            LeaseError::UnsafeProfile
+        );
+
+        let previously_private = open_synthetic_directory(&scratch.0);
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(
+            ProfileLease::try_acquire_from_owned_directory(previously_private).unwrap_err(),
+            LeaseError::UnsafeProfile
+        );
+        assert!(!scratch.0.join(LOCK_NAME).exists());
+    }
+
+    #[test]
+    fn approved_fd_uses_same_nofollow_lock_boundary_as_path_wrapper() {
+        use std::os::unix::fs::symlink;
+        let scratch = Profile::new();
+        let inert = scratch.0.join("inert");
+        fs::write(&inert, b"synthetic").unwrap();
+        let lock = scratch.0.join(LOCK_NAME);
+        symlink(&inert, &lock).unwrap();
+        let descriptor = open_synthetic_directory(&scratch.0);
+
+        assert_eq!(
+            ProfileLease::try_acquire_from_owned_directory(descriptor).unwrap_err(),
+            LeaseError::UnsafeProfile
+        );
+        assert!(fs::symlink_metadata(lock).unwrap().is_symlink());
+        assert_eq!(fs::read(inert).unwrap(), b"synthetic");
+    }
+
+    #[test]
+    fn supplied_descriptor_policy_requires_close_on_exec() {
+        use rustix::io::FdFlags;
+        assert_eq!(require_close_on_exec(FdFlags::CLOEXEC), Ok(()));
+        assert_eq!(
+            require_close_on_exec(FdFlags::empty()),
+            Err(LeaseError::UnsafeProfile)
+        );
     }
 
     #[test]
