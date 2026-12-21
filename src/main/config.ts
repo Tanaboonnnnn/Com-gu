@@ -515,6 +515,13 @@ export function getConfig(): Config {
   return current;
 }
 
+// Local capability owners observe actual commits, not transient renderer input.
+const configCommitListeners = new Set<() => void>();
+export function onConfigCommitted(listener: () => void): () => void {
+  configCommitListeners.add(listener);
+  return () => { configCommitListeners.delete(listener); };
+}
+
 /**
  * Read-only mode is enforced here as well as at the tool layer, so the effective
  * capability set can never disagree with what the UI shows.
@@ -553,6 +560,9 @@ async function persistConfig(next: Config): Promise<Config> {
   // Only publish the new in-memory state after the durable write succeeded. A disk
   // error must not leave the UI believing settings were saved when they were not.
   current = parsed;
+  for (const listener of configCommitListeners) {
+    try { listener(); } catch { /* a subscriber cannot undo an already committed config */ }
+  }
   return current;
 }
 

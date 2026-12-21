@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { effectiveCapabilities, getConfig, mcpCredentialDirectory } from './config.js';
+import { effectiveCapabilities, getConfig, mcpCredentialDirectory, onConfigCommitted } from './config.js';
 import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
 import { isZrokIssuer, ZROK_COMGU_PORT } from './gemini-zrok-route.js';
@@ -94,7 +94,16 @@ async function pinScope(selectedRoot: string) {
   const storageKey = pins.length === 1 && initial[0]!.mode === undefined ? pins[0]!.storageKey :
     createHash('sha256').update(JSON.stringify(pins.map((pin, i) =>
       [pin.storageKey, initial[i]!.mode, initial[i]!.grantId, initial[i]!.editId]))).digest('hex');
-  return { pins, storageKey, unchanged };
+  function invalidateChangedLegacyRoots() {
+    const current = scope(selectedRoot);
+    for (const [i, original] of initial.entries()) {
+      if (original.mode === undefined && (profile !== mcpCredentialDirectory() ||
+          !current.some(root => root.name === original.name && root.path === original.path && root.mode === undefined))) {
+        pins[i]!.invalidate();
+      }
+    }
+  }
+  return { pins, storageKey, unchanged, invalidateChangedLegacyRoots };
 }
 
 function scopedCore(workspaceGrant: Grant) {
@@ -118,7 +127,7 @@ type Tool = { name: string; inputSchema: { properties: Record<string, unknown>; 
 
 /** Internal file tools only. No listener, route, or OAuth authority is created here. */
 export async function createGeminiWorkspaceCore(selectedRoot: string) {
-  const { pins, storageKey, unchanged } = await pinScope(selectedRoot);
+  const { pins, storageKey, unchanged, invalidateChangedLegacyRoots } = await pinScope(selectedRoot);
   const primary = pins[0]!;
   const multi = pins.length > 1;
   const grants = new Map(pins.map(pin => [pin.root.name, pin]));
@@ -179,7 +188,7 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
     }
   };
   return {
-    workspaceCore, workspaceGrant, unchanged,
+    workspaceCore, workspaceGrant, unchanged, invalidateChangedLegacyRoots,
     workspaceNames: [...grants.keys()],
     async requireExtensionWorkspace(name: string | undefined) {
       const pin=choose(name);
@@ -237,6 +246,14 @@ export async function startGeminiConnection(options: Options) {
   const db = geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey);
   let currentPrincipal: ((principal: string) => boolean) | undefined;
   const startedReadOnly = getConfig().readOnly;
+  let activeScope = true;
+  let activeExtensions = !startedReadOnly;
+  function scopeStillActive() {
+    if (activeScope && !workspace.unchanged()) {
+      activeScope = false;
+    }
+    return activeScope;
+  }
   const extensions = createGeminiUnifiedTools({
     driver: windowsDesktopDriver,
     workspaceNames: workspace.workspaceNames,
@@ -247,7 +264,7 @@ export async function startGeminiConnection(options: Options) {
       return name === 'job' ? caps.command : name === 'observe' ? caps.screen : caps.screen && caps.control;
     },
     journal: db + '.jobs.sqlite',
-    writable: () => workspace.unchanged() && !startedReadOnly && !getConfig().readOnly,
+    writable: () => scopeStillActive() && activeExtensions && !getConfig().readOnly,
     principalCurrent: principal => currentPrincipal?.(principal) === true,
     runner: runGeminiProjectTask,
     async confirm(request, signal) {
@@ -264,6 +281,16 @@ export async function startGeminiConnection(options: Options) {
       return answer.response===1;
     }
   });
+  const stopWatching = onConfigCommitted(() => {
+    // A root invalidation is irreversible for this listener, including legacy
+    // profiles with no persisted grant ID. Observe the commit even if the
+    // remote client made no call between disable and restore.
+    workspace.invalidateChangedLegacyRoots();
+    if (!scopeStillActive() || getConfig().readOnly) {
+      activeExtensions = false;
+      void extensions.close().catch(() => undefined);
+    }
+  });
   try {
     const candidate = await startDesktopCandidate({
       issuer: options.issuer,
@@ -274,17 +301,17 @@ export async function startGeminiConnection(options: Options) {
       onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
       workspaceCore, workspaceGrant, extendedTools: extensions,
       ...(zrok && { provider: 'zrok', verifyZrok: verifyZrokProof,
-        stillAllowed: () => workspace.unchanged() && options.stillAllowed?.() === true })
+        stillAllowed: () => scopeStillActive() && options.stillAllowed?.() === true })
     });
     currentPrincipal = candidate.isCurrentPrincipal;
     let closing: Promise<void> | undefined;
     return {
       ...({ status: candidate.status, proveZrok: candidate.proveZrok,
         canResume: zrok ? async () => {
-          if (!workspace.unchanged()) return false;
+          if (!scopeStillActive()) return false;
           const file = await lstat(db).catch(() => undefined);
           return !!file && file.isFile() && file.nlink === 1 &&
-            workspace.unchanged() && await candidate.canResume() && workspace.unchanged();
+            scopeStillActive() && await candidate.canResume() && scopeStillActive();
         } : undefined
       } as {
         status?: () => Promise<{ paired: boolean; readSucceeded: boolean }>;
@@ -292,14 +319,15 @@ export async function startGeminiConnection(options: Options) {
         canResume?: () => Promise<boolean>;
       }),
       async begin() {
-        if (!workspace.unchanged()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
+        if (!scopeStillActive()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
         const result = await candidate.begin();
-        if (!workspace.unchanged()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
+        if (!scopeStillActive()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
         return result;
       },
       revoke: candidate.revoke,
       close() {
         return closing ??= (async () => {
+          stopWatching();
           workspaceGrant.invalidate();
           const stoppingExtensions=extensions.close();
           try { await candidate.close(); }
@@ -308,6 +336,7 @@ export async function startGeminiConnection(options: Options) {
       }
     };
   } catch (error) {
+    stopWatching();
     await Promise.all([extensions.close(),workspace.close()]);
     throw error;
   }

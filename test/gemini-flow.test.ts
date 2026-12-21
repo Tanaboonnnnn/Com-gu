@@ -193,8 +193,12 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     await noJobJournal(dir);
     expect(await readFile(path.join(root.path, 'note.txt'), 'utf8')).toBe('test workspace');
     await saveConfig({ ...config, roots: [{ ...root, enabled: false }] });
-    expect(await list()).toEqual([]);
+    if (process.platform !== 'win32') {
+      // The fallback gateway uses synthetic in-process grants; exercise its observed revocation.
+      expect(await list()).toEqual([]);
+    }
     await saveConfig(config);
+    // The real Windows listener must revoke even if no remote call observed the disabled root.
     expect(await list()).toEqual([]);
     approve.mockResolvedValueOnce(false);
     await expect(setup.begin()).rejects.toThrow('not approved');
