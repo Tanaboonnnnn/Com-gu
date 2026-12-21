@@ -7,8 +7,11 @@ verified before inspection. DEB regular-file payload: 472,834,970 bytes across
 225 files, excluding filesystem block overhead and external dependencies.
 Metadata Installed-Size: 461,752 KiB, not a native install measurement.
 Windows x64 setup: 158,675,697 bytes, independently hashed against official
-manifest. Windows internal files, actual installed size and native runtime
-metrics are NOT_RUN.
+manifest. Nonexecuting NSIS/7z metadata inventory: 231 regular application
+files, 528,981,524 logical file bytes, 157,825,228 compressed archive bytes.
+The Windows analyzer and Top 30 are under
+`scripts/rewrite/package-size/windows/`. Neither total is an installed
+occupancy measurement. Native desktop metrics and v5 upgrade are NOT_RUN.
 
 Linux packaging breakdown: Electron executable 221,097,208 B (embedded Node
 and browser engine are not separately measurable from that file table);
@@ -51,3 +54,14 @@ anything, and do not confuse OS pruning with existing architecture filtering.
 1419600	./opt/ComGu/locales/gu.pak
 1396032	./opt/ComGu/resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-wslc-daemon.exe
 ```
+
+## Linux headless baseline limitations
+
+The public Linux x64 v4.1.7 CLI archive was independently verified against its
+release SHA-256 `3daa5f97f18dd7208887dcda558194ba3714a5f5acc4459d931a62ad3657bcf8`.
+Local CLI owner smoke with the shipped test script and a fresh disposable profile
+did not reach ready on the development worker. A separate inert Unix socket
+probe returned EPERM from the same worker before any application requests.
+This does not diagnose a product defect; it means no local CLI-ready timing
+data. Run that baseline side by side with v5 on a native CI runner that permits
+Unix domain sockets. The loopback HTTP contract harness is separate and ran.

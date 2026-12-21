@@ -1,0 +1,533 @@
+[
+  {
+    "input": {
+      "label": "legacy-2024-10-07",
+      "method": "initialize",
+      "version": "2024-10-07"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2024-10-07",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-2024-11-05",
+      "method": "initialize",
+      "version": "2024-11-05"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2024-11-05",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-2025-03-26",
+      "method": "initialize",
+      "version": "2025-03-26"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-03-26",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-2025-06-18",
+      "method": "initialize",
+      "version": "2025-06-18"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-06-18",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-2025-11-25",
+      "method": "initialize",
+      "version": "2025-11-25"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-11-25",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-unknown-fallback",
+      "method": "initialize",
+      "version": "unknown"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-11-25",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-modern-request-fallback",
+      "method": "initialize",
+      "version": "2026-07-28"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-11-25",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-header-present",
+      "method": "initialize",
+      "version": "2025-06-18",
+      "header": "2025-03-26"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-06-18",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-header-unsupported",
+      "method": "initialize",
+      "version": "2025-06-18",
+      "header": "2020-01-01"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-06-18",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-header-modern-and-malformed-meta",
+      "method": "initialize",
+      "version": "2025-06-18",
+      "claim": "2026-07-28",
+      "caps": "none",
+      "header": "2026-07-28"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "legacy-header-modern",
+      "method": "initialize",
+      "version": "2025-06-18",
+      "header": "2026-07-28"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "legacy-list-header-supported",
+      "header": "2025-06-18"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "responseKeys": [
+      "tools"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-list-header-unsupported",
+      "header": "2020-01-01"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": null,
+    "code": -32000
+  },
+  {
+    "input": {
+      "label": "legacy-list-header-no-claim",
+      "header": "2026-07-28"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32602
+  },
+  {
+    "input": {
+      "label": "legacy-list-no-handshake"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "responseKeys": [
+      "tools"
+    ]
+  },
+  {
+    "input": {
+      "label": "legacy-discover",
+      "method": "server/discover",
+      "header": "2025-06-18"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32601
+  },
+  {
+    "input": {
+      "label": "legacy-bad-init-params",
+      "method": "initialize",
+      "params": {}
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32603
+  },
+  {
+    "input": {
+      "label": "legacy-invalid-jsonrpc",
+      "jsonrpc": "1.0"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32600
+  },
+  {
+    "input": {
+      "label": "modern-discover",
+      "method": "server/discover",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "server/discover",
+      "id": "discover"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": "discover",
+    "supportedVersions": [
+      "2026-07-28"
+    ],
+    "responseKeys": [
+      "_meta",
+      "cacheScope",
+      "capabilities",
+      "instructions",
+      "resultType",
+      "supportedVersions",
+      "ttlMs"
+    ]
+  },
+  {
+    "input": {
+      "label": "modern-list",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "tools/list"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "responseKeys": [
+      "_meta",
+      "cacheScope",
+      "resultType",
+      "tools",
+      "ttlMs"
+    ]
+  },
+  {
+    "input": {
+      "label": "modern-list-missing-header",
+      "claim": "2026-07-28",
+      "caps": {},
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "modern-list-missing-method",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "modern-list-mismatched-version",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2025-06-18",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "modern-list-mismatched-method",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "ping"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "modern-list-future-and-method-mismatch",
+      "claim": "2099-01-01",
+      "caps": {},
+      "header": "2099-01-01",
+      "mirror": "ping"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32020
+  },
+  {
+    "input": {
+      "label": "modern-list-future",
+      "claim": "2099-01-01",
+      "caps": {},
+      "header": "2099-01-01",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32022
+  },
+  {
+    "input": {
+      "label": "modern-list-future-without-mirror-headers",
+      "claim": "2099-01-01",
+      "caps": {}
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32022
+  },
+  {
+    "input": {
+      "label": "modern-list-invalid-meta-claim",
+      "claim": 1,
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32602
+  },
+  {
+    "input": {
+      "label": "modern-list-invalid-meta-caps",
+      "claim": "2026-07-28",
+      "caps": "none",
+      "header": "2026-07-28",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32602
+  },
+  {
+    "input": {
+      "label": "modern-list-missing-meta-caps",
+      "claim": "2026-07-28",
+      "header": "2026-07-28",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32602
+  },
+  {
+    "input": {
+      "label": "modern-list-legacy-claim",
+      "claim": "2025-06-18",
+      "caps": {},
+      "header": "2025-06-18",
+      "mirror": "tools/list"
+    },
+    "status": 400,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32022
+  },
+  {
+    "input": {
+      "label": "modern-ping",
+      "method": "ping",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "ping"
+    },
+    "status": 404,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32601
+  },
+  {
+    "input": {
+      "label": "legacy-ping",
+      "method": "ping",
+      "header": "2025-03-26"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "responseKeys": []
+  },
+  {
+    "input": {
+      "label": "legacy-initialized",
+      "method": "notifications/initialized",
+      "noId": true
+    },
+    "status": 202
+  },
+  {
+    "input": {
+      "label": "modern-bad-method-discovery-scope",
+      "method": "fixture/unknown",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "fixture/unknown"
+    },
+    "status": 404,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32601
+  },
+  {
+    "input": {
+      "label": "legacy-bad-method-discovery-scope",
+      "method": "fixture/unknown",
+      "header": "2025-06-18"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32601
+  },
+  {
+    "input": {
+      "label": "legacy-initialize-falls-back-when-modern-meta-invalid",
+      "method": "initialize",
+      "claim": "2026-07-28",
+      "caps": "none",
+      "version": "2025-06-18"
+    },
+    "status": 200,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "protocolVersion": "2025-06-18",
+    "responseKeys": [
+      "capabilities",
+      "instructions",
+      "protocolVersion",
+      "serverInfo"
+    ]
+  },
+  {
+    "input": {
+      "label": "modern-initialize-with-envelope",
+      "method": "initialize",
+      "claim": "2026-07-28",
+      "caps": {},
+      "header": "2026-07-28",
+      "mirror": "initialize",
+      "version": "2025-06-18"
+    },
+    "status": 404,
+    "jsonrpc": "2.0",
+    "returnId": 7,
+    "code": -32601
+  }
+]

@@ -16,6 +16,10 @@
 - Profile ownership prototype: v5-only Unix lock relative to a private owned
   directory descriptor; local contention and owned child process-loss tests
   only. Windows, macOS, live profiles, and authenticated IPC are NOT_RUN.
+- Integrated preview slices: bounded pure legacy configuration assessment
+  and pure Core MCP negotiation. Verified synthetic config cases and exact
+  v4.1.7 fixture-backed selected protocol outcomes; not actual import, a v5
+  connector, a permission check, or a running server.
 - Latest verified starting source: v4.1.7 `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`.
 - Dependencies/blockers: Linux GTK/WebKit dev packages not present locally;
   actual Windows/macOS install, Linux desktop sessions and provider tests not

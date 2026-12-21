@@ -1,0 +1,1402 @@
+{
+  "format": "comgu-windows-x64-nsis-app-static-v1",
+  "artifact": "ComGu-Setup-x64.exe",
+  "artifact_bytes": 158675697,
+  "sha256": "7e0f1bf95ea6b35314cc9c2cbebe9af7c5b9d88e23d37a029065545c26454188",
+  "decoder_version": "libarchive 3.7.4",
+  "decoder_sha256": "9b8d5d966c7544aeaef792c4a3568ee9ae58f807b9d71922754d024a59ff37b9",
+  "nsis_offset": 198656,
+  "application_archive_offset": 317405,
+  "application_record_index_zero_based": 7,
+  "application_archive_bytes": 157825228,
+  "other_installer_bytes": 850469,
+  "skipped_nonregular": {
+    "directory": 45
+  },
+  "file_count": 231,
+  "file_bytes": 528981524,
+  "components": {
+    "chromium_locales": {
+      "file_count": 55,
+      "bytes": 48911697
+    },
+    "chromium_runtime_resources": {
+      "file_count": 15,
+      "bytes": 69379571
+    },
+    "electron_chromium_licenses": {
+      "file_count": 2,
+      "bytes": 20315053
+    },
+    "electron_executable": {
+      "file_count": 1,
+      "bytes": 235649536
+    },
+    "gemini_gateway": {
+      "file_count": 8,
+      "bytes": 64641
+    },
+    "libvips_native": {
+      "file_count": 2,
+      "bytes": 19351552
+    },
+    "mxc_sdk": {
+      "file_count": 23,
+      "bytes": 38413277
+    },
+    "opaque_app_asar": {
+      "file_count": 1,
+      "bytes": 17609742
+    },
+    "other_payload": {
+      "file_count": 3,
+      "bytes": 108691
+    },
+    "other_unpacked_node_modules": {
+      "file_count": 49,
+      "bytes": 4091591
+    },
+    "ripgrep_resources": {
+      "file_count": 14,
+      "bytes": 4601757
+    },
+    "sharp_excluding_libvips_native": {
+      "file_count": 48,
+      "bytes": 1182451
+    },
+    "tailscale_localapi": {
+      "file_count": 2,
+      "bytes": 8939571
+    },
+    "tunnel_resources": {
+      "file_count": 8,
+      "bytes": 60362394
+    }
+  },
+  "top_30_files": [
+    {
+      "path": "ComGu.exe",
+      "bytes": 235649536,
+      "component": "electron_executable"
+    },
+    {
+      "path": "resources/tunnel/cloudflared.exe",
+      "bytes": 39072256,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "dxcompiler.dll",
+      "bytes": 25609728,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/tunnel/tunnel-client.exe",
+      "bytes": 21031936,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "LICENSES.chromium.html",
+      "bytes": 20313957,
+      "component": "electron_chromium_licenses"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll",
+      "bytes": 19018240,
+      "component": "libvips_native"
+    },
+    {
+      "path": "resources/app.asar",
+      "bytes": 17609742,
+      "component": "opaque_app_asar"
+    },
+    {
+      "path": "icudtl.dat",
+      "bytes": 10876560,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-exec.exe",
+      "bytes": 9478968,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/lxc-exec",
+      "bytes": 9096224,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/tailscale-localapi/comgu-tailscale-localapi.exe",
+      "bytes": 8901120,
+      "component": "tailscale_localapi"
+    },
+    {
+      "path": "libGLESv2.dll",
+      "bytes": 8032256,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources.pak",
+      "bytes": 7236935,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "vk_swiftshader.dll",
+      "bytes": 5496832,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wslcsdk.dll",
+      "bytes": 5406520,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "d3dcompiler_47.dll",
+      "bytes": 4741488,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/rg/rg.exe",
+      "bytes": 4218880,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "ffmpeg.dll",
+      "bytes": 3061248,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/unix-test-proxy",
+      "bytes": 2708968,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/plm.exe",
+      "bytes": 2106688,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-test-proxy.exe",
+      "bytes": 1785656,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/ml.pak",
+      "bytes": 1705542,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ta.pak",
+      "bytes": 1696711,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/kn.pak",
+      "bytes": 1661701,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/te.pak",
+      "bytes": 1571940,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-windows-sandbox-daemon.exe",
+      "bytes": 1563456,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/hi.pak",
+      "bytes": 1529643,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/win32-x64/tree-sitter-bash.node",
+      "bytes": 1509888,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "dxil.dll",
+      "bytes": 1509760,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "locales/bn.pak",
+      "bytes": 1461088,
+      "component": "chromium_locales"
+    }
+  ],
+  "foreign_os_candidates": {
+    "rule": "MXC lxc-exec/unix-test-proxy or .so[.digits]*/.dylib names, not header or dependency evidence",
+    "file_count": 2,
+    "bytes": 11805192,
+    "files": [
+      {
+        "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/lxc-exec",
+        "bytes": 9096224,
+        "component": "mxc_sdk"
+      },
+      {
+        "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/unix-test-proxy",
+        "bytes": 2708968,
+        "component": "mxc_sdk"
+      }
+    ]
+  },
+  "regular_files": [
+    {
+      "path": "ComGu.exe",
+      "bytes": 235649536,
+      "component": "electron_executable"
+    },
+    {
+      "path": "resources/tunnel/cloudflared.exe",
+      "bytes": 39072256,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "dxcompiler.dll",
+      "bytes": 25609728,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/tunnel/tunnel-client.exe",
+      "bytes": 21031936,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "LICENSES.chromium.html",
+      "bytes": 20313957,
+      "component": "electron_chromium_licenses"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll",
+      "bytes": 19018240,
+      "component": "libvips_native"
+    },
+    {
+      "path": "resources/app.asar",
+      "bytes": 17609742,
+      "component": "opaque_app_asar"
+    },
+    {
+      "path": "icudtl.dat",
+      "bytes": 10876560,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-exec.exe",
+      "bytes": 9478968,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/lxc-exec",
+      "bytes": 9096224,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/tailscale-localapi/comgu-tailscale-localapi.exe",
+      "bytes": 8901120,
+      "component": "tailscale_localapi"
+    },
+    {
+      "path": "libGLESv2.dll",
+      "bytes": 8032256,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources.pak",
+      "bytes": 7236935,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "vk_swiftshader.dll",
+      "bytes": 5496832,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wslcsdk.dll",
+      "bytes": 5406520,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "d3dcompiler_47.dll",
+      "bytes": 4741488,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/rg/rg.exe",
+      "bytes": 4218880,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "ffmpeg.dll",
+      "bytes": 3061248,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/unix-test-proxy",
+      "bytes": 2708968,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/plm.exe",
+      "bytes": 2106688,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-test-proxy.exe",
+      "bytes": 1785656,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/ml.pak",
+      "bytes": 1705542,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ta.pak",
+      "bytes": 1696711,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/kn.pak",
+      "bytes": 1661701,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/te.pak",
+      "bytes": 1571940,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-windows-sandbox-daemon.exe",
+      "bytes": 1563456,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/hi.pak",
+      "bytes": 1529643,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter-bash/prebuilds/win32-x64/tree-sitter-bash.node",
+      "bytes": 1509888,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "dxil.dll",
+      "bytes": 1509760,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "locales/bn.pak",
+      "bytes": 1461088,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-windows-sandbox-guest.exe",
+      "bytes": 1445696,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/gu.pak",
+      "bytes": 1443762,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/mr.pak",
+      "bytes": 1415199,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-wslc-daemon.exe",
+      "bytes": 1396032,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/th.pak",
+      "bytes": 1320867,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/el.pak",
+      "bytes": 1251062,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/uk.pak",
+      "bytes": 1172737,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ru.pak",
+      "bytes": 1163520,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/bg.pak",
+      "bytes": 1138139,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/mxc-diagnostic-console.exe",
+      "bytes": 1129272,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/ar.pak",
+      "bytes": 1096143,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/sr.pak",
+      "bytes": 1075898,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe",
+      "bytes": 1062472,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "locales/fa.pak",
+      "bytes": 1026876,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ur.pak",
+      "bytes": 1010270,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/am.pak",
+      "bytes": 994699,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "vulkan-1.dll",
+      "bytes": 924160,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-host-prep.exe",
+      "bytes": 913728,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/he.pak",
+      "bytes": 898809,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/winhttp-proxy-shim.exe",
+      "bytes": 818536,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "locales/ja.pak",
+      "bytes": 815527,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/vi.pak",
+      "bytes": 799770,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/lt.pak",
+      "bytes": 752001,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/lv.pak",
+      "bytes": 749059,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "v8_context_snapshot.bin",
+      "bytes": 740048,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "locales/hu.pak",
+      "bytes": 738546,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/fr.pak",
+      "bytes": 738341,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/sk.pak",
+      "bytes": 730262,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/cs.pak",
+      "bytes": 718691,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/pl.pak",
+      "bytes": 717729,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/fil.pak",
+      "bytes": 715769,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ro.pak",
+      "bytes": 702574,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/sl.pak",
+      "bytes": 699179,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ko.pak",
+      "bytes": 694027,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/de.pak",
+      "bytes": 693302,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ca.pak",
+      "bytes": 692259,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/hr.pak",
+      "bytes": 691185,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/es-419.pak",
+      "bytes": 683108,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/es.pak",
+      "bytes": 679701,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/pt-PT.pak",
+      "bytes": 676984,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/pt-BR.pak",
+      "bytes": 673210,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/tr.pak",
+      "bytes": 672677,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/it.pak",
+      "bytes": 669218,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/sw.pak",
+      "bytes": 660623,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/da.pak",
+      "bytes": 644715,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/ms.pak",
+      "bytes": 644669,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/nl.pak",
+      "bytes": 642150,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/fi.pak",
+      "bytes": 632436,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/sv.pak",
+      "bytes": 624021,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/et.pak",
+      "bytes": 620420,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/nb.pak",
+      "bytes": 616327,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/af.pak",
+      "bytes": 614017,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/id.pak",
+      "bytes": 612462,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/zh-CN.pak",
+      "bytes": 571748,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/en-US.pak",
+      "bytes": 566095,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/zh-TW.pak",
+      "bytes": 564377,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "locales/en-GB.pak",
+      "bytes": 559912,
+      "component": "chromium_locales"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter/prebuilds/win32-x64/tree-sitter.node",
+      "bytes": 510464,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "libEGL.dll",
+      "bytes": 467968,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node",
+      "bytes": 443904,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/manifest.spdx.json",
+      "bytes": 427092,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "snapshot_blob.bin",
+      "bytes": 365488,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-cpp-8.18.7.dll",
+      "bytes": 333312,
+      "component": "libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty.node",
+      "bytes": 291328,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/tunnel/tunnel-client-v0.0.12-windows-amd64.spdx.json",
+      "bytes": 232494,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/napi-inl.h",
+      "bytes": 219411,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "chrome_200_percent.pak",
+      "bytes": 197089,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty_console_list.node",
+      "bytes": 134656,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "chrome_100_percent.pak",
+      "bytes": 119905,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/napi.h",
+      "bytes": 115423,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll",
+      "bytes": 110152,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/elevate.exe",
+      "bytes": 107520,
+      "component": "other_payload"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/index.d.cts",
+      "bytes": 92885,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/doc/CHANGELOG.md",
+      "bytes": 91752,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/index.d.mts",
+      "bytes": 87987,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/doc/rg.1",
+      "bytes": 87183,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/output.cjs",
+      "bytes": 65469,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/output.mjs",
+      "bytes": 65452,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/ESRPClientLogs0822172331980.json",
+      "bytes": 49500,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/colour/color.cjs",
+      "bytes": 45136,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/doc/FAQ.md",
+      "bytes": 43306,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/rg/doc/GUIDE.md",
+      "bytes": 41920,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/tailscale-localapi/THIRD-PARTY-NOTICES.txt",
+      "bytes": 38451,
+      "component": "tailscale_localapi"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/input.cjs",
+      "bytes": 33741,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/input.mjs",
+      "bytes": 33729,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/ESRPClientLogs0822175617587.json",
+      "bytes": 32967,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/operation.cjs",
+      "bytes": 32930,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/operation.mjs",
+      "bytes": 32923,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/complete/_rg",
+      "bytes": 31501,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/README.md",
+      "bytes": 27664,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter/index.js",
+      "bytes": 27001,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/rg/complete/_rg.ps1",
+      "bytes": 26020,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/resize.cjs",
+      "bytes": 22840,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/resize.mjs",
+      "bytes": 22833,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/README.md",
+      "bytes": 22156,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/rg/complete/rg.bash",
+      "bytes": 21362,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/constructor.cjs",
+      "bytes": 20364,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/constructor.mjs",
+      "bytes": 20340,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/gemini-preview/README.md",
+      "bytes": 20115,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/rg/complete/rg.fish",
+      "bytes": 15204,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/tools/conversion.js",
+      "bytes": 15013,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/windowsPtyAgent.js",
+      "bytes": 13941,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/unixTerminal.js",
+      "bytes": 13921,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/tunnel/tunnel-client-v0.0.12-windows-amd64-licenses.txt",
+      "bytes": 13353,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/gemini-preview/gateway.mjs",
+      "bytes": 12440,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/manifest.cat",
+      "bytes": 12056,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/common.h",
+      "bytes": 10988,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/tunnel/LICENSE",
+      "bytes": 10758,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/gemini-preview/boundary.mjs",
+      "bytes": 10534,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/LICENSE",
+      "bytes": 10464,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/LICENSE",
+      "bytes": 10273,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/pipeline.h",
+      "bytes": 10131,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/utility.mjs",
+      "bytes": 9862,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/utility.cjs",
+      "bytes": 9786,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/composite.cjs",
+      "bytes": 9332,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/composite.mjs",
+      "bytes": 9325,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/gemini-preview/pairing.mjs",
+      "bytes": 8537,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/windowsTerminal.js",
+      "bytes": 8422,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/terminal.js",
+      "bytes": 7499,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/windowsConoutConnection.js",
+      "bytes": 6443,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/sharp.mjs",
+      "bytes": 6357,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/napi-inl.deprecated.h",
+      "bytes": 6323,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/sharp.cjs",
+      "bytes": 6262,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/libvips.cjs",
+      "bytes": 5833,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/libvips.mjs",
+      "bytes": 5828,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/bsi.cose",
+      "bytes": 5788,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/manifest.spdx.cose",
+      "bytes": 5788,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/colour.cjs",
+      "bytes": 5622,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/colour.mjs",
+      "bytes": 5610,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/channel.cjs",
+      "bytes": 5383,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/channel.mjs",
+      "bytes": 5376,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/THIRD-PARTY-NOTICES-sharp-win32-x64.md",
+      "bytes": 4913,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/README.md",
+      "bytes": 4913,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/colour/LICENSE.md",
+      "bytes": 4433,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/gemini-preview/run-gateway.mjs",
+      "bytes": 4409,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/gemini-preview/Setup-Gemini.ps1",
+      "bytes": 4247,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/operations.h",
+      "bytes": 3625,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/LICENSE",
+      "bytes": 3326,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/tools/README.md",
+      "bytes": 3217,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/gemini-preview/zrok-ingress.mjs",
+      "bytes": 3183,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/tools/check-napi.js",
+      "bytes": 3176,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/is.cjs",
+      "bytes": 3042,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/is.mjs",
+      "bytes": 3040,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/package.json",
+      "bytes": 2936,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/scripts/post-install.js",
+      "bytes": 2401,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/tools/eslint-format.js",
+      "bytes": 2071,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/tools/clang-format.js",
+      "bytes": 2002,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/index.js",
+      "bytes": 1942,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/metadata.h",
+      "bytes": 1878,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/src/win/conpty.h",
+      "bytes": 1727,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/eventEmitter2.js",
+      "bytes": 1600,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/utils.js",
+      "bytes": 1548,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter/package.json",
+      "bytes": 1376,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/stats.h",
+      "bytes": 1267,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/rg/UNLICENSE",
+      "bytes": 1235,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/gemini-preview/pair-local.mjs",
+      "bytes": 1176,
+      "component": "gemini_gateway"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/scripts/prebuild.js",
+      "bytes": 1172,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/LICENSE.md",
+      "bytes": 1150,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/LICENSE.md",
+      "bytes": 1140,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/rg/LICENSE-MIT",
+      "bytes": 1102,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "LICENSE.electron.txt",
+      "bytes": 1096,
+      "component": "electron_chromium_licenses"
+    },
+    {
+      "path": "resources/LICENSE",
+      "bytes": 1086,
+      "component": "other_payload"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter-bash/LICENSE",
+      "bytes": 1080,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter/LICENSE",
+      "bytes": 1078,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/colour/package.json",
+      "bytes": 1050,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/tunnel/cloudflared-manifest.json",
+      "bytes": 1038,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/package.json",
+      "bytes": 1020,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter-bash/package.json",
+      "bytes": 987,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/conpty_console_list_agent.js",
+      "bytes": 932,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/package.json",
+      "bytes": 928,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/package.json",
+      "bytes": 888,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/worker/conoutSocketWorker.js",
+      "bytes": 878,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/install/build.js",
+      "bytes": 860,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/node_addon_api.gyp",
+      "bytes": 793,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/package.json",
+      "bytes": 756,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/src/utilities.h",
+      "bytes": 741,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/common.gypi",
+      "bytes": 724,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/bsi.json",
+      "bytes": 718,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/src/win/path_util.h",
+      "bytes": 695,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/noexcept.gypi",
+      "bytes": 639,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/index.cjs",
+      "bytes": 620,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/versions.json",
+      "bytes": 596,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/sharp/dist/index.mjs",
+      "bytes": 573,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/except.gypi",
+      "bytes": 560,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/tunnel/NOTICE",
+      "bytes": 551,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/package-support.json",
+      "bytes": 467,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/tree-sitter-bash/bindings/node/index.js",
+      "bytes": 453,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/index.js",
+      "bytes": 377,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/shared/conout.js",
+      "bytes": 322,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/interfaces.js",
+      "bytes": 233,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/lib/types.js",
+      "bytes": 228,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/node_api.gyp",
+      "bytes": 132,
+      "component": "other_unpacked_node_modules"
+    },
+    {
+      "path": "resources/rg/COPYING",
+      "bytes": 129,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "vk_swiftshader_icd.json",
+      "bytes": 106,
+      "component": "chromium_runtime_resources"
+    },
+    {
+      "path": "resources/app-update.yml",
+      "bytes": 85,
+      "component": "other_payload"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@microsoft/mxc-sdk/bin/x64/_manifest/spdx_2.2/manifest.spdx.json.sha256",
+      "bytes": 64,
+      "component": "mxc_sdk"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/index.cjs",
+      "bytes": 62,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/@img/colour/index.cjs",
+      "bytes": 49,
+      "component": "sharp_excluding_libvips_native"
+    },
+    {
+      "path": "resources/tunnel/VERSION",
+      "bytes": 8,
+      "component": "tunnel_resources"
+    },
+    {
+      "path": "resources/rg/VERSION",
+      "bytes": 7,
+      "component": "ripgrep_resources"
+    },
+    {
+      "path": "resources/app.asar.unpacked/node_modules/node-pty/node_modules/node-addon-api/nothing.c",
+      "bytes": 0,
+      "component": "other_unpacked_node_modules"
+    }
+  ]
+}

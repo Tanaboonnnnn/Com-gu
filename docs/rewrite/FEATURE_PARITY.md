@@ -5,7 +5,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | ID | v4.1.7 anchor | Contract to preserve | v5 and evidence |
 |---|---|---|---|
 | OWNER | src/main/index.ts, src/main/runtime/control.ts | Profile lease, authorized IPC, ordered shutdown | Unix v5-only lease tested on Debian; authenticated IPC/shutdown contract and native other platforms NOT_RUN |
-| CORE-MCP | src/main/mcp/server.ts, surfaces.ts, tools-core.ts | Before/after discovery freeze, live reauthorization, exact schemas and route tokens | NOT_RUN; v4.1.7 envelope/negative tests |
+| CORE-MCP | src/main/mcp/server.ts, surfaces.ts, tools-core.ts | Before/after discovery freeze, live reauthorization, exact schemas and route tokens | Pure Core envelope matches 38 selected pinned v4 projections; transport, auth and descriptors beyond the projection are NOT_RUN |
 | OPENAI | src/main/connection.ts, tunnel providers | Existing provider and Core/Desktop URLs and tokens; no forced rotation | NOT_RUN |
 | DOTMAI | src/main/mcp/server.ts, tools-core.ts | Separate client compatibility row; no distinct shipped transport verified | NOT_RUN; do not assume a live account |
 | GEMINI | src/main/gemini-connection.ts, extras/gemini-preview | Exact issuer and folder authority, file schemas, discrete extensions and local approvals | NOT_RUN; local OAuth contract first |
@@ -17,6 +17,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | GEMINI-JOB | extras/gemini-preview job registry | Persistent receipt, scope, ID, dedupe, exit and recovery without replay | NOT_RUN; distinct from logical runs |
 | ACTIVITY | src/main/device-activity.ts and its tests | Preserve redaction, exit evidence, retention and run ownership | NOT_RUN |
 | DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | NOT_RUN |
+| MIGRATION | src/main/config.ts, credentials/vault.ts, Gemini setup | Same-account staged import, independent root scopes, inert route evidence, no rotation or implicit resume | Pure config dry-run tests only; installer, actual import, backup and rollback NOT_RUN |
 | INSTALL | electron-builder.yml, scripts/smoke-windows-update.mjs | Install, preserved profile, rollback, exact artifact provenance | NOT_RUN for v5 |
 | CLI | packages/comgu-cli, scripts/smoke-cli.mjs | Preserve admin/owner semantics without Node in produced v5 CLI | NOT_RUN |
 
