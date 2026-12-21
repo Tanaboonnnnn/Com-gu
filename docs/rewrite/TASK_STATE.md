@@ -77,3 +77,20 @@
   integration; verify the exact Linux Tauri archive closure with approved
   source and scratch restrictions before a separate no-publish shell build.
   No user intervention needed at this checkpoint.
+
+## 16:05 ICT checkpoint
+
+- **PASS (candidate metadata only):** [GitHub Ubuntu x64 CI 50766064263](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50766064263)
+  at `19ec8414c79981faee2ee40c9091fac71ae2b420` verified 367 archives and
+  selected 251 Linux dependency identities using the exact lock and preexisting
+  pinned toolchain. The two-file receipt and its GitHub ZIP digest were
+  independently downloaded and verified. This does not verify an app build,
+  kernel isolation, canonical graph equivalence, or redistribution.
+- **PASS (disposable Linux migration):** [43 tests](https://github.com/Tanaboonnnnn/Com-gu/commit/4da0a9ceb902cfa06853fbf2542a34a223957671).
+  An independently leased process takes only the three display preferences;
+  rollback cannot overtake the atomic output. No real installed v4 profile or
+  credentials were used. No installer, real upgrade, or release.
+- Next: find a supported runner with the necessary pre-provisioned desktop
+  dependencies for a separately reviewed, locked shell build. Separately prove
+  a disposable packaged-origin v4 capture before claiming upgrade behavior.
+  Keep Windows sandbox and connector authorization unchanged.
