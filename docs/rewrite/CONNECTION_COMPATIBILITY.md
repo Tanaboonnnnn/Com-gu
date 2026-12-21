@@ -46,3 +46,36 @@ path, mint a credential or generate a new issuer. Respect explicit Stop,
 selected-root/capability boundaries, and provider-specific reauthorization.
 The raw legacy profiles are untouched; no connection settings have been
 persisted or activated by this slice.
+
+## Existing Core/Desktop identity handoff
+
+The v4.1.7 [credential writer and reader][route-record] create one
+`mcp-credentials.json` record with independent Core and Desktop values;
+`config.json` transport hints are not this record. The
+[actual endpoint code][route-start] obtains the persisted pair before
+forming the two MCP paths. The nearby comment about regenerating tokens
+is stale for this code; it does not describe replacement of the pair.
+
+The v5 migration crate now accepts an already authorized, current
+read-only observation of that existing record from a future trusted
+same-account selector. It does not find or open any file, collect a
+secret, or decide that a profile is new. It accepts a bounded UTF-8
+object in the shape written by v4 with exactly two distinct valid literal
+values. Duplicate, unknown or malformed data and unsupported edited
+shapes are recovery cases, not rewritten. Missing and unavailable
+existing records are both recovery cases, not an invitation to enroll.
+The only successful result is the existing redacted route matcher.
+Accepted fields borrow from the supplied bytes. The JSON reader can
+use temporary scratch to decode an escape before refusing a value it
+cannot borrow; this is not a no-copy or memory-erasure guarantee.
+Failure returns fixed labels, never raw values or parser text.
+
+Synthetic fixtures verify that the same original Core and Desktop
+values match their own MCP and protected resource metadata paths,
+and do not cross. The selector, installed-profile migration, real
+credential access and provider transport are unimplemented here.
+This does not reopen the OpenAI tunnel key or Gemini pairing, validate
+a reservation, derive or confirm a stable public URL, or verify a login.
+
+[route-record]: https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/credential.ts#L9-L34
+[route-start]: https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/server.ts#L280-L295

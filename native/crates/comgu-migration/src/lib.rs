@@ -6,6 +6,8 @@
 //! bytes and inert evidence labels. Route status and pairing are never asserted to be live.
 //! No paths, names, addresses, IDs, or original parser errors leave this module.
 
+pub mod existing_routes;
+
 use serde::{Deserialize, Deserializer, de};
 use std::fmt;
 
