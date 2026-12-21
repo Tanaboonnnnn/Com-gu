@@ -127,6 +127,17 @@ jobs:
       - name: Linux owned local status fixture
         if: runner.os == 'Linux'
         run: cargo +1.100.1 test --manifest-path native/tests/reference/local-control/async-exchange/Cargo.toml --locked --test linux_owned_socket -- --ignored --test-threads=2
+      - name: Linux status worker and authenticated private socket composition
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=scripts/rewrite/status-composition
+          max_socket="$(realpath "$fixture")/fixture-cases/f9999999-9/s.sock"
+          test "$(printf '%s' "$max_socket" | LC_ALL=C wc -c)" -le 107
+          cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status
+          cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status -- --ignored --test-threads=1
+          test "$(find "$fixture/fixture-cases" -mindepth 1 | wc -l)" -eq 1
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 
