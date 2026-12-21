@@ -46,7 +46,7 @@ try {
   $cargoHome = Join-Path $scratch 'cargo'
   foreach ($path in @($scratch, $source, $cargoHome)) { New-Item -ItemType Directory -Path $path | Out-Null }
   $projector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_graph.py'
-  if ((Hash-Of $projector) -cne '2ca858cab21ac93fc6c229808224d7e4f2f119e66a4003171ddf102fc1ebdaa0') { throw 'Projector hash mismatch.' }
+  if ((Hash-Of $projector) -cne 'ef0c0d0f3430f91d38ab071fbdba685e6792a655dd1455810a7a5ef24a06393c') { throw 'Projector hash mismatch.' }
   foreach ($path in $pins.Keys) {
     $dest = Join-Path $source $path
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
@@ -140,11 +140,27 @@ try {
   $phase = 'metadata bounds and source integrity'
   if ((Get-Item -LiteralPath $raw).Length -gt 16MB) { throw 'Metadata input exceeds the graph reader limit.' }
   Verify-Inputs $source $pins
-  $phase = 'normalize Windows graph'
-  $out = Join-Path $env:RUNNER_TEMP 'comgu-native-home-graph'
+  $phase = 'locate stock Python'
   $python = (Get-Command python.exe -CommandType Application).Path
+  $phase = 'run graph projector'
+  $out = Join-Path $env:RUNNER_TEMP 'comgu-native-home-graph'
   & $python -I -B -S $projector $raw (Join-Path $source 'Cargo.lock') $source (Join-Path $cargoHome 'registry\src') $out *> $null
-  if ($LASTEXITCODE -ne 0) { throw 'Target graph projection failed.' }
+  if ($LASTEXITCODE -ne 0) {
+    $phase = switch ($LASTEXITCODE) {
+      20 { 'projector interpreter or argument preflight' }
+      21 { 'projector lock identity' }
+      22 { 'projector Cargo JSON framing or version' }
+      23 { 'projector package catalog or registry identity' }
+      24 { 'projector Windows manifest or target path' }
+      25 { 'projector resolver root or node identity' }
+      26 { 'projector dependency edge consistency' }
+      27 { 'projector target declaration shape' }
+      28 { 'projector receipt bounds or write' }
+      30 { 'projector other metadata constraint' }
+      default { 'projector startup or unexpected status' }
+    }
+    throw 'Target graph projection failed.'
+  }
   $phase = 'review receipt integrity'
   $graph = Join-Path $out 'windows-home-graph.json'
   $hash = Hash-Of $graph
