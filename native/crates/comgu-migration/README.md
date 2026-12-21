@@ -70,7 +70,7 @@ Examples are synthetic and unconnected to any real profile. Mac/Windows,
 platform/installer behavior, real config import, migration ownership/rollback,
 legacy credential store, live providers and v5 end-to-end are NOT_RUN.
 
-Direct dependency pins: serde 1.0.228 (standard default + derive), serde_json 1.0.149
+Direct dependency pins: serde 1.0.228 (standard default + derive), serde_json 1.0.157
 (standard default only). Cargo.lock pins checksums of both and their transitive packages.
 Only official crates.io was used, for build setup. No dependency vendoring. Parser
 recursion limits remain enabled and no feature disabling them is selected.
