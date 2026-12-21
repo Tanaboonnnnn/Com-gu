@@ -138,6 +138,21 @@ jobs:
           cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status
           cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status -- --ignored --test-threads=1
           test "$(find "$fixture/fixture-cases" -mindepth 1 | wc -l)" -eq 1
+      - name: Linux disposable developer owner and inert child evidence
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checkout="$(mktemp -d /tmp/v5o.XXXXXXXX)"
+          git worktree add --detach "$checkout" "$GITHUB_SHA"
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$GITHUB_SHA"
+          fixture="$checkout/scripts/rewrite/dev-headless-owner"
+          socket="$(realpath "$fixture")/fixture-cases/dev-ffffffffffffffff/s.sock"
+          test "$(printf '%s' "$socket" | LC_ALL=C wc -c)" -le 107
+          # Untracked synthetic profiles are left only in this disposable runner.
+          timeout --kill-after=10s 120s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle
+          timeout --kill-after=10s 60s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle separate_named_status_process_then_owned_pipe_stop -- --ignored --exact --test-threads=1
+          timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 
