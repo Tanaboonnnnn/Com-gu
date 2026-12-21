@@ -110,6 +110,16 @@ impl ProfileLease {
     }
 }
 
+#[cfg(unix)]
+impl Drop for ProfileLease {
+    fn drop(&mut self) {
+        // Closing one handle can leave the shared kernel file description
+        // alive briefly in a concurrent fork. Explicitly end ownership before
+        // dropping the handle. A killed process still relies on kernel close.
+        let _ = self._lock.unlock();
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -150,6 +160,19 @@ mod tests {
         let second = ProfileLease::try_acquire(&profile.0).unwrap();
         assert!(profile.0.join(LOCK_NAME).exists());
         drop(second);
+    }
+
+    #[test]
+    fn drop_releases_even_if_the_kernel_file_description_is_still_referenced() {
+        let profile = Profile::new();
+        let first = ProfileLease::try_acquire(&profile.0).unwrap();
+        // A fork can briefly retain such a reference prior to exec, even when
+        // the descriptor is marked close-on-exec.
+        let duplicate = first._lock.try_clone().unwrap();
+        drop(first);
+        let next = ProfileLease::try_acquire(&profile.0).unwrap();
+        drop(duplicate);
+        drop(next);
     }
 
     #[test]

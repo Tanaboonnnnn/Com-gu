@@ -37,6 +37,8 @@ pub struct SqliteProjection {
 
 impl SqliteProjection {
     /// Only an existing, private profile under the caller's exclusive lock is allowed.
+    /// Supply the canonical, already authorized directory. SQLite no-follow
+    /// intentionally refuses paths with symlink components.
     /// Existing-mode open may recover SQLite's own hot journal and therefore
     /// is not read-only discovery. The caller must already establish that this
     /// is v5-owned state. This is not a sandbox or a profile path selector.
@@ -294,18 +296,29 @@ mod tests {
     struct TempProfile(PathBuf);
     impl TempProfile {
         fn new() -> Self {
+            Self::new_under(&std::env::temp_dir())
+        }
+
+        fn new_under(base: &Path) -> Self {
+            // The OS-supplied temp root can itself be a symlink (macOS /var).
+            // Canonicalize this fixture input before constructing the private
+            // profile, not an untrusted database path inside the adapter.
+            #[cfg(unix)]
+            let base = base.canonicalize().unwrap();
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let p = std::env::temp_dir().join(format!(
+            let p = base.join(format!(
                 "comgu-native-test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
             ));
-            let mut builder = fs::DirBuilder::new();
+            let builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
                 builder.mode(0o700);
-            }
+                builder
+            };
             builder.create(&p).unwrap();
             Self(p)
         }
@@ -418,5 +431,19 @@ mod tests {
             .collect();
         assert_eq!(db.save(&oversize), Err(SaveError::NotWritten));
         assert_eq!(db.load().unwrap(), [original]);
+    }
+    #[test]
+    #[cfg(unix)]
+    fn tests_create_private_profiles_from_the_canonical_temp_root() {
+        let parent = TempProfile::new();
+        let real = parent.0.join("real");
+        let alias = parent.0.join("alias");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let profile = TempProfile::new_under(&alias);
+        assert_eq!(profile.0.parent().unwrap(), real.canonicalize().unwrap());
+        assert!(SqliteProjection::open(&profile.0, Mode::CreateNew).is_ok());
+        let aliased_profile = alias.join(profile.0.file_name().unwrap());
+        assert!(SqliteProjection::open(&aliased_profile, Mode::OpenExisting).is_err());
     }
 }
