@@ -1,0 +1,159 @@
+# ComGu v5 Windows Home Windows dependency envelope. No compile or launch.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$target = 'x86_64-pc-windows-msvc'
+$pin = '1.100.1-x86_64-pc-windows-msvc'
+$lock = '52334d4d3b36b8c636a76a08672b4d7d70e8d0aa6df85116ef10466443cdbd8b'
+$manifestHash = 'ee98bef5885f2592b513c9c2d4a2b1afd96b49a6926c467c44eb96c5d10b5af8'
+$phase = 'static input'
+$status = 'NOT_RUN'
+function Hash-Of([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Regular file required.'
+  }
+  (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Verify-Inputs([string]$Path, $Pins) {
+  foreach ($pair in $Pins.GetEnumerator()) {
+    if ((Hash-Of (Join-Path $Path $pair.Key)) -cne $pair.Value) { throw 'Exact source mismatch.' }
+  }
+}
+try {
+  if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
+      $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
+      $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+      $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:COMGU_WINDOWS_GRAPH_OPT_IN -cne 'true' -or
+      $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+      $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+      $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+      $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cne $env:GITHUB_SHA) { throw 'Allowlist not met.' }
+  $head = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD 2>$null
+  if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch.' }
+  $app = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop-windows-home'
+  $pinFile = Join-Path $app 'SOURCE.SHA256'
+  if ((Hash-Of $pinFile) -cne $manifestHash) { throw 'Manifest mismatch.' }
+  $pins = [ordered]@{}
+  foreach ($line in [IO.File]::ReadLines($pinFile)) {
+    if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9]+[A-Za-z0-9./_-]*)$') { throw 'Bad pin.' }
+    $path = $Matches[2]
+    if (($path.Split('/') | Where-Object { $_ -in @('', '.', '..') }) -or $pins.Contains($path)) { throw 'Bad source path.' }
+    $pins.Add($path, $Matches[1])
+  }
+  if ($pins.Count -ne 11 -or $pins['Cargo.lock'] -cne $lock) { throw 'Unexpected pin set.' }
+  $scratch = Join-Path $env:RUNNER_TEMP ('comgu-win-home-' + [guid]::NewGuid().ToString('N'))
+  $source = Join-Path $scratch 'src'
+  $cargoHome = Join-Path $scratch 'cargo'
+  foreach ($path in @($scratch, $source, $cargoHome)) { New-Item -ItemType Directory -Path $path | Out-Null }
+  $projector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_graph.py'
+  if ((Hash-Of $projector) -cne '2ca858cab21ac93fc6c229808224d7e4f2f119e66a4003171ddf102fc1ebdaa0') { throw 'Projector hash mismatch.' }
+  foreach ($path in $pins.Keys) {
+    $dest = Join-Path $source $path
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+    if ($path -ceq 'assets/comgu-logo.jpg') {
+      $inputFile = Join-Path $env:GITHUB_WORKSPACE 'artwork/comgu-logo.jpg'
+    } elseif ($path -ceq 'icons/icon.ico') {
+      $inputFile = Join-Path $app 'icons/icon.ico.b64'
+      if ((Hash-Of $inputFile) -cne '981224db332430a4cd19a243b8f9709c313342abb883c3b2ae36a00bac1ac6bd') { throw 'Icon transport hash mismatch.' }
+      $encoded = [IO.File]::ReadAllText($inputFile, [Text.Encoding]::ASCII)
+      if ($encoded -cnotmatch '\A[A-Za-z0-9+/]{1534}==\n\z') {
+        throw 'Icon encoding invalid.'
+      }
+      $body = $encoded.Substring(0, $encoded.Length - 1)
+      $bytes = [Convert]::FromBase64String($body)
+      if ($bytes.Length -ne 1150 -or [Convert]::ToBase64String($bytes) -cne $body) { throw 'Icon encoding invalid.' }
+      $out = [IO.File]::Open($dest, [IO.FileMode]::CreateNew)
+      try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+      continue
+    } else { $inputFile = Join-Path $app $path }
+    if ((Hash-Of $inputFile) -cne $pins[$path]) { throw 'Source transport hash mismatch.' }
+    [IO.File]::Copy($inputFile, $dest, $false)
+  }
+  Verify-Inputs $source $pins
+
+  $phase = 'official pinned Cargo and Rust'
+
+  function Exists-Literal([string]$Path) {
+    try { Get-Item -LiteralPath $Path -Force -ErrorAction Stop | Out-Null; return $true }
+    catch [System.Management.Automation.ItemNotFoundException] { return $false }
+  }
+  $stockCargo = Join-Path $env:USERPROFILE '.cargo'
+  $homes = @($stockCargo)
+  if ($env:CARGO_HOME) { $homes += $env:CARGO_HOME }
+  foreach ($homePath in ($homes | Select-Object -Unique)) {
+    if ($homePath -notmatch '^[A-Za-z]:\\' -or (Exists-Literal (Join-Path $homePath 'config')) -or
+        (Exists-Literal (Join-Path $homePath 'config.toml'))) { throw 'Existing site Cargo configuration not ignored.' }
+  }
+  $rustup = (Get-Command rustup.exe -CommandType Application).Path
+  if ($rustup -ne (Join-Path $stockCargo 'bin\rustup.exe') -or
+      ($env:RUSTUP_HOME -and $env:RUSTUP_HOME -ne (Join-Path $env:USERPROFILE '.rustup'))) {
+    throw 'Expected hosted Rustup provenance not available.'
+  }
+  # Any site-specific trust policy stays in place. This stock lane declines custom
+  # wrappers, rustup mirrors and injected credentials rather than removing them.
+  if (Get-ChildItem Env: | Where-Object {
+      $_.Value -and $_.Name -match '^(?:RUSTUP_(?:DIST_SERVER|UPDATE_ROOT|TOOLCHAIN)|RUSTC(?:_WRAPPER|_WORKSPACE_WRAPPER)?|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_.*|CARGO_REGISTR(?:Y|IES)_.*|CARGO_SOURCE_.*|CARGO_BUILD_.*|CARGO_HTTP_.*|CARGO_NET_.*|TAURI_CONFIG|GH_TOKEN|GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|(?:ALL|HTTPS?)_PROXY|CURL_CA_BUNDLE|SSL_CERT_(?:FILE|DIR)|OPENSSL_CONF|OPENSSL_MODULES|GIT_SSL_CAINFO|RUSTC_BOOTSTRAP)$'
+    }) { throw 'Unsupported build environment override.' }
+  Set-Location -LiteralPath $source
+  # Cargo searches cwd ancestors in addition to the new Cargo home.
+  for ($dir = Get-Item -LiteralPath $source; $null -ne $dir; $dir = $dir.Parent) {
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsupported scratch ancestor.' }
+    if (Exists-Literal (Join-Path $dir.FullName '.cargo')) {
+      throw 'Unexpected ancestor Cargo configuration.'
+    }
+  }
+  & $rustup toolchain install $pin --profile minimal --no-self-update *> $null
+  if ($LASTEXITCODE -ne 0) { throw 'Official pinned Rust unavailable.' }
+  $rustc = & $rustup which --toolchain $pin rustc 2>$null
+  if ($LASTEXITCODE -ne 0 -or $rustc -isnot [string]) { throw 'Pinned rustc unavailable.' }
+  $cargo = & $rustup which --toolchain $pin cargo 2>$null
+  if ($LASTEXITCODE -ne 0 -or $cargo -isnot [string]) { throw 'Pinned Cargo unavailable.' }
+  $version = & $rustc -vV 2>$null
+  if ($LASTEXITCODE -ne 0 -or $version[0] -cne 'rustc 1.100.1 (20ddd0171 2026-11-25)' -or
+      $version -cnotcontains "host: $target") { throw 'Unexpected Rust identity.' }
+  $cargoVersion = & $cargo --version 2>$null
+  if ($LASTEXITCODE -ne 0 -or $cargoVersion -cnotmatch '^cargo 1\.100\.1 \([a-f0-9]{9} 2026-\d{2}-\d{2}\)$') {
+    throw 'Unexpected Cargo identity.'
+  }
+  $env:RUSTC = $rustc
+  $env:CARGO_HOME = $cargoHome
+  $env:CARGO_NET_RETRY = '1'
+  $env:CARGO_HTTP_TIMEOUT = '40'
+  $env:CARGO_TERM_COLOR = 'never'
+  $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
+  if ($env:ImageVersion -cmatch '^\d{8}\.\d+\.\d+$') { Write-Output "Stock image $env:ImageVersion" }
+
+  $phase = 'official pinned crate acquisition'
+  & $cargo fetch --locked --target $target *> $null
+  if ($LASTEXITCODE -ne 0) { throw 'Pinned acquisition failed.' }
+  Verify-Inputs $source $pins
+
+  $phase = 'offline target graph'
+  $status = 'FAIL'
+  if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'Expected native byte redirection unavailable.' }
+  $raw = Join-Path $scratch 'windows-metadata.json'
+  & $cargo metadata --locked --offline --format-version 1 --filter-platform $target 1>$raw 2>$null
+  if ($LASTEXITCODE -ne 0) { throw 'Pinned target metadata failed.' }
+  if ((Get-Item -LiteralPath $raw).Length -gt 16MB) { throw 'Metadata input exceeds the graph reader limit.' }
+  Verify-Inputs $source $pins
+  $out = Join-Path $env:RUNNER_TEMP 'comgu-native-home-graph'
+  $python = (Get-Command python.exe -CommandType Application).Path
+  & $python -I -B -S $projector $raw (Join-Path $source 'Cargo.lock') $source (Join-Path $cargoHome 'registry\src') $out *> $null
+  if ($LASTEXITCODE -ne 0) { throw 'Target graph projection failed.' }
+  $graph = Join-Path $out 'windows-home-graph.json'
+  $hash = Hash-Of $graph
+  $sum = Join-Path $out 'windows-home-graph.json.sha256'
+  if ((Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or
+      (Get-Item -LiteralPath $graph).Length -gt 2MB -or
+      (Get-Item -LiteralPath $sum).Length -ne 90 -or
+      [IO.File]::ReadAllText($sum) -cne ("$hash  windows-home-graph.json" + [char]10)) {
+    throw 'Receipt integrity failed.'
+  }
+  Write-Output "Windows Home candidate review graph PASS: commit=$head lock=$lock target=$target sha256=$hash"
+} catch {
+  Write-Output "Windows Home candidate review graph ${status}: $phase."
+  exit 1
+} finally {
+  Write-Output 'Windows Home compile/link, executable launch, WebView, packaging and release NOT_RUN.'
+}
+exit 0
