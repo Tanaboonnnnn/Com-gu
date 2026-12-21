@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub mod historical;
+mod log_page;
+
+pub use log_page::{LogBinding, LogCursorInput, LogPagePlan, LogPageSlice, LogWindowObservation};
 
 pub const RETENTION_MS: u64 = 7 * 86_400_000;
 pub const MAX_RECEIPTS: usize = 1024;
@@ -275,6 +278,7 @@ impl StoredReceipt {
 pub enum Error {
     Denied,
     NotFound,
+    BadLogCursor,
     IdempotencyConflict,
     Busy,
     /// An internal write is in flight, not the wire-level capacity error.
@@ -290,6 +294,7 @@ impl Error {
         match self {
             Self::Denied => Some("JOB_DENIED"),
             Self::NotFound => Some("JOB_NOT_FOUND"),
+            Self::BadLogCursor => Some("JOB_BAD_CURSOR"),
             Self::IdempotencyConflict => Some("JOB_IDEMPOTENCY_CONFLICT"),
             Self::Busy => Some("JOB_BUSY"),
             Self::Unavailable => Some("JOB_UNAVAILABLE"),

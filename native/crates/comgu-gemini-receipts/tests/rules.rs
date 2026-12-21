@@ -917,3 +917,217 @@ fn owner_stop_does_not_abort_uncertain_runner_twice_or_replace_quiescence_proof(
     assert_eq!(replay.job_id, id(1));
     assert_eq!(replay.exit_code, None);
 }
+
+#[test]
+fn log_page_proves_scope_and_receipt_before_parsing_cursor_or_reading_metadata() {
+    let mut reg = ready(2);
+    begin(&mut reg, start_key(1, 1, 1));
+    for (access, receipt, expected) in [
+        (permit(1, Operation::Status), id(1), Error::Denied),
+        (
+            Access::new(s(1), Operation::Logs, false),
+            id(1),
+            Error::Denied,
+        ),
+        (permit(2, Operation::Logs), id(1), Error::NotFound),
+        (permit(1, Operation::Logs), id(99), Error::NotFound),
+    ] {
+        assert_eq!(
+            reg.plan_log_page(
+                access,
+                receipt,
+                || panic!("cursor first"),
+                |_| panic!("read first")
+            ),
+            Err(expected)
+        );
+    }
+    let pending = submit(&mut reg, start_key(1, 2, 2));
+    assert_eq!(
+        reg.plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || panic!("pending cursor"),
+            |_| panic!("pending read"),
+        ),
+        Err(Error::WritePending)
+    );
+    applied(&mut reg, pending);
+}
+
+#[test]
+fn cursor_paging_uses_legacy_truncation_and_future_bounds_without_output_bytes() {
+    let mut reg = ready(2);
+    begin(&mut reg, start_key(1, 1, 1));
+    for (input, cursor, offset, count, truncated) in [
+        (LogCursorInput::Omitted, 0, 0, 100, true),
+        (LogCursorInput::Integer(4), 4, 0, 100, true),
+        (LogCursorInput::Integer(5), 5, 0, 100, false),
+        (LogCursorInput::Integer(6), 6, 1, 99, false),
+        (LogCursorInput::Integer(105), 105, 100, 0, false),
+    ] {
+        let plan = reg
+            .plan_log_page(
+                permit(1, Operation::Logs),
+                id(1),
+                || input,
+                |bound| bound.retained(5, 105),
+            )
+            .unwrap();
+        assert_eq!((plan.cursor, plan.next_cursor), (cursor, 105));
+        assert_eq!(plan.window_slice, Some(LogPageSlice { offset, count }));
+        assert_eq!(plan.truncated, truncated);
+        assert!(!plan.logs_lost);
+    }
+    assert_eq!(
+        reg.plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Integer(106),
+            |bound| bound.retained(5, 105),
+        ),
+        Err(Error::BadLogCursor)
+    );
+    assert_eq!(Error::BadLogCursor.legacy_label(), Some("JOB_BAD_CURSOR"));
+}
+
+#[test]
+fn invalid_cursor_does_not_read_log_metadata_and_safe_integer_boundary_is_exact() {
+    let mut reg = ready(2);
+    begin(&mut reg, start_key(1, 1, 1));
+    const MAX: i64 = (1_i64 << 53) - 1;
+    for input in [
+        LogCursorInput::Integer(-1),
+        LogCursorInput::Integer(MAX + 1),
+        LogCursorInput::Integer(i64::MAX),
+        LogCursorInput::Other,
+    ] {
+        assert_eq!(
+            reg.plan_log_page(
+                permit(1, Operation::Logs),
+                id(1),
+                || input,
+                |_| panic!("invalid cursor read"),
+            ),
+            Err(Error::BadLogCursor)
+        );
+    }
+    let retained = reg
+        .plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Integer(MAX),
+            |bound| bound.retained(MAX as u64 - 128, MAX as u64),
+        )
+        .unwrap();
+    assert_eq!(
+        retained.window_slice,
+        Some(LogPageSlice {
+            offset: 128,
+            count: 0
+        })
+    );
+    let missing = reg
+        .plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Integer(MAX),
+            LogBinding::confirmed_absent,
+        )
+        .unwrap();
+    assert_eq!(
+        (missing.cursor, missing.next_cursor),
+        (MAX as u64, MAX as u64)
+    );
+    assert_eq!(missing.window_slice, None);
+    assert!(missing.logs_lost && missing.truncated);
+}
+
+#[test]
+fn history_loss_is_verified_absence_only_and_malformed_windows_fail_closed() {
+    let mut reg = ready(2);
+    begin(&mut reg, start_key(1, 1, 1));
+    assert_eq!(
+        reg.plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Omitted,
+            LogBinding::unavailable,
+        ),
+        Err(Error::Unavailable)
+    );
+    for (first, next) in [(2, 1), (0, 129), (u64::MAX - 2, u64::MAX)] {
+        assert_eq!(
+            reg.plan_log_page(
+                permit(1, Operation::Logs),
+                id(1),
+                || LogCursorInput::Omitted,
+                |bound| bound.retained(first, next),
+            ),
+            Err(Error::Unavailable)
+        );
+    }
+    let empty = reg
+        .plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Omitted,
+            |bound| bound.retained(0, 0),
+        )
+        .unwrap();
+    assert_eq!(
+        empty.window_slice,
+        Some(LogPageSlice {
+            offset: 0,
+            count: 0
+        })
+    );
+    assert!(!empty.logs_lost && !empty.truncated);
+}
+
+#[test]
+fn receipt_and_epoch_are_bound_to_log_metadata_even_for_confirmed_absence() {
+    let mut reg = ready(2);
+    begin(&mut reg, start_key(1, 1, 1));
+    begin(&mut reg, start_key(1, 2, 2));
+    let mut first = None;
+    reg.plan_log_page(
+        permit(1, Operation::Logs),
+        id(1),
+        || LogCursorInput::Omitted,
+        |bound| {
+            first = Some(bound);
+            bound.retained(0, 1)
+        },
+    )
+    .unwrap();
+    let stale = first.unwrap();
+    assert_eq!(
+        reg.plan_log_page(
+            permit(1, Operation::Logs),
+            id(2),
+            || LogCursorInput::Omitted,
+            |_| stale.retained(0, 1),
+        ),
+        Err(Error::Unavailable)
+    );
+    let reopened = Recovery::prepare(
+        epoch(2),
+        reg.records_for_test(),
+        2,
+        t(100),
+        PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap()
+    .confirm(Commit::Confirmed)
+    .unwrap();
+    assert_eq!(
+        reopened.plan_log_page(
+            permit(1, Operation::Logs),
+            id(1),
+            || LogCursorInput::Omitted,
+            |_| stale.confirmed_absent(),
+        ),
+        Err(Error::Unavailable)
+    );
+}

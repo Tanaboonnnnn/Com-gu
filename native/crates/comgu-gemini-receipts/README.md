@@ -38,7 +38,8 @@ Exact reference `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`:
   mapping, verify current authorization, never construct `Access` from raw
   client input, and not persist plaintext spec, command, request ID or logs.
   The status view has no fingerprint, raw scope or secret; log lookup checks the
-  same scope but no log buffer or cursor runtime is included.
+  same scope. A pure cursor planner is included; no log buffer, text,
+  sanitizer, storage or transport is included.
 - `start`, worker events, cancellation and shutdown produce an immutable
   compare-before-write plan. The adapter must apply the ordered changes atomically
   under the current exclusive owner, verify predecessor conditions, acknowledge
@@ -96,6 +97,34 @@ Exact reference `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`:
   rejected submission need not sweep unrelated rows. A cancellation in the
   new durable/post-write preclaim gap is confirmed no-launch. Internal check
   failures without a v4 wire label must not be assigned new MCP wire codes.
+
+## Log cursor planning (metadata only)
+
+Pinned v4.1.7 [readLogs](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/extras/gemini-preview/job-registry.mjs#L220-L228)
+checks the current logs grant and exact scoped receipt before interpreting
+the cursor. The planner takes a lazy cursor interpretation and a separate
+lazy log-window observation; it does neither for denied/missing receipts,
+a pending write, or a stopped/unavailable owner. It takes no log content.
+
+An omitted cursor means zero. Negative, other, or unsafe integer (>2^53−1)
+values fail with `JOB_BAD_CURSOR`; a future cursor fails the same way only
+for a verified retained window. If an owned cache is authoritatively absent,
+the cursor is echoed as the next cursor and both loss/truncation flags are
+true, matching legacy. An empty **retained** window is different from an
+absent one. A valid retained window can return only a bounded slice within
+128 entries; a cursor below its oldest entry is truncated, not a process
+restart. A stale/foreign observation binding or malformed/unknown metadata
+must never become fabricated history loss. The binding correlates observations
+from the intended owner, receipt key/ID and creation time; it is not
+authorization, freshness proof, or a permission capability on its own.
+
+Future adapter work: provide authoritative matched-range metadata, preserve the
+v4 whole-input sanitizer-before-truncation/withheld policy and byte ceilings
+[at output retention](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/extras/gemini-preview/job-registry.mjs#L108-L125),
+bind the selection to the same observed buffer generation, and recheck
+the live grant immediately before returning text. Never let a planner offset
+select a different generation. No real log bytes, process launch, storage,
+schema change, live credential, or public MCP route was introduced.
 
 ## Reproduce and verification
 
