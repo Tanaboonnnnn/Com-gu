@@ -12,6 +12,9 @@ use rustix::{
 };
 use std::{error::Error, fmt, fs::File, io::Read, os::fd::AsRawFd};
 
+mod metadata;
+pub use metadata::{ApprovedMetadataRoot, RegularFileMetadata};
+
 pub const MAX_READ_BYTES: usize = 1 << 20;
 const MAX_PATH_BYTES: usize = 4095;
 const MAX_COMPONENT_BYTES: usize = 255;
@@ -110,14 +113,7 @@ impl ApprovedRoot {
 
         // O_PATH pins the inode but does not invoke a device or FIFO open.
         // All resolution of requester input occurs in this one kernel lookup.
-        let pinned = openat2(
-            &self.dir,
-            relative,
-            OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-            LOOKUP,
-        )
-        .map_err(map_lookup)?;
+        let pinned = pin_approved_path(&self.dir, relative)?;
         let before = fstat(&pinned).map_err(|_| ReadError::ReadFailed)?;
         require_regular(&before, limit)?;
 
@@ -141,6 +137,19 @@ impl ApprovedRoot {
         require_regular(&after, limit)?;
         read_limited(File::from(reader), limit)
     }
+}
+
+// After literal path validation, both bounded read and metadata pin through
+// the same single confined kernel lookup with no raw path fallback.
+fn pin_approved_path(dir: &OwnedFd, relative: &str) -> Result<OwnedFd, ReadError> {
+    openat2(
+        dir,
+        relative,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        LOOKUP,
+    )
+    .map_err(map_lookup)
 }
 
 fn validate_path(relative: &str) -> Result<(), ReadError> {
