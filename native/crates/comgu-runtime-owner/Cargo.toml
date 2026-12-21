@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 comgu-profile = { path = "../comgu-profile" }
+comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
+comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "=1.1.6", features = ["process"] }

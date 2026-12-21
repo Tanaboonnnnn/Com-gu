@@ -1,13 +1,17 @@
 #![forbid(unsafe_code)]
 
-//! Internal workspace lifecycle for a status-only native owner.
+//! Internal workspace lifecycle for a native owner. Status-only by default.
 //!
 //! The supplied profile lease was acquired by a separate trusted selector.
 //! This crate never takes a path or opens storage, a listener, auth metadata,
-//! a command, or other workspace operation. Status is a worker observation,
-//! not a current permission or external readiness assertion.
+//! a command, or other workspace operation. Opt-in local Core discovery
+//! computes only historical catalog/negotiation observations. Status and
+//! catalog observations are not permission or external readiness assertions.
+
+pub mod core_discovery;
 
 use comgu_profile::ProfileLease;
+use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -92,19 +96,32 @@ impl Drop for Slot {
     }
 }
 
-struct Request {
-    reply: SyncSender<Health>,
+struct JobReply<T> {
+    reply: SyncSender<T>,
     worker_credit: Arc<Slot>,
 }
 
-pub struct StatusTicket {
-    reply: Receiver<Health>,
+impl<T> JobReply<T> {
+    fn finish(self, result: T) {
+        // The worker observation is complete. The caller's part of the
+        // credit remains until the result is consumed or discarded.
+        drop(self.worker_credit);
+        let _ = self.reply.try_send(result);
+    }
+}
+
+enum Request {
+    Health(JobReply<Health>),
+    CoreDiscovery(Selection, JobReply<DiscoveryObservation>),
+}
+
+struct Ticket<T> {
+    reply: Receiver<T>,
     _caller_credit: Arc<Slot>,
 }
-impl StatusTicket {
-    /// A bounded blocking wait for trusted internal callers, not a UI-thread API.
-    /// Timeout only discards this snapshot request; it calls no native operation.
-    pub fn wait(self, timeout: Duration) -> Result<Health, HostError> {
+
+impl<T> Ticket<T> {
+    fn wait(self, timeout: Duration) -> Result<T, HostError> {
         if timeout.is_zero() || timeout > MAX_HEALTH_WAIT {
             return Err(HostError::InvalidTimeout);
         }
@@ -114,6 +131,16 @@ impl StatusTicket {
                 RecvTimeoutError::Timeout => HostError::TimedOut,
                 RecvTimeoutError::Disconnected => HostError::Closed,
             })
+    }
+}
+
+pub struct StatusTicket(Ticket<Health>);
+
+impl StatusTicket {
+    /// A bounded blocking wait for trusted internal callers, not a UI-thread API.
+    /// Timeout only discards this snapshot request; it calls no native operation.
+    pub fn wait(self, timeout: Duration) -> Result<Health, HostError> {
+        self.0.wait(timeout)
     }
 }
 
@@ -127,6 +154,14 @@ impl StatusHost {
     /// to the only worker; callers lose ownership of the value. No path or data
     /// handle is accepted or opened after handoff.
     pub fn start(lease: ProfileLease, capacity: MailboxCapacity) -> Result<Self, HostError> {
+        Self::start_worker(lease, capacity, None)
+    }
+
+    fn start_worker(
+        lease: ProfileLease,
+        capacity: MailboxCapacity,
+        mut catalog: Option<WorkerCatalog>,
+    ) -> Result<Self, HostError> {
         let (sender, receiver) = mpsc::sync_channel::<Request>(capacity.0);
         let credits = Arc::new(Credits {
             remaining: AtomicUsize::new(capacity.0),
@@ -136,19 +171,18 @@ impl StatusHost {
             .name("comgu-status-owner".into())
             .spawn(move || {
                 let owner = lease;
-                while let Ok(Request {
-                    reply,
-                    worker_credit,
-                }) = receiver.recv()
-                {
-                    let observed = Health {
-                        lease: LeaseState::Held,
-                        storage: StorageState::NotOpened,
-                    };
-                    // The current observation is complete. The caller's half of
-                    // the credit remains until its result is consumed or dropped.
-                    drop(worker_credit);
-                    let _ = reply.try_send(observed);
+                while let Ok(request) = receiver.recv() {
+                    match request {
+                        Request::Health(reply) => reply.finish(Health {
+                            lease: LeaseState::Held,
+                            storage: StorageState::NotOpened,
+                        }),
+                        Request::CoreDiscovery(selection, reply) => {
+                            if let Some(catalog) = catalog.as_mut() {
+                                reply.finish(catalog.observe(selection));
+                            }
+                        }
+                    }
                 }
                 owner
             })
@@ -163,25 +197,33 @@ impl StatusHost {
     /// Bounded, nonblocking status submission. No sender or arbitrary closure
     /// is exposed, so shutdown cannot wait on a detached command handler.
     pub fn try_health(&self) -> Result<StatusTicket, HostError> {
+        self.try_queue(Request::Health).map(StatusTicket)
+    }
+
+    // Only the closed set of typed requests above can use this mailbox.
+    fn try_queue<T>(
+        &self,
+        request: impl FnOnce(JobReply<T>) -> Request,
+    ) -> Result<Ticket<T>, HostError> {
         let sender = self.sender.as_ref().ok_or(HostError::Closed)?;
         let slot = Credits::take(&self.credits)?;
         let (send, reply) = mpsc::sync_channel(1);
         sender
-            .try_send(Request {
+            .try_send(request(JobReply {
                 reply: send,
                 worker_credit: Arc::clone(&slot),
-            })
+            }))
             .map_err(|error| match error {
                 TrySendError::Full(_) => HostError::Overloaded,
                 TrySendError::Disconnected(_) => HostError::Closed,
             })?;
-        Ok(StatusTicket {
+        Ok(Ticket {
             reply,
             _caller_credit: slot,
         })
     }
 
-    /// Stop admitting new status requests and take the join responsibility.
+    /// Stop admitting new requests and take the join responsibility.
     ///
     /// Access to the live host is consumed; accepted tickets still yield
     /// bounded historical worker snapshots. This transition does not wait
@@ -202,7 +244,7 @@ impl StatusHost {
         }
     }
 
-    /// Drain the bounded status queue, join, then release the returned lease.
+    /// Drain the bounded queue, join, then release the returned lease.
     /// A panicking worker instead unwinds its own lease. Blocks, so call this
     /// only on an appropriate owner thread.
     pub fn shutdown(self) -> Result<(), HostError> {

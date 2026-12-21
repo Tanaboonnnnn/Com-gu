@@ -161,3 +161,186 @@ fn bounded_read_contract_returns_typed_invalid_timeout_and_consumer_frees_slot()
     host.begin_shutdown().join().unwrap();
     assert!(ProfileLease::try_acquire(&profile).is_ok());
 }
+
+use crate::core_discovery::{CoreDiscoveryHost, DiscoveryObservation, ReadOnlyCatalog, Submission};
+use comgu_core_mcp_envelope::{
+    Body, Claim, Era, Id, InitParams, LEGACY_DEFAULT, MODERN_VERSION, Method, Rejection, Request,
+};
+
+fn discovery_host(
+    profile: &std::path::Path,
+    capacity: usize,
+    catalog: ReadOnlyCatalog,
+) -> CoreDiscoveryHost {
+    CoreDiscoveryHost::start(
+        ProfileLease::try_acquire(profile).unwrap(),
+        MailboxCapacity::new(capacity).unwrap(),
+        catalog,
+    )
+    .unwrap()
+}
+
+fn legacy(method: Method<'_>) -> Request<'_> {
+    Request {
+        body: Body::Request {
+            id: Id::Integer(7),
+            method,
+        },
+        claim: Claim::Absent,
+        protocol_header: None,
+        method_header: None,
+    }
+}
+
+fn modern_list(method_header: &str) -> Request<'_> {
+    Request {
+        body: Body::Request {
+            id: Id::String("local-request"),
+            method: Method::ListTools,
+        },
+        claim: Claim::Version(MODERN_VERSION),
+        protocol_header: Some(MODERN_VERSION),
+        method_header: Some(method_header),
+    }
+}
+
+fn pending(submitted: Submission<'_>) -> crate::core_discovery::DiscoveryTicket<'_> {
+    let Submission::Pending(ticket) = submitted else {
+        panic!("supported query did not reach the leased worker");
+    };
+    ticket
+}
+
+const READ_SEARCH: ReadOnlyCatalog = ReadOnlyCatalog {
+    browse: true,
+    read: true,
+    metadata: true,
+    search: true,
+};
+
+#[test]
+#[ignore = "real ProfileLease fixture: provide private COMGU_RUNTIME_OWNER_FIXTURE_ROOT and run --ignored"]
+fn leased_discovery_uses_legacy_negotiation_and_the_captured_core_name_order() {
+    let profile = temp_profile();
+    let host = discovery_host(&profile, 2, READ_SEARCH);
+    let initialized = pending(
+        host.try_request(legacy(Method::Initialize(InitParams::Valid {
+            requested_version: "2030-01-01",
+        })))
+        .unwrap(),
+    )
+    .wait(Duration::from_secs(1))
+    .unwrap();
+    assert_eq!(initialized.id, Id::Integer(7));
+    assert_eq!(
+        initialized.observation,
+        DiscoveryObservation::Initialized {
+            version: "2025-11-25"
+        }
+    );
+    let listed = pending(host.try_request(legacy(Method::ListTools)).unwrap())
+        .wait(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(listed.id, Id::Integer(7));
+    assert_eq!(
+        listed.observation,
+        DiscoveryObservation::ToolNames {
+            era: Era::Legacy(LEGACY_DEFAULT),
+            names: vec!["read", "view_image", "find"],
+        }
+    );
+    host.begin_shutdown().join().unwrap();
+}
+
+#[test]
+#[ignore = "real ProfileLease fixture: provide private COMGU_RUNTIME_OWNER_FIXTURE_ROOT and run --ignored"]
+fn owner_shares_bounded_credits_across_health_and_discovery() {
+    let profile = temp_profile();
+    let host = discovery_host(&profile, 1, READ_SEARCH);
+    let status = host.status().try_health().unwrap();
+    assert!(matches!(
+        host.try_request(legacy(Method::ListTools)),
+        Err(HostError::Overloaded)
+    ));
+    assert_eq!(
+        status.wait(Duration::from_secs(1)).unwrap().lease,
+        LeaseState::Held
+    );
+    let n = pending(host.try_request(modern_list("tools/list")).unwrap());
+    assert!(matches!(
+        host.status().try_health(),
+        Err(HostError::Overloaded)
+    ));
+    assert!(matches!(
+        host.try_request(modern_list("ping")).unwrap(),
+        Submission::Rejected {
+            id: Some(Id::String("local-request")),
+            reason: Rejection::HeaderMismatch
+        }
+    ));
+    assert!(matches!(
+        host.try_request(legacy(Method::OutsideSlice)).unwrap(),
+        Submission::OutsideScope
+    ));
+    let listed = n.wait(Duration::from_secs(1)).unwrap();
+    assert_eq!(listed.id, Id::String("local-request"));
+    assert_eq!(
+        listed.observation,
+        DiscoveryObservation::ToolNames {
+            era: Era::Modern,
+            names: vec!["read", "view_image", "find"],
+        }
+    );
+    host.status()
+        .try_health()
+        .unwrap()
+        .wait(Duration::from_secs(1))
+        .unwrap();
+    host.begin_shutdown().join().unwrap();
+}
+
+#[test]
+#[ignore = "real ProfileLease fixture: provide private COMGU_RUNTIME_OWNER_FIXTURE_ROOT and run --ignored"]
+fn accepted_catalog_ticket_drains_with_lease_and_fresh_owner_does_not_inherit_names() {
+    let profile = temp_profile();
+    let host = discovery_host(&profile, 1, READ_SEARCH);
+    let ticket = pending(host.try_request(legacy(Method::ListTools)).unwrap());
+    let draining = host.begin_shutdown();
+    worker_finished(&draining);
+    assert_eq!(
+        ProfileLease::try_acquire(&profile).unwrap_err(),
+        LeaseError::Busy
+    );
+    assert_eq!(
+        ticket.wait(Duration::from_secs(1)).unwrap().observation,
+        DiscoveryObservation::ToolNames {
+            era: Era::Legacy(LEGACY_DEFAULT),
+            names: vec!["read", "view_image", "find"],
+        }
+    );
+    assert_eq!(
+        ProfileLease::try_acquire(&profile).unwrap_err(),
+        LeaseError::Busy
+    );
+    draining.join().unwrap();
+    let host = discovery_host(
+        &profile,
+        1,
+        ReadOnlyCatalog {
+            metadata: true,
+            ..ReadOnlyCatalog::default()
+        },
+    );
+    assert_eq!(
+        pending(host.try_request(legacy(Method::ListTools)).unwrap())
+            .wait(Duration::from_secs(1))
+            .unwrap()
+            .observation,
+        DiscoveryObservation::ToolNames {
+            era: Era::Legacy(LEGACY_DEFAULT),
+            names: vec!["read"],
+        }
+    );
+    host.begin_shutdown().join().unwrap();
+    assert!(profile.join(".v5-profile.lock").is_file());
+}
