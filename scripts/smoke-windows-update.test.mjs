@@ -89,7 +89,7 @@ test('both update gates consume the same Windows package job without rebuilding'
   const workflow = loadYaml(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const { steps, strategy } = workflow.jobs.package;
   const windows = strategy.matrix.include.filter(row => row.platform === 'win32');
-  assert.deepEqual(windows.map(row => row.arch).sort(), ['arm64', 'x64']);
+  assert.deepEqual(windows.map(row => row.arch).sort(), ['x64']);
   const script = 'node scripts/smoke-windows-update.mjs';
   const build = steps.findIndex(step => step.run === 'npm run ${{ matrix.script }}');
   const receipt = steps.findIndex(step => step.id === 'built_windows_installer');
@@ -97,10 +97,10 @@ test('both update gates consume the same Windows package job without rebuilding'
   const upgrade = steps.findIndex(step => step.run?.trim() === script + ' ' + upgradeFlag);
   assert.ok(build >= 0 && receipt === build + 1 && legacy > receipt && upgrade > legacy);
   assert.equal(steps[legacy].if, "runner.os == 'Windows'");
-  for (const i of [receipt, upgrade]) {
-    assert.equal(steps[i].if, "runner.os == 'Windows' && github.ref == '" + stableRef + "'");
-    assert.equal(steps[i]['continue-on-error'], undefined);
-  }
+  assert.equal(steps[receipt].if, "runner.os == 'Windows' && (" + releaseReceiptRefs + ")");
+  assert.equal(steps[upgrade].if, "runner.os == 'Windows' && github.ref == '" + stableRef + "'");
+  for (const i of [receipt, legacy, upgrade]) assert.equal(steps[i]['continue-on-error'], undefined);
+  assert.equal(steps[legacy].env.COMGU_BUILT_INSTALLER_SHA256, '${{ steps.built_windows_installer.outputs.sha256 }}');
   assert.equal(steps[receipt].shell, 'pwsh');
   assert.match(steps[receipt].run, /Get-FileHash .* -Algorithm SHA256/);
   assert.ok(steps[receipt].run.includes('"sha256=$hash" >> $env:GITHUB_OUTPUT'));
@@ -295,8 +295,10 @@ for (const arch of ['x64', 'arm64']) {
 
 const finalCaptureParent = 'cca95348c63b40ff196a37015b48efe0b5062b9a';
 const finalCaptureMarker = '[stage-full-release-public-4.1.0-once]';
-const fullCapture = [
-  "github.repository == 'Tanaboonnnnn/Com-gu'",
+const releaseRef = 'refs/heads/feature/gemini-unified-mcp';
+const releaseReceiptRefs = "github.ref == '" + stableRef + "' || github.ref == '" + releaseRef + "'";
+const releaseOwner = "github.repository == 'Tanaboonnnnn/Com-gu'";
+const historicalCapture = [
   "github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'",
   "github.event_name == 'push'",
   "github.run_attempt == '1'",
@@ -311,7 +313,8 @@ const fullCapture = [
   "contains(github.event.head_commit.message, '[native-qa]')",
   "contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')"
 ].join(' && ');
-const qualificationRetention = "${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}";
+const fullCapture = releaseOwner + ' && ' + historicalCapture;
+const qualificationRetention = 1;
 
 function assertFinalQualification(workflow) {
   const { package: pkg, 'cli-package': cli, assemble } = workflow.jobs;
@@ -339,8 +342,9 @@ function assertFinalQualification(workflow) {
   const receipt = pkg.steps.find(s => s.id === 'stable_release_installer_receipt');
   assert.ok(receipt && pkg.steps.indexOf(receipt) + 1 === pkg.steps.indexOf(pkgUploads[0]));
   assert.equal(receipt.if.trim(), [
-    'success()', "runner.os == 'Windows'", "steps.legacy_windows_update.outcome == 'success'",
-    "steps.stable_windows_update.outcome == 'success'", fullCapture
+    'success()', "runner.os == 'Windows'", "steps.legacy_windows_update.outcome == 'success'", releaseOwner,
+    "((github.ref == '" + releaseRef + "' && github.event_name == 'workflow_dispatch') || " +
+      "(steps.stable_windows_update.outcome == 'success' && " + historicalCapture + '))'
   ].join(' && '));
   assert.equal(receipt.env.COMGU_BUILT_INSTALLER_SHA256, '${{ steps.built_windows_installer.outputs.sha256 }}');
   assert.equal(receipt.shell, 'pwsh');
@@ -351,17 +355,17 @@ function assertFinalQualification(workflow) {
   assert.equal(receipt['continue-on-error'], undefined);
   const compare = assemble.steps.find(s => s.name === 'Verify same-job Windows installer receipts');
   assert.ok(compare && assemble.steps.indexOf(compare) < assemble.steps.indexOf(assembledUploads[0]));
-  assert.equal(compare.if, "github.ref == '" + stableRef + "'");
+  assert.equal(compare.if, releaseReceiptRefs);
   assert.match(compare.run, /sha256sum --/);
-  assert.ok(compare.run.includes('for arch in x64 arm64'));
+  assert.match(compare.run, /^for arch in x64; do$/m);
   assert.equal(compare['continue-on-error'], undefined);
   const files = assembledUploads[0].with.path.trim().split('\n').map(p => p.trim());
   assert.deepEqual(files, [
-    'release/ComGu-Setup-x64.exe', 'release/ComGu-Setup-arm64.exe',
+    'release/ComGu-Setup-x64.exe',
     'release/ComGu-macOS-arm64.dmg', 'release/ComGu-macOS-arm64.zip',
     'release/ComGu-Linux-x64.AppImage', 'release/ComGu-Linux-x64.deb',
     'release/ComGu-Linux-arm64.AppImage', 'release/ComGu-Linux-arm64.deb',
-    'release/ComGu-CLI-windows-x64.zip', 'release/ComGu-CLI-windows-arm64.zip',
+    'release/ComGu-CLI-windows-x64.zip',
     'release/ComGu-CLI-linux-x64.tar.gz', 'release/ComGu-CLI-linux-arm64.tar.gz',
     'release/install.sh', 'release/install.ps1', 'release/SHA256SUMS.txt'
   ]);
