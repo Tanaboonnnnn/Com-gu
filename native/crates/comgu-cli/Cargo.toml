@@ -1,0 +1,10 @@
+[package]
+name = "comgu-cli"
+version = "5.0.0-dev.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "comgu-v5-cli-foundation"
+path = "src/main.rs"
