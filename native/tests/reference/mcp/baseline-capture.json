@@ -1,0 +1,136 @@
+{
+  "gemini.workspace.initialize.2025-03-26": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": "fixture",
+    "protocolVersion": "2025-03-26",
+    "name": "comgu-workspace"
+  },
+  "gemini.workspace.initialize.2025-06-18": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": "fixture",
+    "protocolVersion": "2025-06-18",
+    "name": "comgu-workspace"
+  },
+  "gemini.workspace.initialize.2025-11-25": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": "fixture",
+    "protocolVersion": "2025-11-25",
+    "name": "comgu-workspace"
+  },
+  "gemini.workspace.initialize.synthetic-unknown": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": "fixture",
+    "protocolVersion": "2025-11-25",
+    "name": "comgu-workspace"
+  },
+  "gemini.workspace.notification": {
+    "status": 202,
+    "noBody": true
+  },
+  "gemini.workspace.no-authorization": {
+    "status": 401,
+    "error": "invalid_token"
+  },
+  "gemini.workspace.path": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": "fixture",
+    "result": {}
+  },
+  "core.provider-kinds": {
+    "config": [
+      "openai",
+      "cloudflared",
+      "manual"
+    ],
+    "dispatch": [
+      "openai",
+      "cloudflared",
+      "manual"
+    ],
+    "type": [
+      "openai",
+      "cloudflared",
+      "manual"
+    ]
+  },
+  "gemini.tailscale.shared443": {
+    "mounts": [
+      "/comgu",
+      "/.well-known/oauth-protected-resource/comgu/mcp",
+      "/.well-known/oauth-authorization-server/comgu"
+    ],
+    "complete": {
+      "state": "mapped"
+    },
+    "partial": {
+      "state": "conflict",
+      "reason": "partial-namespace"
+    },
+    "private": {
+      "state": "conflict",
+      "reason": "private-443"
+    }
+  },
+  "gemini.zrok2.reserved-origin": {
+    "reserved": true,
+    "subpath": false,
+    "tailnet": false,
+    "loopbackPort": 43829,
+    "readyBeforeProof": false
+  },
+  "chatgpt.core.initialize": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": 1,
+    "protocolVersion": "2025-06-18",
+    "name": "chat-on-steroids-core",
+    "path": "/mcp/core/{core-secret}"
+  },
+  "chatgpt.desktop.initialize": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": 1,
+    "protocolVersion": "2025-06-18",
+    "name": "chat-on-steroids-desktop",
+    "path": "/mcp/desktop/{desktop-secret}"
+  },
+  "dotmai.generic-core.initialize": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": 1,
+    "protocolVersion": "2025-06-18",
+    "name": "chat-on-steroids-core",
+    "path": "/mcp/core/{core-secret}"
+  },
+  "chatgpt.core.modern-list": {
+    "status": 200,
+    "jsonrpc": "2.0",
+    "id": 1,
+    "names": [
+      "find",
+      "read",
+      "view_image"
+    ],
+    "descriptors": {
+      "order": [
+        "read",
+        "view_image",
+        "find"
+      ],
+      "byName": {
+        "read": "0d898f8d64ecb8c0d80fbf531448f0592e1dc345d4c5166f3fb3e59130ab4be4",
+        "view_image": "416e5fac682ec25b46d8a6c6fc4d24d8560d391228d5965efa7026852fb4fef7",
+        "find": "f3a1adc9fb299ae50931ce64c1cbbb24070c0101d36476ac6dd8dc6e30564688"
+      }
+    }
+  },
+  "core-and-desktop.path-distinction": {
+    "distinct": true,
+    "oneLoopbackOrigin": true
+  }
+}
