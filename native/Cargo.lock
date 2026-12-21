@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-approved-read"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "comgu-core"
 version = "0.1.0"
 

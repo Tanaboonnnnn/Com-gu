@@ -25,6 +25,10 @@
   synthetic SQLite abrupt-child-loss test with real pre-commit journal and
   previous committed record observed on reopen. These do not establish
   full IPC authentication, old-profile migration or power-cut durability.
+- Added an approved-FD Linux bounded raw read candidate, not the public
+  File/MCP adapter. Added standalone Rust synthetic migration staging and
+  rollback proof outside the production workspace. Installed same-account
+  migration, power-loss, real provider and other OS results are NOT_RUN.
 - Latest verified starting source: v4.1.7 `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`.
 - Dependencies/blockers: Linux GTK/WebKit dev packages not present locally;
   actual Windows/macOS install, Linux desktop sessions and provider tests not

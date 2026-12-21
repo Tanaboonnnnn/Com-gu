@@ -11,13 +11,13 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | GEMINI | src/main/gemini-connection.ts, extras/gemini-preview | Exact issuer and folder authority, file schemas, discrete extensions and local approvals | NOT_RUN; local OAuth contract first |
 | TAILSCALE | Gemini setup and connection routing | Preserve existing private and approved published mappings, discovery and exact callback | NOT_RUN |
 | ZROK2 | Gemini setup/zrok shared routing | Retain owner reservation, token proof and persisted Stop/resume intent | NOT_RUN |
-| FILES | src/main/sandbox.ts, src/main/codex/* | Virtual/native path parity, confinement and write-time recheck | NOT_RUN |
+| FILES | src/main/sandbox.ts, src/main/codex/* | Virtual/native path parity, confinement and write-time recheck | Linux approved-FD raw read prototype with bounded buffering; v4 virtual aliases, live scope, truncation and other OS NOT_RUN |
 | PTY+SCOPE | src/main/run/command-sandbox.ts, src/main/codex/unified-exec.ts | Owner-bound streams, cancellation and fail-closed OS confinement | NOT_RUN; PTY alone is not confinement |
 | LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Pure projection and transaction-boundary unit tests pass; real storage and runtime NOT_RUN |
 | GEMINI-JOB | extras/gemini-preview job registry | Persistent receipt, scope, ID, dedupe, exit and recovery without replay | NOT_RUN; distinct from logical runs |
 | ACTIVITY | src/main/device-activity.ts and its tests | Preserve redaction, exit evidence, retention and run ownership | NOT_RUN |
 | DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | NOT_RUN |
-| MIGRATION | src/main/config.ts, credentials/vault.ts, Gemini setup | Same-account staged import, independent root scopes, inert route evidence, no rotation or implicit resume | Pure config dry-run tests only; installer, actual import, backup and rollback NOT_RUN |
+| MIGRATION | src/main/config.ts, credentials/vault.ts, Gemini setup | Same-account staged import, independent root scopes, inert route evidence, no rotation or implicit resume | Pure config dry-run and Linux disposable Rust staging writer/rollback fixture tests; actual installer, user-profile import and credential recovery NOT_RUN |
 | INSTALL | electron-builder.yml, scripts/smoke-windows-update.mjs | Install, preserved profile, rollback, exact artifact provenance | NOT_RUN for v5 |
 | CLI | packages/comgu-cli, scripts/smoke-cli.mjs | Preserve admin/owner semantics without Node in produced v5 CLI | NOT_RUN |
 
