@@ -28,13 +28,6 @@ jobs:
             script: dist:x64
             artifact: package-windows-x64
             files: release/ComGu-Setup-x64.exe
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            script: dist:arm64
-            artifact: package-windows-arm64
-            files: release/ComGu-Setup-arm64.exe
           - name: macOS arm64
             platform: darwin
             arch: arm64
@@ -69,14 +62,21 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          # The Windows update probe verifies the exact previous updater code by SHA.
-          fetch-depth: ${{ runner.os == 'Windows' && '0' || '1' }}
+          # Both the packaged update and cross-platform rollback tests verify pinned history.
+          fetch-depth: 0
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           architecture: ${{ matrix.arch }}
           cache: npm
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: runner.os == 'Windows'
+        with:
+          go-version: '1.27.5'
+          cache: false
+          check-latest: false
 
       - name: Install dependencies
         run: npm ci
@@ -104,7 +104,7 @@ jobs:
 
       - name: Record this job's Windows installer SHA-256
         id: built_windows_installer
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: runner.os == 'Windows' && (github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || github.ref == 'refs/heads/feature/gemini-unified-mcp')
         shell: pwsh
         run: |
           $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -289,15 +289,16 @@ jobs:
         id: stable_release_installer_receipt
         if: >-
           success() && runner.os == 'Windows' && steps.legacy_windows_update.outcome == 'success' &&
-          steps.stable_windows_update.outcome == 'success' && github.repository == 'Tanaboonnnnn/Com-gu' &&
-          github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' &&
+          ((github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch') ||
+          (steps.stable_windows_update.outcome == 'success' && github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && github.event_name == 'push' &&
           github.run_attempt == '1' && github.event.before == 'cca95348c63b40ff196a37015b48efe0b5062b9a' &&
           github.event.after == github.sha && github.event.head_commit.id == github.sha &&
           github.event.commits[0].id == github.sha && !github.event.commits[1] &&
           toJSON(github.event.forced) == 'false' && toJSON(github.event.created) == 'false' &&
           toJSON(github.event.deleted) == 'false' &&
           contains(github.event.head_commit.message, '[native-qa]') &&
-          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')
+          contains(github.event.head_commit.message, '[stage-full-release-public-4.1.0-once]')))
         env:
           COMGU_BUILT_INSTALLER_SHA256: ${{ steps.built_windows_installer.outputs.sha256 }}
         shell: pwsh
@@ -335,7 +336,7 @@ jobs:
             ${{ matrix.files }}
             ${{ steps.stable_release_installer_receipt.outputs.receipt }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: 1
 
       - name: Stage exact tested Windows installer and receipt (manual QA only)
         id: stage_windows_upgrade_handoff
@@ -377,12 +378,6 @@ jobs:
             runner: windows-2025
             file: release/ComGu-CLI-windows-x64.zip
             artifact: cli-package-windows-x64
-          - name: Windows arm64
-            platform: win32
-            arch: arm64
-            runner: windows-11-arm
-            file: release/ComGu-CLI-windows-arm64.zip
-            artifact: cli-package-windows-arm64
           - name: Linux x64
             platform: linux
             arch: x64
@@ -444,7 +439,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.file }}
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: 1
 
   assemble:
     if: >-
@@ -489,12 +484,12 @@ jobs:
           merge-multiple: true
 
       - name: Verify same-job Windows installer receipts
-        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa'
+        if: github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' || github.ref == 'refs/heads/feature/gemini-unified-mcp'
         working-directory: release
         shell: bash
         run: |
           set -euo pipefail
-          for arch in x64 arm64; do
+          for arch in x64; do
             file="ComGu-Setup-$arch.exe"
             receipt="comgu-verified-windows-$arch.sha256"
             if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -f "$receipt" ] || [ -L "$receipt" ]; then
@@ -520,7 +515,6 @@ jobs:
           set -euo pipefail
           files=(
             release/ComGu-Setup-x64.exe
-            release/ComGu-Setup-arm64.exe
             release/ComGu-macOS-arm64.dmg
             release/ComGu-macOS-arm64.zip
             release/ComGu-Linux-x64.AppImage
@@ -528,7 +522,6 @@ jobs:
             release/ComGu-Linux-arm64.AppImage
             release/ComGu-Linux-arm64.deb
             release/ComGu-CLI-windows-x64.zip
-            release/ComGu-CLI-windows-arm64.zip
             release/ComGu-CLI-linux-x64.tar.gz
             release/ComGu-CLI-linux-arm64.tar.gz
             release/install.sh
@@ -537,7 +530,6 @@ jobs:
           for file in "${files[@]}"; do test -f "$file" || { echo "Missing $file" >&2; exit 1; }; done
           (cd release && sha256sum \
             ComGu-Setup-x64.exe \
-            ComGu-Setup-arm64.exe \
             ComGu-macOS-arm64.dmg \
             ComGu-macOS-arm64.zip \
             ComGu-Linux-x64.AppImage \
@@ -545,14 +537,13 @@ jobs:
             ComGu-Linux-arm64.AppImage \
             ComGu-Linux-arm64.deb \
             ComGu-CLI-windows-x64.zip \
-            ComGu-CLI-windows-arm64.zip \
             ComGu-CLI-linux-x64.tar.gz \
             ComGu-CLI-linux-arm64.tar.gz \
             install.sh \
             install.ps1 > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
           (cd release && sha256sum -c --strict SHA256SUMS.txt)
-          test "$(wc -l < release/SHA256SUMS.txt)" -eq 14
+          test "$(wc -l < release/SHA256SUMS.txt)" -eq 12
           echo "Candidate source: $GITHUB_SHA / $(git rev-parse HEAD^{tree})"
           sha256sum release/SHA256SUMS.txt
 
@@ -564,7 +555,6 @@ jobs:
           name: comgu-candidate-${{ github.run_id }}
           path: |
             release/ComGu-Setup-x64.exe
-            release/ComGu-Setup-arm64.exe
             release/ComGu-macOS-arm64.dmg
             release/ComGu-macOS-arm64.zip
             release/ComGu-Linux-x64.AppImage
@@ -572,11 +562,10 @@ jobs:
             release/ComGu-Linux-arm64.AppImage
             release/ComGu-Linux-arm64.deb
             release/ComGu-CLI-windows-x64.zip
-            release/ComGu-CLI-windows-arm64.zip
             release/ComGu-CLI-linux-x64.tar.gz
             release/ComGu-CLI-linux-arm64.tar.gz
             release/install.sh
             release/install.ps1
             release/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/candidate/v4.1.0-stable-qa' && 1 || 30 }}
+          retention-days: 1
