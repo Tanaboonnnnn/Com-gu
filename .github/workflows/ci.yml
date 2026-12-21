@@ -361,7 +361,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-native-home-graph.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c7308f5b869eb2a80f08cefac3557d3fd4899be9205abda328a1205b4987507d') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '4358dca88869b70d5f22eda36f574cd27f3a3900f96647dc2fc72cd4e632b9ff') {
             throw 'Windows Home graph NOT_RUN: exact runner helper was not verified.'
           }
           & $path
