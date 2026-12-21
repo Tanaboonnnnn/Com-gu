@@ -21,3 +21,10 @@ downloadable artifacts, checksums, install/upgrade/rollback evidence and real
 limitations. Send that evidence to the owner before asking for approval to
 publish Stable. Do not modify the stable branch or existing releases as part
 of development.
+
+Later [opt-in CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50757878069)
+passed three native diagnostic lanes at
+`37d89628c3c2bbc1697dfe1b2c0c3a77857a3ddc`. The Linux-only composed status
+fixture passed the named right/wrong credential checks without requiring a
+post-bind chmod, and cleanup/owner shutdown passed in that disposable scope.
+This does not add an end-to-end pass to an installer or production IPC row.

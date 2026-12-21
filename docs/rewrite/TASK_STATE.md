@@ -38,36 +38,42 @@
   synthetic migration and MCP compatibility fixtures and a repeatable static
   package analyzer. No access to live user credentials.
 
-## Latest checkpoint
+## Latest checkpoint, 2026-12-21
 
-- RUNNING. The local-control fixture passed on hosted Ubuntu: an authorized
-  local client received status and a same-user client with the wrong key did
-  not. This fixture is not an installed daemon or remote MCP endpoint.
-- Added an independently reviewed Core/Desktop discovery cache covering 13
-  captured reference rows. Discovery is not authorization and does not expose
-  remote transport. Gemini has a separate contract.
-- Added independently reviewed Gemini receipt rules with 25 deterministic
-  cases. An interrupted receipt cannot release its runner slot before verified
-  settlement; a retransmit cannot start another run. This is a pure model:
-  no production database, native worker, consent handler, or network is wired.
-- Linux local verification: 117 workspace tests and doc tests passed, with
-  two hosted-only socket cases excluded from the local count. Formatting,
-  strict Clippy, the pinned RustSec audit and existing privacy and security
-  checks passed. Windows and macOS for these latest slices: NOT_RUN.
-- NOT_RUN: real v4.1.7 installation upgrade, credential migration, live
-  provider/connector parity, GUI driver, v5 installer, and performance budget.
-- Next: integrate a bounded headless status host on a disposable profile,
-  keeping the profile lease and storage tied to the same proven authority.
-  Native provider state, UI contracts and packaging can proceed independently.
-
-- Three hosted native diagnostic lanes at `143f51411e586c7f90d7d81446a07fd00f6ac43e`
-  passed (Ubuntu x64, Windows x64, macOS arm64). This does not execute the
-  TypeScript UI reference. Its 11 synthetic tests and pinned v4 type check
-  passed independently on Linux; real Tauri install, IPC and renderer remain
-  NOT_RUN.
-- The passive provider reference has nine passing Rust cases covering 12
-  frozen projection rows. It separates legacy OpenAI/cloudflared/manual from
-  Tailscale and zrok, and preserves explicit Stop as context. This is outside
-  the product workspace; the classifier and its URL dependency do not enter
-  the Core dependency graph. Retaining real URLs, profiles and credentials
-  after upgrade remains NOT_RUN.
+- **RUNNING** on the development branch. Latest verified native CI source:
+  `37d89628c3c2bbc1697dfe1b2c0c3a77857a3ddc`.
+  [Opt-in CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50757878069)
+  passed on Ubuntu x64, Windows x64 and macOS arm64. On Ubuntu the composed
+  disposable status worker passed five normal and four explicit cases,
+  including correct and incorrect credentials over a real owned filesystem
+  Unix socket, `0600` at creation, verified cleanup, and joined lease release.
+  The earlier host error was specific to the fixture's post-bind permission
+  change; the replacement does not lower socket permissions.
+- Selected MCP `initialize` and `tools/list` observations matched six
+  v4.1.7 projections on Linux loopback and fragmented streams (legacy SSE,
+  modern JSON). No tool was invoked. Names and fixture descriptors are not
+  auth or live connector parity. Discovery has 13 independently captured
+  reference rows; the Gemini receipt model has 25 deterministic cases,
+  but is not backed by a production runner.
+- Passive provider references cover legacy Core modes, Tailscale Serve shape
+  and zrok2 Stop intent (9 + 10 synthetic tests). No provider was contacted
+  and no connection, grant, URL or profile was changed. The packaging and
+  migration inventory separates installer identity, old settings, vault
+  identity, Gemini receipts and OS-owned provider registrations.
+- The Linux descriptor-bound synthetic snapshot passed eight interruption
+  and format cases. Safe behavior on uncertain outcome and the same-directory
+  publication were tested in an isolated fixture, not an OS-vault import,
+  existing job database or real power loss.
+- Tauri read-port synthetic tests: 11/11 and pinned v4 type check. The separate
+  shell [lock-only probe](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50755944350)
+  produced a verified public lock (368 all-target rows). No native GUI build
+  or runtime. Target archive/license inventory has 12 synthetic passes;
+  exact Linux target fetch and native setup are still pending. See the
+  [pinned upstream Cua Driver review](CUA_UPSTREAM.md), not a backend choice.
+- **NOT_RUN** for an actual v5 install/upgrade/rollback, copying real user
+  settings or credentials, GUI/native Tauri, live connectors/providers,
+  production file/terminal authority, full performance budgets or RC.
+- Next: qualify the narrowly scoped native file read and real headless
+  integration; verify the exact Linux Tauri archive closure with approved
+  source and scratch restrictions before a separate no-publish shell build.
+  No user intervention needed at this checkpoint.
