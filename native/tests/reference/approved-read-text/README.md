@@ -29,3 +29,9 @@ TMPDIR="$PWD/.owned-tmp" cargo test --offline --locked --all-targets
 cargo fmt --package comgu-approved-read-text --check
 cargo clippy --offline --locked --all-targets -- -D warnings
 ~~~
+
+The separately checked [inclusive line range extension](RANGE.md) uses the
+same descriptor, virtual alias, raw/rendered byte budgets and existing scope.
+It compares 11 selected pinned v4 backend cases and refuses three known
+legacy partial/oversize cases. It is not production MCP range or streaming
+parity. The full-read fixtures are retained.

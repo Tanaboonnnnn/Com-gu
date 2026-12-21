@@ -191,3 +191,152 @@ fn rejects_raw_or_rendered_budget_overflow_no_truncation_or_offset_guessing() {
         );
     }
 }
+
+fn from_request(raw: &str) -> Option<usize> {
+    (raw != "-").then(|| raw.parse().expect("pinned tested range"))
+}
+
+#[test]
+fn exact_inclusive_ranges_match_eleven_observed_v4_cases() {
+    let temp = OwnedFixture::create();
+    let root = temp.bound();
+    let mut matched = 0;
+    for row in include_str!("../fixtures/v4-range.tsv").lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        if fields[7] != "EXACT" {
+            continue;
+        }
+        assert_eq!(fields.len(), 18);
+        matched += 1;
+        temp.put(fields[1], &hex(fields[3]));
+        let view = root
+            .read_range(
+                fields[2],
+                from_request(fields[4]),
+                from_request(fields[5]),
+                from_request(fields[6]),
+            )
+            .unwrap_or_else(|err| panic!("range {}: {err}", fields[0]));
+        let expected: Vec<usize> = fields[9..14].iter().map(|f| f.parse().unwrap()).collect();
+        assert_eq!(
+            [
+                view.section.file_bytes,
+                view.section.charged_text_bytes,
+                view.section.first_line,
+                view.section.last_line,
+                view.section.total_lines,
+            ],
+            expected.as_slice(),
+            "{}",
+            fields[0],
+        );
+        assert_eq!(view.section.virtual_path, fields[8]);
+        assert_eq!(
+            view.has_more,
+            fields[14].parse::<bool>().unwrap(),
+            "{}",
+            fields[0]
+        );
+        assert_eq!(fields[15], "false", "v4 output was not a full selection");
+        assert_eq!(
+            view.section.numbered_text.as_bytes(),
+            hex(fields[16]),
+            "{}",
+            fields[0]
+        );
+        assert_eq!(
+            view.section.last_line,
+            fields[17].parse::<usize>().unwrap(),
+            "{}",
+            fields[0]
+        );
+    }
+    assert_eq!(matched, 11);
+}
+
+#[test]
+fn legacy_streaming_and_numbering_exceptions_do_not_bypass_current_caps() {
+    let temp = OwnedFixture::create();
+    let root = temp.bound();
+    let mut refused = 0;
+    for row in include_str!("../fixtures/v4-range.tsv").lines() {
+        let f: Vec<_> = row.split('\t').collect();
+        if f[7] != "NATIVE_LIMIT" {
+            continue;
+        }
+        refused += 1;
+        temp.put(f[1], &hex(f[3]));
+        assert_eq!(
+            root.read_range(
+                f[2],
+                from_request(f[4]),
+                from_request(f[5]),
+                from_request(f[6])
+            )
+            .unwrap_err(),
+            ReadFailure::TooLarge,
+            "{}",
+            f[0],
+        );
+    }
+    assert_eq!(refused, 3);
+}
+
+#[test]
+fn range_rejects_inversion_and_outside_tagged_mcp_integer_bounds() {
+    let temp = OwnedFixture::create();
+    let root = temp.bound();
+    temp.put("small.txt", b"a\nb\nc");
+    for (start, end) in [
+        (Some(3), Some(2)),
+        (Some(0), None),
+        (None, Some(0)),
+        (Some(100_000_001), None),
+        (None, Some(100_000_001)),
+    ] {
+        assert_eq!(
+            root.read_range("/fixture/small.txt", start, end, None)
+                .unwrap_err(),
+            ReadFailure::InvalidRange
+        );
+    }
+    let safe = root
+        .read_range("/fixture/small.txt", Some(100_000_000), None, None)
+        .unwrap();
+    assert_eq!(
+        (
+            safe.section.first_line,
+            safe.section.last_line,
+            safe.section.total_lines
+        ),
+        (100_000_000, 99_999_999, 3)
+    );
+    assert!(!safe.has_more);
+}
+
+#[test]
+fn range_does_not_expand_input_trust_or_reveal_contents_in_debug() {
+    let temp = OwnedFixture::create();
+    let root = temp.bound();
+    temp.put("ordinary.txt", b"synthetic-sensitive\r\nnext\n");
+    temp.put("unsupported.txt", b"first\n\xff");
+    let native_path = temp.0.join("ordinary.txt");
+    for rejected in ["/unexpected/ordinary.txt", native_path.to_str().unwrap()] {
+        let error = root
+            .read_range(rejected, Some(1), Some(1), None)
+            .unwrap_err();
+        assert_eq!(error, ReadFailure::PathDenied);
+        assert!(!format!("{error:?} / {error}").contains(rejected));
+    }
+    let unsupported = root
+        .read_range("/fixture/unsupported.txt", Some(1), Some(1), None)
+        .unwrap_err();
+    assert_eq!(unsupported, ReadFailure::UnsupportedText);
+    let approved = root
+        .read_range("/fixture/ordinary.txt", Some(1), Some(1), None)
+        .unwrap();
+    assert_eq!(approved.section.numbered_text, "1\tsynthetic-sensitive");
+    assert!(approved.has_more);
+    assert!(!format!("{approved:?}").contains("synthetic-sensitive"));
+    assert!(!format!("{approved:?}").contains("ordinary.txt"));
+}

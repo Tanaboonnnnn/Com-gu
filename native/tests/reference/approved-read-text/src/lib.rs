@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
-//! One-owner, bounded full UTF-8 text projection over a previously approved
+//! One-owner, bounded UTF-8 text projection over a previously approved
 //! Linux directory descriptor. No MCP/IPC integration, root opening or probes.
 
 use std::{error::Error, fmt, path::Path};
@@ -10,12 +10,14 @@ use comgu_approved_read::{ApprovedRoot, ReadError};
 pub const DEFAULT_MAX_BYTES: usize = 256 * 1024;
 pub const MAX_BYTES: usize = 512 * 1024;
 const MAX_VIRTUAL_PATH_BYTES: usize = 4096;
+const MAX_LINE_NUMBER: usize = 100_000_000;
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadFailure {
     InvalidAlias,
     InvalidLimit,
+    InvalidRange,
     PathDenied,
     NotFound,
     AccessDenied,
@@ -31,6 +33,7 @@ impl fmt::Display for ReadFailure {
         out.write_str(match self {
             Self::InvalidAlias => "invalid approved root alias",
             Self::InvalidLimit => "invalid text budget",
+            Self::InvalidRange => "invalid text line range",
             Self::PathDenied => "request is not a supported path in the approved root",
             Self::NotFound => "file not found",
             Self::AccessDenied => "file access denied",
@@ -85,6 +88,14 @@ impl fmt::Debug for TextSection {
     }
 }
 
+/// Exact subset of ordinary inclusive v4 ranges. More lines follow only
+/// when the end of the requested range precedes EOF, never due to truncation.
+#[derive(Debug)]
+pub struct RangedTextSection {
+    pub section: TextSection,
+    pub has_more: bool,
+}
+
 impl BoundTextRoot {
     /// Only trusted owner code that has already determined authorization
     /// may associate a configured alias and existing approved descriptor.
@@ -105,6 +116,38 @@ impl BoundTextRoot {
     pub fn read_full(
         &self,
         virtual_path: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<TextSection, ReadFailure> {
+        self.read_projection(virtual_path, 1, None, max_bytes)
+    }
+
+    /// Inclusive 1-based line numbers (no byte seek). Either endpoint can be
+    /// omitted. Read the same cap-bounded approved descriptor content, skip
+    /// unselected rows, and count through that bounded input. No partial page
+    /// or continuation is returned when any budget is exceeded.
+    pub fn read_range(
+        &self,
+        virtual_path: &str,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Result<RangedTextSection, ReadFailure> {
+        let start = start_line.unwrap_or(1);
+        if !(1..=MAX_LINE_NUMBER).contains(&start)
+            || end_line.is_some_and(|end| !(start..=MAX_LINE_NUMBER).contains(&end))
+        {
+            return Err(ReadFailure::InvalidRange);
+        }
+        let section = self.read_projection(virtual_path, start, end_line, max_bytes)?;
+        let has_more = section.last_line < section.total_lines;
+        Ok(RangedTextSection { section, has_more })
+    }
+
+    fn read_projection(
+        &self,
+        virtual_path: &str,
+        start: usize,
+        end: Option<usize>,
         max_bytes: Option<usize>,
     ) -> Result<TextSection, ReadFailure> {
         let max = max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
@@ -139,30 +182,42 @@ impl BoundTextRoot {
         let mut numbered = String::new();
         let mut charged = 0;
         let mut lines = 0;
+        // v4 reports an empty selected range with last_line = first_line - 1.
+        let mut last = start - 1;
         for line in text.split_terminator('\n') {
             lines += 1;
-            // The pinned UTF-8 backend strips one trailing CR on each
-            // logical row, including an unterminated row at EOF.
+            if lines < start || end.is_some_and(|limit| lines > limit) {
+                continue;
+            }
+            // v4 strips a trailing CR from logical rows, even a final row at EOF.
             let line = line.strip_suffix('\r').unwrap_or(line);
             charged += line.len() + 1;
+            // The v4 backend strips a leading BOM from the joined selection
+            // *after* charging it. This matters when a later row starts with one.
+            let shown = if last < start {
+                line.strip_prefix('\u{feff}').unwrap_or(line)
+            } else {
+                line
+            };
             let prefix = format!("{lines}\t");
-            let separator = usize::from(lines > 1);
-            if charged > max || numbered.len() + separator + prefix.len() + line.len() > max {
+            let separator = usize::from(last >= start);
+            if charged > max || numbered.len() + separator + prefix.len() + shown.len() > max {
                 return Err(ReadFailure::TooLarge);
             }
             if separator > 0 {
                 numbered.push('\n');
             }
             numbered.push_str(&prefix);
-            numbered.push_str(line);
+            numbered.push_str(shown);
+            last = lines;
         }
         Ok(TextSection {
             virtual_path: format!("/{}/{relative}", self.alias),
             numbered_text: numbered,
             file_bytes: bytes.len(),
             charged_text_bytes: charged,
-            first_line: 1,
-            last_line: lines,
+            first_line: start,
+            last_line: last,
             total_lines: lines,
         })
     }
