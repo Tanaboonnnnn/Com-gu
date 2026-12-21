@@ -8,6 +8,9 @@ $manifestHash = 'ee98bef5885f2592b513c9c2d4a2b1afd96b49a6926c467c44eb96c5d10b5af
 $phase = 'static input'
 $status = 'NOT_RUN'
 $extraPublicSources = $env:COMGU_WINDOWS_PROVENANCE_OPT_IN -ceq 'true'
+$graphRequested = $env:COMGU_WINDOWS_GRAPH_OPT_IN -ceq 'true'
+$linkRequested = $env:COMGU_WINDOWS_LINK_OPT_IN -ceq 'true'
+$compileAttempted = $false
 function Hash-Of([string]$Path) {
   $item = Get-Item -LiteralPath $Path -Force
   if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -88,7 +91,8 @@ try {
   if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
       $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
       $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
-      $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:COMGU_WINDOWS_GRAPH_OPT_IN -cne 'true' -or
+      $env:GITHUB_RUN_ATTEMPT -cne '1' -or !($graphRequested -xor $linkRequested) -or
+      ($linkRequested -and ($extraPublicSources -or $env:ImageVersion -cne '20261213.340.1')) -or
       $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
       $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
       $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cnotmatch '^[a-f0-9]{40}$' -or
@@ -214,7 +218,7 @@ try {
   if ($env:ImageVersion -cmatch '^\d{8}\.\d+\.\d+$') { Write-Output "Stock image $env:ImageVersion" }
 
 
-  if ($extraPublicSources) {
+  if ($extraPublicSources -or $linkRequested) {
     $phase = 'public provenance collector pin'
     $publicSourceCollector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_hook_provenance.py'
     if ((Hash-Of $publicSourceCollector) -cne '78cb191361910cfee049dcc54e62f21f97a65e5b0bfb10ae06d9b99c04b01c23') { throw 'Public provenance collector not pinned.' }
@@ -273,7 +277,7 @@ try {
   }
   Write-Output "Windows Home candidate review graph PASS: commit=$head lock=$lock target=$target sha256=$hash"
 
-  if ($extraPublicSources) {
+  if ($extraPublicSources -or $linkRequested) {
     $phase = 'reproduced reviewed public graph'
     if ($hash -cne '273b9b72b76ba5289465ded7b09232c9373899947a17468665aeaf9d5ee8d881') { throw 'Reviewed graph did not reproduce for source provenance.' }
     $phase = 'public source provenance collector'
@@ -324,10 +328,133 @@ try {
     }
     Write-Output "Windows Home public hook provenance PASS: graph=$hash sha256=$publicDigest source_behavior_and_hook_execution=NOT_RUN"
   }
+
+  if ($linkRequested) {
+    $phase = 'reviewed Windows source receipt gate'
+    if ($publicDigest -cne '7241121cb654548a359c0678d760dca329158fc14e5e3e96f22b10cd6bd5ea5d') { throw 'Reviewed Windows source receipt did not reproduce.' }
+    $phase = 'stock MSVC and Windows SDK'
+    # Recognize the flags and target variants consumed by the verified native scripts.
+    # Reject them both before and after the stock shell; never clear inherited settings.
+    function Assert-NoCompilerOverride {
+      if (Get-ChildItem Env: | Where-Object {
+          $_.Value -and $_.Name -match '^(?:CL|_CL_|LINK|_LINK_|MSVC_TOOL_PATH|CC(?:_.+)?|CXX(?:_.+)?|CXXSTDLIB(?:_.+)?|AR(?:_.+)?|RC(?:_.+)?|CFLAGS(?:_.+)?|CXXFLAGS(?:_.+)?|ARFLAGS(?:_.+)?|(?:HOST|TARGET)_(?:CC|CXX|CXXSTDLIB(?:_STATIC)?|AR|RC|CFLAGS|CXXFLAGS|ARFLAGS)|CROSS_COMPILE|CRATE_CC_NO_DEFAULTS|RUSTC_(?:WRAPPER|WORKSPACE_WRAPPER)|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_.*|STATIC_VCRUNTIME|__TAURI_WORKSPACE__|TAURI_(?:CONFIG|ANDROID_PROJECT_PATH|REMOVE_UNUSED_COMMANDS)|REMOVE_UNUSED_COMMANDS)$'
+        }) { throw 'Unsupported compiler or build-content override.' }
+    }
+    Assert-NoCompilerOverride
+    if (Get-ChildItem Env: | Where-Object {
+        $_.Value -and $_.Name -match '^(?:INCLUDE|LIB|LIBPATH|VSINSTALLDIR|VCINSTALLDIR|VCToolsInstallDir|VisualStudioVersion|VSCMD_VER|VSCMD_ARG_.+|WindowsSdkDir|WindowsSDKVersion)$'
+      }) { throw 'Unsupported inherited developer shell.' }
+    $stockVS = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\18\Enterprise'
+    $devShell = Join-Path $stockVS 'Common7\Tools\Launch-VsDevShell.ps1'
+    # Trust reviewed stock provider toolset only; no install or fallback.
+    $devFile = Get-Item -LiteralPath $devShell -Force
+    if ($devFile.PSIsContainer -or ($devFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Expected stock developer shell file not identified.'
+    }
+    & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation *> $null
+    Assert-NoCompilerOverride
+    if ($env:RUSTC -cne $rustc -or $env:CARGO_HOME -cne $cargoHome) {
+      throw 'Unexpected toolchain context after developer shell.'
+    }
+    $tool = [regex]::Escape((Join-Path $stockVS 'VC\Tools\MSVC'))
+    $sdk = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
+    $cl = (Get-Command cl.exe -CommandType Application).Path
+    $linker = (Get-Command link.exe -CommandType Application).Path
+    $librarian = (Get-Command lib.exe -CommandType Application).Path
+    $rc = (Get-Command rc.exe -CommandType Application).Path
+    if ($env:VisualStudioVersion -notmatch '^18(?:\.\d+){1,3}$' -or
+        $env:VSCMD_ARG_TGT_ARCH -notin @('x64','amd64') -or
+        $env:WindowsSDKVersion -notmatch '^10\.0\.26100\.0[\\/]?$' -or
+        $cl -notmatch "^$tool\\[0-9.]+\\bin\\Hostx64\\x64\\cl\.exe$" -or
+        $linker -ne (Join-Path (Split-Path $cl -Parent) 'link.exe') -or
+        $librarian -ne (Join-Path (Split-Path $cl -Parent) 'lib.exe') -or $rc -ne $sdk -or
+        $env:VCToolsInstallDir.TrimEnd('\') -ne (Split-Path (Split-Path (Split-Path (Split-Path $cl -Parent) -Parent) -Parent) -Parent)) {
+      throw 'Expected stock x64 compiler, linker and resources unavailable.'
+    }
+    foreach ($toolFile in @($cl, $linker, $librarian, $rc)) {
+      $leaf = Get-Item -LiteralPath $toolFile -Force
+      if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected regular stock build executable.'
+      }
+    }
+    if ((Get-Location).Path -cne $source) { throw 'Unexpected compilation directory.' }
+    Verify-Inputs $source $pins
+    $env:CARGO_TARGET_DIR = Join-Path $scratch 'link-target'
+    # Exact checked local paths, without embedded argument quoting. Windows cc
+    # consumes a complete existing path before attempting to split argv.
+    $env:CC = $cl
+    $env:CXX = $cl
+    $env:AR = $librarian
+    $env:RC = $rc
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
+
+    $phase = 'Windows offline compile/link'
+    $compileAttempted = $true
+    $diag = [Collections.Generic.HashSet[string]]::new()
+    # Cargo offline is not an OS egress sandbox for build hooks. The authorized
+    # build must already have independent hook-source approval. No raw child output.
+    & $cargo build --locked --offline --release --target $target --bin comgu-native-home --jobs 2 2>&1 |
+      ForEach-Object {
+        $line = [string]$_
+        if ($diag.Count -lt 8 -and $line.Length -le 1024 -and
+            $line -cmatch '\berror\[(E[0-9]{4})\]:|\b(LNK[0-9]{4})\b|\b(RC[0-9]{4})\b') {
+          $fixedCode = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+          [void]$diag.Add($fixedCode)
+        }
+      }
+    $buildExit = $LASTEXITCODE
+    if ($buildExit -ne 0) {
+      if ($buildExit -ge 1 -and $buildExit -le 255) { Write-Output "Windows Cargo exit $buildExit" }
+      foreach ($code in ($diag | Sort-Object)) { Write-Output "Windows compiler diagnostic $code" }
+      throw 'Native compile/link failed.'
+    }
+    Verify-Inputs $source $pins
+
+    $phase = 'read-only AMD64 PE receipt'
+    $artifact = Join-Path $env:CARGO_TARGET_DIR "$target/release/comgu-native-home.exe"
+    $item = Get-Item -LiteralPath $artifact -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Expected regular linked file.'
+    }
+    $stream = [IO.File]::OpenRead($artifact)
+    try {
+      $reader = [IO.BinaryReader]::new($stream)
+      $bytes = $stream.Length
+      if ($bytes -lt 90 -or $bytes -gt 128MB -or $reader.ReadUInt16() -ne 0x5a4d) {
+        throw 'Invalid or out-of-bound DOS image.'
+      }
+      $stream.Position = 60
+      $offset = [int64]$reader.ReadUInt32()
+      if ($offset -lt 64 -or $offset -gt ($bytes - 26)) { throw 'Invalid PE header bound.' }
+      $stream.Position = $offset
+      if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Not AMD64 PE.' }
+      $stream.Position = $offset + 20
+      $optionalSize = $reader.ReadUInt16()
+      if ($optionalSize -lt 112 -or ($offset + 24 + $optionalSize) -gt $bytes) {
+        throw 'Missing or out-of-range optional header.'
+      }
+      $flags = $reader.ReadUInt16()
+      if (!($flags -band 0x0002) -or ($flags -band 0x2000) -or $reader.ReadUInt16() -ne 0x020b) {
+        throw 'Not a PE32+ executable.'
+      }
+      $stream.Position = 0
+      $exeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
+    } finally { $stream.Dispose() }
+    Write-Output "Windows Home compile/link PASS: commit=$head lock=$lock graph=$hash provenance=$publicDigest target=$target rust=1.100.1 pe=AMD64-PE32+ bytes=$bytes sha256=$exeHash"
+  }
 } catch {
-  Write-Output "Windows Home candidate review graph ${status}: $phase."
+  if ($linkRequested) {
+    if ($compileAttempted) { Write-Output "Windows Home compile/link FAIL: $phase." }
+    else { Write-Output "Windows Home compile/link NOT_RUN: $phase." }
+  } else {
+    Write-Output "Windows Home candidate review graph ${status}: $phase."
+  }
   exit 1
 } finally {
-  Write-Output 'Windows Home compile/link, executable launch, WebView, packaging and release NOT_RUN.'
+  if ($linkRequested) {
+    Write-Output 'Windows Home executable launch, WebView, packaging and release NOT_RUN.'
+  } else {
+    Write-Output 'Windows Home compile/link, executable launch, WebView, packaging and release NOT_RUN.'
+  }
 }
 exit 0
