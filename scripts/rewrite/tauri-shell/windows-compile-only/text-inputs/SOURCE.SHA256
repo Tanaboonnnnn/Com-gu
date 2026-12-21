@@ -1,0 +1,10 @@
+0df8eddb54dda88d6b2e5a63125df7c205309c970d70cd37ef1883d5a3fbfd76  ./Cargo.lock
+4ef4b6ddfd2ff1e9e96539616d1a1f3c05b717b64fc28ce5c8b061aeee06ecdc  ./Cargo.toml
+f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  ./assets/comgu-logo.jpg
+7e0304210fdb11a6b5051e5881b37419ff667f01659e3ebc0a1e10aa03b6b9b8  ./assets/index.html
+f55d28320e1dd8fbf040f7896677fc490240cf49a794609d13cb215bb729314a  ./assets/styles.css
+6aeeab41bc35efde4e3c2b644a6248f7fc06d24ae30b75c0d33491cbb0c1fa31  ./build.rs
+f1197131639d6435dba0bdbcc26a0cf507faac30e1d155b63db8e410d72eb8b1  ./icons/icon.ico
+6cc90115b10f84547cd2e1fe999c3762491bd67a869e6b66960ec79f42624af9  ./src/launch_lock.rs
+5a66586a98058537cdef454d8e34a1a19dd427a15ead4bdca9e20de66bd98bf0  ./src/main.rs
+95ddb637555b84bc3dfec4fde9e8b10c68cc4ab7381ced151aead05847adf04e  ./tauri.conf.json
