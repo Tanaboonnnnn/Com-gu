@@ -2,6 +2,8 @@
 //! authority. Trusted code must acquire fresh observations under its own scope.
 //! This module cannot select a path, access a handle/registry or change state.
 
+mod reference;
+
 pub const V417_SOURCE: [u8; 40] = *b"11bcbf23d30b2332483e78bbcd29b3be6cebdbb6";
 pub const V417_SETUP: SetupDigest = SetupDigest([
     0x7e, 0x0f, 0x1b, 0xf9, 0x5e, 0xa6, 0xb3, 0x53, 0x14, 0xcc, 0x9c, 0x2c, 0xbe, 0xbe, 0x9a, 0xf7,
@@ -147,16 +149,6 @@ pub struct Registration {
     pub competitor: CompetitorRecord,
 }
 
-/// The caller must supply an independently reviewed catalog that binds the
-/// exact setup to two extracted payloads. No such catalog is bundled here.
-/// This comparison does not authenticate the catalog, parse or hash an input.
-pub struct ReviewedPayloadCatalog {
-    pub source: [u8; 40],
-    pub setup: SetupDigest,
-    pub program: ProgramDigest,
-    pub asar: AsarDigest,
-}
-
 /// Reported installed program and ASAR observations from the same selected
 /// held lineage, not values copied from registration or outer setup metadata.
 pub struct PayloadObservation {
@@ -185,7 +177,6 @@ pub struct LineageInput<'a> {
     pub scope: Scope,
     pub before: Registration,
     pub after: Registration,
-    pub catalog: Option<&'a ReviewedPayloadCatalog>,
     /// Collected independently from the trusted current-selection binder.
     /// Absent means that binder independently observed no active selection.
     pub current_binding: Observation<CurrentBinding>,
@@ -204,16 +195,34 @@ pub enum LineageResult {
     ConsistentReportedEvidence,
 }
 
+/// Pure comparison against the single source-reviewed published reference.
+/// Expected digests are not inputs. Matching reports still do not prove
+/// authenticity, installed version, freshness or permission to act.
+///
+/// A caller cannot attach another reference catalog to the input:
+///
+/// ```compile_fail
+/// fn substitute(input: &mut comgu_install_identity::lineage::LineageInput<'_>) {
+///     input.catalog = None;
+/// }
+/// ```
 pub fn assess(input: LineageInput<'_>) -> LineageResult {
-    use LineageResult::{
-        ConsistentReportedEvidence, Contradiction, NoPredecessorRecorded, NotApplicable,
-        Unavailable,
-    };
+    match assess_observations(input) {
+        Ok(payload) if reference::matches_published(payload) => {
+            LineageResult::ConsistentReportedEvidence
+        }
+        Ok(_) => LineageResult::Contradiction,
+        Err(result) => result,
+    }
+}
+
+fn assess_observations(input: LineageInput<'_>) -> Result<&PayloadObservation, LineageResult> {
+    use LineageResult::{Contradiction, NoPredecessorRecorded, NotApplicable, Unavailable};
     use Observation::{Absent, NotObserved, Present};
 
     match input.scope {
-        Scope::Other => return NotApplicable,
-        Scope::Unobservable => return Unavailable,
+        Scope::Other => return Err(NotApplicable),
+        Scope::Unobservable => return Err(Unavailable),
         Scope::SameAccountWindowsX64Nsis => {}
     }
     for sweep in [input.before, input.after] {
@@ -231,7 +240,7 @@ pub fn assess(input: LineageInput<'_>) -> LineageResult {
                 RegistryField::KeyPresentIncomplete
             )
         {
-            return Contradiction;
+            return Err(Contradiction);
         }
     }
     for sweep in [input.before, input.after] {
@@ -240,11 +249,11 @@ pub fn assess(input: LineageInput<'_>) -> LineageResult {
             || matches!(sweep.uninstall_version.value, RegistryField::NotObserved)
             || sweep.competitor.presence == KeyPresence::NotObserved
         {
-            return Unavailable;
+            return Err(Unavailable);
         }
     }
     if input.before != input.after {
-        return Contradiction;
+        return Err(Contradiction);
     }
 
     let selected = match (
@@ -253,27 +262,27 @@ pub fn assess(input: LineageInput<'_>) -> LineageResult {
     ) {
         (RegistryField::KeyAbsent, RegistryField::KeyAbsent) => {
             return match (input.current_binding, input.payload, input.held) {
-                (Present(_), _, _) | (_, Present(_), _) | (_, _, Present(_)) => Contradiction,
-                (Absent, Absent, Absent) => NoPredecessorRecorded,
-                _ => Unavailable,
+                (Present(_), _, _) | (_, Present(_), _) | (_, _, Present(_)) => Err(Contradiction),
+                (Absent, Absent, Absent) => Err(NoPredecessorRecorded),
+                _ => Err(Unavailable),
             };
         }
         (
             RegistryField::FieldPresent(selected),
             RegistryField::FieldPresent(DisplayVersion(true)),
         ) => selected,
-        _ => return Contradiction,
+        _ => return Err(Contradiction),
     };
 
     match input.current_binding {
         Present(current) if current.0 == selected => {}
-        Present(_) | Absent => return Contradiction,
-        NotObserved => return Unavailable,
+        Present(_) | Absent => return Err(Contradiction),
+        NotObserved => return Err(Unavailable),
     }
     let (payload, held) = match (input.payload, input.held) {
-        (Absent, _) | (_, Absent) => return Contradiction,
+        (Absent, _) | (_, Absent) => return Err(Contradiction),
         (Present(payload), Present(held)) => (payload, held),
-        _ => return Unavailable,
+        _ => return Err(Unavailable),
     };
     if payload.selection != selected
         || !payload.asar_version.0
@@ -281,28 +290,13 @@ pub fn assess(input: LineageInput<'_>) -> LineageResult {
         || held.after != selected
         || held.state == HandleState::ReportedChanged
     {
-        return Contradiction;
+        return Err(Contradiction);
     }
     if held.state != HandleState::ReportedUnchanged {
-        return Unavailable;
+        return Err(Unavailable);
     }
 
-    let Some(catalog) = input.catalog else {
-        return Unavailable;
-    };
-    if catalog.source != V417_SOURCE
-        || catalog.setup != V417_SETUP
-        || catalog.program.0 == [0; 32]
-        || catalog.asar.0 == [0; 32]
-        || catalog.program.0 == catalog.asar.0
-        || catalog.program.0 == V417_SETUP.0
-        || catalog.asar.0 == V417_SETUP.0
-        || catalog.program != payload.program
-        || catalog.asar != payload.asar
-    {
-        return Contradiction;
-    }
-    ConsistentReportedEvidence
+    Ok(payload)
 }
 
 #[cfg(test)]

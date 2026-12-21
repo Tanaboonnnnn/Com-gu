@@ -1,10 +1,10 @@
-use super::*;
+use super::{reference::TestCatalog, *};
 use LineageResult::*;
 use Observation::{Absent, NotObserved, Present};
 
 fn observed() -> (
     Registration,
-    ReviewedPayloadCatalog,
+    TestCatalog,
     PayloadObservation,
     HeldObservation,
 ) {
@@ -28,7 +28,7 @@ fn observed() -> (
                 presence: KeyPresence::Absent,
             },
         },
-        ReviewedPayloadCatalog {
+        TestCatalog {
             source: V417_SOURCE,
             setup: V417_SETUP,
             program: ProgramDigest([2; 32]),
@@ -51,19 +51,31 @@ fn observed() -> (
 fn evaluate(
     before: Registration,
     after: Registration,
-    catalog: &ReviewedPayloadCatalog,
+    catalog: &TestCatalog,
     payload: &PayloadObservation,
     held: &HeldObservation,
 ) -> LineageResult {
-    assess(LineageInput {
-        scope: Scope::SameAccountWindowsX64Nsis,
-        before,
-        after,
-        catalog: Some(catalog),
-        current_binding: Present(current(1)),
-        payload: Present(payload),
-        held: Present(held),
-    })
+    evaluate_test_catalog(
+        LineageInput {
+            scope: Scope::SameAccountWindowsX64Nsis,
+            before,
+            after,
+            current_binding: Present(current(1)),
+            payload: Present(payload),
+            held: Present(held),
+        },
+        catalog,
+    )
+}
+
+fn evaluate_test_catalog(input: LineageInput<'_>, catalog: &TestCatalog) -> LineageResult {
+    match assess_observations(input) {
+        Ok(payload) if reference::matches_test_catalog(catalog, payload) => {
+            ConsistentReportedEvidence
+        }
+        Ok(_) => Contradiction,
+        Err(result) => result,
+    }
 }
 
 #[test]
@@ -262,7 +274,6 @@ fn missing_is_not_clean_install_and_unsupported_is_not_failure() {
         scope: Scope::SameAccountWindowsX64Nsis,
         before: vacant,
         after: vacant,
-        catalog: None,
         current_binding: Absent,
         payload: Absent,
         held: Absent,
@@ -315,7 +326,7 @@ fn missing_is_not_clean_install_and_unsupported_is_not_failure() {
             before: reg,
             after: reg,
             current_binding: Present(current(1)),
-            payload: Present(&payload),
+            payload: NotObserved,
             held: Present(&held),
             ..empty()
         }),
@@ -335,7 +346,6 @@ fn present_incomplete_keys_never_become_two_whole_missing_keys() {
             scope: Scope::SameAccountWindowsX64Nsis,
             before: registration,
             after: registration,
-            catalog: None,
             current_binding: Absent,
             payload: Absent,
             held: Absent,
@@ -382,15 +392,17 @@ fn present_incomplete_keys_never_become_two_whole_missing_keys() {
 fn coherent_old_set_needs_an_independently_current_binding_report() {
     let (old_registration, catalog, old_payload, old_held) = observed();
     let check = |current_binding| {
-        assess(LineageInput {
-            scope: Scope::SameAccountWindowsX64Nsis,
-            before: old_registration,
-            after: old_registration,
-            catalog: Some(&catalog),
-            current_binding,
-            payload: Present(&old_payload),
-            held: Present(&old_held),
-        })
+        evaluate_test_catalog(
+            LineageInput {
+                scope: Scope::SameAccountWindowsX64Nsis,
+                before: old_registration,
+                after: old_registration,
+                current_binding,
+                payload: Present(&old_payload),
+                held: Present(&old_held),
+            },
+            &catalog,
+        )
     };
     assert_eq!(check(Present(current(2))), Contradiction);
     assert_eq!(check(Absent), Contradiction);
@@ -399,4 +411,101 @@ fn coherent_old_set_needs_an_independently_current_binding_report() {
     // inputs cannot establish freshness. The result carries no data/action.
     assert_eq!(check(Present(current(1))), ConsistentReportedEvidence);
     assert!(CurrentBinding::from_trusted_current_observation([0; 16]).is_none());
+}
+
+#[test]
+fn public_entrypoint_uses_only_published_reference_without_supplying_other_evidence() {
+    let (reg, _, invented, held) = observed();
+    let (program, asar) = reference::published_digests_for_test();
+    let matching = PayloadObservation {
+        program,
+        asar,
+        ..invented
+    };
+    let input = || LineageInput {
+        scope: Scope::SameAccountWindowsX64Nsis,
+        before: reg,
+        after: reg,
+        current_binding: Present(current(1)),
+        payload: Present(&matching),
+        held: Present(&held),
+    };
+
+    // Copying the public values into an inert report is not native proof.
+    assert_eq!(assess(input()), ConsistentReportedEvidence);
+    assert_eq!(
+        assess(LineageInput {
+            payload: Present(&invented),
+            ..input()
+        }),
+        Contradiction
+    );
+    let outer = PayloadObservation {
+        program: ProgramDigest(V417_SETUP.0),
+        ..matching
+    };
+    assert_eq!(
+        assess(LineageInput {
+            payload: Present(&outer),
+            ..input()
+        }),
+        Contradiction
+    );
+    let stale_version = PayloadObservation {
+        asar_version: AsarVersion::from_package_version("4.1.6"),
+        ..matching
+    };
+    assert_eq!(
+        assess(LineageInput {
+            payload: Present(&stale_version),
+            ..input()
+        }),
+        Contradiction
+    );
+    assert_eq!(
+        assess(LineageInput {
+            payload: NotObserved,
+            ..input()
+        }),
+        Unavailable
+    );
+    assert_eq!(
+        assess(LineageInput {
+            held: NotObserved,
+            ..input()
+        }),
+        Unavailable
+    );
+    let changed = HeldObservation {
+        state: HandleState::ReportedChanged,
+        ..held
+    };
+    assert_eq!(
+        assess(LineageInput {
+            held: Present(&changed),
+            ..input()
+        }),
+        Contradiction
+    );
+    assert_eq!(
+        assess(LineageInput {
+            current_binding: NotObserved,
+            ..input()
+        }),
+        Unavailable
+    );
+    assert_eq!(
+        assess(LineageInput {
+            current_binding: Present(current(2)),
+            ..input()
+        }),
+        Contradiction
+    );
+    assert_eq!(
+        assess(LineageInput {
+            scope: Scope::Other,
+            ..input()
+        }),
+        NotApplicable
+    );
 }

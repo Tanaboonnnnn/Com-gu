@@ -96,14 +96,28 @@ digests**. Like the pinned [v4 smoke](https://github.com/Tanaboonnnnn/Com-gu/blo
 keep reported installed application version (ASAR package metadata)
 separate from the release container. The installed `ComGu.exe` digest
 and `resources/app.asar` digest have separate types; neither is compared
-as an outer setup hash. The real reviewed payload catalog linking both per-file hashes to the
-same exact release is not present. An unavailable catalog remains unavailable;
-unit tests use invented digests only.
+as an outer setup hash.
 
-The cross-check compares reports with each other; it does not authenticate
-their collection, read HKCU, load a manifest, hash installed data, query or
-accept OS handles, start an app, or decide on installation/rollback. The
-held-object source, authority of the real catalog, safe Windows lineage,
-read-only opening/collection and application lifecycle are separate
-unimplemented or NOT_RUN prerequisites. Matching synthetic inputs are not
-native evidence, an authorization result, or a change to release policy.
+The sole expected pair is sealed in source from the
+[public archive receipt](../../../scripts/rewrite/windows-v417-payload-catalog/catalog-receipt.json),
+replayed by its author using the frozen recipe and independently reviewed
+without rerunning the decoder.
+Callers cannot supply their own expected catalog; only a private test
+helper can construct alternatives. Production uses two typed digest
+constants and does not include, read or parse the JSON. A test-only
+byte-for-byte comparison with the checked-in receipt preserves its
+limitations including publisher authentication, installed payload,
+ASAR metadata version, current binding/install authority, and installer
+execution all **NOT_RUN**. The archived ASAR bytes were hashed, not parsed
+for a version. Even a matching installed-payload report needs the
+separately observed installed ASAR version, current binder and held
+observation under the correct registry scope.
+
+The cross-check compares reports against each other and the fixed public
+reference. It does not authenticate the reports, collection or signer,
+read HKCU, load a manifest, hash installed data, query or accept OS handles,
+start an app, or decide on installation/rollback. A trusted held-object
+source and binder, supported Windows lineage, read-only collection and
+actual application lifecycle are separate unimplemented or NOT_RUN
+prerequisites. Matching synthetic inputs are not native evidence, an
+authorization result, or a change to release policy.
