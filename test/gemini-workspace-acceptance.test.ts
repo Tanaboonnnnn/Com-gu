@@ -1,6 +1,6 @@
 import {test,expect} from 'vitest';
 import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
-import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:net';
@@ -98,9 +98,15 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   const exchange=await post('/token',new URLSearchParams({grant_type:'authorization_code',client_id:client,client_secret:secret,redirect_uri:redirect,code:callback.searchParams.get('code')!,code_verifier:verifier}));
   expect(exchange.status).toBe(200);
   const {access_token:token}=await exchange.json();
-  const tools=(await (await rpc('tools/list',{},token)).json()).result.tools;
-  const names=tools.map((x:{name:string})=>x.name);
-  expect(names).toEqual(['read','find','files_patch_v1']);
+  const listNames=async()=>{
+   const response=await rpc('tools/list',{},token);
+   expect(response.status).toBe(200);
+   return (await response.json()).result.tools.map((tool:{name:string})=>tool.name);
+  };
+  const fileTools=['read','find','files_patch_v1'];
+  const jobTools=['run_project_task','job_status','job_logs','cancel_job'];
+  // The editable fixture enables Command but leaves Screen and Control off.
+  expect(await listNames()).toEqual([...fileTools,...jobTools]);
   const doTool=async(name:string,args:object)=>(await (await rpc('tools/call',{name,arguments:args},token)).json()).result;
   expect(JSON.stringify((await doTool('read',{paths:['/fixture/note.txt']})).content)).toContain('before candidate check');
   {
@@ -120,9 +126,11 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   expect(await readFile(path.join(root,'note.txt'),'utf8')).toBe('after candidate check');
   const returned=await doTool('read',{paths:[path.join(dir,'outside.txt')]});
   expect(JSON.stringify(returned.content)).not.toContain('external fixture not exposed');
-  for(const name of ['apply_patch','view_image','exec_command','write_stdin','computer','agents','session']){
+  for(const name of ['apply_patch','view_image','exec_command','write_stdin','observe','computer','agents','session']){
    expect((await (await rpc('tools/call',{name,arguments:{}},token)).json()).error.code).toBe(-32602);
   }
+  expect((await doTool('run_project_task',{})).isError).toBe(true);
+  expect((await readdir(profile)).some(name=>name.includes('.jobs.sqlite'))).toBe(false);
   if(connection){
    await connection.close();
    connection=await startGeminiConnection({issuer,port,profileDirectory:profile,selectedRoot:'fixture'});
@@ -131,8 +139,15 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
    expect(reused.reused).toBe(true);
    expect(reused.mcpUrl).toBe(issuer+'/mcp');
    expect(reused.workspaceLabel).toBe('fixture');
-   expect((await rpc('tools/list',{},token)).status).toBe(200);
+   expect(await listNames()).toEqual([...fileTools,...jobTools]);
   }
+  await updateConfig(config=>({...config,capabilities:{...config.capabilities,command:false}}));
+  expect(await listNames()).toEqual(fileTools);
+  for(const name of jobTools){
+   const args=name==='run_project_task'?{task:'test',request_id:'packaged-command-disabled'}:{job_id:'00000000-0000-4000-8000-000000000001'};
+   expect((await (await rpc('tools/call',{name,arguments:args},token)).json()).error.code).toBe(-32602);
+  }
+  expect((await readdir(profile)).some(name=>name.includes('.jobs.sqlite'))).toBe(false);
   await connection.revoke();
   expect((await rpc('tools/list',{},token)).status).toBe(401);
  }finally{
