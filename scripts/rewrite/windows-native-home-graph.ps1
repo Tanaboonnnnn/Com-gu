@@ -123,23 +123,29 @@ try {
   $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
   if ($env:ImageVersion -cmatch '^\d{8}\.\d+\.\d+$') { Write-Output "Stock image $env:ImageVersion" }
 
-  $phase = 'official pinned crate acquisition'
-  & $cargo fetch --locked --target $target *> $null
+  $phase = 'official locked catalog acquisition'
+  # Exact Cargo metadata can need off-target archives before filtering its output.
+  # Source/lock and original trust checks already passed; fetch pinned crates only.
+  & $cargo fetch --locked *> $null
   if ($LASTEXITCODE -ne 0) { throw 'Pinned acquisition failed.' }
   Verify-Inputs $source $pins
 
-  $phase = 'offline target graph'
+  $phase = 'native byte redirection preflight'
   $status = 'FAIL'
   if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'Expected native byte redirection unavailable.' }
+  $phase = 'offline Cargo metadata'
   $raw = Join-Path $scratch 'windows-metadata.json'
   & $cargo metadata --locked --offline --format-version 1 --filter-platform $target 1>$raw 2>$null
   if ($LASTEXITCODE -ne 0) { throw 'Pinned target metadata failed.' }
+  $phase = 'metadata bounds and source integrity'
   if ((Get-Item -LiteralPath $raw).Length -gt 16MB) { throw 'Metadata input exceeds the graph reader limit.' }
   Verify-Inputs $source $pins
+  $phase = 'normalize Windows graph'
   $out = Join-Path $env:RUNNER_TEMP 'comgu-native-home-graph'
   $python = (Get-Command python.exe -CommandType Application).Path
   & $python -I -B -S $projector $raw (Join-Path $source 'Cargo.lock') $source (Join-Path $cargoHome 'registry\src') $out *> $null
   if ($LASTEXITCODE -ne 0) { throw 'Target graph projection failed.' }
+  $phase = 'review receipt integrity'
   $graph = Join-Path $out 'windows-home-graph.json'
   $hash = Hash-Of $graph
   $sum = Join-Path $out 'windows-home-graph.json.sha256'
