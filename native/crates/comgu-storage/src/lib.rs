@@ -152,8 +152,10 @@ impl SqliteProjection {
     /// may have performed SQLite journal recovery.
     ///
     /// Read from and recover into the same connection. No store is returned
-    /// until any due lease projection has been saved. A reported unknown
-    /// save is not evidence of rollback; never automatically retry it.
+    /// until any changed due lease projection has been saved. An identical
+    /// committed projection at the supplied observation time needs no save
+    /// here. A reported unknown save is not evidence of rollback; never
+    /// automatically retry it.
     /// This does not observe a live process, dispatch work, or replay effects.
     pub fn recover_existing(self, recover_at: u64) -> Result<RunStore<Self>, RecoveryError> {
         if self.mode != Mode::OpenExisting {
@@ -459,6 +461,33 @@ mod tests {
         for row in &before {
             assert_eq!(recovered.observe(&row.id).unwrap(), Some(row));
         }
+    }
+
+    #[test]
+    fn identical_committed_recovery_reopens_without_requiring_a_save() {
+        let scratch = TempProfile::new();
+        let mut create = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let mut expected = row("recovered", State::Running);
+        create.save(std::slice::from_ref(&expected)).unwrap();
+        drop(create);
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        drop(existing.recover_existing(18).unwrap());
+        expected.state = State::Suspended;
+        expected.updated_at = 18;
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(existing.load().unwrap(), [expected.clone()]);
+        existing
+            .connection
+            .pragma_update(None, "query_only", true)
+            .unwrap();
+        let recovered = existing.recover_existing(18).unwrap();
+        assert_eq!(recovered.observe(&expected.id).unwrap(), Some(&expected));
+        drop(recovered);
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(existing.load().unwrap(), [expected]);
     }
 
     #[test]

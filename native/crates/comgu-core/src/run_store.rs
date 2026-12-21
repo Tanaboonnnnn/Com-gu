@@ -145,17 +145,27 @@ impl<S: SnapshotSink> RunStore<S> {
 
     pub fn recover_leases(&mut self, now: u64) -> Result<(), Error> {
         self.ensure_available()?;
-        let due = |r: &RunRecord| {
-            now >= r.lease_expires_at
-                && matches!(r.state, State::Running | State::Waiting | State::Suspended)
+        let update = |r: &RunRecord| {
+            if now < r.lease_expires_at
+                || !matches!(r.state, State::Running | State::Waiting | State::Suspended)
+            {
+                return None;
+            }
+            let state = expired_state(r.state, r.lease_expires_at, now);
+            (state != r.state || r.updated_at != now).then_some(state)
         };
-        if !self.records.iter().any(due) {
+        // No new snapshot to publish if the exact state and observation time
+        // were already recorded. A different observation time still updates
+        // eligible suspended rows, including after a wall-clock correction.
+        if !self.records.iter().any(|record| update(record).is_some()) {
             return Ok(());
         }
         let mut staged = self.records.clone();
-        for record in staged.iter_mut().filter(|r| due(r)) {
-            record.state = expired_state(record.state, record.lease_expires_at, now);
-            record.updated_at = now;
+        for record in &mut staged {
+            if let Some(state) = update(record) {
+                record.state = state;
+                record.updated_at = now;
+            }
         }
         self.publish(staged)
     }
@@ -360,6 +370,7 @@ mod tests {
             store.observe_historical_status("unknown", "other"),
             Err(Error::Unavailable)
         );
+        assert_eq!(store.recover_leases(2), Err(Error::Unavailable));
         assert_eq!(store.recover_leases(11), Err(Error::Unavailable));
         assert_eq!(
             store.advance("fixture-run", "owner", Event::Complete, 4, 10),
@@ -388,6 +399,37 @@ mod tests {
             (State::Suspended, 15, 10)
         );
         assert_eq!(store.observe("unresolved").unwrap(), Some(&ambiguous));
+    }
+
+    #[test]
+    fn identical_recovery_observation_does_not_publish_again() {
+        let sink = TestSink::default();
+        let mut already_recorded = row(State::Suspended);
+        already_recorded.id = "already-recorded".into();
+        already_recorded.updated_at = 15;
+        let original_running = row(State::Running);
+        let mut store = RunStore::from_snapshot(
+            vec![already_recorded.clone(), original_running.clone()],
+            sink.clone(),
+        )
+        .unwrap();
+
+        store.recover_leases(15).unwrap();
+        let mut recovered = original_running;
+        recovered.state = State::Suspended;
+        recovered.updated_at = 15;
+        assert_eq!(
+            &sink.0.borrow().0[..],
+            &[vec![already_recorded.clone(), recovered.clone()]]
+        );
+
+        store.recover_leases(15).unwrap();
+        assert_eq!(sink.0.borrow().0.len(), 1);
+        assert_eq!(store.observe(&recovered.id).unwrap(), Some(&recovered));
+        assert_eq!(
+            store.observe(&already_recorded.id).unwrap(),
+            Some(&already_recorded)
+        );
     }
 
     #[test]
