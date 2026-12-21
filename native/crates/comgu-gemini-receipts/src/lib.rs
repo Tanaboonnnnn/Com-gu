@@ -323,11 +323,13 @@ pub struct StartRequest {
     pub approval: ApprovalPolicy,
     pub kind: SubmitKind,
 }
+/// In-memory identity for one committed live slot, not a native lease or grant.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct WorkToken {
     owner: OwnerEpoch,
     key: ReceiptKey,
     id: JobId,
+    incarnation: Incarnation,
 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Event {
@@ -525,6 +527,23 @@ impl Live {
         matches!(self, Self::Dispatched | Self::QuarantinedRunner)
     }
 }
+/// The insertion plan's checked sequence within this owner epoch. Unlike
+/// retained public IDs, an incarnation is not reused after pruning.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct Incarnation(u64);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct LiveSlot {
+    phase: Live,
+    incarnation: Incarnation,
+}
+
+impl LiveSlot {
+    const fn with_phase(self, phase: Live) -> Self {
+        Self { phase, ..self }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum OwnerState {
     Open,
@@ -534,7 +553,7 @@ enum OwnerState {
 }
 struct Prepare {
     plan: Plan,
-    live_updates: Vec<(ReceiptKey, Option<Live>)>,
+    live_updates: Vec<(ReceiptKey, Option<LiveSlot>)>,
     effect: Effect,
     view: Option<ReceiptView>,
     begin_stop: bool,
@@ -542,7 +561,7 @@ struct Prepare {
 pub struct Registry {
     owner: OwnerEpoch,
     rows: BTreeMap<ReceiptKey, StoredReceipt>,
-    lives: BTreeMap<ReceiptKey, Live>,
+    lives: BTreeMap<ReceiptKey, LiveSlot>,
     max_active: usize,
     state: OwnerState,
     sequence: u64,
@@ -595,28 +614,40 @@ impl Registry {
             Err(Error::InvalidRegistry)
         }
     }
-    fn token(&self, row: StoredReceipt) -> WorkToken {
+    fn token(&self, row: StoredReceipt, incarnation: Incarnation) -> WorkToken {
         WorkToken {
             owner: self.owner,
             key: row.key,
             id: row.id,
+            incarnation,
         }
+    }
+
+    fn matching_slot(&self, token: WorkToken) -> Option<(StoredReceipt, LiveSlot)> {
+        let row = *self.rows.get(&token.key)?;
+        let slot = *self.lives.get(&token.key)?;
+        (self.token(row, slot.incarnation) == token).then_some((row, slot))
+    }
+
+    fn next_plan_id(&self) -> Result<PlanId, Error> {
+        self.sequence
+            .checked_add(1)
+            .map(|sequence| PlanId(self.owner, sequence))
+            .ok_or(Error::Unavailable)
     }
 
     fn stage(
         &mut self,
         changes: Vec<Change>,
-        live_updates: Vec<(ReceiptKey, Option<Live>)>,
+        live_updates: Vec<(ReceiptKey, Option<LiveSlot>)>,
         effect: Effect,
         view: Option<ReceiptView>,
         begin_stop: bool,
     ) -> Result<Decision, Error> {
         self.idle()?;
-        self.sequence = self.sequence.checked_add(1).ok_or(Error::Unavailable)?;
-        let plan = Plan {
-            id: PlanId(self.owner, self.sequence),
-            changes,
-        };
+        let id = self.next_plan_id()?;
+        self.sequence = id.1;
+        let plan = Plan { id, changes };
         self.pending = Some(Prepare {
             plan: plan.clone(),
             live_updates,
@@ -633,6 +664,15 @@ impl Registry {
         live: Option<Live>,
         effect: Effect,
     ) -> Result<Decision, Error> {
+        let live = match live {
+            Some(phase) => Some(
+                self.lives
+                    .get(&old.key)
+                    .ok_or(Error::InvalidRegistry)?
+                    .with_phase(phase),
+            ),
+            None => None,
+        };
         self.stage(
             vec![Change::Upsert {
                 before: Some(old),
@@ -752,10 +792,17 @@ impl Registry {
             before: None,
             after: next,
         });
+        // stage consumes this same next ID synchronously under &mut self.
+        // Neither the slot nor its token is published before confirm.
+        let incarnation = Incarnation(self.next_plan_id()?.1);
+        let slot = LiveSlot {
+            phase: Live::Before(req.approval),
+            incarnation,
+        };
         self.stage(
             changes,
-            vec![(next.key, Some(Live::Before(req.approval)))],
-            Effect::CheckRunGrant(self.token(next)),
+            vec![(next.key, Some(slot))],
+            Effect::CheckRunGrant(self.token(next, incarnation)),
             Some(next.view()),
             false,
         )
@@ -767,11 +814,11 @@ impl Registry {
         self.stop_one(self.find(scope, id)?, now)
     }
     fn stop_one(&mut self, old: StoredReceipt, now: Millis) -> Result<Decision, Error> {
-        let Some(live) = self.lives.get(&old.key).copied() else {
+        let Some(slot) = self.lives.get(&old.key).copied() else {
             return Ok(Decision::Existing(old.view()));
         };
-        let token = self.token(old);
-        match live {
+        let token = self.token(old, slot.incarnation);
+        match slot.phase {
             Live::Dispatched if old.state == WireState::Running => self.update(
                 old,
                 old.with(WireState::Cancelling, None, now),
@@ -798,13 +845,9 @@ impl Registry {
         }
         self.idle()?;
         Self::now(now)?;
-        let (Some(&old), Some(&live)) = (self.rows.get(&token.key), self.lives.get(&token.key))
-        else {
+        let Some((old, slot)) = self.matching_slot(token) else {
             return Ok(Decision::Ignored);
         };
-        if old.id != token.id {
-            return Ok(Decision::Ignored);
-        }
         if self.state == OwnerState::Stopping
             && !matches!(
                 event,
@@ -813,7 +856,7 @@ impl Registry {
         {
             return Ok(Decision::Ignored);
         }
-        let (state, code, keep, action) = match (live, event) {
+        let (state, code, keep, action) = match (slot.phase, event) {
             (Live::Before(_), Event::InitialGrant(false)) => {
                 (WireState::Interrupted, None, None, Effect::None)
             }
@@ -904,13 +947,10 @@ impl Registry {
         }
         self.open()?;
         Self::now(now)?;
-        let Some(&old) = self.rows.get(&token.key) else {
+        let Some((old, slot)) = self.matching_slot(token) else {
             return Ok(DispatchClaim::Ignored);
         };
-        if old.id != token.id
-            || old.state != WireState::Running
-            || self.lives.get(&token.key) != Some(&Live::ReadyForClaim)
-        {
+        if old.state != WireState::Running || slot.phase != Live::ReadyForClaim {
             return Ok(DispatchClaim::Ignored);
         }
         if !access.allowed {
@@ -925,7 +965,8 @@ impl Registry {
             };
             return Ok(DispatchClaim::DeniedWrite(plan));
         }
-        self.lives.insert(token.key, Live::Dispatched);
+        self.lives
+            .insert(token.key, slot.with_phase(Live::Dispatched));
         Ok(DispatchClaim::Proceed(RunnerPermit(token)))
     }
 
@@ -933,13 +974,14 @@ impl Registry {
         self.open()?;
         Self::now(now)?;
         let (mut changes, mut lives, mut aborts) = (Vec::new(), Vec::new(), Vec::new());
-        for (key, stage) in &self.lives {
+        for (key, slot) in &self.lives {
             let old = *self.rows.get(key).ok_or(Error::InvalidRegistry)?;
-            let wait = stage.might_own_native_work();
+            let wait = slot.phase.might_own_native_work();
+            let token = self.token(old, slot.incarnation);
             if !wait {
-                aborts.push(AbortTarget::Local(self.token(old)));
-            } else if *stage == Live::Dispatched && old.state == WireState::Running {
-                aborts.push(AbortTarget::Runner(self.token(old)));
+                aborts.push(AbortTarget::Local(token));
+            } else if slot.phase == Live::Dispatched && old.state == WireState::Running {
+                aborts.push(AbortTarget::Runner(token));
             }
             let state = if wait {
                 WireState::Interrupted

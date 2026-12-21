@@ -36,3 +36,11 @@ an ordinary write refusal, not a product startup path, installed migration,
 or proof that a recorded job is alive.
 
 [v4-run-recovery]: https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/run/durable-run.ts#L235-L256
+
+The Gemini receipt model binds callbacks and runner claims to a committed
+in-memory job incarnation, in addition to its owner epoch, exact scope,
+request and job ID. Retiring a receipt does not transfer the old
+incarnation to a later job with the same fixture labels. This preserves
+the existing retention, grant, write confirmation and stop policies; it
+does not attest a process, authorize a request, persist an incarnation,
+or qualify real recovery across owner restart.

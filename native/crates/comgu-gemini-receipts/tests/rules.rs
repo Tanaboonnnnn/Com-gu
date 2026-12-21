@@ -1131,3 +1131,96 @@ fn receipt_and_epoch_are_bound_to_log_metadata_even_for_confirmed_absence() {
         Err(Error::Unavailable)
     );
 }
+
+// Two synthetic slot lifetimes in the pure registry. Advancing test time and
+// reusing an inert fixture label do not start a runner or access real receipts.
+fn two_slot_lifetimes() -> (Registry, WorkToken, WorkToken, u64) {
+    let mut r = ready(2);
+    let retired = run(&mut r);
+    let p = write(
+        r.advance(retired, Event::QuiescedWithoutVerdict, t(40))
+            .unwrap(),
+    );
+    assert_eq!(
+        applied(&mut r, p).view.unwrap().state,
+        WireState::Interrupted
+    );
+
+    let now = 41 + RETENTION_MS;
+    let p = write(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(now))
+            .unwrap(),
+    );
+    assert_eq!(applied(&mut r, p).view.unwrap().job_id, id(2));
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::NotFound)
+    );
+
+    let mut fixture = start_key(1, 1, 1);
+    fixture.approval = ApprovalPolicy::NotConfigured;
+    let p = write(
+        r.start(permit(1, Operation::Start), fixture, t(now + 1))
+            .unwrap(),
+    );
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::WritePending)
+    );
+    let Applied {
+        effect: Effect::CheckRunGrant(current),
+        view: Some(view),
+    } = applied(&mut r, p)
+    else {
+        panic!("expected only the fixture grant request");
+    };
+    assert_eq!((view.job_id, view.state), (id(1), WireState::Queued));
+    let p = write(
+        r.advance(current, Event::InitialGrant(true), t(now + 2))
+            .unwrap(),
+    );
+    assert_eq!(applied(&mut r, p).effect, Effect::RunnerReady(current));
+    (r, retired, current, now + 3)
+}
+
+#[test]
+fn a_retired_slot_cannot_claim_the_matching_fixture_labels() {
+    let (mut r, retired, current, now) = two_slot_lifetimes();
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), retired, t(now)),
+        Ok(DispatchClaim::Ignored)
+    );
+    assert_eq!(view(&r, 1).state, WireState::Running);
+    let DispatchClaim::Proceed(once) = r
+        .claim_runner(permit(1, Operation::Run), current, t(now))
+        .unwrap()
+    else {
+        panic!("the current fixture claim must remain available");
+    };
+    assert_eq!(once.into_token(), current);
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), current, t(now)),
+        Ok(DispatchClaim::Ignored)
+    );
+}
+
+#[test]
+fn a_retired_slot_cannot_settle_the_matching_current_fixture() {
+    let (mut r, retired, current, now) = two_slot_lifetimes();
+    assert!(matches!(
+        r.claim_runner(permit(1, Operation::Run), current, t(now)),
+        Ok(DispatchClaim::Proceed(_))
+    ));
+    let before = view(&r, 1);
+    assert_eq!(
+        r.advance(retired, settled(0, false), t(now + 1)),
+        Ok(Decision::Ignored)
+    );
+    assert_eq!(view(&r, 1), before);
+    let p = write(r.advance(current, settled(0, false), t(now + 1)).unwrap());
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::WritePending)
+    );
+    assert_eq!(applied(&mut r, p).view.unwrap().state, WireState::Succeeded);
+}
