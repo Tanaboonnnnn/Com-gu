@@ -1,0 +1,919 @@
+use comgu_gemini_receipt_rules::*;
+
+fn t(n: u64) -> Millis {
+    Millis::new(n).unwrap()
+}
+fn s(n: u8) -> ScopeKey {
+    ScopeKey::from_bridge([n; 32])
+}
+fn key(owner: u8, req: u8) -> ReceiptKey {
+    ReceiptKey {
+        scope: s(owner),
+        request: RequestKey::from_bridge([req; 32]),
+    }
+}
+fn id(n: u8) -> JobId {
+    JobId::from_bytes([n; 16])
+}
+fn fp(n: u8) -> Fingerprint {
+    Fingerprint::from_bridge([n; 32])
+}
+fn epoch(n: u64) -> OwnerEpoch {
+    OwnerEpoch::new(n).unwrap()
+}
+fn start_key(owner: u8, req: u8, n: u8) -> StartRequest {
+    StartRequest {
+        key: key(owner, req),
+        fingerprint: fp(7),
+        suggested_id: id(n),
+        approval: ApprovalPolicy::Required,
+        kind: SubmitKind::LegacyExplicit,
+    }
+}
+fn permit(owner: u8, op: Operation) -> Access {
+    Access::new(s(owner), op, true)
+}
+fn ready(max_active: usize) -> Registry {
+    Recovery::prepare(
+        epoch(1),
+        Vec::new(),
+        max_active,
+        t(1),
+        PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap()
+    .confirm(Commit::Confirmed)
+    .unwrap()
+}
+fn write(out: Decision) -> Plan {
+    let Decision::Write(p) = out else { panic!() };
+    p
+}
+fn reply(out: Decision) -> ReceiptView {
+    let Decision::Existing(v) = out else { panic!() };
+    v
+}
+fn applied(reg: &mut Registry, plan: Plan) -> Applied {
+    reg.confirm(plan.id(), Commit::Confirmed).unwrap()
+}
+fn submit(reg: &mut Registry, req: StartRequest) -> Plan {
+    write(reg.start(permit(1, Operation::Start), req, t(10)).unwrap())
+}
+fn begin(reg: &mut Registry, req: StartRequest) -> WorkToken {
+    let p = submit(reg, req);
+    let post = applied(reg, p);
+    assert_eq!(post.view.unwrap().state, WireState::Queued);
+    let Effect::CheckRunGrant(token) = post.effect else {
+        panic!()
+    };
+    token
+}
+fn await_approval(reg: &mut Registry, work: WorkToken) {
+    let p = write(reg.advance(work, Event::InitialGrant(true), t(20)).unwrap());
+    assert!(matches!(
+        applied(reg, p).effect,
+        Effect::PromptLocalApproval(_)
+    ));
+}
+fn run(reg: &mut Registry) -> WorkToken {
+    let work = begin(reg, start_key(1, 1, 1));
+    await_approval(reg, work);
+    let p = write(
+        reg.advance(
+            work,
+            Event::Approval {
+                affirmed: true,
+                current_grant: true,
+            },
+            t(30),
+        )
+        .unwrap(),
+    );
+    assert!(matches!(applied(reg, p).effect, Effect::RunnerReady(_)));
+    let DispatchClaim::Proceed(permit) = reg
+        .claim_runner(permit(1, Operation::Run), work, t(31))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(permit.into_token(), work);
+    work
+}
+fn cancel(reg: &mut Registry, job: u8, now: u64) -> Plan {
+    write(
+        reg.cancel(permit(1, Operation::Cancel), id(job), t(now))
+            .unwrap(),
+    )
+}
+fn view(reg: &Registry, job: u8) -> ReceiptView {
+    reg.status(permit(1, Operation::Status), id(job)).unwrap()
+}
+fn settled(code: i64, native_cancelled: bool) -> Event {
+    Event::Settled {
+        exit: ExitCode::new(code),
+        native_cancelled,
+    }
+}
+
+#[test]
+fn wire_spellings_and_numeric_limits_match_legacy() {
+    assert_eq!(
+        WireState::ALL.map(WireState::wire),
+        [
+            "queued",
+            "awaiting_approval",
+            "running",
+            "cancelling",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "blocked",
+            "interrupted"
+        ]
+    );
+    for n in [0, 130, 9, -9, (1_i64 << 53) - 1] {
+        assert_eq!(ExitCode::new(n).unwrap().get(), n);
+    }
+    assert!(ExitCode::new(1_i64 << 53).is_none());
+    assert!(ExitCode::new(-(1_i64 << 53)).is_none());
+    assert!(Millis::new(1_u64 << 53).is_none());
+    assert!(Error::IdempotencyConflict.legacy_label() == Some("JOB_IDEMPOTENCY_CONFLICT"));
+    assert!(Error::KnownRetryMissing.legacy_label().is_none());
+}
+
+#[test]
+fn receipt_is_written_before_grant_check_and_dispatch_after_running_commit() {
+    let mut r = ready(2);
+    let p = submit(&mut r, start_key(1, 1, 1));
+    assert_eq!(p.changes().len(), 1);
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::WritePending)
+    );
+    assert!(
+        matches!(p.changes()[0],Change::Upsert{before:None,after} if after.state()==WireState::Queued)
+    );
+    let Effect::CheckRunGrant(work) = applied(&mut r, p).effect else {
+        panic!()
+    };
+    let p = write(r.advance(work, Event::InitialGrant(true), t(20)).unwrap());
+    assert!(
+        matches!(p.changes()[0],Change::Upsert{before:Some(old),after} if old.state()==WireState::Queued&&after.state()==WireState::AwaitingApproval)
+    );
+    assert_eq!(applied(&mut r, p).effect, Effect::PromptLocalApproval(work));
+    let q = write(
+        r.advance(
+            work,
+            Event::Approval {
+                affirmed: true,
+                current_grant: true,
+            },
+            t(30),
+        )
+        .unwrap(),
+    );
+    assert!(matches!(q.changes()[0],Change::Upsert{after,..} if after.state()==WireState::Running));
+    assert_eq!(applied(&mut r, q).effect, Effect::RunnerReady(work));
+    assert_eq!(
+        r.advance(
+            work,
+            Event::Approval {
+                affirmed: true,
+                current_grant: true
+            },
+            t(31)
+        ),
+        Err(Error::InvalidTransition)
+    );
+}
+
+#[test]
+fn same_key_same_spec_returns_same_id_conflict_precedes_capacity() {
+    let mut r = ready(1);
+    let _ = begin(&mut r, start_key(1, 1, 1));
+    let again = reply(
+        r.start(permit(1, Operation::Start), start_key(1, 1, 2), t(50))
+            .unwrap(),
+    );
+    assert_eq!(again.job_id, id(1));
+    let mut change = start_key(1, 1, 2);
+    change.fingerprint = fp(9);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), change, t(51)),
+        Err(Error::IdempotencyConflict)
+    );
+    assert_eq!(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(52)),
+        Err(Error::Busy)
+    );
+}
+
+#[test]
+fn owner_and_grant_scoping_and_proof_mode_do_not_leak() {
+    let mut r = ready(2);
+    let _ = begin(&mut r, start_key(1, 1, 1));
+    assert_eq!(
+        r.status(permit(2, Operation::Status), id(1)),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        r.cancel(permit(2, Operation::Cancel), id(1), t(20)),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        r.status(Access::new(s(1), Operation::Status, false), id(1)),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        r.status(permit(1, Operation::Start), id(1)),
+        Err(Error::Denied)
+    );
+    let p = write(
+        r.start(permit(2, Operation::Start), start_key(2, 1, 2), t(20))
+            .unwrap(),
+    );
+    assert_eq!(applied(&mut r, p).view.unwrap().job_id, id(2));
+}
+
+#[test]
+fn cancelled_local_approval_cannot_run_after_late_yes() {
+    let mut r = ready(1);
+    let w = begin(&mut r, start_key(1, 1, 1));
+    await_approval(&mut r, w);
+    let p = cancel(&mut r, 1, 26);
+    let a = applied(&mut r, p);
+    assert_eq!(a.effect, Effect::AbortLocal(w));
+    assert_eq!(a.view.unwrap().state, WireState::Cancelled);
+    assert_eq!(
+        r.advance(
+            w,
+            Event::Approval {
+                affirmed: true,
+                current_grant: true
+            },
+            t(27)
+        ),
+        Ok(Decision::Ignored)
+    );
+    assert_eq!(view(&r, 1).state, WireState::Cancelled);
+    assert!(matches!(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(28)),
+        Ok(Decision::Write(_))
+    ));
+}
+
+#[test]
+fn decline_or_lost_grant_after_local_yes_is_blocked_and_not_reprompted() {
+    for event in [
+        Event::Approval {
+            affirmed: false,
+            current_grant: true,
+        },
+        Event::Approval {
+            affirmed: true,
+            current_grant: false,
+        },
+    ] {
+        let mut r = ready(1);
+        let w = begin(&mut r, start_key(1, 1, 1));
+        await_approval(&mut r, w);
+        let p = write(r.advance(w, event, t(31)).unwrap());
+        let result = applied(&mut r, p);
+        assert_eq!(result.effect, Effect::None);
+        assert_eq!(result.view.unwrap().state, WireState::Blocked);
+        assert_eq!(
+            reply(
+                r.start(permit(1, Operation::Start), start_key(1, 1, 3), t(40))
+                    .unwrap()
+            )
+            .state,
+            WireState::Blocked
+        );
+    }
+}
+
+#[test]
+fn first_preflight_denial_is_interrupted_per_v4_and_late_denial_cannot_relabel_cancel() {
+    let mut r = ready(2);
+    let w = begin(&mut r, start_key(1, 1, 1));
+    let p = write(r.advance(w, Event::InitialGrant(false), t(20)).unwrap());
+    assert_eq!(
+        applied(&mut r, p).view.unwrap().state,
+        WireState::Interrupted
+    );
+    let w = begin(&mut r, start_key(1, 2, 2));
+    let p = cancel(&mut r, 2, 21);
+    applied(&mut r, p);
+    assert_eq!(
+        r.advance(w, Event::InitialGrant(false), t(22)),
+        Ok(Decision::Ignored)
+    );
+    assert_eq!(view(&r, 2).state, WireState::Cancelled);
+}
+
+#[test]
+fn cooperative_cancel_keeps_slot_and_actual_normal_exit_wins_stop_race() {
+    let mut r = ready(1);
+    let token = run(&mut r);
+    let p = cancel(&mut r, 1, 40);
+    let a = applied(&mut r, p);
+    assert_eq!(a.effect, Effect::AbortRunner(token));
+    assert_eq!(a.view.unwrap().state, WireState::Cancelling);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(41)),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        reply(
+            r.cancel(permit(1, Operation::Cancel), id(1), t(42))
+                .unwrap()
+        )
+        .state,
+        WireState::Cancelling
+    );
+    let p = write(r.advance(token, settled(0, false), t(43)).unwrap());
+    let result = applied(&mut r, p).view.unwrap();
+    assert_eq!(result.state, WireState::Succeeded);
+    assert_eq!(result.exit_code.unwrap().get(), 0);
+}
+
+#[test]
+fn cancellation_requires_the_actual_runner_ack_and_stop_request() {
+    for (requested, outcome, expected) in [
+        (
+            true,
+            Event::Settled {
+                exit: None,
+                native_cancelled: true,
+            },
+            WireState::Cancelled,
+        ),
+        (true, settled(130, true), WireState::Cancelled),
+        (
+            true,
+            Event::Settled {
+                exit: None,
+                native_cancelled: false,
+            },
+            WireState::Interrupted,
+        ),
+        (false, settled(130, true), WireState::Failed),
+        (false, Event::UncertainOutcome, WireState::Interrupted),
+    ] {
+        let mut r = ready(1);
+        let w = run(&mut r);
+        if requested {
+            let p = cancel(&mut r, 1, 40);
+            applied(&mut r, p);
+        }
+        let p = write(r.advance(w, outcome, t(50)).unwrap());
+        let actual = applied(&mut r, p).view.unwrap();
+        assert_eq!(actual.state, expected);
+        let q = reply(
+            r.start(permit(1, Operation::Start), start_key(1, 1, 9), t(51))
+                .unwrap(),
+        );
+        assert_eq!(q, actual);
+    }
+}
+
+#[test]
+fn storage_rejection_or_unknown_commit_does_not_issue_a_launch_and_quarantines_owner() {
+    for outcome in [Commit::Rejected, Commit::Unknown] {
+        let mut r = ready(1);
+        let w = begin(&mut r, start_key(1, 1, 1));
+        await_approval(&mut r, w);
+        let p = write(
+            r.advance(
+                w,
+                Event::Approval {
+                    affirmed: true,
+                    current_grant: true,
+                },
+                t(31),
+            )
+            .unwrap(),
+        );
+        let result = r.confirm(p.id(), outcome).unwrap();
+        assert_eq!(result.view, None);
+        assert_eq!(result.effect, Effect::AbortOwner(epoch(1)));
+        assert_eq!(
+            r.start(permit(1, Operation::Start), start_key(1, 1, 3), t(40)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(
+            r.status(permit(1, Operation::Status), id(1)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(
+            r.confirm(p.id(), Commit::Confirmed),
+            Err(Error::Unavailable)
+        );
+    }
+}
+
+#[test]
+fn owner_stop_can_accept_real_settlement_while_open_then_seals() {
+    let mut r = ready(2);
+    let w = run(&mut r);
+    let waiting = begin(&mut r, start_key(1, 2, 2));
+    let p = write(r.stop_owner(t(100)).unwrap());
+    assert_eq!(
+        applied(&mut r, p).effect,
+        Effect::OwnerStopping {
+            owner: epoch(1),
+            newly_latched: vec![AbortTarget::Runner(w), AbortTarget::Local(waiting)]
+        }
+    );
+    assert_eq!(
+        r.advance(waiting, Event::InitialGrant(true), t(101)),
+        Ok(Decision::Ignored)
+    );
+    let p = write(r.advance(w, settled(130, true), t(102)).unwrap());
+    let result = applied(&mut r, p).view.unwrap();
+    assert_eq!(result.state, WireState::Cancelled);
+    assert_eq!(result.exit_code.unwrap().get(), 130);
+    r.seal().unwrap();
+    assert_eq!(
+        r.advance(w, settled(0, false), t(103)),
+        Ok(Decision::Ignored)
+    );
+    let durable = r.records_for_test();
+    assert_eq!(
+        durable
+            .iter()
+            .find(|row| row.id() == id(2))
+            .unwrap()
+            .state(),
+        WireState::Cancelled
+    );
+}
+
+#[test]
+fn recovered_active_states_interrupt_without_rebuilding_live_work() {
+    for (i, state) in [
+        WireState::Queued,
+        WireState::AwaitingApproval,
+        WireState::Running,
+        WireState::Cancelling,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let old = StoredReceipt::for_recovery(key(1, 1), id(1), fp(7), state, None, t(20), t(25))
+            .unwrap();
+        let recover = Recovery::prepare(
+            epoch(8),
+            vec![old],
+            1,
+            t(40),
+            PriorOwnerWork::VerifiedQuiescent,
+        )
+        .unwrap();
+        assert_eq!(recover.changes().len(), 1, "stage {i}");
+        let mut n = recover.confirm(Commit::Confirmed).unwrap();
+        let previous = reply(
+            n.start(permit(1, Operation::Start), start_key(1, 1, 9), t(41))
+                .unwrap(),
+        );
+        assert_eq!(previous.state, WireState::Interrupted);
+        assert_eq!(previous.job_id, id(1));
+        assert_eq!(previous.exit_code, None);
+        assert_eq!(previous.retained_until, Some(t(40 + RETENTION_MS)));
+    }
+    let mut old = ready(1);
+    let previous = run(&mut old);
+    let recovered = Recovery::prepare(
+        epoch(2),
+        old.records_for_test(),
+        1,
+        t(50),
+        PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap();
+    let mut new = recovered.confirm(Commit::Confirmed).unwrap();
+    assert_eq!(
+        new.advance(previous, settled(0, false), t(60)),
+        Ok(Decision::Ignored)
+    );
+}
+
+#[test]
+fn unknown_recovery_ack_never_opens_and_duplicate_rows_are_refused() {
+    let old = StoredReceipt::for_recovery(
+        key(1, 1),
+        id(1),
+        fp(7),
+        WireState::Running,
+        None,
+        t(20),
+        t(21),
+    )
+    .unwrap();
+    assert!(matches!(
+        Recovery::prepare(
+            epoch(2),
+            vec![old],
+            1,
+            t(50),
+            PriorOwnerWork::VerifiedQuiescent
+        )
+        .unwrap()
+        .confirm(Commit::Unknown),
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(
+        Recovery::prepare(
+            epoch(2),
+            vec![old, old],
+            1,
+            t(50),
+            PriorOwnerWork::VerifiedQuiescent
+        ),
+        Err(Error::InvalidRegistry)
+    ));
+}
+
+#[test]
+fn retention_horizon_preserves_boundary_and_never_auto_replays_a_known_retry() {
+    let mut r = ready(2);
+    let token = run(&mut r);
+    let p = write(
+        r.advance(token, Event::QuiescedWithoutVerdict, t(40))
+            .unwrap(),
+    );
+    applied(&mut r, p);
+    let mut retry = start_key(1, 1, 2);
+    retry.kind = SubmitKind::KnownRetry;
+    let last = 40 + RETENTION_MS;
+    assert_eq!(
+        reply(
+            r.start(permit(1, Operation::Start), retry, t(last))
+                .unwrap()
+        )
+        .job_id,
+        id(1)
+    );
+    assert_eq!(
+        r.start(permit(1, Operation::Start), retry, t(last + 1)),
+        Err(Error::KnownRetryMissing)
+    );
+    retry.kind = SubmitKind::LegacyExplicit;
+    let p = write(
+        r.start(permit(1, Operation::Start), retry, t(last + 2))
+            .unwrap(),
+    );
+    assert!(matches!(p.changes()[0],Change::Remove{before} if before.id()==id(1)));
+    assert_eq!(applied(&mut r, p).view.unwrap().job_id, id(2));
+}
+
+fn runner_ready_without_prompt(r: &mut Registry) -> WorkToken {
+    let mut spec = start_key(1, 1, 1);
+    spec.approval = ApprovalPolicy::NotConfigured;
+    let w = begin(r, spec);
+    let p = write(r.advance(w, Event::InitialGrant(true), t(20)).unwrap());
+    assert_eq!(applied(r, p).effect, Effect::RunnerReady(w));
+    w
+}
+
+#[test]
+fn final_dispatch_claim_rechecks_current_scope_and_is_one_shot() {
+    let mut r = ready(1);
+    let token = runner_ready_without_prompt(&mut r);
+    assert_eq!(
+        r.advance(token, settled(0, false), t(21)),
+        Err(Error::InvalidTransition)
+    );
+    assert_eq!(
+        r.claim_runner(permit(2, Operation::Run), token, t(22)),
+        Err(Error::Denied)
+    );
+    let DispatchClaim::Proceed(once) = r
+        .claim_runner(permit(1, Operation::Run), token, t(22))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(once.into_token(), token);
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), token, t(23)),
+        Ok(DispatchClaim::Ignored)
+    );
+}
+
+#[test]
+fn grant_revoked_or_cancelled_during_durable_running_handoff_cannot_dispatch() {
+    let mut r = ready(1);
+    let token = runner_ready_without_prompt(&mut r);
+    let DispatchClaim::DeniedWrite(p) = r
+        .claim_runner(Access::new(s(1), Operation::Run, false), token, t(24))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        applied(&mut r, p).view.unwrap().state,
+        WireState::Interrupted
+    );
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), token, t(25)),
+        Ok(DispatchClaim::Ignored)
+    );
+
+    let mut r = ready(1);
+    let token = runner_ready_without_prompt(&mut r);
+    let p = cancel(&mut r, 1, 27);
+    let result = applied(&mut r, p);
+    assert_eq!(result.view.unwrap().state, WireState::Cancelled);
+    assert_eq!(result.effect, Effect::AbortLocal(token));
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), token, t(28)),
+        Ok(DispatchClaim::Ignored)
+    );
+}
+
+#[test]
+fn delayed_ack_for_prior_plan_cannot_confirm_current_plan() {
+    let mut r = ready(1);
+    let p = submit(&mut r, start_key(1, 1, 1));
+    let first = p.id();
+    let Effect::CheckRunGrant(w) = applied(&mut r, p).effect else {
+        panic!()
+    };
+    let second = write(r.advance(w, Event::InitialGrant(true), t(20)).unwrap());
+    assert_eq!(r.confirm(first, Commit::Confirmed), Err(Error::StalePlan));
+    assert_eq!(
+        applied(&mut r, second).effect,
+        Effect::PromptLocalApproval(w)
+    );
+}
+
+#[test]
+fn deadline_without_runner_and_runtime_revocation_have_distinct_effects() {
+    let mut r = ready(1);
+    let w = begin(&mut r, start_key(1, 1, 1));
+    let p = write(r.advance(w, Event::StopRequested, t(12)).unwrap());
+    assert_eq!(applied(&mut r, p).effect, Effect::AbortLocal(w));
+    assert_eq!(view(&r, 1).state, WireState::Cancelled);
+    let mut r = ready(1);
+    let w = run(&mut r);
+    let p = write(r.advance(w, Event::StopRequested, t(36)).unwrap());
+    assert_eq!(applied(&mut r, p).effect, Effect::AbortRunner(w));
+    assert_eq!(view(&r, 1).state, WireState::Cancelling);
+    assert_eq!(
+        r.advance(w, Event::StopRequested, t(37)),
+        Ok(Decision::Existing(view(&r, 1)))
+    );
+}
+
+#[test]
+fn old_active_rows_not_expired_and_log_authorization_matches_receipt_owner() {
+    let mut r = ready(1);
+    let _ = begin(&mut r, start_key(1, 1, 1));
+    let n = RETENTION_MS * 3;
+    let existing = reply(
+        r.start(permit(1, Operation::Start), start_key(1, 1, 5), t(n))
+            .unwrap(),
+    );
+    assert_eq!(existing.state, WireState::Queued);
+    assert_eq!(existing.retained_until, None);
+    assert_eq!(
+        r.allow_log_lookup(permit(2, Operation::Logs), id(1)),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        r.allow_log_lookup(permit(1, Operation::Logs), id(1)),
+        Ok(())
+    );
+    assert_eq!(
+        r.allow_log_lookup(permit(1, Operation::Status), id(1)),
+        Err(Error::Denied)
+    );
+}
+
+#[test]
+fn storage_bound_observes_retained_receipts_and_rejects_oversized_reload() {
+    let rows: Vec<_> = (0..MAX_RECEIPTS)
+        .map(|ordinal| {
+            let raw = u16::try_from(ordinal).unwrap().to_le_bytes();
+            let mut request = [3; 32];
+            request[..2].copy_from_slice(&raw);
+            let mut job = [2; 16];
+            job[..2].copy_from_slice(&raw);
+            StoredReceipt::for_recovery(
+                ReceiptKey {
+                    scope: s(1),
+                    request: RequestKey::from_bridge(request),
+                },
+                JobId::from_bytes(job),
+                fp(1),
+                WireState::Succeeded,
+                ExitCode::new(0),
+                t(11),
+                t(12),
+            )
+            .unwrap()
+        })
+        .collect();
+    let mut oversized = rows.clone();
+    oversized.push(rows[0]);
+    assert!(matches!(
+        Recovery::prepare(
+            epoch(2),
+            oversized,
+            2,
+            t(20),
+            PriorOwnerWork::VerifiedQuiescent
+        ),
+        Err(Error::InvalidRegistry)
+    ));
+    let mut full = Recovery::prepare(epoch(3), rows, 2, t(20), PriorOwnerWork::VerifiedQuiescent)
+        .unwrap()
+        .confirm(Commit::Confirmed)
+        .unwrap();
+    assert_eq!(
+        full.start(permit(1, Operation::Start), start_key(1, 14, 1), t(40)),
+        Err(Error::Busy)
+    );
+    let accepted = write(
+        full.start(
+            permit(1, Operation::Start),
+            start_key(1, 14, 1),
+            t(13 + RETENTION_MS),
+        )
+        .unwrap(),
+    );
+    assert_eq!(accepted.changes().len(), MAX_RECEIPTS + 1);
+    assert_eq!(
+        applied(&mut full, accepted).view.unwrap().state,
+        WireState::Queued
+    );
+}
+
+#[test]
+fn unknown_initial_insert_quarantines_without_any_runner_or_prompt() {
+    let mut r = ready(1);
+    let insert = submit(&mut r, start_key(1, 1, 1));
+    let result = r.confirm(insert.id(), Commit::Unknown).unwrap();
+    assert_eq!(
+        result,
+        Applied {
+            effect: Effect::AbortOwner(epoch(1)),
+            view: None
+        }
+    );
+    assert_eq!(
+        r.start(permit(1, Operation::Start), start_key(1, 1, 2), t(11)),
+        Err(Error::Unavailable)
+    );
+}
+
+#[test]
+fn uncertain_runner_keeps_only_slot_and_never_replays_even_past_retention() {
+    let mut r = ready(1);
+    let token = run(&mut r);
+    let p = write(r.advance(token, Event::UncertainOutcome, t(40)).unwrap());
+    let observed = applied(&mut r, p);
+    assert_eq!(observed.view.unwrap().state, WireState::Interrupted);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(41)),
+        Err(Error::Busy)
+    );
+    assert_eq!(observed.effect, Effect::AbortRunner(token));
+    assert_eq!(
+        reply(
+            r.start(
+                permit(1, Operation::Start),
+                start_key(1, 1, 3),
+                t(41 + RETENTION_MS)
+            )
+            .unwrap()
+        )
+        .job_id,
+        id(1)
+    );
+    assert_eq!(
+        r.start(
+            permit(1, Operation::Start),
+            start_key(1, 2, 3),
+            t(41 + RETENTION_MS)
+        ),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        r.advance(token, Event::UncertainOutcome, t(42 + RETENTION_MS)),
+        Ok(Decision::Ignored)
+    );
+    let p = write(
+        r.advance(token, Event::QuiescedWithoutVerdict, t(45 + RETENTION_MS))
+            .unwrap(),
+    );
+    assert_eq!(
+        applied(&mut r, p).view.unwrap().state,
+        WireState::Interrupted
+    );
+    let accepted = write(
+        r.start(
+            permit(1, Operation::Start),
+            start_key(1, 2, 3),
+            t(46 + RETENTION_MS),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        applied(&mut r, accepted).view.unwrap().state,
+        WireState::Queued
+    );
+}
+
+#[test]
+fn uncertainty_after_cancel_does_not_repeat_abort_or_upgrade_receipt() {
+    let mut r = ready(1);
+    let token = run(&mut r);
+    let p = cancel(&mut r, 1, 40);
+    assert_eq!(applied(&mut r, p).effect, Effect::AbortRunner(token));
+    let p = write(r.advance(token, Event::UncertainOutcome, t(41)).unwrap());
+    assert_eq!(applied(&mut r, p).effect, Effect::None);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), start_key(1, 2, 2), t(42)),
+        Err(Error::Busy)
+    );
+    assert_eq!(
+        reply(
+            r.cancel(permit(1, Operation::Cancel), id(1), t(43))
+                .unwrap()
+        )
+        .state,
+        WireState::Interrupted
+    );
+    let p = write(r.advance(token, settled(0, true), t(44)).unwrap());
+    let receipt = applied(&mut r, p).view.unwrap();
+    assert_eq!(receipt.state, WireState::Interrupted);
+    assert_eq!(receipt.exit_code, None);
+}
+
+#[test]
+fn pending_durable_insert_fans_in_only_exact_authenticated_retransmits() {
+    let mut r = ready(1);
+    let initial = submit(&mut r, start_key(1, 1, 1));
+    let mut same = start_key(1, 1, 99);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), same, t(11)),
+        Ok(Decision::JoinPending(initial.id()))
+    );
+    assert_eq!(
+        r.start(permit(2, Operation::Start), same, t(11)),
+        Err(Error::Denied)
+    );
+    same.fingerprint = fp(31);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), same, t(12)),
+        Err(Error::WritePending)
+    );
+    assert_eq!(Error::WritePending.legacy_label(), None);
+    let published = applied(&mut r, initial).view.unwrap();
+    assert_eq!(published.job_id, id(1));
+    assert_eq!(
+        r.start(permit(1, Operation::Start), same, t(13)),
+        Err(Error::IdempotencyConflict)
+    );
+}
+
+#[test]
+fn owner_stop_does_not_abort_uncertain_runner_twice_or_replace_quiescence_proof() {
+    let mut r = ready(1);
+    let w = run(&mut r);
+    let p = write(r.advance(w, Event::UncertainOutcome, t(41)).unwrap());
+    assert_eq!(applied(&mut r, p).effect, Effect::AbortRunner(w));
+    let p = write(r.stop_owner(t(42)).unwrap());
+    assert_eq!(
+        applied(&mut r, p).effect,
+        Effect::OwnerStopping {
+            owner: epoch(1),
+            newly_latched: vec![]
+        }
+    );
+    r.seal().unwrap();
+    assert_eq!(
+        r.advance(w, settled(0, false), t(43)),
+        Ok(Decision::Ignored)
+    );
+    let saved = r.records_for_test();
+    assert!(matches!(
+        Recovery::prepare(epoch(2), saved.clone(), 1, t(44), PriorOwnerWork::Unproven),
+        Err(Error::Unavailable)
+    ));
+    let mut recovered =
+        Recovery::prepare(epoch(2), saved, 1, t(46), PriorOwnerWork::VerifiedQuiescent)
+            .unwrap()
+            .confirm(Commit::Confirmed)
+            .unwrap();
+    let replay = reply(
+        recovered
+            .start(permit(1, Operation::Start), start_key(1, 1, 2), t(47))
+            .unwrap(),
+    );
+    assert_eq!(replay.state, WireState::Interrupted);
+    assert_eq!(replay.job_id, id(1));
+    assert_eq!(replay.exit_code, None);
+}

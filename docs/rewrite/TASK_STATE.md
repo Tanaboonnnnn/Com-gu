@@ -37,3 +37,25 @@
   headless harness with profile ownership and supported local IPC. In parallel, develop
   synthetic migration and MCP compatibility fixtures and a repeatable static
   package analyzer. No access to live user credentials.
+
+## Latest checkpoint
+
+- RUNNING. The local-control fixture passed on hosted Ubuntu: an authorized
+  local client received status and a same-user client with the wrong key did
+  not. This fixture is not an installed daemon or remote MCP endpoint.
+- Added an independently reviewed Core/Desktop discovery cache covering 13
+  captured reference rows. Discovery is not authorization and does not expose
+  remote transport. Gemini has a separate contract.
+- Added independently reviewed Gemini receipt rules with 25 deterministic
+  cases. An interrupted receipt cannot release its runner slot before verified
+  settlement; a retransmit cannot start another run. This is a pure model:
+  no production database, native worker, consent handler, or network is wired.
+- Linux local verification: 117 workspace tests and doc tests passed, with
+  two hosted-only socket cases excluded from the local count. Formatting,
+  strict Clippy, the pinned RustSec audit and existing privacy and security
+  checks passed. Windows and macOS for these latest slices: NOT_RUN.
+- NOT_RUN: real v4.1.7 installation upgrade, credential migration, live
+  provider/connector parity, GUI driver, v5 installer, and performance budget.
+- Next: integrate a bounded headless status host on a disposable profile,
+  keeping the profile lease and storage tied to the same proven authority.
+  Native provider state, UI contracts and packaging can proceed independently.

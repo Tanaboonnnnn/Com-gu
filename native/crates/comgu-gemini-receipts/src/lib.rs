@@ -1,0 +1,972 @@
+#![forbid(unsafe_code)]
+//! Pure Gemini receipt rules. No storage, authorization verifier, timers, or runner.
+//! A trusted adapter supplies scope/fingerprint inputs, obtains a unique owner epoch,
+//! applies each plan atomically, and executes any advisory effect at most once *after*
+//! the exact plan is confirmed durable. A lost effect is never replayed by recovery.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+pub const RETENTION_MS: u64 = 7 * 86_400_000;
+pub const MAX_RECEIPTS: usize = 1024;
+pub const MAX_ACTIVE: usize = 8;
+const MAX_JS_SAFE_INT: i64 = (1_i64 << 53) - 1;
+
+macro_rules! opaque_key {
+    ($ty:ident) => {
+        #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+        pub struct $ty([u8; 32]);
+        impl $ty {
+            /// Trusted bridge input; this constructs no authorization or cryptographic proof.
+            pub const fn from_bridge(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+            pub const fn storage_bytes(self) -> [u8; 32] {
+                self.0
+            }
+        }
+        impl fmt::Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($ty), "([opaque])"))
+            }
+        }
+    };
+}
+opaque_key!(ScopeKey);
+opaque_key!(RequestKey);
+opaque_key!(Fingerprint);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct JobId([u8; 16]);
+impl JobId {
+    pub const fn from_bytes(value: [u8; 16]) -> Self {
+        Self(value)
+    }
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, byte) in self.0.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Millis(u64);
+impl Millis {
+    // Wire timestamps stay in the JS-safe range. Commit inputs reserve room
+    // for retention arithmetic separately. Do not assume clock monotonicity.
+    pub const fn new(value: u64) -> Option<Self> {
+        if value <= MAX_JS_SAFE_INT as u64 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ExitCode(i64);
+impl ExitCode {
+    pub const fn new(value: i64) -> Option<Self> {
+        if value >= -MAX_JS_SAFE_INT && value <= MAX_JS_SAFE_INT {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerEpoch(u64);
+impl OwnerEpoch {
+    /// Must be unique across real owners; the pure model does not issue a lease.
+    pub const fn new(value: u64) -> Option<Self> {
+        if value != 0 { Some(Self(value)) } else { None }
+    }
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct ReceiptKey {
+    pub scope: ScopeKey,
+    pub request: RequestKey,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Operation {
+    Start,
+    Status,
+    Logs,
+    Cancel,
+    Run,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Access {
+    scope: ScopeKey,
+    op: Operation,
+    allowed: bool,
+}
+impl Access {
+    /// Verdict from current trusted caller for this particular operation.
+    /// A public MCP client must never construct this value.
+    pub const fn new(scope: ScopeKey, op: Operation, allowed: bool) -> Self {
+        Self { scope, op, allowed }
+    }
+    fn check(self, op: Operation) -> Result<ScopeKey, Error> {
+        if self.allowed && self.op == op {
+            Ok(self.scope)
+        } else {
+            Err(Error::Denied)
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum WireState {
+    Queued,
+    AwaitingApproval,
+    Running,
+    Cancelling,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Blocked,
+    Interrupted,
+}
+impl WireState {
+    pub const ALL: [Self; 9] = [
+        Self::Queued,
+        Self::AwaitingApproval,
+        Self::Running,
+        Self::Cancelling,
+        Self::Succeeded,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Blocked,
+        Self::Interrupted,
+    ];
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Running => "running",
+            Self::Cancelling => "cancelling",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Blocked => "blocked",
+            Self::Interrupted => "interrupted",
+        }
+    }
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::AwaitingApproval | Self::Running | Self::Cancelling
+        )
+    }
+    const fn accepts(self, code: Option<ExitCode>) -> bool {
+        match (self, code) {
+            (Self::Succeeded, Some(ExitCode(0))) | (Self::Cancelled, _) => true,
+            (Self::Failed, Some(ExitCode(n))) => n != 0,
+            (Self::Succeeded | Self::Failed, _) => false,
+            (_, None) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptView {
+    pub job_id: JobId,
+    pub state: WireState,
+    pub exit_code: Option<ExitCode>,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub retained_until: Option<Millis>,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct StoredReceipt {
+    key: ReceiptKey,
+    id: JobId,
+    fingerprint: Fingerprint,
+    state: WireState,
+    code: Option<ExitCode>,
+    created: Millis,
+    updated: Millis,
+}
+impl StoredReceipt {
+    pub fn for_recovery(
+        key: ReceiptKey,
+        id: JobId,
+        fingerprint: Fingerprint,
+        state: WireState,
+        code: Option<ExitCode>,
+        created: Millis,
+        updated: Millis,
+    ) -> Result<Self, Error> {
+        if created.0 > MAX_JS_SAFE_INT as u64 - RETENTION_MS
+            || updated.0 > MAX_JS_SAFE_INT as u64 - RETENTION_MS
+            || !state.accepts(code)
+        {
+            return Err(Error::InvalidRegistry);
+        }
+        Ok(Self {
+            key,
+            id,
+            fingerprint,
+            state,
+            code,
+            created,
+            updated,
+        })
+    }
+    pub const fn key(self) -> ReceiptKey {
+        self.key
+    }
+    pub const fn id(self) -> JobId {
+        self.id
+    }
+    pub const fn fingerprint(self) -> Fingerprint {
+        self.fingerprint
+    }
+    pub const fn state(self) -> WireState {
+        self.state
+    }
+    pub const fn view(self) -> ReceiptView {
+        ReceiptView {
+            job_id: self.id,
+            state: self.state,
+            exit_code: self.code,
+            created_at: self.created,
+            updated_at: self.updated,
+            retained_until: if self.state.is_active() {
+                None
+            } else {
+                Some(Millis(self.updated.0 + RETENTION_MS))
+            },
+        }
+    }
+    fn expired(self, now: Millis) -> bool {
+        !self.state.is_active() && now.0 > self.updated.0 + RETENTION_MS
+    }
+    fn with(self, state: WireState, code: Option<ExitCode>, now: Millis) -> Self {
+        Self {
+            state,
+            code,
+            updated: now,
+            ..self
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Error {
+    Denied,
+    NotFound,
+    IdempotencyConflict,
+    Busy,
+    /// An internal write is in flight, not the wire-level capacity error.
+    WritePending,
+    Unavailable,
+    KnownRetryMissing,
+    InvalidTransition,
+    InvalidRegistry,
+    StalePlan,
+}
+impl Error {
+    pub const fn legacy_label(self) -> Option<&'static str> {
+        match self {
+            Self::Denied => Some("JOB_DENIED"),
+            Self::NotFound => Some("JOB_NOT_FOUND"),
+            Self::IdempotencyConflict => Some("JOB_IDEMPOTENCY_CONFLICT"),
+            Self::Busy => Some("JOB_BUSY"),
+            Self::Unavailable => Some("JOB_UNAVAILABLE"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ApprovalPolicy {
+    Required,
+    NotConfigured,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SubmitKind {
+    /// V4 request semantics. A submit can create a new row beyond terminal retention.
+    LegacyExplicit,
+    /// A bridge that already knows this is a retry must not create a replacement.
+    KnownRetry,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct StartRequest {
+    pub key: ReceiptKey,
+    pub fingerprint: Fingerprint,
+    pub suggested_id: JobId,
+    pub approval: ApprovalPolicy,
+    pub kind: SubmitKind,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct WorkToken {
+    owner: OwnerEpoch,
+    key: ReceiptKey,
+    id: JobId,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Event {
+    InitialGrant(bool),
+    Approval {
+        affirmed: bool,
+        current_grant: bool,
+    },
+    /// Deadline or runtime permission revocation observed by a trusted owner.
+    StopRequested,
+    /// The trusted native owner proved this exact runner generation is quiescent
+    /// and may report its exit metadata. Merely dropping a callback is not proof.
+    Settled {
+        exit: Option<ExitCode>,
+        native_cancelled: bool,
+    },
+    /// Execution may still own work. Quarantine its slot and abort if not latched.
+    UncertainOutcome,
+    /// Independent proof that the exact owned work is gone, without a result verdict.
+    QuiescedWithoutVerdict,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum AbortTarget {
+    Local(WorkToken),
+    Runner(WorkToken),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Effect {
+    None,
+    CheckRunGrant(WorkToken),
+    PromptLocalApproval(WorkToken),
+    RunnerReady(WorkToken),
+    AbortLocal(WorkToken),
+    AbortRunner(WorkToken),
+    /// Emergency owner-wide signal; the runner adapter must coalesce already
+    /// latched requests because the write result is not known.
+    AbortOwner(OwnerEpoch),
+    OwnerStopping {
+        owner: OwnerEpoch,
+        newly_latched: Vec<AbortTarget>,
+    },
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Applied {
+    pub effect: Effect,
+    pub view: Option<ReceiptView>,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Change {
+    Upsert {
+        before: Option<StoredReceipt>,
+        after: StoredReceipt,
+    },
+    Remove {
+        before: StoredReceipt,
+    },
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct PlanId(OwnerEpoch, u64);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Plan {
+    id: PlanId,
+    changes: Vec<Change>,
+}
+impl Plan {
+    pub const fn id(&self) -> PlanId {
+        self.id
+    }
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    Write(Plan),
+    /// An authenticated exact retransmit may join this pending insert. No ID
+    /// is published until storage acknowledges it and access is rechecked.
+    JoinPending(PlanId),
+    Existing(ReceiptView),
+    Ignored,
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Commit {
+    Confirmed,
+    Rejected,
+    Unknown,
+}
+
+#[must_use]
+#[derive(Debug, Eq, PartialEq)]
+pub struct RunnerPermit(WorkToken);
+impl RunnerPermit {
+    /// The trusted runner consumes this once, revalidates authorization at its
+    /// own action boundary, and reports actual settlement tagged with this token.
+    pub fn into_token(self) -> WorkToken {
+        self.0
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum DispatchClaim {
+    Proceed(RunnerPermit),
+    DeniedWrite(Plan),
+    Ignored,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum PriorOwnerWork {
+    /// Trusted evidence that no earlier native work remains; a lease or lock alone
+    /// is not sufficient. For clean initialization, trust verified absence.
+    VerifiedQuiescent,
+    Unproven,
+}
+
+pub struct Recovery {
+    owner: OwnerEpoch,
+    rows: BTreeMap<ReceiptKey, StoredReceipt>,
+    changes: Vec<Change>,
+    max_active: usize,
+}
+impl Recovery {
+    pub fn prepare(
+        owner: OwnerEpoch,
+        stored: Vec<StoredReceipt>,
+        max_active: usize,
+        now: Millis,
+        prior_work: PriorOwnerWork,
+    ) -> Result<Self, Error> {
+        if prior_work != PriorOwnerWork::VerifiedQuiescent {
+            return Err(Error::Unavailable);
+        }
+        if !(1..=MAX_ACTIVE).contains(&max_active)
+            || stored.len() > MAX_RECEIPTS
+            || now.0 > MAX_JS_SAFE_INT as u64 - RETENTION_MS
+        {
+            return Err(Error::InvalidRegistry);
+        }
+        let mut rows = BTreeMap::new();
+        let mut ids = BTreeSet::new();
+        let mut changes = Vec::new();
+        for old in stored {
+            if !ids.insert(old.id) || rows.contains_key(&old.key) {
+                return Err(Error::InvalidRegistry);
+            }
+            let row = if old.state.is_active() {
+                let row = old.with(WireState::Interrupted, None, now);
+                changes.push(Change::Upsert {
+                    before: Some(old),
+                    after: row,
+                });
+                row
+            } else {
+                old
+            };
+            rows.insert(row.key, row);
+        }
+        Ok(Self {
+            owner,
+            rows,
+            changes,
+            max_active,
+        })
+    }
+    /// Rows must be read under a trusted single-owner, serial storage transaction.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+    pub fn confirm(self, ack: Commit) -> Result<Registry, Error> {
+        if ack != Commit::Confirmed {
+            return Err(Error::Unavailable);
+        }
+        Ok(Registry {
+            owner: self.owner,
+            rows: self.rows,
+            lives: BTreeMap::new(),
+            max_active: self.max_active,
+            state: OwnerState::Open,
+            sequence: 0,
+            pending: None,
+        })
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Live {
+    Before(ApprovalPolicy),
+    Awaiting,
+    ReadyForClaim,
+    Dispatched,
+    // Public Interrupted; live occupancy and local abort latch remain.
+    QuarantinedRunner,
+}
+impl Live {
+    fn might_own_native_work(self) -> bool {
+        matches!(self, Self::Dispatched | Self::QuarantinedRunner)
+    }
+}
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum OwnerState {
+    Open,
+    Stopping,
+    Sealed,
+    Quarantined,
+}
+struct Prepare {
+    plan: Plan,
+    live_updates: Vec<(ReceiptKey, Option<Live>)>,
+    effect: Effect,
+    view: Option<ReceiptView>,
+    begin_stop: bool,
+}
+pub struct Registry {
+    owner: OwnerEpoch,
+    rows: BTreeMap<ReceiptKey, StoredReceipt>,
+    lives: BTreeMap<ReceiptKey, Live>,
+    max_active: usize,
+    state: OwnerState,
+    sequence: u64,
+    pending: Option<Prepare>,
+}
+impl Registry {
+    // Read-only bounded storage export for fixture adapters; never expose this on the wire.
+    pub fn records_for_test(&self) -> Vec<StoredReceipt> {
+        self.rows.values().copied().collect()
+    }
+
+    fn idle(&self) -> Result<(), Error> {
+        if matches!(self.state, OwnerState::Sealed | OwnerState::Quarantined) {
+            Err(Error::Unavailable)
+        } else if self.pending.is_some() {
+            Err(Error::WritePending)
+        } else {
+            Ok(())
+        }
+    }
+    fn open(&self) -> Result<(), Error> {
+        self.idle()?;
+        if self.state == OwnerState::Open {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
+        }
+    }
+    fn find(&self, scope: ScopeKey, id: JobId) -> Result<StoredReceipt, Error> {
+        self.rows
+            .values()
+            .find(|r| r.id == id && r.key.scope == scope)
+            .copied()
+            .ok_or(Error::NotFound)
+    }
+    pub fn status(&self, access: Access, id: JobId) -> Result<ReceiptView, Error> {
+        let scope = access.check(Operation::Status)?;
+        self.open()?;
+        Ok(self.find(scope, id)?.view())
+    }
+    pub fn allow_log_lookup(&self, access: Access, id: JobId) -> Result<(), Error> {
+        let scope = access.check(Operation::Logs)?;
+        self.open()?;
+        self.find(scope, id).map(|_| ())
+    }
+    fn now(now: Millis) -> Result<(), Error> {
+        if now.0 <= MAX_JS_SAFE_INT as u64 - RETENTION_MS {
+            Ok(())
+        } else {
+            Err(Error::InvalidRegistry)
+        }
+    }
+    fn token(&self, row: StoredReceipt) -> WorkToken {
+        WorkToken {
+            owner: self.owner,
+            key: row.key,
+            id: row.id,
+        }
+    }
+
+    fn stage(
+        &mut self,
+        changes: Vec<Change>,
+        live_updates: Vec<(ReceiptKey, Option<Live>)>,
+        effect: Effect,
+        view: Option<ReceiptView>,
+        begin_stop: bool,
+    ) -> Result<Decision, Error> {
+        self.idle()?;
+        self.sequence = self.sequence.checked_add(1).ok_or(Error::Unavailable)?;
+        let plan = Plan {
+            id: PlanId(self.owner, self.sequence),
+            changes,
+        };
+        self.pending = Some(Prepare {
+            plan: plan.clone(),
+            live_updates,
+            effect,
+            view,
+            begin_stop,
+        });
+        Ok(Decision::Write(plan))
+    }
+    fn update(
+        &mut self,
+        old: StoredReceipt,
+        next: StoredReceipt,
+        live: Option<Live>,
+        effect: Effect,
+    ) -> Result<Decision, Error> {
+        self.stage(
+            vec![Change::Upsert {
+                before: Some(old),
+                after: next,
+            }],
+            vec![(old.key, live)],
+            effect,
+            Some(next.view()),
+            false,
+        )
+    }
+    pub fn confirm(&mut self, id: PlanId, ack: Commit) -> Result<Applied, Error> {
+        if matches!(self.state, OwnerState::Sealed | OwnerState::Quarantined) {
+            return Err(Error::Unavailable);
+        }
+        if self.pending.as_ref().is_none_or(|p| p.plan.id != id) {
+            return Err(Error::StalePlan);
+        }
+        let prepared = self.pending.take().ok_or(Error::StalePlan)?;
+        if ack != Commit::Confirmed {
+            self.state = OwnerState::Quarantined;
+            self.lives.clear();
+            return Ok(Applied {
+                effect: Effect::AbortOwner(self.owner),
+                view: None,
+            });
+        }
+        for change in prepared.plan.changes {
+            match change {
+                Change::Upsert { before: _, after } => {
+                    self.rows.insert(after.key, after);
+                }
+                Change::Remove { before } => {
+                    self.rows.remove(&before.key);
+                }
+            }
+        }
+        for (key, live) in prepared.live_updates {
+            if let Some(stage) = live {
+                self.lives.insert(key, stage);
+            } else {
+                self.lives.remove(&key);
+            }
+        }
+        if prepared.begin_stop {
+            self.state = OwnerState::Stopping;
+        }
+        Ok(Applied {
+            effect: prepared.effect,
+            view: prepared.view,
+        })
+    }
+    pub fn start(
+        &mut self,
+        access: Access,
+        req: StartRequest,
+        now: Millis,
+    ) -> Result<Decision, Error> {
+        if access.check(Operation::Start)? != req.key.scope {
+            return Err(Error::Denied);
+        }
+        if let Some(pending) = self
+            .pending
+            .as_ref()
+            .filter(|_| self.state == OwnerState::Open)
+        {
+            let matches = pending.plan.changes.iter().any(|change| {
+                matches!(change, Change::Upsert { before: None, after }
+                    if after.key == req.key && after.fingerprint == req.fingerprint)
+            });
+            if matches {
+                return Ok(Decision::JoinPending(pending.plan.id));
+            }
+        }
+        self.open()?;
+        Self::now(now)?;
+        let previous = self
+            .rows
+            .get(&req.key)
+            .copied()
+            .filter(|r| !r.expired(now) || self.lives.contains_key(&r.key));
+        if previous.is_none() && req.kind == SubmitKind::KnownRetry {
+            return Err(Error::KnownRetryMissing);
+        }
+        if previous.is_some_and(|r| r.fingerprint != req.fingerprint) {
+            return Err(Error::IdempotencyConflict);
+        }
+        let mut changes: Vec<_> = self
+            .rows
+            .values()
+            .filter(|row| row.expired(now) && !self.lives.contains_key(&row.key))
+            .map(|row| Change::Remove { before: *row })
+            .collect();
+        if let Some(old) = previous {
+            return if changes.is_empty() {
+                Ok(Decision::Existing(old.view()))
+            } else {
+                self.stage(changes, vec![], Effect::None, Some(old.view()), false)
+            };
+        }
+        if self.lives.len() >= self.max_active || self.rows.len() - changes.len() >= MAX_RECEIPTS {
+            return Err(Error::Busy);
+        }
+        if self.rows.values().any(|row| row.id == req.suggested_id) {
+            return Err(Error::InvalidRegistry);
+        }
+        let next = StoredReceipt::for_recovery(
+            req.key,
+            req.suggested_id,
+            req.fingerprint,
+            WireState::Queued,
+            None,
+            now,
+            now,
+        )?;
+        changes.push(Change::Upsert {
+            before: None,
+            after: next,
+        });
+        self.stage(
+            changes,
+            vec![(next.key, Some(Live::Before(req.approval)))],
+            Effect::CheckRunGrant(self.token(next)),
+            Some(next.view()),
+            false,
+        )
+    }
+    pub fn cancel(&mut self, access: Access, id: JobId, now: Millis) -> Result<Decision, Error> {
+        let scope = access.check(Operation::Cancel)?;
+        self.open()?;
+        Self::now(now)?;
+        self.stop_one(self.find(scope, id)?, now)
+    }
+    fn stop_one(&mut self, old: StoredReceipt, now: Millis) -> Result<Decision, Error> {
+        let Some(live) = self.lives.get(&old.key).copied() else {
+            return Ok(Decision::Existing(old.view()));
+        };
+        let token = self.token(old);
+        match live {
+            Live::Dispatched if old.state == WireState::Running => self.update(
+                old,
+                old.with(WireState::Cancelling, None, now),
+                Some(Live::Dispatched),
+                Effect::AbortRunner(token),
+            ),
+            Live::Before(_) | Live::Awaiting | Live::ReadyForClaim => self.update(
+                old,
+                old.with(WireState::Cancelled, None, now),
+                None,
+                Effect::AbortLocal(token),
+            ),
+            _ => Ok(Decision::Existing(old.view())),
+        }
+    }
+    pub fn advance(
+        &mut self,
+        token: WorkToken,
+        event: Event,
+        now: Millis,
+    ) -> Result<Decision, Error> {
+        if token.owner != self.owner || self.state == OwnerState::Sealed {
+            return Ok(Decision::Ignored);
+        }
+        self.idle()?;
+        Self::now(now)?;
+        let (Some(&old), Some(&live)) = (self.rows.get(&token.key), self.lives.get(&token.key))
+        else {
+            return Ok(Decision::Ignored);
+        };
+        if old.id != token.id {
+            return Ok(Decision::Ignored);
+        }
+        if self.state == OwnerState::Stopping
+            && !matches!(
+                event,
+                Event::Settled { .. } | Event::UncertainOutcome | Event::QuiescedWithoutVerdict
+            )
+        {
+            return Ok(Decision::Ignored);
+        }
+        let (state, code, keep, action) = match (live, event) {
+            (Live::Before(_), Event::InitialGrant(false)) => {
+                (WireState::Interrupted, None, None, Effect::None)
+            }
+            (Live::Before(ApprovalPolicy::Required), Event::InitialGrant(true)) => (
+                WireState::AwaitingApproval,
+                None,
+                Some(Live::Awaiting),
+                Effect::PromptLocalApproval(token),
+            ),
+            (Live::Before(ApprovalPolicy::NotConfigured), Event::InitialGrant(true))
+            | (
+                Live::Awaiting,
+                Event::Approval {
+                    affirmed: true,
+                    current_grant: true,
+                },
+            ) => (
+                WireState::Running,
+                None,
+                Some(Live::ReadyForClaim),
+                Effect::RunnerReady(token),
+            ),
+            (Live::Awaiting, Event::Approval { .. }) => {
+                (WireState::Blocked, None, None, Effect::None)
+            }
+            (_, Event::StopRequested) => return self.stop_one(old, now),
+            (
+                Live::Dispatched,
+                Event::Settled {
+                    exit,
+                    native_cancelled,
+                },
+            ) => {
+                if native_cancelled
+                    && (old.state == WireState::Cancelling || self.state == OwnerState::Stopping)
+                {
+                    (WireState::Cancelled, exit, None, Effect::None)
+                } else {
+                    let final_state = match exit {
+                        Some(ExitCode(0)) => WireState::Succeeded,
+                        Some(_) => WireState::Failed,
+                        None => WireState::Interrupted,
+                    };
+                    (final_state, exit, None, Effect::None)
+                }
+            }
+            (Live::Dispatched, Event::UncertainOutcome) => {
+                let abort =
+                    if old.state == WireState::Cancelling || self.state == OwnerState::Stopping {
+                        Effect::None // existing per-job or owner stop is already latched
+                    } else {
+                        Effect::AbortRunner(token)
+                    };
+                (
+                    WireState::Interrupted,
+                    None,
+                    Some(Live::QuarantinedRunner),
+                    abort,
+                )
+            }
+            (Live::QuarantinedRunner, Event::UncertainOutcome) => return Ok(Decision::Ignored),
+            (Live::QuarantinedRunner, Event::Settled { .. } | Event::QuiescedWithoutVerdict)
+            | (Live::Dispatched, Event::QuiescedWithoutVerdict) => {
+                // Late proof discharges ownership, never relabels an unknown effect
+                // as succeeded/cancelled or authorizes a replay.
+                (WireState::Interrupted, None, None, Effect::None)
+            }
+            _ => return Err(Error::InvalidTransition),
+        };
+        self.update(old, old.with(state, code, now), keep, action)
+    }
+    /// Follow a confirmed Running transition with a fresh, scope-bound grant check.
+    /// Only a currently owned unclaimed receipt can produce a one-use handoff.
+    /// This must execute in the same owner serialization boundary as actual handoff.
+    pub fn claim_runner(
+        &mut self,
+        access: Access,
+        token: WorkToken,
+        now: Millis,
+    ) -> Result<DispatchClaim, Error> {
+        if access.op != Operation::Run || access.scope != token.key.scope {
+            return Err(Error::Denied);
+        }
+        if token.owner != self.owner
+            || matches!(self.state, OwnerState::Stopping | OwnerState::Sealed)
+        {
+            return Ok(DispatchClaim::Ignored);
+        }
+        self.open()?;
+        Self::now(now)?;
+        let Some(&old) = self.rows.get(&token.key) else {
+            return Ok(DispatchClaim::Ignored);
+        };
+        if old.id != token.id
+            || old.state != WireState::Running
+            || self.lives.get(&token.key) != Some(&Live::ReadyForClaim)
+        {
+            return Ok(DispatchClaim::Ignored);
+        }
+        if !access.allowed {
+            let Decision::Write(plan) = self.update(
+                old,
+                old.with(WireState::Interrupted, None, now),
+                None,
+                Effect::None,
+            )?
+            else {
+                return Err(Error::InvalidTransition);
+            };
+            return Ok(DispatchClaim::DeniedWrite(plan));
+        }
+        self.lives.insert(token.key, Live::Dispatched);
+        Ok(DispatchClaim::Proceed(RunnerPermit(token)))
+    }
+
+    pub fn stop_owner(&mut self, now: Millis) -> Result<Decision, Error> {
+        self.open()?;
+        Self::now(now)?;
+        let (mut changes, mut lives, mut aborts) = (Vec::new(), Vec::new(), Vec::new());
+        for (key, stage) in &self.lives {
+            let old = *self.rows.get(key).ok_or(Error::InvalidRegistry)?;
+            let wait = stage.might_own_native_work();
+            if !wait {
+                aborts.push(AbortTarget::Local(self.token(old)));
+            } else if *stage == Live::Dispatched && old.state == WireState::Running {
+                aborts.push(AbortTarget::Runner(self.token(old)));
+            }
+            let state = if wait {
+                WireState::Interrupted
+            } else {
+                WireState::Cancelled
+            };
+            changes.push(Change::Upsert {
+                before: Some(old),
+                after: old.with(state, None, now),
+            });
+            if !wait {
+                lives.push((*key, None));
+            }
+        }
+        self.stage(
+            changes,
+            lives,
+            Effect::OwnerStopping {
+                owner: self.owner,
+                newly_latched: aborts,
+            },
+            None,
+            true,
+        )
+    }
+    /// The real caller has finished its bounded wait. No callbacks hold authority
+    /// after seal, even if the action can still settle elsewhere.
+    pub fn seal(&mut self) -> Result<(), Error> {
+        self.idle()?;
+        if self.state != OwnerState::Stopping {
+            return Err(Error::InvalidTransition);
+        }
+        self.lives.clear();
+        self.state = OwnerState::Sealed;
+        Ok(())
+    }
+}
