@@ -45,17 +45,22 @@ distribute, upload, or reuse it as a production installer.
    Dot Cloud had no `makensis` or `cargo-tauri` on its PATH. If useful in a
    separately reviewed changed Windows packaging build, piggyback a
    **read-only** stock observation of the two exact possibilities
-   `C:\Program Files (x86)\NSIS\makensis.exe` and
-   `C:\Program Files\NSIS\makensis.exe`. Inspect fixed ancestors for ordinary
+   `C:\Program Files (x86)\NSIS\Bin\makensis.exe` and
+   `C:\Program Files\NSIS\Bin\makensis.exe`. These replace the earlier
+   root-level candidates: the root `makensis.exe` launcher is never a
+   compiler candidate. Observe the direct binary without executing it.
+   Inspect fixed ancestors for ordinary
    non-reparse directories and the leaf for a bounded regular non-reparse
    file before collecting file-version metadata and SHA-256. Use fixed
    presence/ambiguous/unsupported labels; do not discover tools with PATH
    search, aliases, shell wrappers or execute a version command during
    discovery. An observed version/hash is not itself trust.
 2. If no exact already-approved compiler/provenance match is established,
-   compile stays **NOT_RUN**. An alternative needs separate approval to
-   stage one portable **official published** NSIS 3.13 archive into owned
-   disposable build scratch only. [Tauri's public binary release][binary]
+   compile stays **NOT_RUN**. An alternative first needs separate approval
+   to receive one portable **official published** NSIS 3.13 archive for
+   the [read-only audit](PORTABLE_ARCHIVE_AUDIT.md), with no extraction or
+   execution. Any later staging in disposable build scratch is a separate
+   decision. [Tauri's public binary release][binary]
    identifies the original source; its [asset metadata][asset] publishes
    the SHA-256 in `compiler-source.json` and displayed 2.25 MB size. These
    are external references, not actual downloaded bytes or a verified
