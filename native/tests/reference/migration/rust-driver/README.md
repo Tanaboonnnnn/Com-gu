@@ -1,81 +1,118 @@
-# Native staged profile writer checkpoint (Linux synthetic only)
+# Phase 15: native synthetic v4 settings import and first-launch read-back
 
-An isolated Rust test executable, **not** a shipped importer. It moves an inert validated
-fixture generation through a real private backup, journal, same-directory atomic promotion,
-reopen/reconcile, retirement, and rollback. No service, legacy application, vault, keychain,
-OAuth, credentials, real account, connector or network is invoked.
+**Test-only Linux fixture.** This runs actual migration and a separate native
+read-only process against private disposable generations, not an assessment
+mock. It extends the already independently reviewed fixture writer adopted at
+`dd8ffee` (`native/tests/reference/migration/rust-driver`; original writer
+SHA-256 `4cfc8cc215d52b9800c9d7a1d3ea7f2808d2f63f2dce2b445f19bf784ed8b1d8`).
+The isolated working copy has no production registration or publish step.
+For adoption, extend the existing repository fixture driver and reuse the
+repository's already reviewed migration assessor rather than vendoring a
+second product crate, Cargo cache, generated case or binary.
 
-## Reproduce
+## Pinned source evidence
 
-On Linux with the pinned dependencies and Rust available:
+- [v4.1.7 config layout and scope](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/config.ts#L1-L7):
+  `config.json` is the nonsecret settings file; the UI and roots are typed.
+- [Root schema and enabled default](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/config.ts#L129-L145)
+  and [independent Gemini selection](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/kernel.ts#L740-L765):
+  absence of `enabled` means enabled for v4 Core; explicit disabled and Gemini
+  choices are not collapsed into one bit. A legacy missing Gemini mode is an
+  unverified label here, not a route.
+- [UI and separate read-only field with defaults](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/config.ts#L203-L236):
+  missing theme defaults dark, missing locale English, missing screenshot
+  privacy false. Explicit light/Thai/privacy and required minimize-to-tray
+  are kept. Saved auto-connect is inert: `providerActivation=not-activated`
+  even when old preference was true. No values are wired to runtime policy.
+- [v4 userData and vault coupling](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/migration.ts#L4-L36):
+  old Electron assumes the userData boundary and an independent
+  secrets artifact with OS/store coupling. The harness's `profileId` is
+  an opaque **fixture identity** bound to the generated case name, not a v4
+  UUID, login, OS principal, or proof of same-account production migration.
 
+## Real transaction and read-back scope
+
+1. Generated owner-private fixture + exact pinned reference + typed marker must
+   agree on profile identity. In this new mode only the exact two checked-in
+   synthetic inputs qualify: the already pinned `v4-settings.json` bytes and
+   separately named `v4-defaults.json`, a v4-valid omitted-default control.
+   Arbitrary, unknown, malformed or edited policy is recovery/refusal before
+   any backup generation, not silently interpreted as fresh settings.
+2. Reuse the approved nonblocking directory flock and bounded non-follow
+   descriptor I/O with 0700 owned directories and regular single-link 0600
+   payloads. Migrate/reconcile hold exactly one no-follow legacy directory FD
+   beneath the locked fixture root for each operation. Source reads and
+   rechecks use that FD, and at the stated checkpoints the anchored name must
+   still identify the same owned private dev+inode. Equal bytes in a different
+   source directory do not pass that in-operation check. Only
+   `legacy/config.json` is opened in the new mode, never other source leaves. The backup contains just the original exact
+   nonsecret fixture. Its test data contains invented identifiers, not live
+   credentials. Destination contains only typed inert settings (no raw root
+   path, grant ID, executable location, provider token, route URI or job).
+3. Preserve source untouched, copy into private backup/staging, verify exact
+   bytes, synchronize, promote with same-directory `RENAME_NOREPLACE`, then
+   journal Commit. A short write cannot produce a readable generation and a
+   process exit after promotion is reconciled from the existing bytes without
+   replay. Configuration simply records preferences; no action is invoked.
+4. A different native process runs `readback` using the same fixture flock.
+   Only a committed journal and typed generation matching the exact private
+   backup and its fixture identity can load. Read-back is independent of the
+   legacy directory after commit. A retired or unpromoted-staging sibling makes
+   committed read-back and repeat fail rather than exposing ambiguous settings.
+   Repeat import observes the same generation. Rollback retires the verified
+   generation with backup preserved; it stays
+   unavailable to read-back and another launch does not reimport, even with
+   the disposable legacy directory offline. Recovery tests also exit after
+   retirement but before journal completion. The held FD does not survive a
+   crash: a subsequent reconciliation freshly opens the same marked case's
+   source and verifies exact bytes against its private backup; no durable
+   cross-process legacy inode provenance or hostile-writer protection is claimed.
+5. The accepted headless owner uses a distinct ProfileLease and purpose-built
+   status transport. This uses the reviewed staging file-backed state and its
+   identical lock for import and read-back instead of claiming authority across
+   those two different locks. There is no production headless IPC extension.
+
+### Earlier synthetic marker
+
+For the original `synthetic-only` test-driver marker (not a ComGu product
+contract), new/pending migration still requires the source directory and the
+same held FD. A valid committed repeat, rollback of committed state and
+rolled-back repeat deliberately do not require the source directory to stay
+online. The old marker cannot use the new typed read-back command. An explicit
+subprocess regression covers both missing-source and legacy-offline outcomes.
+
+## Evidence and reproduction
+
+Run on the disposable Linux checkout with Rust/Cargo and pinned cached
+dependencies. The native held-source regression leaves its private generated
+fixture under the ignored test anchor for checkout teardown; it does not
+unlink any pathname or lock as part of Rust teardown. Verified on Dot Linux
+x86-64 with Rust/Cargo 1.100.1:
 ```sh
 cargo fmt --check
 cargo build --locked --offline
+python3 -B harness/staging-acceptance/test_profile_readback.py
 COMGU_STAGING_TRUST_TEST_DRIVER=1 \
 COMGU_STAGING_TEST_DRIVER="$PWD/target/debug/comgu-test-staging" \
 python3 -B harness/staging-acceptance/test_acceptance.py
-cargo clippy --all-targets --locked --offline -- -D warnings
+cargo test --locked --offline
+cargo clippy --locked --offline --all-targets -- -D warnings
 ```
 
-The wrapper is a copied, narrow adaptation of the hardened staging acceptance suite. Its
-default target is the Rust debug binary in this directory, not the Python oracle. Three
-native-only tests extend the original 17. Expected v5 `settings.json` is the synthetic
-`harness/fixtures/v5-inert-settings.json`, not the old config bytes; original bytes are
-still required in legacy/backup. The suite writes all disposable cases under this
-candidate's own `harness/staging-acceptance/` and deletes its own temporary cases. The Rust
-binary only accepts fixture directories under that **build-time** path, with the
-`.comgu-acceptance-` prefix, private ownership, and synthetic marker. Rebuild if moved.
-This test binary and the Python sources do not belong in distributable app packages.
+RED for this correction: the prior committed-with-retired fixture incorrectly
+returned settings rather than exit 3. GREEN: 12 cross-process/settings tests
+(the original 9 plus contradictory evidence, offline rollback and explicit
+old-marker terminal behavior), 20 prior
+staging tests (including harness controls), and 1 native held-source directory
+identity regression with an equal-byte synthetic replacement. Formatting,
+locked/offline build and strict clippy passed. Faults are synthetic process
+exit and deterministic short-write injection, not
+power-cut/ENOSPC. All paths used by the runner stem from its own build/worktree
+fixture anchor and test names; no actual app profiles are consulted.
 
-This standalone test crate uses the reviewed
-`native/crates/comgu-migration` assessor directly to avoid duplicating source or
-drifting its security pins. The original assessed Rust source came from branch
-commit `ccff945323e1774b2289dde540de5cd1732ae081`; V4 fixture contract pin is
-`11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`. Both the test fixture and the
-assessor are pinned to patched serde_json 1.0.157. This fixture is deliberately
-not a member of the production native workspace. Its lockfile is separate.
-Don't copy private cache, target, or temporary directories into a repository or package.
-
-## Behavior verified
-
-- Uses a nonblocking cooperative fixture-root `flock` on the open directory inode.
-  Scopes legacy and v5 I/O to directory descriptors, with non-follow and same-owner private
-  checks. Artifacts must be regular, single-link, 0600; profile subdirectories must be 0700.
-  Input sizes are bounded, with a tighter limit for marker/route metadata. Legacy is opened
-  read-only, and only four allowlisted nonsecret synthetic files are considered.
-- Assesses received settings with the pinned typed assessor before creating destination.
-  Raw v4 bytes, including its fabricated route, remain in the private backup only.
-  Current settings contain only inert root ordinal/preferences and global read-only
-  preference. Neither record contains active URL, OAuth proof, credential or writable
-  authorization. The fixed synthetic interrupted event is transferred once, never executed.
-- Backup is compared byte-for-byte on continuation, then staging is verified before
-  `renameat2(RENAME_NOREPLACE)`. Directory/file synchronization occurs at explicit
-  boundaries. Journal values are `backup-ready`, `staged`, `committed`, `rolling-back`,
-  `rolled-back`. After promotion but before recording completion, a repeat observes
-  the existing generation, verifies it, and finalizes the journal rather than replaying.
-  An inconsistent visible generation is refused.
-- It refuses an unknown fixture version, existing missing settings and malformed config,
-  unreadable route artifact and competing writer. Optional absent route is labeled missing.
-  A half-copied staged route cannot promote. Retired generations preserve post-import v5
-  edits; repeat rollback is a no-op and repeat launch doesn't silently reimport.
-
-## Evidence and approval boundaries
-
-RED: before implementation, 15/17 suite cases failed with missing functionality;
-the two verifier-only controls still passed. GREEN: 20/20 against the actual Rust
-executable on Debian Linux x86-64, Rust/Cargo 1.100.1, Python 3.12.16; locked offline
-build, fmt and strict clippy passed. The Rust crate's unit-test target currently has
-no unit tests; the 20 are Python-driven Rust process/filesystem assertions and harness
-controls. Fault injection exits an actual child process around committed barriers and
-persists a deliberately short write; it is **not** a device power cut, ENOSPC test,
-or proof against arbitrary noncooperative concurrent writers.
-
-Do not ship the compile-path fixture gate, this test-projection schema, model journal,
-or mocked activity records. Production still needs the same authorized profile/owner
-identity across discovery and promotion, exclusion with the real legacy application's
-lease, verified source generation/snapshot, backup/rollback policy for actual app state,
-SQLite/WAL and secret-store adapters using supported APIs, packaged same-account tests,
-and separate provider consent. Windows/macOS, Linux real-profile/installed v5 migration,
-actual provider/OS credential behavior, and native release qualification remain NOT_RUN.
-No change to release gates or claim of live migration.
+**NOT_RUN**: packaged app/first-install or upgrade, real profile discovery and
+stable same-user identity, real-v4 application lock coordination, secrets
+safeStorage/DPAPI/keychain, tunnel/URL reservation, live authentication,
+unknown feature policy, actual permissions/grants, other platforms and device
+power failures. No auto-reauth, rotation, endpoint wake, capability activation,
+release gate, public contract or production migration claim.
