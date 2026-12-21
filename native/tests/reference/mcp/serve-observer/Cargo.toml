@@ -1,0 +1,14 @@
+[package]
+name = "comgu-tailscale-serve-observer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+comgu-provider-classification = { path = "../provider-classification" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"
