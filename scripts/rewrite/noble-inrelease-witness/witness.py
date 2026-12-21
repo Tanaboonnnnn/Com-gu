@@ -155,18 +155,24 @@ def release(payload, signing_time):
     need(not any(ord(ch)<32 and ch not in "\n\r\t" for ch in body), "UNEXPECTED_CONTROL_CHARACTER")
     fields = {}
     key = None
-    for line in body.splitlines():
+    section_ended = False
+    lines = body.split("\n")
+    for i, raw_line in enumerate(lines):
+        line = raw_line.removesuffix("\r") if i+1<len(lines) else raw_line
         need(len(line)<=4096, "LINE_LENGTH")
-        if not line:
+        need("\r" not in line, "BARE_CR")
+        if not line.strip(" \t"):
+            section_ended = section_ended or bool(fields)
             continue
+        need(not section_ended, "MULTIPLE_RELEASE_SECTIONS")
         if line.startswith((" ", "\t")):
             need(key is not None and key in ("SHA256","MD5Sum","SHA1","SHA512","Description"), "INVALID_CONTINUATION")
-            fields[key].append(line.strip())
+            fields[key].append(line if key=="SHA256" else line.strip())
         else:
             k, colon, v = line.partition(":")
             need(colon and re.fullmatch(r"[A-Za-z0-9-]{1,64}",k) and k.lower() not in fields, "DUPLICATE_OR_INVALID_FIELD")
             key = k
-            fields[key.lower()] = [v.strip()]
+            fields[key.lower()] = [v.strip(" \t") if key=="SHA256" else v.strip()]
             # Match signed Release field spelling exactly after duplicate checks.
             if k != k.lower():
                 fields[k] = fields[k.lower()]
@@ -188,25 +194,29 @@ def release(payload, signing_time):
          "amd64" in one("Architectures","").split(),"ARCHITECTURE_COMPONENT")
     hashes = fields.get("SHA256",[])
     need(hashes and hashes[0]=="" and len(hashes)<10000,"SHA256_SECTION")
-    seen = set()
     found = {}
-    for l in hashes[1:]:
-        # Permit only the documented Ubuntu @2 DEP-11 icon names.
-        # Row paths are never followed; only the exact WANTED indexes are reported.
-        m=re.fullmatch(r"([a-f0-9]{64}) +([0-9]{1,13}) +"
-                       r"([A-Za-z0-9_+~./-]{1,512}|"
-                       r"(?:main|universe|multiverse)/dep11/"
-                       r"icons-(?:48x48|64x64|128x128)@2\.tar(?:\.gz)?)",l)
-        need(m is not None,"INDEX_RECORD")
-        digest,n,key=m.groups()
-        need(key not in seen and ".." not in key.split("/") and not key.startswith("/"),"DUPLICATE_OR_INVALID_INDEX")
-        seen.add(key)
-        if key in WANTED:
-            need(0<int(n)<32*1024*1024,"INDEX_SIZE_NOT_SUITABLE")
-            found[key]={"sha256_from_release":digest,"bytes_from_release":int(n)}
+    opaque_rows = 0
+    for line in hashes[1:]:
+        # The complete Release was authenticated, but this is only a projection.
+        # A literal mention of a wanted path must be one unambiguous exact record.
+        # Other rows are opaque text: never parse or follow their filenames.
+        mentioned = [name for name in WANTED if name in line]
+        if not mentioned:
+            opaque_rows += 1
+            continue
+        need(len(mentioned)==1, "WANTED_INDEX_RECORD")
+        key = mentioned[0]
+        m=re.fullmatch(r"[ \t]+([0-9A-Fa-f]{64})[ \t]+([0-9]{1,13})[ \t]+"
+                       +re.escape(key)+r"[ \t]*",line)
+        need(m is not None,"WANTED_INDEX_RECORD")
+        need(key not in found,"DUPLICATE_WANTED_INDEX")
+        digest,n=m.groups()
+        need(0<int(n)<32*1024*1024,"INDEX_SIZE_NOT_SUITABLE")
+        found[key]={"sha256_from_release":digest,"bytes_from_release":int(n)}
     need(set(found)==set(WANTED),"MISSING_ADVERTISED_INDEX")
     return {"published":published.isoformat(),"valid_until":expiry,
             "historical_validity":"SIGNED_CUTOFF_CHECKED" if expiry is not None else "VALID_UNTIL_NOT_PUBLISHED",
+            "sha256_projection":"TWO_EXACT_PATHS_ONLY","opaque_sha256_rows":opaque_rows,
             "advertised_indexes_not_fetched":found}
 
 

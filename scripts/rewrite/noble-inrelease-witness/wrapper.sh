@@ -42,7 +42,7 @@ with os.fdopen(fd,"rb") as f:
     assert stat.S_ISREG(q.st_mode) and 0<q.st_size<=32768
     data=f.read(32769)
     assert len(data)==q.st_size
-assert hashlib.sha256(data).hexdigest()=="b936a7cb6fd1f6a5d664ba8efbf37ec97df658833974094d84b407ceed6fcf2d"
+assert hashlib.sha256(data).hexdigest()=="9eb297ebb44c7f7b98b289d8520db9932e092b200823c8c92fb26ad7a30361b3"
 with open(sys.argv[2],"xb") as f: f.write(data)
 COPY
 ulimit -v 262144
