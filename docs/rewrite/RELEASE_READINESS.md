@@ -28,3 +28,7 @@ passed three native diagnostic lanes at
 fixture passed the named right/wrong credential checks without requiring a
 post-bind chmod, and cleanup/owner shutdown passed in that disposable scope.
 This does not add an end-to-end pass to an installer or production IPC row.
+
+[Windows Native Home compile and WebView cache qualification](WINDOWS_WEBVIEW_CACHE.md)
+records the Windows x64 link-only milestone separately from runtime, package,
+upgrade, and release evidence. It does not change release policy.
