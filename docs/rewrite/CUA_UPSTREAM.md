@@ -15,7 +15,7 @@ signature or checksum was verified against downloaded bytes.
 
 | Option | Source evidence | Decision for v5 |
 | --- | --- | --- |
-| TypeScript SDK | The [npm manifest](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/typescript/package.json) ships native bindings through the Node adapter; Electron is a dev dependency, not by itself a production import. The [default entry](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/typescript/src/index.ts) branches between an installed macOS app daemon and in-process SDK. | Reference for typed inputs and error behavior only. The default is not a browser-only SDK and is not a reason to ship Node or Electron in Rust Core or Tauri. |
+| TypeScript SDK | The [npm manifest](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/typescript/package.json) ships native bindings through the Node adapter; Electron is a dev dependency, not by itself a production import. The [default entry](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/typescript/src/index.ts) branches between an installed macOS app daemon and in-process SDK. | Reference for typed inputs and errors only. The package lists `@ubjs/node` at runtime; even its explicit private-worker API is a Node client, not a Tauri WebView binding. Do not add a Node sidecar just to use it. The monorepo's separately tagged `cua-sdk` release is not a replacement pin for the driver manifest. |
 | Published CLI / sidecar | The [driver manifest](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/cua-driver/Cargo.toml) includes networking, update/version, telemetry and agent-setup dependencies. The [core manifest](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/cua-driver-core/Cargo.toml) has default features beyond GUI. | Do not expose upstream's complete tool registry, HTTP service, permissions UI automation, updater, auto-start, installer or discovery surfaces. A private-IPC CLI prototype must prove a narrow operation allowlist, no implicit service/spawn and no unapproved traffic; if the artifact cannot meet those constraints, leave it unbundled. Do not use upstream shell install scripts. |
 | Rust SDK in an owned sidecar | The [SDK manifest](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/cua-driver-sdk/Cargo.toml) has a typed Rust and UniFFI surface, is not independently published as a Rust package, and has platform, overlay and Linux portal feature edges. A local dependency setting default-features off does not prove the resolved feature graph keeps them off. | Compare a tiny owned adapter executable with the restricted published-sidecar path. Pin source, minimize compiled features and audit the resolved per-target graph before packaging. Keep driver code and its faults out of Core; frame buffers, capture and input start only for an authorized GUI request. |
 
@@ -47,6 +47,55 @@ while avoiding automatic retry when action delivery is unknown.
   and browser apps and separate geometry/input/capture evidence.
 - Multi-monitor, background reliability, browser interactions, capture p95
   and quit/recovery remain NOT_RUN on all target platforms.
+
+## First Windows preview: narrow the capture source before launch
+
+The pinned Windows [`get_window_state` path](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L345-L455)
+attempts an exact PID/window lookup. On a miss, it may enumerate desktop-wide
+top-level window metadata using Win32; see the [fallback call](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/win32/windows.rs#L184-L208)
+and [top-level enumeration](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/win32/windows.rs#L73-L119).
+The [`display_only` contract](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/cua-driver-core/src/window_state_view.rs#L108-L146)
+requires no accessibility tree and suppresses snapshot changes and action
+capture registration. This is a preview, not an action frame, a guarantee of
+approved-window-only capture, or a general no-side-effects switch.
+
+Two differences matter before adopting the published worker:
+
+- The [stock Windows capture cascade](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/capture.rs#L544-L638)
+  can use a composited desktop-region crop after exact-window methods fail.
+  It rejects an occlusion detected by its heuristic, but a remaining crop is
+  reported as `screenshot_composited:true` [after capture](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L888-L905).
+  Discarding such an image at receipt is necessary defense in depth but does
+  not prevent broader pixels from already being captured by the child.
+- The [same read path](https://github.com/trycua/cua/blob/9daf84643781286443a1fcb949c0e76abfa9bd75/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L521-L561)
+  allows a file output, which can force capture even when the screenshot flag
+  is off. The size knob is applied after capturing and encoding an initial
+  frame. It does not bound the initial allocation or permission scope.
+
+First candidate: a small owned Rust capture-only sidecar with one typed,
+explicitly granted target, not upstream's full stock preview/registry. Require the
+reviewed platform primitive to enforce window-only scope **before** doing any capture
+and avoid global lookup, composited crop, focus/permission changes and disk
+output entirely in this lane. If exact identity or the narrow source cannot
+be established, report unavailable; do not substitute desktop, another
+window, or a prompt. The host checks the owned generation and live grant both
+before the request and before accepting its bounded result, with exact target
+identity and source from the owned capture path. Reject composited, unknown,
+mismatched, oversized or malformed replies without returning raw metadata or
+bytes and never turn preview pixels into an input handle. A stock result flag
+alone is not a source attestation. The installed legacy engine is unchanged;
+this first lane is not yet eligible for execution or support claims.
+
+For the first like-for-like comparison, use the existing
+[v4.1.7 Windows capture adapter](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/desktop/windows.ts#L82-L93)
+and the owned preview on the same eligible disposable Windows host, with one
+local synthetic window and separately controlled output size. Measure
+capture/decode/encode and IPC separately, bound native pixels as well as
+encoded bytes, and measure **peak memory of the owner plus worker** including
+raw frame, PNG and base64/serialization overlap. Then record bytes, idle/peak
+memory and cold/warm latencies; a small delivered image alone is not evidence
+of a lighter process. No GUI capture, test host, runtime support or benchmark
+has been verified by this source review.
 
 ## Packaging and measurements
 
