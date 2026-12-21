@@ -1,0 +1,13 @@
+[package]
+name = "comgu-storage"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+comgu-core = { path = "../comgu-core" }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "limits"] }
+
+[lints.rust]
+unsafe_code = "forbid"

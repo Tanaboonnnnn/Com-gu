@@ -1,0 +1,422 @@
+#![forbid(unsafe_code)]
+//! SQLite adapter for the native run projection, not yet wired to a service.
+
+use std::fs::{self, OpenOptions};
+use std::path::Path;
+use std::time::Duration;
+
+use comgu_core::durable_run::State;
+use comgu_core::run_store::{RunRecord, SaveError, SnapshotSink};
+use rusqlite::{
+    Connection, OpenFlags, TransactionBehavior, limits::Limit, params, types::ValueRef,
+};
+
+const DB_NAME: &str = "v5-run-projection.sqlite3";
+const APP_ID: i64 = 0x4347_5635;
+const FORMAT: i64 = 1;
+const MAX_ROWS: usize = 100_000;
+const MAX_FIELD_BYTES: usize = 16_000;
+const MAX_SNAPSHOT_TEXT_BYTES: usize = 8 * 1024 * 1024;
+const SQLITE_ROW_BYTES: i32 = 65_536;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    CreateNew,
+    OpenExisting,
+}
+
+#[derive(Debug)]
+pub enum StorageError {
+    Unavailable,
+    WrongFormat,
+}
+
+pub struct SqliteProjection {
+    connection: Connection,
+}
+
+impl SqliteProjection {
+    /// Only an existing, private profile under the caller's exclusive lock is allowed.
+    /// Existing-mode open may recover SQLite's own hot journal and therefore
+    /// is not read-only discovery. The caller must already establish that this
+    /// is v5-owned state. This is not a sandbox or a profile path selector.
+    pub fn open(approved_profile: &Path, mode: Mode) -> Result<Self, StorageError> {
+        let directory =
+            fs::symlink_metadata(approved_profile).map_err(|_| StorageError::Unavailable)?;
+        if !approved_profile.is_absolute() || !directory.is_dir() {
+            return Err(StorageError::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if directory.mode() & 0o077 != 0 {
+                return Err(StorageError::Unavailable);
+            }
+        }
+        let path = approved_profile.join(DB_NAME);
+        check_sidecars(approved_profile, mode)?;
+        if mode == Mode::CreateNew {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(&path).map_err(|_| StorageError::Unavailable)?;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|_| StorageError::Unavailable)?;
+        if !metadata.is_file() {
+            return Err(StorageError::Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 || metadata.mode() & 0o077 != 0 {
+                return Err(StorageError::Unavailable);
+            }
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
+        let mut connection =
+            Connection::open_with_flags(&path, flags).map_err(|_| StorageError::Unavailable)?;
+        connection
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_ROW_BYTES)
+            .map_err(|_| StorageError::Unavailable)?;
+        connection
+            .busy_timeout(Duration::from_millis(100))
+            .map_err(|_| StorageError::Unavailable)?;
+        connection
+            .pragma_update(None, "trusted_schema", false)
+            .map_err(|_| StorageError::Unavailable)?;
+        if mode == Mode::OpenExisting {
+            let app: i64 = connection
+                .pragma_query_value(None, "application_id", |r| r.get(0))
+                .map_err(|_| StorageError::WrongFormat)?;
+            let version: i64 = connection
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .map_err(|_| StorageError::WrongFormat)?;
+            if app != APP_ID || version != FORMAT {
+                return Err(StorageError::WrongFormat);
+            }
+        }
+        let journal: String = connection
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .map_err(|_| StorageError::Unavailable)?;
+        if !journal.eq_ignore_ascii_case("delete") {
+            return Err(StorageError::WrongFormat);
+        }
+        connection
+            .pragma_update(None, "synchronous", "EXTRA")
+            .map_err(|_| StorageError::Unavailable)?;
+        if mode == Mode::CreateNew {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| StorageError::Unavailable)?;
+            tx.execute_batch(
+                "CREATE TABLE run_projection(
+                    id TEXT NOT NULL PRIMARY KEY,
+                    owner TEXT NOT NULL,
+                    position INTEGER NOT NULL UNIQUE,
+                    state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 5),
+                    updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+                    lease_expires_at INTEGER NOT NULL CHECK(lease_expires_at >= 0)
+                ) STRICT;",
+            )
+            .map_err(|_| StorageError::Unavailable)?;
+            tx.pragma_update(None, "application_id", APP_ID)
+                .map_err(|_| StorageError::Unavailable)?;
+            tx.pragma_update(None, "user_version", FORMAT)
+                .map_err(|_| StorageError::Unavailable)?;
+            tx.commit().map_err(|_| StorageError::Unavailable)?;
+        }
+        Ok(Self { connection })
+    }
+
+    pub fn load(&self) -> Result<Vec<RunRecord>, StorageError> {
+        let mut rows = self
+            .connection
+            .prepare(
+                "SELECT id, owner, state, updated_at, lease_expires_at
+             FROM run_projection ORDER BY position LIMIT ?1",
+            )
+            .map_err(|_| StorageError::WrongFormat)?;
+        let mut cursor = rows
+            .query([(MAX_ROWS + 1) as i64])
+            .map_err(|_| StorageError::WrongFormat)?;
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = cursor.next().map_err(|_| StorageError::WrongFormat)? {
+            if result.len() == MAX_ROWS {
+                return Err(StorageError::WrongFormat);
+            }
+            let id = bounded_text(row, 0)?;
+            let owner = bounded_text(row, 1)?;
+            bytes = add_row_bytes(bytes, id, owner).ok_or(StorageError::WrongFormat)?;
+            let state = match row
+                .get::<_, i64>(2)
+                .map_err(|_| StorageError::WrongFormat)?
+            {
+                0 => State::Running,
+                1 => State::Waiting,
+                2 => State::Suspended,
+                3 => State::NeedsReconciliation,
+                4 => State::Completed,
+                5 => State::Cancelled,
+                _ => return Err(StorageError::WrongFormat),
+            };
+            result.push(RunRecord {
+                id: id.to_owned(),
+                owner: owner.to_owned(),
+                state,
+                updated_at: timestamp(row, 3)?,
+                lease_expires_at: timestamp(row, 4)?,
+            });
+        }
+        Ok(result)
+    }
+}
+
+fn check_sidecars(profile: &Path, mode: Mode) -> Result<(), StorageError> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        match fs::symlink_metadata(profile.join(format!("{DB_NAME}{suffix}"))) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if mode == Mode::OpenExisting && suffix == "-journal" && meta.is_file() => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+                        return Err(StorageError::Unavailable);
+                    }
+                }
+            }
+            _ => return Err(StorageError::Unavailable),
+        }
+    }
+    Ok(())
+}
+
+fn bounded_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str, StorageError> {
+    match row.get_ref(index).map_err(|_| StorageError::WrongFormat)? {
+        ValueRef::Text(bytes) if !bytes.is_empty() && bytes.len() <= MAX_FIELD_BYTES => {
+            std::str::from_utf8(bytes).map_err(|_| StorageError::WrongFormat)
+        }
+        _ => Err(StorageError::WrongFormat),
+    }
+}
+
+fn add_row_bytes(current: usize, id: &str, owner: &str) -> Option<usize> {
+    if !valid_field(id) || !valid_field(owner) {
+        return None;
+    }
+    let size = current.checked_add(id.len())?.checked_add(owner.len())?;
+    (size <= MAX_SNAPSHOT_TEXT_BYTES).then_some(size)
+}
+
+fn timestamp(row: &rusqlite::Row<'_>, index: usize) -> Result<u64, StorageError> {
+    let signed = row
+        .get::<_, i64>(index)
+        .map_err(|_| StorageError::WrongFormat)?;
+    u64::try_from(signed).map_err(|_| StorageError::WrongFormat)
+}
+
+fn valid_field(field: &str) -> bool {
+    !field.is_empty() && field.len() <= MAX_FIELD_BYTES
+}
+
+impl SnapshotSink for SqliteProjection {
+    fn save(&mut self, records: &[RunRecord]) -> Result<(), SaveError> {
+        if records.len() > MAX_ROWS
+            || records
+                .iter()
+                .try_fold(0, |bytes, r| {
+                    i64::try_from(r.updated_at).ok()?;
+                    i64::try_from(r.lease_expires_at).ok()?;
+                    add_row_bytes(bytes, &r.id, &r.owner)
+                })
+                .is_none()
+        {
+            return Err(SaveError::NotWritten);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| SaveError::NotWritten)?;
+        let write = (|| -> rusqlite::Result<()> {
+            tx.execute("DELETE FROM run_projection", [])?;
+            let mut insert = tx.prepare(
+                "INSERT INTO run_projection(id, owner, position, state, updated_at, lease_expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (position, row) in records.iter().enumerate() {
+                let state = match row.state {
+                    State::Running => 0,
+                    State::Waiting => 1,
+                    State::Suspended => 2,
+                    State::NeedsReconciliation => 3,
+                    State::Completed => 4,
+                    State::Cancelled => 5,
+                };
+                insert.execute(params![
+                    row.id,
+                    row.owner,
+                    position as i64,
+                    state,
+                    row.updated_at as i64,
+                    row.lease_expires_at as i64
+                ])?;
+            }
+            Ok(())
+        })();
+        if write.is_err() {
+            return match tx.rollback() {
+                Ok(()) => Err(SaveError::NotWritten),
+                Err(_) => Err(SaveError::Unknown),
+            };
+        }
+        tx.commit().map_err(|_| SaveError::Unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use comgu_core::{
+        durable_run::{Event, State},
+        run_store::RunStore,
+    };
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    struct TempProfile(PathBuf);
+    impl TempProfile {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "comgu-native-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for TempProfile {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn row(id: &str, state: State) -> RunRecord {
+        RunRecord {
+            id: id.into(),
+            owner: "fixture-owner".into(),
+            state,
+            updated_at: 3,
+            lease_expires_at: 18,
+        }
+    }
+
+    #[test]
+    fn committed_order_and_state_survive_database_reopen() {
+        let root = TempProfile::new();
+        let mut db = SqliteProjection::open(&root.0, Mode::CreateNew).unwrap();
+        assert!(db.load().unwrap().is_empty());
+        let before = vec![row("b", State::Running), row("a", State::Waiting)];
+        db.save(&before).unwrap();
+        let mut store = RunStore::from_snapshot(db.load().unwrap(), db).unwrap();
+        store
+            .advance("b", "fixture-owner", Event::Cancel, 4, 12)
+            .unwrap();
+        drop(store);
+        let reader = SqliteProjection::open(&root.0, Mode::OpenExisting).unwrap();
+        let after = reader.load().unwrap();
+        assert_eq!(
+            after.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(after[0].state, State::Cancelled);
+        assert_eq!(after[0].updated_at, 4);
+        assert_eq!(after[1], before[1]);
+    }
+
+    #[test]
+    fn duplicate_or_out_of_range_replacement_does_not_destroy_last_snapshot() {
+        let root = TempProfile::new();
+        let mut db = SqliteProjection::open(&root.0, Mode::CreateNew).unwrap();
+        let record = row("old", State::Waiting);
+        db.save(std::slice::from_ref(&record)).unwrap();
+        assert_eq!(
+            db.save(&[record.clone(), record.clone()]),
+            Err(SaveError::NotWritten)
+        );
+        assert_eq!(db.load().unwrap().as_slice(), std::slice::from_ref(&record));
+        let mut large = record.clone();
+        large.updated_at = u64::MAX;
+        assert_eq!(db.save(&[large]), Err(SaveError::NotWritten));
+        assert_eq!(db.load().unwrap(), [record]);
+    }
+
+    #[test]
+    fn existing_or_unknown_data_is_never_initialized_in_place() {
+        let root = TempProfile::new();
+        let path = root.0.join(DB_NAME);
+        assert!(SqliteProjection::open(&root.0, Mode::OpenExisting).is_err());
+        assert!(!path.exists());
+        let original = b"unknown durable file; do not rewrite";
+        fs::write(&path, original).unwrap();
+        assert!(SqliteProjection::open(&root.0, Mode::CreateNew).is_err());
+        assert!(SqliteProjection::open(&root.0, Mode::OpenExisting).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_symlink_database_without_touching_its_target() {
+        let root = TempProfile::new();
+        let other = TempProfile::new();
+        let target = other.0.join("outside");
+        fs::write(&target, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&target, root.0.join(DB_NAME)).unwrap();
+        assert!(SqliteProjection::open(&root.0, Mode::CreateNew).is_err());
+        assert!(SqliteProjection::open(&root.0, Mode::OpenExisting).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+    }
+    #[test]
+    fn stale_sidecars_block_new_database_creation() {
+        let root = TempProfile::new();
+        let sidecar = root.0.join(format!("{DB_NAME}-journal"));
+        fs::write(&sidecar, b"inert").unwrap();
+        assert!(SqliteProjection::open(&root.0, Mode::CreateNew).is_err());
+        assert!(!root.0.join(DB_NAME).exists());
+        assert_eq!(fs::read(sidecar).unwrap(), b"inert");
+    }
+
+    #[test]
+    fn limits_whole_snapshot_before_deleting_last_proven_state() {
+        let root = TempProfile::new();
+        let mut db = SqliteProjection::open(&root.0, Mode::CreateNew).unwrap();
+        let original = row("original", State::Waiting);
+        db.save(std::slice::from_ref(&original)).unwrap();
+        // Each cell is valid on its own; the combined byte burden is not.
+        let oversize: Vec<_> = (0..300)
+            .map(|i| {
+                let mut record = row(&format!("{}-{i}", "x".repeat(15_500)), State::Running);
+                record.owner = "y".repeat(15_500);
+                record
+            })
+            .collect();
+        assert_eq!(db.save(&oversize), Err(SaveError::NotWritten));
+        assert_eq!(db.load().unwrap(), [original]);
+    }
+}

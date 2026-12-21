@@ -10,3 +10,9 @@
    only off Electron/Tauri UI threads and only if it has a material advantage.
 4. Tokio, database and WebView dependencies enter with a demonstrated need and
    target audit, not a blank scaffold. The first Rust crate is dependency-free.
+5. Prototype a separate SQLite projection crate (`rusqlite` 0.44.0, bundled
+   SQLite, default features off). Use only a v5-named database in a caller-approved,
+   exclusively owned profile; distinguish clean creation from existing format and
+   persist with an explicit transaction. Keep this out of packaged/runtime builds
+   until profile ownership, interruption proofs and platform packaging are verified.
+   This isolated storage does not read credentials or import the v4 database.

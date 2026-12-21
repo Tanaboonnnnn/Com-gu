@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/comgu-core"]
+members = ["crates/comgu-core", "crates/comgu-storage"]
 resolver = "3"
 
 [workspace.package]
