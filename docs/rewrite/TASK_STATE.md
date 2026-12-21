@@ -13,6 +13,9 @@
   An isolated SQLite adapter now has native Debian close/reopen and rollback
   tests with a disposable v5 database. It is not wired to any live profile or
   runtime. Windows/macOS, abrupt process loss and credential migration are NOT_RUN.
+- Profile ownership prototype: v5-only Unix lock relative to a private owned
+  directory descriptor; local contention and owned child process-loss tests
+  only. Windows, macOS, live profiles, and authenticated IPC are NOT_RUN.
 - Latest verified starting source: v4.1.7 `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`.
 - Dependencies/blockers: Linux GTK/WebKit dev packages not present locally;
   actual Windows/macOS install, Linux desktop sessions and provider tests not

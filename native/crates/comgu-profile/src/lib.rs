@@ -1,0 +1,264 @@
+#![forbid(unsafe_code)]
+//! Experimental profile lease for the unshipped native Core.
+
+use std::path::Path;
+
+#[cfg(unix)]
+const LOCK_NAME: &str = ".v5-profile.lock";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseError {
+    Busy,
+    UnsafeProfile,
+    Unavailable,
+    Unsupported,
+}
+
+/// Owns a v5-only profile admission lease. No v4 lock is opened or changed.
+///
+/// A holder must use the checked constructor, even on an unsupported target.
+/// ```compile_fail
+/// let _ = comgu_profile::ProfileLease {};
+/// ```
+#[derive(Debug)]
+pub struct ProfileLease {
+    #[cfg(unix)]
+    _directory: rustix::fd::OwnedFd,
+    #[cfg(unix)]
+    _lock: std::fs::File,
+    #[cfg(not(unix))]
+    _unsupported: std::convert::Infallible,
+}
+
+impl ProfileLease {
+    /// The path comes from an already authorized, local v5 profile selector.
+    /// This does not authorize a path supplied by an RPC caller. Opening the
+    /// last directory component and its lock are no-follow operations.
+    #[cfg(unix)]
+    pub fn try_acquire(profile: &Path) -> Result<Self, LeaseError> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat, statat};
+        use rustix::process::geteuid;
+        use std::fs::TryLockError;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = profile.as_os_str().as_bytes();
+        // Reject spellings that would make the requested profile cease to be
+        // the actual last component seen by the no-follow directory open.
+        if raw.len() < 2
+            || raw[0] != b'/'
+            || raw[1..]
+                .split(|byte| *byte == b'/')
+                .any(|part| part.is_empty() || part == b"." || part == b"..")
+        {
+            return Err(LeaseError::UnsafeProfile);
+        }
+        let directory = open(
+            profile,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| LeaseError::UnsafeProfile)?;
+        let profile_stat = fstat(&directory).map_err(|_| LeaseError::Unavailable)?;
+        let owner = geteuid().as_raw();
+        if profile_stat.st_uid != owner || profile_stat.st_mode & 0o077 != 0 {
+            return Err(LeaseError::UnsafeProfile);
+        }
+
+        // No truncation and no unconditional unlink: process loss releases the
+        // kernel lock on this inode. Removing the file could split ownership.
+        let fd = openat(
+            &directory,
+            LOCK_NAME,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| LeaseError::UnsafeProfile)?;
+        let lock_stat = fstat(&fd).map_err(|_| LeaseError::Unavailable)?;
+        if FileType::from_raw_mode(lock_stat.st_mode) != FileType::RegularFile
+            || lock_stat.st_uid != owner
+            || lock_stat.st_mode & 0o077 != 0
+            || lock_stat.st_nlink != 1
+        {
+            return Err(LeaseError::UnsafeProfile);
+        }
+        let lock = std::fs::File::from(fd);
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(LeaseError::Busy),
+            Err(TryLockError::Error(_)) => return Err(LeaseError::Unavailable),
+        }
+        let current = statat(&directory, LOCK_NAME, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LeaseError::UnsafeProfile)?;
+        if current.st_dev != lock_stat.st_dev
+            || current.st_ino != lock_stat.st_ino
+            || current.st_nlink != 1
+            || current.st_uid != owner
+            || current.st_mode & 0o077 != 0
+        {
+            return Err(LeaseError::UnsafeProfile);
+        }
+        Ok(Self {
+            _directory: directory,
+            _lock: lock,
+        })
+    }
+
+    /// No fall-through to a best-effort lock on an unqualified platform.
+    #[cfg(not(unix))]
+    pub fn try_acquire(_profile: &Path) -> Result<Self, LeaseError> {
+        Err(LeaseError::Unsupported)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Profile(PathBuf);
+    impl Profile {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "comgu-v5-profile-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn second_owner_is_denied_and_close_allows_reacquisition() {
+        let profile = Profile::new();
+        let first = ProfileLease::try_acquire(&profile.0).unwrap();
+        assert_eq!(
+            ProfileLease::try_acquire(&profile.0).unwrap_err(),
+            LeaseError::Busy
+        );
+        drop(first);
+        let second = ProfileLease::try_acquire(&profile.0).unwrap();
+        assert!(profile.0.join(LOCK_NAME).exists());
+        drop(second);
+    }
+
+    #[test]
+    fn rejects_shareable_directory_and_symlink_without_mutating_targets() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let profile = Profile::new();
+        fs::set_permissions(&profile.0, fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(
+            ProfileLease::try_acquire(&profile.0).unwrap_err(),
+            LeaseError::UnsafeProfile
+        );
+        assert!(!profile.0.join(LOCK_NAME).exists());
+        fs::set_permissions(&profile.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let other = Profile::new();
+        let target = other.0.join("inert");
+        fs::write(&target, b"unchanged").unwrap();
+        symlink(&target, profile.0.join(LOCK_NAME)).unwrap();
+        assert!(ProfileLease::try_acquire(&profile.0).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+        let directory_link = other.0.join("profile");
+        symlink(&profile.0, &directory_link).unwrap();
+        assert!(ProfileLease::try_acquire(&directory_link).is_err());
+    }
+    const FIXTURE_MARKER: &str = ".comgu-lease-fixture";
+    const FIXTURE_MARKER_CONTENT: &[u8] = b"comgu v5 subprocess fixture only";
+
+    // Ordinary test suites ignore this. Accept only a synthetic fixture name,
+    // never a caller-provided path, and check its parent-created marker.
+    #[test]
+    #[ignore = "only the subprocess parent invokes this with a synthetic fixture"]
+    fn lease_test_child() {
+        use std::io::Write;
+        let Ok(name) = std::env::var("COMGU_FIXTURE_PROFILE_NAME") else {
+            return;
+        };
+        let fields: Vec<_> = name.split('-').collect();
+        assert!(
+            fields.len() == 5
+                && fields[..3] == ["comgu", "v5", "profile"]
+                && fields[3..].iter().all(|x| !x.is_empty()
+                    && x.len() <= 20
+                    && x.bytes().all(|b| b.is_ascii_digit()))
+        );
+        let path = std::env::temp_dir().join(name);
+        let marker = path.join(FIXTURE_MARKER);
+        let meta = fs::symlink_metadata(&marker).unwrap();
+        assert!(meta.is_file() && meta.len() == FIXTURE_MARKER_CONTENT.len() as u64);
+        assert_eq!(fs::read(marker).unwrap(), FIXTURE_MARKER_CONTENT);
+        let _lease = ProfileLease::try_acquire(&path).unwrap();
+        println!("COMGU_FIXTURE_LEASE_READY");
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn kernel_releases_lease_after_owned_test_child_is_killed() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let profile = Profile::new();
+        fs::write(profile.0.join(FIXTURE_MARKER), FIXTURE_MARKER_CONTENT).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::lease_test_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("COMGU_FIXTURE_PROFILE_NAME", profile.0.file_name().unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, ready) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let saw_ready = BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("COMGU_FIXTURE_LEASE_READY"));
+            let _ = send.send(saw_ready);
+        });
+        let saw_ready = ready.recv_timeout(Duration::from_secs(4)) == Ok(true);
+        let observed = ProfileLease::try_acquire(&profile.0);
+        let kill = child.kill();
+        let status = child.wait();
+        reader.join().unwrap();
+        assert!(saw_ready, "fixture child did not prove it owned the lease");
+        assert_eq!(observed.unwrap_err(), LeaseError::Busy);
+        kill.unwrap();
+        assert!(!status.unwrap().success());
+        assert!(ProfileLease::try_acquire(&profile.0).is_ok());
+    }
+    #[test]
+    fn refuses_non_normal_profile_path_spelling() {
+        let profile = Profile::new();
+        let mut trailing = profile.0.as_os_str().to_owned();
+        trailing.push("/");
+        for candidate in [
+            PathBuf::from(trailing),
+            profile.0.join("."),
+            profile.0.join("nested/.."),
+        ] {
+            assert!(matches!(
+                ProfileLease::try_acquire(&candidate),
+                Err(LeaseError::UnsafeProfile)
+            ));
+        }
+        assert!(!profile.0.join(LOCK_NAME).exists());
+    }
+}
