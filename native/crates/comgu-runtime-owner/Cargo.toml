@@ -11,6 +11,7 @@ comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
 comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-gemini-receipt-rules = { path = "../comgu-gemini-receipts" }
 rustix = { version = "=1.1.6", features = ["process"] }
 
 [lints.rust]

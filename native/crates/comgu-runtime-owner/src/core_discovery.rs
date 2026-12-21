@@ -88,7 +88,14 @@ impl CoreDiscoveryHost {
         capacity: MailboxCapacity,
         catalog: ReadOnlyCatalog,
     ) -> Result<Self, HostError> {
-        StatusHost::start_worker(lease, capacity, Some(WorkerCatalog::new(catalog))).map(Self)
+        StatusHost::start_worker(
+            lease,
+            capacity,
+            Some(WorkerCatalog::new(catalog)),
+            #[cfg(all(test, target_os = "linux"))]
+            None,
+        )
+        .map(Self)
     }
 
     /// Access to the observing side of the very same lifecycle/mailbox.

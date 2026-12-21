@@ -1,6 +1,7 @@
 //! Only synthetic private directories. This module never unlinks a lock.
 use super::*;
 
+use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::LeaseError;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::sync::{
@@ -343,4 +344,129 @@ fn accepted_catalog_ticket_drains_with_lease_and_fresh_owner_does_not_inherit_na
     );
     host.begin_shutdown().join().unwrap();
     assert!(profile.join(".v5-profile.lock").is_file());
+}
+
+fn job_fixture_lease(profile: &std::path::Path, count: usize, epoch: u64) -> StatusHost {
+    let key = receipt::ReceiptKey {
+        scope: receipt::ScopeKey::from_bridge([1; 32]),
+        request: receipt::RequestKey::from_bridge([2; 32]),
+    };
+    let row = receipt::StoredReceipt::for_recovery(
+        key,
+        receipt::JobId::from_bytes([3; 16]),
+        receipt::Fingerprint::from_bridge([4; 32]),
+        receipt::WireState::Cancelled,
+        None,
+        receipt::Millis::new(1).unwrap(),
+        receipt::Millis::new(2).unwrap(),
+    )
+    .unwrap();
+    let registry = receipt::Recovery::prepare(
+        receipt::OwnerEpoch::new(epoch).unwrap(),
+        vec![row],
+        1,
+        receipt::Millis::new(3).unwrap(),
+        receipt::PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap()
+    .confirm(receipt::Commit::Confirmed)
+    .unwrap();
+    StatusHost::start_worker(
+        ProfileLease::try_acquire(profile).unwrap(),
+        MailboxCapacity::new(count).unwrap(),
+        None,
+        Some(registry),
+    )
+    .unwrap()
+}
+
+fn job_plan(
+    host: &StatusHost,
+    access: receipt::Access,
+    cursor: receipt::LogCursorInput,
+) -> Result<Ticket<Result<receipt::LogPagePlan, receipt::Error>>, HostError> {
+    host.try_queue(|reply| super::Request::FixtureLogPage {
+        access,
+        id: receipt::JobId::from_bytes([3; 16]),
+        cursor,
+        reply,
+    })
+}
+
+fn fixture_access(scope: u8, op: receipt::Operation) -> receipt::Access {
+    receipt::Access::new(receipt::ScopeKey::from_bridge([scope; 32]), op, true)
+}
+
+#[test]
+#[ignore = "private synthetic lease fixture; run explicitly with COMGU_RUNTIME_OWNER_FIXTURE_ROOT"]
+fn owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release() {
+    let profile = temp_profile();
+    let host = job_fixture_lease(&profile, 2, 1);
+    let wait = Duration::from_secs(3);
+    let health = host.try_health().unwrap();
+    let log = job_plan(
+        &host,
+        fixture_access(1, receipt::Operation::Logs),
+        receipt::LogCursorInput::Integer(2),
+    )
+    .unwrap();
+    assert!(matches!(host.try_health(), Err(HostError::Overloaded)));
+
+    let drainer = host.begin_shutdown();
+    worker_finished(&drainer);
+    assert!(matches!(
+        ProfileLease::try_acquire(&profile),
+        Err(LeaseError::Busy)
+    ));
+    assert_eq!(health.wait(wait).unwrap().storage, StorageState::NotOpened);
+    let planned = log.wait(wait).unwrap().unwrap();
+    assert_eq!(planned.cursor, 2);
+    assert_eq!(planned.next_cursor, 9);
+    assert!(planned.truncated);
+    assert!(!planned.logs_lost);
+    assert_eq!(
+        planned.window_slice,
+        Some(receipt::LogPageSlice {
+            offset: 0,
+            count: 2
+        })
+    );
+    drainer.join().unwrap();
+    assert!(ProfileLease::try_acquire(&profile).is_ok());
+}
+
+#[test]
+#[ignore = "private synthetic lease fixture; run explicitly with COMGU_RUNTIME_OWNER_FIXTURE_ROOT"]
+fn owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data() {
+    let profile = temp_profile();
+    let host = job_fixture_lease(&profile, 1, 1);
+    let wait = Duration::from_secs(3);
+    let invalid = receipt::LogCursorInput::Integer(-1);
+    for (scope, op, expected) in [
+        (1, receipt::Operation::Status, receipt::Error::Denied),
+        (2, receipt::Operation::Logs, receipt::Error::NotFound),
+        (1, receipt::Operation::Logs, receipt::Error::BadLogCursor),
+    ] {
+        let result = job_plan(&host, fixture_access(scope, op), invalid)
+            .unwrap()
+            .wait(wait)
+            .unwrap();
+        assert_eq!(result, Err(expected));
+    }
+    host.shutdown().unwrap();
+    let plain = leased(&profile, 1);
+    let result = job_plan(
+        &plain,
+        fixture_access(1, receipt::Operation::Logs),
+        receipt::LogCursorInput::Omitted,
+    )
+    .unwrap()
+    .wait(wait)
+    .unwrap();
+    assert_eq!(result, Err(receipt::Error::Unavailable));
+    assert_eq!(
+        plain.try_health().unwrap().wait(wait).unwrap().storage,
+        StorageState::NotOpened
+    );
+    plain.shutdown().unwrap();
 }

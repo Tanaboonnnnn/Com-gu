@@ -10,6 +10,8 @@
 
 pub mod core_discovery;
 
+#[cfg(all(test, target_os = "linux"))]
+use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
 use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
@@ -113,6 +115,13 @@ impl<T> JobReply<T> {
 enum Request {
     Health(JobReply<Health>),
     CoreDiscovery(Selection, JobReply<DiscoveryObservation>),
+    #[cfg(all(test, target_os = "linux"))]
+    FixtureLogPage {
+        access: receipt::Access,
+        id: receipt::JobId,
+        cursor: receipt::LogCursorInput,
+        reply: JobReply<Result<receipt::LogPagePlan, receipt::Error>>,
+    },
 }
 
 struct Ticket<T> {
@@ -154,13 +163,20 @@ impl StatusHost {
     /// to the only worker; callers lose ownership of the value. No path or data
     /// handle is accepted or opened after handoff.
     pub fn start(lease: ProfileLease, capacity: MailboxCapacity) -> Result<Self, HostError> {
-        Self::start_worker(lease, capacity, None)
+        Self::start_worker(
+            lease,
+            capacity,
+            None,
+            #[cfg(all(test, target_os = "linux"))]
+            None,
+        )
     }
 
     fn start_worker(
         lease: ProfileLease,
         capacity: MailboxCapacity,
         mut catalog: Option<WorkerCatalog>,
+        #[cfg(all(test, target_os = "linux"))] fixture: Option<receipt::Registry>,
     ) -> Result<Self, HostError> {
         let (sender, receiver) = mpsc::sync_channel::<Request>(capacity.0);
         let credits = Arc::new(Credits {
@@ -181,6 +197,28 @@ impl StatusHost {
                             if let Some(catalog) = catalog.as_mut() {
                                 reply.finish(catalog.observe(selection));
                             }
+                        }
+                        #[cfg(all(test, target_os = "linux"))]
+                        Request::FixtureLogPage {
+                            access,
+                            id,
+                            cursor,
+                            reply,
+                        } => {
+                            // The only supplied rows and ranges are test data. Neither the
+                            // health wire nor a shipped owner can submit this request.
+                            let result = fixture
+                                .as_ref()
+                                .ok_or(receipt::Error::Unavailable)
+                                .and_then(|registry| {
+                                    registry.plan_log_page(
+                                        access,
+                                        id,
+                                        || cursor,
+                                        |binding| binding.retained(7, 9),
+                                    )
+                                });
+                            reply.finish(result);
                         }
                     }
                 }

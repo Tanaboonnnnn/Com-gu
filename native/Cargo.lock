@@ -81,6 +81,7 @@ name = "comgu-runtime-owner"
 version = "0.1.0"
 dependencies = [
  "comgu-core-mcp-envelope",
+ "comgu-gemini-receipt-rules",
  "comgu-mcp-discovery-cache",
  "comgu-profile",
  "rustix",
