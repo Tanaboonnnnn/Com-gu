@@ -108,9 +108,14 @@ EXPANDED_MAX = 64 * 1024 * 1024
 EXPANDED_TOTAL = 384 * 1024 * 1024
 REPORT_MAX = 1024 * 1024
 
-def check(ok):
+class EvidenceRefused(InputError):
+    def __init__(self, category):
+        super().__init__("unsupported exact evidence shape")
+        self.category = category
+
+def check(ok, category=31):
     if not ok:
-        raise InputError("unsupported exact evidence shape")
+        raise EvidenceRefused(category)
 
 def regular(path, maximum):
     st = path.lstat()
@@ -136,8 +141,8 @@ def public_repo(value):
     return "https://github.com" + u.path.rstrip("/").removesuffix(".git")
 
 def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget):
-    check(0 < len(raw) <= ARCHIVE_MAX and sha256(raw).hexdigest() == expected_hash)
-    check(0 < expanded_budget)
+    check(0 < len(raw) <= ARCHIVE_MAX and sha256(raw).hexdigest() == expected_hash, 1)
+    check(0 < expanded_budget, 2)
     limits = min(EXPANDED_MAX, expanded_budget)
     stream = BoundedGzipTar(BytesIO(raw), limits)
     prefix = key.replace("@", "-", 1) + "/"
@@ -145,7 +150,7 @@ def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget
     payloads = {}
     with tarfile.open(fileobj=stream, mode="r:") as archive:
         for ordinal, member in enumerate(archive, 1):
-            check(ordinal <= 12_000 and 0 <= member.size <= EXPANDED_MAX)
+            check(ordinal <= 12_000 and 0 <= member.size <= EXPANDED_MAX, 3)
             if not member.name.startswith(prefix):
                 continue
             rel = member.name[len(prefix):]
@@ -154,11 +159,11 @@ def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget
                 keep = True
             if not keep:
                 continue
-            check(public_path(rel) and member.isfile() and rel not in found and len(found)<1400)
-            check(member.size <= 6*1024*1024)
+            check(public_path(rel) and member.isfile() and rel not in found and len(found)<1400, 3)
+            check(member.size <= 6*1024*1024, 2)
             capture = rel in {"Cargo.toml", VCS}
             if capture:
-                check(0 < member.size <= 256*1024)
+                check(0 < member.size <= 256*1024, 2)
             h = sha256()
             mem = bytearray()
             count = 0
@@ -166,15 +171,15 @@ def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget
                 for chunk in iter(lambda: source.read(STREAM_CHUNK), b""):
                     h.update(chunk)
                     count += len(chunk)
-                    check(count <= member.size)
+                    check(count <= member.size, 5)
                     if capture: mem.extend(chunk)
-            check(count == member.size)
+            check(count == member.size, 5)
             found[rel] = {"bytes":count, "sha256":h.hexdigest()}
             if capture: payloads[rel] = bytes(mem)
     stream.finish()
-    check(set(targets) <= set(found) and "Cargo.toml" in found)
+    check(set(targets) <= set(found) and "Cargo.toml" in found, 4)
     pkg = tomllib.loads(payloads["Cargo.toml"].decode("utf-8"))["package"]
-    check(pkg["name"]+"@"+pkg["version"]==key)
+    check(pkg["name"]+"@"+pkg["version"]==key, 4)
     vcs = None
     if VCS in payloads:
         try:
@@ -194,10 +199,10 @@ def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget
 def cache_root(home):
     cache = home/"registry"/"cache"
     choices = list(cache.iterdir())
-    check(len(choices)==1)
+    check(len(choices)==1, 34)
     d=choices[0]; st=d.lstat()
     check(stat.S_ISDIR(st.st_mode) and not getattr(st,"st_file_attributes",0) & 0x400
-          and re.fullmatch(r"index\.crates\.io-[a-f0-9]{16}",d.name))
+          and re.fullmatch(r"index\.crates\.io-[a-f0-9]{16}",d.name), 34)
     return d
 
 def main(args):
@@ -205,32 +210,45 @@ def main(args):
     evidence, lock, home, source, out = map(Path,args)
     graph_raw = regular(evidence, 2*1024*1024)
     lock_raw = regular(lock, 256*1024)
-    check(sha256(graph_raw).hexdigest()==GRAPH_SHA and sha256(lock_raw).hexdigest()==LOCK_SHA)
+    check(sha256(graph_raw).hexdigest()==GRAPH_SHA and sha256(lock_raw).hexdigest()==LOCK_SHA, 32)
     graph=json.loads(graph_raw)
     packages={p["package"]:p["lock_checksum"] for p in graph["packages"]}
-    check(len(packages)==218 and len(graph["conservative_hook_envelope"])==51 and EXTRA<=set(packages))
+    check(len(packages)==218 and len(graph["conservative_hook_envelope"])==51 and EXTRA<=set(packages), 33)
     locked={p["name"]+"@"+p["version"]:p.get("checksum") for p in tomllib.loads(lock_raw.decode())["package"]
             if p.get("source") in (None,"registry+https://github.com/rust-lang/crates.io-index")}
-    check(len(locked)==368 and set(packages)<=set(locked) and all(locked[k]==v for k,v in packages.items()))
+    check(len(locked)==368 and set(packages)<=set(locked) and all(locked[k]==v for k,v in packages.items()), 32)
     scopes=defaultdict(set)
     for hook in graph["conservative_hook_envelope"]:
-        check(hook["package"] in packages and public_path(hook["src"]))
+        check(hook["package"] in packages and public_path(hook["src"]), 33)
         scopes[hook["package"]].add(hook["src"])
-    check(scopes.pop(ROOT)=={"build.rs"} and sha256(regular(source/"build.rs",4096)).hexdigest()==LOCAL_BUILD)
+    check(scopes.pop(ROOT)=={"build.rs"} and sha256(regular(source/"build.rs",4096)).hexdigest()==LOCAL_BUILD, 33)
     for key in EXTRA:
         scopes[key]  # optional supporting compile code, not proof it is used
-    check(len(scopes)<=66)
-    directory=cache_root(home)
+    check(len(scopes)<=66, 33)
+    try:
+        directory=cache_root(home)
+    except OSError:
+        raise EvidenceRefused(34) from None
     consumed=expanded=0
     result=[]
-    for key in sorted(scopes):
+    for ordinal,key in enumerate(sorted(scopes),1):
         name,version = key.split("@",1)
         check(re.fullmatch(NAME,name) and re.fullmatch(NAME,version)
-              and re.fullmatch(HEX64,packages[key]))
-        raw=regular(directory/(name+"-"+version+".crate"),ARCHIVE_MAX)
+              and re.fullmatch(HEX64,packages[key]), 33)
+        try:
+            raw=regular(directory/(name+"-"+version+".crate"),ARCHIVE_MAX)
+        except (InputError,OSError):
+            raise EvidenceRefused(4096 + ordinal*16 + 1) from None
         consumed+=len(raw)
-        check(consumed<=COMPRESSED_TOTAL)
-        row, size=build_evidence(raw,key,packages[key],scopes[key],key in EXTRA,EXPANDED_TOTAL-expanded)
+        check(consumed<=COMPRESSED_TOTAL, 4096 + ordinal*16 + 2)
+        try:
+            row, size=build_evidence(raw,key,packages[key],scopes[key],key in EXTRA,EXPANDED_TOTAL-expanded)
+        except EvidenceRefused as exc:
+            raise EvidenceRefused(4096 + ordinal*16 + exc.category) from None
+        except (InputError,tarfile.TarError,zlib.error,EOFError):
+            raise EvidenceRefused(4096 + ordinal*16 + 2) from None
+        except Exception:
+            raise EvidenceRefused(4096 + ordinal*16 + 6) from None
         expanded+=size
         result.append(row)
     document={"graph_sha256":GRAPH_SHA,"lock_sha256":LOCK_SHA,"target":"x86_64-pc-windows-msvc",
@@ -238,7 +256,7 @@ def main(args):
               "review_status":"HASH_ONLY_NOT_BEHAVIOR_AUDIT","compile_and_hook_execution":"NOT_RUN",
               "packages":result}
     artifact=(json.dumps(document,sort_keys=True,separators=(",",":"),ensure_ascii=True)+"\n").encode("ascii")
-    check(len(artifact)<=REPORT_MAX)
+    check(len(artifact)<=REPORT_MAX, 35)
     out.mkdir()
     with (out/"windows-hook-provenance.json").open("xb") as target:
         target.write(artifact)
@@ -248,6 +266,7 @@ def main(args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
+    except EvidenceRefused as exc:
+        sys.exit(exc.category)
     except Exception:
-        print("Pinned public archive provenance refused.",file=sys.stderr)
-        sys.exit(1)
+        sys.exit(36)

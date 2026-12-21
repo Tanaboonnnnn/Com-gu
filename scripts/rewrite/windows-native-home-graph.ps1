@@ -217,7 +217,7 @@ try {
   if ($extraPublicSources) {
     $phase = 'public provenance collector pin'
     $publicSourceCollector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_hook_provenance.py'
-    if ((Hash-Of $publicSourceCollector) -cne '270fe1db3f8dcbb83da73d8cdddbccb8732dd53b72a29a8b55d379fa5df6fed1') { throw 'Public provenance collector not pinned.' }
+    if ((Hash-Of $publicSourceCollector) -cne '9f4e9662323a07b7878c291f658d8251c184a3e95043ec14800b469e6ed11eec') { throw 'Public provenance collector not pinned.' }
   }
 
   $phase = 'official locked catalog acquisition'
@@ -282,7 +282,34 @@ try {
     $publicArgs = $invocationFlags + @($publicSourceCollector, $graph, $publicLock, $cargoHome, $source, $publicOutput)
     $checked = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $publicArgs -TimeoutMs 60000
     if ($checked.Failure) { $phase = "public source provenance collector: $($checked.Failure)"; throw 'Public provenance launch or lifecycle failure.' }
-    if ($checked.ExitCode -ne 0) { throw 'Public provenance rejected exact archive evidence.' }
+    if ($checked.ExitCode -ne 0) {
+      $code = [int]$checked.ExitCode
+      $offset = $code - 4096
+      $ordinal = [Math]::Floor($offset / 16)
+      $category = $offset % 16
+      if ($ordinal -ge 1 -and $ordinal -le 57 -and $category -ge 1 -and $category -le 6) {
+        $phaseCategory = switch ($category) {
+          1 { 'archive file or digest' }
+          2 { 'gzip/tar parser or byte budget' }
+          3 { 'member path, type or count' }
+          4 { 'selected target or manifest' }
+          5 { 'member read length' }
+          6 { 'other archive constraint' }
+        }
+        $phase = 'public provenance registry ordinal {0}: {1}' -f $ordinal, $phaseCategory
+      } else {
+        $phase = switch ($code) {
+          31 { 'public provenance input or file bound' }
+          32 { 'public provenance graph or lock pin' }
+          33 { 'public provenance selected source identities' }
+          34 { 'public provenance official cache layout' }
+          35 { 'public provenance output bound' }
+          36 { 'public provenance other pre-scan or receipt constraint' }
+          default { 'public provenance process startup or unexpected exit' }
+        }
+      }
+      throw 'Public provenance rejected exact archive evidence.'
+    }
     $phase = 'public provenance receipt integrity'
     $publicName = 'windows-hook-provenance.json'
     $publicFile = Join-Path $publicOutput $publicName
