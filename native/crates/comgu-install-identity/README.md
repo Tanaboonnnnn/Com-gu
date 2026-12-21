@@ -55,3 +55,55 @@ run the Win32 queries or verify UAC, actual file/volume support, race handling,
 installed app/profile identity, or rollback. Those remain NOT_RUN until the
 [independent native fixture](../../../docs/rewrite/WINDOWS_INSTALL_OVER_QUALIFICATION.md)
 is qualified.
+
+## Read-only v4.1.7 lineage cross-check
+
+The [v4.1.7 NSIS configuration](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/electron-builder.yml#L87-L101)
+and the `app-builder-lib@26.15.7` archive pinned by its lockfile establish
+the input roles. In that archive, `templates/nsis/common.nsh` sets registry
+view 64 on Windows x64; `multiUser.nsh` L8–9,21–28 only obtains a custom
+destination from HKCU's `Software\<GUID>` `InstallLocation`.
+`include/installer.nsh` L103–129 writes the separate uninstall GUID record's
+DisplayVersion, **not a second InstallLocation**. The [compatibility include](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/scripts/nsis-compat.nsh)
+identifies one known competing historical uninstall record; its command is
+neither a path observation nor something v5 reads, parses, or executes.
+This check does not discover other installations.
+
+In `lineage`, a separately trusted same-account native source must bind the
+observed install-location record to the same transaction-local selected
+handles. A changed sweep, wrong record role/view, competing record, stale
+selection, or mismatched typed facts never yields consistent evidence.
+Whole-key absence is distinct from a present key with a missing/malformed
+required field or an unobservable query. An observed competitor key alone
+conflicts regardless of its values. `NoPredecessorRecorded` requires both
+whole keys verifiably absent, that competitor verifiably absent, and no
+reported current selection/payload/held observations. It does not approve
+clean installation.
+
+A separate trusted current-selection binder must independently report its
+current stamp for this observation: a coherent but old set is rejected
+when the independently collected stamp differs, and a missing observation
+cannot pass. This check does not implement or authenticate that binder or
+derive freshness from matching strings. If a stale or forged stamp is
+incorrectly supplied as current, a pure comparison cannot distinguish
+that from a legitimately matching report; the result still carries no
+authorization or action.
+
+The reference source commit and independently verified [published outer
+NSIS artifact](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7)
+digest are exact Windows x64 anchors. They are **not installed payload
+digests**. Like the pinned [v4 smoke](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/scripts/smoke-windows-update.mjs#L253-L286),
+keep reported installed application version (ASAR package metadata)
+separate from the release container. The installed `ComGu.exe` digest
+and `resources/app.asar` digest have separate types; neither is compared
+as an outer setup hash. The real reviewed payload catalog linking both per-file hashes to the
+same exact release is not present. An unavailable catalog remains unavailable;
+unit tests use invented digests only.
+
+The cross-check compares reports with each other; it does not authenticate
+their collection, read HKCU, load a manifest, hash installed data, query or
+accept OS handles, start an app, or decide on installation/rollback. The
+held-object source, authority of the real catalog, safe Windows lineage,
+read-only opening/collection and application lifecycle are separate
+unimplemented or NOT_RUN prerequisites. Matching synthetic inputs are not
+native evidence, an authorization result, or a change to release policy.

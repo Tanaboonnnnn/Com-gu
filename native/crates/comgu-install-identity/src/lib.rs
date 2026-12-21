@@ -2,6 +2,8 @@
 //! Read-only Windows install object evidence for a future trusted installer
 //! coordinator. This crate does not discover or authorize an install path.
 
+pub mod lineage;
+
 #[cfg(any(windows, test))]
 mod evidence;
 #[cfg(windows)]
