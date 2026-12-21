@@ -3,6 +3,8 @@
 //! build response bodies, implement tools, or execute a tool or a notification.
 #![forbid(unsafe_code)]
 
+pub mod read_arguments;
+
 pub const MODERN_VERSION: &str = "2026-07-28";
 pub const MODERN_VERSIONS: &[&str] = &[MODERN_VERSION];
 pub const LEGACY_VERSIONS: &[&str] = &[
