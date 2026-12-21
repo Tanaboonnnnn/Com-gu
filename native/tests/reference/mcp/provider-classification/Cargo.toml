@@ -1,0 +1,12 @@
+[package]
+name = "comgu-provider-classification"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+url = { version = "=2.5.9", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

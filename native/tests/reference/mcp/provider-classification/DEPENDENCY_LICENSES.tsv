@@ -1,0 +1,35 @@
+package	version	local_manifest_license	registry_archive_sha256
+displaydoc	0.2.7	MIT OR Apache-2.0	c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8
+form_urlencoded	1.2.3	MIT OR Apache-2.0	afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e
+icu_collections	2.1.1	Unicode-3.0	4c6b649701667bbe825c3b7e6388cb521c23d88644678e83c0c4d0a621a34b43
+icu_locale_core	2.1.1	Unicode-3.0	edba7861004dd3714265b4db54a3c390e880ab658fec5f7db895fae2046b5bb6
+icu_normalizer	2.1.1	Unicode-3.0	5f6c8828b67bf8908d82127b2054ea1b4427ff0230ee9141c54251934ab1b599
+icu_normalizer_data	2.1.1	Unicode-3.0	7aedcccd01fc5fe81e6b489c15b247b8b0690feb23304303a9e560f37efc560a
+icu_properties	2.1.2	Unicode-3.0	020bfc02fe870ec3a66d93e677ccca0562506e5872c650f893269e08615d74ec
+icu_properties_data	2.1.2	Unicode-3.0	616c294cf8d725c6afcd8f55abc17c56464ef6211f9ed59cccffe534129c77af
+icu_provider	2.1.1	Unicode-3.0	85962cf0ce02e1e0a629cc34e7ca3e373ce20dda4c4d7294bbd0bf1fdb59e614
+idna	1.1.0	MIT OR Apache-2.0	3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de
+idna_adapter	1.2.1	Apache-2.0 OR MIT	3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344
+litemap	0.8.3	Unicode-3.0	47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae
+percent-encoding	2.3.2	MIT OR Apache-2.0	9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220
+potential_utf	0.1.6	Unicode-3.0	d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661
+proc-macro2	1.0.107	MIT OR Apache-2.0	985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9
+quote	1.0.47	MIT OR Apache-2.0	1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001
+smallvec	1.16.7	MIT OR Apache-2.0	a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b
+stable_deref_trait	1.2.1	MIT OR Apache-2.0	6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596
+syn	2.0.119	MIT OR Apache-2.0	872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297
+syn	3.0.10	MIT OR Apache-2.0	4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79
+synstructure	0.13.2	MIT	728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2
+synstructure	0.14.0	MIT	901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02
+tinystr	0.8.4	Unicode-3.0	b1e27c91459209c2986af3dcf603a5a74a4368754ce37414f59acc971167f643
+unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0	a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563
+url	2.5.9	MIT OR Apache-2.0	f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a
+utf8_iter	1.0.4	Apache-2.0 OR MIT	b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be
+writeable	0.6.4	Unicode-3.0	3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc
+yoke	0.8.3	Unicode-3.0	709fe23a0424b6a435d82152b1bd3fdfb0833487d5fa90d05d42762a9891fef5
+yoke-derive	0.8.2	Unicode-3.0	de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e
+zerofrom	0.1.8	Unicode-3.0	0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272
+zerofrom-derive	0.1.8	Unicode-3.0	f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a
+zerotrie	0.2.5	Unicode-3.0	4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f
+zerovec	0.11.8	Unicode-3.0	bb0464e17806c1d976d5cba29399c7f08e516e279e2ba493f63123b5fca67dd8
+zerovec-derive	0.11.6	Unicode-3.0	34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da

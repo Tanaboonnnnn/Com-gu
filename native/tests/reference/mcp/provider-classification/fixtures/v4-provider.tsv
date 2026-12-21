@@ -1,0 +1,12 @@
+core.config	openai,cloudflared,manual
+core.dispatch	openai,cloudflared,manual
+core.type	openai,cloudflared,manual
+mounts	/comgu,/.well-known/oauth-protected-resource/comgu/mcp,/.well-known/oauth-authorization-server/comgu
+complete	mapped
+partial	conflict:partial-namespace
+private	conflict:private-443
+zrokReserved	true
+zrokNoSubpath	true
+zrokNoTailnetAlias	true
+zrokBindingPort	43829
+zrokNoReadyBeforeProof	true

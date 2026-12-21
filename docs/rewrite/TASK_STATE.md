@@ -59,3 +59,15 @@
 - Next: integrate a bounded headless status host on a disposable profile,
   keeping the profile lease and storage tied to the same proven authority.
   Native provider state, UI contracts and packaging can proceed independently.
+
+- Three hosted native diagnostic lanes at `143f51411e586c7f90d7d81446a07fd00f6ac43e`
+  passed (Ubuntu x64, Windows x64, macOS arm64). This does not execute the
+  TypeScript UI reference. Its 11 synthetic tests and pinned v4 type check
+  passed independently on Linux; real Tauri install, IPC and renderer remain
+  NOT_RUN.
+- The passive provider reference has nine passing Rust cases covering 12
+  frozen projection rows. It separates legacy OpenAI/cloudflared/manual from
+  Tailscale and zrok, and preserves explicit Stop as context. This is outside
+  the product workspace; the classifier and its URL dependency do not enter
+  the Core dependency graph. Retaining real URLs, profiles and credentials
+  after upgrade remains NOT_RUN.
