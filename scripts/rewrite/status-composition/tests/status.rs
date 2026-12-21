@@ -117,150 +117,47 @@ async fn slow_write_does_not_get_fresh_budget_after_read() {
 
 mod native_fixture {
     use super::*;
-    use rustix::fs::{self, AtFlags, FileType, Mode};
-    use rustix::io::Errno;
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use support::{Identity, SOCKET, id, same_uid};
-    use tokio::net::{UnixListener, UnixStream};
+    use tokio::net::UnixStream;
     use tokio::time::timeout;
 
-    const ACCEPT: Duration = Duration::from_secs(2);
     const CLIENT: Duration = Duration::from_secs(4);
-    struct Bound {
-        listener: UnixListener,
-        identity: Identity,
-    }
+    const EXE: &str = env!("CARGO_BIN_EXE_status-pathname-fixture");
 
-    fn stat(f: &Fixture) -> Result<rustix::fs::Stat, Errno> {
-        fs::statat(f.fd(), SOCKET, AtFlags::SYMLINK_NOFOLLOW)
-    }
-    fn is_owned_socket(s: &rustix::fs::Stat) -> bool {
-        same_uid(s) && FileType::from_raw_mode(s.st_mode) == FileType::Socket && s.st_nlink == 1
-    }
-    fn bind(f: &Fixture) -> std::io::Result<Bound> {
-        if !f.same_inode() {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        // Inherited reference binds a pathname. This is confined to a new
-        // private fixture; it is not an authorized namespace selector.
-        let socket = f.path().join(SOCKET);
-        if socket.as_os_str().as_encoded_bytes().len() >= 108 {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        match stat(f) {
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrInUse,
-                    "fixture pathname already occupied",
-                ));
+    fn run_child(case: &str, expected: &str) {
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+        let mut child = Command::new(EXE)
+            .arg(case)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
             }
-            Err(Errno::NOENT) => (),
-            Err(e) => return Err(e.into()),
+            if began.elapsed() > Duration::from_secs(7) {
+                let _ = child.kill(); // only the dedicated synthetic process just spawned
+                let _ = child.wait();
+                panic!("dedicated fixture timed out");
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        let listener = UnixListener::bind(socket).map_err(|e| {
-            std::io::Error::new(
-                e.kind(),
-                format!("AF_UNIX pathname bind errno {:?}", e.raw_os_error()),
-            )
-        })?;
-        let old = stat(f)?;
-        if !is_owned_socket(&old) {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        let created = id(old);
-        let protect = fs::chmodat(
-            f.fd(),
-            SOCKET,
-            Mode::RUSR | Mode::WUSR,
-            AtFlags::SYMLINK_NOFOLLOW,
+        let output = child.wait_with_output().unwrap();
+        let context = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(512)]);
+        assert!(
+            output.status.success(),
+            "dedicated fixture failed: {context}"
         );
-        if let Err(error) = protect {
-            drop(listener);
-            let _ = remove_owned_socket(f, created);
-            let os_error = std::io::Error::from(error);
-            return Err(std::io::Error::new(
-                os_error.kind(),
-                format!(
-                    "directory-relative no-follow socket chmod errno {:?}",
-                    os_error.raw_os_error()
-                ),
-            ));
-        }
-        let access = stat(f)?;
-        if !f.same_inode()
-            || !is_owned_socket(&access)
-            || id(access) != created
-            || access.st_mode & 0o7777 != 0o600
-        {
-            drop(listener);
-            let _ = remove_owned_socket(f, created);
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(Bound {
-            listener,
-            identity: created,
-        })
-    }
-    fn remove_owned_socket(f: &Fixture, expected: Identity) -> Result<(), Errno> {
-        let current = stat(f)?;
-        if !f.same_inode() || !is_owned_socket(&current) || id(current) != expected {
-            return Err(Errno::INVAL);
-        }
-        fs::unlinkat(f.fd(), SOCKET, AtFlags::empty())
+        assert_eq!(output.stdout, expected.as_bytes());
     }
 
-    async fn native(input: String) -> String {
-        let f = Fixture::new();
-        let h = f.host();
-        let Bound { listener, identity } = bind(&f).expect("private Unix fixture bind and chmod");
-        let address = f.path().join(SOCKET);
-        assert_eq!(stat(&f).unwrap().st_mode & 0o7777, 0o600);
-        assert!(matches!(
-            ProfileLease::try_acquire(f.path()),
-            Err(LeaseError::Busy)
-        ));
-        let challenge = Challenge::from_verified_profile(KEY).unwrap();
-        let server = async {
-            let (stream, _address) = timeout(ACCEPT, listener.accept())
-                .await
-                .expect("fixture accept deadline")
-                .expect("fixture accept");
-            drop(listener); // exactly one accept, never a daemon or repeat listener
-            assert_eq!(
-                stream.peer_cred().expect("Linux peer credentials").uid(),
-                rustix::process::geteuid().as_raw()
-            );
-            serve_once(stream, &challenge, &h).await
-        };
-        let client = async {
-            timeout(CLIENT, async {
-                let mut stream = UnixStream::connect(&address)
-                    .await
-                    .expect("fixture connect");
-                assert_eq!(
-                    stream.peer_cred().expect("fixture server uid").uid(),
-                    rustix::process::geteuid().as_raw()
-                );
-                stream.write_all(input.as_bytes()).await.unwrap();
-                let mut value = String::new();
-                stream.take(256).read_to_string(&mut value).await.unwrap();
-                value
-            })
-            .await
-            .expect("fixture client deadline")
-        };
-        let (served, response) = tokio::join!(server, client);
-        remove_owned_socket(&f, identity).expect("verified fixture socket cleanup");
-        assert!(matches!(stat(&f), Err(Errno::NOENT)));
-        assert!(matches!(
-            ProfileLease::try_acquire(f.path()),
-            Err(LeaseError::Busy)
-        ));
-        h.shutdown().unwrap(); // not reached by any privileged wire request
-        assert!(ProfileLease::try_acquire(f.path()).is_ok());
-        served.unwrap();
-        response
+    #[test]
+    fn dedicated_process_applies_private_birth_mask_after_fixture_setup() {
+        run_child("mode-check", "MODE_0600\n");
     }
 
     #[tokio::test]
@@ -294,46 +191,21 @@ mod native_fixture {
         assert!(ProfileLease::try_acquire(f.path()).is_ok());
     }
 
-    #[tokio::test]
-    #[ignore = "explicit native Linux only; disposable private fixture, no services"]
-    async fn owned_path_peer_and_exact_challenge_get_one_status_then_local_shutdown() {
-        let request = frame(KEY, "status") + &frame(KEY, "status");
-        assert_eq!(native(request).await, HELD);
+    #[test]
+    #[ignore = "explicit native Linux only; raw named bind with exact 0600 and admitted peer"]
+    fn owned_path_peer_and_exact_challenge_get_one_status_then_local_shutdown() {
+        run_child("correct", HELD);
     }
 
-    #[tokio::test]
-    #[ignore = "explicit native Linux only; no real credentials"]
-    async fn same_uid_with_wrong_fixture_challenge_is_denied() {
-        assert_eq!(native(frame(WRONG, "status")).await, DENIED);
+    #[test]
+    #[ignore = "explicit native Linux only; exact fixture challenge negative case"]
+    fn same_uid_with_wrong_fixture_challenge_is_denied() {
+        run_child("wrong", DENIED);
     }
 
-    #[tokio::test]
-    #[ignore = "explicit native Linux only; no stale endpoint is deleted"]
-    async fn bind_does_not_remove_occupied_fixture_path() {
-        let f = Fixture::new();
-        let h = f.host();
-        let address = f.path().join(SOCKET);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&address)
-            .unwrap();
-        file.write_all(b"inert fixture sentinel").unwrap();
-        let before = id(stat(&f).unwrap());
-        let Err(error) = bind(&f) else {
-            panic!("fixture path must not be replaced");
-        };
-        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
-        assert_eq!(error.to_string(), "fixture pathname already occupied");
-        let after = stat(&f).unwrap();
-        assert_eq!(id(after), before);
-        assert_eq!(
-            FileType::from_raw_mode(after.st_mode),
-            FileType::RegularFile
-        );
-        assert_eq!(std::fs::read(&address).unwrap(), b"inert fixture sentinel");
-        fs::unlinkat(f.fd(), SOCKET, AtFlags::empty()).unwrap(); // only the sentinel created above
-        h.shutdown().unwrap();
+    #[test]
+    #[ignore = "explicit scope; existing node is never chmodded or deleted by bind"]
+    fn bind_does_not_remove_occupied_fixture_path() {
+        run_child("occupied", "OCCUPIED_UNCHANGED\n");
     }
 }

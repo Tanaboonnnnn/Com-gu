@@ -12,7 +12,6 @@ use std::{
 pub const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const WRONG: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const NAME: &str = ".v5-profile.lock";
-pub const SOCKET: &str = "s.sock";
 const PARENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture-cases");
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -41,7 +40,7 @@ fn private_regular(st: &Stat) -> bool {
 
 pub struct Fixture {
     parent: OwnedFd,
-    directory: OwnedFd,
+    pub(super) directory: OwnedFd,
     name: String,
     path: PathBuf,
     identity: Identity,
@@ -72,9 +71,6 @@ impl Fixture {
             identity: id(s),
             lock: Cell::new(None),
         }
-    }
-    pub fn fd(&self) -> &OwnedFd {
-        &self.directory
     }
     pub fn path(&self) -> &Path {
         &self.path
