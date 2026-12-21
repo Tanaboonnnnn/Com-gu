@@ -1,0 +1,19 @@
+[package]
+name = "comgu-status-composition"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+[workspace]
+default-members = ["."]
+resolver = "3"
+[dependencies]
+comgu-local-control = { path = "../../../native/crates/comgu-local-control" }
+comgu-status-host-candidate = { path = "../../../native/tests/reference/local-control/status-host" }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util","time"] }
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-profile = { path = "../../../native/crates/comgu-profile" }
+rustix = { version = "=1.1.6", features = ["fs","process"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["net","rt","macros","test-util"] }
+[lints.rust]
+unsafe_code = "forbid"
