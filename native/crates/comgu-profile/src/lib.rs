@@ -3,6 +3,9 @@
 
 use std::path::Path;
 
+mod native_state;
+pub use native_state::{NativeStateDir, NativeStateDirError};
+
 #[cfg(unix)]
 const LOCK_NAME: &str = ".v5-profile.lock";
 
