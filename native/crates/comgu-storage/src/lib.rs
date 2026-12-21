@@ -446,4 +446,101 @@ mod tests {
         let aliased_profile = alias.join(profile.0.file_name().unwrap());
         assert!(SqliteProjection::open(&aliased_profile, Mode::OpenExisting).is_err());
     }
+    #[cfg(target_os = "linux")]
+    const CRASH_MARKER: &str = ".comgu-storage-crash-fixture";
+    #[cfg(target_os = "linux")]
+    const CRASH_MARKER_BYTES: &[u8] = b"synthetic v5 rollback fixture";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "invoked only as an owned subprocess by the synthetic journal test"]
+    fn crash_fixture_child() {
+        use std::io::Write;
+        let Ok(name) = std::env::var("COMGU_STORAGE_FIXTURE_NAME") else {
+            return;
+        };
+        let fields: Vec<_> = name.split('-').collect();
+        assert!(
+            fields.len() == 5
+                && fields[..3] == ["comgu", "native", "test"]
+                && fields[3..].iter().all(|x| !x.is_empty()
+                    && x.len() <= 20
+                    && x.bytes().all(|b| b.is_ascii_digit()))
+        );
+        let root = std::env::temp_dir().canonicalize().unwrap().join(name);
+        let marker = root.join(CRASH_MARKER);
+        let meta = fs::symlink_metadata(&marker).unwrap();
+        assert!(meta.is_file() && meta.len() == CRASH_MARKER_BYTES.len() as u64);
+        assert_eq!(fs::read(marker).unwrap(), CRASH_MARKER_BYTES);
+
+        let mut db = SqliteProjection::open(&root, Mode::OpenExisting).unwrap();
+        // Spread writes over several pages while retaining the live transaction.
+        db.connection.pragma_update(None, "cache_size", 4).unwrap();
+        let tx = db
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute("DELETE FROM run_projection", []).unwrap();
+        let owner = "fixture-owner-".repeat(400);
+        for n in 0..32 {
+            tx.execute(
+                "INSERT INTO run_projection
+                 (id, owner, position, state, updated_at, lease_expires_at) VALUES (?1, ?2, ?3, 0, 1, 20)",
+                params![format!("uncommitted-{n}"), owner, n],
+            ).unwrap();
+        }
+        let journal = root.join(format!("{DB_NAME}-journal"));
+        assert!(fs::symlink_metadata(journal).unwrap().len() > 512);
+        println!("COMGU_FIXTURE_UNCOMMITTED_JOURNAL");
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+        // If the parent did not stop this process the fallback is still rollback.
+        tx.rollback().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abrupt_process_loss_restores_last_committed_snapshot() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+
+        let root = TempProfile::new();
+        fs::write(root.0.join(CRASH_MARKER), CRASH_MARKER_BYTES).unwrap();
+        let before = row("committed", State::Waiting);
+        let mut db = SqliteProjection::open(&root.0, Mode::CreateNew).unwrap();
+        db.save(std::slice::from_ref(&before)).unwrap();
+        drop(db);
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::crash_fixture_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("COMGU_STORAGE_FIXTURE_NAME", root.0.file_name().unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, ready) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let staged = BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("COMGU_FIXTURE_UNCOMMITTED_JOURNAL"));
+            let _ = send.send(staged);
+        });
+        let staged = ready.recv_timeout(Duration::from_secs(4)) == Ok(true);
+        let kill = child.kill();
+        let exit = child.wait();
+        reader.join().unwrap();
+        assert!(staged, "test child did not prove uncommitted journal state");
+        kill.unwrap();
+        assert!(!exit.unwrap().success());
+
+        let reopened = SqliteProjection::open(&root.0, Mode::OpenExisting).unwrap();
+        assert_eq!(reopened.load().unwrap(), [before]);
+    }
 }
