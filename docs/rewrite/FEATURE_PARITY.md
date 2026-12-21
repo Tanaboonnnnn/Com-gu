@@ -13,7 +13,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | ZROK2 | Gemini setup/zrok shared routing | Retain owner reservation, token proof and persisted Stop/resume intent | NOT_RUN |
 | FILES | src/main/sandbox.ts, src/main/codex/* | Virtual/native path parity, confinement and write-time recheck | Linux approved-FD raw read prototype with bounded buffering; v4 virtual aliases, live scope, truncation and other OS NOT_RUN |
 | PTY+SCOPE | src/main/run/command-sandbox.ts, src/main/codex/unified-exec.ts | Owner-bound streams, cancellation and fail-closed OS confinement | NOT_RUN; PTY alone is not confinement |
-| LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Projection/transaction tests and eight separate Linux snapshot interruption fixture cases passed; production storage and runtime NOT_RUN |
+| LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Projection/transaction tests, eight separate Linux snapshot interruption cases, and v5-only SQLite recovery handoff fixtures; production storage and runtime NOT_RUN |
 | GEMINI-JOB | extras/gemini-preview job registry | Persistent receipt, scope, ID, dedupe, exit and recovery without replay | 25 receipt rules tests passed on the model; durable store, actual native runner and restart recovery NOT_RUN; distinct from logical runs |
 | ACTIVITY | src/main/device-activity.ts and its tests | Preserve redaction, exit evidence, retention and run ownership | NOT_RUN |
 | DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | Pure lazy CUA model and upstream source review; independent Tauri fixture lock metadata only. Driver, live GUI and app wiring NOT_RUN |
@@ -23,3 +23,16 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 
 Pinned `runtime/profile.ts` disables legacy browser/session/Goal/agent features in
 shipped profiles; dormant source or old AGENTS prose is not a shipped promise.
+
+The v5 recovery handoff applies to an already-authorized, opened existing
+SQLite projection only. It loads and, if needed, commits lease expiry to
+the same connection before returning the store. As in the
+[v4.1.7 recovery reference][v4-run-recovery], expired Running, Waiting and
+already suspended rows persist as suspended; reconciliation and terminal
+rows stay unchanged. The handoff dispatches or retries nothing. SQLite
+open can itself recover a hot journal; this is not profile discovery or a
+read-only database opener. The disposable tests cover committed recovery and
+an ordinary write refusal, not a product startup path, installed migration,
+or proof that a recorded job is alive.
+
+[v4-run-recovery]: https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/run/durable-run.ts#L235-L256

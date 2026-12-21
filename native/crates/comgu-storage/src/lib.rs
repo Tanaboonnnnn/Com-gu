@@ -6,7 +6,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use comgu_core::durable_run::State;
-use comgu_core::run_store::{MAX_PERSISTED_IDENTITY_BYTES, RunRecord, SaveError, SnapshotSink};
+use comgu_core::run_store::{
+    Error as RunStoreError, MAX_PERSISTED_IDENTITY_BYTES, RunRecord, RunStore, SaveError,
+    SnapshotSink,
+};
 use rusqlite::{
     Connection, OpenFlags, TransactionBehavior, limits::Limit, params, types::ValueRef,
 };
@@ -30,8 +33,16 @@ pub enum StorageError {
     WrongFormat,
 }
 
+#[derive(Debug)]
+pub enum RecoveryError {
+    NotExisting,
+    Snapshot(StorageError),
+    Store(RunStoreError),
+}
+
 pub struct SqliteProjection {
     connection: Connection,
+    mode: Mode,
 }
 
 impl SqliteProjection {
@@ -132,7 +143,28 @@ impl SqliteProjection {
                 .map_err(|_| StorageError::Unavailable)?;
             tx.commit().map_err(|_| StorageError::Unavailable)?;
         }
-        Ok(Self { connection })
+        Ok(Self { connection, mode })
+    }
+
+    /// Consume an already opened existing v5 projection under the caller's
+    /// still-held exclusive owner authorization. This performs no new profile
+    /// or path selection. The earlier `open` is not read-only discovery; it
+    /// may have performed SQLite journal recovery.
+    ///
+    /// Read from and recover into the same connection. No store is returned
+    /// until any due lease projection has been saved. A reported unknown
+    /// save is not evidence of rollback; never automatically retry it.
+    /// This does not observe a live process, dispatch work, or replay effects.
+    pub fn recover_existing(self, recover_at: u64) -> Result<RunStore<Self>, RecoveryError> {
+        if self.mode != Mode::OpenExisting {
+            return Err(RecoveryError::NotExisting);
+        }
+        let records = self.load().map_err(RecoveryError::Snapshot)?;
+        let mut store = RunStore::from_snapshot(records, self).map_err(RecoveryError::Store)?;
+        store
+            .recover_leases(recover_at)
+            .map_err(RecoveryError::Store)?;
+        Ok(store)
     }
 
     pub fn load(&self) -> Result<Vec<RunRecord>, StorageError> {
@@ -285,10 +317,7 @@ impl SnapshotSink for SqliteProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use comgu_core::{
-        durable_run::{Event, State},
-        run_store::{HistoricalRunStatus, RunStore},
-    };
+    use comgu_core::{durable_run::Event, run_store::HistoricalRunStatus};
     use std::{
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
@@ -339,6 +368,111 @@ mod tests {
             updated_at: 3,
             lease_expires_at: 18,
         }
+    }
+
+    #[test]
+    fn handoff_commits_existing_expired_leases_before_returning_a_store() {
+        let scratch = TempProfile::new();
+        let mut create = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let mut future = row("future", State::Running);
+        future.lease_expires_at = 19;
+        let before = [
+            row("expired", State::Running),
+            row("waiting", State::Waiting),
+            row("already-suspended", State::Suspended),
+            row("unproven-mutation", State::NeedsReconciliation),
+            row("terminal", State::Completed),
+            row("cancelled", State::Cancelled),
+            future,
+        ];
+        create.save(&before).unwrap();
+        drop(create);
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let recovered = existing.recover_existing(18).unwrap();
+        for name in ["expired", "waiting", "already-suspended"] {
+            assert_eq!(
+                recovered.observe_historical_status(name, "fixture-owner"),
+                Ok(Some(HistoricalRunStatus::RecordedSuspended))
+            );
+            assert_eq!(recovered.observe(name).unwrap().unwrap().updated_at, 18);
+        }
+        assert_eq!(
+            recovered.observe_historical_status("unproven-mutation", "fixture-owner"),
+            Ok(Some(HistoricalRunStatus::RecordedNeedsReconciliation))
+        );
+        assert_eq!(
+            recovered.observe_historical_status("future", "fixture-owner"),
+            Ok(Some(HistoricalRunStatus::ActiveUnverified))
+        );
+        drop(recovered);
+
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let mut expected = before;
+        for row in &mut expected[..3] {
+            row.state = State::Suspended;
+            row.updated_at = 18;
+        }
+        assert_eq!(check.load().unwrap(), expected);
+    }
+
+    #[test]
+    fn recovery_write_refusal_returns_no_store_and_leaves_committed_snapshot_unchanged() {
+        let scratch = TempProfile::new();
+        let mut create = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let before = row("expired", State::Running);
+        create.save(std::slice::from_ref(&before)).unwrap();
+        drop(create);
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        // Benign per-connection write refusal on the private synthetic database.
+        existing
+            .connection
+            .pragma_update(None, "query_only", true)
+            .unwrap();
+        assert!(matches!(
+            existing.recover_existing(18),
+            Err(RecoveryError::Store(RunStoreError::Save(
+                SaveError::NotWritten
+            )))
+        ));
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(check.load().unwrap(), [before]);
+    }
+
+    #[test]
+    fn existing_snapshot_without_due_leases_does_not_need_a_recovery_write() {
+        let scratch = TempProfile::new();
+        let mut create = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let mut unproven = row("unproven-mutation", State::NeedsReconciliation);
+        unproven.lease_expires_at = 10;
+        let before = [row("not-yet-due", State::Waiting), unproven];
+        create.save(&before).unwrap();
+        drop(create);
+
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        existing
+            .connection
+            .pragma_update(None, "query_only", true)
+            .unwrap();
+        let recovered = existing.recover_existing(17).unwrap();
+        for row in &before {
+            assert_eq!(recovered.observe(&row.id).unwrap(), Some(row));
+        }
+    }
+
+    #[test]
+    fn recovery_handoff_does_not_admit_create_new_mode() {
+        let scratch = TempProfile::new();
+        let mut create = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let before = row("not-open-existing", State::Waiting);
+        create.save(std::slice::from_ref(&before)).unwrap();
+        assert!(matches!(
+            create.recover_existing(18),
+            Err(RecoveryError::NotExisting)
+        ));
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(check.load().unwrap(), [before]);
     }
 
     #[test]
