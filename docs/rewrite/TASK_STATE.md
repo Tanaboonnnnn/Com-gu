@@ -20,6 +20,11 @@
   and pure Core MCP negotiation. Verified synthetic config cases and exact
   v4.1.7 fixture-backed selected protocol outcomes; not actual import, a v5
   connector, a permission check, or a running server.
+- Added a pure Core/Desktop endpoint-admission predicate (no binding or
+  real auth secret I/O) against the pinned scope contract, and a Linux
+  synthetic SQLite abrupt-child-loss test with real pre-commit journal and
+  previous committed record observed on reopen. These do not establish
+  full IPC authentication, old-profile migration or power-cut durability.
 - Latest verified starting source: v4.1.7 `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`.
 - Dependencies/blockers: Linux GTK/WebKit dev packages not present locally;
   actual Windows/macOS install, Linux desktop sessions and provider tests not
