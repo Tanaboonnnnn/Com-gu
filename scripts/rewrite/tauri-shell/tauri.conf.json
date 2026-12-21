@@ -1,0 +1,23 @@
+{
+  "productName": "ComGu Tauri Shell Proof",
+  "version": "0.1.0",
+  "identifier": "dev.comgu.shell-proof",
+  "build": {
+    "frontendDist": "assets"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "capabilities": [],
+      "assetProtocol": { "enable": false, "scope": [] },
+      "csp": "default-src 'none'; connect-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "resources": [],
+    "externalBin": [],
+    "icon": ["icons/icon.png"]
+  }
+}

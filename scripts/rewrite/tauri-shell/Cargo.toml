@@ -1,0 +1,22 @@
+[package]
+name = "comgu-tauri-shell-proof"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+tauri = { version = "=2.13.1", default-features = false, features = ["wry", "custom-protocol", "x11"] }
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", default-features = false, features = ["config-json"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1
+incremental = false

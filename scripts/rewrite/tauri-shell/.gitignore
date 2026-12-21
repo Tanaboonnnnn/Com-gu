@@ -1,0 +1,5 @@
+/.cargo-local/
+/target/
+/proof-output/
+
+/icons/icon.png
