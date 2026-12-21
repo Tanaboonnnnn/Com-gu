@@ -191,7 +191,12 @@ def release(payload, signing_time):
     seen = set()
     found = {}
     for l in hashes[1:]:
-        m=re.fullmatch(r"([a-f0-9]{64}) +([0-9]{1,13}) +([A-Za-z0-9_+~./-]{1,512})",l)
+        # Permit only the documented Ubuntu @2 DEP-11 icon names.
+        # Row paths are never followed; only the exact WANTED indexes are reported.
+        m=re.fullmatch(r"([a-f0-9]{64}) +([0-9]{1,13}) +"
+                       r"([A-Za-z0-9_+~./-]{1,512}|"
+                       r"(?:main|universe|multiverse)/dep11/"
+                       r"icons-(?:48x48|64x64|128x128)@2\.tar(?:\.gz)?)",l)
         need(m is not None,"INDEX_RECORD")
         digest,n,key=m.groups()
         need(key not in seen and ".." not in key.split("/") and not key.startswith("/"),"DUPLICATE_OR_INVALID_INDEX")
