@@ -37,6 +37,30 @@ which signals the environment's browser resources and data folder are released.
 An owned-cleanup design must separately prove it targets only the exact
 application-created data, never an arbitrary path or an active browser.
 
+## Early runtime availability check (source-only)
+
+Before the existing cache allocator, Native Home keeps the managed-override
+check first, then calls the pinned Tauri/Wry version query only as a
+success/failure hint. ComGu adds no download or network code and does not
+open a ComGu or browser profile. The raw version/channel or error is not logged.
+A failed query returns a fixed error before creating the new Home cache.
+The approved allocation and window-creation behavior remain unchanged
+when the query succeeds.
+
+[Tauri 2.13.1 re-exports the version check](https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri/src/lib.rs#L209-L211).
+The [pinned Wry implementation](https://github.com/tauri-apps/wry/blob/77a538dbd176c31ea3f354ff0c80d1b698862106/src/webview2/mod.rs#L2067-L2071)
+uses the default system WebView2 query. [Microsoft documents](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl?view=webview2-1.0.4129.50#getavailablecorewebview2browserversionstring)
+that it can return a preview channel and can be influenced by overrides.
+The app-owned check does not certify a specific channel, version, architecture,
+or successful launch. It adds one query on the allowed path because
+[Tauri Runtime Wry's cached availability](https://github.com/tauri-apps/tauri/blob/tauri-runtime-wry-v2.14.0/crates/tauri-runtime-wry/src/lib.rs#L3079-L3091)
+is internal and its window-creation refusal follows the app setup. If
+availability changes later, actual WebView construction still has its
+existing failure path. This does not add a cache cleanup guarantee.
+Portable tests exercise only ordered stub results and an inert temporary
+directory. Current Native Home Windows compilation, live runtime, cache
+lifecycle and normal-user smoke remain NOT_RUN for this source slice.
+
 ## Minimum next smoke
 
 Use an independently approved disposable Windows x64 machine with a fresh,

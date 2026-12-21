@@ -50,7 +50,14 @@ pub struct PrivateWebCache {
 
 impl PrivateWebCache {
     pub fn create(os_cache_base: &Path) -> io::Result<Self> {
-        require(no_webview_overrides())?;
+        crate::origin::after_webview_prerequisites(
+            no_webview_overrides,
+            || tauri::webview_version().is_ok(),
+            || Self::create_after_prerequisites(os_cache_base),
+        )
+    }
+
+    fn create_after_prerequisites(os_cache_base: &Path) -> io::Result<Self> {
         // Use the OS-known LocalAppData result only; do not take TEMP or a caller path.
         // No existing application directory is opened. Only a new subdirectory of
         // the standard cache/Temp base acts as this WebView instance's data root.
