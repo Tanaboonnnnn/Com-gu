@@ -192,7 +192,7 @@ header {
   display: block;
   font-size: 11px;
   font-weight: 400;
-  color: var(--faint);
+  color: var(--soft);
   font-family: var(--mono);
 }
 
@@ -409,6 +409,22 @@ main {
   min-height: 0;
 }
 
+/* Narrow Native Home windows keep full copy in a scrolling single column. */
+@media (max-width: 640px) {
+  .home-preview {
+    align-content: start;
+    overflow-y: auto;
+  }
+
+  .home-preview .top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-preview .card {
+    grid-template-rows: auto auto;
+  }
+}
+
 /* ------------------------------------------------------------------- cards */
 
 .card {
@@ -432,7 +448,7 @@ main {
   font-weight: 600;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: var(--faint);
+  color: var(--soft);
 }
 
 /* Everything after the title lives in one right-aligned cluster.
@@ -501,7 +517,7 @@ main {
 .empty {
   padding: 4px 14px 14px;
   font-size: 12px;
-  color: var(--faint);
+  color: var(--soft);
 }
 
 /* -------------------------------------------------------------- quiet button */
