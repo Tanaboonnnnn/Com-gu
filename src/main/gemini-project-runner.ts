@@ -31,7 +31,9 @@ async function checkProject(root:string) {
   if(!(await fs.lstat(manifest)).isFile() || await fs.realpath(manifest)!==manifest)deny();
 }
 function systemPath(value:string|undefined) {
-  if(!value||!/^[A-Za-z]:\\/.test(value)||/[";\r\n]/.test(value)||path.win32.normalize(value)!==value)deny();
+  if(!value||!/^[A-Za-z]:\\/.test(value)||/[";\u0000-\u001f]/.test(value)||path.win32.normalize(value)!==value){
+    throw new Error('PROJECT_TASK_WINDOWS_BOOTSTRAP_UNAVAILABLE');
+  }
   return value as string;
 }
 function fixedCommand(task:GeminiProjectTask) {
@@ -40,12 +42,16 @@ function fixedCommand(task:GeminiProjectTask) {
   // request. No shell startup/profile, execution policy override, or host PATH.
   const windows=systemPath(process.env.SystemRoot);
   const programs=systemPath(process.env.ProgramFiles);
+  // CreateProcessW needs the OS's actual AppContainer profile location when
+  // MXC is supplied an explicit environment (otherwise Win32 error 203).
+  // This is a path string, not a granted path: filesystem scope stays [root].
+  const localAppData=systemPath(process.env.LOCALAPPDATA);
   const system32=path.win32.join(windows,'System32');
   const powershell=path.win32.join(system32,'WindowsPowerShell','v1.0','powershell.exe');
   const cmd=path.win32.join(system32,'cmd.exe');
   const runtimeSource=path.win32.join(programs,'nodejs');
   const env:NodeJS.ProcessEnv={
-    SystemRoot:windows, WINDIR:windows, SystemDrive:path.win32.parse(windows).root.slice(0,2),
+    SystemRoot:windows, WINDIR:windows, SystemDrive:path.win32.parse(windows).root.slice(0,2), LOCALAPPDATA:localAppData,
     ComSpec:cmd, Path:[runtimeSource,system32,windows].join(';'), PATHEXT:'.COM;.EXE;.BAT;.CMD',
     CI:'1', NPM_CONFIG_USERCONFIG:'NUL', NPM_CONFIG_UPDATE_NOTIFIER:'false'
   };

@@ -50,9 +50,11 @@ it('links a real shell start to a later nonzero exit even when no client polls t
   const last = events().at(-1)?.id ?? 0;
   await fs.writeFile(path.join(dir, 'wait.cjs'), `
     const fs = require('node:fs');
+    fs.writeFileSync('ready.txt', 'fixture-ready');
     const poll = setInterval(() => {
       if (fs.existsSync('release.txt')) {
         clearInterval(poll);
+        fs.writeFileSync('released.txt', 'fixture-released');
         process.stdout.write('testOutputNotForActivity');
         process.exitCode = 4;
       }
@@ -61,7 +63,12 @@ it('links a real shell start to a later nonzero exit even when no client polls t
   `);
   try {
     const reply = await call('exec_command', {
-      cmd: 'node wait.cjs testArgNotForActivity', workdir: '/workspace', login: false, yield_time_ms: 250
+      cmd: 'node wait.cjs testArgNotForActivity', workdir: '/workspace', login: false, yield_time_ms: 250,
+      // PowerShell -Command maps a final native failure to 1 without an explicit exit.
+      // This test is about the shell exit receipt, so use a shell that preserves 4.
+      ...(process.platform === 'win32' ? {
+        shell: path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+      } : {})
     });
     expect(typeof reply.structuredContent.session_id).toBe('number');
     expect(formatLogForClipboard()).not.toContain(' -> ' + reply.structuredContent.session_id);
@@ -74,10 +81,12 @@ it('links a real shell start to a later nonzero exit even when no client polls t
     for (let i = 0; i < 501; i++) logInfo('fixture system noise ' + i);
     expect(JSON.parse(formatLogAsJson('device'))).toMatchObject([{ deviceAction: { id: started.id, phase: 'running' } }]);
     expect(formatLogForClipboard('device')).not.toContain('system noise');
+    await vi.waitFor(async () => expect(await fs.readFile(path.join(dir, 'ready.txt'), 'utf8')).toBe('fixture-ready'));
     await fs.writeFile(path.join(dir, 'release.txt'), '');
     await vi.waitFor(() => expect(afterEvent(last)).toMatchObject([
       { id: started.id, phase: 'exited', exitCode: 4, startedAt: started.startedAt, elapsedMs: expect.any(Number) }
     ]), { timeout: 6000 });
+    expect(await fs.readFile(path.join(dir, 'released.txt'), 'utf8')).toBe('fixture-released');
     for (const rendered of [JSON.stringify(getLog()), formatLogAsJson(), formatLogForClipboard()])
       for (const privateValue of ['testOutputNotForActivity', 'testArgNotForActivity', 'wfr_not_an_agent_identity',
         reply.structuredContent.terminal_handle ?? 'fixture_no_handle'])

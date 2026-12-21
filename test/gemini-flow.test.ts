@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,27 @@ import { lastRequestAt, startMcpServer } from '../src/main/mcp/server.js';
 import { startDesktopCandidate } from '../extras/gemini-preview/desktop-runtime.mjs';
 // @ts-expect-error Standalone JavaScript MCP client.
 import { createLocalSession } from '../extras/gemini-preview/local-session.mjs';
+
+// Keep the production Windows setup, authorization, tools and gateway. Only
+// the local dialog and native GUI effects are replaced to exercise safe denial.
+const windows = vi.hoisted(() => {
+  const screen = { x: 0, y: 0, width: 160, height: 120 };
+  return {
+    confirm: vi.fn(async () => ({ response: 0 })),
+    observe: vi.fn(async (request: { kind: string }) => {
+      if (request.kind !== 'active') throw new Error('No pixel capture is allowed in this fixture');
+      return { kind: 'active', screen, window: {
+        id: 41, identity: '47:638090000000000000:28', title: 'Fixture editor',
+        process: 'fixture-editor', state: 'foreground', ...screen
+      } };
+    }),
+    act: vi.fn(async () => { throw new Error('No native input is allowed in this fixture'); })
+  };
+});
+vi.mock('electron', () => ({ dialog: { showMessageBox: windows.confirm } }));
+vi.mock('../src/main/desktop/windows.js', () => ({ windowsDesktopDriver: () => ({
+  observe: windows.observe, act: windows.act
+}) }));
 
 // Only the fixture transport varies by host. Exercise the real Windows starter on
 // Windows; elsewhere inject the same scoped Core and gateway, not a platform override.
@@ -49,6 +70,10 @@ async function loopbackPort() {
 const issuer = 'https://machine.tailnet.ts.net:8443';
 const redirect = 'https://oauth-redirect.googleusercontent.com/r/comgu-local-flow';
 const toolNames = (tools: { name: string }[]) => tools.map(tool => tool.name);
+const windowsTools = process.platform === 'win32' ? ['observe', 'computer'] : [];
+const windowsJobTools = process.platform === 'win32' ? ['run_project_task', 'job_status', 'job_logs', 'cancel_job'] : [];
+const projectCall = { name: 'run_project_task', arguments: { task: 'test', request_id: 'flow-fixture-test' } };
+const noJobJournal = async (dir: string) => expect((await readdir(dir)).some(name => name.includes('.jobs.sqlite'))).toBe(false);
 
 // Neither the issuer nor the callback is contacted. Read the consent form and
 // complete the PKCE round trip exclusively against the local test listener.
@@ -125,16 +150,35 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     expect(pairing.workspaceLabel).toBe(root.name);
     const base = 'http://127.0.0.1:' + port;
     const token = await consent(base, pairing);
-    const list = async () => {
+    const rpc = async (method: string, params: object = {}) => {
       const response = await fetch(base + '/mcp', {
-        method: 'POST', redirect: 'error',
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
       });
       expect(response.status).toBe(200);
-      return toolNames((await response.json()).result.tools);
+      return response.json();
     };
-    expect(await list()).toEqual(['read', 'find', 'files_patch_v1']);
+    const list = async () => toolNames((await rpc('tools/list')).result.tools);
+    const workspaceTools = ['read', 'find', 'files_patch_v1'];
+    const enabledTools = [...workspaceTools, ...windowsTools, ...windowsJobTools];
+    expect(await list()).toEqual(enabledTools);
+    await noJobJournal(dir);
+    expect(windows.observe).not.toHaveBeenCalled();
+    expect(windows.confirm).not.toHaveBeenCalled();
+    if (process.platform === 'win32') {
+      const deniedInput = await rpc('tools/call', { name: 'computer', arguments: {
+        frameId: '00000000-0000-4000-8000-000000000001', actions: [{ type: 'click', x: 3, y: 2 }]
+      } });
+      expect(deniedInput.result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/LOCAL_GRANT_REQUIRED/) }] });
+      expect(windows.observe).not.toHaveBeenCalled();
+      const deniedCapture = await rpc('tools/call', { name: 'observe', arguments: {} });
+      expect(deniedCapture.result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/LOCAL_GRANT_REQUIRED/) }] });
+      // Looking up the title for the local prompt is not capturing the desktop.
+      expect(windows.observe).toHaveBeenCalledExactlyOnceWith({ kind: 'active', withIdentity: true });
+      expect(windows.confirm).toHaveBeenCalledTimes(1);
+      expect(windows.act).not.toHaveBeenCalled();
+    }
     await setup.close();
     setup = await loadGeminiSetup(dir, approve, start);
     if (!setup) throw new Error('Setup unavailable after restart');
@@ -142,7 +186,12 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     expect(approve).toHaveBeenCalledTimes(3);
     expect(resumed.reused).toBe(true);
     expect(Object.keys(resumed).sort()).toEqual(['mcpUrl', 'reused', 'workspaceLabel']);
-    expect(await list()).toEqual(['read', 'find', 'files_patch_v1']);
+    expect(await list()).toEqual(enabledTools);
+    await saveConfig({ ...config, capabilities: { ...config.capabilities, command: false, screen: false, control: false } });
+    expect(await list()).toEqual(workspaceTools);
+    expect(await rpc('tools/call', projectCall)).toMatchObject({ error: { code: -32602 } });
+    await noJobJournal(dir);
+    expect(await readFile(path.join(root.path, 'note.txt'), 'utf8')).toBe('test workspace');
     await saveConfig({ ...config, roots: [{ ...root, enabled: false }] });
     expect(await list()).toEqual([]);
     await saveConfig(config);
@@ -215,7 +264,11 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false });
       tokenA = await consent(first.base, pair, a.issuer);
       const listed = await (await first.rpc(tokenA, 'tools/list')).json();
-      expect(toolNames(listed.result.tools)).toEqual(['read', 'find']);
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', ...windowsTools]);
+      const deniedJob = await first.rpc(tokenA, 'tools/call', projectCall);
+      expect(deniedJob.status).toBe(200);
+      expect(await deniedJob.json()).toMatchObject({ error: { code: -32602 } });
+      await noJobJournal(a.profileDirectory);
       expect(await first.status?.()).toEqual({ paired: true, readSucceeded: false });
       expect(await first.read(tokenA)).toContain('marker-first-projects');
       expect(await first.status?.()).toEqual({ paired: true, readSucceeded: true });
@@ -227,6 +280,16 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       const pair = await second.begin();
       expect(pair.workspaceLabel).toBe('projects, extra');
       tokenB = await consent(second.base, pair, b.issuer, 'projects, extra');
+      const listed = await (await second.rpc(tokenB, 'tools/list')).json();
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', ...windowsTools]);
+      for (const workspace of ['projects', 'extra']) {
+        const deniedJob = await second.rpc(tokenB, 'tools/call', {
+          ...projectCall, arguments: { ...projectCall.arguments, workspace }
+        });
+        expect(deniedJob.status).toBe(200);
+        expect(await deniedJob.json()).toMatchObject({ error: { code: -32602 } });
+      }
+      await noJobJournal(b.profileDirectory);
       expect(await second.read(tokenB)).toBeNull();
       expect(await second.read(tokenB, 'other')).toBeNull();
       expect(await second.status?.()).toEqual({ paired: true, readSucceeded: false });

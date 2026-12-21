@@ -20,7 +20,11 @@ let root:string;
 beforeEach(async()=>{
   vi.resetAllMocks();native.stop.mockResolvedValue(undefined);
   vi.stubEnv('SystemRoot','C:\\Windows'); vi.stubEnv('ProgramFiles','C:\\Program Files');
+  vi.stubEnv('LOCALAPPDATA','C:\\Users\\Test User\\AppData\\Local');
+  vi.stubEnv('APPDATA','C:\\Users\\Test User\\AppData\\Roaming');
+  vi.stubEnv('USERPROFILE','C:\\Users\\Test User');
   vi.stubEnv('HTTP_PROXY','private-proxy-credential');
+  vi.stubEnv('NPM_TOKEN','private-npm-token');vi.stubEnv('GITHUB_TOKEN','private-github-token');
   root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'comgu-project-run-')));
   await fs.writeFile(path.join(root,'package.json'),'{"scripts":{"build":"local fixture"}}');
 });
@@ -35,7 +39,9 @@ describe('Gemini authorized workspace project runner',()=>{
     await vi.waitFor(()=>expect(p.listenerCount('exit')).toBe(1));
     const req=native.spawn.mock.calls[0]![0];
     expect(req).toMatchObject({roots:[root],cwd:root,tty:false});expect(req.command.join(' ')).not.toContain(root);
-    expect(req.env.HTTP_PROXY).toBeUndefined();expect(req.nodeRuntimeDirectory).toBe('C:\\Program Files\\nodejs');
+    expect(req.env.LOCALAPPDATA).toBe('C:\\Users\\Test User\\AppData\\Local');
+    for(const forbidden of ['APPDATA','USERPROFILE','HTTP_PROXY','NPM_TOKEN','GITHUB_TOKEN'])expect(req.env[forbidden]).toBeUndefined();
+    expect(req.roots).not.toContain(req.env.LOCALAPPDATA);expect(req.nodeRuntimeDirectory).toBe('C:\\Program Files\\nodejs');
     expect(req.command.join(' ')).toContain('build');
     p.stdout!.emit('data',Buffer.from('private-project-secret'));
     p.emit('exit',17,null);
@@ -48,6 +54,13 @@ describe('Gemini authorized workspace project runner',()=>{
     const other=path.join(root,'elsewhere');await fs.mkdir(other);
     await fs.symlink(other,path.join(root,'package.json'),process.platform==='win32'?'junction':'dir');
     await expect(runGeminiProjectTask(input())).rejects.toThrow();expect(native.spawn).not.toHaveBeenCalled();
+  });
+  it('fails closed if the required Windows AppContainer bootstrap path is missing or malformed',async()=>{
+    for(const setting of [undefined,'relative\\profile','\\\\server\\share']){
+      vi.stubEnv('LOCALAPPDATA',setting);
+      await expect(runGeminiProjectTask(input())).rejects.toThrow('PROJECT_TASK_WINDOWS_BOOTSTRAP_UNAVAILABLE');
+      expect(native.spawn).not.toHaveBeenCalled();
+    }
   });
   it('does not launch an unrestricted fallback after backend unavailability',async()=>{
     native.spawn.mockRejectedValue(new Error('no supported sandbox'));
