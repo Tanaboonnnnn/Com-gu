@@ -7,6 +7,7 @@ $lock = '52334d4d3b36b8c636a76a08672b4d7d70e8d0aa6df85116ef10466443cdbd8b'
 $manifestHash = 'ee98bef5885f2592b513c9c2d4a2b1afd96b49a6926c467c44eb96c5d10b5af8'
 $phase = 'static input'
 $status = 'NOT_RUN'
+$extraPublicSources = $env:COMGU_WINDOWS_PROVENANCE_OPT_IN -ceq 'true'
 function Hash-Of([string]$Path) {
   $item = Get-Item -LiteralPath $Path -Force
   if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -212,6 +213,13 @@ try {
   $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
   if ($env:ImageVersion -cmatch '^\d{8}\.\d+\.\d+$') { Write-Output "Stock image $env:ImageVersion" }
 
+
+  if ($extraPublicSources) {
+    $phase = 'public provenance collector pin'
+    $publicSourceCollector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_hook_provenance.py'
+    if ((Hash-Of $publicSourceCollector) -cne '270fe1db3f8dcbb83da73d8cdddbccb8732dd53b72a29a8b55d379fa5df6fed1') { throw 'Public provenance collector not pinned.' }
+  }
+
   $phase = 'official locked catalog acquisition'
   # Exact Cargo metadata can need off-target archives before filtering its output.
   # Source/lock and original trust checks already passed; fetch pinned crates only.
@@ -264,6 +272,31 @@ try {
     throw 'Receipt integrity failed.'
   }
   Write-Output "Windows Home candidate review graph PASS: commit=$head lock=$lock target=$target sha256=$hash"
+
+  if ($extraPublicSources) {
+    $phase = 'reproduced reviewed public graph'
+    if ($hash -cne '273b9b72b76ba5289465ded7b09232c9373899947a17468665aeaf9d5ee8d881') { throw 'Reviewed graph did not reproduce for source provenance.' }
+    $phase = 'public source provenance collector'
+    $publicOutput = Join-Path $env:RUNNER_TEMP 'comgu-native-home-public-hook-provenance'
+    $publicLock = Join-Path $source 'Cargo.lock'
+    $publicArgs = $invocationFlags + @($publicSourceCollector, $graph, $publicLock, $cargoHome, $source, $publicOutput)
+    $checked = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $publicArgs -TimeoutMs 60000
+    if ($checked.Failure) { $phase = "public source provenance collector: $($checked.Failure)"; throw 'Public provenance launch or lifecycle failure.' }
+    if ($checked.ExitCode -ne 0) { throw 'Public provenance rejected exact archive evidence.' }
+    $phase = 'public provenance receipt integrity'
+    $publicName = 'windows-hook-provenance.json'
+    $publicFile = Join-Path $publicOutput $publicName
+    $publicSum = Join-Path $publicOutput "$publicName.sha256"
+    $publicDigest = Hash-Of $publicFile
+    [void](Hash-Of $publicSum)
+    if ((Get-ChildItem -LiteralPath $publicOutput -Force).Count -ne 2 -or
+        (Get-Item -LiteralPath $publicFile).Length -gt 1MB -or
+        (Get-Item -LiteralPath $publicSum).Length -ne (67 + $publicName.Length) -or
+        [IO.File]::ReadAllText($publicSum) -cne ("$publicDigest  $publicName" + [char]10)) {
+      throw 'Unexpected public provenance receipt shape.'
+    }
+    Write-Output "Windows Home public hook provenance PASS: graph=$hash sha256=$publicDigest source_behavior_and_hook_execution=NOT_RUN"
+  }
 } catch {
   Write-Output "Windows Home candidate review graph ${status}: $phase."
   exit 1
