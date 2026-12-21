@@ -16,17 +16,22 @@ on:
         required: false
         default: false
         type: boolean
+      v5_tauri_lock_probe:
+        description: Resolve the isolated Tauri fixture lockfile only, without building or publishing
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}
   cancel-in-progress: true
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -66,7 +71,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -87,7 +92,7 @@ jobs:
 
   v5-native-probe:
     name: Verify v5 native prototype (${{ matrix.platform }})
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -124,3 +129,44 @@ jobs:
         run: cargo +1.100.1 test --manifest-path native/tests/reference/local-control/async-exchange/Cargo.toml --locked --test linux_owned_socket -- --ignored --test-threads=2
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+
+
+  v5-tauri-lock-probe:
+    name: Resolve v5 Tauri fixture dependency metadata (no build)
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify exact source and script
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' '8fc769cd30ac58015daad73229afd2048dfdb29558f8ed36bf698b40f896ee35' scripts/rewrite/tauri-shell/lock-only.sh | sha256sum --check --status
+      - name: Install official pinned Rust toolchain only
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve Cargo.lock only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export INPUT_MANIFEST="$GITHUB_WORKSPACE/scripts/rewrite/tauri-shell/Cargo.toml"
+          export RUST_BIN_DIR="$(dirname "$(rustup which --toolchain 1.100.1 rustc)")"
+          export LOCK_OUTPUT="$RUNNER_TEMP/comgu-tauri-lock"
+          bash scripts/rewrite/tauri-shell/lock-only.sh
+          test "$(find "$LOCK_OUTPUT" -mindepth 1 | wc -l)" -eq 2
+          (cd "$LOCK_OUTPUT" && sha256sum --check Cargo.lock.sha256)
+      - name: Retain only the public source lock and checksum for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu-v5-tauri-lock-review
+          path: |
+            ${{ runner.temp }}/comgu-tauri-lock/Cargo.lock
+            ${{ runner.temp }}/comgu-tauri-lock/Cargo.lock.sha256
+          retention-days: 1
+          if-no-files-found: error
