@@ -1,6 +1,19 @@
 # Phase 6: Linux approved-root read-only candidate
 
-**Status:** x86_64 Linux fixture evidence only. Standalone crate, not added to the ComGu workspace. No file-write/list/search API, launching programs, provider activation, profile read, or network. Not a replacement for the v4 file engine or a claim of feature parity. Independent review required before integration.
+**Status:** x86_64 Linux fixture evidence only. Native workspace crate, not wired
+to a running owner/file tool. No file-write/list/search API, launching programs,
+provider activation, profile read, or network. Not a replacement for the v4 file
+engine or a claim of feature parity.
+
+The [`text` module](src/text.rs) is the single implementation of the reviewed
+full/range UTF-8 projection over the same `ApprovedRoot` capability. The
+[independent comparison fixtures](../../tests/reference/approved-read-text/README.md)
+re-export the implementation and still compare seven full and eleven range
+results against pinned v4.1.7 synthetic evidence. Native Linux x64 locked/offline
+verification exercised 12 ordinary tests, one compile-fail doctest, three
+explicitly opted-in synthetic metadata tests, nine text-fixture tests, and
+four scoped read-composition tests (the last suite uses a private socketpair,
+not a listener). None proves the production MCP adapter or Windows/macOS support.
 
 ## Proposed internal API and boundaries
 

@@ -13,6 +13,8 @@ use rustix::{
 use std::{error::Error, fmt, fs::File, io::Read, os::fd::AsRawFd};
 
 mod metadata;
+pub mod text;
+
 pub use metadata::{ApprovedMetadataRoot, RegularFileMetadata};
 
 pub const MAX_READ_BYTES: usize = 1 << 20;

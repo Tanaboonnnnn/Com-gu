@@ -1,6 +1,8 @@
 # ComGu v5 Phase 6: approved-descriptor line ranges
 
-Read-only Linux candidate, not an installed service or MCP API. This extends the audited full-text adapter in an isolated copy. Alias resolution, supported encodings, path and file type validation, and the descriptor primitive are unchanged. No caller-supplied host root, native path reopening, follow-symlink fallback, byte seek, file write, process or network operation.
+Read-only Linux candidate, not an installed service or MCP API. This fixture exercises
+the full/range formatter from the [native approved-read crate](../../../crates/comgu-approved-read/src/text.rs)
+through a thin re-export; there is no second formatter implementation. Alias resolution, supported encodings, path and file type validation, and the descriptor primitive are unchanged. No caller-supplied host root, native path reopening, follow-symlink fallback, byte seek, file write, process or network operation.
 
 ## Exact observed subset
 

@@ -1,6 +1,9 @@
 # ComGu v5 Phase 6: approved UTF-8 full-read adapter
 
-Linux-only independent read-only slice. It takes a **trusted, already approved** `comgu_approved_read::ApprovedRoot` and a configured lowercase virtual root alias. It has no constructor that opens a caller-supplied filesystem root, no directory traversal/list API, no file writes, commands, provider, tool registry/MCP dispatch or network. All filesystem access for read requests is delegated to the existing descriptor-relative primitive. Fixtures write only their own disposable test inputs.
+This independent fixture now exercises the single Linux implementation in
+[`comgu-approved-read::text`](../../../crates/comgu-approved-read/src/text.rs);
+the fixture library only re-exports it. The native module is not wired to a
+runtime or public tool. It takes a **trusted, already approved** `comgu_approved_read::ApprovedRoot` and a configured lowercase virtual root alias. It has no constructor that opens a caller-supplied filesystem root, no directory traversal/list API, no file writes, commands, provider, tool registry/MCP dispatch or network. All filesystem access for read requests is delegated to the existing descriptor-relative primitive. Fixtures write only their own disposable test inputs.
 
 ## Exact source and measured subset
 
