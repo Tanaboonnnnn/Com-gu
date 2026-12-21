@@ -217,7 +217,7 @@ try {
   if ($extraPublicSources) {
     $phase = 'public provenance collector pin'
     $publicSourceCollector = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows_home_hook_provenance.py'
-    if ((Hash-Of $publicSourceCollector) -cne '9f4e9662323a07b7878c291f658d8251c184a3e95043ec14800b469e6ed11eec') { throw 'Public provenance collector not pinned.' }
+    if ((Hash-Of $publicSourceCollector) -cne '78cb191361910cfee049dcc54e62f21f97a65e5b0bfb10ae06d9b99c04b01c23') { throw 'Public provenance collector not pinned.' }
   }
 
   $phase = 'official locked catalog acquisition'

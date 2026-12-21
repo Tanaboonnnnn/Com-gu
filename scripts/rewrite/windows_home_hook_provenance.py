@@ -107,6 +107,15 @@ COMPRESSED_TOTAL = 96 * 1024 * 1024
 EXPANDED_MAX = 64 * 1024 * 1024
 EXPANDED_TOTAL = 384 * 1024 * 1024
 REPORT_MAX = 1024 * 1024
+# Published webview2-com-sys 0.39.1 names, upstream crate VCS commit
+# edc2caf886175ccaebe86078c9cfe1ae2a187328. Require exact member size for
+# these known static loaders, still under the full published archive SHA.
+WEBVIEW2_PACKAGE = "webview2-com-sys@0.39.1"
+WEBVIEW2_STATIC_LOADER_BYTES = {
+    "arm64/WebView2LoaderStatic.lib": 10_505_262,
+    "x64/WebView2LoaderStatic.lib": 10_500_472,
+    "x86/WebView2LoaderStatic.lib": 10_465_074,
+}
 
 class EvidenceRefused(InputError):
     def __init__(self, category):
@@ -160,7 +169,12 @@ def build_evidence(raw, key, expected_hash, targets, all_source, expanded_budget
             if not keep:
                 continue
             check(public_path(rel) and member.isfile() and rel not in found and len(found)<1400, 3)
-            check(member.size <= 6*1024*1024, 2)
+            expected_native_size = (WEBVIEW2_STATIC_LOADER_BYTES.get(rel)
+                                    if key == WEBVIEW2_PACKAGE else None)
+            if expected_native_size is not None:
+                check(member.size == expected_native_size, 2)
+            else:
+                check(member.size <= 6*1024*1024, 2)
             capture = rel in {"Cargo.toml", VCS}
             if capture:
                 check(0 < member.size <= 256*1024, 2)
