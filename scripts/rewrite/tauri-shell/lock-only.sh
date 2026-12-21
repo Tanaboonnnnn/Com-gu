@@ -19,7 +19,12 @@ printf 'fn main() {}\n' > "$stage/src/main.rs"
 printf 'fn main() {}\n' > "$stage/build.rs"
 cd -- "$stage"
 for parent in / /tmp "$stage"; do
-  test ! -e "$parent/.cargo/config" && test ! -e "$parent/.cargo/config.toml"
+  for candidate in "$parent/.cargo/config" "$parent/.cargo/config.toml"; do
+    if [[ -e "$candidate" || -L "$candidate" ]]; then
+      echo 'Unexpected ancestor Cargo configuration; lock resolution refused.' >&2
+      exit 1
+    fi
+  done
 done
 # No inherited authentication, proxy overrides, private registry, or real home.
 if ! env -i PATH="$RUST_BIN_DIR:/usr/bin:/bin" HOME="$stage/home" \
