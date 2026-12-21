@@ -74,12 +74,48 @@ pub enum Assessment {
 #[derive(Debug, Eq, PartialEq)]
 pub struct Projection {
     pub inert: InertEvidence,
+    pub stored_transport: StoredTransport,
     pub roots: Vec<RootAssessment>,
     pub read_only: bool,
     pub stored_capabilities: CapabilityLabels,
     // The read-only ceiling is one of several bounds. No platform, filesystem,
     // session, tool/principal or provider check is performed here.
     pub read_only_capped_capabilities: CapabilityLabels,
+}
+
+/// Dormant v4 preferences only; never provider, route, ownership, URL or
+/// launch evidence. No platform decision or capability expansion is made.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StoredTransport {
+    pub provider: StoredProvider,
+    pub core_id: StoredIdShape,
+    pub desktop_id: StoredIdShape,
+    pub id_relation: StoredIdRelation,
+    /// Only a stored preference. Meaningful in v4 on Linux with OpenAI and
+    /// separately enabled Desktop permissions/support.
+    pub linux_desktop_on_core: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredProvider {
+    OpenAi,
+    Cloudflared,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredIdShape {
+    Missing,
+    /// Matches the v4 launcher's lexical pattern, not evidence of existence.
+    PatternMatches,
+    OtherText,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredIdRelation {
+    NotComparable,
+    Same,
+    Distinct,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -246,14 +282,13 @@ enum RawGemini {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTunnel {
-    #[serde(rename = "kind")]
-    _kind: RawTunnelKind,
+    kind: RawTunnelKind,
     tunnel_id: String,
     #[serde(default, deserialize_with = "present")]
     desktop_tunnel_id: Option<String>,
     binary_path: String,
     #[serde(rename = "linuxDesktopOnCore", default, deserialize_with = "present")]
-    _linux_desktop_on_core: Option<bool>,
+    linux_desktop_on_core: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +297,49 @@ enum RawTunnelKind {
     Openai,
     Cloudflared,
     Manual,
+}
+
+impl RawTunnel {
+    fn stored_transport(&self) -> StoredTransport {
+        use StoredIdShape::PatternMatches;
+        let core_id = stored_id_shape(Some(&self.tunnel_id));
+        let desktop_id = stored_id_shape(self.desktop_tunnel_id.as_deref());
+        let id_relation = if core_id != PatternMatches || desktop_id != PatternMatches {
+            StoredIdRelation::NotComparable
+        } else if Some(self.tunnel_id.as_str()) == self.desktop_tunnel_id.as_deref() {
+            StoredIdRelation::Same
+        } else {
+            StoredIdRelation::Distinct
+        };
+        StoredTransport {
+            provider: match self.kind {
+                RawTunnelKind::Openai => StoredProvider::OpenAi,
+                RawTunnelKind::Cloudflared => StoredProvider::Cloudflared,
+                RawTunnelKind::Manual => StoredProvider::Manual,
+            },
+            core_id,
+            desktop_id,
+            id_relation,
+            linux_desktop_on_core: self.linux_desktop_on_core,
+        }
+    }
+}
+
+fn stored_id_shape(id: Option<&str>) -> StoredIdShape {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return StoredIdShape::Missing;
+    };
+    // v4.1.7 src/main/tunnel/index.ts TUNNEL_ID_PATTERN; do not trim or normalize.
+    if id.strip_prefix("tunnel_").is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    }) {
+        StoredIdShape::PatternMatches
+    } else {
+        StoredIdShape::OtherText
+    }
 }
 
 #[derive(Deserialize)]
@@ -382,6 +460,7 @@ fn assess_existing(bytes: &[u8], inert: InertEvidence) -> Result<Projection, Rec
     let t = c.tunnel.0;
     if t.tunnel_id.encode_utf16().count() > 128
         || t.desktop_tunnel_id
+            .as_deref()
             .is_some_and(|s| s.encode_utf16().count() > 128)
         || t.binary_path.encode_utf16().count() > 4096
     {
@@ -417,6 +496,7 @@ fn assess_existing(bytes: &[u8], inert: InertEvidence) -> Result<Projection, Rec
     let stored_capabilities = CapabilityLabels::from(c.capabilities.0);
     Ok(Projection {
         inert,
+        stored_transport: t.stored_transport(),
         roots,
         read_only: c.read_only,
         stored_capabilities,

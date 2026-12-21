@@ -1,6 +1,7 @@
 use comgu_legacy_dry_run_candidate::{
     Assessment, ExistingProfile, GeminiStoredMode, InertEvidence, LegacyInput, MAX_CONFIG_BYTES,
-    MAX_CONFIG_DEPTH, PairingEvidence, RecoveryReason, RouteEvidence, assess,
+    MAX_CONFIG_DEPTH, PairingEvidence, RecoveryReason, RouteEvidence, StoredIdRelation,
+    StoredIdShape, StoredProvider, assess,
 };
 use serde_json::{Value, json};
 
@@ -327,4 +328,110 @@ fn unknown_fields_remain_inert_but_bad_json_still_rejected() {
         panic!()
     };
     assert_eq!(p.inert, INERT);
+}
+
+#[test]
+fn openai_core_and_optional_desktop_are_independent_inert_preferences() {
+    let mut v = example();
+    let core = format!("tunnel_{}", "a".repeat(32));
+    let desktop = format!("tunnel_{}", "b".repeat(32));
+    v["tunnel"] = json!({
+        "kind": "openai", "tunnelId": &core, "desktopTunnelId": &desktop, "binaryPath": ""
+    });
+    let Assessment::Projection(p) = project(v.clone()) else {
+        panic!("synthetic preferences must fit v4 config shape")
+    };
+    assert_eq!(p.stored_transport.provider, StoredProvider::OpenAi);
+    assert_eq!(p.stored_transport.core_id, StoredIdShape::PatternMatches);
+    assert_eq!(p.stored_transport.desktop_id, StoredIdShape::PatternMatches);
+    assert_eq!(p.stored_transport.id_relation, StoredIdRelation::Distinct);
+    assert_eq!(p.stored_transport.linux_desktop_on_core, None);
+    assert_eq!(p.inert, INERT);
+
+    v["tunnel"]["linuxDesktopOnCore"] = json!(false);
+    let Assessment::Projection(p) = project(v.clone()) else {
+        panic!("explicit preference is a valid v4 setting")
+    };
+    assert_eq!(p.stored_transport.linux_desktop_on_core, Some(false));
+    v["tunnel"]["linuxDesktopOnCore"] = json!(true);
+    v["tunnel"]["desktopTunnelId"] = json!(core);
+    let Assessment::Projection(p) = project(v) else {
+        panic!("duplicate preferences are evidence, not a runtime selection")
+    };
+    assert_eq!(p.stored_transport.linux_desktop_on_core, Some(true));
+    assert_eq!(p.stored_transport.id_relation, StoredIdRelation::Same);
+    assert_eq!(p.inert, INERT);
+}
+
+#[test]
+fn missing_and_unusable_tunnel_ids_do_not_become_destinations() {
+    let mut v = example();
+    v["tunnel"] = json!({ "kind": "openai", "tunnelId": "", "binaryPath": "" });
+    let Assessment::Projection(p) = project(v.clone()) else {
+        panic!("optional Desktop ID remains backward-compatible")
+    };
+    assert_eq!(p.stored_transport.core_id, StoredIdShape::Missing);
+    assert_eq!(p.stored_transport.desktop_id, StoredIdShape::Missing);
+    assert_eq!(
+        p.stored_transport.id_relation,
+        StoredIdRelation::NotComparable
+    );
+
+    let valid = format!("tunnel_{}", "f".repeat(32));
+    for unusable in [
+        format!("{valid}\n"),
+        format!(" {valid}"),
+        valid.to_uppercase(),
+        format!("{valid}f"),
+        format!("tunnel_{}", "g".repeat(32)),
+        format!("tunnel_{}", "f".repeat(31)),
+    ] {
+        v["tunnel"]["tunnelId"] = json!(valid);
+        v["tunnel"]["desktopTunnelId"] = json!(unusable);
+        let Assessment::Projection(p) = project(v.clone()) else {
+            panic!("shape mismatch is a diagnostic, not a newly rejected config")
+        };
+        assert_eq!(p.stored_transport.core_id, StoredIdShape::PatternMatches);
+        assert_eq!(p.stored_transport.desktop_id, StoredIdShape::OtherText);
+        assert_eq!(
+            p.stored_transport.id_relation,
+            StoredIdRelation::NotComparable
+        );
+    }
+    v["tunnel"]["desktopTunnelId"] = json!(null);
+    assert_eq!(project(v), recovery(RecoveryReason::UnsupportedShape));
+}
+
+#[test]
+fn cloudflared_and_manual_keep_stored_openai_preferences_dormant_without_leaking_bytes() {
+    let core = format!("tunnel_{}", "1".repeat(32));
+    let desktop = format!("tunnel_{}", "2".repeat(32));
+    for (kind, expected) in [
+        ("cloudflared", StoredProvider::Cloudflared),
+        ("manual", StoredProvider::Manual),
+    ] {
+        let mut v = example();
+        v["tunnel"] = json!({
+            "kind": kind, "tunnelId": &core, "desktopTunnelId": &desktop,
+            "binaryPath": "/synthetic/private/tool", "linuxDesktopOnCore": true
+        });
+        v["unknown"] = json!("https://synthetic.invalid/comgu");
+        let result = project(v);
+        let rendered = format!("{result:?}");
+        for private in [
+            core.as_str(),
+            desktop.as_str(),
+            "/synthetic/private/tool",
+            "https://synthetic.invalid/comgu",
+        ] {
+            assert!(!rendered.contains(private));
+        }
+        let Assessment::Projection(p) = result else {
+            panic!("dormant OpenAI settings do not enable another transport")
+        };
+        assert_eq!(p.stored_transport.provider, expected);
+        assert_eq!(p.stored_transport.linux_desktop_on_core, Some(true));
+        assert_eq!(p.stored_transport.id_relation, StoredIdRelation::Distinct);
+        assert_eq!(p.inert, INERT);
+    }
 }
