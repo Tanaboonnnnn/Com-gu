@@ -21,17 +21,22 @@ on:
         required: false
         default: false
         type: boolean
+      v5_namespace_probe:
+        description: Check isolated Linux scratch and network capability without download or build
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}
   cancel-in-progress: true
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -71,7 +76,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -92,7 +97,7 @@ jobs:
 
   v5-native-probe:
     name: Verify v5 native prototype (${{ matrix.platform }})
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -159,7 +164,7 @@ jobs:
 
   v5-tauri-lock-probe:
     name: Resolve v5 Tauri fixture dependency metadata (no build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -196,3 +201,26 @@ jobs:
             ${{ runner.temp }}/comgu-tauri-lock/Cargo.lock.sha256
           retention-days: 1
           if-no-files-found: error
+
+
+  v5-namespace-probe:
+    name: Check disposable Linux namespace capability (no network or build)
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify exact nonroot fixture and run capability preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -u)" -ne 0
+          fixture=scripts/rewrite/tauri-shell/inventory/namespace-capability-preflight
+          printf '%s  %s\n' '38e9ce5c8d5908e4bf255223fea43f42c59e325f358bc4d1b43931eb9a8f6cbf' "$fixture/namespace-preflight.sh" | sha256sum --check --status
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin LANG=C /bin/bash --noprofile --norc "$fixture/namespace-preflight.sh" --probe-disposable
