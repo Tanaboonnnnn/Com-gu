@@ -65,3 +65,18 @@ absence of network calls before running sanctioned GUI operations. Record
 host/application/capability, samples, median and p95; unsupported or untested
 paths do not count as PASS. Bundled and optional locally installed drivers
 are separate size/startup choices. There is no measured winner yet.
+
+## Static download sizes, not installed footprint
+
+The [official 0.82.1 release API](https://api.github.com/repos/trycua/cua/releases/tags/cua-driver-rs-v0.82.1) reports these compressed asset sizes in bytes; the tail names refer only to upstream packaging variants. No archive was downloaded, inspected, signature-verified or executed for this comparison.
+
+| Target | `-cli` archive | `-binary` archive |
+| --- | ---: | ---: |
+| Windows x64 | 22,949,055 | 33,695,472 |
+| Windows ARM64 | 21,358,423 | 31,409,731 |
+| Linux x64 preview | 17,548,711 | 31,241,096 |
+| Linux ARM64 preview | 16,487,885 | 29,265,233 |
+| macOS Apple Silicon | 13,573,322 | 21,998,870 |
+| macOS Intel | 15,076,200 | 24,492,310 |
+
+The macOS universal `-binary` archive alone is 46,489,047 bytes. Keeping the driver optional is worth measuring: a lazy child avoids idle process cost but does not reduce initial download when its archive is bundled. Do not infer that the smaller CLI archive meets macOS permission identity, offline runtime, dependencies, product security or distribution requirements. Measure actual disk/CPU/RAM separately after choosing an approved build.
