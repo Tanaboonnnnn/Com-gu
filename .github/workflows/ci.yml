@@ -156,6 +156,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify allowed ref and exact checkout
+        id: v5_native_exact_checkout
         shell: bash
         run: |
           set -euo pipefail
@@ -200,6 +201,24 @@ jobs:
           timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Verify Windows install-over and rollback decision models (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -IB -S - <<'PY'
+          import unittest
+
+          directory = "scripts/rewrite/windows-install-over-synthetic"
+          suite = unittest.TestSuite()
+          for name in ("test_install_over_trace.py", "test_install_over_recovery.py"):
+              group = unittest.defaultTestLoader.discover(directory, pattern=name)
+              if group.countTestCases() == 0:
+                  raise SystemExit("Expected synthetic decision tests were not collected.")
+              suite.addTests(group)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
 
 
   v5-tauri-lock-probe:
