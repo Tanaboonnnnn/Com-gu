@@ -1,0 +1,14 @@
+{
+  "roots": [
+    {"name":"core-only","path":"/synthetic/core-only","enabled":true,"gemini":"off"},
+    {"name":"gemini-read","path":"/synthetic/gemini-read","enabled":false,"gemini":"read","geminiGrantId":"00000000-0000-4000-8000-000000000001"},
+    {"name":"shared-edit","path":"/synthetic/shared-edit","enabled":true,"gemini":"edit","geminiGrantId":"00000000-0000-4000-8000-000000000002","geminiEditId":"00000000-0000-4000-8000-000000000003"},
+    {"name":"disabled","path":"/synthetic/disabled","enabled":false,"gemini":"off"}
+  ],
+  "readOnly":true,
+  "capabilities":{"browse":true,"search":true,"read":true,"metadata":true,"create":false,"edit":true,"move":false,"deleteFile":false,"command":false,"screen":false,"control":false,"clipboardRead":false,"clipboardWrite":false},
+  "tunnel":{"kind":"openai","tunnelId":"synthetic-core-id","desktopTunnelId":"synthetic-desktop-id","binaryPath":""},
+  "ui":{"minimizeToTray":false,"autoConnect":false,"privacyScreenshots":true,"theme":"light","locale":"th"},
+  "sessions":{"record":false,"retainDays":24,"advisoryTokens":120000,"limitTokens":160000},
+  "tokenDefaultsVersion":1
+}

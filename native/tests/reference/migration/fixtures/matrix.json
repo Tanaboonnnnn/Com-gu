@@ -1,0 +1,20 @@
+{
+  "baseCommit":"11bcbf23d30b2332483e78bbcd29b3be6cebdbb6",
+  "cases":[
+    {"id":"independent-grants-read-only","config":"valid","credentials":"pair","route":"stopped","import":"retain-scopes","publishedCredentials":"unchanged"},
+    {"id":"writable-grant","config":"writable","credentials":"pair","route":"none","import":"retain-scopes","publishedCredentials":"unchanged"},
+    {"id":"legacy-selected-root-only","config":"legacy","credentials":"pair","route":"none","import":"retain-legacy-selection","publishedCredentials":"unchanged"},
+    {"id":"malformed-config","config":"malformed","credentials":"pair","route":"stopped","import":"recovery","publishedCredentials":"unchanged"},
+    {"id":"schema-invalid-boolean","config":"invalid","credentials":"pair","route":"none","import":"recovery","publishedCredentials":"unchanged"},
+    {"id":"missing-config-existing-profile","config":"absent","credentials":"pair","route":"stopped","import":"recovery-not-clean","publishedCredentials":"unchanged"},
+    {"id":"clean-profile-control","config":"absent","credentials":"absent","route":"none","import":"clean-install-control","publishedCredentials":"none-before-initialization"},
+    {"id":"missing-endpoint-credentials","config":"valid","credentials":"absent","route":"none","import":"retain-scopes","publishedCredentials":"repair-no-rotation"},
+    {"id":"truncated-endpoint-credentials","config":"valid","credentials":"malformed","route":"none","import":"retain-scopes","publishedCredentials":"repair-no-rotation"},
+    {"id":"duplicate-endpoint-credential","config":"valid","credentials":"equal","route":"none","import":"retain-scopes","publishedCredentials":"repair-no-rotation"},
+    {"id":"missing-desktop-credential","config":"valid","credentials":"core-only","route":"none","import":"retain-scopes","publishedCredentials":"repair-no-rotation"},
+    {"id":"zrok-no-resume-marker","config":"valid","credentials":"pair","route":"no-marker","import":"retain-scopes","publishedCredentials":"unchanged"},
+    {"id":"zrok-invalid-marker","config":"valid","credentials":"pair","route":"bad-marker","import":"retain-scopes","publishedCredentials":"unchanged"},
+    {"id":"zrok-identical-content-new-identity","config":"valid","credentials":"pair","route":"copy-active","import":"retain-scopes","publishedCredentials":"unchanged"},
+    {"id":"opaque-vault-unavailable","config":"valid","credentials":"pair","vault":"opaque","route":"stopped","import":"retain-scopes","publishedCredentials":"unchanged"}
+  ]
+}
