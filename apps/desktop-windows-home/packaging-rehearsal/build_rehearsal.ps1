@@ -118,7 +118,11 @@ try {
         $phase="stock WiX $toolLabel file version"
         $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($leaf)
         $ver='{0}.{1}.{2}.{3}' -f $info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart
-        if ($ver -cne '3.14.1.8722') { throw 'Stock WiX version differs.' }
+        # WiX 3.14.1 uses different fixed PE and display version layouts.
+        # Upstream wix314-binaries.zip pins fixed 3.14.8722.0 and display 3.14.1.8722.
+        if ($ver -cne '3.14.8722.0' -or $info.FileVersion -cne '3.14.1.8722') {
+            throw 'Stock WiX version differs.'
+        }
     }
     $phase='stock 7-Zip executable'
     [void](StockPlain $seven $false)

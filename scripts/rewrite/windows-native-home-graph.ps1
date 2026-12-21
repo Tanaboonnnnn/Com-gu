@@ -125,7 +125,7 @@ try {
   if ($packageRequested) {
     $phase = 'pre-Cargo package-only helper pin'
     $packager = Join-Path $app 'packaging-rehearsal/build_rehearsal.ps1'
-    $packagerPin = 'c22020af9236715226ac38ff52a3b8ec484cc9aca61ecb16f24344ab82ac880f'
+    $packagerPin = 'ca46f8dc2c0c091b1adaf7a4e00018e99da431d3d4995da92556b0ccf87cef6f'
     if ((Hash-Of $packager) -cne $packagerPin) { throw 'Reviewed package-only helper is not pinned.' }
     $phase = 'pre-Cargo read-only stock package-tool check'
     & $packager -PreflightOnly
