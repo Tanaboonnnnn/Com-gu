@@ -1,7 +1,10 @@
+[CmdletBinding(DefaultParameterSetName='Package')]
 param(
-    [Parameter(Mandatory=$true)][string]$OwnedLinkScratch,
-    [Parameter(Mandatory=$true)][string]$ExpectedPeSha256
+    [Parameter(Mandatory=$true,ParameterSetName='Package')][string]$OwnedLinkScratch,
+    [Parameter(Mandatory=$true,ParameterSetName='Package')][string]$ExpectedPeSha256,
+    [Parameter(Mandatory=$true,ParameterSetName='StockOnly')][switch]$PreflightOnly
 )
+$stockOnly=$PSCmdlet.ParameterSetName -ceq 'StockOnly'
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 $phase='reviewed packaging scope'
@@ -56,59 +59,84 @@ try {
         $env:COMGU_WINDOWS_PACKAGE_REHEARSAL_OPT_IN -cne 'true' -or
         $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cnotmatch '^[a-f0-9]{40}$' -or
         $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cne $env:GITHUB_SHA -or
-        $ExpectedPeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        (!$stockOnly -and $ExpectedPeSha256 -cnotmatch '^[a-f0-9]{64}$') -or
         $PSVersionTable.PSVersion -lt [version]'7.4') {
         throw 'Reviewed packaging scope not met.'
     }
-    $phase='owned build output'
-    $scratch=(Plain $OwnedLinkScratch $true).FullName
-    $runnerRoot=(Plain $env:RUNNER_TEMP $true).FullName
-    if ((Split-Path $scratch -Leaf) -cnotmatch '^comgu-win-home-[a-f0-9]{32}$' -or
-        ![string]::Equals((Split-Path $scratch -Parent),$runnerRoot,[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Reviewed disposable build root required.'
-    }
-    $targetDir=Join-Path $scratch 'link-target'
-    $tripleDir=Join-Path $targetDir 'x86_64-pc-windows-msvc'
-    $release=Join-Path $tripleDir 'release'
-    foreach ($dir in @($targetDir,$tripleDir,$release)) { [void](Plain $dir $true) }
-    $linkedPe=Join-Path $release 'comgu-native-home.exe'
-    $peSize=(Plain $linkedPe $false).Length
-    if ($peSize -lt 90 -or $peSize -gt 128MB -or (Digest $linkedPe) -cne $ExpectedPeSha256) {
-        throw 'Exact same-job linked payload required.'
+    if (!$stockOnly) {
+        $phase='owned build output'
+        $scratch=(Plain $OwnedLinkScratch $true).FullName
+        $runnerRoot=(Plain $env:RUNNER_TEMP $true).FullName
+        if ((Split-Path $scratch -Leaf) -cnotmatch '^comgu-win-home-[a-f0-9]{32}$' -or
+            ![string]::Equals((Split-Path $scratch -Parent),$runnerRoot,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Reviewed disposable build root required.'
+        }
+        $targetDir=Join-Path $scratch 'link-target'
+        $tripleDir=Join-Path $targetDir 'x86_64-pc-windows-msvc'
+        $release=Join-Path $tripleDir 'release'
+        foreach ($dir in @($targetDir,$tripleDir,$release)) { [void](Plain $dir $true) }
+        $linkedPe=Join-Path $release 'comgu-native-home.exe'
+        $peSize=(Plain $linkedPe $false).Length
+        if ($peSize -lt 90 -or $peSize -gt 128MB -or (Digest $linkedPe) -cne $ExpectedPeSha256) {
+            throw 'Exact same-job linked payload required.'
+        }
     }
 
     $phase='stock Windows package compiler and archive tools'
     $wixExpected='C:\Program Files (x86)\WiX Toolset v3.14'
     $zipHome='C:\Program Files\7-Zip'
     $slash=[char[]]@([char]92,[char]47)
-    if (!$env:WIX -or ![string]::Equals($env:WIX.TrimEnd($slash),$wixExpected,[StringComparison]::OrdinalIgnoreCase) -or
-        [Environment]::GetEnvironmentVariable('ProgramFiles(x86)') -ne 'C:\Program Files (x86)' -or
-        $env:ProgramFiles -ne 'C:\Program Files' -or $env:SystemRoot -ne 'C:\Windows' -or $env:WIX_TEMP) {
-        throw 'Stock packaging origin or environment not accepted.'
+    $phase='stock WiX installation root'
+    if (!$env:WIX -or ![string]::Equals($env:WIX.TrimEnd($slash),$wixExpected,[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Stock packaging origin not accepted.'
     }
+    $phase='stock x86 Program Files'
+    if ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)') -ne 'C:\Program Files (x86)') { throw 'Non-stock origin.' }
+    $phase='stock x64 Program Files'
+    if ($env:ProgramFiles -ne 'C:\Program Files') { throw 'Non-stock origin.' }
+    $phase='stock Windows root'
+    if ($env:SystemRoot -ne 'C:\Windows') { throw 'Non-stock origin.' }
+    $phase='stock WiX temporary override absent'
+    if ($env:WIX_TEMP) { throw 'Unexpected override.' }
+    $phase='stock tool path construction'
     $wixBin=Join-Path $wixExpected 'bin'
     $candle=Join-Path $wixBin 'candle.exe'
     $light=Join-Path $wixBin 'light.exe'
     $seven=Join-Path $zipHome '7z.exe'
     foreach ($companion in @('candle.exe.config','light.exe.config','wix.dll','wconsole.dll','winterop.dll',
                             'Microsoft.Deployment.Resources.dll','Microsoft.Deployment.WindowsInstaller.dll')) {
+        # Only labels from the fixed source list are emitted; never print resolved paths or environment values.
+        $phase="stock WiX companion $companion"
         [void](StockPlain (Join-Path $wixBin $companion) $false)
     }
+    $phase='stock 7-Zip companion'
     [void](StockPlain (Join-Path $zipHome '7z.dll') $false)
     foreach ($leaf in @($candle,$light)) {
+        $toolLabel=if ($leaf -ceq $candle) { 'Candle' } else { 'Light' }
+        $phase="stock WiX $toolLabel executable"
         [void](StockPlain $leaf $false)
+        $phase="stock WiX $toolLabel file version"
         $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($leaf)
         $ver='{0}.{1}.{2}.{3}' -f $info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart
         if ($ver -cne '3.14.1.8722') { throw 'Stock WiX version differs.' }
     }
+    $phase='stock 7-Zip executable'
     [void](StockPlain $seven $false)
+    $phase='stock 7-Zip file version'
     $archiveVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($seven)
     if ($archiveVersion.FileMajorPart -ne 26 -or $archiveVersion.FileMinorPart -ne 6) {
         throw 'Stock archive tool version differs.'
     }
+    $phase='stock WiX Candle digest'
     $candleSha=Digest $candle
+    $phase='stock WiX Light digest'
     $lightSha=Digest $light
+    $phase='stock 7-Zip digest'
     $archiveSha=Digest $seven
+    if ($stockOnly) {
+        Write-Output 'Windows Home stock packaging preflight PASS; compile, packaging and launch not attempted by preflight.'
+        exit 0
+    }
 
     $phase='exact packaging sources'
     $wxs=Join-Path $PSScriptRoot 'NativeHomeRehearsal.wxs'

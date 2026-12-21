@@ -122,6 +122,16 @@ try {
   $head = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD 2>$null
   if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Checkout mismatch.' }
   $app = Join-Path $env:GITHUB_WORKSPACE 'apps/desktop-windows-home'
+  if ($packageRequested) {
+    $phase = 'pre-Cargo package-only helper pin'
+    $packager = Join-Path $app 'packaging-rehearsal/build_rehearsal.ps1'
+    $packagerPin = 'c22020af9236715226ac38ff52a3b8ec484cc9aca61ecb16f24344ab82ac880f'
+    if ((Hash-Of $packager) -cne $packagerPin) { throw 'Reviewed package-only helper is not pinned.' }
+    $phase = 'pre-Cargo read-only stock package-tool check'
+    & $packager -PreflightOnly
+    if ($LASTEXITCODE -ne 0) { throw 'Stock packaging preflight did not pass.' }
+    $phase = 'static input'
+  }
   $pinFile = Join-Path $app 'SOURCE.SHA256'
   if ((Hash-Of $pinFile) -cne $manifestHash) { throw 'Manifest mismatch.' }
   $pins = [ordered]@{}
@@ -512,8 +522,7 @@ try {
     $compileLinked = $true
     if ($packageRequested) {
       $phase = 'reviewed package-only source pin'
-      $packager = Join-Path $app 'packaging-rehearsal/build_rehearsal.ps1'
-      if ((Hash-Of $packager) -cne '3d332036c61031b120ed8d798110a13d129ec97011865097eba86b6754104b6d') {
+      if ((Hash-Of $packager) -cne $packagerPin) {
         throw 'Reviewed package-only helper is not pinned.'
       }
       $phase = 'reviewed side-by-side package-only rehearsal'
