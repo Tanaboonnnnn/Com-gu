@@ -332,7 +332,7 @@ try {
   if ($linkRequested) {
     $phase = 'reviewed Windows source receipt gate'
     if ($publicDigest -cne '7241121cb654548a359c0678d760dca329158fc14e5e3e96f22b10cd6bd5ea5d') { throw 'Reviewed Windows source receipt did not reproduce.' }
-    $phase = 'stock MSVC and Windows SDK'
+    $phase = 'refuse inherited compiler overrides'
     # Recognize the flags and target variants consumed by the verified native scripts.
     # Reject them both before and after the stock shell; never clear inherited settings.
     function Assert-NoCompilerOverride {
@@ -341,9 +341,11 @@ try {
         }) { throw 'Unsupported compiler or build-content override.' }
     }
     Assert-NoCompilerOverride
+    $phase = 'refuse inherited developer shell'
     if (Get-ChildItem Env: | Where-Object {
         $_.Value -and $_.Name -match '^(?:INCLUDE|LIB|LIBPATH|VSINSTALLDIR|VCINSTALLDIR|VCToolsInstallDir|VisualStudioVersion|VSCMD_VER|VSCMD_ARG_.+|WindowsSdkDir|WindowsSDKVersion)$'
       }) { throw 'Unsupported inherited developer shell.' }
+    $phase = 'stock VS developer shell script identity'
     $stockVS = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\18\Enterprise'
     $devShell = Join-Path $stockVS 'Common7\Tools\Launch-VsDevShell.ps1'
     # Trust reviewed stock provider toolset only; no install or fallback.
@@ -351,32 +353,48 @@ try {
     if ($devFile.PSIsContainer -or ($devFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       throw 'Expected stock developer shell file not identified.'
     }
+    $phase = 'stock VS developer shell activation'
     & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation *> $null
+    $phase = 'refuse compiler overrides after VS activation'
     Assert-NoCompilerOverride
+    $phase = 'reviewed Rust context after VS activation'
     if ($env:RUSTC -cne $rustc -or $env:CARGO_HOME -cne $cargoHome) {
       throw 'Unexpected toolchain context after developer shell.'
     }
     $tool = [regex]::Escape((Join-Path $stockVS 'VC\Tools\MSVC'))
     $sdk = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
+    $phase = 'locate stock msvc x64 compiler'
     $cl = (Get-Command cl.exe -CommandType Application).Path
+    $phase = 'locate stock msvc x64 linker'
     $linker = (Get-Command link.exe -CommandType Application).Path
+    $phase = 'locate stock msvc x64 librarian'
     $librarian = (Get-Command lib.exe -CommandType Application).Path
+    $phase = 'locate stock windows sdk x64 resource compiler'
     $rc = (Get-Command rc.exe -CommandType Application).Path
-    if ($env:VisualStudioVersion -notmatch '^18(?:\.\d+){1,3}$' -or
-        $env:VSCMD_ARG_TGT_ARCH -notin @('x64','amd64') -or
-        $env:WindowsSDKVersion -notmatch '^10\.0\.26100\.0[\\/]?$' -or
-        $cl -notmatch "^$tool\\[0-9.]+\\bin\\Hostx64\\x64\\cl\.exe$" -or
-        $linker -ne (Join-Path (Split-Path $cl -Parent) 'link.exe') -or
-        $librarian -ne (Join-Path (Split-Path $cl -Parent) 'lib.exe') -or $rc -ne $sdk -or
-        $env:VCToolsInstallDir.TrimEnd('\') -ne (Split-Path (Split-Path (Split-Path (Split-Path $cl -Parent) -Parent) -Parent) -Parent)) {
-      throw 'Expected stock x64 compiler, linker and resources unavailable.'
-    }
+    $phase = 'stock Visual Studio version'
+    if ($env:VisualStudioVersion -notmatch '^18(?:\.\d+){1,3}$') { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock Visual Studio x64 target'
+    if ($env:VSCMD_ARG_TGT_ARCH -notin @('x64','amd64')) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock Windows SDK version'
+    if ($env:WindowsSDKVersion -notmatch '^10\.0\.26100\.0[\\/]?$') { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock MSVC compiler path'
+    if ($cl -notmatch "^$tool\\[0-9.]+\\bin\\Hostx64\\x64\\cl\.exe$") { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock MSVC linker path'
+    if ($linker -ne (Join-Path (Split-Path $cl -Parent) 'link.exe')) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock MSVC librarian path'
+    if ($librarian -ne (Join-Path (Split-Path $cl -Parent) 'lib.exe')) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock Windows SDK resource compiler path'
+    if ($rc -ne $sdk) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock MSVC toolset directory'
+    if ($env:VCToolsInstallDir.TrimEnd('\') -ne (Split-Path (Split-Path (Split-Path (Split-Path $cl -Parent) -Parent) -Parent) -Parent)) { throw 'Reviewed stock build tool constraint not met.' }
+    $phase = 'stock build tool file types'
     foreach ($toolFile in @($cl, $linker, $librarian, $rc)) {
       $leaf = Get-Item -LiteralPath $toolFile -Force
       if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Expected regular stock build executable.'
       }
     }
+    $phase = 'reviewed compile directory and source integrity'
     if ((Get-Location).Path -cne $source) { throw 'Unexpected compilation directory.' }
     Verify-Inputs $source $pins
     $env:CARGO_TARGET_DIR = Join-Path $scratch 'link-target'
