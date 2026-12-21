@@ -16,7 +16,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | LOGICAL-RUN | src/main/run/durable-run.ts | Exact state/owner/reconciliation and publish-after-commit | Pure projection and transaction-boundary unit tests pass; real storage and runtime NOT_RUN |
 | GEMINI-JOB | extras/gemini-preview job registry | Persistent receipt, scope, ID, dedupe, exit and recovery without replay | NOT_RUN; distinct from logical runs |
 | ACTIVITY | src/main/device-activity.ts and its tests | Preserve redaction, exit evidence, retention and run ownership | NOT_RUN |
-| DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | NOT_RUN |
+| DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | Pure lazy CUA lifecycle model only; driver and native GUI/adapter tests NOT_RUN |
 | MIGRATION | src/main/config.ts, credentials/vault.ts, Gemini setup | Same-account staged import, independent root scopes, inert route evidence, no rotation or implicit resume | Pure config dry-run and Linux disposable Rust staging writer/rollback fixture tests; actual installer, user-profile import and credential recovery NOT_RUN |
 | INSTALL | electron-builder.yml, scripts/smoke-windows-update.mjs | Install, preserved profile, rollback, exact artifact provenance | NOT_RUN for v5 |
 | CLI | packages/comgu-cli, scripts/smoke-cli.mjs | Preserve admin/owner semantics without Node in produced v5 CLI | NOT_RUN |

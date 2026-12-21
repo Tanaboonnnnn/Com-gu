@@ -41,6 +41,10 @@ name = "comgu-core-mcp-envelope"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-cua-driver-lifecycle"
+version = "0.1.0"
+
+[[package]]
 name = "comgu-legacy-dry-run-candidate"
 version = "0.1.0"
 dependencies = [
