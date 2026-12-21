@@ -129,6 +129,16 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     async verify(token){
       const s=load();return resumable(s)&&active(s.tokens.accessUntil)&&safe(token)&&match(s.tokens.access,digest(token));
     },
+    async principal(token){
+      const s=load();
+      if(!resumable(s)||!active(s.tokens.accessUntil)||!safe(token)||!match(s.tokens.access,digest(token)))return null;
+      // Stable across access-token refresh, but changes when this single OAuth client is re-paired.
+      return digest(JSON.stringify([issuer,s.client.id]));
+    },
+    isCurrentPrincipal(principal){
+      const s=load();
+      return resumable(s)&&safe(principal)&&match(principal,digest(JSON.stringify([issuer,s.client.id])));
+    },
     async revoke(){save(blank());}
   });
 }

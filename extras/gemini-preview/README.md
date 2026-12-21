@@ -220,7 +220,7 @@ another profile, computer or route.
 Keep the existing authorized connector; refresh the tool list if it still
 shows `apply_patch`. This old Gemini entry point no longer writes anything.
 Reconnect only if the client requires it. ChatGPT Core keeps its own
-`apply_patch` and shell unchanged. Gemini has no shell, image or desktop tool.
+`apply_patch` and shell unchanged. On the Windows Desktop runtime, Gemini can also queue a fixed project task or observe and operate the explicitly approved foreground window on the same MCP endpoint. It cannot issue a generic shell command. Existing fixtures remain file-only.
 
 - `read` accepts relative or approved virtual paths. The header's `sha256`,
   when present, covers **all raw file bytes**, including a BOM or CRLF, even

@@ -64,6 +64,10 @@ export interface SandboxedCommandRequest {
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly tty: boolean;
+  /** Optional current-grant assertion, immediately before native launch after async prep. */
+  readonly revalidate?: () => void | Promise<void>;
+  /** Trusted owner-supplied installation; when set never discover Node from another PATH entry. */
+  readonly nodeRuntimeDirectory?: string;
 }
 
 type SandboxChildProcess = import('node:child_process').ChildProcess;
@@ -326,12 +330,8 @@ function findOnPath(env: NodeJS.ProcessEnv, fileName: string): string | null {
   return null;
 }
 
-interface RuntimeMirrorCache {
-  sourceDir: string;
-  target: string;
-}
-
-let runtimeMirror: Promise<RuntimeMirrorCache | null> | null = null;
+// Only share simultaneous preparations of the exact same selected source and target.
+const runtimeMirrors = new Map<string, Promise<string>>();
 
 async function sameRuntimeFile(source: string, mirrored: string): Promise<boolean> {
   if (!existsSync(source) || !existsSync(mirrored)) return existsSync(source) === existsSync(mirrored);
@@ -394,36 +394,43 @@ export async function validateNodeRuntimeMirror(sourceDir: string, target: strin
   return sameRuntimeTree(npmPackage, path.join(target, 'node_modules', 'npm'));
 }
 
-async function prepareNodeRuntimeMirror(env: NodeJS.ProcessEnv): Promise<string | null> {
-  if (runtimeMirror) {
-    const cached = await runtimeMirror;
-    if (!cached) return null;
-    if (await validateNodeRuntimeMirror(cached.sourceDir, cached.target)) return cached.target;
-    runtimeMirror = null;
-    throw new Error(`Command sandbox runtime mirror failed integrity validation: ${cached.target}`);
+export async function prepareNodeRuntimeMirror(env: NodeJS.ProcessEnv, requiredDir?: string): Promise<string | null> {
+  const selected = requiredDir === undefined ? findOnPath(env, 'node.exe') : path.join(requiredDir, 'node.exe');
+  if (!selected) return null;
+  const node = await fs.realpath(selected);
+  if (requiredDir !== undefined && (!path.isAbsolute(requiredDir) || node !== path.resolve(selected))) {
+    throw new Error('Command sandbox could not verify the required Node runtime source.');
   }
-  runtimeMirror = (async () => {
-    const node = findOnPath(env, 'node.exe');
-    if (!node) return null;
-    const sourceDir = path.dirname(node);
-    const npm = path.join(sourceDir, 'npm.cmd');
-    const npx = path.join(sourceDir, 'npx.cmd');
-    const npmPackage = path.join(sourceDir, 'node_modules', 'npm');
-    const nodeStat = await fs.stat(node);
-    const key = createHash('sha256')
-      .update('comgu-runtime-mirror-v3')
-      .update(node)
-      .update(String(nodeStat.size))
-      .update(String(nodeStat.mtimeMs))
-      .digest('hex')
-      .slice(0, 16);
-    const systemDrive = env.SystemDrive ?? process.env.SystemDrive ?? 'C:';
-    if (!/^[A-Za-z]:$/.test(systemDrive)) throw new Error('Command sandbox could not resolve a safe Windows system drive.');
-    // Keep the mirror as a direct child of the prepared drive root. Tier-3 AppContainer needs
-    // metadata access to every ancestor of a Node entry script; putting this under %TEMP% would
-    // require granting metadata rights to C:\Users and the profile chain, which we deliberately
-    // refuse to do. The mirror contains runtime bytes only, never user/project data.
-    const target = `${systemDrive}\\ComGuRuntime-${key}`;
+  const sourceDir = path.dirname(node);
+  const npm = path.join(sourceDir, 'npm.cmd');
+  const npx = path.join(sourceDir, 'npx.cmd');
+  const npmPackage = path.join(sourceDir, 'node_modules', 'npm');
+  const nodeStat = await fs.stat(node);
+  const key = createHash('sha256')
+    .update('comgu-runtime-mirror-v3')
+    .update(node)
+    .update(String(nodeStat.size))
+    .update(String(nodeStat.mtimeMs))
+    .digest('hex')
+    .slice(0, 16);
+  const systemDrive = env.SystemDrive ?? process.env.SystemDrive ?? 'C:';
+  if (!/^[A-Za-z]:$/.test(systemDrive)) throw new Error('Command sandbox could not resolve a safe Windows system drive.');
+  // Keep the mirror as a direct child of the prepared drive root. Tier-3 AppContainer needs
+  // metadata access to every ancestor of a Node entry script; putting this under %TEMP% would
+  // require granting metadata rights to C:\Users and the profile chain, which we deliberately
+  // refuse to do. The mirror contains runtime bytes only, never user/project data.
+  const target = `${systemDrive}\\ComGuRuntime-${key}`;
+  // The destination alone is not authority. Each caller resolves its source
+  // independently and verifies its expected bytes, even when it joined a
+  // simultaneous preparation. No long-lived pointer survives across grants.
+  const selection = JSON.stringify([node, target]);
+  const inflight = runtimeMirrors.get(selection);
+  if (inflight) {
+    await inflight;
+    if (await validateNodeRuntimeMirror(sourceDir, target)) return target;
+    throw new Error('Command sandbox runtime mirror failed integrity validation after concurrent setup.');
+  }
+  const create = (async () => {
     const marker = path.join(target, '.ready');
     // The drive root is intentionally writable enough for a normal user to create a direct
     // child. Never treat a predictable directory plus a marker as provenance: another local
@@ -431,7 +438,7 @@ async function prepareNodeRuntimeMirror(env: NodeJS.ProcessEnv): Promise<string 
     // matches the source installation exactly; otherwise fail closed rather than putting a
     // potentially attacker-controlled executable first on PATH.
     if (existsSync(marker)) {
-      if (await validateNodeRuntimeMirror(sourceDir, target)) return { sourceDir, target };
+      if (await validateNodeRuntimeMirror(sourceDir, target)) return target;
       throw new Error(`Command sandbox runtime mirror failed integrity validation: ${target}`);
     }
 
@@ -454,25 +461,27 @@ async function prepareNodeRuntimeMirror(env: NodeJS.ProcessEnv): Promise<string 
       await fs.rm(target, { recursive: true, force: true });
       throw error;
     }
-    return { sourceDir, target };
-  })().catch((error) => {
-    runtimeMirror = null;
-    throw error;
-  });
-  const prepared = await runtimeMirror;
-  return prepared?.target ?? null;
+    return target;
+  })();
+  runtimeMirrors.set(selection, create);
+  try {
+    return await create;
+  } finally {
+    if (runtimeMirrors.get(selection) === create) runtimeMirrors.delete(selection);
+  }
 }
 
 async function runtimePolicy(
   command: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  nodeRuntimeDirectory?: string
 ): Promise<{ readonlyPaths: string[]; env: NodeJS.ProcessEnv }> {
   const readonlyPaths = command[0] ? [path.dirname(command[0])] : [];
   // Tier-3 ProcessContainer must temporarily author DACL entries for every brokered path.
   // Program Files is intentionally not user-WRITE_DAC, so never mutate it or require elevation
   // just to make node/npm usable. Instead copy the small runtime into a user-owned private mirror
   // and expose only that mirror read-only. PATH itself is never projected wholesale.
-  const mirror = await prepareNodeRuntimeMirror(env);
+  const mirror = await prepareNodeRuntimeMirror(env, nodeRuntimeDirectory);
   if (!mirror) return { readonlyPaths, env };
   const originalPath = env.Path ?? env.PATH ?? '';
   return {
@@ -505,7 +514,7 @@ export async function spawnSandboxedCommand(request: SandboxedCommandRequest): P
   const capability = commandSandboxCapability({ roots: request.roots, cwd: request.cwd });
   if (!capability.available) throw new CommandSandboxUnavailableError(capability);
 
-  const runtime = await runtimePolicy(request.command, request.env);
+  const runtime = await runtimePolicy(request.command, request.env, request.nodeRuntimeDirectory);
   const config = mxc.createConfigFromPolicy(
     {
       version: '0.8.0-alpha',
@@ -549,6 +558,9 @@ export async function spawnSandboxedCommand(request: SandboxedCommandRequest): P
       reason: 'windows_backend_unavailable'
     });
   }
+  // Async runtime preparation can outlive a paired grant. Never spawn when its
+  // owner rejects the final check. Existing terminal callers have no new gate.
+  if (request.revalidate) await request.revalidate();
   if (request.tty) {
     const handle = mxc.spawnSandboxFromConfig(config, { usePty: true, executablePath }, request.cwd, env) as SandboxPtyProcess;
     return Object.freeze({ kind: 'pty' as const, process: handle });

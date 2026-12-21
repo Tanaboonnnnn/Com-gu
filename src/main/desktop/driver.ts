@@ -36,7 +36,7 @@ export interface DesktopCapabilities {
 }
 
 export type DesktopObserveRequest =
-  | { kind: 'active' }
+  | { kind: 'active'; withIdentity?: boolean }
   | { kind: 'windows' }
   | { kind: 'ui'; window?: number; query?: string; role?: string; maxResults?: number }
   | {
@@ -46,6 +46,7 @@ export type DesktopObserveRequest =
       maxElements?: number;
       includeScreenshot?: boolean;
       includeUi?: boolean;
+      withIdentity?: boolean;
     }
   | { kind: 'wait-window'; title?: string; process?: string; foreground?: boolean; timeoutMs?: number }
   | { kind: 'screenshot'; window?: number; full?: boolean; maxWidth?: number; crop?: Rect };
@@ -72,6 +73,12 @@ export type DesktopObserveResultFor<Request extends DesktopObserveRequest> = Ext
 export interface DesktopActionRequest {
   actions: Action[];
   frameId?: number;
+  /** Trusted caller policy: act in this already foreground HWND, without activating it. */
+  strictWindowId?: number;
+  /** Trusted native process instance identity from the same window observation. */
+  strictWindowIdentity?: string;
+  /** Trusted local guard; throws synchronously to abort before dispatch after native queuing. */
+  revalidate?: () => void;
   capture?: {
     window?: number;
     full?: boolean;

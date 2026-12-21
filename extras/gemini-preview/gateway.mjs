@@ -31,7 +31,7 @@ function googleCallback(v){
  try{const u=new URL(v);return u.protocol==='https:'&&googleCallbackHosts.has(u.host)&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/(a|r)\/[A-Za-z0-9._~/-]+$/.test(u.pathname)&&u.href===v;}catch{return false;}
 }
 const policy={'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; form-action 'self' "+[...googleCallbackHosts].map(h=>'https://'+h).join(' ')+"; base-uri 'none'; frame-ancestors 'none'",'X-Frame-Options':'DENY','Referrer-Policy':'same-origin'};
-export async function createGateway({issuer,db,readFixture,workspaceCore,workspaceGrant,pinStyle,onWorkspaceActivity,provider,zrokAdmission}){
+export async function createGateway({issuer,db,readFixture,workspaceCore,workspaceGrant,pinStyle,onWorkspaceActivity,provider,zrokAdmission,extendedTools}){
  const zrok=provider==='zrok';
  if((provider!==undefined&&!zrok)||isZrokIssuer(issuer)!==zrok||(zrok&&typeof zrokAdmission!=='function'))
    throw Error('Invalid zrok gateway mode');
@@ -80,7 +80,7 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
      '<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method="post" action="'+mount+'/authorize">'+hidden+
      '<input type="hidden" name="confirmation" value="'+confirmation(x)+'"><label>Pairing code <input type="password" name="pin" autocomplete="off" required></label><button>Approve once</button></form></html>';
  };
- const app=makeServer({verify:pairing.verify,readFixture,workspaceCore,workspaceGrant,onWorkspaceActivity,resourceMetadata:metadata,mountedHost:mount?hostname:undefined,zrokHost:zrok?hostname:undefined,zrokAdmission,otherRoute:async(req,res)=>{
+ const app=makeServer({verify:pairing.verify,resolvePrincipal:pairing.principal,extendedTools,readFixture,workspaceCore,workspaceGrant,onWorkspaceActivity,resourceMetadata:metadata,mountedHost:mount?hostname:undefined,zrokHost:zrok?hostname:undefined,zrokAdmission,otherRoute:async(req,res)=>{
   let phase='unknown';
   try{
    if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.length>4096)return output(res,404,{error:'not_found'});

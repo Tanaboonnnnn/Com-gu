@@ -14,6 +14,9 @@ import { fail } from './mcp/kernel.js';
 import { createPairing } from '../../extras/gemini-preview/pairing.mjs';
 import { logInfo } from './logger.js';
 import { buildServer } from './mcp/tools.js';
+import { createGeminiUnifiedTools } from './gemini-unified-tools.js';
+import { windowsDesktopDriver } from './desktop/windows.js';
+import { runGeminiProjectTask } from './gemini-project-runner.js';
 // @ts-expect-error Standalone JavaScript runtime shared with the loopback fixture.
 import { approveWorkspace } from '../../extras/gemini-preview/workspace-grant.mjs';
 // @ts-expect-error Standalone JavaScript runtime shared with the loopback fixture.
@@ -177,6 +180,12 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
   };
   return {
     workspaceCore, workspaceGrant, unchanged,
+    workspaceNames: [...grants.keys()],
+    async requireExtensionWorkspace(name: string | undefined) {
+      const pin=choose(name);
+      if(!pin||!unchanged())throw denied();
+      return pin.requireTool('files_patch_v1');
+    },
     async close() {
       workspaceGrant.invalidate();
       await Promise.all([...cores.values()].map(core => core.close()));
@@ -226,6 +235,34 @@ export async function startGeminiConnection(options: Options) {
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   const { workspaceGrant, workspaceCore } = workspace;
   const db = geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey);
+  let currentPrincipal: ((principal: string) => boolean) | undefined;
+  const extensions = createGeminiUnifiedTools({
+    driver: windowsDesktopDriver,
+    workspaceNames: workspace.workspaceNames,
+    workspaceKey: workspaceGrant.storageKey,
+    workspace: workspace.requireExtensionWorkspace,
+    capability(name) {
+      const caps = effectiveCapabilities(getConfig());
+      return name === 'job' ? caps.command : name === 'observe' ? caps.screen : caps.screen && caps.control;
+    },
+    journal: db + '.jobs.sqlite',
+    writable: () => workspace.unchanged() && !getConfig().readOnly,
+    principalCurrent: principal => currentPrincipal?.(principal) === true,
+    runner: runGeminiProjectTask,
+    async confirm(request, signal) {
+      const { dialog } = await import('electron');
+      const desktop=request.kind==='desktop';
+      const answer=await dialog.showMessageBox({
+        type:'warning', title:'ComGu • Gemini', buttons:['Deny', desktop?'Allow for 5 minutes':'Allow this task'], defaultId:0,cancelId:0,
+        message:desktop?'Allow Gemini to see and control this window for five minutes?':'Allow Gemini to run a sandboxed project task?',
+        detail:request.kind==='desktop'
+          ? `${request.title} (${request.process})\nGemini receives the image and can interact with visible controls in this window. Close or remove sensitive content inside the selected window before approving. A cover or overlay does not hide content from direct capture.`
+          : `${request.root}: ${request.task}\nThis runs the project’s existing script only inside the approved Windows sandbox.`,
+        ...(signal ? {signal} : {})
+      });
+      return answer.response===1;
+    }
+  });
   try {
     const candidate = await startDesktopCandidate({
       issuer: options.issuer,
@@ -234,10 +271,11 @@ export async function startGeminiConnection(options: Options) {
       workspaceLabel: workspaceGrant.root.name,
       listenPort: options.port,
       onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
-      workspaceCore, workspaceGrant,
+      workspaceCore, workspaceGrant, extendedTools: extensions,
       ...(zrok && { provider: 'zrok', verifyZrok: verifyZrokProof,
         stillAllowed: () => workspace.unchanged() && options.stillAllowed?.() === true })
     });
+    currentPrincipal = candidate.isCurrentPrincipal;
     let closing: Promise<void> | undefined;
     return {
       ...({ status: candidate.status, proveZrok: candidate.proveZrok,
@@ -262,13 +300,14 @@ export async function startGeminiConnection(options: Options) {
       close() {
         return closing ??= (async () => {
           workspaceGrant.invalidate();
+          const stoppingExtensions=extensions.close();
           try { await candidate.close(); }
-          finally { await workspace.close(); }
+          finally { await Promise.all([stoppingExtensions,workspace.close()]); }
         })();
       }
     };
   } catch (error) {
-    await workspace.close();
+    await Promise.all([extensions.close(),workspace.close()]);
     throw error;
   }
 }

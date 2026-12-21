@@ -112,7 +112,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 | --- | --- | --- |
 | **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
-| **Gemini (Windows)** | เลือกทีละโฟลเดอร์จากชุดที่อนุญาต แยกสิทธิ์อ่าน/แก้ไข ไม่มี shell, รูปภาพ หรือ Desktop | `read`, `find`, `files_patch_v1` |
+| **Gemini (Windows)** | MCP เดียวสำหรับไฟล์ งานโปรเจกต์ใน sandbox และหน้าต่างที่อนุมัติแยกบนเครื่อง ไม่มี shell แบบอิสระ | `read`, `find`, `files_patch_v1`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 

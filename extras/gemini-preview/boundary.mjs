@@ -2,6 +2,7 @@ import http from 'node:http';
 const supported = new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const limit = 8192;
 const workspaceTools = new Set(['read','find','files_patch_v1']);
+const extendedNames = new Set(['observe','computer','run_project_task','job_status','job_logs','cancel_job']);
 const tool = Object.freeze({name:'read_fixture',description:'Read the single synthetic ComGu connectivity fixture; no arbitrary file access.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}});
 function json(res,status,value,headers={}){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...headers});
@@ -14,15 +15,16 @@ async function body(req,maxBytes){
   for await(const c of req){n+=c.length;if(n>maxBytes)throw new RangeError('size');chunks.push(c);}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrokHost,zrokAdmission,otherRoute,workspaceCore,workspaceGrant,onWorkspaceActivity}={}){
+export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrokHost,zrokAdmission,otherRoute,workspaceCore,workspaceGrant,onWorkspaceActivity,extendedTools,resolvePrincipal}={}){
   if(workspaceCore && (typeof workspaceCore.listTools!=='function'||typeof workspaceCore.callTool!=='function')) throw new TypeError('Invalid workspace Core provider');
   if(workspaceGrant&&(!workspaceCore||typeof workspaceGrant.allowedTools!=='function'||typeof workspaceGrant.requireTool!=='function'))throw new TypeError('Invalid workspace grant');
+  if(extendedTools&&(!workspaceCore||typeof resolvePrincipal!=='function'||typeof extendedTools.listTools!=='function'||typeof extendedTools.callTool!=='function'))throw new TypeError('Invalid extended tool provider');
   const cap=workspaceCore?65536:limit;
   // Diagnostics use a local sequence number and allowlisted names only. Never copy
   // client request ids, arguments, content, OAuth values or exception text into Activity.
   let nextCall=0;
   const record=message=>{try{onWorkspaceActivity?.(message);}catch{/* best effort */}};
-  async function visibleTools(){
+  async function visibleTools(auth){
     if(!workspaceCore)return [tool];
     const advertised=await workspaceCore.listTools();
     if(!Array.isArray(advertised))throw new TypeError('Invalid Core tools');
@@ -31,9 +33,11 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrok
       if(item.name==='files_patch_v1')return {...item,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}};
       return item;
     });
-    if(!workspaceGrant)return safe;
-    const allowed=await workspaceGrant.allowedTools();
-    return safe.filter(item=>allowed.includes(item.name));
+    const allowed=workspaceGrant?await workspaceGrant.allowedTools():null;
+    const files=allowed?safe.filter(item=>allowed.includes(item.name)):safe;
+    if(!auth||!extendedTools)return files;
+    const extra=await extendedTools.listTools(auth);
+    return files.concat(extra.filter(item=>isObject(item)&&extendedNames.has(item.name)&&isObject(item.inputSchema)));
   }
   const s=http.createServer({headersTimeout:5000,requestTimeout:10000,maxHeaderSize:16384},async(req,res)=>{
     try{
@@ -63,6 +67,8 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrok
       if(!token||typeof verify!=='function'||!(await verify(token))){
         return json(res,401,{error:'invalid_token'},{'www-authenticate':resourceMetadata?'Bearer resource_metadata="'+resourceMetadata+'"':'Bearer'});
       }
+      const principal=extendedTools?await resolvePrincipal(token):null;
+      const auth=principal?Object.freeze({principal,stillAuthorized:async()=>await resolvePrincipal(token)===principal}):null;
       if(req.method!=='POST') {res.writeHead(405,{allow:'POST'});return res.end();}
       if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))return json(res,415,{error:'unsupported_media_type'});
       if(Number(req.headers['content-length']??0)>cap)return json(res,413,{error:'payload_too_large'});
@@ -77,7 +83,7 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrok
       }
       if(q.method==='ping')return result({});
       if(q.method==='tools/list'){
-        const tools=await visibleTools();
+        const tools=await visibleTools(auth);
         if(workspaceCore)record('tools/list: '+tools.map(item=>item.name).join(', '));
         return result({tools});
       }
@@ -85,11 +91,25 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrok
       const args=q.params?.arguments??{};
       if(workspaceCore){
         const name=q.params?.name;
-        const label='#'+(++nextCall)+' '+(workspaceTools.has(name)?name:'unsupported');
+        const label='#'+(++nextCall)+' '+(workspaceTools.has(name)||extendedNames.has(name)?name:'unsupported');
         const event=status=>record(label+' '+status);
         const deny=()=>{event('denied');return rpcError(res,q.id,-32602,'Tool is not enabled for this workspace');};
         event('received');
         res.once('close',()=>{if(!res.writableFinished)event('client disconnected before response');});
+        if(extendedNames.has(name)){
+          if(!extendedTools||!auth||!isObject(args)||!await auth.stillAuthorized()||
+              !(await extendedTools.listTools(auth)).some(item=>item.name===name))return deny();
+          try{
+            const value=await extendedTools.callTool(name,args,auth);
+            if(!await auth.stillAuthorized()) throw new Error('Pairing changed');
+            if(!isObject(value)||!Array.isArray(value.content)) throw new Error('Invalid tool response');
+            event(value.isError?'capability rejected':'capability completed');
+            return result(value);
+          }catch{
+            event('capability result unavailable');
+            return result({isError:true,content:[{type:'text',text:'Capability result unavailable. Check job status or inspect the current window before retrying.'}]});
+          }
+        }
         // Discovery is not authorization. A live grant and the dedicated Core both
         // enforce the allowlist; no internal tools/list round trip is needed per call.
         if(name==='apply_patch'){

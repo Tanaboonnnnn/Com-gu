@@ -70,7 +70,7 @@ export function createWindowsDesktopDriver(
   const observe = async (request: DesktopObserveRequest): Promise<DesktopObserveResult> => {
     switch (request.kind) {
       case 'active':
-        return { kind: 'active', ...(await ops.activeWindow()) };
+        return { kind: 'active', ...(await (request.withIdentity ? ops.activeWindow(true) : ops.activeWindow())) };
       case 'windows':
         return { kind: 'windows', ...(await ops.listWindows()) };
       case 'ui': {
@@ -101,6 +101,9 @@ export function createWindowsDesktopDriver(
     act(request) {
       return ops.actAndCapture(request.actions, {
         frameId: request.frameId,
+        ...(request.strictWindowId === undefined ? {} : { strictWindowId: request.strictWindowId }),
+        ...(request.strictWindowIdentity === undefined ? {} : { strictWindowIdentity: request.strictWindowIdentity }),
+        ...(request.revalidate === undefined ? {} : { revalidate: request.revalidate }),
         capture: request.capture,
         verify: request.verify
       });

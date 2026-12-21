@@ -6,7 +6,7 @@ import { createZrokAdmission } from './zrok-ingress.mjs';
 
 // Invoked only by a trusted local desktop lifecycle. No renderer-provided routes,
 // paths or capabilities are accepted. A public ingress is a separate operation.
-export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, listenPort = 0, provider, verifyZrok, stillAllowed }) {
+export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFixture, workspaceCore, workspaceGrant, onWorkspaceActivity, listenPort = 0, provider, verifyZrok, stillAllowed, extendedTools }) {
   if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) throw new Error('Invalid Gemini loopback port');
   const ingress = provider === 'zrok' ? createZrokAdmission(issuer, verifyZrok, stillAllowed) : undefined;
   // Keep only a success bit for this listener. Never put filenames, tokens,
@@ -29,7 +29,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
   } : workspaceCore;
   const { app, pairing } = await createGateway({
     issuer, db, readFixture, workspaceCore: tracked, workspaceGrant, onWorkspaceActivity, pinStyle:'grouped',
-    provider, zrokAdmission: ingress?.serve
+    provider, extendedTools, zrokAdmission: ingress?.serve
   });
   const listening = once(app, 'listening');
   app.listen(listenPort, '127.0.0.1');
@@ -68,6 +68,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
   };
   return {
     port,
+    isCurrentPrincipal: pairing.isCurrentPrincipal,
     ...(ingress && { proveZrok: ingress.prove }),
     async begin() {
       const result = await prepareDesktopPairing(descriptor);
@@ -89,6 +90,7 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
       ++epoch;
       readSucceeded = false;
       await pairing.revoke();
+      await extendedTools?.revoke?.();
     },
     async close() {
       if (!active) return;

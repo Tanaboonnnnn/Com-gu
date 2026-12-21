@@ -25,13 +25,20 @@ test('single-client pairing, exact callback, PKCE, one-use code, bounded rotatin
  await assert.rejects(g.exchange({...req,secret:c.secret,code,verifier}));
  assert.equal(await g.verify(tok.access_token),true);
  assert.equal(await g.verify(tok.refresh_token),false);
+ const pairedPrincipal=await g.principal(tok.access_token);
+ assert.match(pairedPrincipal,/^[A-Za-z0-9_-]{43}$/);
+ assert.equal(await g.principal(tok.refresh_token),null);
  const next=await createPairing(opt);
  assert.equal(await next.verify(tok.access_token),true);
  const rotated=await next.refresh({client:c.client,secret:c.secret,token:tok.refresh_token});
  await assert.rejects(next.refresh({client:c.client,secret:c.secret,token:tok.refresh_token}));
  assert.equal(await next.verify(rotated.access_token),true);
+ assert.equal(await next.principal(tok.access_token),null);
+ assert.equal(await next.principal(rotated.access_token),pairedPrincipal);
+ assert.equal(await next.isCurrentPrincipal(pairedPrincipal),true);
  await next.revoke();
  assert.equal(await next.verify(rotated.access_token),false);
+ assert.equal(await next.isCurrentPrincipal(pairedPrincipal),false);
 });
 test('manual client uses its own secret, validates callback and keeps PIN separate',async(t)=>{
  const {createPairing}=await import('./pairing.mjs');
