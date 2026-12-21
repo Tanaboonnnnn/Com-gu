@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_native_probe:
+        description: Run the branch-only native rewrite prototype checks, without publishing
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -21,7 +26,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -61,7 +66,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -79,3 +84,40 @@ jobs:
       - run: node scripts/prepare-windows-command-sandbox-ci.mjs
       - name: Verify Windows project confinement, Gemini setup, and process completion
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/gemini-project-runner.test.ts test/gemini-flow.test.ts test/gemini-upgrade-compat.test.ts test/gemini-unified-tools.test.ts test/device-activity.test.ts
+
+  v5-native-probe:
+    name: Verify v5 native prototype (${{ matrix.platform }})
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe }}
+    timeout-minutes: 20
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: Linux x64, runner: ubuntu-24.04 }
+          - { platform: Windows x64, runner: windows-2025 }
+          - { platform: macOS arm64, runner: macos-15 }
+    env:
+      CARGO_NET_RETRY: '1'
+      CARGO_HTTP_TIMEOUT: '40'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify allowed ref and exact checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install pinned Rust diagnostics
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Format
+        run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
+      - name: Native tests
+        run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
+      - name: Lint
+        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
