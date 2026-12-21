@@ -1,0 +1,19 @@
+[package]
+name = "comgu-v5-dev-diagnostics"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+incremental = false
+panic = "abort"
+
+[workspace]
