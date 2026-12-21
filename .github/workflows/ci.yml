@@ -609,8 +609,8 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --check --strict --status <<'REVIEWED'
-          9aac39870aa6393127fe369dda87366d8ac026f7e42a9be37c8f692495dabc66  README.md
-          c16720701d349b4a28b1c3df097f29d38f1d68ba60391cce826ce6d8e651e742  wrapper.sh
-          b936a7cb6fd1f6a5d664ba8efbf37ec97df658833974094d84b407ceed6fcf2d  witness.py
+          ed26ffacbccddb1b6c0b3dd6026b89b9ce893eaf981b99eacf3216180cca888d  README.md
+          9e7e53a74a7108df5ca7c76fa5ac461e714c85742636c878b3019cc7fd2ebb9d  wrapper.sh
+          9eb297ebb44c7f7b98b289d8520db9932e092b200823c8c92fb26ad7a30361b3  witness.py
           REVIEWED
           /bin/bash ./wrapper.sh --approved-inrelease-witness-only
