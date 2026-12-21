@@ -77,6 +77,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-runtime-owner"
+version = "0.1.0"
+dependencies = [
+ "comgu-profile",
+ "rustix",
+]
+
+[[package]]
 name = "comgu-storage"
 version = "0.1.0"
 dependencies = [

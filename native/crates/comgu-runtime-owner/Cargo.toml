@@ -1,0 +1,15 @@
+[package]
+name = "comgu-runtime-owner"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[dependencies]
+comgu-profile = { path = "../comgu-profile" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", features = ["process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

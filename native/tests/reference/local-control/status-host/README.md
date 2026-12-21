@@ -1,4 +1,9 @@
-# Native status host candidate (Phase 4/15, disposable Linux fixtures)
+# Native status host reference (Phase 4/15, disposable Linux fixtures)
+
+This historical package now re-exports the single workspace implementation
+from `native/crates/comgu-runtime-owner`; consumers do not need to change
+their fixture imports. Its previous in-crate join-order proof moves to the
+workspace crate, which tests only private disposable profiles.
 
 Composes the **actual** `ProfileLease` with a Rust owner thread and bounded status
 mailbox. It takes the lease by value, does not open another path, and reports
@@ -57,10 +62,9 @@ no-follow bypass or live database was used.
 
 ## Verification
 
-The standalone adoption uses the existing checked-in `comgu-profile` crate
-by path. Its manifest and source match the independently reviewed copies. The only direct candidate dependency is that
-previously reviewed lease crate; runtime tree contains rustix and its transitive
-dependencies, with no SQLite, Tokio or legacy Node.
+The facade depends on the existing workspace owner, whose only direct runtime
+dependency is the existing profile crate. This reference's additional rustix
+dependency is test-only. No SQLite, Tokio or legacy Node is linked by the owner.
 
 From this directory on Linux, with the pinned dependencies already cached:
 
@@ -72,8 +76,8 @@ cargo clippy --locked --offline -p comgu-status-host-candidate --all-targets -- 
 
 Debian x86-64, Rust/Cargo 1.100.1. RED: integration tests initially could not resolve
 the absent host API. Review regression RED: an actual second acquire succeeded
-while the first worker had finished but was not joined. GREEN: 1 exact join-order
-unit test and 8 integration tests (plus one normally ignored child helper
+while the first worker had finished but was not joined. Earlier GREEN evidence: 1 exact join-order
+unit test (now qualified in the workspace crate) and 8 integration tests (plus one normally ignored child helper
 deliberately invoked by the parent), fmt, and strict clippy passed. A child process contends on the actual fixture lease before and after
 shutdown, and again on the same held fixture inode after a disposable rename. Tests
 also verify over-capacity behavior including concurrent callers and unread tickets,

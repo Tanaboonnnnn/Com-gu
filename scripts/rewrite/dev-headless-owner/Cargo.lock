@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-runtime-owner"
+version = "0.1.0"
+dependencies = [
+ "comgu-profile",
+]
+
+[[package]]
 name = "comgu-status-composition"
 version = "0.1.0"
 dependencies = [
@@ -57,7 +64,7 @@ dependencies = [
 name = "comgu-status-host-candidate"
 version = "0.1.0"
 dependencies = [
- "comgu-profile",
+ "comgu-runtime-owner",
 ]
 
 [[package]]
