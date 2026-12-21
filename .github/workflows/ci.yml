@@ -87,16 +87,26 @@ on:
         required: false
         type: string
 
+      v5_noble_six_index_metadata_receipt:
+        description: Read only the six reviewed pinned Ubuntu Packages indexes and report selected metadata
+        required: false
+        default: false
+        type: boolean
+      v5_noble_six_index_reviewed_sha:
+        description: Exact independently reviewed development commit for the six-index metadata receipt
+        required: false
+        type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}
-  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}
+  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -136,7 +146,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -157,7 +167,7 @@ jobs:
 
   v5-native-probe:
     name: Verify v5 native prototype (${{ matrix.platform }})
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -345,7 +355,7 @@ jobs:
 
   v5-tauri-lock-probe:
     name: Resolve v5 Tauri fixture dependency metadata (no build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -386,7 +396,7 @@ jobs:
 
   v5-namespace-probe:
     name: Check disposable Linux namespace capability (no network or build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -408,7 +418,7 @@ jobs:
 
   v5-tauri-candidate-probe:
     name: Tauri dependency candidate metadata (no build, no kernel isolation claim)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     permissions:
@@ -460,7 +470,7 @@ jobs:
 
   v5-windows-desktop-presence:
     name: Windows x64 Desktop prerequisites (read-only; no WebView launch)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: windows-2025
     timeout-minutes: 5
     permissions:
@@ -493,7 +503,7 @@ jobs:
 
   v5-windows-desktop-graph:
     name: ${{ inputs.v5_windows_desktop_package_rehearsal && 'Windows x64 Native Home side-by-side packaging-only' || inputs.v5_windows_desktop_link && 'Windows x64 v5 Native Home compile/link only' || 'Windows x64 v5 Native Home dependency graph only' }}
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: windows-2025
     timeout-minutes: 35
     permissions:
@@ -568,7 +578,7 @@ jobs:
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
           !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
           !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
-          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_base_updates_metadata_witness }}
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -640,7 +650,7 @@ jobs:
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
           !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
           !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
-          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal }}
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_six_index_metadata_receipt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -696,3 +706,75 @@ jobs:
           c20d79cb71496123a3b879e9c12c8aa52c8ff765077f902cd5e5e0851c6d3b85  policy.py
           REVIEWED
           /bin/bash ./caller_wrapper.sh --approved-noble-base-updates-envelope-pair-only
+
+  noble_six_index_metadata_receipt:
+    name: Ubuntu Noble six pinned Packages indexes (metadata receipt only)
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.run_attempt == '1' &&
+          github.workflow_sha == github.sha &&
+          inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_inrelease_witness &&
+          inputs.v5_noble_six_index_reviewed_sha == github.sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify the exact stock runner before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != noble_six_index_metadata_receipt || "$(uname -m)" != x86_64 ]] ||
+             ! grep -Fxq 'ID=ubuntu' /etc/os-release || ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release; then
+            echo 'NO_SIX_INDEX_RECEIPT::pre_checkout::UNREVIEWED_RUNNER_OR_ATTEMPT'
+            exit 77
+          fi
+          # The action defaults to the runner workspace. Admit only the known
+          # initially empty real directory; do not clean or create it.
+          workspace="${GITHUB_WORKSPACE:-}"
+          if [[ "$workspace" != /home/runner/work/Com-gu/Com-gu || ! -d "$workspace" ||
+                -L "$workspace" || ! -O "$workspace" || ! -r "$workspace" ||
+                ! -w "$workspace" || ! -x "$workspace" ]] ||
+             ! canonical=$(/usr/bin/realpath -e -- "$workspace") ||
+             [[ "$canonical" != "$workspace" ]] ||
+             ! entries=$(/usr/bin/find -P "$workspace" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+             [[ -n "$entries" ]]; then
+            echo 'NO_SIX_INDEX_RECEIPT::pre_checkout::UNSAFE_OR_NONEMPTY_CHECKOUT_ROOT'
+            exit 77
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify reviewed source bytes and inspect only the six pinned indexes
+        shell: bash
+        working-directory: scripts/rewrite/noble-six-index-projection
+        env:
+          COMGU_NOBLE_SIX_APPROVED: '1'
+          COMGU_NOBLE_SIX_REVIEWED_COMMIT: ${{ inputs.v5_noble_six_index_reviewed_sha }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict --status <<'REVIEWED'
+          07b2c0d08ed46188a124ffdfd2984e98bc76e9efa7ec2a9e402953c697486490  ingress.py
+          32123091f6a8a70a070b4d3c3ec30039850263f8179bb1b27cd800c2a8e16a7b  ingress_wrapper.sh
+          b5889b6c1ce470b221220201376bf29413e91fd17f825974ab9767cf24940dcc  index_receipts.py
+          REVIEWED
+          /bin/bash ./ingress_wrapper.sh --approved-six-packages-index-metadata-only
