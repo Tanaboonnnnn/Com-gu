@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="{7D043190-01B1-47A7-ABB0-EE1FB9031452}"
+           UpgradeCode="{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}"
+           Name="ComGu Native Home Packaging Rehearsal" Language="1033"
+           Version="0.1.0" Manufacturer="ComGu Development">
+    <Package InstallerVersion="500" Compressed="yes"
+             InstallScope="perUser" InstallPrivileges="limited" Platform="x64"/>
+    <Media Id="1" Cabinet="Rehearsal.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="RehearsalProgramsDir" Name="Programs">
+          <Directory Id="NativeHomeRehearsalDir" Name="ComGuNativeHomeRehearsal">
+            <Component Id="NativeHomeRehearsalComponent" Guid="{5E9DD852-056A-4B73-B75E-013939FE935B}" Win64="yes">
+              <File Id="NativeHomeExe" Name="comgu-native-home.exe" Source="comgu-native-home.exe"/>
+              <RegistryValue Id="RehearsalMarker" Root="HKCU"
+                             Key="Software\DotmaiComGuWindowsHomeRehearsal"
+                             Name="PayloadMarker" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="NativeHomeRehearsalFeature" Title="Native Home Packaging Rehearsal" Level="1">
+      <ComponentRef Id="NativeHomeRehearsalComponent"/>
+    </Feature>
+  </Product>
+</Wix>

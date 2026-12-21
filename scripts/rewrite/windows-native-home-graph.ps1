@@ -9,8 +9,12 @@ $phase = 'static input'
 $status = 'NOT_RUN'
 $extraPublicSources = $env:COMGU_WINDOWS_PROVENANCE_OPT_IN -ceq 'true'
 $graphRequested = $env:COMGU_WINDOWS_GRAPH_OPT_IN -ceq 'true'
-$linkRequested = $env:COMGU_WINDOWS_LINK_OPT_IN -ceq 'true'
+$packageRequested = $env:COMGU_WINDOWS_PACKAGE_REHEARSAL_OPT_IN -ceq 'true'
+$packageStatus = 'NOT_RUN'
+$explicitLink = $env:COMGU_WINDOWS_LINK_OPT_IN -ceq 'true'
+$linkRequested = $explicitLink -or $packageRequested
 $compileAttempted = $false
+$compileLinked = $false
 function Hash-Of([string]$Path) {
   $item = Get-Item -LiteralPath $Path -Force
   if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -109,6 +113,7 @@ try {
       $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
       $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
       $env:GITHUB_RUN_ATTEMPT -cne '1' -or !($graphRequested -xor $linkRequested) -or
+      ($packageRequested -and $explicitLink) -or
       ($linkRequested -and ($extraPublicSources -or $env:ImageVersion -cne '20261213.340.1')) -or
       $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
       $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
@@ -504,9 +509,26 @@ try {
       $exeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
     } finally { $stream.Dispose() }
     Write-Output "Windows Home compile/link PASS: commit=$head lock=$lock graph=$hash provenance=$publicDigest target=$target rust=1.100.1 pe=AMD64-PE32+ bytes=$bytes sha256=$exeHash"
+    $compileLinked = $true
+    if ($packageRequested) {
+      $phase = 'reviewed package-only source pin'
+      $packager = Join-Path $app 'packaging-rehearsal/build_rehearsal.ps1'
+      if ((Hash-Of $packager) -cne '3d332036c61031b120ed8d798110a13d129ec97011865097eba86b6754104b6d') {
+        throw 'Reviewed package-only helper is not pinned.'
+      }
+      $phase = 'reviewed side-by-side package-only rehearsal'
+      & $packager -OwnedLinkScratch $scratch -ExpectedPeSha256 $exeHash
+      if ($LASTEXITCODE -eq 2) { throw 'Package-only verification did not run.' }
+      if ($LASTEXITCODE -ne 0) {
+        $packageStatus = 'FAIL'
+        throw 'Package-only verification refused.'
+      }
+    }
   }
 } catch {
-  if ($linkRequested) {
+  if ($packageRequested -and $compileLinked) {
+    Write-Output "Windows Home side-by-side packaging-only ${packageStatus}: $phase."
+  } elseif ($linkRequested) {
     if ($compileAttempted) { Write-Output "Windows Home compile/link FAIL: $phase." }
     else { Write-Output "Windows Home compile/link NOT_RUN: $phase." }
   } else {
@@ -514,7 +536,9 @@ try {
   }
   exit 1
 } finally {
-  if ($linkRequested) {
+  if ($packageRequested) {
+    Write-Output 'Windows Home executable launch, WebView, installation and release NOT_RUN.'
+  } elseif ($linkRequested) {
     Write-Output 'Windows Home executable launch, WebView, packaging and release NOT_RUN.'
   } else {
     Write-Output 'Windows Home compile/link, executable launch, WebView, packaging and release NOT_RUN.'
