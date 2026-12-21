@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_gemini_probe:
+        description: Run the focused Windows Gemini native release checks without packaging
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -15,6 +21,7 @@ concurrency:
 
 jobs:
   verify:
+    if: ${{ !inputs.windows_gemini_probe }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -50,3 +57,25 @@ jobs:
 
       - name: Verify (security gate included)
         run: npm run verify:ci
+
+
+  windows-gemini-probe:
+    name: Windows x64 Gemini native probe
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - name: Verify Windows project confinement, Gemini setup, and process completion
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/gemini-project-runner.test.ts test/gemini-flow.test.ts test/gemini-upgrade-compat.test.ts test/gemini-unified-tools.test.ts test/device-activity.test.ts
