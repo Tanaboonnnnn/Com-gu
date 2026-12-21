@@ -11,7 +11,7 @@ import tempfile
 import time
 import tomllib
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import candidate as c
 
@@ -151,13 +151,47 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(child.returncode,9)
             kill.assert_called_once_with(991,signal.SIGKILL)
 
-    def test_critical_worker_timer_fails_if_inherited_blocked(self):
-        with patch.object(c.signal,'pthread_sigmask',return_value={signal.SIGALRM}) as mask:
-            with self.assertRaisesRegex(c.Rejected,'inherited SIGALRM block'):
-                c.timer_ready()
-            mask.assert_called_once_with(signal.SIG_BLOCK,())
+    def test_critical_worker_timer_and_cancel_signals_fail_if_inherited_blocked(self):
+        for sig in (signal.SIGALRM,*c.CANCEL_SIGNALS):
+            with self.subTest(sig=sig),patch.object(c.signal,'pthread_sigmask',return_value={sig}) as mask:
+                with self.assertRaisesRegex(c.Rejected,'inherited timer/cancel signal block'):
+                    c.timer_ready()
+                mask.assert_called_once_with(signal.SIG_BLOCK,())
         with patch.object(c.signal,'pthread_sigmask',return_value=set()):
             c.timer_ready()
+
+    def test_nested_worker_first_signal_during_spawn_keeps_handle_and_reaps(self):
+        state=c.Cancellation(); child=Mock(pid=901,returncode=None)
+        def spawning(*args, **kwargs):
+            self.assertTrue(kwargs['start_new_session'] and kwargs['close_fds'])
+            state.mark(signal.SIGTERM,None)
+            return child
+        with patch.object(c.subprocess,'Popen',side_effect=spawning), \
+                patch.object(c,'peek_worker',return_value=object()),patch.object(c.os,'killpg') as kill:
+            with self.assertRaises(c.Cancelled):
+                c.wait_worker(['not-run'],self.base,{},io.BytesIO(),3,state)
+        self.assertEqual(kill.call_args_list,[call(901,signal.SIGTERM),call(901,signal.SIGKILL)])
+        child.wait.assert_called_once_with(timeout=1.5)
+
+    def test_nested_worker_repeated_signals_cannot_interrupt_owned_group_cleanup(self):
+        child=Mock(pid=902,returncode=None)
+        with c.cancellation() as state:
+            fired=[]
+            def during_spawn(*args,**kwargs):
+                signal.getsignal(signal.SIGHUP)(signal.SIGHUP,None)
+                return child
+            def during_cleanup(pid,sig):
+                fired.append((pid,sig))
+                actual=signal.SIGINT if sig==signal.SIGTERM else signal.SIGHUP
+                signal.getsignal(actual)(actual,None)
+            with patch.object(c.subprocess,'Popen',side_effect=during_spawn), \
+                    patch.object(c,'peek_worker',side_effect=[None,object()]), \
+                    patch.object(c.time,'sleep'),patch.object(c.os,'killpg',side_effect=during_cleanup):
+                with self.assertRaises(c.Cancelled):
+                    c.wait_worker(['not-run'],self.base,{},io.BytesIO(),3,state)
+            self.assertTrue(state.requested)
+        self.assertEqual(fired,[(902,signal.SIGTERM),(902,signal.SIGKILL)])
+        child.wait.assert_called_once_with(timeout=1.5)
 
     def test_cached_three_fixture_same_acquisition_offline_metadata(self):
         cache=os.environ.get('COMGU_APPROVED_FIXTURE_CACHE')

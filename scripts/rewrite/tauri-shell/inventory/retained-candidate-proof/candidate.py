@@ -23,6 +23,7 @@ APP_CAP, EXPANDED, HEADERS, MEMBERS = 1792*MIB, 1536*MIB, 260000, 200000
 META_CAP, RECEIPT_CAP, WALL = 16*MIB, 256*1024, 690.0
 MANIFEST_CAP = 2*MIB
 PROJECTION = 'identity-context-features-edge-kind-and-target-without-aliases'
+CANCEL_SIGNALS = (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)
 BOOTSTRAP = '''
 import importlib.util,sys
 spec=importlib.util.spec_from_file_location('_candidate_worker',sys.argv[1]); mod=importlib.util.module_from_spec(spec)
@@ -32,6 +33,10 @@ raise SystemExit(mod.worker(int(sys.argv[2]),sys.argv[3],sys.argv[4]))
 
 
 class Rejected(Exception):
+    pass
+
+
+class Cancelled(Exception):
     pass
 
 
@@ -50,8 +55,75 @@ def risk_env():
 
 def timer_ready():
     # SIG_BLOCK with an empty set observes the inherited mask without changing any signal.
-    need(signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, ()),
-         'inherited SIGALRM block; no candidate run')
+    need(not {signal.SIGALRM,*CANCEL_SIGNALS}.intersection(signal.pthread_sigmask(signal.SIG_BLOCK, ())),
+         'inherited timer/cancel signal block; no candidate run')
+
+
+class Cancellation:
+    def __init__(self):
+        self.requested=False
+
+    def mark(self,signum,frame):
+        # Never throw through Popen or cleanup: only an owned handle may receive cancellation.
+        self.requested=True
+
+    def check(self):
+        if self.requested:
+            raise Cancelled
+
+
+@contextlib.contextmanager
+def cancellation():
+    state=Cancellation()
+    previous={sig:signal.signal(sig,state.mark) for sig in CANCEL_SIGNALS}
+    try:
+        yield state
+    finally:
+        for sig,handler in previous.items():
+            signal.signal(sig,handler)
+
+
+def peek_worker(child):
+    # Wait without reaping so the exact owned child/group identifier cannot be reused.
+    return os.waitid(os.P_PID,child.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+
+
+def stop_worker(child):
+    if child.returncode is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(child.pid,signal.SIGTERM)
+    limit=time.monotonic()+2.0
+    while time.monotonic()<limit and peek_worker(child) is None:
+        time.sleep(0.05)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(child.pid,signal.SIGKILL)
+    child.wait(timeout=1.5)
+
+
+def wait_worker(command,root,env,output,wall,state):
+    child=None
+    try:
+        state.check()
+        child=subprocess.Popen(command,cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=output,
+                               stderr=subprocess.DEVNULL,start_new_session=True,close_fds=True)
+        limit=time.monotonic()+wall
+        while True:
+            state.check()
+            observed=peek_worker(child)
+            if observed is not None:
+                need(observed.si_code==os.CLD_EXITED and observed.si_status==0,'candidate worker failed or was interrupted')
+                state.check()
+                code=child.wait(timeout=max(0.01,limit-time.monotonic()))
+                state.check()
+                return code
+            left=limit-time.monotonic()
+            need(left>0,'candidate worker deadline')
+            time.sleep(min(0.1,left))
+    except BaseException:
+        if child is not None:
+            stop_worker(child)
+        raise
 
 
 def regular(path):
@@ -381,21 +453,22 @@ def main(argv):
         need(digest(parts['archive_parser.py'])==PARSER and digest(parts['Cargo.toml'])==MANIFEST,'input pin mismatch')
         locked=http.identities(parts['Cargo.lock']); allowed={f'{p.name}@{p.version}' for p in locked}
         binary(args.cargo,CARGO); binary(args.rustc,RUSTC)
-        with tempfile.TemporaryDirectory(prefix='comgu-candidate-',dir=args.scratch.resolve()) as directory:
+        with cancellation() as state, tempfile.TemporaryDirectory(prefix='comgu-candidate-',dir=args.scratch.resolve()) as directory:
             root=Path(directory)
             plan_inputs(root/'project',root,parts)
             with (root/'receipt.json').open('x+b') as result:
                 command=[sys.executable,'-I','-B','-S','-c',BOOTSTRAP,str(Path(__file__).resolve()),
                          str(os.getpid()),str(args.cargo),str(args.rustc)]
-                # Reviewed helper starts a private session and kills/reaps it on timeout/cancel.
-                with http.termination():
-                    status=http._wait_process(command,root,{'HOME':str(root),'TMPDIR':str(root),'LANG':'C'},result,WALL)
+                status=wait_worker(command,root,{'HOME':str(root),'TMPDIR':str(root),'LANG':'C'},result,WALL,state)
                 result.seek(0)
                 raw=result.read(RECEIPT_CAP+1)
             need(status==0 and 0<len(raw)<=RECEIPT_CAP,'candidate worker failed or was interrupted')
             safe=validate_candidate(json.loads(raw,object_pairs_hook=http.unique_fields),http,allowed)
-        output(safe)
-        return 0
+            state.check()
+            output(safe)
+            return 0
+    except Cancelled:
+        output({'result':'FAIL','reason':'candidate verification interrupted; no evidence'})
     except Rejected as error:
         output({'result':'FAIL','reason':str(error)})
     except (Exception,KeyboardInterrupt):
