@@ -201,6 +201,27 @@ jobs:
           timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
       - name: Lint
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Exercise Linux owned job metadata fixture (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture_root="$(mktemp -d /tmp/comgu-owner-receipt.XXXXXXXX)"
+          export COMGU_RUNTIME_OWNER_FIXTURE_ROOT="$fixture_root"
+          fixture_tests() {
+            timeout --kill-after=5s 90s cargo +1.100.1 test --manifest-path native/Cargo.toml \
+              --locked -p comgu-runtime-owner --lib -- --ignored "$@"
+          }
+          names="$(fixture_tests --list)"
+          grep -Fxq 'tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data: test' <<<"$names"
+          grep -Fxq 'tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release: test' <<<"$names"
+          cargo_rc=0
+          output="$(fixture_tests --test-threads=1)" || cargo_rc=$?
+          printf '%s\n' "$output"
+          if [ "$cargo_rc" -ne 0 ]; then exit "$cargo_rc"; fi
+          grep -Fxq 'test tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data ... ok' <<<"$output"
+          grep -Fxq 'test tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release ... ok' <<<"$output"
       - name: Verify Windows install-over and rollback decision models (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
