@@ -61,6 +61,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-install-identity"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "comgu-local-control"
 version = "0.1.0"
 dependencies = [

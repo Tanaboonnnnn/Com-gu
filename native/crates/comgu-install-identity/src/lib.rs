@@ -1,0 +1,19 @@
+#![deny(unsafe_code)]
+//! Read-only Windows install object evidence for a future trusted installer
+//! coordinator. This crate does not discover or authorize an install path.
+
+#[cfg(any(windows, test))]
+mod evidence;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
+#[cfg(windows)]
+pub use windows::HeldInstallObjects;
+
+/// Path-free internal result; never expose filesystem IDs, SIDs or OS errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationError {
+    Unavailable,
+    Ineligible,
+    Changed,
+}
