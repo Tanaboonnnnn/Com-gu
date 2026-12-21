@@ -9,10 +9,10 @@ Isolated preparation for ComGu phases 11 (thin desktop/UI), 12 (resource separat
 | Host prereqs | NOT_RUN for native build | Debian 13.7 x86_64, kernel 6.18.64, official pinned Rust 1.100.1, cc/ld and pkg-config available. Preflight exits 77: GTK 3/GDK 3, GLib, Cairo, libsoup3, JavaScriptCoreGTK 4.1 and WebKitGTK 4.1 pkg-config development modules unavailable. |
 | Headless GUI environment | NOT_RUN | Xvfb/xvfb-run absent; no DISPLAY or WAYLAND_DISPLAY. |
 | Cargo manifest and source policy | PASS (static only) | `cargo metadata --no-deps --offline`, `cargo fmt --check`, `bash -n runner-proof.sh`, and stdlib static checks passed; exact pins, limited configuration, strict CSP, one passive local page and minimal icon. `metadata --no-deps` does not resolve or compile the crate graph. |
-| Registry graph and native binary | NOT_RUN | Cloud cache does not provide Tauri dependencies. No closure/lock, approved library setup, compilation/link, runtime launch, or browser measurement done. One bounded official registry index attempt failed before downloading any crate; no system package changes attempted. See DEPENDENCY_AUDIT.md. |
+| Registry graph and native binary | NOT_RUN | Cloud cache does not provide Tauri dependencies. A hosted lock-only probe later resolved the pinned metadata, but no archive closure, approved library setup, compilation/link, runtime launch or browser measurement was performed. See DEPENDENCY_AUDIT.md. |
 | Tauri IPC, full desktop integration, migration, package and release | NOT_RUN | No implementation, tests, or distribution in this slice. |
 
-`proof-output/cloud-preflight.txt` is ignored local evidence, available in the working copy; exit status 77 is expected, not a successful native smoke. Native candidate source/manifest checked against official tagged sources. There is no `Cargo.lock`: DNS failed on the approved official registry attempt. The proof is a reproducible staging recipe, not a bit-for-bit reproducible build claim; native CI remains unrequested pending independent review.
+`proof-output/cloud-preflight.txt` is ignored local evidence, available in the working copy; exit status 77 is expected, not a successful native smoke. Native candidate source/manifest checked against official tagged sources. The initial registry attempt on Dot Cloud failed at DNS. The verified hosted `Cargo.lock` below records the replacement metadata attempt. The proof is a reproducible staging recipe, not a bit-for-bit reproducible build claim; native build CI has not run.
 
 ## Narrow features and security posture
 
@@ -23,7 +23,7 @@ Tauri can include capability files automatically even when its configured list i
 ## Standard-runner procedure (not dispatched)
 
 1. Choose an already provisioned ephemeral unprivileged Linux x86_64 runner, Ubuntu 24.04 as the first target in the plan. Provide the official [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/) for GTK/WebKitGTK 4.1, JavaScriptCoreGTK, pkg-config and C toolchain, plus Xvfb/xauth/timeout for headless smoke. This shell does **not** need an app-indicator feature or a desktop login. The recipe installs nothing and adds no release gate.
-2. From this directory, prepare an isolated Rust/Cargo toolchain/cache. With dependency-fetch privileges on that **build preparation** runner only, generate a lockfile once from this manifest (review and retain dependency versions, sources/checksums and advisories); only then prefetch that exact closure. The later build is locked and offline. Do not run `tauri init`, Node tooling, package/installer commands or a publish workflow.
+2. From this directory, prepare an isolated Rust/Cargo toolchain/cache. With dependency-fetch privileges on that **build preparation** runner only, use the committed, checked lockfile, and review dependency versions, sources/checksums, advisories and licenses. Prefetch only that exact closure. The later build is locked and offline. Do not run `tauri init`, Node tooling, package/installer commands or a publish workflow.
 3. After setup, explicitly execute the no-publish build command. Retain `Cargo.lock`, artifact digest/size, build stdout and dependency link info; all apply only to this shell.
 4. Run smoke only in a separate disposable runtime slot with no ambient user profile or credentials mounted, **no outbound network**, and only loopback visible. If the infrastructure cannot provide this, report NOT_RUN for smoke. Do not disable WebKit or OS sandboxing. The smoke wrapper itself creates new HOME/XDG/scratch and a private Xvfb instance without TCP, under a clean environment. It blocks mismatched binary digests, unexpected host connectivity, root execution, and times out cleanly. Success means exact expected embedded document title, finished local navigation, and exit 0; it is not a pixel/screenshot assertion, startup benchmark, compatibility endorsement or IPC authorization test. Running under X11 only is not proof of Wayland.
 
@@ -31,7 +31,7 @@ Tauri can include capability files automatically even when its configured list i
 bash runner-proof.sh preflight
 # Build preparation on an authorized runner only; still no system installation or publish.
 export CARGO_HOME="$PWD/.cargo-local"
-cargo generate-lockfile               # first resolution only; review and preserve this exact lock
+sha256sum --check Cargo.lock.sha256   # reviewed lock-only artifact bytes
 cargo fetch --locked --target x86_64-unknown-linux-gnu
 cargo tree --locked --offline -e features --target x86_64-unknown-linux-gnu
 bash runner-proof.sh build

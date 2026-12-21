@@ -39,3 +39,27 @@ cargo tree --locked --offline --target x86_64-unknown-linux-gnu -e features
 ```
 
 Review lock, graph, package checksums, selected-license obligations, feature drift, warnings and IPC/security configuration independently **before** any build/CI launch. This is a shell proof prerequisite, not a new project release gate.
+
+## Verified hosted metadata checkpoint, 2026-12-21
+
+The independently reviewed, branch-only
+[Ubuntu metadata run](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50755944350)
+at `0c2437bc22c02e9b8b5127c9a0ccfd78248ce8b4` succeeded after the original
+local DNS failure. The downloaded two-file artifact matched GitHub's ZIP
+SHA-256 `7c71af898ff6d1c1bd5391afb3a747ed77c2739cff75548a5763c594478f0259`.
+The exact committed lock SHA-256 is recorded in `Cargo.lock.sha256`.
+
+The 93,171-byte lock contains 368 rows: one local fixture and 367 official
+registry metadata rows, including dependencies for other targets. Exact
+Tauri 2.13.1 and tauri-build 2.8.1 pins and registry-only checksums were
+checked. Two independent offline scans using cargo-audit 0.23.0 and RustSec
+`6fe4086e32f60eab01f048dee05c271c9b681994` (1,667 advisories, no yanked
+check) found no advisory matches. This is a snapshot of the lock, not
+proof that the 367 packages all ship, that target archives have been
+verified/fetched, or that license requirements are satisfied.
+
+Next: fetch the exact approved Linux x64 closure from the official registry
+without building, record resolved features and corresponding license files,
+then consider an isolated native shell build. Native dependencies,
+WebView runtime, actual app/IPC/install and runtime resource measurements
+remain NOT_RUN.
