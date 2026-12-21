@@ -11,7 +11,7 @@ use comgu_mcp_discovery_cache::{
 };
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, Visitor},
+    de::{DeserializeOwned, MapAccess, Visitor},
 };
 use serde_json::{Value, json};
 
@@ -62,25 +62,17 @@ impl Harness {
     }
 
     fn handle<R: Read>(&mut self, input: &mut R, host: &str) -> Result<Response, Reject> {
-        let head = read_head(input)?;
-        let mut storage = [httparse::EMPTY_HEADER; 32];
-        let mut req = httparse::Request::new(&mut storage);
-        if !matches!(req.parse(&head), Ok(httparse::Status::Complete(n)) if n == head.len()) {
-            return Err(Reject::BadFrame);
-        }
-        if req.method != Some("POST")
-            || req.version != Some(1)
-            || header(req.headers, "host")? != Some(host)
-            || header(req.headers, "origin")?.is_some()
-            || header(req.headers, "transfer-encoding")?.is_some()
-        {
-            return Err(Reject::BadFrame);
-        }
-        let raw_target = req.path.ok_or(Reject::BadFrame)?;
-        if !raw_target.starts_with('/') || raw_target.contains('#') {
-            return Err(Reject::BadFrame);
-        }
-        let path = raw_target.split_once('?').map_or(raw_target, |(p, _)| p);
+        with_bounded_post(input, host, |input, path, headers| {
+            self.handle_post(input, path, headers)
+        })
+    }
+
+    fn handle_post<R: Read>(
+        &mut self,
+        input: &mut R,
+        path: &str,
+        headers: &[httparse::Header<'_>],
+    ) -> Result<Response, Reject> {
         let admitted = self
             .gate
             .admit_path(path.as_bytes())
@@ -92,30 +84,7 @@ impl Harness {
             RouteSurface::Core => Surface::Core,
             RouteSurface::Desktop => Surface::Desktop,
         };
-        let length = header(req.headers, "content-length")?.ok_or(Reject::BadFrame)?;
-        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Reject::BadFrame);
-        }
-        let length = length.parse::<usize>().map_err(|_| Reject::BodyTooLarge)?;
-        if length > BODY_LIMIT {
-            return Err(Reject::BodyTooLarge);
-        }
-        let content_type = header(req.headers, "content-type")?.ok_or(Reject::BadFrame)?;
-        let accept = header(req.headers, "accept")?.ok_or(Reject::BadFrame)?;
-        if !content_type.eq_ignore_ascii_case(JSON)
-            || !accept
-                .split(',')
-                .any(|t| t.trim().eq_ignore_ascii_case(JSON))
-            || !accept
-                .split(',')
-                .any(|t| t.trim().eq_ignore_ascii_case(SSE))
-        {
-            return Err(Reject::BadFrame);
-        }
-        let mut bytes = vec![0; length];
-        input.read_exact(&mut bytes).map_err(|_| Reject::BadFrame)?;
-        let Object(body): Object<Packet> =
-            serde_json::from_slice(&bytes).map_err(|_| Reject::BadFrame)?;
+        let Object(body): Object<Packet> = read_post_json(input, headers, BODY_LIMIT)?;
         let Params {
             version,
             capabilities,
@@ -157,8 +126,8 @@ impl Harness {
                 }
             },
             claim,
-            protocol_header: header(req.headers, "mcp-protocol-version")?,
-            method_header: header(req.headers, "mcp-method")?,
+            protocol_header: header(headers, "mcp-protocol-version")?,
+            method_header: header(headers, "mcp-method")?,
         });
         match outcome {
             Decision::Reply { id, reply } => {
@@ -247,6 +216,65 @@ fn encode_id(id: Id<'_>) -> Value {
         Id::String(s) => json!(s),
     }
 }
+/// Reuse the same bounded POST checks in developer fixtures without sharing
+/// routing, live grants, or dispatch.
+pub(super) fn with_bounded_post<R: Read, T>(
+    input: &mut R,
+    host: &str,
+    handle: impl FnOnce(&mut R, &str, &[httparse::Header<'_>]) -> Result<T, Reject>,
+) -> Result<T, Reject> {
+    let head = read_head(input)?;
+    let mut storage = [httparse::EMPTY_HEADER; 32];
+    let mut req = httparse::Request::new(&mut storage);
+    if !matches!(req.parse(&head), Ok(httparse::Status::Complete(n)) if n == head.len()) {
+        return Err(Reject::BadFrame);
+    }
+    if req.method != Some("POST")
+        || req.version != Some(1)
+        || header(req.headers, "host")? != Some(host)
+        || header(req.headers, "origin")?.is_some()
+        || header(req.headers, "transfer-encoding")?.is_some()
+    {
+        return Err(Reject::BadFrame);
+    }
+    let raw_target = req.path.ok_or(Reject::BadFrame)?;
+    if !raw_target.starts_with('/') || raw_target.contains('#') {
+        return Err(Reject::BadFrame);
+    }
+    let path = raw_target.split_once('?').map_or(raw_target, |(p, _)| p);
+    handle(input, path, req.headers)
+}
+
+pub(super) fn read_post_json<T: DeserializeOwned>(
+    input: &mut impl Read,
+    headers: &[httparse::Header<'_>],
+    limit: usize,
+) -> Result<T, Reject> {
+    let length = header(headers, "content-length")?.ok_or(Reject::BadFrame)?;
+    if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Reject::BadFrame);
+    }
+    let length = length.parse::<usize>().map_err(|_| Reject::BodyTooLarge)?;
+    if length > limit {
+        return Err(Reject::BodyTooLarge);
+    }
+    let content_type = header(headers, "content-type")?.ok_or(Reject::BadFrame)?;
+    let accept = header(headers, "accept")?.ok_or(Reject::BadFrame)?;
+    if !content_type.eq_ignore_ascii_case(JSON)
+        || !accept
+            .split(',')
+            .any(|t| t.trim().eq_ignore_ascii_case(JSON))
+        || !accept
+            .split(',')
+            .any(|t| t.trim().eq_ignore_ascii_case(SSE))
+    {
+        return Err(Reject::BadFrame);
+    }
+    let mut bytes = vec![0; length];
+    input.read_exact(&mut bytes).map_err(|_| Reject::BadFrame)?;
+    serde_json::from_slice(&bytes).map_err(|_| Reject::BadFrame)
+}
+
 fn read_head(input: &mut impl Read) -> Result<Vec<u8>, Reject> {
     let mut bytes = Vec::new();
     let mut byte = [0];
@@ -259,7 +287,10 @@ fn read_head(input: &mut impl Read) -> Result<Vec<u8>, Reject> {
     }
     Err(Reject::BadFrame)
 }
-fn header<'a>(headers: &'a [httparse::Header<'a>], name: &str) -> Result<Option<&'a str>, Reject> {
+pub(super) fn header<'a>(
+    headers: &'a [httparse::Header<'a>],
+    name: &str,
+) -> Result<Option<&'a str>, Reject> {
     let mut candidates = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name));
     let first = candidates.next();
     if candidates.next().is_some() {
@@ -274,7 +305,7 @@ fn header<'a>(headers: &'a [httparse::Header<'a>], name: &str) -> Result<Option<
         .transpose()
 }
 
-enum Reject {
+pub(super) enum Reject {
     BadFrame,
     BodyTooLarge,
     NotFound,
@@ -337,7 +368,7 @@ impl Response {
 
 /// Constrain structs to JSON objects; serde's derive normally also accepts
 /// positional sequences. Test fixture uses only a closed shape, no open maps.
-struct Object<T>(T);
+pub(super) struct Object<T>(pub(super) T);
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Map<T>(std::marker::PhantomData<T>);

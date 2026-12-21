@@ -5,13 +5,17 @@
 mod discovery;
 #[path = "support/fixed_read.rs"]
 mod fixed_read;
+#[path = "support/legacy_ingress.rs"]
+mod legacy_ingress;
 
 use comgu_approved_read::ApprovedRoot;
 use comgu_approved_read_text::BoundTextRoot;
 use comgu_core_mcp_admission::{Purpose, RouteCredentials, Surface};
 use discovery::{CORE, DESKTOP, Harness};
 use fixed_read::{Authority, Binding, Denial, Format, Slot, begin_fixed_read};
+use legacy_ingress::Connection;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -19,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -29,6 +33,8 @@ const TEMP_ROOT: &str = "/fixture/owned.txt";
 
 struct SyntheticOwner {
     active: Mutex<Active>,
+    read_attempts: AtomicU64,
+    legacy_connection_taken: AtomicBool,
 }
 
 struct Active {
@@ -62,6 +68,10 @@ impl Authority for SyntheticOwner {
             .cloned()
     }
 
+    fn note_read_attempt(&self) {
+        self.read_attempts.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn commit_current(
         &self,
         binding: Binding,
@@ -86,6 +96,8 @@ impl Authority for SyntheticOwner {
 impl SyntheticOwner {
     fn new(root: Arc<BoundTextRoot>) -> Self {
         Self {
+            read_attempts: AtomicU64::new(0),
+            legacy_connection_taken: AtomicBool::new(false),
             active: Mutex::new(Active {
                 binding: binding(),
                 grant: Some(root),
@@ -93,6 +105,22 @@ impl SyntheticOwner {
                 running: true,
             }),
         }
+    }
+
+    // A connection is allocated by the local fixture owner, not reconstructed
+    // from the request. Holding it alone never implies a live read grant.
+    fn take_legacy_connection(&self) -> Option<Binding> {
+        let state = self.active.lock().ok()?;
+        if !state.running || self.legacy_connection_taken.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        Some(state.binding)
+    }
+
+    fn currently_grants(&self, binding: Binding, route: &[u8]) -> bool {
+        self.active
+            .lock()
+            .is_ok_and(|state| state.current_grant(binding, route).is_some())
     }
 
     fn revoke(&self) {
@@ -411,4 +439,113 @@ fn credential_replacement_prevents_pending_delivery_and_slot_is_one_shot() {
     let repeated = begin_fixed_read(&owner, &new, binding(), Format::Legacy).unwrap();
     assert_eq!(repeated.publish(&mut slot), Err(Denial::NotAvailable));
     assert!(slot.take().is_none());
+}
+
+fn legacy_read_json(id: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"read",
+        "arguments":{"paths":[TEMP_ROOT],"start_line":2,"end_line":3,"max_bytes":1024}}})
+}
+fn legacy_post(route: &[u8], host: &str, body: &Value) -> Vec<u8> {
+    let body = body.to_string();
+    let route = std::str::from_utf8(route).unwrap();
+    format!(
+        "POST {route} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn legacy_request_reaches_owned_descriptor_and_echoes_parsed_id() {
+    let pinned: Value = serde_json::from_str(include_str!("../pinned-fixed-read.json")).unwrap();
+    let fixture = Disposable::create();
+    for id in [REQUEST_ID, "separate-request-2"] {
+        let owner = SyntheticOwner::new(fixture.grant());
+        let wire = legacy_post(&path(Surface::Core), "127.0.0.1", &legacy_read_json(id));
+        let result = Connection::open(&owner).unwrap().serve(&wire, || {});
+        let frame = result.expect("bounded legacy ingress must perform the owned read");
+        assert_eq!(owner.read_attempts.load(Ordering::Relaxed), 1);
+        assert!(Connection::open(&owner).is_none());
+        assert_eq!(frame.media, pinned["legacy"]["media"]);
+        assert!(frame.bytes.len() <= 2048);
+        let text = std::str::from_utf8(&frame.bytes).unwrap();
+        let data = text
+            .strip_prefix("event: message\ndata: ")
+            .and_then(|rest| rest.strip_suffix("\n\n"))
+            .unwrap();
+        assert!(!data.contains('\n'));
+        let parsed: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(parsed["id"], id);
+        let mut expected = pinned["legacy"]["projection"].clone();
+        expected["id"] = json!(id);
+        assert_eq!(project(&parsed, Format::Legacy), expected);
+    }
+}
+
+#[test]
+fn legacy_refusals_never_enter_read_or_release_a_frame() {
+    let fixture = Disposable::create();
+    let core = path(Surface::Core);
+    let desktop = path(Surface::Desktop);
+    let metadata = [b"/.well-known/oauth-protected-resource".as_slice(), &core].concat();
+    let body = legacy_read_json(REQUEST_ID);
+    let mut path_not_granted = body.clone();
+    path_not_granted["params"]["arguments"]["paths"] = json!(["/fixture/not-in-spec.txt"]);
+    let mut bad_args = body.clone();
+    bad_args["params"]["arguments"]["start_line"] = json!(0);
+    let mut bad_method = body.clone();
+    bad_method["method"] = json!("tools/list");
+    let mut extra_field = body.clone();
+    extra_field["params"]["connection"] = json!(7);
+    let mut oversized = body.clone();
+    oversized["id"] = json!("q".repeat(4096));
+    let good_frame = legacy_post(&core, "127.0.0.1", &body);
+    let mut unconsumed = good_frame.clone();
+    unconsumed.push(b' ');
+    for (wire, disable_grant) in [
+        (legacy_post(&desktop, "127.0.0.1", &body), false),
+        (legacy_post(&metadata, "127.0.0.1", &body), false),
+        (legacy_post(&core, "fixture.invalid", &body), false),
+        (legacy_post(&core, "127.0.0.1", &path_not_granted), false),
+        (legacy_post(&core, "127.0.0.1", &bad_args), false),
+        (legacy_post(&core, "127.0.0.1", &bad_method), false),
+        (legacy_post(&core, "127.0.0.1", &extra_field), false),
+        (legacy_post(&core, "127.0.0.1", &oversized), false),
+        (unconsumed, false),
+        (good_frame, true),
+    ] {
+        let owner = SyntheticOwner::new(fixture.grant());
+        if disable_grant {
+            owner.revoke();
+        }
+        let prepared = Cell::new(false);
+        let result = Connection::open(&owner)
+            .unwrap()
+            .serve(&wire, || prepared.set(true));
+        assert_eq!(result.err(), Some(Denial::NotAvailable));
+        assert_eq!(owner.read_attempts.load(Ordering::Relaxed), 0);
+        assert!(!prepared.get());
+    }
+}
+
+#[test]
+fn legacy_revocation_after_descriptor_read_withholds_frame() {
+    let fixture = Disposable::create();
+    let owner = SyntheticOwner::new(fixture.grant());
+    let wire = legacy_post(
+        &path(Surface::Core),
+        "127.0.0.1",
+        &legacy_read_json(REQUEST_ID),
+    );
+    let prepared = Cell::new(false);
+    let result = Connection::open(&owner).unwrap().serve(&wire, || {
+        assert_eq!(owner.read_attempts.load(Ordering::Relaxed), 1);
+        prepared.set(true);
+        owner.revoke();
+    });
+    assert!(
+        prepared.get(),
+        "revoke only after actual bounded read returns"
+    );
+    assert_eq!(result.err(), Some(Denial::NotAvailable));
 }

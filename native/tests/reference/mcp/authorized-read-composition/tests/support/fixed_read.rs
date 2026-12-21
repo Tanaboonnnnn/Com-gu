@@ -5,7 +5,10 @@ use comgu_core_mcp_admission::Surface;
 use serde_json::json;
 use std::{fmt, sync::Arc};
 
-const FIXED_PATH: &str = "/fixture/owned.txt";
+pub(super) const FIXED_PATH: &str = "/fixture/owned.txt";
+pub(super) const FIRST_LINE: u32 = 2;
+pub(super) const LAST_LINE: u32 = 3;
+pub(super) const MAX_BYTES: u32 = 1024;
 const TOTAL_FRAME_LIMIT: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +34,7 @@ pub(super) enum Denial {
 /// The owner linearizes recheck and the single bounded memory publication.
 pub(super) trait Authority {
     fn grant(&self, binding: Binding, route: &[u8]) -> Option<Arc<BoundTextRoot>>;
+    fn note_read_attempt(&self);
     fn commit_current(
         &self,
         binding: Binding,
@@ -100,14 +104,30 @@ pub(super) fn begin_fixed_read<'a, A: Authority>(
     binding: Binding,
     format: Format,
 ) -> Result<Prepared<'a, A>, Denial> {
+    begin_fixed_read_with_id(owner, presented_route, binding, format, "fixed-owned-read")
+}
+
+pub(super) fn begin_fixed_read_with_id<'a, A: Authority>(
+    owner: &'a A,
+    presented_route: &'a [u8],
+    binding: Binding,
+    format: Format,
+    id: &str,
+) -> Result<Prepared<'a, A>, Denial> {
     if binding.lane != Surface::Core {
         return Err(Denial::NotAvailable);
     }
     let root = owner
         .grant(binding, presented_route)
         .ok_or(Denial::NotAvailable)?;
+    owner.note_read_attempt();
     let read = root
-        .read_range(FIXED_PATH, Some(2), Some(3), Some(1024))
+        .read_range(
+            FIXED_PATH,
+            Some(FIRST_LINE as usize),
+            Some(LAST_LINE as usize),
+            Some(MAX_BYTES as usize),
+        )
         .map_err(|_| Denial::NotAvailable)?;
     let section = read.section;
     if section.last_line < section.first_line {
@@ -135,7 +155,7 @@ pub(super) fn begin_fixed_read<'a, A: Authority>(
         result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":
             {"name":"comgu-native-fixed-read-fixture","version":"0.0.0"}});
     }
-    let wire = json!({"jsonrpc":"2.0","id":"fixed-owned-read","result":result});
+    let wire = json!({"jsonrpc":"2.0","id":id,"result":result});
     let payload = serde_json::to_string(&wire).map_err(|_| Denial::NotAvailable)?;
     let (media, bytes) = if format == Format::Legacy {
         (
