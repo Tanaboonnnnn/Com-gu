@@ -164,6 +164,54 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
           test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Observe stock Linux Tauri shell prerequisites (informational only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_query() {
+            /usr/bin/timeout --kill-after=1s 4s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/pkg-config "$@" 2>/dev/null
+          }
+          # Existing shell GTK/WebKit floors, plus pinned GLib/GIO and Cairo floors.
+          # libsoup is a presence check; this is not the whole native library graph.
+          specs=('gtk+-3.0:3.24' 'gdk-3.0:3.24' 'glib-2.0:2.70' 'cairo:1.14' 'libsoup-3.0:' 'javascriptcoregtk-4.1:2.40' 'webkit2gtk-4.1:2.40')
+          declare -A listed=()
+          usable=false
+          if [[ -x /usr/bin/timeout && -x /usr/bin/pkg-config && -x /usr/bin/uname ]] &&
+             [[ "$(/usr/bin/uname -m)" == x86_64 ]] &&
+             inventory="$(pkg_query --list-all)" && [[ ${#inventory} -le 262144 ]]; then
+            usable=true
+            while read -r name _; do
+              case "$name" in
+                gtk+-3.0|gdk-3.0|glib-2.0|cairo|libsoup-3.0|javascriptcoregtk-4.1|webkit2gtk-4.1)
+                  listed["$name"]=1 ;;
+              esac
+            done <<<"$inventory"
+          fi
+          for spec in "${specs[@]}"; do
+            module=${spec%%:*}
+            floor=${spec#*:}
+            status=QUERY_UNAVAILABLE
+            observed=none
+            if [[ "$usable" == true ]]; then
+              if [[ ! -v 'listed[$module]' ]]; then
+                status=ABSENT_FROM_PKG_CONFIG
+              elif version="$(pkg_query --modversion "$module")" &&
+                   [[ "$version" =~ ^[0-9]{1,6}(\.[0-9]{1,6}){1,3}$ ]] &&
+                   pkg_query --exists "$module"; then
+                observed=$version
+                if [[ -z "$floor" ]] || pkg_query --atleast-version="$floor" "$module"; then
+                  status=DISCOVERABLE
+                elif [[ $? -eq 1 ]] && pkg_query --exact-version="$version" "$module"; then
+                  status=BELOW_MINIMUM
+                fi
+              fi
+            fi
+            printf 'Linux Tauri prerequisite module=%s minimum=%s observed=%s status=%s\n' \
+              "$module" "${floor:-presence}" "$observed" "$status"
+          done
+          printf '%s\n' 'Linux Tauri shell build, GUI and production packaging: NOT_RUN (metadata observation only).'
       - name: Install pinned Rust diagnostics
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - name: Format
