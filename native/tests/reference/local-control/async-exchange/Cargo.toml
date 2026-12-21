@@ -16,3 +16,8 @@ tokio = { version = "=1.55.0", default-features = false, features = ["io-util", 
 unsafe_code = "forbid"
 
 [workspace]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-profile = { path = "../../../../crates/comgu-profile" }
+rustix = { version = "=1.1.6", features = ["process"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["net"] }
