@@ -1,13 +1,16 @@
 //! Single-owner transaction boundary for app Durable Run state and clocks.
 //!
 //! The caller must bind the verified actor and operation evidence to the request.
-//! The sink must prove durability or classify uncertainty. This module has no live
-//! storage adapter and does not authorize requests, decode legacy records, record
-//! operation IDs, or run/replay actions.
+//! The sink must prove durability or classify uncertainty. This module does not
+//! open storage, authorize requests, decode legacy records, record operation IDs,
+//! or run/replay actions.
 
 use std::collections::BTreeSet;
 
 use crate::durable_run::{Event, Rejection, State, expired_state, transition};
+
+/// Existing native SQLite byte limit for each persisted run ID or owner ID.
+pub const MAX_PERSISTED_IDENTITY_BYTES: usize = 16_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRecord {
@@ -40,6 +43,18 @@ pub enum Error {
     Save(SaveError),
 }
 
+/// Redacted observation of the last accepted app Durable Run record only.
+/// Nothing here is a running process, lease readback or scheduling authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoricalRunStatus {
+    /// The recorded state was Running or Waiting. No current liveness is known.
+    ActiveUnverified,
+    RecordedSuspended,
+    RecordedNeedsReconciliation,
+    RecordedCompleted,
+    RecordedCancelled,
+}
+
 pub struct RunStore<S> {
     records: Vec<RunRecord>,
     sink: S,
@@ -65,6 +80,40 @@ impl<S: SnapshotSink> RunStore<S> {
     pub fn observe(&self, id: &str) -> Result<Option<&RunRecord>, Error> {
         self.ensure_available()?;
         Ok(self.records.iter().find(|r| r.id == id))
+    }
+
+    /// For an already scoped internal owner of this store. The adapter must
+    /// independently authenticate the actor and bind the store to its profile
+    /// before supplying the exact owner ID. Matching strings do not make this
+    /// authorization or establish profile ownership.
+    ///
+    /// Missing, wrong-owner and unpersistable selectors have the same empty
+    /// result. An uncertain save disables this view just like the full view.
+    /// No storage access, lease recovery or replay is triggered by this query.
+    pub fn observe_historical_status(
+        &self,
+        id: &str,
+        owner: &str,
+    ) -> Result<Option<HistoricalRunStatus>, Error> {
+        self.ensure_available()?;
+        if [id, owner]
+            .into_iter()
+            .any(|value| value.is_empty() || value.len() > MAX_PERSISTED_IDENTITY_BYTES)
+        {
+            return Ok(None);
+        }
+
+        Ok(self
+            .records
+            .iter()
+            .find(|record| record.id == id && record.owner == owner)
+            .map(|record| match record.state {
+                State::Running | State::Waiting => HistoricalRunStatus::ActiveUnverified,
+                State::Suspended => HistoricalRunStatus::RecordedSuspended,
+                State::NeedsReconciliation => HistoricalRunStatus::RecordedNeedsReconciliation,
+                State::Completed => HistoricalRunStatus::RecordedCompleted,
+                State::Cancelled => HistoricalRunStatus::RecordedCancelled,
+            }))
     }
 
     pub fn advance(
@@ -200,6 +249,100 @@ mod tests {
     }
 
     #[test]
+    fn historical_status_matches_exact_owner_and_never_exposes_recorded_active_as_live() {
+        let mut rows = Vec::new();
+        let expected = [
+            (
+                "working",
+                State::Running,
+                HistoricalRunStatus::ActiveUnverified,
+            ),
+            (
+                "waiting",
+                State::Waiting,
+                HistoricalRunStatus::ActiveUnverified,
+            ),
+            (
+                "suspended",
+                State::Suspended,
+                HistoricalRunStatus::RecordedSuspended,
+            ),
+            (
+                "reconcile",
+                State::NeedsReconciliation,
+                HistoricalRunStatus::RecordedNeedsReconciliation,
+            ),
+            (
+                "finished",
+                State::Completed,
+                HistoricalRunStatus::RecordedCompleted,
+            ),
+            (
+                "cancelled",
+                State::Cancelled,
+                HistoricalRunStatus::RecordedCancelled,
+            ),
+        ];
+        for (id, state, _) in expected {
+            let mut record = row(state);
+            record.id = id.into();
+            rows.push(record);
+        }
+        let sink = TestSink::default();
+        let store = RunStore::from_snapshot(rows, sink.clone()).unwrap();
+        for (id, _, status) in expected {
+            assert_eq!(
+                store.observe_historical_status(id, "owner"),
+                Ok(Some(status))
+            );
+            assert_eq!(store.observe_historical_status(id, "Owner"), Ok(None));
+        }
+        assert_eq!(
+            store.observe_historical_status("unknown", "owner"),
+            Ok(None)
+        );
+        assert_eq!(store.observe_historical_status("working", ""), Ok(None));
+        assert_eq!(store.observe_historical_status("", "owner"), Ok(None));
+        assert!(
+            sink.0.borrow().0.is_empty(),
+            "status must not write a snapshot"
+        );
+    }
+
+    #[test]
+    fn historical_lookup_admits_exact_persisted_byte_limit_without_trimming_or_truncation() {
+        let mut boundary = row(State::Completed);
+        boundary.id = "x".repeat(16_000);
+        boundary.owner = "🐝".repeat(4_000);
+        let mut oversized_id = row(State::Cancelled);
+        oversized_id.id = format!("{}x", boundary.id);
+        let mut oversized_owner = row(State::Waiting);
+        oversized_owner.id = "non-persistable".into();
+        oversized_owner.owner = format!("{}x", boundary.owner);
+        let store = RunStore::from_snapshot(
+            vec![
+                boundary.clone(),
+                oversized_id.clone(),
+                oversized_owner.clone(),
+            ],
+            TestSink::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            store.observe_historical_status(&boundary.id, &boundary.owner),
+            Ok(Some(HistoricalRunStatus::RecordedCompleted))
+        );
+        assert_eq!(
+            store.observe_historical_status(&oversized_id.id, &oversized_id.owner),
+            Ok(None)
+        );
+        assert_eq!(
+            store.observe_historical_status(&oversized_owner.id, &oversized_owner.owner),
+            Ok(None)
+        );
+    }
+
+    #[test]
     fn unknown_write_disables_observation_and_mutation_until_reopen() {
         let sink = TestSink::default();
         sink.0.borrow_mut().1 = Some(SaveError::Unknown);
@@ -209,6 +352,14 @@ mod tests {
             Err(Error::Save(SaveError::Unknown))
         );
         assert_eq!(store.observe("fixture-run"), Err(Error::Unavailable));
+        assert_eq!(
+            store.observe_historical_status("fixture-run", "owner"),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(
+            store.observe_historical_status("unknown", "other"),
+            Err(Error::Unavailable)
+        );
         assert_eq!(store.recover_leases(11), Err(Error::Unavailable));
         assert_eq!(
             store.advance("fixture-run", "owner", Event::Complete, 4, 10),

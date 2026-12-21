@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use comgu_core::durable_run::State;
-use comgu_core::run_store::{RunRecord, SaveError, SnapshotSink};
+use comgu_core::run_store::{MAX_PERSISTED_IDENTITY_BYTES, RunRecord, SaveError, SnapshotSink};
 use rusqlite::{
     Connection, OpenFlags, TransactionBehavior, limits::Limit, params, types::ValueRef,
 };
@@ -15,7 +15,6 @@ const DB_NAME: &str = "v5-run-projection.sqlite3";
 const APP_ID: i64 = 0x4347_5635;
 const FORMAT: i64 = 1;
 const MAX_ROWS: usize = 100_000;
-const MAX_FIELD_BYTES: usize = 16_000;
 const MAX_SNAPSHOT_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const SQLITE_ROW_BYTES: i32 = 65_536;
 
@@ -201,7 +200,9 @@ fn check_sidecars(profile: &Path, mode: Mode) -> Result<(), StorageError> {
 
 fn bounded_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str, StorageError> {
     match row.get_ref(index).map_err(|_| StorageError::WrongFormat)? {
-        ValueRef::Text(bytes) if !bytes.is_empty() && bytes.len() <= MAX_FIELD_BYTES => {
+        ValueRef::Text(bytes)
+            if !bytes.is_empty() && bytes.len() <= MAX_PERSISTED_IDENTITY_BYTES =>
+        {
             std::str::from_utf8(bytes).map_err(|_| StorageError::WrongFormat)
         }
         _ => Err(StorageError::WrongFormat),
@@ -224,7 +225,7 @@ fn timestamp(row: &rusqlite::Row<'_>, index: usize) -> Result<u64, StorageError>
 }
 
 fn valid_field(field: &str) -> bool {
-    !field.is_empty() && field.len() <= MAX_FIELD_BYTES
+    !field.is_empty() && field.len() <= MAX_PERSISTED_IDENTITY_BYTES
 }
 
 impl SnapshotSink for SqliteProjection {
@@ -286,7 +287,7 @@ mod tests {
     use super::*;
     use comgu_core::{
         durable_run::{Event, State},
-        run_store::RunStore,
+        run_store::{HistoricalRunStatus, RunStore},
     };
     use std::{
         path::PathBuf,
@@ -348,6 +349,11 @@ mod tests {
         let before = vec![row("b", State::Running), row("a", State::Waiting)];
         db.save(&before).unwrap();
         let mut store = RunStore::from_snapshot(db.load().unwrap(), db).unwrap();
+        assert_eq!(
+            store.observe_historical_status("b", "fixture-owner"),
+            Ok(Some(HistoricalRunStatus::ActiveUnverified))
+        );
+        assert_eq!(store.observe_historical_status("b", "other"), Ok(None));
         store
             .advance("b", "fixture-owner", Event::Cancel, 4, 12)
             .unwrap();
@@ -361,6 +367,20 @@ mod tests {
         assert_eq!(after[0].state, State::Cancelled);
         assert_eq!(after[0].updated_at, 4);
         assert_eq!(after[1], before[1]);
+        let reopened = RunStore::from_snapshot(after, reader).unwrap();
+        assert_eq!(
+            reopened.observe_historical_status("b", "fixture-owner"),
+            Ok(Some(HistoricalRunStatus::RecordedCancelled))
+        );
+        assert_eq!(
+            reopened.observe_historical_status("a", "fixture-owner"),
+            Ok(Some(HistoricalRunStatus::ActiveUnverified))
+        );
+        assert_eq!(reopened.observe_historical_status("b", "other"), Ok(None));
+        assert_eq!(
+            reopened.observe_historical_status("missing", "fixture-owner"),
+            Ok(None)
+        );
     }
 
     #[test]
