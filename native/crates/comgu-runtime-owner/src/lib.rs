@@ -240,8 +240,7 @@ impl Drop for DrainingStatusHost {
 
 fn join_worker(worker: &mut Option<JoinHandle<ProfileLease>>) -> Result<(), HostError> {
     if let Some(worker) = worker.take() {
-        let lease = worker.join().map_err(|_| HostError::WorkerUnavailable)?;
-        drop(lease);
+        let _lease = worker.join().map_err(|_| HostError::WorkerUnavailable)?;
     }
     Ok(())
 }
