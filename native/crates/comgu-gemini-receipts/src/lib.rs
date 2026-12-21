@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+pub mod historical;
+
 pub const RETENTION_MS: u64 = 7 * 86_400_000;
 pub const MAX_RECEIPTS: usize = 1024;
 pub const MAX_ACTIVE: usize = 8;
