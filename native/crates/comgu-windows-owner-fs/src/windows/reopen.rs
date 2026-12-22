@@ -149,9 +149,7 @@ fn lock_existing_profile(
     use ReopenInternalError::Unsafe;
     let bound = expected.bound();
     if parent.ancestors.is_empty()
-        || bound.is_some_and(|value| {
-            parent.information != value.parent || !value.is_consistent()
-        })
+        || bound.is_some_and(|value| parent.information != value.parent || !value.is_consistent())
     {
         return Err(Unsafe);
     }
@@ -199,7 +197,9 @@ fn lock_existing_profile(
         return Err(Unsafe);
     }
     verify_local_ntfs(&lock).map_err(observation_refusal)?;
-    expected.verify_metadata(&lock).map_err(observation_refusal)?;
+    expected
+        .verify_metadata(&lock)
+        .map_err(observation_refusal)?;
     verify_security(&lock, account, &lock_dacl).map_err(observation_refusal)?;
 
     match lock.try_lock() {
@@ -226,7 +226,9 @@ fn lock_existing_profile(
     expected
         .verify_metadata(&guard.directory)
         .map_err(observation_refusal)?;
-    expected.verify_metadata(lock).map_err(observation_refusal)?;
+    expected
+        .verify_metadata(lock)
+        .map_err(observation_refusal)?;
     let account = guard
         .parent
         .account
