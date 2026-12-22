@@ -1,5 +1,8 @@
 # Build only the dedicated Windows x64 Core candidate, then inspect one PE resource.
 # No executable launch, installer, test, artifact, or release action.
+[CmdletBinding(PositionalBinding = $false)]
+param([string]$PairedProductNonce)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -21,6 +24,51 @@ function Test-LiteralEntry {
         return $true
     } catch [System.Management.Automation.ItemNotFoundException] {
         return $false
+    }
+}
+
+# The package coordinator owns the fresh job root and its role parents. A
+# nonce derives fixed paths; it does not authorize choosing a scratch root.
+function Get-ProductCoreDirectory {
+    param([Parameter(Mandatory)][string]$LiteralPath)
+    $entry = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+    if ($entry -isnot [IO.DirectoryInfo] -or
+        ![string]::Equals($entry.FullName, $LiteralPath, [StringComparison]::Ordinal) -or
+        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Test-LiteralEntry (Join-Path $LiteralPath '.cargo'))) {
+        throw 'NOT_RUN: product Core role directory is not ordinary and unconfigured.'
+    }
+    return $entry.FullName
+}
+
+function Get-ProductCoreParents {
+    param([Parameter(Mandatory)][string]$Nonce)
+    $temp = $env:RUNNER_TEMP
+    if ($temp -cnotmatch '\A[A-Za-z]:\\' -or
+        ![string]::Equals([IO.Path]::GetFullPath($temp), $temp, [StringComparison]::Ordinal) -or
+        $temp.IndexOfAny([char[]]'[];') -ge 0) {
+        throw 'NOT_RUN: product Core role requires ordinary stock runner scratch.'
+    }
+    $root = [IO.Path]::GetPathRoot($temp)
+    $volume = [IO.DriveInfo]::new($root)
+    if ($temp.Length -le $root.Length -or $volume.DriveType -ne [IO.DriveType]::Fixed -or
+        ![string]::Equals($volume.DriveFormat, 'NTFS', [StringComparison]::Ordinal)) {
+        throw 'NOT_RUN: product Core role requires a fixed local NTFS runner volume.'
+    }
+
+    # Inspect each ancestor before looking up its next child.
+    $at = Get-ProductCoreDirectory $root
+    foreach ($component in $temp.Substring($root.Length).Split([char]'\')) {
+        if (!$component -or $component -in @('.', '..')) {
+            throw 'NOT_RUN: product Core role runner path is not canonical.'
+        }
+        $at = Get-ProductCoreDirectory (Join-Path $at $component)
+    }
+    $leaf = 'comgu-v5-product-' + $env:GITHUB_RUN_ID + '-a1-' + $Nonce
+    $owned = Get-ProductCoreDirectory (Join-Path $at $leaf)
+    return @{
+        Links = (Get-ProductCoreDirectory (Join-Path $owned 'links'))
+        Targets = (Get-ProductCoreDirectory (Join-Path $owned 'targets'))
     }
 }
 
@@ -163,15 +211,36 @@ function Assert-CoreManifest {
     } 0
 }
 
+$pairedProduct = $PSBoundParameters.ContainsKey('PairedProductNonce')
+if ($pairedProduct) {
+    $ordinal = [StringComparison]::Ordinal
+    if (!$IsWindows -or $PairedProductNonce -cnotmatch '\A[a-f0-9]{32}\z' -or
+        $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,19}\z' -or
+        $env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or
+        ![string]::Equals($env:GITHUB_WORKFLOW_SHA, $env:GITHUB_SHA, $ordinal) -or
+        ![string]::Equals($env:GITHUB_JOB, 'v5-windows-core-link-only', $ordinal) -or
+        ![string]::Equals($env:COMGU_WINDOWS_PRODUCT_MSI_SELECTOR, ('product-msi:' + $env:GITHUB_SHA), $ordinal) -or
+        $null -ne $env:COMGU_CORE_LINK_SHA -or $null -ne $env:COMGU_PRODUCT_DESKTOP_LINK_SHA) {
+        throw 'NOT_RUN: exact current-job product Core role was not reviewed.'
+    }
+} elseif ($null -ne $env:COMGU_WINDOWS_PRODUCT_MSI_SELECTOR) {
+    throw 'NOT_RUN: the product selector requires an explicit Core role nonce.'
+}
+
 if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
     $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
     $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
-    $env:COMGU_CORE_LINK_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:COMGU_CORE_LINK_SHA -cne $env:GITHUB_SHA -or
+    (!$pairedProduct -and ($env:COMGU_CORE_LINK_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+        $env:COMGU_CORE_LINK_SHA -cne $env:GITHUB_SHA)) -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
     $env:RUNNER_ARCH -cne 'X64' -or $env:ImageVersion -cne '20261213.340.1') {
     throw 'NOT_RUN: reviewed Core workflow/ref/host envelope not met.'
 }
+
+# The product coordinator has already qualified and exclusively created the
+# root. Refuse drift before any compiler/bootstrap work in this process.
+if ($pairedProduct) { [void](Get-ProductCoreParents $PairedProductNonce) }
 
 $checkout = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'NOT_RUN: Core checkout differs.' }
@@ -253,29 +322,44 @@ if ((Get-FirstStockApplication 'cl.exe') -ine $cl -or
     throw 'NOT_RUN: stock MSVC / Windows SDK path resolution does not match.'
 }
 
-if ($env:RUNNER_TEMP -cnotmatch '^[A-Za-z]:\\') {
-    throw 'NOT_RUN: ordinary runner scratch root not available.'
-}
-$scratchParent = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
-if (!$scratchParent.PSIsContainer) { throw 'NOT_RUN: ordinary runner scratch root not available.' }
-# Cargo searches cwd ancestors even with a fresh Cargo home. Refuse
-# configured or redirected ancestry before creating the runner scratch.
-for ($dir = $scratchParent; $null -ne $dir; $dir = $dir.Parent) {
-    if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        (Test-LiteralEntry (Join-Path $dir.FullName '.cargo'))) {
-        throw 'NOT_RUN: unexpected Cargo configuration or reparse scratch ancestor.'
+if ($pairedProduct) {
+    $parents = Get-ProductCoreParents $PairedProductNonce
+    $scratch = Join-Path $parents.Links 'core'
+    $coreTarget = Join-Path $parents.Targets 'core'
+    if ((Test-LiteralEntry $scratch) -or (Test-LiteralEntry $coreTarget)) {
+        throw 'NOT_RUN: a current-job product Core role slot is occupied.'
     }
-}
-$scratch = Join-Path $scratchParent.FullName ('comgu-core-link-' + [guid]::NewGuid().ToString('N'))
-if (Test-LiteralEntry $scratch) { throw 'NOT_RUN: scratch path already occupied.' }
-$freshScratch = [IO.Directory]::CreateDirectory($scratch)
-if (($freshScratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    (Test-LiteralEntry (Join-Path $freshScratch.FullName '.cargo'))) {
-    throw 'NOT_RUN: unexpected new scratch shape.'
+    # No Force. This role does not create or reuse the coordinator's parents.
+    [void](New-Item -Path $parents.Links -Name 'core' -ItemType Directory -ErrorAction Stop)
+    [void](New-Item -Path $parents.Targets -Name 'core' -ItemType Directory -ErrorAction Stop)
+    $scratch = Get-ProductCoreDirectory $scratch
+    $coreTarget = Get-ProductCoreDirectory $coreTarget
+} else {
+    if ($env:RUNNER_TEMP -cnotmatch '^[A-Za-z]:\\') {
+        throw 'NOT_RUN: ordinary runner scratch root not available.'
+    }
+    $scratchParent = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
+    if (!$scratchParent.PSIsContainer) { throw 'NOT_RUN: ordinary runner scratch root not available.' }
+    # Cargo searches cwd ancestors even with a fresh Cargo home. Refuse
+    # configured or redirected ancestry before creating the runner scratch.
+    for ($dir = $scratchParent; $null -ne $dir; $dir = $dir.Parent) {
+        if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (Test-LiteralEntry (Join-Path $dir.FullName '.cargo'))) {
+            throw 'NOT_RUN: unexpected Cargo configuration or reparse scratch ancestor.'
+        }
+    }
+    $scratch = Join-Path $scratchParent.FullName ('comgu-core-link-' + [guid]::NewGuid().ToString('N'))
+    if (Test-LiteralEntry $scratch) { throw 'NOT_RUN: scratch path already occupied.' }
+    $freshScratch = [IO.Directory]::CreateDirectory($scratch)
+    if (($freshScratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Test-LiteralEntry (Join-Path $freshScratch.FullName '.cargo'))) {
+        throw 'NOT_RUN: unexpected new scratch shape.'
+    }
+    $coreTarget = Join-Path $scratch 'target'
 }
 $env:CARGO_HOME = Join-Path $scratch 'cargo'
 $env:RUSTUP_HOME = $stockRustupHome
-$env:CARGO_TARGET_DIR = Join-Path $scratch 'target'
+$env:CARGO_TARGET_DIR = $coreTarget
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $link
 $env:CARGO_NET_RETRY = '1'
 $env:CARGO_HTTP_TIMEOUT = '40'
@@ -324,9 +408,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Core application manifest resource #1 was not extracted.' }
     Assert-CoreManifest $extracted
     if ((Get-Sha256 $pe.FullName) -cne $peHash) { throw 'Core PE changed during static inspection.' }
-    Write-Output "Core link static PASS: AMD64 PE32+; bytes=$($pe.Length) sha256=$peHash"
-    Write-Output "Stock SDK mt version=$mtVersion sha256=$mtHash; RT_MANIFEST #1 matches pinned source policy."
-    Write-Output 'Core launch, profile, IPC, installation, package, and release: NOT_RUN.'
+    if ($pairedProduct) {
+        # The coordinator opens the fixed PE independently and holds it
+        # through staged static verification; stdout carries no path or grant.
+        $extent = $pe.Length.ToString([Globalization.CultureInfo]::InvariantCulture)
+        Write-Output ('PRODUCT_CORE_ROLE|' + $extent + '|' + $peHash)
+    } else {
+        Write-Output "Core link static PASS: AMD64 PE32+; bytes=$($pe.Length) sha256=$peHash"
+        Write-Output "Stock SDK mt version=$mtVersion sha256=$mtHash; RT_MANIFEST #1 matches pinned source policy."
+        Write-Output 'Core launch, profile, IPC, installation, package, and release: NOT_RUN.'
+    }
 } finally {
     Pop-Location
 }

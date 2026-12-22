@@ -1,5 +1,8 @@
 # Build only the dedicated Windows x64 Product Desktop source, then inspect one PE resource.
 # No executable launch, installer, test, artifact, or release action.
+[CmdletBinding(PositionalBinding = $false)]
+param([string]$PairedProductNonce)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -21,6 +24,51 @@ function Test-LiteralEntry {
         return $true
     } catch [System.Management.Automation.ItemNotFoundException] {
         return $false
+    }
+}
+
+# The package coordinator owns the fresh job root and its role parents. A
+# nonce derives fixed paths; it does not authorize choosing a scratch root.
+function Get-ProductDesktopRoleDirectory {
+    param([Parameter(Mandatory)][string]$LiteralPath)
+    $entry = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+    if ($entry -isnot [IO.DirectoryInfo] -or
+        ![string]::Equals($entry.FullName, $LiteralPath, [StringComparison]::Ordinal) -or
+        ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Test-LiteralEntry (Join-Path $LiteralPath '.cargo'))) {
+        throw 'NOT_RUN: paired Product Desktop role directory is not ordinary and unconfigured.'
+    }
+    return $entry.FullName
+}
+
+function Get-ProductDesktopRoleParents {
+    param([Parameter(Mandatory)][string]$Nonce)
+    $temp = $env:RUNNER_TEMP
+    if ($temp -cnotmatch '\A[A-Za-z]:\\' -or
+        ![string]::Equals([IO.Path]::GetFullPath($temp), $temp, [StringComparison]::Ordinal) -or
+        $temp.IndexOfAny([char[]]'[];') -ge 0) {
+        throw 'NOT_RUN: paired Product Desktop role requires ordinary stock runner scratch.'
+    }
+    $root = [IO.Path]::GetPathRoot($temp)
+    $volume = [IO.DriveInfo]::new($root)
+    if ($temp.Length -le $root.Length -or $volume.DriveType -ne [IO.DriveType]::Fixed -or
+        ![string]::Equals($volume.DriveFormat, 'NTFS', [StringComparison]::Ordinal)) {
+        throw 'NOT_RUN: paired Product Desktop role requires a fixed local NTFS runner volume.'
+    }
+
+    # Inspect each ancestor before looking up its next child.
+    $at = Get-ProductDesktopRoleDirectory $root
+    foreach ($component in $temp.Substring($root.Length).Split([char]'\')) {
+        if (!$component -or $component -in @('.', '..')) {
+            throw 'NOT_RUN: paired Product Desktop role runner path is not canonical.'
+        }
+        $at = Get-ProductDesktopRoleDirectory (Join-Path $at $component)
+    }
+    $leaf = 'comgu-v5-product-' + $env:GITHUB_RUN_ID + '-a1-' + $Nonce
+    $owned = Get-ProductDesktopRoleDirectory (Join-Path $at $leaf)
+    return @{
+        Links = (Get-ProductDesktopRoleDirectory (Join-Path $owned 'links'))
+        Targets = (Get-ProductDesktopRoleDirectory (Join-Path $owned 'targets'))
     }
 }
 
@@ -218,17 +266,33 @@ function Assert-ProductDesktopManifest {
     } 0
 }
 
+$productMode = $PSBoundParameters.ContainsKey('PairedProductNonce')
+if ($productMode) {
+    if (!$IsWindows -or $PairedProductNonce -cnotmatch '\A[a-f0-9]{32}\z' -or
+        $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]{0,19}\z' -or
+        ![string]::Equals($env:GITHUB_JOB, 'v5-windows-core-link-only', [StringComparison]::Ordinal) -or
+        ![string]::Equals($env:COMGU_WINDOWS_PRODUCT_MSI_SELECTOR, ('product-msi:' + $env:GITHUB_SHA),
+            [StringComparison]::Ordinal) -or
+        $null -ne $env:COMGU_PRODUCT_DESKTOP_LINK_SHA -or $null -ne $env:COMGU_CORE_LINK_SHA) {
+        throw 'NOT_RUN: explicit Product Desktop co-build role is not qualified.'
+    }
+} elseif ($null -ne $env:COMGU_WINDOWS_PRODUCT_MSI_SELECTOR) {
+    throw 'NOT_RUN: the product selector requires an explicit Product Desktop role nonce.'
+}
+
 if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
     $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
     $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
     $env:GITHUB_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or
-    -not [string]::Equals($env:COMGU_PRODUCT_DESKTOP_LINK_SHA, ('home:' + $env:GITHUB_SHA),
-        [System.StringComparison]::Ordinal) -or
+    (!$productMode -and -not [string]::Equals($env:COMGU_PRODUCT_DESKTOP_LINK_SHA,
+        ('home:' + $env:GITHUB_SHA), [System.StringComparison]::Ordinal)) -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
     $env:RUNNER_ARCH -cne 'X64' -or $env:ImageVersion -cne '20261213.340.1') {
     throw 'NOT_RUN: reviewed Product Desktop workflow/ref/host envelope not met.'
 }
+
+if ($productMode) { [void](Get-ProductDesktopRoleParents $PairedProductNonce) }
 
 $checkout = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'NOT_RUN: Product Desktop checkout differs.' }
@@ -350,9 +414,27 @@ for ($dir = $scratchParent; $null -ne $dir; $dir = $dir.Parent) {
         throw 'NOT_RUN: unexpected Cargo configuration or reparse scratch ancestor.'
     }
 }
-$scratch = Join-Path $scratchParent.FullName ('comgu-product-desktop-link-' + [guid]::NewGuid().ToString('N'))
-if (Test-LiteralEntry $scratch) { throw 'NOT_RUN: scratch path already occupied.' }
-$freshScratch = [IO.Directory]::CreateDirectory($scratch)
+if ($productMode) {
+    $parents = Get-ProductDesktopRoleParents $PairedProductNonce
+    $scratch = Join-Path $parents.Links 'desktop'
+    $targetRoot = Join-Path $parents.Targets 'desktop'
+    if ((Test-LiteralEntry $scratch) -or (Test-LiteralEntry $targetRoot)) {
+        throw 'NOT_RUN: paired Product Desktop role already occupied.'
+    }
+    [void](New-Item -Path $parents.Links -Name 'desktop' -ItemType Directory -ErrorAction Stop)
+    [void](New-Item -Path $parents.Targets -Name 'desktop' -ItemType Directory -ErrorAction Stop)
+    $freshScratch = Assert-OrdinaryDirectory $scratch
+    $target = Assert-OrdinaryDirectory $targetRoot
+    if ($freshScratch.FullName -cne $scratch -or $target.FullName -cne $targetRoot -or
+        (Test-LiteralEntry (Join-Path $targetRoot '.cargo'))) {
+        throw 'NOT_RUN: fresh Product Desktop role changed placement or policy.'
+    }
+} else {
+    $scratch = Join-Path $scratchParent.FullName ('comgu-product-desktop-link-' + [guid]::NewGuid().ToString('N'))
+    if (Test-LiteralEntry $scratch) { throw 'NOT_RUN: scratch path already occupied.' }
+    $freshScratch = [IO.Directory]::CreateDirectory($scratch)
+    $targetRoot = Join-Path $scratch 'target'
+}
 if (($freshScratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
     (Test-LiteralEntry (Join-Path $freshScratch.FullName '.cargo'))) {
     throw 'NOT_RUN: unexpected new scratch shape.'
@@ -365,7 +447,7 @@ Assert-ProductDesktopManifest $manifest
 
 $env:CARGO_HOME = Join-Path $scratch 'cargo'
 $env:RUSTUP_HOME = $stockRustupHome
-$env:CARGO_TARGET_DIR = Join-Path $scratch 'target'
+$env:CARGO_TARGET_DIR = $targetRoot
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $link
 $env:CC = $cl
 $env:CXX = $cl
@@ -437,9 +519,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Product Desktop application manifest resource #1 was not extracted.' }
     Assert-ProductDesktopManifest $extracted
     if ((Get-Sha256 $pe.FullName) -cne $peHash) { throw 'Product Desktop PE changed during static inspection.' }
-    Write-Output "Product Desktop link static PASS: AMD64 GUI PE32+; bytes=$($pe.Length) sha256=$peHash"
-    Write-Output "Stock SDK mt version=$mtVersion sha256=$mtHash; RT_MANIFEST #1 matches pinned source policy."
-    Write-Output 'Product Desktop WebView launch, Core pairing, setup, profile, installation, package, and release: NOT_RUN.'
+    if ($productMode) {
+        $extent = $pe.Length.ToString([Globalization.CultureInfo]::InvariantCulture)
+        Write-Output ('PRODUCT_DESKTOP_ROLE|' + $extent + '|' + $peHash)
+    } else {
+        Write-Output "Product Desktop link static PASS: AMD64 GUI PE32+; bytes=$($pe.Length) sha256=$peHash"
+        Write-Output "Stock SDK mt version=$mtVersion sha256=$mtHash; RT_MANIFEST #1 matches pinned source policy."
+        Write-Output 'Product Desktop WebView launch, Core pairing, setup, profile, installation, package, and release: NOT_RUN.'
+    }
 } finally {
     Pop-Location
 }
