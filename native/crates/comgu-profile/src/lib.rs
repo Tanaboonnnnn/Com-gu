@@ -6,6 +6,12 @@ use std::path::Path;
 mod native_state;
 pub use native_state::{NativeStateDir, NativeStateDirError};
 
+#[cfg(windows)]
+pub use comgu_windows_owner_fs::{
+    ApprovedDisabledConnectorDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
+    VerifiedDisabledConnectorDefaults,
+};
+
 #[cfg(unix)]
 const LOCK_NAME: &str = ".v5-profile.lock";
 
@@ -237,6 +243,28 @@ impl ProfileLease {
     ) -> Self {
         Self {
             _windows_guard: WindowsGuard::ExistingDefaults { _guard: guard },
+        }
+    }
+
+    /// Consume one deliberate private Windows disabled-record decision on the
+    /// original live profile owner. No generic settings or credential access.
+    #[cfg(windows)]
+    pub fn save_disabled_connector_defaults(
+        &self,
+        permit: ApprovedDisabledConnectorDefaults,
+    ) -> Result<VerifiedDisabledConnectorDefaults, DisabledConnectorWriteError> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => {
+                _guard.save_disabled_connector_defaults(permit)
+            }
+            WindowsGuard::ExistingDefaults { _guard } => {
+                _guard.save_disabled_connector_defaults(permit)
+            }
+            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
+                Err(DisabledConnectorWriteError::NotPublished(
+                    comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
+                ))
+            }
         }
     }
 

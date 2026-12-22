@@ -1,10 +1,12 @@
 //! Read the fixed local-defaults leaf under the same acquired profile lock.
-//! No legacy input, recovery, writes, credentials, readiness or provider capability.
+//! Ordinary reopen does not write. A separate affirmative Configure action may
+//! save only the fixed disabled v5 record, without legacy, credentials or providers.
 
 mod local_activation;
 mod placement;
 
 pub(in crate::windows) use local_activation::InstalledFreshOrigin;
+pub use local_activation::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
 pub use local_activation::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation,
@@ -18,7 +20,7 @@ use super::{
 };
 use crate::{
     FirstRunRefusal,
-    policy::Role,
+    policy::{EstablishedIdentity, Role},
     windows::{
         HeldProductProfile, RetainedProfileAnchor,
         foreground_evidence::{Subject, folder},
@@ -27,7 +29,10 @@ use crate::{
             refuse_observed_offline, same_subject,
         },
         observe,
-        setup_state::open_verified_local_defaults,
+        setup_state::{
+            DisabledConnectorWriteError, VerifiedDisabledConnectorDefaults,
+            open_verified_local_defaults, save_disabled_connector_defaults,
+        },
         verify_local_ntfs,
     },
 };
@@ -69,6 +74,18 @@ impl ApprovedInstalledV5DefaultsRead {
 pub struct HeldExistingLocalDefaults {
     _verified: File,
     _guard: HeldProductProfile,
+    identity: EstablishedIdentity,
+}
+
+impl HeldExistingLocalDefaults {
+    /// A distinct, verified local Configure decision is required even with
+    /// a successfully read local-defaults record and its original live lock.
+    pub fn save_disabled_connector_defaults(
+        &self,
+        permit: ApprovedDisabledConnectorDefaults,
+    ) -> Result<VerifiedDisabledConnectorDefaults, DisabledConnectorWriteError> {
+        save_disabled_connector_defaults(&self._guard, permit)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,5 +203,6 @@ fn probe_own_local_defaults(
     Ok(OwnLocalDefaultsProbe::Existing(HeldExistingLocalDefaults {
         _verified: verified,
         _guard: locked.guard,
+        identity: locked.identity,
     }))
 }

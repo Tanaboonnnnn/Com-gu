@@ -18,6 +18,7 @@ pub use reopen::{
     AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
     reopen_internal_profile,
 };
+pub use reopen::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
@@ -25,7 +26,10 @@ pub use reopen::{
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
 pub use reopen::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
-pub use setup_state::{CommittedFreshLocalDefaults, FreshLocalDefaultsError};
+pub use setup_state::{
+    CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
+    FreshLocalDefaultsError, VerifiedDisabledConnectorDefaults,
+};
 
 use crate::{
     FirstRunError, FirstRunRefusal,

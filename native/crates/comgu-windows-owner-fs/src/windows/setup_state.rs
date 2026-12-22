@@ -1,13 +1,13 @@
-//! One-time local setup publication under the actual first-run lock.
+//! Separate fixed local-defaults and disabled-connector records.
 //!
-//! Neither a staged leaf nor committed local defaults grant startup authority,
-//! provider configuration, or established-profile admission.
+//! Each publication requires its own native decision and the actual v5 lock.
+//! Neither record grants provider configuration, startup or legacy access.
 
 use super::{
-    HeldInternalFirstRun, HeldProductProfile, empty_receipt,
+    DIRECTORY_NAME, HeldInternalFirstRun, HeldProductProfile, empty_receipt,
     fresh_setup::{AuthorizedFreshLocalDefaultsSetup, refuse_observed_offline},
-    observe, prepare_descriptor, queried, verify_local_ntfs, verify_retained_ids, verify_security,
-    widen,
+    observe, prepare_descriptor, queried, reopen::ApprovedDisabledConnectorDefaults,
+    verify_local_ntfs, verify_retained_ids, verify_security, widen,
 };
 use crate::{
     FirstRunRefusal,
@@ -23,7 +23,7 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL,
         FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
         FileRenameInformation, NtCreateFile, NtSetInformationFile,
     },
@@ -37,16 +37,19 @@ use windows_sys::Win32::{
     },
     Security::SECURITY_DESCRIPTOR,
     Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
+        DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE,
         FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_STANDARD_INFO, FILE_TYPE_DISK, GetFileType, READ_CONTROL,
-        SYNCHRONIZE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK,
+        GetFileType, READ_CONTROL, SYNCHRONIZE,
     },
 };
 
 const STAGED: [u16; b".v5-local-setup.pending".len()] = widen(b".v5-local-setup.pending");
 const FINAL: [u16; b".v5-local-setup".len()] = widen(b".v5-local-setup");
+const CONNECTOR_FINAL: [u16; FINAL.len()] = widen(b".v5-conn-config");
+const CONNECTOR_STAGED: [u16; STAGED.len()] = widen(b".v5-conn-config.pending");
+const CONNECTOR_MARK: &[u8; 16] = b"ComGu5.Conn.V1\0\0";
 const FILE_OPENED: usize = 1;
 const FILE_CREATED: usize = 2;
 
@@ -54,6 +57,54 @@ const MARK: &[u8; 16] = b"ComGu5.Local.V1\0";
 const RECORD_LEN: usize = 96;
 // System appearance, no provider selected or automatic connection; reserved zeroes.
 const LOCAL_DEFAULTS: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0];
+
+#[derive(Clone, Copy)]
+enum RecordSlot {
+    Setup,
+    Connector,
+}
+
+impl RecordSlot {
+    fn final_name(self) -> &'static [u16; FINAL.len()] {
+        match self {
+            Self::Setup => &FINAL,
+            Self::Connector => &CONNECTOR_FINAL,
+        }
+    }
+
+    fn staged_name(self) -> &'static [u16; STAGED.len()] {
+        match self {
+            Self::Setup => &STAGED,
+            Self::Connector => &CONNECTOR_STAGED,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisabledConnectorOutcome {
+    Saved,
+    AlreadyDisabled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisabledConnectorWriteError {
+    NotPublished(FirstRunRefusal),
+    StageMayRemain(FirstRunRefusal),
+    PublicationUnknown(FirstRunRefusal),
+}
+
+/// The one fixed disabled record checked while its original profile lock is live.
+/// Retains the ordinary read-only record; no credentials or grant can be read out.
+pub struct VerifiedDisabledConnectorDefaults {
+    _record: File,
+    outcome: DisabledConnectorOutcome,
+}
+
+impl VerifiedDisabledConnectorDefaults {
+    pub fn outcome(&self) -> DisabledConnectorOutcome {
+        self.outcome
+    }
+}
 
 /// The fixed setup publication is not a released provider configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +125,21 @@ pub enum FreshLocalDefaultsError {
 pub struct CommittedFreshLocalDefaults {
     _verified: File,
     _fresh: HeldInternalFirstRun,
+    identity: EstablishedIdentity,
+}
+
+impl CommittedFreshLocalDefaults {
+    pub(super) fn verified_identity(&self) -> EstablishedIdentity {
+        self.identity
+    }
+
+    /// One deliberate local disabled-record decision; this is not Setup reuse.
+    pub fn save_disabled_connector_defaults(
+        &self,
+        permit: ApprovedDisabledConnectorDefaults,
+    ) -> Result<VerifiedDisabledConnectorDefaults, DisabledConnectorWriteError> {
+        save_disabled_connector_defaults(&self._fresh._guard, permit)
+    }
 }
 
 // The issuer can consume this only from a fully verified writer result.
@@ -101,7 +167,7 @@ pub(super) fn commit_fixed_fresh_defaults(
     // lock; the content and extent validators are intentionally different.
     let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock).map_err(NotPublished)?;
 
-    if open_leaf(&guard.directory, Leaf::Probe)
+    if open_leaf(&guard.directory, RecordSlot::Setup, Leaf::Probe)
         .map_err(|err| NotPublished(err.reason()))?
         .is_some()
     {
@@ -109,10 +175,11 @@ pub(super) fn commit_fixed_fresh_defaults(
     }
     let staged_open = open_leaf(
         &guard.directory,
+        RecordSlot::Setup,
         Leaf::Stage {
             account,
             dacl: &dacl,
-            permit: &permit,
+            permit: RecordPermit::Setup(&permit),
         },
     );
     let mut staged = staged_open
@@ -141,7 +208,7 @@ pub(super) fn commit_fixed_fresh_defaults(
         .sync_all()
         .map_err(|_| PublicationUnknown(Unavailable))?;
     drop(staged);
-    let mut verified = open_leaf(&guard.directory, Leaf::FinalRead)
+    let mut verified = open_leaf(&guard.directory, RecordSlot::Setup, Leaf::FinalRead)
         .map_err(|error| PublicationUnknown(error.reason()))?
         .ok_or(PublicationUnknown(Unavailable))?;
     verify_record(&mut verified, staged_id, &bytes, account, &dacl).map_err(PublicationUnknown)?;
@@ -154,6 +221,7 @@ pub(super) fn commit_fixed_fresh_defaults(
     Ok(CommittedFreshLocalDefaults {
         _verified: verified,
         _fresh: fresh,
+        identity: held,
     })
 }
 
@@ -174,8 +242,9 @@ pub(super) fn open_verified_local_defaults(
     let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock)?;
     // FinalRead is fixed FILE_OPEN + FILE_OPEN_NO_RECALL. It never opens or
     // promotes a staged record and does not read contents before qualification.
-    let Some(mut file) = open_leaf(&guard.directory, Leaf::FinalRead).map_err(LeafError::reason)?
-    else {
+    let opened = open_leaf(&guard.directory, RecordSlot::Setup, Leaf::FinalRead)
+        .map_err(LeafError::reason)?;
+    let Some(mut file) = opened else {
         return Ok(None);
     };
     let file_id = observe_record_file(&file, RECORD_LEN as i64, account, &dacl)?;
@@ -186,6 +255,174 @@ pub(super) fn open_verified_local_defaults(
         return Err(Unsafe);
     }
     Ok(Some(file))
+}
+
+/// Do not open even the connector record from ordinary restart. This entry
+/// consumes only a current, deliberate native disabled-record decision.
+pub(super) fn save_disabled_connector_defaults(
+    guard: &HeldProductProfile,
+    permit: ApprovedDisabledConnectorDefaults,
+) -> Result<VerifiedDisabledConnectorDefaults, DisabledConnectorWriteError> {
+    use DisabledConnectorOutcome::{AlreadyDisabled, Saved};
+    use DisabledConnectorWriteError::{NotPublished, PublicationUnknown, StageMayRemain};
+    use FirstRunRefusal::{Occupied, Unavailable, Unsafe};
+
+    let expected = read_defaults_snapshot(guard).map_err(NotPublished)?;
+    permit.matches_held(expected).map_err(NotPublished)?;
+    permit.revalidate_write().map_err(NotPublished)?;
+    let account = guard.parent.account.checked_bytes().map_err(NotPublished)?;
+    let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock).map_err(NotPublished)?;
+    let slot = RecordSlot::Connector;
+
+    // A partial is never treated as absence, even if a final also exists.
+    if open_leaf(&guard.directory, slot, Leaf::ProbeStage)
+        .map_err(|error| NotPublished(error.reason()))?
+        .is_some()
+    {
+        return Err(NotPublished(Occupied));
+    }
+    if let Some(mut existing) = open_leaf(&guard.directory, slot, Leaf::FinalRead)
+        .map_err(|error| NotPublished(error.reason()))?
+    {
+        let id = observe_record_file(&existing, RECORD_LEN as i64, account, &dacl);
+        let id = id.map_err(NotPublished)?;
+        let bytes = connector_record_bytes(expected, id).ok_or(NotPublished(Unsafe))?;
+        verify_record(&mut existing, id, &bytes, account, &dacl).map_err(NotPublished)?;
+        check_connector_scope(guard, expected, &permit).map_err(NotPublished)?;
+        return Ok(VerifiedDisabledConnectorDefaults {
+            _record: existing,
+            outcome: AlreadyDisabled,
+        });
+    }
+
+    let directory = open_same_connector_directory(guard, expected, &permit).map_err(NotPublished)?;
+    let staged_open = open_leaf(
+        &directory,
+        slot,
+        Leaf::Stage {
+            account,
+            dacl: &dacl,
+            permit: RecordPermit::Connector(&permit),
+        },
+    );
+    let mut staged = staged_open
+        .map_err(|error| match error {
+            LeafError::BeforeCreate(reason) => NotPublished(reason),
+            LeafError::Uncertain(reason) => StageMayRemain(reason),
+        })?
+        .ok_or(StageMayRemain(Unavailable))?;
+    let id = observe_record_file(&staged, 0, account, &dacl).map_err(StageMayRemain)?;
+    let bytes = connector_record_bytes(expected, id).ok_or(StageMayRemain(Unsafe))?;
+
+    check_connector_scope(guard, expected, &permit).map_err(StageMayRemain)?;
+    let stage_io = |_| StageMayRemain(Unavailable);
+    staged.write_all(&bytes).map_err(stage_io)?;
+    staged.sync_all().map_err(stage_io)?;
+    verify_record(&mut staged, id, &bytes, account, &dacl).map_err(StageMayRemain)?;
+    let rename = rename_input(slot);
+    check_connector_scope(guard, expected, &permit).map_err(StageMayRemain)?;
+    publish_without_replace(&staged, &rename).map_err(PublicationUnknown)?;
+    staged
+        .sync_all()
+        .map_err(|_| PublicationUnknown(Unavailable))?;
+    drop(staged);
+
+    let mut verified = open_leaf(&directory, slot, Leaf::FinalRead)
+        .map_err(|error| PublicationUnknown(error.reason()))?
+        .ok_or(PublicationUnknown(Unavailable))?;
+    verify_record(&mut verified, id, &bytes, account, &dacl).map_err(PublicationUnknown)?;
+    check_connector_scope(guard, expected, &permit).map_err(PublicationUnknown)?;
+    Ok(VerifiedDisabledConnectorDefaults {
+        _record: verified,
+        outcome: Saved,
+    })
+}
+
+fn connector_record_bytes(held: EstablishedIdentity, file: Identity) -> Option<[u8; RECORD_LEN]> {
+    let mut bytes = record_bytes(held, file)?;
+    bytes[..16].copy_from_slice(CONNECTOR_MARK);
+    // Disabled, no selected provider, external identifier, address or credential.
+    bytes[88..].fill(0);
+    Some(bytes)
+}
+
+fn check_connector_scope(
+    guard: &HeldProductProfile,
+    expected: EstablishedIdentity,
+    permit: &ApprovedDisabledConnectorDefaults,
+) -> Result<(), FirstRunRefusal> {
+    let found = read_defaults_snapshot(guard)?;
+    if !expected.matches(found.parent, found.directory, found.lock) {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    permit.matches_held(found)?;
+    permit.revalidate_write()
+}
+
+fn open_same_connector_directory(
+    guard: &HeldProductProfile,
+    expected: EstablishedIdentity,
+    permit: &ApprovedDisabledConnectorDefaults,
+) -> Result<File, FirstRunRefusal> {
+    use FirstRunRefusal::{Unavailable, Unsafe};
+
+    let mut units = DIRECTORY_NAME;
+    let len = size_of_val(&units) as u16;
+    let name = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: units.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: guard.parent.directory.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        SecurityDescriptor: null(),
+        SecurityQualityOfService: null(),
+    };
+    let mut raw = null_mut();
+    let mut receipt = empty_receipt();
+    check_connector_scope(guard, expected, permit)?;
+    // SAFETY: fixed relative name, ordinary retained parent, stack arguments
+    // live through this synchronous open. FILE_OPEN never creates a directory.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_ADD_FILE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            &attributes,
+            &mut receipt,
+            null(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if status == STATUS_REPARSE_POINT_ENCOUNTERED {
+        return Err(Unsafe);
+    }
+    if status != STATUS_SUCCESS || raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(Unavailable);
+    }
+    // SAFETY: the exact successful open transferred ownership of this handle.
+    let directory = File::from(unsafe { OwnedHandle::from_raw_handle(raw) });
+    // SAFETY: completed synchronous open supplies the status field.
+    let completion = unsafe { receipt.Anonymous.Status };
+    if completion != STATUS_SUCCESS || receipt.Information != FILE_OPENED {
+        return Err(Unavailable);
+    }
+    refuse_observed_offline(&directory)?;
+    if observe(&directory, Role::Directory)? != expected.directory {
+        return Err(Unsafe);
+    }
+    verify_local_ntfs(&directory)?;
+    let dacl = ExactDacl::for_object(&guard.parent.account, Role::Directory)?;
+    verify_security(&directory, guard.parent.account.checked_bytes()?, &dacl)?;
+    check_connector_scope(guard, expected, permit)?;
+    Ok(directory)
 }
 
 fn read_defaults_snapshot(
@@ -317,13 +554,28 @@ fn observe_record_file(
     Ok(identity)
 }
 
+enum RecordPermit<'a> {
+    Setup(&'a AuthorizedFreshLocalDefaultsSetup),
+    Connector(&'a ApprovedDisabledConnectorDefaults),
+}
+
+impl RecordPermit<'_> {
+    fn revalidate_write(self) -> Result<(), FirstRunRefusal> {
+        match self {
+            Self::Setup(permit) => permit.revalidate_write(),
+            Self::Connector(permit) => permit.revalidate_write(),
+        }
+    }
+}
+
 enum Leaf<'a> {
     Stage {
         account: &'a [u8],
         dacl: &'a ExactDacl,
-        permit: &'a AuthorizedFreshLocalDefaultsSetup,
+        permit: RecordPermit<'a>,
     },
     Probe,
+    ProbeStage,
     FinalRead,
 }
 
@@ -340,7 +592,11 @@ impl LeafError {
     }
 }
 
-fn open_leaf(directory: &File, leaf: Leaf<'_>) -> Result<Option<File>, LeafError> {
+fn open_leaf(
+    directory: &File,
+    slot: RecordSlot,
+    leaf: Leaf<'_>,
+) -> Result<Option<File>, LeafError> {
     use FirstRunRefusal::{Occupied, Unavailable, Unsafe};
     let mut sd = SECURITY_DESCRIPTOR::default();
     let (wide, rights, share, disposition, options, descriptor, expected, permit) = match leaf {
@@ -351,7 +607,7 @@ fn open_leaf(directory: &File, leaf: Leaf<'_>) -> Result<Option<File>, LeafError
         } => {
             prepare_descriptor(&mut sd, account, dacl).map_err(LeafError::BeforeCreate)?;
             (
-                &STAGED[..],
+                &slot.staged_name()[..],
                 GENERIC_READ | GENERIC_WRITE | DELETE,
                 0,
                 FILE_CREATE,
@@ -361,8 +617,12 @@ fn open_leaf(directory: &File, leaf: Leaf<'_>) -> Result<Option<File>, LeafError
                 Some(permit),
             )
         }
-        Leaf::Probe | Leaf::FinalRead => (
-            &FINAL[..],
+        Leaf::Probe | Leaf::ProbeStage | Leaf::FinalRead => (
+            if matches!(leaf, Leaf::ProbeStage) {
+                &slot.staged_name()[..]
+            } else {
+                &slot.final_name()[..]
+            },
             if matches!(leaf, Leaf::FinalRead) {
                 GENERIC_READ
             } else {
@@ -455,12 +715,17 @@ const _: () = {
 };
 
 fn fixed_rename_input() -> RenameInput {
+    rename_input(RecordSlot::Setup)
+}
+
+fn rename_input(slot: RecordSlot) -> RenameInput {
     // Zero also sets ReplaceIfExists=FALSE and RootDirectory=NULL. With a
     // simple filename that means this held file's current directory only.
     let mut input = RenameInput([0; RENAME_BYTES]);
-    let bytes = (size_of_val(&FINAL) as u32).to_ne_bytes();
+    let final_name = slot.final_name();
+    let bytes = (size_of_val(final_name) as u32).to_ne_bytes();
     input.0[NAME_LENGTH_AT..NAME_LENGTH_AT + bytes.len()].copy_from_slice(&bytes);
-    for (i, unit) in FINAL.iter().enumerate() {
+    for (i, unit) in final_name.iter().enumerate() {
         let index = NAME_AT + 2 * i;
         input.0[index..index + 2].copy_from_slice(&unit.to_ne_bytes());
     }
@@ -520,6 +785,41 @@ mod tests {
         assert!(record_bytes(held, id(9, 1)).is_none());
         assert!(record_bytes(held, id(9, 2)).is_none());
         assert!(record_bytes(held, id(9, 3)).is_none());
+    }
+
+    #[test]
+    fn disabled_connector_record_is_not_a_local_setup_marker() {
+        let held = EstablishedIdentity {
+            parent: id(9, 1),
+            directory: id(9, 2),
+            lock: id(9, 3),
+        };
+        let initial = record_bytes(held, id(9, 4)).unwrap();
+        let connector = connector_record_bytes(held, id(9, 4)).unwrap();
+        assert_ne!(&connector[..16], &initial[..16]);
+        assert_eq!(&connector[..16], CONNECTOR_MARK);
+        assert_eq!(&connector[16..88], &initial[16..88]);
+        assert_eq!(&connector[88..], &[0; 8]);
+        assert!(connector_record_bytes(held, id(9, 3)).is_none());
+        assert!(connector_record_bytes(held, id(8, 4)).is_none());
+    }
+
+    #[test]
+    fn connector_rename_targets_only_its_own_no_replace_leaf() {
+        let input = rename_input(RecordSlot::Connector).0;
+        assert_ne!(input, fixed_rename_input().0);
+        assert!(input[..NAME_LENGTH_AT].iter().all(|&byte| byte == 0));
+        let expected_len = (size_of_val(&CONNECTOR_FINAL) as u32).to_ne_bytes();
+        assert_eq!(&input[NAME_LENGTH_AT..NAME_LENGTH_AT + 4], &expected_len);
+        for (i, unit) in CONNECTOR_FINAL.iter().enumerate() {
+            let index = NAME_AT + 2 * i;
+            assert_eq!(&input[index..index + 2], &unit.to_ne_bytes());
+        }
+        assert!(
+            !CONNECTOR_FINAL
+                .iter()
+                .any(|&unit| matches!(unit, 0 | 47 | 58 | 92))
+        );
     }
 
     #[test]

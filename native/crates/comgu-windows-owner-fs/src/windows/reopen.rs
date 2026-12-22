@@ -2,6 +2,7 @@
 
 mod restart_state;
 pub(super) use restart_state::InstalledFreshOrigin;
+pub use restart_state::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,

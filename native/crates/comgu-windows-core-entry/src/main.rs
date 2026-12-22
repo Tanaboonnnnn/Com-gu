@@ -4,10 +4,10 @@ use std::process::ExitCode;
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 fn main() -> ExitCode {
-    use comgu_profile::ProfileLease;
+    use comgu_profile::{DisabledConnectorOutcome, DisabledConnectorWriteError, ProfileLease};
     use comgu_runtime_owner::{LeaseState, MailboxCapacity, StatusHost, StorageState};
     use comgu_windows_owner_fs::{
-        HomeCoreObservation, LocalCoreDefaults, run_own_local_core_with_home,
+        ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, run_own_local_core_with_home,
     };
     use std::time::Duration;
 
@@ -28,15 +28,32 @@ fn main() -> ExitCode {
         };
         // Observe actual bounded status after the one interactive request;
         // keep the same runtime lease through the independent close/join.
-        let attempt = home.accept_once(|| {
-            let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
-            match (health.lease, health.storage) {
-                (LeaseState::Held, StorageState::NotOpened) => {
-                    Some(HomeCoreObservation::LeaseHeldStorageNotOpened)
+        let attempt = home.dispatch_until_close(
+            stop,
+            || {
+                let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
+                match (health.lease, health.storage) {
+                    (LeaseState::Held, StorageState::NotOpened) => {
+                        Some(HomeCoreObservation::LeaseHeldStorageNotOpened)
+                    }
                 }
-            }
-        });
-        stop.wait();
+            },
+            |permit| {
+                let Ok(pending) = host.try_save_disabled_connector(permit) else {
+                    return ConnectorSaveNotice::NotSaved;
+                };
+                match pending.wait(Duration::from_secs(2)) {
+                    Ok(Ok(DisabledConnectorOutcome::Saved)) => ConnectorSaveNotice::Saved,
+                    Ok(Ok(DisabledConnectorOutcome::AlreadyDisabled)) => {
+                        ConnectorSaveNotice::AlreadyDisabled
+                    }
+                    Ok(Err(DisabledConnectorWriteError::NotPublished(_))) => {
+                        ConnectorSaveNotice::NotSaved
+                    }
+                    _ => ConnectorSaveNotice::Unconfirmed,
+                }
+            },
+        );
         let shutdown_finished = host.shutdown().is_ok();
         let handoff_finished = attempt.finish_after_close();
         if !shutdown_finished || !handoff_finished {

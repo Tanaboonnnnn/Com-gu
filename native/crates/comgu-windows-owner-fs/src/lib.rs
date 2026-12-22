@@ -14,6 +14,8 @@ mod policy;
 mod windows;
 
 #[cfg(windows)]
+pub use windows::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
+#[cfg(windows)]
 pub use windows::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
@@ -21,7 +23,10 @@ pub use windows::{
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
 #[cfg(windows)]
-pub use windows::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
+pub use windows::{
+    DisabledConnectorOutcome, DisabledConnectorWriteError, HeldLocalHomeCorePeer,
+    VerifiedDisabledConnectorDefaults, qualify_local_home_core_peer,
+};
 
 #[cfg(windows)]
 pub use windows::{

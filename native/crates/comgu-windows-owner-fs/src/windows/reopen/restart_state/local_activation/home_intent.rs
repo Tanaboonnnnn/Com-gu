@@ -1,14 +1,17 @@
 //! One nonprivileged local Open Home action on the actual Core window.
 //! No renderer/remote gesture, arguments, or provider authorization.
 
-use super::{LocalCoreWindow, is_open};
+use super::{
+    ApprovedDisabledConnectorDefaults, ConnectorConfigureOrigin, ConnectorSaveNotice,
+    LocalCoreWindow, is_open,
+};
 use crate::{FirstRunRefusal, windows::widen};
 use std::{
     cell::{Cell, RefCell},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr::null,
+    ptr::{null, null_mut},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU8, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -17,12 +20,13 @@ use windows_sys::Win32::{
     Foundation::{HANDLE, HWND, LPARAM, WPARAM},
     System::Threading::{CreateEventW, SetEvent},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, HMENU, IsDialogMessageW, MSG, SW_HIDE, SetWindowTextW, ShowWindow,
-        WM_KEYFIRST, WM_KEYLAST, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+        CreateWindowExW, HMENU, IsDialogMessageW, MSG, SW_HIDE, SW_SHOWNA, SetWindowTextW,
+        ShowWindow, WM_KEYFIRST, WM_KEYLAST, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
     },
 };
 
 const OPEN_HOME_ACTION: usize = 0x2302;
+const CONFIGURE_ACTION: usize = 0x2303;
 const OFFER: u8 = 0;
 
 #[derive(Clone, Copy)]
@@ -44,22 +48,36 @@ enum Button {
 
 thread_local! {
     static BUTTON: Cell<Button> = const { Cell::new(Button::Absent) };
-    static DECISION: RefCell<Option<SyncSender<OpenHome>>> = const { RefCell::new(None) };
+    static CONFIGURE_BUTTON: Cell<Button> = const { Cell::new(Button::Absent) };
+    static DECISION: RefCell<Option<SyncSender<OwnerIntent>>> = const { RefCell::new(None) };
 }
 
 pub(super) struct OpenHome {
     _sealed: (),
 }
 
+/// Fixed intents from this owned native window only, not a command channel.
+pub(super) enum OwnerIntent {
+    OpenHome(OpenHome),
+    HomeDeclined,
+    SaveDisabledConnector(ApprovedDisabledConnectorDefaults),
+}
+
 pub(super) struct HomeUi {
     ready: Arc<OwnedHandle>,
     notice: Arc<AtomicU8>,
+    offered: Cell<bool>,
+    configure: Arc<OnceLock<Arc<ConnectorConfigureOrigin>>>,
+    configure_notice: Arc<AtomicU8>,
+    configure_label: Cell<HWND>,
 }
 
 pub(super) struct HomeWorker {
     ready: Arc<OwnedHandle>,
     notice: Arc<AtomicU8>,
-    decision: Receiver<OpenHome>,
+    decision: Receiver<OwnerIntent>,
+    configure: Arc<OnceLock<Arc<ConnectorConfigureOrigin>>>,
+    configure_notice: Arc<AtomicU8>,
 }
 
 pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), FirstRunRefusal> {
@@ -73,7 +91,8 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
     }
     // SAFETY: transfer the documented newly allocated event handle.
     let ready = Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) });
-    let (send, decision) = mpsc::sync_channel(1);
+    // At most one message from each of the two real native controls.
+    let (send, decision) = mpsc::sync_channel(2);
     DECISION.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_some() {
@@ -83,15 +102,23 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
         Ok(())
     })?;
     let notice = Arc::new(AtomicU8::new(OFFER));
+    let configure = Arc::new(OnceLock::new());
+    let configure_notice = Arc::new(AtomicU8::new(0));
     Ok((
         HomeUi {
             ready: Arc::clone(&ready),
             notice: Arc::clone(&notice),
+            offered: Cell::new(false),
+            configure: Arc::clone(&configure),
+            configure_notice: Arc::clone(&configure_notice),
+            configure_label: Cell::new(null_mut()),
         },
         HomeWorker {
             ready,
             notice,
             decision,
+            configure,
+            configure_notice,
         },
     ))
 }
@@ -101,15 +128,41 @@ impl HomeUi {
         self.ready.as_raw_handle()
     }
 
+    pub(super) fn owns_configure_label(&self, window: HWND) -> bool {
+        !window.is_null() && self.configure_label.get() == window
+    }
+
     pub(super) fn dispatch(&self, window: &LocalCoreWindow) -> Result<(), FirstRunRefusal> {
-        let state = self.notice.load(Ordering::Acquire);
-        if state == OFFER {
-            return show_button(window);
-        }
         if !is_open(window.window) {
             return Ok(());
         }
-        set_outcome_title(window, state)
+        if !self.offered.replace(true) {
+            show_button(window)?;
+            // Its separate fixed result label must exist before offering
+            // the optional action. Failure leaves Home unaffected.
+            if self.configure.get().is_some()
+                && let Ok(label) = show_configure_button(window)
+            {
+                self.configure_label.set(label);
+            }
+            return Ok(());
+        }
+        let home = self.notice.swap(OFFER, Ordering::AcqRel);
+        if home != OFFER {
+            set_outcome_title(window, home)?;
+        }
+        let configure = self.configure_notice.swap(0, Ordering::AcqRel);
+        if configure != 0 {
+            set_configure_result(window, self.configure_label.get(), configure);
+        }
+        Ok(())
+    }
+
+    pub(super) fn deliver_requested(&self, window: &LocalCoreWindow) {
+        deliver_if_requested(window);
+        if let Some(origin) = self.configure.get() {
+            deliver_configure_if_requested(window, origin, self.configure_label.get());
+        }
     }
 }
 
@@ -129,16 +182,41 @@ fn set_outcome_title(window: &LocalCoreWindow, state: u8) -> Result<(), FirstRun
 }
 
 impl HomeWorker {
-    pub(super) fn wait_for_open(&self) -> Option<OpenHome> {
+    pub(super) fn offer_configure_origin(&self, origin: Arc<ConnectorConfigureOrigin>) {
+        // Set before the one initial Offer signal; no GUI-supplied origin.
+        let _ = self.configure.set(origin);
+    }
+
+    pub(super) fn offer(&self) -> bool {
         // SAFETY: this is the sole configured private signal for our UI.
-        if unsafe { SetEvent(self.ready.as_raw_handle()) } == 0 {
+        (unsafe { SetEvent(self.ready.as_raw_handle()) }) != 0
+    }
+
+    pub(super) fn next_intent(&self) -> Option<OwnerIntent> {
+        self.decision.recv().ok()
+    }
+
+    pub(super) fn wait_for_open(&self) -> Option<OpenHome> {
+        if !self.offer() {
             return None;
         }
-        self.decision.recv().ok()
+        match self.next_intent()? {
+            OwnerIntent::OpenHome(choice) => Some(choice),
+            OwnerIntent::HomeDeclined | OwnerIntent::SaveDisabledConnector(_) => None,
+        }
+    }
+
+    pub(super) fn publish_connector(&self, outcome: ConnectorSaveNotice) {
+        self.configure_notice.store(outcome as u8, Ordering::Release);
+        self.wake_results();
     }
 
     pub(super) fn publish(&self, outcome: Outcome) {
         self.notice.store(outcome as u8, Ordering::Release);
+        self.wake_results();
+    }
+
+    fn wake_results(&self) {
         // SAFETY: the UI owns another reference; no message can be fabricated
         // from an external HWND. A failed wake does not trigger another launch.
         let _ = unsafe { SetEvent(self.ready.as_raw_handle()) };
@@ -178,7 +256,115 @@ fn show_button(window: &LocalCoreWindow) -> Result<(), FirstRunRefusal> {
     Ok(())
 }
 
-pub(super) fn deliver_if_requested(window: &LocalCoreWindow) {
+fn show_configure_button(window: &LocalCoreWindow) -> Result<HWND, FirstRunRefusal> {
+    if !is_open(window.window)
+        || !DECISION.with(|slot| slot.borrow().is_some())
+        || !CONFIGURE_BUTTON.with(|slot| matches!(slot.get(), Button::Absent))
+    {
+        return Err(FirstRunRefusal::Unavailable);
+    }
+    let label_class = widen(b"STATIC\0");
+    let empty = widen(b"\0");
+    // SAFETY: no notifications or actions on this hidden read-only label.
+    // Only our live native window owns the child; no HWND leaves this thread.
+    let label = unsafe {
+        CreateWindowExW(
+            0,
+            label_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD,
+            20,
+            64,
+            360,
+            34,
+            window.window,
+            null_mut(),
+            window._class.instance,
+            null(),
+        )
+    };
+    if label.is_null() || !is_open(window.window) {
+        return Err(FirstRunRefusal::Unavailable);
+    }
+    let class = widen(b"BUTTON\0");
+    let text = widen(b"Save disabled connection settings...\0");
+    // SAFETY: fixed strings and actual live native window; this is one
+    // separate local action, not a handler exposed to the WebView.
+    let button = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            text.as_ptr(),
+            WS_CHILD | WS_TABSTOP | WS_VISIBLE,
+            20,
+            64,
+            285,
+            34,
+            window.window,
+            CONFIGURE_ACTION as HMENU,
+            window._class.instance,
+            null(),
+        )
+    };
+    if button.is_null() || !is_open(window.window) {
+        return Err(FirstRunRefusal::Unavailable);
+    }
+    CONFIGURE_BUTTON.with(|slot| slot.set(Button::Offered(button)));
+    Ok(label)
+}
+
+fn deliver_configure_if_requested(
+    window: &LocalCoreWindow,
+    origin: &Arc<ConnectorConfigureOrigin>,
+    label: HWND,
+) {
+    let button = CONFIGURE_BUTTON.with(|slot| match slot.get() {
+        Button::Requested(button) => {
+            slot.set(Button::Spent);
+            Some(button)
+        }
+        _ => None,
+    });
+    let Some(button) = button else {
+        return;
+    };
+    if !is_open(window.window) {
+        return;
+    }
+    // SAFETY: the exact native child just surrendered its one-shot action.
+    unsafe { ShowWindow(button, SW_HIDE) };
+    // The sole sender remains in Close-owned TLS across native modal reentry.
+    let decision = origin.confirm(window);
+    if !is_open(window.window) {
+        return;
+    }
+    if decision.is_some_and(|permit| send_intent(OwnerIntent::SaveDisabledConnector(permit))) {
+        return;
+    }
+    set_configure_result(window, label, ConnectorSaveNotice::NotSaved as u8);
+}
+
+fn set_configure_result(window: &LocalCoreWindow, label: HWND, state: u8) {
+    if label.is_null() || !is_open(window.window) {
+        return;
+    }
+    let text: &[u8] = match state {
+        1 => b"Disabled connection settings saved.\0",
+        2 => b"Connection settings already disabled.\0",
+        3 => b"Connection settings not saved.\0",
+        4 => b"Connection settings save unconfirmed.\0",
+        _ => return,
+    };
+    let text = text.iter().copied().map(u16::from).collect::<Vec<_>>();
+    // SAFETY: fixed NUL-terminated text and live thread-owned read-only child.
+    let set = unsafe { SetWindowTextW(label, text.as_ptr()) };
+    if set != 0 && is_open(window.window) {
+        // SAFETY: this exact label is still a child of our open window.
+        let _ = unsafe { ShowWindow(label, SW_SHOWNA) };
+    }
+}
+
+fn deliver_if_requested(window: &LocalCoreWindow) {
     let button = BUTTON.with(|slot| match slot.get() {
         Button::Requested(button) => {
             slot.set(Button::Spent);
@@ -198,34 +384,47 @@ pub(super) fn deliver_if_requested(window: &LocalCoreWindow) {
     if window.require_foreground().is_err() || !is_open(window.window) {
         if is_open(window.window) {
             let _ = set_outcome_title(window, Outcome::NotOpened as u8);
+            let _ = send_intent(OwnerIntent::HomeDeclined);
         }
-        disconnect();
         return;
     }
-    if let Some(decision) = take_decision() {
-        let _ = decision.try_send(OpenHome { _sealed: () });
-    }
+    let _ = send_intent(OwnerIntent::OpenHome(OpenHome { _sealed: () }));
+}
+
+fn send_intent(intent: OwnerIntent) -> bool {
+    // Keep the sole owner inbox connected until native Close. Never call
+    // Win32 or block while borrowing the Close-owned sender.
+    DECISION.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(intent).is_ok())
+    })
 }
 
 pub(super) fn observe_command(wparam: WPARAM, lparam: LPARAM) -> bool {
     // BN_CLICKED is zero. A matching event only latches a UI request.
-    if wparam != OPEN_HOME_ACTION {
-        return false;
-    }
-    BUTTON.with(|slot| match slot.get() {
-        Button::Offered(button) if lparam == button as LPARAM => {
-            slot.set(Button::Requested(button));
-            true
+    fn latch(slot: &Cell<Button>, lparam: LPARAM) -> bool {
+        match slot.get() {
+            Button::Offered(button) if lparam == button as LPARAM => {
+                slot.set(Button::Requested(button));
+                true
+            }
+            _ => false,
         }
+    }
+    match wparam {
+        OPEN_HOME_ACTION => BUTTON.with(|slot| latch(slot, lparam)),
+        CONFIGURE_ACTION => CONFIGURE_BUTTON.with(|slot| latch(slot, lparam)),
         _ => false,
-    })
+    }
 }
 
 pub(super) fn route_keyboard(window: HWND, message: &mut MSG) -> bool {
-    let offered = BUTTON.with(|slot| match slot.get() {
+    let offered = |slot: &Cell<Button>| match slot.get() {
         Button::Offered(button) => message.hwnd == window || message.hwnd == button,
         _ => false,
-    });
+    };
+    let offered = BUTTON.with(&offered) || CONFIGURE_BUTTON.with(offered);
     if !offered || !is_open(window) || !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message) {
         return false;
     }
@@ -234,13 +433,14 @@ pub(super) fn route_keyboard(window: HWND, message: &mut MSG) -> bool {
 }
 
 pub(super) fn button_message(window: HWND) -> bool {
-    BUTTON.with(|slot| match slot.get() {
+    let belongs = |slot: &Cell<Button>| match slot.get() {
         Button::Offered(button) | Button::Requested(button) => button == window,
         Button::Absent | Button::Spent => false,
-    })
+    };
+    BUTTON.with(&belongs) || CONFIGURE_BUTTON.with(belongs)
 }
 
-fn take_decision() -> Option<SyncSender<OpenHome>> {
+fn take_decision() -> Option<SyncSender<OwnerIntent>> {
     DECISION.with(|slot| slot.borrow_mut().take())
 }
 
@@ -250,4 +450,5 @@ pub(super) fn disconnect() {
 
 pub(super) fn reset_button() {
     BUTTON.with(|slot| slot.set(Button::Absent));
+    CONFIGURE_BUTTON.with(|slot| slot.set(Button::Absent));
 }

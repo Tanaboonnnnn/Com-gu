@@ -3,8 +3,9 @@
 //! Internal workspace lifecycle for a native owner. Status-only by default.
 //!
 //! The supplied profile lease was acquired by a separate trusted selector.
-//! This crate never takes a path or opens storage, a listener, auth metadata,
-//! a command, or other workspace operation. Linux can optionally hold the
+//! This crate never takes a path, starts a listener, or accepts an arbitrary
+//! command. The opt-in Windows local Configure request consumes its sealed
+//! decision for exactly one disabled connector setting record. Linux can hold the
 //! admitted existing native state directory without opening its contents.
 //! Opt-in Core discovery computes only catalog/negotiation observations.
 //! Neither observation is permission or external readiness.
@@ -18,6 +19,10 @@ pub mod prepared_state;
 #[cfg(all(test, target_os = "linux"))]
 use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
+#[cfg(windows)]
+use comgu_profile::{
+    ApprovedDisabledConnectorDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
+};
 use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
     Arc,
@@ -59,6 +64,7 @@ pub enum LeaseState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageState {
+    /// Native runtime store, distinct from the fixed Windows local records.
     NotOpened,
 }
 
@@ -127,6 +133,11 @@ enum Request {
     #[cfg(target_os = "linux")]
     NotifiedHealth(notified_status::NotifiedHealthReply),
     CoreDiscovery(Selection, JobReply<DiscoveryObservation>),
+    #[cfg(windows)]
+    SaveDisabledConnector {
+        permit: ApprovedDisabledConnectorDefaults,
+        reply: JobReply<Result<DisabledConnectorOutcome, DisabledConnectorWriteError>>,
+    },
     #[cfg(all(test, target_os = "linux"))]
     FixtureLogPage {
         access: receipt::Access,
@@ -165,6 +176,22 @@ impl StatusTicket {
     }
 }
 
+#[cfg(windows)]
+pub struct DisabledConnectorTicket(
+    Ticket<Result<DisabledConnectorOutcome, DisabledConnectorWriteError>>,
+);
+
+#[cfg(windows)]
+impl DisabledConnectorTicket {
+    /// A timeout does not cancel an admitted native commit or justify a retry.
+    pub fn wait(
+        self,
+        timeout: Duration,
+    ) -> Result<Result<DisabledConnectorOutcome, DisabledConnectorWriteError>, HostError> {
+        self.0.wait(timeout)
+    }
+}
+
 pub struct StatusHost {
     sender: Option<SyncSender<Request>>,
     worker: Option<JoinHandle<ProfileLease>>,
@@ -172,8 +199,8 @@ pub struct StatusHost {
 }
 impl StatusHost {
     /// Does not select or authorize a profile. Transfers the actual ProfileLease
-    /// to the only worker; callers lose ownership of the value. No path or data
-    /// handle is accepted or opened after handoff.
+    /// to the only worker; callers lose ownership of the value. No path or
+    /// general data handle is accepted. Scoped requests retain that same lease.
     pub fn start(lease: ProfileLease, capacity: MailboxCapacity) -> Result<Self, HostError> {
         Self::start_worker(
             lease,
@@ -217,6 +244,8 @@ impl StatusHost {
             .name("comgu-status-owner".into())
             .spawn(move || {
                 let owner = lease;
+                #[cfg(windows)]
+                let mut connector_record = None;
                 #[cfg(target_os = "linux")]
                 let prepared = prepared_state::prepare_mailbox(&owner, preparation);
                 #[cfg(target_os = "linux")]
@@ -233,6 +262,16 @@ impl StatusHost {
                             if let Some(catalog) = catalog.as_mut() {
                                 reply.finish(catalog.observe(selection));
                             }
+                        }
+                        #[cfg(windows)]
+                        Request::SaveDisabledConnector { permit, reply } => {
+                            let result = owner.save_disabled_connector_defaults(permit);
+                            let outcome = result.map(|record| {
+                                let outcome = record.outcome();
+                                connector_record = Some(record);
+                                outcome
+                            });
+                            reply.finish(outcome);
                         }
                         #[cfg(all(test, target_os = "linux"))]
                         Request::FixtureLogPage {
@@ -260,6 +299,8 @@ impl StatusHost {
                 }
                 #[cfg(target_os = "linux")]
                 drop(prepared);
+                #[cfg(windows)]
+                drop(connector_record);
                 owner
             })
             .map_err(|_| HostError::WorkerUnavailable)?;
@@ -274,6 +315,16 @@ impl StatusHost {
     /// is exposed, so shutdown cannot wait on a detached command handler.
     pub fn try_health(&self) -> Result<StatusTicket, HostError> {
         self.try_queue(Request::Health).map(StatusTicket)
+    }
+
+    /// Only the private native foreground window issues the one-shot permit.
+    #[cfg(windows)]
+    pub fn try_save_disabled_connector(
+        &self,
+        permit: ApprovedDisabledConnectorDefaults,
+    ) -> Result<DisabledConnectorTicket, HostError> {
+        self.try_queue(|reply| Request::SaveDisabledConnector { permit, reply })
+            .map(DisabledConnectorTicket)
     }
 
     // Only the closed set of typed requests above can use this mailbox.

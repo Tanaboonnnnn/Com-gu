@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     FirstRunRefusal,
+    policy::EstablishedIdentity,
     windows::{
         RetainedProfileAnchor,
         foreground_evidence::{Subject, folder, subject},
@@ -34,6 +35,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM},
@@ -46,12 +48,12 @@ use windows_sys::Win32::{
         Shell::FOLDERID_LocalAppData,
         WindowsAndMessaging::{
             CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            GetMessageW, GetSystemMetrics, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
-            MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
-            QS_ALLINPUT, RegisterClassW, SM_REMOTECONTROL, SM_REMOTESESSION, SW_SHOWNORMAL,
-            ShowWindow, TranslateMessage, UnregisterClassW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-            WM_CLOSE, WM_COMMAND, WM_NCCREATE, WM_NCDESTROY, WM_QUIT, WNDCLASSW, WS_CAPTION,
-            WS_SYSMENU,
+            GetMessageW, GetSystemMetrics, IDYES, IsWindowVisible, MB_DEFBUTTON2, MB_ICONWARNING,
+            MB_YESNO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx,
+            PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
+            SM_REMOTECONTROL, SM_REMOTESESSION, SW_SHOWNORMAL, ShowWindow, TranslateMessage,
+            UnregisterClassW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_NCCREATE,
+            WM_NCDESTROY, WM_PAINT, WM_QUIT, WNDCLASSW, WS_CAPTION, WS_SYSMENU,
         },
     },
 };
@@ -118,6 +120,111 @@ fn close_worker() {
 pub enum LocalCoreDefaults {
     Existing(HeldExistingLocalDefaults),
     Fresh(CommittedFreshLocalDefaults),
+}
+
+impl LocalCoreDefaults {
+    fn verified_identity(&self) -> EstablishedIdentity {
+        match self {
+            Self::Existing(defaults) => defaults.identity,
+            Self::Fresh(defaults) => defaults.verified_identity(),
+        }
+    }
+}
+
+/// Redacted completion of the fixed local-only configuration action.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ConnectorSaveNotice {
+    Saved = 1,
+    AlreadyDisabled,
+    NotSaved,
+    Unconfirmed,
+}
+
+// Only the actual native window can create a decision. Original installed
+// role and exact leased profile identity stay as opaque in-process context.
+struct ConnectorConfigureOrigin {
+    approval: Arc<ApprovedInstalledV5DefaultsRead>,
+    state: Arc<AtomicU8>,
+    held: EstablishedIdentity,
+}
+
+/// One native Yes to save a fixed own-v5 record with every connection off.
+/// No generic file operation, read-role promotion, token or provider action.
+pub struct ApprovedDisabledConnectorDefaults {
+    origin: Arc<ConnectorConfigureOrigin>,
+    approved_at: Instant,
+}
+
+impl ConnectorConfigureOrigin {
+    fn revalidate(&self) -> Result<(), FirstRunRefusal> {
+        self.require_open()?;
+        self.approval.revalidate()?;
+        self.require_open()
+    }
+
+    fn require_open(&self) -> Result<(), FirstRunRefusal> {
+        if self.state.load(Ordering::Acquire) != RESERVED {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn confirm(
+        self: &Arc<Self>,
+        window: &LocalCoreWindow,
+    ) -> Option<ApprovedDisabledConnectorDefaults> {
+        self.revalidate().ok()?;
+        window.require_foreground().ok()?;
+        let text = widen(
+            b"Save local ComGu 5 connection settings with all connections disabled?\r\n\r\n\
+              This does not start another process, connect, or change your existing \
+              data or credentials.\0",
+        );
+        let title = widen(b"ComGu 5 local connection settings\0");
+        // SAFETY: this is the actual owned UI thread/window, with live fixed
+        // NUL buffers for a synchronous no-elevation dialog.
+        let answer = unsafe {
+            MessageBoxW(
+                window.window,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        };
+        if answer != IDYES {
+            return None;
+        }
+        let approved_at = Instant::now();
+        let permit = ApprovedDisabledConnectorDefaults {
+            origin: Arc::clone(self),
+            approved_at,
+        };
+        permit.revalidate_write().ok()?;
+        window.require_foreground().ok()?;
+        Some(permit)
+    }
+}
+
+impl ApprovedDisabledConnectorDefaults {
+    pub(in crate::windows) fn matches_held(
+        &self,
+        found: EstablishedIdentity,
+    ) -> Result<(), FirstRunRefusal> {
+        if self.origin.held.matches(found.parent, found.directory, found.lock) {
+            Ok(())
+        } else {
+            Err(FirstRunRefusal::Unsafe)
+        }
+    }
+
+    pub(in crate::windows) fn revalidate_write(&self) -> Result<(), FirstRunRefusal> {
+        self.origin.revalidate()?;
+        if self.approved_at.elapsed() > Duration::from_secs(30) {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        self.origin.require_open()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,7 +320,13 @@ pub fn run_own_local_core_with_home<T: Send + 'static>(
         true,
         move |defaults, stop, placement, home| {
             let home = home.ok_or(activation_refused(FirstRunRefusal::Unavailable))?;
-            Ok(run(defaults, stop, LocalCoreHomeOffer { placement, home }))
+            let connector_identity = defaults.verified_identity();
+            let offer = LocalCoreHomeOffer {
+                placement,
+                home,
+                connector_identity,
+            };
+            Ok(run(defaults, stop, offer))
         },
     )
 }
@@ -228,6 +341,7 @@ pub enum HomeCoreObservation {
 pub struct LocalCoreHomeOffer {
     placement: InstalledActivationPlacement,
     home: home_intent::HomeWorker,
+    connector_identity: EstablishedIdentity,
 }
 
 /// The successful pipe writer or uncertain suspended child stays owned by
@@ -268,22 +382,74 @@ impl LocalCoreHomeOffer {
         self,
         observe: impl FnOnce() -> Option<HomeCoreObservation>,
     ) -> LocalCoreHomeAttempt {
-        let Self { placement, home } = self;
-        let inner = Self::try_open(placement, &home, observe);
+        let Self { placement, home, .. } = self;
+        let inner = match home.wait_for_open() {
+            Some(choice) => Self::try_open(placement, choice, observe),
+            None => HomeAttempt::NoRequest,
+        };
         if let Some(outcome) = inner.notice() {
             home.publish(outcome);
         }
         LocalCoreHomeAttempt { inner }
     }
 
+    /// Run the installed Core's bounded local UI inbox on its existing
+    /// worker. Open Home is one-shot; Close ends the owning session.
+    pub fn dispatch_until_close(
+        self,
+        stop: LocalCoreStop,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+        mut save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+    ) -> LocalCoreHomeAttempt {
+        let Self {
+            placement,
+            home,
+            connector_identity,
+        } = self;
+        home.offer_configure_origin(Arc::new(ConnectorConfigureOrigin {
+            approval: Arc::clone(&placement.approval),
+            state: Arc::clone(&placement.state),
+            held: connector_identity,
+        }));
+        let mut unused_open = Some((placement, observe));
+        let mut inner = HomeAttempt::NoRequest;
+        if home.offer() {
+            while let Some(intent) = home.next_intent() {
+                match intent {
+                    home_intent::OwnerIntent::OpenHome(choice) => {
+                        let Some((placement, observe)) = unused_open.take() else {
+                            continue;
+                        };
+                        inner = Self::try_open(placement, choice, observe);
+                        if let Some(outcome) = inner.notice() {
+                            home.publish(outcome);
+                        }
+                    }
+                    home_intent::OwnerIntent::HomeDeclined => {
+                        drop(unused_open.take());
+                    }
+                    home_intent::OwnerIntent::SaveDisabledConnector(permit) => {
+                        let notice = if permit.revalidate_write().is_ok() {
+                            save(permit)
+                        } else {
+                            ConnectorSaveNotice::NotSaved
+                        };
+                        home.publish_connector(notice);
+                    }
+                }
+            }
+        }
+        // Filtering or a failed offer is not proof that native Close was
+        // observed. Retain any launched child/placement through actual Close.
+        stop.wait();
+        LocalCoreHomeAttempt { inner }
+    }
+
     fn try_open(
         placement: InstalledActivationPlacement,
-        home: &home_intent::HomeWorker,
+        choice: home_intent::OpenHome,
         observe: impl FnOnce() -> Option<HomeCoreObservation>,
     ) -> HomeAttempt {
-        let Some(choice) = home.wait_for_open() else {
-            return HomeAttempt::NoRequest;
-        };
         if placement.require_open().is_err()
             || placement.approval.revalidate().is_err()
             || placement.require_open().is_err()
@@ -733,6 +899,17 @@ impl LocalCoreWindow {
                 if message.message == WM_QUIT || !is_open(self.window) {
                     return Ok(());
                 }
+                if message.message == WM_PAINT
+                    && home
+                        .as_ref()
+                        .is_some_and(|home| home.owns_configure_label(message.hwnd))
+                {
+                    // SAFETY: this queued paint targets only the retained
+                    // native read-only result label on this same GUI thread.
+                    // It never reaches keyboard translation or intent handling.
+                    unsafe { DispatchMessageW(&message) };
+                    continue;
+                }
                 if message.hwnd == self.window
                     || first_run::button_message(message.hwnd)
                     || home_intent::button_message(message.hwnd)
@@ -752,8 +929,8 @@ impl LocalCoreWindow {
             if setup.is_some() {
                 first_run::deliver_if_requested(self)?;
             }
-            if home.is_some() {
-                home_intent::deliver_if_requested(self);
+            if let Some(home) = &home {
+                home.deliver_requested(self);
             }
         }
         Ok(())
