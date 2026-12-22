@@ -101,6 +101,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_ubuntu_home_binding_only:
+        description: Linux Home envelope only; inspect stock APT binding without fetching, importing, or building
+        required: false
+        default: false
+        type: boolean
       v5_ubuntu_home_reviewed_sha:
         description: Exact reviewed development revision for Linux Home link only
         required: false
@@ -116,7 +121,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -791,7 +796,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: Linux x64 Native Home compile/link only
+    name: ${{ inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -812,7 +817,151 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Inspect the stock APT binding without import or downloads
+        if: ${{ inputs.v5_ubuntu_home_binding_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != v5-ubuntu-home-link ]]; then
+            echo 'APT_BINDING_UNQUALIFIED::RUNNER_IDENTITY'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=2s 18s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S - <<'APT_BINDING_REVIEWED'
+          """Stock Noble APT extension inspection. Does not import apt_pkg."""
+          import hashlib
+          import importlib.machinery
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          import sys
+
+
+          class Refused(Exception):
+              pass
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          PYTHON = Path("/usr/bin/python3.12")
+          DPKG_QUERY = Path("/usr/bin/dpkg-query")
+          READELF = Path("/usr/bin/readelf")
+          SUFFIX = ".cpython-312-x86_64-linux-gnu.so"
+          MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg" + SUFFIX)
+          LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
+          FORMAT = "${Package}\t${Architecture}\t${db:Status-Abbrev}\t${Version}\n"
+          VERSION = re.compile(r"[0-9][0-9A-Za-z.+:~-]{0,127}")
+
+
+          def protected(path, reason):
+              link = path.lstat()
+              need(link.st_uid == 0, reason)
+              real = path.resolve(strict=True)
+              for item in (*path.parents, real, *real.parents):
+                  entry = item.lstat()
+                  need(entry.st_uid == 0 and not entry.st_mode & 0o022, reason)
+              need(stat.S_ISREG(real.lstat().st_mode), reason)
+              return real
+
+
+          def output(args, cap, reason, fds=()):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, pass_fds=fds) as process:
+                  data = process.stdout.read(cap + 1)
+                  if len(data) > cap:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=3) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def package(name):
+              reason = "BINDING_PACKAGE_QUERY" if name == "python3-apt" else "LIBAPT_PACKAGE_QUERY"
+              raw = output([DPKG_QUERY, "-W", "-f=" + FORMAT, name + ":amd64"], 1024, reason)
+              fields = raw.removesuffix("\n").split("\t")
+              need(len(fields) == 4 and fields[:2] == [name, "amd64"], "PACKAGE_IDENTITY")
+              need(fields[2] in ("ii ", "hi "), "PACKAGE_NOT_INSTALLED")
+              need(VERSION.fullmatch(fields[3]) is not None, "PACKAGE_VERSION")
+              return fields[3]
+
+
+          def owns(name, path):
+              raw = output([DPKG_QUERY, "-S", str(path)], 1024, "PACKAGE_FILE_QUERY")
+              need(raw in (f"{name}: {path}\n", f"{name}:amd64: {path}\n"), "PACKAGE_FILE_OWNER")
+
+
+          def identity(st):
+              return st.st_dev, st.st_ino, st.st_uid, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+          def inspect():
+              need(os.geteuid() != 0 and sys.executable == str(PYTHON) and
+                   sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12) and
+                   SUFFIX in importlib.machinery.EXTENSION_SUFFIXES, "CPYTHON_ABI")
+              for tool in (PYTHON, DPKG_QUERY, READELF):
+                  protected(tool, "STOCK_TOOL_OWNER")
+
+              version = package("python3-apt")
+              lib_version = package("libapt-pkg6.0t64")
+              try:
+                  module = protected(MODULE, "BINDING_FILE_OWNER")
+                  library = protected(LIBAPT, "LIBAPT_FILE_OWNER")
+              except FileNotFoundError:
+                  raise Refused("STOCK_NATIVE_LEAF_MISSING") from None
+              need(module == MODULE and library.parent == LIBAPT.parent, "STOCK_NATIVE_PATH")
+              owns("python3-apt", module)
+              owns("libapt-pkg6.0t64", library)
+              with os.fdopen(os.open(module, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+                  before = os.fstat(handle.fileno())
+                  need(stat.S_ISREG(before.st_mode) and before.st_uid == 0 and
+                       not before.st_mode & 0o022 and 0 < before.st_size <= 8 * 1024 * 1024,
+                       "BINDING_FILE_SHAPE")
+                  elf = output([READELF, "-h", "-d", "--dyn-syms", "-W", f"/proc/self/fd/{handle.fileno()}"],
+                               1024 * 1024, "READELF_STATIC", (handle.fileno(),))
+                  for field in (r"^ +Class: +ELF64$", r"^ +Data: .*little endian",
+                                r"^ +Machine: +Advanced Micro Devices X86-64$", r"^ +Type: +DYN\b"):
+                      need(re.search(field, elf, re.M) is not None, "BINDING_ELF_ABI")
+                  need(not re.search(r"\((?:RPATH|RUNPATH)\)", elf), "BINDING_LOADER_PATH")
+                  links = [line for line in elf.splitlines() if "(NEEDED)" in line]
+                  libs = [re.fullmatch(r".*\(NEEDED\) +Shared library: \[([A-Za-z0-9_.+-]+)\]", line)
+                          for line in links]
+                  need(0 < len(libs) <= 16 and all(libs) and
+                       len([match for match in libs if match[1] == "libapt-pkg.so.6.0"]) == 1, "BINDING_LIBAPT_ABI")
+                  need(re.search(r"^ *\d+: +[0-9a-f]+ +\d+ +FUNC +GLOBAL +DEFAULT +[0-9]+ +PyInit_apt_pkg$",
+                                 elf, re.M) is not None, "BINDING_INIT_SYMBOL")
+                  handle.seek(0)
+                  digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                  need(identity(os.fstat(handle.fileno())) == identity(before) == identity(MODULE.lstat()),
+                       "BINDING_FILE_DRIFT")
+              need(package("python3-apt") == version and package("libapt-pkg6.0t64") == lib_version,
+                   "PACKAGE_STATE_DRIFT")
+              print(f"APT_BINDING_STATIC package_version={version} libapt_version={lib_version} "
+                    f"binding_sha256={digest} import=NOT_RUN signed_index=NOT_RUN")
+
+
+          try:
+              inspect()
+          except Refused as error:
+              print(f"APT_BINDING_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError):
+              print("APT_BINDING_UNQUALIFIED::STATIC_INPUT_UNAVAILABLE")
+              raise SystemExit(77) from None
+          APT_BINDING_REVIEWED
       - name: Provision only reviewed signed Ubuntu development dependencies
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1273,12 +1422,14 @@ jobs:
               raise SystemExit(1)
           APT_REVIEWED
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           submodules: false
           persist-credentials: false
       - name: Link the exact Linux Home and statically verify the ELF
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
         run: |
           set -euo pipefail
