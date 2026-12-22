@@ -417,9 +417,7 @@ pub enum Decision {
 /// This proof correlates replies; it does not run or authorize any effect.
 pub struct ConfirmedPlan(PlanId);
 
-/// An in-memory continuation for one authorized Start request. The snapshot
-/// must not be returned to the caller until `finish_start_reply` succeeds.
-pub struct StartReply {
+struct BoundReceiptReply {
     owner: OwnerEpoch,
     key: ReceiptKey,
     fingerprint: Fingerprint,
@@ -428,10 +426,23 @@ pub struct StartReply {
     plan: Option<PlanId>,
 }
 
+/// An in-memory continuation for one authorized Start request. The snapshot
+/// must not be returned to the caller until `finish_start_reply` succeeds.
+pub struct StartReply(BoundReceiptReply);
+
 pub enum StartSubmission {
     Existing(StartReply),
     Write { plan: Plan, reply: StartReply },
     JoinPending { plan: PlanId, reply: StartReply },
+}
+
+/// An in-memory continuation for one authorized Cancel request. It carries a
+/// receipt snapshot, not permission to signal a runner or proof of its exit.
+pub struct CancelReply(BoundReceiptReply);
+
+pub enum CancelSubmission {
+    Existing(CancelReply),
+    Write { plan: Plan, reply: CancelReply },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -829,13 +840,15 @@ impl Registry {
     ) -> Result<StartSubmission, Error> {
         let decision = self.start(access, req, now)?;
         let owner = self.owner;
-        let reply = |view, generation, plan| StartReply {
-            owner,
-            key: req.key,
-            fingerprint: req.fingerprint,
-            generation,
-            view,
-            plan,
+        let reply = |view, generation, plan| {
+            StartReply(BoundReceiptReply {
+                owner,
+                key: req.key,
+                fingerprint: req.fingerprint,
+                generation,
+                view,
+                plan,
+            })
         };
         let pending_reply = |id: PlanId| -> Result<StartReply, Error> {
             let prepared = self
@@ -886,7 +899,17 @@ impl Registry {
         reply: StartReply,
         confirmed: Option<&ConfirmedPlan>,
     ) -> Result<String, Error> {
-        if access.check(Operation::Start)? != reply.key.scope {
+        self.finish_receipt_reply(access, Operation::Start, reply.0, confirmed)
+    }
+
+    fn finish_receipt_reply(
+        &self,
+        access: Access,
+        operation: Operation,
+        reply: BoundReceiptReply,
+        confirmed: Option<&ConfirmedPlan>,
+    ) -> Result<String, Error> {
+        if access.check(operation)? != reply.key.scope {
             return Err(Error::Denied);
         }
         self.open()?;
@@ -985,12 +1008,81 @@ impl Registry {
             false,
         )
     }
-    pub fn cancel(&mut self, access: Access, id: JobId, now: Millis) -> Result<Decision, Error> {
+    fn cancel_target(
+        &self,
+        access: Access,
+        id: JobId,
+        now: Millis,
+    ) -> Result<StoredReceipt, Error> {
         let scope = access.check(Operation::Cancel)?;
         self.open()?;
         Self::now(now)?;
-        self.stop_one(self.find(scope, id)?, now)
+        self.find(scope, id)
     }
+
+    pub fn cancel(&mut self, access: Access, id: JobId, now: Millis) -> Result<Decision, Error> {
+        let row = self.cancel_target(access, id, now)?;
+        self.stop_one(row, now)
+    }
+
+    /// Prepare one scoped Cancel reply. A dispatched runner remains cancelling
+    /// until trusted settlement. While storage is pending, Cancel does not join
+    /// or signal again. Only the owner may deliver the confirmed abort effect.
+    pub fn cancel_for_reply(
+        &mut self,
+        access: Access,
+        id: JobId,
+        now: Millis,
+    ) -> Result<CancelSubmission, Error> {
+        let row = self.cancel_target(access, id, now)?;
+        let generation = self.reply_generation(row.id)?;
+        let owner = self.owner;
+        let reply = |view, plan| {
+            CancelReply(BoundReceiptReply {
+                owner,
+                key: row.key,
+                fingerprint: row.fingerprint,
+                generation,
+                view,
+                plan,
+            })
+        };
+        match self.stop_one(row, now)? {
+            Decision::Existing(view) => Ok(CancelSubmission::Existing(reply(view, None))),
+            Decision::Write(plan) => {
+                let [change] = plan.changes() else {
+                    return Err(Error::InvalidRegistry);
+                };
+                let Change::Upsert {
+                    before: Some(before),
+                    after,
+                } = change
+                else {
+                    return Err(Error::InvalidRegistry);
+                };
+                if *before != row || after.key != row.key || after.id != row.id {
+                    return Err(Error::InvalidRegistry);
+                }
+                let reply = reply(after.view(), Some(plan.id()));
+                Ok(CancelSubmission::Write { plan, reply })
+            }
+            Decision::JoinPending(_) | Decision::Ignored => Err(Error::InvalidRegistry),
+        }
+    }
+
+    /// Release the point-in-time legacy Cancel snapshot, not a newer settlement.
+    /// The adapter revalidates this original bearer and the current writable
+    /// workspace/pair to create fresh Cancel access, just as for Start.
+    /// Consume the reply even on `WritePending`; do not replay cancellation.
+    pub fn finish_cancel_reply(
+        &self,
+        access: Access,
+        reply: CancelReply,
+        confirmed: Option<&ConfirmedPlan>,
+    ) -> Result<String, Error> {
+        self.finish_receipt_reply(access, Operation::Cancel, reply.0, confirmed)
+    }
+
     fn stop_one(&mut self, old: StoredReceipt, now: Millis) -> Result<Decision, Error> {
         let Some(slot) = self.lives.get(&old.key).copied() else {
             return Ok(Decision::Existing(old.view()));

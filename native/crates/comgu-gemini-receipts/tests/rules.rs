@@ -1675,3 +1675,245 @@ fn start_reply_rejects_other_owner_proof_and_stops_at_owner_stop() {
         Err(Error::Unavailable)
     );
 }
+
+fn cancel_reply_plan(r: &mut Registry, id: JobId, now: u64) -> (Plan, CancelReply) {
+    let CancelSubmission::Write { plan, reply } = r
+        .cancel_for_reply(permit(1, Operation::Cancel), id, t(now))
+        .unwrap()
+    else {
+        panic!()
+    };
+    (plan, reply)
+}
+
+fn existing_cancel_reply(r: &mut Registry, id: JobId, now: u64) -> CancelReply {
+    let CancelSubmission::Existing(reply) = r
+        .cancel_for_reply(permit(1, Operation::Cancel), id, t(now))
+        .unwrap()
+    else {
+        panic!()
+    };
+    reply
+}
+
+#[test]
+fn cancel_reply_preserves_cancelling_until_native_settlement() {
+    let mut r = ready(1);
+    let runner = run(&mut r);
+    let (plan, reply) = cancel_reply_plan(&mut r, id(1), 40);
+    assert!(matches!(
+        r.cancel_for_reply(permit(1, Operation::Cancel), id(1), t(41)),
+        Err(Error::WritePending)
+    ));
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::WritePending)
+    );
+    let (outcome, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    assert_eq!(outcome.effect, Effect::AbortRunner(runner));
+    assert!(matches!(
+        r.confirm_with_proof(plan.id(), Commit::Confirmed),
+        Err(Error::StalePlan)
+    ));
+    let cancelling = r
+        .finish_cancel_reply(permit(1, Operation::Cancel), reply, proof.as_ref())
+        .unwrap();
+    assert_eq!(
+        cancelling,
+        concat!(
+            r#"{"job_id":"01010101-0101-0101-0101-010101010101","state":"cancelling","#,
+            r#""exit_code":null,"created_at":10,"updated_at":40,"retained_until":null}"#
+        )
+    );
+    let duplicate = existing_cancel_reply(&mut r, id(1), 41);
+    let done = write(r.advance(runner, settled(0, false), t(42)).unwrap());
+    assert_eq!(applied(&mut r, done).effect, Effect::None);
+    assert_eq!(view(&r, 1).state, WireState::Succeeded);
+    assert_eq!(
+        r.finish_cancel_reply(permit(1, Operation::Cancel), duplicate, None)
+            .unwrap(),
+        cancelling
+    );
+}
+
+#[test]
+fn cancel_reply_before_runner_claim_has_one_local_abort_and_no_launch() {
+    let mut r = ready(1);
+    let work = begin(&mut r, start_key(1, 1, 1));
+    await_approval(&mut r, work);
+    let ready = write(
+        r.advance(
+            work,
+            Event::Approval {
+                affirmed: true,
+                current_grant: true,
+            },
+            t(30),
+        )
+        .unwrap(),
+    );
+    assert_eq!(applied(&mut r, ready).effect, Effect::RunnerReady(work));
+    let (plan, reply) = cancel_reply_plan(&mut r, id(1), 31);
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), work, t(31)),
+        Err(Error::WritePending)
+    );
+    let (applied, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    assert_eq!(applied.effect, Effect::AbortLocal(work));
+    assert_eq!(
+        r.claim_runner(permit(1, Operation::Run), work, t(32)),
+        Ok(DispatchClaim::Ignored)
+    );
+    let cancelled = r
+        .finish_cancel_reply(permit(1, Operation::Cancel), reply, proof.as_ref())
+        .unwrap();
+    assert!(cancelled.contains(r#""state":"cancelled","exit_code":null"#));
+    assert_eq!(
+        cancelled,
+        r.status_json(permit(1, Operation::Status), id(1)).unwrap()
+    );
+}
+
+#[test]
+fn cancel_reply_checks_fresh_cancel_grant_and_scoped_lookup() {
+    for access in [
+        Access::new(s(1), Operation::Cancel, false),
+        permit(2, Operation::Cancel),
+        permit(1, Operation::Status),
+    ] {
+        let mut r = ready(1);
+        let work = begin(&mut r, start_key(1, 1, 1));
+        assert!(matches!(
+            r.cancel_for_reply(permit(2, Operation::Cancel), id(1), t(11)),
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            r.cancel_for_reply(permit(1, Operation::Start), id(1), t(11)),
+            Err(Error::Denied)
+        ));
+        let (plan, reply) = cancel_reply_plan(&mut r, id(1), 12);
+        let (applied, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+        assert_eq!(applied.effect, Effect::AbortLocal(work));
+        assert_eq!(
+            r.finish_cancel_reply(access, reply, proof.as_ref()),
+            Err(Error::Denied)
+        );
+    }
+}
+
+#[test]
+fn cancel_reply_rejects_pending_missing_and_unrelated_plan_proofs() {
+    let mut r = ready(2);
+    for (job, missing) in [(1, false), (2, true)] {
+        let start = submit(&mut r, start_key(1, job, job));
+        let (_, start_proof) = r.confirm_with_proof(start.id(), Commit::Confirmed).unwrap();
+        let (plan, reply) = cancel_reply_plan(&mut r, id(job), 12);
+        let (applied, _) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+        assert!(matches!(applied.effect, Effect::AbortLocal(_)));
+        let wrong = if missing { None } else { start_proof.as_ref() };
+        assert_eq!(
+            r.finish_cancel_reply(permit(1, Operation::Cancel), reply, wrong),
+            Err(Error::StalePlan)
+        );
+    }
+    let mut r = ready(1);
+    begin(&mut r, start_key(1, 1, 1));
+    let (plan, early) = cancel_reply_plan(&mut r, id(1), 12);
+    assert_eq!(
+        r.finish_cancel_reply(permit(1, Operation::Cancel), early, None),
+        Err(Error::WritePending)
+    );
+    assert!(matches!(applied(&mut r, plan).effect, Effect::AbortLocal(_)));
+}
+
+#[test]
+fn terminal_cancel_reply_keeps_the_real_exit_without_a_write() {
+    let mut r = ready(1);
+    let runner = run(&mut r);
+    let done = write(r.advance(runner, settled(-9, false), t(43)).unwrap());
+    assert_eq!(applied(&mut r, done).effect, Effect::None);
+    let terminal = view(&r, 1);
+    let reply = existing_cancel_reply(&mut r, id(1), 44);
+    assert_eq!(view(&r, 1), terminal);
+    assert_eq!(
+        r.finish_cancel_reply(permit(1, Operation::Cancel), reply, None)
+            .unwrap(),
+        concat!(
+            r#"{"job_id":"01010101-0101-0101-0101-010101010101","state":"failed","#,
+            r#""exit_code":-9,"created_at":10,"updated_at":43,"retained_until":604800043}"#
+        )
+    );
+}
+
+#[test]
+fn cancel_reply_withholds_rejected_or_unknown_cancellation() {
+    for ack in [Commit::Rejected, Commit::Unknown] {
+        let mut r = ready(1);
+        let _runner = run(&mut r);
+        let (plan, reply) = cancel_reply_plan(&mut r, id(1), 45);
+        let (applied, proof) = r.confirm_with_proof(plan.id(), ack).unwrap();
+        assert_eq!(applied.effect, Effect::AbortOwner(epoch(1)));
+        assert!(proof.is_none());
+        assert_eq!(
+            r.finish_cancel_reply(permit(1, Operation::Cancel), reply, proof.as_ref()),
+            Err(Error::Unavailable)
+        );
+        assert!(matches!(
+            r.confirm_with_proof(plan.id(), Commit::Confirmed),
+            Err(Error::Unavailable)
+        ));
+    }
+}
+
+#[test]
+fn cancel_replies_cannot_target_a_reinserted_receipt_with_the_same_row() {
+    let mut r = ready(2);
+    let req = start_key(1, 1, 1);
+    begin(&mut r, req);
+    let (plan, planned) = cancel_reply_plan(&mut r, id(1), 20);
+    let (_, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    let existing = existing_cancel_reply(&mut r, id(1), 21);
+    let original = r.records_for_test()[0];
+
+    let prune = write(
+        r.start(
+            permit(1, Operation::Start),
+            start_key(1, 2, 2),
+            t(RETENTION_MS + 21),
+        )
+        .unwrap(),
+    );
+    assert!(
+        prune
+            .changes()
+            .iter()
+            .any(|change| matches!(change, Change::Remove { before } if *before == original))
+    );
+    applied(&mut r, prune);
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::NotFound)
+    );
+    begin(&mut r, req);
+    let (replacement, fresh) = cancel_reply_plan(&mut r, id(1), 20);
+    let (_, fresh_proof) = r
+        .confirm_with_proof(replacement.id(), Commit::Confirmed)
+        .unwrap();
+    let replacement = r
+        .records_for_test()
+        .into_iter()
+        .find(|row| row.key() == req.key)
+        .unwrap();
+    assert_eq!(replacement, original);
+
+    for (stale, proof) in [(planned, proof.as_ref()), (existing, None)] {
+        assert_eq!(
+            r.finish_cancel_reply(permit(1, Operation::Cancel), stale, proof),
+            Err(Error::StalePlan)
+        );
+    }
+    assert_eq!(
+        r.finish_cancel_reply(permit(1, Operation::Cancel), fresh, fresh_proof.as_ref()),
+        r.status_json(permit(1, Operation::Status), id(1))
+    );
+}
