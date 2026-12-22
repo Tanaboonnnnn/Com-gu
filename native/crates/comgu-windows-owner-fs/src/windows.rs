@@ -1,9 +1,14 @@
 //! Windows-owned FFI boundary. Only fixed children of already admitted handles.
 
 mod foreground_evidence;
+mod reopen;
 pub use foreground_evidence::{
     ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
     observe_foreground_folders,
+};
+pub use reopen::{
+    AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
+    reopen_internal_profile,
 };
 
 use crate::{
@@ -109,12 +114,16 @@ pub struct AdmittedInternalParent {
 /// No raw handle/path access or existing-state authority is exposed. A future
 /// owner must retain this value through actual drain and join.
 pub struct HeldInternalFirstRun {
+    _guard: HeldProductProfile,
+}
+
+struct HeldProductProfile {
     lock: Option<File>,
     directory: File,
     parent: AdmittedInternalParent,
 }
 
-impl Drop for HeldInternalFirstRun {
+impl Drop for HeldProductProfile {
     fn drop(&mut self) {
         // Close the kernel lock handle before either directory is released.
         // Paths are never reopened, unlinked or modified during teardown.
@@ -178,7 +187,7 @@ pub fn create_internal_first_run(
             return Err(MayHaveLeftInertObjects(FirstRunRefusal::Unavailable));
         }
     }
-    let held = HeldInternalFirstRun {
+    let held = HeldProductProfile {
         lock: Some(lock),
         directory,
         parent,
@@ -198,7 +207,7 @@ pub fn create_internal_first_run(
         .map_err(MayHaveLeftInertObjects)?;
     verify_security(&held.directory, account, &profile_dacl).map_err(MayHaveLeftInertObjects)?;
     verify_security(locked, account, &lock_dacl).map_err(MayHaveLeftInertObjects)?;
-    Ok(held)
+    Ok(HeldInternalFirstRun { _guard: held })
 }
 
 fn verify_retained_ids(

@@ -191,6 +191,30 @@ impl Identity {
     }
 }
 
+/// Role-specific identity evidence from a separately validated established v5
+/// setup. The tuple compares held objects; it is not a marker or authority.
+#[derive(Clone, Copy)]
+pub(super) struct EstablishedIdentity {
+    pub(super) parent: Identity,
+    pub(super) directory: Identity,
+    pub(super) lock: Identity,
+}
+
+impl EstablishedIdentity {
+    pub(super) fn is_consistent(self) -> bool {
+        self.directory.is_distinct_child_of(self.parent)
+            && self.lock.is_distinct_child_of(self.directory)
+            && self.lock != self.parent
+    }
+
+    pub(super) fn matches(self, parent: Identity, directory: Identity, lock: Identity) -> bool {
+        self.is_consistent()
+            && self.parent == parent
+            && self.directory == directory
+            && self.lock == lock
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +374,45 @@ mod tests {
             CreateRefusal::Indeterminate(Unavailable).after_root(),
             MayHaveLeftInertObjects(Unavailable)
         );
+    }
+
+    #[test]
+    fn established_profile_checks_bind_all_three_roles_without_adopting_a_replacement() {
+        let parent = Identity {
+            volume: 7,
+            id: [1; 16],
+        };
+        let directory = Identity {
+            volume: 7,
+            id: [2; 16],
+        };
+        let lock = Identity {
+            volume: 7,
+            id: [3; 16],
+        };
+        let expected = EstablishedIdentity {
+            parent,
+            directory,
+            lock,
+        };
+        assert!(expected.matches(parent, directory, lock));
+        assert!(!expected.matches(parent, lock, directory));
+        assert!(!expected.matches(lock, directory, parent));
+        let another_lock = Identity {
+            id: [4; 16],
+            ..lock
+        };
+        assert!(!expected.matches(parent, directory, another_lock));
+        let duplicate_lock = EstablishedIdentity {
+            lock: parent,
+            ..expected
+        };
+        assert!(!duplicate_lock.is_consistent());
+        let other_volume = EstablishedIdentity {
+            lock: Identity { volume: 8, ..lock },
+            ..expected
+        };
+        assert!(!other_volume.is_consistent());
     }
 
     #[test]

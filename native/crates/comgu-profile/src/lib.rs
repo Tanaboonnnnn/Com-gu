@@ -30,9 +30,19 @@ pub struct ProfileLease {
     #[cfg(unix)]
     _lock: std::fs::File,
     #[cfg(windows)]
-    _first_run: comgu_windows_owner_fs::HeldInternalFirstRun,
+    _windows_guard: WindowsGuard,
     #[cfg(not(any(unix, windows)))]
     _unsupported: std::convert::Infallible,
+}
+
+#[cfg(windows)]
+enum WindowsGuard {
+    FirstRun {
+        _guard: comgu_windows_owner_fs::HeldInternalFirstRun,
+    },
+    Existing {
+        _guard: comgu_windows_owner_fs::HeldInternalExisting,
+    },
 }
 
 #[cfg(windows)]
@@ -165,7 +175,29 @@ impl ProfileLease {
     #[cfg(windows)]
     #[must_use = "dropping the lease releases the held first-run lock"]
     pub fn from_windows_first_run(guard: comgu_windows_owner_fs::HeldInternalFirstRun) -> Self {
-        Self { _first_run: guard }
+        Self {
+            _windows_guard: WindowsGuard::FirstRun { _guard: guard },
+        }
+    }
+
+    /// Transfer an already reopened established v5 directory and exclusive lock.
+    ///
+    /// This cannot initialize a new profile or make a pooled path an owner.
+    /// Native state access and public Windows startup remain unsupported.
+    ///
+    /// ```compile_fail
+    /// use comgu_profile::ProfileLease;
+    /// use comgu_windows_owner_fs::HeldInternalExisting;
+    /// fn borrowed_is_not_accepted(guard: &HeldInternalExisting) {
+    ///     let _ = ProfileLease::from_windows_existing(guard);
+    /// }
+    /// ```
+    #[cfg(windows)]
+    #[must_use = "dropping the lease releases the reopened v5 lock"]
+    pub fn from_windows_existing(guard: comgu_windows_owner_fs::HeldInternalExisting) -> Self {
+        Self {
+            _windows_guard: WindowsGuard::Existing { _guard: guard },
+        }
     }
 
     /// No fall-through to a best-effort lock on an unqualified platform.
@@ -212,6 +244,14 @@ mod windows_tests {
         assert_send::<ProfileLease>();
         let _: fn(comgu_windows_owner_fs::HeldInternalFirstRun) -> ProfileLease =
             ProfileLease::from_windows_first_run;
+    }
+
+    #[test]
+    fn windows_reopened_lease_accepts_only_the_owned_existing_guard() {
+        fn assert_send<T: Send>() {}
+        assert_send::<comgu_windows_owner_fs::HeldInternalExisting>();
+        let _: fn(comgu_windows_owner_fs::HeldInternalExisting) -> ProfileLease =
+            ProfileLease::from_windows_existing;
     }
 }
 

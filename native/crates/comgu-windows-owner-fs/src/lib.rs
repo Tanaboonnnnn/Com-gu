@@ -14,9 +14,10 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    AdmittedInternalParent, ApprovedForegroundEvidenceRead, ForegroundFolderEvidence,
-    ForegroundFolderRefusal, HeldInternalFirstRun, create_internal_first_run,
-    observe_foreground_folders,
+    AdmittedExistingInternalProfile, AdmittedInternalParent, ApprovedForegroundEvidenceRead,
+    ForegroundFolderEvidence, ForegroundFolderRefusal, HeldInternalExisting, HeldInternalFirstRun,
+    ReopenInternalError, create_internal_first_run, observe_foreground_folders,
+    reopen_internal_profile,
 };
 
 /// No refusal exposes a path, SID, or raw operating system status.
