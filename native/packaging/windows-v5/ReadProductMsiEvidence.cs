@@ -361,7 +361,11 @@ public static class ComGuProductMsiReadback
     {
         HeldInputs, HeldMsiDigest, OpenDatabase, Summary, TableInventory, SubstorageInventory,
         StandardActions, AuthoredRows, FileMetadata, CabinetInventory, CabinetStreamBytes,
-        CabinetMember, CabinetDigest, HeldMsiRecheck, CloseDatabase,
+        CabinetMember, CabinetMemberInputs, CabinetPhysicalHeader, CabinetPhysicalMember, CabinetPhysicalData,
+        CabinetFdiCreate, CabinetFdiAllocate, CabinetFdiRelease, CabinetFdiOpen, CabinetFdiRead,
+        CabinetFdiWrite, CabinetFdiSeek, CabinetFdiClose, CabinetFdiNotify, CabinetFdiCabinetInfo,
+        CabinetFdiMemberSelect, CabinetFdiMemberClose, CabinetFdiCopy, CabinetFdiDestroy, CabinetFdiCompletion,
+        CabinetMemberHashFinalizing, CabinetDigest, HeldMsiRecheck, CloseDatabase,
     }
 
     public sealed class ReadbackRefusal : IOException
@@ -548,7 +552,16 @@ public static class ComGuProductMsiReadback
             trace.Boundary = ReadbackBoundary.CabinetStreamBytes;
             byte[] contained = Stream(r, 2);
             trace.Boundary = ReadbackBoundary.CabinetMember;
-            string hash = ComGuProductCabinet.Verify(contained, Keys[i], size[i]);
+            string hash;
+            try
+            {
+                hash = ComGuProductCabinet.Verify(contained, Keys[i], size[i]);
+            }
+            catch (ComGuProductCabinet.MemberRefusal refusal)
+            {
+                trace.Boundary = refusal.Point;
+                throw;
+            }
             trace.Boundary = ReadbackBoundary.CabinetDigest;
             Require(Same(hash, sha[i]), "cabinet member vs held staged bytes");
             members.Add(new object[] { name, Keys[i], size[i], hash });

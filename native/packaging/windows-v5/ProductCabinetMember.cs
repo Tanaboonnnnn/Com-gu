@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Boundary = ComGuProductMsiReadback.ReadbackBoundary;
 
 internal sealed class ComGuProductCabinet
 {
@@ -14,6 +15,16 @@ internal sealed class ComGuProductCabinet
     private static readonly IntPtr Failure = new IntPtr(-1);
     private static readonly IntPtr Input = new IntPtr(1);
     private static readonly IntPtr Sink = new IntPtr(2);
+
+    internal sealed class MemberRefusal : IOException
+    {
+        internal Boundary Point { get; }
+
+        internal MemberRefusal(Boundary point) : base("Bounded cabinet member verification refused.")
+        {
+            Point = point;
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FdiError { internal int Operation, Type, Error; }
@@ -58,7 +69,9 @@ internal sealed class ComGuProductCabinet
     private readonly Dictionary<IntPtr, int> allocations = new Dictionary<IntPtr, int>();
     private int allocated, position, written, opens, inputs, members, enumerations;
     private long readBudget;
-    private bool inputOpen, sinkOpen, closed, failed;
+    private bool inputOpen, sinkOpen, closed;
+    private Boundary? firstProblem;
+    private bool Failed => firstProblem.HasValue;
 
     private ComGuProductCabinet(byte[] cabinet, string key, int expected, IncrementalHash digest)
     {
@@ -74,7 +87,7 @@ internal sealed class ComGuProductCabinet
         // Windows LLP64: long and BOOL are 32-bit; INT_PTR and pointers are 64-bit here.
         if (IntPtr.Size != 8 || Marshal.SizeOf<Notification>() != 64 || Marshal.SizeOf<FdiError>() != 12 ||
             (key != "V5DesktopExe" && key != "V5CoreExe") || expected < 176 || expected > MaxBytes)
-            throw new InvalidDataException("Cabinet input is outside the prototype scope.");
+            throw new MemberRefusal(Boundary.CabinetMemberInputs);
         CheckSinglePhysicalMember(cabinet, key, expected);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         return new ComGuProductCabinet(cabinet, key, expected, digest).Run();
@@ -84,30 +97,36 @@ internal sealed class ComGuProductCabinet
     {
         uint U32(int at) => BinaryPrimitives.ReadUInt32LittleEndian(a.AsSpan(at, 4));
         ushort U16(int at) => BinaryPrimitives.ReadUInt16LittleEndian(a.AsSpan(at, 2));
-        void Require(bool yes) { if (!yes) throw new InvalidDataException("Cabinet physical shape refused."); }
+        void Require(bool yes, Boundary point)
+        {
+            if (!yes) throw new MemberRefusal(point);
+        }
 
         // Exact unsplit, unreserved, one-folder/one-file output from the scoped authoring.
         Require(a.Length >= 60 && a.Length <= MaxBytes && U32(0) == 0x4643534d && U32(4) == 0 &&
             U32(8) == a.Length && U32(12) == 0 && U32(16) == 44 && U32(20) == 0 &&
-            a[24] == 3 && a[25] == 1 && U16(26) == 1 && U16(28) == 1 && U16(30) == 0 && U16(34) == 0);
+            a[24] == 3 && a[25] == 1 && U16(26) == 1 && U16(28) == 1 && U16(30) == 0 && U16(34) == 0,
+            Boundary.CabinetPhysicalHeader);
         uint data = U32(36);
         int blocks = U16(40);
         int keyEnd = 60 + member.Length;
         Require(keyEnd < a.Length && data == keyEnd + 1 && blocks > 0 &&
-            U32(44) == expected && U32(48) == 0 && U16(52) == 0 && a[keyEnd] == 0);
-        for (int i = 0; i < member.Length; i++) Require(a[60 + i] == member[i]);
+            U32(44) == expected && U32(48) == 0 && U16(52) == 0 && a[keyEnd] == 0,
+            Boundary.CabinetPhysicalMember);
+        for (int i = 0; i < member.Length; i++)
+            Require(a[60 + i] == member[i], Boundary.CabinetPhysicalMember);
 
         int at = (int)data, total = 0;
         for (int i = 0; i < blocks; i++)
         {
-            Require(a.Length - at >= 8);
+            Require(a.Length - at >= 8, Boundary.CabinetPhysicalData);
             int compressed = U16(at + 4), plain = U16(at + 6);
             Require(compressed > 0 && compressed <= a.Length - at - 8 &&
-                plain > 0 && plain <= 32768 && plain <= expected - total);
+                plain > 0 && plain <= 32768 && plain <= expected - total, Boundary.CabinetPhysicalData);
             at += 8 + compressed;
             total += plain;
         }
-        Require(at == a.Length && total == expected);
+        Require(at == a.Length && total == expected, Boundary.CabinetPhysicalData);
     }
 
     private string Run()
@@ -128,15 +147,20 @@ internal sealed class ComGuProductCabinet
             Marshal.StructureToPtr(new FdiError(), error, false);
             // cpuUNKNOWN (-1); ERF remains in stable native storage through FDIDestroy.
             fdi = FDICreate(alloc, free, open, read, write, close, seek, -1, error);
-            if (fdi != IntPtr.Zero && !failed)
+            if (fdi == IntPtr.Zero)
+                Mark(Boundary.CabinetFdiCreate);
+            else if (!Failed)
+            {
                 copied = FDICopy(fdi, InputName, "", 0, notify, IntPtr.Zero, IntPtr.Zero);
+                if (!copied) Mark(Boundary.CabinetFdiCopy);
+            }
         }
         finally
         {
             try
             {
-                if (fdi != IntPtr.Zero && !FDIDestroy(fdi)) failed = true;
-                if (allocations.Count != 0) failed = true;
+                if (fdi != IntPtr.Zero && !FDIDestroy(fdi)) Mark(Boundary.CabinetFdiDestroy);
+                if (allocations.Count != 0) Mark(Boundary.CabinetFdiRelease);
             }
             finally
             {
@@ -147,13 +171,27 @@ internal sealed class ComGuProductCabinet
                 GC.KeepAlive(write); GC.KeepAlive(close); GC.KeepAlive(seek); GC.KeepAlive(notify);
             }
         }
-        if (!copied || failed || inputOpen || sinkOpen || inputs != 1 ||
+        if (!copied || Failed || inputOpen || sinkOpen || inputs != 1 ||
             members != 1 || !closed || written != expected)
-            throw new InvalidDataException("Cabinet member read refused.");
-        return Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
+            throw new MemberRefusal(firstProblem ?? Boundary.CabinetFdiCompletion);
+        try
+        {
+            return Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
+        }
+        catch
+        {
+            throw new MemberRefusal(Boundary.CabinetMemberHashFinalizing);
+        }
     }
 
-    private T Deny<T>(T value) { failed = true; return value; }
+    // Keep the first refusal: a secondary native close/free after an abort does not replace it.
+    private void Mark(Boundary point) => firstProblem ??= point;
+
+    private T Deny<T>(Boundary point, T value)
+    {
+        Mark(point);
+        return value;
+    }
 
     private static bool IsAscii(IntPtr raw, string expected)
     {
@@ -172,8 +210,8 @@ internal sealed class ComGuProductCabinet
         IntPtr result = IntPtr.Zero;
         try
         {
-            if (failed || count == 0 || count > MaxDecoderAlloc - allocated || allocations.Count >= 64)
-                return Deny(IntPtr.Zero);
+            if (Failed || count == 0 || count > MaxDecoderAlloc - allocated || allocations.Count >= 64)
+                return Deny(Boundary.CabinetFdiAllocate, IntPtr.Zero);
             result = Marshal.AllocHGlobal((int)count);
             allocations.Add(result, (int)count);
             allocated += (int)count;
@@ -182,7 +220,7 @@ internal sealed class ComGuProductCabinet
         catch
         {
             if (result != IntPtr.Zero) Marshal.FreeHGlobal(result);
-            return Deny(IntPtr.Zero);
+            return Deny(Boundary.CabinetFdiAllocate, IntPtr.Zero);
         }
     }
 
@@ -190,11 +228,17 @@ internal sealed class ComGuProductCabinet
     {
         try
         {
-            if (!allocations.Remove(data, out int size)) { failed = true; return; }
+            // The FDI free callback follows C free: a null input is a no-op.
+            if (data == IntPtr.Zero) return;
+            if (!allocations.Remove(data, out int size))
+            {
+                Mark(Boundary.CabinetFdiRelease);
+                return;
+            }
             allocated -= size;
             Marshal.FreeHGlobal(data);
         }
-        catch { failed = true; }
+        catch { Mark(Boundary.CabinetFdiRelease); }
     }
 
     private IntPtr OpenSource(IntPtr name, int flags, int ignoredMode)
@@ -202,38 +246,38 @@ internal sealed class ComGuProductCabinet
         try
         {
             // O_RDONLY=0, O_BINARY=0x8000, O_NOINHERIT=0x80; no external file even on refusal.
-            if (failed || inputOpen || opens >= 4 || (flags & ~0x8080) != 0 || !IsAscii(name, InputName))
-                return Deny(Failure);
+            if (Failed || inputOpen || opens >= 4 || (flags & ~0x8080) != 0 || !IsAscii(name, InputName))
+                return Deny(Boundary.CabinetFdiOpen, Failure);
             opens++;
             inputOpen = true;
             position = 0;
             return Input;
         }
-        catch { return Deny(Failure); }
+        catch { return Deny(Boundary.CabinetFdiOpen, Failure); }
     }
 
     private uint ReadSource(IntPtr file, IntPtr data, uint count)
     {
         try
         {
-            if (failed || file != Input || !inputOpen || data == IntPtr.Zero || count > MaxBytes)
-                return Deny(uint.MaxValue);
+            if (Failed || file != Input || !inputOpen || data == IntPtr.Zero || count > MaxBytes)
+                return Deny(Boundary.CabinetFdiRead, uint.MaxValue);
             int n = Math.Min((int)count, cabinet.Length - position);
-            if (n > readBudget) return Deny(uint.MaxValue);
+            if (n > readBudget) return Deny(Boundary.CabinetFdiRead, uint.MaxValue);
             if (n != 0) Marshal.Copy(cabinet, position, data, n);
             position += n;
             readBudget -= n;
             return (uint)n;
         }
-        catch { return Deny(uint.MaxValue); }
+        catch { return Deny(Boundary.CabinetFdiRead, uint.MaxValue); }
     }
 
     private uint WriteSink(IntPtr file, IntPtr data, uint count)
     {
         try
         {
-            if (failed || file != Sink || !sinkOpen || data == IntPtr.Zero || count > expected - written)
-                return Deny(uint.MaxValue);
+            if (Failed || file != Sink || !sinkOpen || data == IntPtr.Zero || count > expected - written)
+                return Deny(Boundary.CabinetFdiWrite, uint.MaxValue);
             for (int i = 0; i < (int)count;)
             {
                 int n = Math.Min(buffer.Length, (int)count - i);
@@ -244,15 +288,15 @@ internal sealed class ComGuProductCabinet
             written += (int)count;
             return count;
         }
-        catch { return Deny(uint.MaxValue); }
+        catch { return Deny(Boundary.CabinetFdiWrite, uint.MaxValue); }
     }
 
     private int SeekSource(IntPtr file, int offset, int origin)
     {
-        if (failed || file != Input || !inputOpen || origin < 0 || origin > 2) return Deny(-1);
+        if (Failed || file != Input || !inputOpen || origin < 0 || origin > 2) return Deny(Boundary.CabinetFdiSeek, -1);
         long from = origin == 0 ? 0 : origin == 1 ? position : cabinet.Length;
         long target = from + offset;
-        if (target < 0 || target > cabinet.Length) return Deny(-1);
+        if (target < 0 || target > cabinet.Length) return Deny(Boundary.CabinetFdiSeek, -1);
         position = (int)target;
         return position;
     }
@@ -261,39 +305,41 @@ internal sealed class ComGuProductCabinet
     {
         if (file == Input && inputOpen) { inputOpen = false; return 0; }
         if (file == Sink && sinkOpen) sinkOpen = false;
-        return Deny(-1); // Only CLOSE_FILE_INFO marks the digest complete.
+        return Deny(Boundary.CabinetFdiClose, -1); // Only CLOSE_FILE_INFO marks the digest complete.
     }
 
     private IntPtr Observe(int type, IntPtr data)
     {
         try
         {
-            if (failed) return Failure;
+            if (Failed) return Failure;
             // Enumeration-status notifications carry no authority or consumed fields.
-            if (type == 5) return ++enumerations <= 4 ? IntPtr.Zero : Deny(Failure);
-            if (data == IntPtr.Zero) return Deny(Failure);
+            if (type == 5)
+                return ++enumerations <= 4 ? IntPtr.Zero : Deny(Boundary.CabinetFdiNotify, Failure);
+            if (data == IntPtr.Zero) return Deny(Boundary.CabinetFdiNotify, Failure);
             Notification n = Marshal.PtrToStructure<Notification>(data);
             switch (type)
             {
                 case 0: // CABINET_INFO
-                    if (n.Cabinet != 0 || ++inputs != 1) return Deny(Failure);
+                    if (n.Cabinet != 0 || ++inputs != 1) return Deny(Boundary.CabinetFdiCabinetInfo, Failure);
                     return IntPtr.Zero;
                 case 2: // COPY_FILE: return only the logical digest sink.
                     if (inputs != 1 || members != 0 || sinkOpen || n.Bytes != expected ||
-                        !IsAscii(n.Name, key)) return Deny(Failure);
+                        !IsAscii(n.Name, key)) return Deny(Boundary.CabinetFdiMemberSelect, Failure);
                     members = 1;
                     sinkOpen = true;
                     return Sink;
                 case 3: // CLOSE_FILE_INFO: refuse any execute indication.
                     if (members != 1 || !sinkOpen || closed || n.Handle != Sink || n.Bytes != 0 ||
-                        written != expected || !IsAscii(n.Name, key)) return Deny(Failure);
+                        written != expected || !IsAscii(n.Name, key))
+                        return Deny(Boundary.CabinetFdiMemberClose, Failure);
                     sinkOpen = false;
                     closed = true;
                     return new IntPtr(1);
                 default:
-                    return Deny(Failure); // Partial, continuation, unknown.
+                    return Deny(Boundary.CabinetFdiNotify, Failure); // Partial, continuation, unknown.
             }
         }
-        catch { return Deny(Failure); }
+        catch { return Deny(Boundary.CabinetFdiNotify, Failure); }
     }
 }
