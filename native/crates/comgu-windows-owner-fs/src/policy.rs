@@ -242,10 +242,19 @@ mod tests {
     #[test]
     fn sid_representation_requires_exact_bounded_non_system_account_bytes() {
         assert_eq!(sid(&ACCOUNT).checked_bytes(), Ok(ACCOUNT.as_slice()));
-        assert_eq!(sid(&ACCOUNT[..11]).checked_bytes(), Err(FirstRunRefusal::Unsafe));
-        assert_eq!(sid(&SYSTEM_SID).checked_bytes(), Err(FirstRunRefusal::Unsafe));
+        assert_eq!(
+            sid(&ACCOUNT[..11]).checked_bytes(),
+            Err(FirstRunRefusal::Unsafe)
+        );
+        assert_eq!(
+            sid(&SYSTEM_SID).checked_bytes(),
+            Err(FirstRunRefusal::Unsafe)
+        );
         let excessive = [1, 16, 0, 0, 0, 0, 0, 5];
-        assert_eq!(sid(&excessive).checked_bytes(), Err(FirstRunRefusal::Unsafe));
+        assert_eq!(
+            sid(&excessive).checked_bytes(),
+            Err(FirstRunRefusal::Unsafe)
+        );
     }
 
     #[test]
@@ -341,7 +350,19 @@ mod tests {
         };
         assert!(child.is_distinct_child_of(parent));
         assert!(!parent.is_distinct_child_of(parent));
-        assert!(!Identity { volume: 11, ..child }.is_distinct_child_of(parent));
-        assert!(!Identity { id: [0; 16], ..child }.is_distinct_child_of(parent));
+        assert!(
+            !Identity {
+                volume: 11,
+                ..child
+            }
+            .is_distinct_child_of(parent)
+        );
+        assert!(
+            !Identity {
+                id: [0; 16],
+                ..child
+            }
+            .is_distinct_child_of(parent)
+        );
     }
 }

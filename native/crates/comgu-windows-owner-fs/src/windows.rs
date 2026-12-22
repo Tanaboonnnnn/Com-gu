@@ -137,7 +137,8 @@ pub fn create_internal_first_run(
         return Err(NoNewRoot(FirstRunRefusal::Unsafe));
     }
     verify_local_ntfs(&parent.directory).map_err(NoNewRoot)?;
-    let profile_dacl = ExactDacl::for_object(&parent.account, Role::Directory).map_err(NoNewRoot)?;
+    let profile_dacl =
+        ExactDacl::for_object(&parent.account, Role::Directory).map_err(NoNewRoot)?;
     let lock_dacl = ExactDacl::for_object(&parent.account, Role::Lock).map_err(NoNewRoot)?;
 
     let directory = create_child(&parent.directory, Role::Directory, account, &profile_dacl)
@@ -158,7 +159,8 @@ pub fn create_internal_first_run(
     verify_local_ntfs(&parent.directory).map_err(MayHaveLeftInertObjects)?;
     verify_local_ntfs(&directory).map_err(MayHaveLeftInertObjects)?;
     verify_local_ntfs(&lock).map_err(MayHaveLeftInertObjects)?;
-    verify_retained_ids(&parent, &directory, &lock, id, lock_id).map_err(MayHaveLeftInertObjects)?;
+    verify_retained_ids(&parent, &directory, &lock, id, lock_id)
+        .map_err(MayHaveLeftInertObjects)?;
     verify_security(&lock, account, &lock_dacl).map_err(MayHaveLeftInertObjects)?;
 
     match lock.try_lock() {
@@ -514,7 +516,10 @@ fn verify_security(
         .addr()
         .checked_sub(base)
         .ok_or(FirstRunRefusal::Unsafe)?;
-    let acl_offset = acl.addr().checked_sub(base).ok_or(FirstRunRefusal::Unsafe)?;
+    let acl_offset = acl
+        .addr()
+        .checked_sub(base)
+        .ok_or(FirstRunRefusal::Unsafe)?;
     if !descriptor_layout_matches(
         revision,
         control,
