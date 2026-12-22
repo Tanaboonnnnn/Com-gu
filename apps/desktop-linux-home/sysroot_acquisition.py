@@ -21,7 +21,8 @@ _COUNT = 425
 _TOTAL_BYTES = 180552624
 _PACKAGE_CAP = 128 * 1024 * 1024
 _MIN_SCRATCH_FREE = 1024 * 1024 * 1024
-_APT_VERSION = b"apt 2.8.4ubuntu0.1 (amd64)"
+_APT_BANNER = b"apt 2.8.4 (amd64)"
+_APT_DPKG_VERSION = b"2.8.4ubuntu0.1"
 _NAME = re.compile(r"[a-z0-9][a-z0-9A-Z.+%~_-]{0,251}\.deb")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -123,6 +124,43 @@ def check_private_locks(root, *, absent=False):
              "ACQUISITION_PRIVATE_LOCK_PROFILE")
 
 
+def bounded_stock_stdout(timeout, command, env, why):
+    with subprocess.Popen([timeout, "--kill-after=2s", "5s", *command], env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as probe:
+        data = probe.stdout.read(4097)
+        if len(data) > 4096:
+            probe.kill()
+            raise Refused(why + "_OUTPUT_CAP")
+        need(probe.wait() == 0, why + "_COMMAND")
+        return data
+
+
+def attest_apt(apt, timeout, protected, env):
+    need(apt == Path("/usr/bin/apt-get"), "ACQUISITION_APT_CANONICAL_FILE")
+    dpkg_query = protected(Path("/usr/bin/dpkg-query"))
+    admin_status = Path("/var/lib/dpkg/status")
+    need(protected(admin_status) == admin_status, "ACQUISITION_APT_PACKAGE_STATUS_PATH")
+    before = identity(apt.lstat())
+    fmt = r"${Package}|${Version}|${Architecture}|${db:Status-Eflag}|${db:Status-Status}\n"
+    query = [dpkg_query, "--admindir=/var/lib/dpkg", "--no-pager"]
+    packages = bounded_stock_stdout(timeout, [*query, "-W", "-f=" + fmt, "apt:amd64", "libapt-pkg6.0t64:amd64"],
+                                    env, "ACQUISITION_APT_PACKAGE_TUPLE")
+    expected = {name + b"|" + _APT_DPKG_VERSION + b"|amd64|ok|installed"
+                for name in (b"apt", b"libapt-pkg6.0t64")}
+    rows = packages.splitlines()
+    need(len(rows) == 2 and set(rows) == expected, "ACQUISITION_APT_PACKAGE_TUPLE_MISMATCH")
+    owner = bounded_stock_stdout(timeout, [*query, "-S", "--", str(apt)], env, "ACQUISITION_APT_PACKAGE_OWNER")
+    need(owner in (b"apt: /usr/bin/apt-get\n", b"apt:amd64: /usr/bin/apt-get\n"),
+         "ACQUISITION_APT_PACKAGE_OWNER_MISMATCH")
+    banner = bounded_stock_stdout(timeout, [apt, "--version"], env, "ACQUISITION_APT_BINARY_BANNER")
+    need(banner.splitlines()[:1] == [_APT_BANNER], "ACQUISITION_APT_BINARY_BANNER_MISMATCH")
+    need(before == identity(apt.lstat()), "ACQUISITION_APT_IDENTITY")
+    print("NOBLE_BASE_ACQUISITION_APT_ATTESTED package_version=2.8.4ubuntu0.1 "
+          "banner_version=2.8.4 architecture=amd64 owner=apt payload=NOT_RUN", flush=True)
+    return before
+
+
 def acquire(root, env, admitted, plan_sha, freeze, signed_receipt, check_empty, protected):
     """Run one stock no-install transfer, only after rechecking the signed proof."""
     need(plan_sha == _EXPECTED_PLAN and len(admitted.archives) == _COUNT and
@@ -136,21 +174,14 @@ def acquire(root, env, admitted, plan_sha, freeze, signed_receipt, check_empty, 
     prlimit = protected(Path("/usr/bin/prlimit"))
     need(env == {"APT_CONFIG": str(root / "apt.conf"), "HOME": str(root),
                  "PATH": "/usr/bin:/bin", "LC_ALL": "C"} and os.geteuid() != 0, "ACQUISITION_ENV")
-    with subprocess.Popen([timeout, "--kill-after=2s", "5s", apt, "--version"], env=env,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as probe:
-        version = probe.stdout.read(4097)
-        if len(version) > 4096:
-            probe.kill()
-            raise Refused("ACQUISITION_APT_VERSION")
-        need(probe.wait() == 0 and version.splitlines()[:1] == [_APT_VERSION],
-             "ACQUISITION_APT_VERSION")
+    apt_file = attest_apt(apt, timeout, protected, env)
 
     archive_limit = max(size for size, _ in expected.values())
     need(type(archive_limit) is int and 0 < archive_limit <= _PACKAGE_CAP, "EXPECTED_PAYLOAD_LIMIT")
     check_empty(root / "archives")
     check_private_locks(root, absent=True)
     need(freeze(root) == signed_receipt, "ACQUISITION_FREEZE_BEFORE")
+    need(apt_file == identity(apt.lstat()), "ACQUISITION_APT_IDENTITY")
     # Only stock Apt interprets its own approved target metadata. No package files
     # are opened by a dpkg or decompressor command in this acquisition-only phase.
     result = subprocess.run(
