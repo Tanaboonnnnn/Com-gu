@@ -4,11 +4,11 @@
 //! No record grants provider configuration, startup or legacy access.
 
 mod prepare_core_mcp;
-pub(super) use prepare_core_mcp::{
-    prepare as prepare_local_core_mcp, verify as verify_local_core_mcp,
-};
 pub use prepare_core_mcp::{
     PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+};
+pub(super) use prepare_core_mcp::{
+    prepare as prepare_local_core_mcp, verify as verify_local_core_mcp,
 };
 
 use super::{

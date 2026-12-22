@@ -280,11 +280,9 @@ impl ProfileLease {
         match &self._windows_guard {
             WindowsGuard::CommittedFresh { _guard } => _guard.prepare_local_core_mcp(permit),
             WindowsGuard::ExistingDefaults { _guard } => _guard.prepare_local_core_mcp(permit),
-            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
-                Err(PrepareLocalMcpError::NotPublished(
-                    comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
-                ))
-            }
+            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => Err(
+                PrepareLocalMcpError::NotPublished(comgu_windows_owner_fs::FirstRunRefusal::Unsafe),
+            ),
         }
     }
 
@@ -298,11 +296,9 @@ impl ProfileLease {
         match &self._windows_guard {
             WindowsGuard::CommittedFresh { _guard } => _guard.verify_local_core_mcp(permit),
             WindowsGuard::ExistingDefaults { _guard } => _guard.verify_local_core_mcp(permit),
-            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
-                Err(VerifyLocalMcpError::NotVerified(
-                    comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
-                ))
-            }
+            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => Err(
+                VerifyLocalMcpError::NotVerified(comgu_windows_owner_fs::FirstRunRefusal::Unsafe),
+            ),
         }
     }
 

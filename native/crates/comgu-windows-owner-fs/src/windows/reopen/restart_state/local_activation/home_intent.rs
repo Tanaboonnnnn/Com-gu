@@ -278,7 +278,8 @@ impl HomeWorker {
     }
 
     pub(super) fn publish_connector(&self, outcome: ConnectorSaveNotice) {
-        self.configure_notice.store(outcome as u8, Ordering::Release);
+        self.configure_notice
+            .store(outcome as u8, Ordering::Release);
         self.wake_results();
     }
 

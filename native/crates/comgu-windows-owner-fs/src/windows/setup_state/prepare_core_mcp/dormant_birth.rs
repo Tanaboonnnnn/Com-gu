@@ -230,7 +230,8 @@ pub(in crate::windows) fn verify(
         .open_bound(named_receipt, receipt_slot, RECEIPT_LEN, None)
         .map_err(NotVerified)?;
     let mut data = [0u8; RECEIPT_LEN];
-    check.read_checked(&mut receipt, receipt_slot, &mut data)
+    check
+        .read_checked(&mut receipt, receipt_slot, &mut data)
         .map_err(NotVerified)?;
     let birth = decode_receipt(&data, check.expected, receipt.origin.identity)
         .ok_or(NotVerified(Unsafe))?;
@@ -247,7 +248,8 @@ pub(in crate::windows) fn verify(
     check.require_no_pending().map_err(NotVerified)?;
     let mut packet = [0u8; RECORD_CAP];
     let packet = &mut packet[..birth.extent];
-    check.read_checked(&mut key, key_slot, packet)
+    check
+        .read_checked(&mut key, key_slot, packet)
         .map_err(NotVerified)?;
     if hash(packet).map_err(NotVerified)? != birth.digests.packet {
         return Err(NotVerified(Unsafe));
@@ -365,7 +367,8 @@ pub(super) fn publish(
     let rename = rename_input(slot);
     check_profile_scope(guard, expected, current).map_err(PublicationUnknown)?;
     publish_without_replace(&born, &rename).map_err(PublicationUnknown)?;
-    born.sync_all().map_err(|_| PublicationUnknown(Unavailable))?;
+    born.sync_all()
+        .map_err(|_| PublicationUnknown(Unavailable))?;
     verify_receipt_written(&mut born, receipt_id, &bytes, account, &dacl)
         .map_err(PublicationUnknown)?;
     super::verify_ciphertext(key, key_identity, packet, account, &dacl)

@@ -401,7 +401,11 @@ impl ApprovedDisabledConnectorDefaults {
         &self,
         found: EstablishedIdentity,
     ) -> Result<(), FirstRunRefusal> {
-        if self.origin.held.matches(found.parent, found.directory, found.lock) {
+        if self
+            .origin
+            .held
+            .matches(found.parent, found.directory, found.lock)
+        {
             Ok(())
         } else {
             Err(FirstRunRefusal::Unsafe)
@@ -586,7 +590,9 @@ impl LocalCoreHomeOffer {
         self,
         observe: impl FnOnce() -> Option<HomeCoreObservation>,
     ) -> LocalCoreHomeAttempt {
-        let Self { placement, home, .. } = self;
+        let Self {
+            placement, home, ..
+        } = self;
         let inner = match home.wait_for_open() {
             Some(choice) => Self::try_open(placement, choice, observe),
             None => HomeAttempt::NoRequest,

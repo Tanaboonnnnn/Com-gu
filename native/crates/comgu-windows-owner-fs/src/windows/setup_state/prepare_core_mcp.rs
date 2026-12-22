@@ -182,10 +182,7 @@ fn bind_plain_identity(
     Some(())
 }
 
-fn frame_ciphertext<'a>(
-    record: &'a mut [u8; RECORD_CAP],
-    ciphertext: &[u8],
-) -> Option<&'a [u8]> {
+fn frame_ciphertext<'a>(record: &'a mut [u8; RECORD_CAP], ciphertext: &[u8]) -> Option<&'a [u8]> {
     if ciphertext.is_empty() || ciphertext.len() > CIPHER_CAP {
         return None;
     }
