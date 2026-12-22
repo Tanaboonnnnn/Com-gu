@@ -26,6 +26,11 @@ HASH = re.compile(r"[0-9a-f]{64}")
 SOURCE = re.compile(r"[a-z0-9][a-z0-9.+-]{1,63}")
 SIZE = re.compile(r"[1-9][0-9]{0,8}")
 INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+# Ubuntu Noble base SHA256 manifest; admit this raw Universe file only, not a wider index allowance.
+NOBLE_BASE_INRELEASE_SHA = "cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0"
+UNIVERSE_RAW = "archive.ubuntu.com_ubuntu_dists_noble_universe_binary-amd64_Packages"
+UNIVERSE_RAW_BYTES = 73379142
+UNIVERSE_RAW_SHA = "687ffc969e7700137677b9cfe2f614ee2d638052a91a7c9bf31f3f6a3040a99a"
 INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_(main|universe)_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
 
 
@@ -34,10 +39,11 @@ def need(ok, reason):
         raise Refused(reason)
 
 
-def stamp(path, cap, capture=False):
+def stamp(path, cap, capture=False, *, exact_size=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK), "rb") as file:
         st = os.fstat(file.fileno())
         need(stat.S_ISREG(st.st_mode) and 0 <= st.st_size <= cap, "FROZEN_FILE_SHAPE")
+        need(exact_size is None or st.st_size == exact_size, "FROZEN_UNIVERSE_RAW_LENGTH")
         digest = hashlib.sha256()
         contents = bytearray()
         total = 0
@@ -139,7 +145,16 @@ def freeze(root):
         need(match is not None and match[1] not in indices, "BASE_METADATA_INDEX")
         indices[match[1]] = name
     need(set(indices) == {"main", "universe"}, "BASE_METADATA_COMPONENTS")
-    signed = {name: stamp(root / "lists" / name, 64 * 1024 * 1024)[0] for name in lists}
+    signed = {INRELEASE: stamp(root / "lists" / INRELEASE, 64 * 1024 * 1024)[0]}
+    for name in indices.values():
+        path = root / "lists" / name
+        if name == UNIVERSE_RAW:
+            need(signed[INRELEASE][0] == NOBLE_BASE_INRELEASE_SHA, "FROZEN_UNIVERSE_RAW_RELEASE")
+            item, _ = stamp(path, UNIVERSE_RAW_BYTES, exact_size=UNIVERSE_RAW_BYTES)
+            need(item[0] == UNIVERSE_RAW_SHA, "FROZEN_UNIVERSE_RAW_DIGEST")
+        else:
+            item, _ = stamp(path, 64 * 1024 * 1024)
+        signed[name] = item
     settings = {name: stamp(root / name, 8192)[0] for name in fixed}
     need(settings["status"][1][3] == 0 and settings["extended_states"][1][3] == 0,
          "PRIVATE_DPKG_BASELINE")
