@@ -164,10 +164,13 @@ impl InstalledFreshOrigin {
 pub fn run_own_local_core_activation<T: Send + 'static>(
     run: impl FnOnce(HeldExistingLocalDefaults, LocalCoreStop) -> T + Send + 'static,
 ) -> Result<T, ExistingLocalDefaultsError> {
-    let result = run_local(SetupPolicy::ExistingOnly, move |defaults, stop| match defaults {
-        LocalCoreDefaults::Existing(defaults) => Ok(run(defaults, stop)),
-        LocalCoreDefaults::Fresh(_) => Err(activation_refused(FirstRunRefusal::Unsafe)),
-    });
+    let result = run_local(
+        SetupPolicy::ExistingOnly,
+        move |defaults, stop| match defaults {
+            LocalCoreDefaults::Existing(defaults) => Ok(run(defaults, stop)),
+            LocalCoreDefaults::Fresh(_) => Err(activation_refused(FirstRunRefusal::Unsafe)),
+        },
+    );
     result.map_err(|error| match error {
         LocalCoreActivationError::Existing(error) => error,
         _ => ExistingLocalDefaultsError::Admission(FirstRunRefusal::Unavailable),
@@ -193,8 +196,8 @@ fn activation_refused(reason: FirstRunRefusal) -> LocalCoreActivationError {
 fn run_local<T: Send + 'static>(
     policy: SetupPolicy,
     run: impl FnOnce(LocalCoreDefaults, LocalCoreStop) -> Result<T, LocalCoreActivationError>
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) -> Result<T, LocalCoreActivationError> {
     use FirstRunRefusal::{Unavailable, Unsafe};
     use LocalCoreActivationError::{Confirmation, Existing, Setup};
@@ -202,7 +205,9 @@ fn run_local<T: Send + 'static>(
     let owner = subject().map_err(|_| activation_refused(Unsafe))?;
     require_current_console(&owner).map_err(activation_refused)?;
     let window = LocalCoreWindow::create().map_err(activation_refused)?;
-    window.wait_for_own_activation().map_err(activation_refused)?;
+    window
+        .wait_for_own_activation()
+        .map_err(activation_refused)?;
     same_subject(&owner).map_err(activation_refused)?;
     require_current_console(&owner).map_err(activation_refused)?;
     window.require_foreground().map_err(activation_refused)?;
@@ -247,8 +252,8 @@ fn run_local<T: Send + 'static>(
             let (drive, _) = local_parts(&local).map_err(activation_refused)?;
             let volume = query_local_volume(drive).map_err(activation_refused)?;
             ensure_open()?;
-            let program =
-                HeldProgramPlacement::qualify(&owner, &local, &volume).map_err(activation_refused)?;
+            let program = HeldProgramPlacement::qualify(&owner, &local, &volume)
+                .map_err(activation_refused)?;
             let approval = ApprovedInstalledV5DefaultsRead {
                 owner,
                 local,
@@ -280,8 +285,8 @@ fn run_local<T: Send + 'static>(
                         missing,
                         state: Arc::clone(&state),
                     };
-                    let defaults =
-                        initialize_installed_fresh_local_defaults(approval, origin).map_err(Setup)?;
+                    let defaults = initialize_installed_fresh_local_defaults(approval, origin)
+                        .map_err(Setup)?;
                     LocalCoreDefaults::Fresh(defaults)
                 }
             };

@@ -1,12 +1,12 @@
 //! Open an established internal v5 namespace without create or recovery.
 
 mod restart_state;
+pub(super) use restart_state::InstalledFreshOrigin;
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, read_existing_local_defaults,
     run_own_local_core_activation, run_own_local_core_start_or_setup,
 };
-pub(super) use restart_state::InstalledFreshOrigin;
 
 use super::{
     AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,

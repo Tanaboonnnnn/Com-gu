@@ -4,14 +4,16 @@
 mod local_activation;
 mod placement;
 
+pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 pub use local_activation::{
     LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, run_own_local_core_activation,
     run_own_local_core_start_or_setup,
 };
-pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 
 use self::{local_activation::require_current_console, placement::HeldProgramPlacement};
-use super::{ExistingExpectation, ExistingProfileProbe, ReopenInternalError, lock_existing_profile};
+use super::{
+    ExistingExpectation, ExistingProfileProbe, ReopenInternalError, lock_existing_profile,
+};
 use crate::{
     FirstRunRefusal,
     policy::Role,
@@ -86,9 +88,9 @@ pub fn read_existing_local_defaults(
 ) -> Result<HeldExistingLocalDefaults, ExistingLocalDefaultsError> {
     match probe_own_local_defaults(approval, MissingRootUse::ReportMissing)? {
         OwnLocalDefaultsProbe::Existing(defaults) => Ok(defaults),
-        OwnLocalDefaultsProbe::RootAbsent(_) => {
-            Err(ExistingLocalDefaultsError::Profile(ReopenInternalError::Missing))
-        }
+        OwnLocalDefaultsProbe::RootAbsent(_) => Err(ExistingLocalDefaultsError::Profile(
+            ReopenInternalError::Missing,
+        )),
     }
 }
 
@@ -166,10 +168,9 @@ fn probe_own_local_defaults(
             if !approval.program.matches_parent(&anchor) {
                 return Err(Admission(FirstRunRefusal::Unsafe));
             }
-            return Ok(OwnLocalDefaultsProbe::RootAbsent(Box::new(AbsentOwnProfile {
-                approval,
-                anchor,
-            })));
+            return Ok(OwnLocalDefaultsProbe::RootAbsent(Box::new(
+                AbsentOwnProfile { approval, anchor },
+            )));
         }
     };
     approval.revalidate().map_err(Admission)?;
