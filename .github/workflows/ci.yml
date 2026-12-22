@@ -846,6 +846,11 @@ jobs:
           class Refused(Exception):
               pass
 
+          class ProtectedRefusal(Refused):
+              def __init__(self, label, name, arch, version):
+                  super().__init__(label)
+                  self.name, self.arch, self.version = name, arch, version
+
           def expect(ok, reason):
               if not ok:
                   raise Refused(reason)
@@ -924,7 +929,20 @@ jobs:
                       before = baseline.get(key)
                       expect((before[0] if before else None) == previous, "STALE_ACTION")
                       if before:
-                          expect(before[1] == "ii " and all(v in ("", "no") for v in before[2:]), "PROTECTED_ACTION")
+                          if before[1] != "ii " or any(v not in ("", "no") for v in before[2:]):
+                              why = []
+                              if before[1] != "ii ":
+                                  why.append("HELD" if before[1] == "hi " else "STATUS_UNKNOWN")
+                              for label, value in zip(("ESSENTIAL", "PROTECTED"), before[2:], strict=True):
+                                  if value not in ("", "no"):
+                                      why.append(label if value == "yes" else label + "_UNKNOWN")
+                              public_name = name if len(name) <= 64 else "OVERLONG_PACKAGE_NAME"
+                              reason = f"PROTECTED_ACTION::INST::{public_name}:{arch}::" + "+".join(why)
+                              if (all(code in ("HELD", "ESSENTIAL", "PROTECTED") for code in why) and
+                                  arch == "amd64" and len(name) <= 64 and
+                                  re.fullmatch(r"[0-9][0-9A-Za-z.+:~_-]{0,127}", before[0])):
+                                  raise ProtectedRefusal(reason, name, arch, before[0])
+                              raise Refused(reason)
                           checked(["/usr/bin/dpkg", "--compare-versions", version, "gt", previous], env)
                   table[key] = version
               expect(adds == configures and 0 < len(adds) <= 192, "INCOMPLETE_PLAN")
@@ -1066,12 +1084,14 @@ jobs:
                   # APT treats sources as deb822 by filename.
                   (root / "sources").rename(root / "official.sources")
                   (root / "empty.conf").touch()
+                  preferences = root / "preferences"
+                  preferences.touch(exist_ok=False)
                   (root / "apt.conf").write_text(f"""
           Dir::Etc::main "{root}/empty.conf";
           Dir::Etc::parts "{root}/empty";
           Dir::Etc::sourcelist "{root}/official.sources";
           Dir::Etc::sourceparts "{root}/empty";
-          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferences "{root}/preferences";
           Dir::Etc::preferencesparts "{root}/empty";
           Dir::Etc::netrc "{root}/empty.conf";
           Dir::Etc::netrcparts "{root}/empty";
@@ -1111,10 +1131,35 @@ jobs:
                   frozen = tuple(digest(x, 128 * 1024 * 1024) for x in inputs)
                   seeds = ["libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev", "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev"]
                   flags = ["--no-remove", "--no-install-recommends"]
-                  plan = transaction(checked([apt, "-s", *flags, "install", *seeds], env), baseline, env)
+                  baseline_pin = None
+                  prefs_hash = digest(preferences, 8192)
+                  try:
+                      plan = transaction(checked([apt, "-s", *flags, "install", *seeds], env), baseline, env)
+                  except ProtectedRefusal as original:
+                      # Do not change the hold or the installed version. Give the
+                      # same signed solve exactly one restricted alternative.
+                      expect(digest(preferences, 8192) == prefs_hash and
+                             frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
+                             before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline,
+                             "BASELINE_ALTERNATE_DRIFT")
+                      verify_keyring()
+                      baseline_pin = (original.name, original.arch)
+                      package = f"{original.name}:{original.arch}"
+                      preferences.write_text(
+                          f"Package: {package}\nPin: version {original.version}\nPin-Priority: 990\n\n"
+                          f"Package: {package}\nPin: version *\nPin-Priority: -1\n", encoding="ascii")
+                      prefs_hash = digest(preferences, 8192)
+                      print("NOBLE_INITIAL_PLAN_REFUSED::" + str(original))
+                      try:
+                          plan = transaction(checked([apt, "-s", *flags, "install", *seeds], env), baseline, env)
+                      except Refused as alternate:
+                          raise Refused("NO_SAFE_BASELINE_CLOSURE::" + str(alternate)) from None
+                      expect(baseline_pin not in plan, "ALTERNATE_PROTECTED_CHANGE")
                   names = [f"{name}={version}" for (name, _), version in sorted(plan.items())]
                   expect(len({name for name, _ in plan}) == len(names), "AMBIGUOUS_ARCH")
                   expect(plan == transaction(checked([apt, "-s", *flags, "install", *names], env), baseline, env), "PLAN_DRIFT")
+                  expect(baseline_pin not in plan and prefs_hash == digest(preferences, 8192),
+                         "BASELINE_CONSTRAINT_DRIFT")
                   status_copy = root / "status-copy"
                   with status.open("rb") as source:
                       snapshot = source.read(16 * 1024 * 1024 + 1)
@@ -1129,6 +1174,7 @@ jobs:
                   frozen_archives = tuple(digest(x, 128 * 1024 * 1024) for x in archives)
                   expect(before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline and
                          frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
+                         prefs_hash == digest(preferences, 8192) and
                          identities == stock_digests(stock_tools) and
                          frozen_archives == tuple(digest(x, 128 * 1024 * 1024) for x in archives), "PREINSTALL_DRIFT")
                   verify_keyring()
@@ -1138,6 +1184,9 @@ jobs:
                   observed = {key: value[0] for key, value in after.items()
                               if key not in baseline or value[0] != baseline[key][0]}
                   expect(observed == plan and baseline.keys() <= after.keys(), "INSTALLED_DELTA")
+                  expect(all(after.get(key) == saved for key, saved in baseline.items()
+                             if saved[1] != "ii " or any(v not in ("", "no") for v in saved[2:])),
+                         "PROTECTED_BASELINE_DRIFT")
                   expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
                   checked(["/usr/bin/pkg-config", "--exists", "gtk+-3.0 >= 3.24", "gdk-3.0 >= 3.24",
                            "glib-2.0 >= 2.70", "cairo >= 1.14", "libsoup-3.0",
