@@ -102,7 +102,8 @@ mod windows {
         }
 
         fn update(&mut self, bytes: &[u8]) -> Result<(), ProgramStreamError> {
-            let size = u32::try_from(bytes.len()).map_err(|_| ProgramStreamError::HashUnavailable)?;
+            let size =
+                u32::try_from(bytes.len()).map_err(|_| ProgramStreamError::HashUnavailable)?;
             // SAFETY: this handle is live and uniquely owned, and bytes stays
             // readable for exactly size bytes during this synchronous call.
             if unsafe { BCryptHashData(self.0, bytes.as_ptr(), size, 0) } < 0 {
