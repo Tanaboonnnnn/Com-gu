@@ -198,7 +198,7 @@ try {
         'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'b6e081579c71e956e37a04f7d4352ac4c1a123ab872a37729facfbd315c122f8'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '32037b74934e65524f2384e7c5bfbe0db5c2518016c39491e0c9014da574c384'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '06260479bf1aa2e2c866a3fa4e741545475eb8560a2eb99c6d32da6079cc7379'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
         'native/packaging/windows-v5/ComGu5.wxs' = 'ffd63fd23bb2f74ac1809d4987c737f74f4b96c8e39eb56625fa14aa59f9fac2'
@@ -280,15 +280,21 @@ try {
         Write-Output "PRODUCT_MSI_STATIC_PROTOTYPE FAIL phase=$phase"
         if ($phase -ceq 'typed_msi_cab_readback') {
             $boundary = 'Unclassified'
+            $cabinetRoles = 'unknown'
+            $summaryMetadata = 'unknown'
             $failure = $_.Exception
             for ($depth = 0; $depth -lt 4 -and $null -ne $failure; $depth++) {
                 if ($failure -is [ComGuProductMsiReadback+ReadbackRefusal]) {
                     $boundary = $failure.Boundary.ToString()
+                    if ($failure.VerifiedCabinetRoles -in @(0, 1, 2)) {
+                        $cabinetRoles = $failure.VerifiedCabinetRoles
+                    }
+                    $summaryMetadata = if ($failure.SawSummaryStreamMetadata) { 'seen' } else { 'unseen' }
                     break
                 }
                 $failure = $failure.InnerException
             }
-            Write-Output "PRODUCT_MSI_READBACK_FAILURE boundary=$boundary"
+            Write-Output "PRODUCT_MSI_READBACK_FAILURE boundary=$boundary cabinet_roles_verified=$cabinetRoles summary_metadata=$summaryMetadata"
         }
     }
     exit 2

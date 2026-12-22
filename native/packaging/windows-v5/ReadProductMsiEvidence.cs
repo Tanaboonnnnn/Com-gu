@@ -21,6 +21,7 @@ public static class ComGuProductMsiReadback
     private static readonly string[] Names = { "ComGu5Desktop.exe", "ComGu5Core.exe" };
     private static readonly string[] Keys = { "V5DesktopExe", "V5CoreExe" };
     private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5Core.cab" };
+    private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
         "Component", "Directory", "Feature", "FeatureComponents", "File", "Media",
         "Property", "Registry", "RemoveFile",
@@ -171,6 +172,20 @@ public static class ComGuProductMsiReadback
         return b.ToString();
     }
 
+    private static string CabinetStreamName(uint r)
+    {
+        Require(!MsiRecordIsNull(r, 1), "unexpected MSI stream name NULL");
+        // _Streams.Name has a 62-character maximum; allow one exact property-set identity.
+        const int maxNameChars = 62;
+        uint capacity = maxNameChars + 1;
+        var value = new StringBuilder((int)capacity);
+        Require(MsiRecordGetStringW(r, 1, value, ref capacity) == 0 &&
+            capacity == value.Length && capacity <= maxNameChars, "MSI stream name extent");
+        string name = value.ToString();
+        Require(Same(name, SummaryStreamName) || PlainText(name), "bounded MSI stream name");
+        return name;
+    }
+
     private static int Integer(uint r, uint i)
     {
         Require(!MsiRecordIsNull(r, i), "unexpected integer NULL");
@@ -198,8 +213,13 @@ public static class ComGuProductMsiReadback
     // Only C# literals and the immutable Actions array supply SQL identifiers.
     // s/S = text, i/I = integer, b = binary. Uppercase permits an actual SQL NULL.
     private static void Rows(uint db, string table, int cap, string layout, Action<uint> visit,
-        params string[] cols)
+        params string[] cols) =>
+        ReadRows(db, table, cap, layout, visit, null, cols);
+
+    private static void ReadRows(uint db, string table, int cap, string layout, Action<uint> visit,
+        Trace? inventory, params string[] cols)
     {
+        inventory?.Enter(ReadbackBoundary.CabinetInventorySchema);
         Require(cols.Length == layout.Length, "internal row schema");
         string sql = "SELECT " + string.Join(", ", cols.Select(Quoted)) + " FROM " + Quoted(table);
         uint status = MsiDatabaseOpenViewW(db, sql, out uint view);
@@ -226,6 +246,7 @@ public static class ComGuProductMsiReadback
         Require(MsiViewExecute(v.Value, 0) == 0, "read fixed view");
         for (int seen = 0; ; seen++)
         {
+            inventory?.Enter(ReadbackBoundary.CabinetInventoryFetch);
             status = MsiViewFetch(v.Value, out uint row);
             if (status == Done)
             {
@@ -233,7 +254,9 @@ public static class ComGuProductMsiReadback
                 break;
             }
             using var r = new Handle(status, row, "fetch record");
+            inventory?.Enter(ReadbackBoundary.CabinetInventoryExtent);
             Require(seen < cap && MsiRecordGetFieldCount(r.Value) == cols.Length, "row extent");
+            inventory?.Enter(ReadbackBoundary.CabinetInventoryNull);
             for (int j = 0; j < cols.Length; j++)
                 Require(char.IsUpper(layout[j]) || !MsiRecordIsNull(r.Value, (uint)j + 1), "row NULL");
             visit(r.Value);
@@ -360,7 +383,9 @@ public static class ComGuProductMsiReadback
     public enum ReadbackBoundary
     {
         HeldInputs, HeldMsiDigest, OpenDatabase, Summary, TableInventory, SubstorageInventory,
-        StandardActions, AuthoredRows, FileMetadata, CabinetInventory, CabinetStreamBytes,
+        StandardActions, AuthoredRows, FileMetadata, CabinetInventory, CabinetInventorySchema,
+        CabinetInventoryFetch, CabinetInventoryExtent, CabinetInventoryNull, CabinetInventoryName,
+        CabinetInventoryDuplicate, CabinetInventoryUnexpected, CabinetInventoryMissing, CabinetStreamBytes,
         CabinetMember, CabinetMemberInputs, CabinetPhysicalHeader, CabinetPhysicalMember, CabinetPhysicalData,
         CabinetFdiCreate, CabinetFdiAllocate, CabinetFdiRelease,
         CabinetFdiOpenActive, CabinetFdiOpenBudget, CabinetFdiOpenFlagsReadHintOnly,
@@ -373,17 +398,25 @@ public static class ComGuProductMsiReadback
     public sealed class ReadbackRefusal : IOException
     {
         public ReadbackBoundary Boundary { get; }
+        public int VerifiedCabinetRoles { get; }
+        public bool SawSummaryStreamMetadata { get; }
 
-        internal ReadbackRefusal(ReadbackBoundary boundary)
+        internal ReadbackRefusal(ReadbackBoundary boundary, int verifiedCabinetRoles, bool sawSummaryStreamMetadata)
             : base("Product MSI typed readback did not complete.")
         {
             Boundary = boundary;
+            VerifiedCabinetRoles = verifiedCabinetRoles;
+            SawSummaryStreamMetadata = sawSummaryStreamMetadata;
         }
     }
 
     private sealed class Trace
     {
         internal ReadbackBoundary Boundary = ReadbackBoundary.HeldInputs;
+        internal int VerifiedCabinetRoles;
+        internal bool SawSummaryStreamMetadata;
+
+        internal void Enter(ReadbackBoundary boundary) => Boundary = boundary;
     }
 
     public static Dictionary<string, object> Collect(FileStream database, FileStream[] holds,
@@ -396,8 +429,8 @@ public static class ComGuProductMsiReadback
         }
         catch
         {
-            // Keep only local fixed boundary names, never native errors, paths, or record content.
-            throw new ReadbackRefusal(trace.Boundary);
+            // Fixed boundary and bounded progress, never native errors, paths, or record content.
+            throw new ReadbackRefusal(trace.Boundary, trace.VerifiedCabinetRoles, trace.SawSummaryStreamMetadata);
         }
     }
 
@@ -546,11 +579,23 @@ public static class ComGuProductMsiReadback
         trace.Boundary = ReadbackBoundary.CabinetInventory;
         var members = new List<object[]>(2);
         var remaining = new HashSet<string>(Cabs, StringComparer.Ordinal);
-        Rows(d, "_Streams", 2, "sb", r =>
+        ReadRows(d, "_Streams", 3, "sb", r =>
         {
-            string name = Text(r, 1);
-            Require(remaining.Remove(name), "exact cabinet names");
-            int i = name == Cabs[0] ? 0 : 1;
+            trace.Boundary = ReadbackBoundary.CabinetInventoryName;
+            string name = CabinetStreamName(r);
+            if (Same(name, SummaryStreamName))
+            {
+                // Summary() already verified the MSI properties. This is inventory only, never a CAB.
+                trace.Boundary = ReadbackBoundary.CabinetInventoryDuplicate;
+                Require(!trace.SawSummaryStreamMetadata, "duplicate standard summary stream");
+                trace.SawSummaryStreamMetadata = true;
+                return;
+            }
+            trace.Boundary = ReadbackBoundary.CabinetInventoryUnexpected;
+            int i = Same(name, Cabs[0]) ? 0 : Same(name, Cabs[1]) ? 1 : -1;
+            Require(i >= 0, "unexpected embedded stream");
+            trace.Boundary = ReadbackBoundary.CabinetInventoryDuplicate;
+            Require(remaining.Remove(name), "duplicate cabinet stream");
             trace.Boundary = ReadbackBoundary.CabinetStreamBytes;
             byte[] contained = Stream(r, 2);
             trace.Boundary = ReadbackBoundary.CabinetMember;
@@ -567,8 +612,9 @@ public static class ComGuProductMsiReadback
             trace.Boundary = ReadbackBoundary.CabinetDigest;
             Require(Same(hash, sha[i]), "cabinet member vs held staged bytes");
             members.Add(new object[] { name, Keys[i], size[i], hash });
-            trace.Boundary = ReadbackBoundary.CabinetInventory;
-        }, "Name", "Data");
+            trace.VerifiedCabinetRoles = members.Count;
+        }, trace, "Name", "Data");
+        trace.Boundary = ReadbackBoundary.CabinetInventoryMissing;
         Require(remaining.Count == 0, "missing cabinet");
         observed["members"] = members.ToArray();
         trace.Boundary = ReadbackBoundary.HeldMsiRecheck;
