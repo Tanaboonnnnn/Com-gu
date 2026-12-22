@@ -246,14 +246,27 @@ internal sealed class ComGuProductCabinet
         try
         {
             // O_RDONLY=0, O_BINARY=0x8000, O_NOINHERIT=0x80; no external file even on refusal.
-            if (Failed || inputOpen || opens >= 4 || (flags & ~0x8080) != 0 || !IsAscii(name, InputName))
-                return Deny(Boundary.CabinetFdiOpen, Failure);
+            if (Failed) return Failure;
+            if (inputOpen) return Deny(Boundary.CabinetFdiOpenActive, Failure);
+            if (opens >= 4) return Deny(Boundary.CabinetFdiOpenBudget, Failure);
+            int extra = flags & ~0x8080;
+            if (extra != 0)
+            {
+                // UCRT _O_RANDOM and _O_SEQUENTIAL are cache hints. Classify, but still refuse.
+                const int readHints = 0x0010 | 0x0020;
+                Boundary point = (extra & ~readHints) == 0
+                    ? Boundary.CabinetFdiOpenFlagsReadHintOnly
+                    : Boundary.CabinetFdiOpenFlagsRefused;
+                return Deny(point, Failure);
+            }
+            if (!IsAscii(name, InputName))
+                return Deny(Boundary.CabinetFdiOpenName, Failure);
             opens++;
             inputOpen = true;
             position = 0;
             return Input;
         }
-        catch { return Deny(Boundary.CabinetFdiOpen, Failure); }
+        catch { return Deny(Boundary.CabinetFdiOpenException, Failure); }
     }
 
     private uint ReadSource(IntPtr file, IntPtr data, uint count)
