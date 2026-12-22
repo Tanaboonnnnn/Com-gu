@@ -115,8 +115,9 @@ absent one. A valid retained window can return only a bounded slice within
 128 entries; a cursor below its oldest entry is truncated, not a process
 restart. A stale/foreign observation binding or malformed/unknown metadata
 must never become fabricated history loss. The binding correlates observations
-from the intended owner, receipt key/ID and creation time; it is not
-authorization, freshness proof, or a permission capability on its own.
+from the intended owner, receipt key/ID and committed receipt generation.
+Reusing an ID or rolling back the clock cannot preserve that binding; it is
+not authorization, buffer freshness proof, or a permission capability on its own.
 
 Future adapter work: provide authoritative matched-range metadata, preserve the
 v4 whole-input sanitizer-before-truncation/withheld policy and byte ceilings

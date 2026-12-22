@@ -1,6 +1,7 @@
 //! Bounded Gemini log cursor planning, not a buffer, parser, or read adapter.
 use super::{
-    Access, Error, JobId, MAX_JS_SAFE_INT, Millis, Operation, OwnerEpoch, ReceiptKey, Registry,
+    Access, Error, JobId, MAX_JS_SAFE_INT, Operation, OwnerEpoch, ReceiptGeneration, ReceiptKey,
+    Registry,
 };
 
 const MAX_WINDOW_ENTRIES: u64 = 128;
@@ -15,6 +16,7 @@ pub enum LogCursorInput {
 }
 
 /// Opaque planner correlation for this exact receipt and owner epoch.
+/// A reused public ID cannot carry an older receipt's observations.
 /// This is not itself a permission grant, ring generation pin, or a
 /// cross-request ticket. An adapter must confirm the actual owned window.
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -22,7 +24,7 @@ pub struct LogBinding {
     owner: OwnerEpoch,
     key: ReceiptKey,
     id: JobId,
-    created: Millis,
+    generation: ReceiptGeneration,
 }
 
 #[derive(Copy, Clone)]
@@ -109,7 +111,7 @@ impl Registry {
             owner: self.owner,
             key: row.key,
             id: row.id,
-            created: row.created,
+            generation: self.reply_generation(row.id)?,
         };
         let observation = observe(binding);
         if observation.binding != binding {

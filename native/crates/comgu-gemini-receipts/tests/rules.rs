@@ -1132,6 +1132,102 @@ fn receipt_and_epoch_are_bound_to_log_metadata_even_for_confirmed_absence() {
     );
 }
 
+#[test]
+fn log_page_rejects_old_windows_after_exact_receipt_reinsertion() {
+    let mut r = ready(2);
+    let req = start_key(1, 1, 1);
+    let work = begin(&mut r, req);
+    let original = r.records_for_test()[0];
+    let job = original.id();
+    let access = permit(1, Operation::Logs);
+    let mut old_binding = None;
+    let original_page = r
+        .plan_log_page(
+            access,
+            original.id(),
+            || LogCursorInput::Omitted,
+            |bound| {
+                old_binding = Some(bound);
+                bound.retained(3, 5)
+            },
+        )
+        .unwrap();
+    let old_binding = old_binding.unwrap();
+    let done = write(r.advance(work, Event::InitialGrant(false), t(20)).unwrap());
+    applied(&mut r, done);
+    let prune = write(
+        r.start(
+            permit(1, Operation::Start),
+            start_key(1, 2, 2),
+            t(RETENTION_MS + 21),
+        )
+        .unwrap(),
+    );
+    assert!(
+        prune
+            .changes()
+            .iter()
+            .any(|change| matches!(change, Change::Remove { before } if before.id() == job))
+    );
+    applied(&mut r, prune);
+    assert_eq!(
+        r.plan_log_page(
+            access,
+            original.id(),
+            || panic!("pruned row parsed the cursor"),
+            |_| panic!("pruned row observed a window"),
+        ),
+        Err(Error::NotFound)
+    );
+
+    // Roll the clock back to the first creation time with the same grant,
+    // request, fingerprint and public ID. The full durable row is identical.
+    begin(&mut r, req);
+    let replacement = r
+        .records_for_test()
+        .into_iter()
+        .find(|row| row.key() == req.key)
+        .unwrap();
+    assert_eq!(replacement, original);
+    for old in [old_binding.retained(3, 5), old_binding.confirmed_absent()] {
+        assert_eq!(
+            r.plan_log_page(
+                access,
+                replacement.id(),
+                || LogCursorInput::Omitted,
+                |_| old,
+            ),
+            Err(Error::Unavailable)
+        );
+    }
+    assert_eq!(
+        r.plan_log_page(
+            access,
+            replacement.id(),
+            || LogCursorInput::Omitted,
+            |bound| bound.retained(3, 5),
+        )
+        .unwrap(),
+        original_page
+    );
+    assert_eq!(
+        r.plan_log_page(
+            access,
+            replacement.id(),
+            || LogCursorInput::Integer(4),
+            LogBinding::confirmed_absent,
+        )
+        .unwrap(),
+        LogPagePlan {
+            cursor: 4,
+            next_cursor: 4,
+            window_slice: None,
+            logs_lost: true,
+            truncated: true,
+        }
+    );
+}
+
 // Two synthetic slot lifetimes in the pure registry. Advancing test time and
 // reusing an inert fixture label do not start a runner or access real receipts.
 fn two_slot_lifetimes() -> (Registry, WorkToken, WorkToken, u64) {
