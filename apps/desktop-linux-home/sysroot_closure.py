@@ -20,6 +20,7 @@ MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
 ACQUISITION_SHA = "fbb4a0eca707fc479b9bb7b63ac7629a7d6787fb114f74ba3001ad498c0c361e"
+LAYOUT_SHA = "b929cd8106b00f75b07eb50c036842ff8ee2403044f8d897ed47da57b9cdfe19"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
 HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
@@ -215,9 +216,10 @@ def load_binding(root):
 
 
 def load_reviewed_helper(name, digest):
-    need(name in ("sysroot_manifest", "sysroot_acquisition"), "REVIEWED_HELPER_NAME")
+    need(name in ("sysroot_manifest", "sysroot_acquisition", "sysroot_layout"), "REVIEWED_HELPER_NAME")
     path = Path(__file__).parent / (name + ".py")
-    receipt, source = stamp(path, 16 * 1024, True)
+    cap = 24 * 1024 if name == "sysroot_layout" else 16 * 1024
+    receipt, source = stamp(path, cap, True)
     need(receipt[0] == digest, "REVIEWED_HELPER_BYTES")
     # Source is the exact independently reviewed checked-out helper, not Apt input.
     from types import ModuleType
@@ -364,7 +366,7 @@ def stock_uris(env, manifest):
 
 def main():
     flags = sys.argv[1:]
-    need(flags in ([], ["--acquire-only"]), "PRIVATE_CLOSURE_MODE")
+    need(flags in ([], ["--acquire-only"], ["--layout-only"]), "PRIVATE_CLOSURE_MODE")
     scratch = Path("/home/runner/work/_temp")
     need(os.geteuid() != 0 and sys.executable == "/usr/bin/python3.12" and
          os.environ.get("RUNNER_TEMP") == str(scratch) and scratch.resolve(strict=True) == scratch,
@@ -418,6 +420,17 @@ def main():
         print(f"NOBLE_BASE_ACQUISITION_VERIFIED count={count} compressed_bytes={total} "
               f"manifest_sha256={digest} payload_set_sha256={payload_set} "
               "extract=NOT_RUN link=NOT_RUN deploy=NOT_RUN", flush=True)
+        if flags == ["--layout-only"]:
+            layout = load_reviewed_helper("sysroot_layout", LAYOUT_SHA)
+            try:
+                tar_bytes, headers, projected, view = layout.audit_layout(
+                    root, admitted, (count, total, payload_set), protected)
+            except layout.Refused as error:
+                raise Refused(str(error)) from None
+            need(freeze(root) == receipt, "LAYOUT_METADATA_DRIFT")
+            print(f"NOBLE_BASE_LAYOUT_VERIFIED scope=canonical-build-input-projection packages=425 raw_tar_bytes={tar_bytes} "
+                  f"header_blocks={headers} projected={projected} layout_sha256={view} "
+                  "materialize=NOT_RUN link=NOT_RUN deploy=NOT_RUN", flush=True)
 
 
 try:
