@@ -53,6 +53,7 @@ fn malformed_profile_argument_fails_before_any_partial_version_output() {
         &["version", "--profile", ""],
         &["version", "--profile", "--json"],
         &["--profile", "--version"],
+        &["start", "--profile", "opaque", "--profile", "--json"],
     ];
     for args in groups {
         expect(run(args), 1, b"", BAD_PROFILE);
@@ -67,6 +68,15 @@ fn does_not_dispatch_help_status_or_owner_commands_or_echo_arguments() {
         &["--help", "version"],
         &["status", "PRIVATE-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
         &["start"],
+        &[
+            "--profile",
+            "PRIVATE-SYNTHETIC-FIRST",
+            "start",
+            "--profile",
+            "PRIVATE-SYNTHETIC-SECOND",
+            "--json",
+            "version",
+        ],
         &["connect", "version"],
         &["--", "version"],
         &["", "-v"],
