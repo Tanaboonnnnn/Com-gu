@@ -244,7 +244,11 @@ fn open_program_child(parent: &File, child: Child) -> Result<File, FirstRunRefus
         // Never combine FILE_DIRECTORY_FILE with FILE_OPEN_NO_RECALL. The
         // target type is subsequently checked before use as a directory.
         Child::Directory => (&mut directory, FILE_TRAVERSE, FILE_OPEN_NO_RECALL),
-        Child::Program => (&mut program, 0, FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL),
+        Child::Program => (
+            &mut program,
+            0,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL,
+        ),
     };
     let length = size_of_val(name) as u16;
     let counted = UNICODE_STRING {
