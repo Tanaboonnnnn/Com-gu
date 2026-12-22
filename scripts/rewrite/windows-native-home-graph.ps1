@@ -11,6 +11,7 @@ $extraPublicSources = $env:COMGU_WINDOWS_PROVENANCE_OPT_IN -ceq 'true'
 $graphRequested = $env:COMGU_WINDOWS_GRAPH_OPT_IN -ceq 'true'
 $packageRequested = $env:COMGU_WINDOWS_PACKAGE_REHEARSAL_OPT_IN -ceq 'true'
 $packageStatus = 'NOT_RUN'
+$portableStatus = 'NOT_RUN'
 $explicitLink = $env:COMGU_WINDOWS_LINK_OPT_IN -ceq 'true'
 $linkRequested = $explicitLink -or $packageRequested
 $compileAttempted = $false
@@ -94,7 +95,7 @@ function Invoke-BoundedProjectorPython([string]$Executable, [string]$WorkingDire
     }
   } finally {
     try {
-      # Both owned invocations run stdlib or the fixed no-spawn projector only.
+      # Owned Python invocations run stdlib and fixed no-spawn helpers only.
       if ($started -and !$process.HasExited) {
         $process.Kill()
         if (!$process.WaitForExit(1500)) { $result.Failure = 'child termination unconfirmed' }
@@ -127,6 +128,13 @@ try {
     $packager = Join-Path $app 'packaging-rehearsal/build_rehearsal.ps1'
     $packagerPin = 'ca46f8dc2c0c091b1adaf7a4e00018e99da431d3d4995da92556b0ccf87cef6f'
     if ((Hash-Of $packager) -cne $packagerPin) { throw 'Reviewed package-only helper is not pinned.' }
+    $previewHelper = Join-Path $app 'packaging-rehearsal/portable_preview.py'
+    $previewTests = Join-Path $app 'packaging-rehearsal/test_portable_preview.py'
+    $previewHelperPin = 'b2e1aa89de2e3e7d578e3824781b2ed01258dc70630270934cf23916e9cc957c'
+    $previewTestsPin = '19fdcc4946669c379dc1ac1ad1ea5ca531cace182616be442eb61f8d2526a724'
+    if ((Hash-Of $previewHelper) -cne $previewHelperPin -or (Hash-Of $previewTests) -cne $previewTestsPin) {
+      throw 'Reviewed portable preview sources are not pinned.'
+    }
     $phase = 'pre-Cargo read-only stock package-tool check'
     & $packager -PreflightOnly
     if ($LASTEXITCODE -ne 0) { throw 'Stock packaging preflight did not pass.' }
@@ -226,6 +234,13 @@ try {
   $probe = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $probeArguments -TimeoutMs 5000
   if ($probe.Failure) { $phase = "projector Python version and import check: $($probe.Failure)"; throw 'Stock interpreter launch refused.' }
   if ($probe.ExitCode -ne 17) { throw 'Stock interpreter version, host or import refused.' }
+  if ($packageRequested) {
+    $phase = 'portable ZIP in-memory contract'
+    $previewContractArgs = $invocationFlags + @($previewTests, '-q')
+    $contract = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $source -Argv $previewContractArgs -TimeoutMs 10000
+    if ($contract.Failure -or $contract.ExitCode -ne 0) { throw 'Portable ZIP contract tests refused.' }
+    Write-Output 'Windows Home portable ZIP in-memory contract PASS.'
+  }
 
   $phase = 'official pinned Cargo and Rust'
   & $rustup toolchain install $pin --profile minimal --no-self-update *> $null
@@ -532,10 +547,39 @@ try {
         $packageStatus = 'FAIL'
         throw 'Package-only verification refused.'
       }
+      $packageStatus = 'PASS'
+
+      $phase = 'owned portable ZIP inputs and scratch'
+      if ((Hash-Of $previewHelper) -cne $previewHelperPin) { throw 'Portable preview helper changed.' }
+      $previewDir = Join-Path $scratch 'portable-home-preview'
+      foreach ($dir in @($scratch, $env:CARGO_TARGET_DIR, (Join-Path $env:CARGO_TARGET_DIR $target),
+                         (Split-Path -LiteralPath $artifact))) {
+        $dirItem = Get-Item -LiteralPath $dir -Force
+        if (!$dirItem.PSIsContainer -or ($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          throw 'Expected plain portable ZIP scratch.'
+        }
+      }
+      if (Test-Path -LiteralPath $previewDir) { throw 'Portable ZIP scratch already exists.' }
+      $created = New-Item -ItemType Directory -Path $previewDir
+      if (!$created.PSIsContainer -or ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Portable ZIP scratch creation refused.'
+      }
+      $phase = 'same-job portable ZIP assembly and readback'
+      $portableStatus = 'FAIL'
+      $previewArgs = $invocationFlags + @($previewHelper, $bytes.ToString([cultureinfo]::InvariantCulture), $exeHash)
+      $preview = Invoke-BoundedProjectorPython -Executable $python -WorkingDirectory $previewDir -Argv $previewArgs -TimeoutMs 30000
+      if ($preview.Failure -or $preview.ExitCode -ne 0) { throw 'Portable ZIP assembly refused.' }
+      $previewZip = Join-Path $previewDir 'ComGu-Native-Home-Preview-windows-x64.zip'
+      $previewHash = Hash-Of $previewZip
+      $previewBytes = (Get-Item -LiteralPath $previewZip -Force).Length
+      if ($previewBytes -le $bytes -or $previewBytes -gt ($bytes + 1024)) { throw 'Portable ZIP size refused.' }
+      Write-Output "Windows Home portable ZIP PASS kind=internal_preview architecture=x64 zip_bytes=$previewBytes zip_sha256=$previewHash payload_verified=$exeHash"
     }
   }
 } catch {
-  if ($packageRequested -and $compileLinked) {
+  if ($packageRequested -and $packageStatus -ceq 'PASS') {
+    Write-Output "Windows Home portable ZIP ${portableStatus}: $phase."
+  } elseif ($packageRequested -and $compileLinked) {
     Write-Output "Windows Home side-by-side packaging-only ${packageStatus}: $phase."
   } elseif ($linkRequested) {
     if ($compileAttempted) { Write-Output "Windows Home compile/link FAIL: $phase." }
