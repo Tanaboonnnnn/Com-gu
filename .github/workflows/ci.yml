@@ -1662,7 +1662,7 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           122fbcb7946622027b1f10ade6061e602c67e49da6691a1d7bf51fb2965e1ef3  apps/desktop-linux-home/sysroot_manifest.py
           15450f1d2f6878b255fd3932c56fee2ae0c318d99977e18bb2f081d86212c356  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          a4fa0bbb471f7814ae8c4483e1bc56c78b29b0f9dd07a31322c48f15b8a746bb  apps/desktop-linux-home/sysroot_closure.py
+          ae7e7e31d20e8982a3d51a713c7ebeb6edc70add1023559da7af53e3419eace7  apps/desktop-linux-home/sysroot_closure.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
