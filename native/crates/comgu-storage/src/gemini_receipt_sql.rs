@@ -84,7 +84,10 @@ pub fn load_receipt_snapshot(
         .map_err(|_| ReceiptSnapshotError::ReadFailed)?;
     let mut rows = Vec::new();
     let mut ids = BTreeSet::new();
-    while let Some(row) = cursor.next().map_err(|_| ReceiptSnapshotError::ReadFailed)? {
+    while let Some(row) = cursor
+        .next()
+        .map_err(|_| ReceiptSnapshotError::ReadFailed)?
+    {
         if rows.len() == MAX_RECEIPTS {
             return Err(ReceiptSnapshotError::TooManyRows);
         }
