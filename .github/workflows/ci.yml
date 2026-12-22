@@ -841,7 +841,7 @@ jobs:
             "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
           /usr/bin/timeout --kill-after=10s 12m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -I -B -S - <<'APT_REVIEWED'
-          import contextlib, hashlib, os, pathlib, re, resource, stat, subprocess, tempfile
+          import contextlib, hashlib, http.client, os, pathlib, re, resource, stat, subprocess, tarfile, tempfile
 
           class Refused(Exception):
               pass
@@ -940,22 +940,69 @@ jobs:
                   # cleanup or chmod: the private parent stays until VM disposal.
                   print("NOBLE_BUILD_DEPS_SCRATCH cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
 
+          def archive_public_key():
+              # Public verification data only: no install, control archive, or tar extract.
+              host = "archive.ubuntu.com"
+              path = "/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1_all.deb"
+              size = 11124
+              deb_sha256 = "36de43b15853ccae0028e9a767613770c704833f82586f28eb262f0311adb8a8"
+              tool = "/usr/bin/dpkg-deb"
+              stock(tool, 10)
+              conn = http.client.HTTPSConnection(host, timeout=20)
+              try:
+                  conn.request("GET", path, headers={"Accept-Encoding": "identity", "Connection": "close"})
+                  with conn.getresponse() as reply:
+                      lengths = [x for k, x in reply.getheaders() if k.lower() == "content-length"]
+                      encodings = [x.lower() for k, x in reply.getheaders() if k.lower() == "content-encoding"]
+                      expect(reply.status == 200 and not reply.chunked and lengths == [str(size)] and
+                             encodings in ([], ["identity"]) and reply.getheader("Transfer-Encoding") is None,
+                             "KEYRING_PACKAGE_HTTP")
+                      payload = reply.read(size + 1)
+              except (OSError, http.client.HTTPException):
+                  raise Refused("KEYRING_PACKAGE_FETCH") from None
+              finally:
+                  conn.close()
+              expect(len(payload) == size and hashlib.sha256(payload).hexdigest() == deb_sha256,
+                     "KEYRING_PACKAGE_BYTES")
+
+              def cap_tar():
+                  resource.setrlimit(resource.RLIMIT_FSIZE, (262144, 262144))
+
+              with tempfile.TemporaryFile() as tar_out:
+                  try:
+                      result = subprocess.run([tool, "--fsys-tarfile", "-"], input=payload,
+                                              stdout=tar_out, stderr=subprocess.DEVNULL, timeout=10,
+                                              preexec_fn=cap_tar, check=False,
+                                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                  except (OSError, subprocess.SubprocessError):
+                      raise Refused("KEYRING_PACKAGE_TAR") from None
+                  expect(result.returncode == 0 and 0 < tar_out.tell() <= 262144, "KEYRING_PACKAGE_TAR")
+                  tar_out.seek(0)
+                  wanted = "usr/share/keyrings/ubuntu-archive-keyring.gpg"
+                  public = None
+                  try:
+                      with tarfile.open(fileobj=tar_out, mode="r:") as entries:
+                          for ordinal, member in enumerate(entries, 1):
+                              expect(ordinal <= 64, "KEYRING_PACKAGE_ENTRIES")
+                              if member.name not in (wanted, "./" + wanted):
+                                  continue
+                              expect(public is None and member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                                     and not member.linkname and not member.sparse
+                                     and 0 < member.size <= 65536, "KEYRING_PACKAGE_MEMBER")
+                              with entries.extractfile(member) as handle:
+                                  public = handle.read(member.size + 1)
+                              expect(len(public) == member.size, "KEYRING_PACKAGE_MEMBER")
+                  except (OSError, tarfile.TarError):
+                      raise Refused("KEYRING_PACKAGE_TAR") from None
+              expect(public is not None, "KEYRING_PACKAGE_MEMBER_MISSING")
+              return public
+
           @contextlib.contextmanager
           def pinned_public_keyring():
-              source = pathlib.Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
               expected = "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
-              cap = 1024 * 1024
+              cap = 65536
               read_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
-              expect(source.resolve(strict=True) == source, "KEYRING_SOURCE_PATH")
-              for entry in source.parents:
-                  st = entry.lstat()
-                  expect(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and
-                         not st.st_mode & 0o022, "KEYRING_SOURCE_PARENT")
-              with os.fdopen(os.open(source, read_flags), "rb") as handle:
-                  st = os.fstat(handle.fileno())
-                  expect(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and
-                         0 < st.st_size <= cap, "KEYRING_SOURCE_TYPE")
-                  public = handle.read(cap + 1)
+              public = archive_public_key()
               expect(0 < len(public) <= cap and hashlib.sha256(public).hexdigest() == expected,
                      "KEYRING_NOT_REVIEWED")
 
