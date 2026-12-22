@@ -1,12 +1,14 @@
 """Synthetic regular-file and shape tests. No downloaded bytes or external processes."""
 import hashlib
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from sysroot_acquisition import Refused, verify_archives
+from sysroot_acquisition import Refused, base_files_expected, verify_archives
 
 
 class PrivateArchiveTests(unittest.TestCase):
@@ -52,6 +54,60 @@ class PrivateArchiveTests(unittest.TestCase):
         first.symlink_to(next(name for name in self.leaves if name != first.name))
         with self.assertRaisesRegex(Refused, "^PAYLOAD_PROFILE$"):
             verify_archives(self.archive, self.expected)
+
+
+class PureWitnessSlotTests(unittest.TestCase):
+    def test_only_the_one_retained_regular_supplement_is_accepted(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            path = Path(root)
+            name = "base-files_13ubuntu10_amd64.deb"
+            fixture = b"inert bytes, not a package"
+            expected = {name: (len(fixture), hashlib.sha256(fixture).hexdigest())}
+            (path / name).write_bytes(fixture)
+            (Path(other) / name).write_bytes(fixture)
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                self.assertEqual(verify_archives(path, expected, supplement_fd=fd)[:2], (1, len(fixture)))
+                for name in ("lock", "another_1_amd64.deb"):
+                    extra = path / name
+                    extra.touch(mode=0o600)
+                    with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_ONLY_FILE$"):
+                        verify_archives(path, expected, supplement_fd=fd)
+                    extra.unlink()
+                (path / "partial").mkdir(mode=0o700)
+                with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_ONLY_FILE$"):
+                    verify_archives(path, expected, supplement_fd=fd)
+                with self.assertRaisesRegex(Refused, "^ARCHIVE_DIRECTORY_DRIFT$"):
+                    verify_archives(Path(other), expected, supplement_fd=fd)
+            finally:
+                os.close(fd)
+
+
+class BaseFilesInputTests(unittest.TestCase):
+    def fixture(self, **replace):
+        fields = dict(name="base-files", version="13ubuntu10", architecture="amd64",
+                      suite="noble", component="main")
+        fields.update(replace.pop("choice", {}))
+        file_name = "base-files_13ubuntu10_amd64.deb"
+        data = dict(choice=SimpleNamespace(**fields), cache_name=file_name,
+                    uri="https://archive.ubuntu.com/ubuntu/pool/main/b/base-files/" + file_name,
+                    size=72000, sha256="ab" * 32)
+        data.update(replace)
+        return SimpleNamespace(**data)
+
+    def test_exact_supplement_identity_yields_one_file_expectation(self):
+        fixture = self.fixture()
+        self.assertEqual(base_files_expected(fixture), {fixture.cache_name: (72000, "ab" * 32)})
+
+    def test_unqualified_supplement_never_yields_a_file_expectation(self):
+        for fixture in (self.fixture(choice={"version": "13ubuntu10.1"}),
+                        self.fixture(choice={"architecture": "all"}),
+                        self.fixture(choice={"component": "universe"}),
+                        self.fixture(size=128 * 1024 + 1),
+                        self.fixture(cache_name="unrelated_1_amd64.deb"),
+                        self.fixture(sha256="none")):
+            with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_PAYLOAD_EXPECTED$"):
+                base_files_expected(fixture)
 
 
 if __name__ == "__main__":

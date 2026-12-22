@@ -224,8 +224,7 @@ def data_tree_entries(raw, records, package, stop, retained, budget):
     raise Refused("TAR_TERMINATOR")
 
 
-def inspect_selected(archive, admitted, verified, protected):
-    need(verified == (425, 180552624, _PAYLOAD_SET) and len(admitted.archives) == 425, "LAYOUT_PAYLOAD_RECEIPT")
+def inspect_set(archive, entries, protected, records, budget):
     dpkg = protected(Path("/usr/bin/dpkg-deb"))
     timeout = protected(Path("/usr/bin/timeout"))
     prlimit = protected(Path("/usr/bin/prlimit"))
@@ -237,13 +236,12 @@ def inspect_selected(archive, admitted, verified, protected):
     need(stat.S_ISDIR(st.st_mode) and st.st_uid == owner and stat.S_IMODE(st.st_mode) == 0o700,
          "LAYOUT_ARCHIVE_ROOT")
     root_fd = os.open(archive, _RAW_DIR_FLAGS)
-    records = []
-    total = headers = retained = 0
+    total, headers, retained = budget
     clean_env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(archive.parent)}
     try:
         need(identity(os.fstat(root_fd)) == identity(st), "LAYOUT_ARCHIVE_ROOT_DRIFT")
         seen = set()
-        for entry in admitted.archives:
+        for entry in entries:
             name = entry.cache_name
             need(_LEAF.fullmatch(name) is not None and name not in seen and
                  type(entry.size) is int and 0 < entry.size <= 128 * 1024 * 1024 and
@@ -281,7 +279,7 @@ def inspect_selected(archive, admitted, verified, protected):
         need(identity(os.fstat(root_fd)) == identity(st) == identity(archive.lstat()), "LAYOUT_ARCHIVE_ROOT_DRIFT")
     finally:
         os.close(root_fd)
-    return records, total, headers
+    return total, headers, retained
 
 
 def assemble(records):
@@ -469,19 +467,32 @@ def inspect_group_script(content, follow):
     need(found > 0, "LINK_SCRIPT_MEMBER")
 
 
-def audit_layout(root, admitted, verified, protected):
+def audit_layout(root, admitted, verified, protected, extra):
+    need(verified == (425, 180552624, _PAYLOAD_SET) and len(admitted.archives) == 425, "LAYOUT_PAYLOAD_RECEIPT")
+    primary_owner = sum(a.choice.name == "base-files" for a in admitted.archives)
+    need((primary_owner, extra is not None) in ((0, True), (1, False)), "LAYOUT_ROOT_WITNESS_ORIGIN")
+    records = []
     try:
-        records, raw_bytes, headers = inspect_selected(root / "archives", admitted, verified, protected)
+        budget = inspect_set(root / "archives", admitted.archives, protected, records, (0, 0, 0))
+        if extra is not None:
+            need(extra.choice.name == "base-files", "LAYOUT_ROOT_WITNESS_OWNER")
+            budget = inspect_set(root / "alias-witness", (extra,), protected, records, budget)
+        raw_bytes, headers, _ = budget
     except (tarfile.TarError, OSError, UnicodeError, ValueError) as error:
         if isinstance(error, Refused):
             raise
         raise Refused("LAYOUT_STOCK_DATA_READ") from None
-    print(f"NOBLE_BASE_DATA_TARS_READ packages=425 raw_tar_bytes={raw_bytes} header_blocks={headers} "
-          f"projected_members={len(records)} materialize=NOT_RUN link=NOT_RUN", flush=True)
+    print(f"NOBLE_BASE_DATA_TARS_READ primary_packages=425 supplemental_root_packages={int(extra is not None)} "
+          f"raw_tar_bytes={raw_bytes} header_blocks={headers} projected_members={len(records)} "
+          "materialize=NOT_RUN link=NOT_RUN", flush=True)
     # Counts describe raw signed layout only, with no package names or member
     # paths. The graph can still refuse before any readiness result.
     roots = tuple(sum(path.startswith(root + "/") for path, *_ in records) for root in _BASE_ALIASES)
-    print(f"NOBLE_BASE_ALIAS_INPUT lib_members={roots[0]} lib64_members={roots[1]}", flush=True)
+    bindings = set(name for name, kind, data, _, package, _ in records
+                   if kind == "link" and package == "base-files" and _BASE_ALIASES.get(name) == data)
+    print(f"NOBLE_BASE_ALIAS_INPUT lib_members={roots[0]} lib64_members={roots[1]} "
+          f"lib_exact_binding={int('lib' in bindings)} lib64_exact_binding={int('lib64' in bindings)}",
+          flush=True)
     aliases, entries, follow, adapted = assemble(records)
     print(f"NOBLE_BASE_ALIAS_MAPPED lib_members={adapted[0]} lib64_members={adapted[1]} "
           "materialize=NOT_RUN link=NOT_RUN", flush=True)

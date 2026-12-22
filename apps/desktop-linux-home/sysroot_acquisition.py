@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 
 
 class Refused(ValueError):
@@ -41,27 +42,32 @@ def identity(st):
             st.st_mtime_ns, st.st_ctime_ns)
 
 
-def read_entries(fd, cap):
+def read_entries(fd, cap, overflow="ARCHIVE_ENTRY_COUNT"):
     entries = {}
     with os.scandir(fd) as stream:
         for item in stream:
-            need(len(entries) < cap, "ARCHIVE_ENTRY_COUNT")
+            need(len(entries) < cap, overflow)
             entries[item.name] = item.stat(follow_symlinks=False)
     return entries
 
 
-def verify_archives(path, expected):
-    """Check names, metadata and exact SHA256 from opened files in one directory."""
-    need(0 < len(expected) <= _COUNT, "EXPECTED_SET")
+def verify_archives(path, expected, *, supplement_fd=None):
+    """Verify primary package bookkeeping or an exact single retained witness."""
+    supplemental = supplement_fd is not None
+    need((len(expected) == 1 if supplemental else 0 < len(expected) <= _COUNT), "EXPECTED_SET")
     before = path.lstat()
     uid = os.geteuid()
     need(stat.S_ISDIR(before.st_mode) and before.st_uid == uid and
          stat.S_IMODE(before.st_mode) == 0o700, "ARCHIVE_DIRECTORY")
-    directory = os.open(path, _DIR_FLAGS)
+    directory = os.dup(supplement_fd) if supplemental else os.open(path, _DIR_FLAGS)
     try:
         need(identity(before) == identity(os.fstat(directory)), "ARCHIVE_DIRECTORY_DRIFT")
-        entries = read_entries(directory, len(expected) + 2)
-        need(set(entries) - {"lock", "partial"} == expected.keys(), "ARCHIVE_SET")
+        if supplemental:
+            entries = read_entries(directory, 1, "ROOT_WITNESS_ONLY_FILE")
+            need(entries.keys() == expected.keys(), "ROOT_WITNESS_ONLY_FILE")
+        else:
+            entries = read_entries(directory, len(expected) + 2)
+            need(set(entries) - {"lock", "partial"} == expected.keys(), "ARCHIVE_SET")
         if "lock" in entries:
             locked = entries["lock"]
             need(stat.S_ISREG(locked.st_mode) and locked.st_uid == uid and locked.st_nlink == 1 and
@@ -196,3 +202,72 @@ def acquire(root, env, admitted, plan_sha, freeze, signed_receipt, check_empty, 
     need(count == _COUNT and total == _TOTAL_BYTES and freeze(root) == signed_receipt,
          "ACQUISITION_FINAL_PROOF")
     return count, total, fingerprint
+
+
+def base_files_expected(archive):
+    name = "base-files_13ubuntu10_amd64.deb"
+    uri = "https://archive.ubuntu.com/ubuntu/pool/main/b/base-files/" + name
+    choice = archive.choice
+    need((choice.name, choice.version, choice.architecture, choice.suite, choice.component) ==
+         ("base-files", "13ubuntu10", "amd64", "noble", "main") and archive.cache_name == name and
+         archive.uri == uri and type(archive.size) is int and 0 < archive.size <= 128 * 1024 and
+         type(archive.sha256) is str and _HEX.fullmatch(archive.sha256) is not None, "ROOT_WITNESS_PAYLOAD_EXPECTED")
+    return {name: (archive.size, archive.sha256)}
+
+
+def witness_child_cwd(fd, st, protected):
+    # POSIX Popen changes cwd inside the child before exec. Only the exact
+    # inherited protected destination descriptor can supply this procfs entry.
+    # Not a broader assurance about stock Apt's own subsequent path handling.
+    python = Path("/usr/bin/python3.12")
+    proc = Path("/proc")
+    pst = proc.lstat()
+    link = proc / "self" / "fd" / str(fd)
+    need(sys.platform == "linux" and sys.executable == str(python) and protected(python) == python and
+         stat.S_ISDIR(pst.st_mode) and pst.st_uid == 0 and not pst.st_mode & 0o022 and proc.is_mount() and
+         os.readlink(proc / "self") == str(os.getpid()) and fd >= 3 and stat.S_ISLNK(link.lstat().st_mode) and
+         identity(link.stat()) == identity(os.fstat(fd)) == identity(st), "ROOT_WITNESS_CHILD_CWD")
+    return link
+
+
+def acquire_base_files(root, env, archive, freeze, signed_receipt, protected):
+    """Get one frozen Noble base-files data witness, separate from the 425."""
+    expected = base_files_expected(archive)
+    need(env == {"APT_CONFIG": str(root / "apt.conf"), "HOME": str(root),
+                 "PATH": "/usr/bin:/bin", "LC_ALL": "C"} and os.geteuid() != 0, "ROOT_WITNESS_ENV")
+    apt = protected(Path("/usr/bin/apt-get"))
+    timeout = protected(Path("/usr/bin/timeout"))
+    prlimit = protected(Path("/usr/bin/prlimit"))
+    apt_file = attest_apt(apt, timeout, protected, env)
+    witness = root / "alias-witness"
+    witness.mkdir(mode=0o700)
+    st = witness.lstat()
+    need(witness.resolve(strict=True) == witness and stat.S_ISDIR(st.st_mode) and
+         stat.S_IMODE(st.st_mode) == 0o700 and st.st_uid == os.geteuid(), "ROOT_WITNESS_DIRECTORY")
+    witness_fd = os.open(witness, _DIR_FLAGS)
+    try:
+        need(identity(st) == identity(os.fstat(witness_fd)) and not read_entries(witness_fd, 0) and
+             freeze(root) == signed_receipt and apt_file == identity(apt.lstat()),
+             "ROOT_WITNESS_BEFORE_DOWNLOAD")
+        child_cwd = witness_child_cwd(witness_fd, st, protected)
+        # Noble stock "download" uses the exact version and binary architecture
+        # and puts package data in cwd, without dependency solving or install.
+        result = subprocess.run(
+            [timeout, "--kill-after=2s", "30s", prlimit, f"--fsize={archive.size}:{archive.size}",
+             "--", apt, "download", "base-files:amd64=13ubuntu10"],
+            cwd=child_cwd, pass_fds=(witness_fd,), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, check=False)
+        need(result.returncode == 0, "ROOT_WITNESS_STOCK_DOWNLOAD")
+        after = os.fstat(witness_fd)
+        need((st.st_dev, st.st_ino, st.st_mode, st.st_uid) ==
+             (after.st_dev, after.st_ino, after.st_mode, after.st_uid) and
+             identity(after) == identity(witness.lstat()) and freeze(root) == signed_receipt and
+             apt_file == identity(apt.lstat()), "ROOT_WITNESS_AFTER_DOWNLOAD")
+        count, size, _ = verify_archives(witness, expected, supplement_fd=witness_fd)
+        need(count == 1 and size == archive.size and
+             identity(after) == identity(os.fstat(witness_fd)) == identity(witness.lstat()) and
+             freeze(root) == signed_receipt and apt_file == identity(apt.lstat()), "ROOT_WITNESS_PAYLOAD_FINAL")
+        print(f"NOBLE_BASE_FILES_WITNESS supplemental_packages=1 bytes={size} "
+              f"sha256={archive.sha256} source=noble-main-amd64 install=NOT_RUN", flush=True)
+    finally:
+        os.close(witness_fd)

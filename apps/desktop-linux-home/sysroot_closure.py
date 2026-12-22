@@ -19,8 +19,8 @@ MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-g
 MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
-ACQUISITION_SHA = "fbb4a0eca707fc479b9bb7b63ac7629a7d6787fb114f74ba3001ad498c0c361e"
-LAYOUT_SHA = "ef05a5917f25a246e0686f262b6f13ca41399298f10e0d49db792c3dc0564836"
+ACQUISITION_SHA = "40d385bc8cf107357afcf65a0f3d4e0ca38a6c58c6f98e6ee21d8f2b0f20c363"
+LAYOUT_SHA = "c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
 HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
@@ -243,7 +243,36 @@ def field_values(raw):
     return result
 
 
-def solved(api, root, receipt, manifest):
+def base_files_witness(cache, sources, records, root, receipt, manifest):
+    package = cache["base-files"]
+    need(package.name == "base-files" and package.current_ver is None, "ROOT_WITNESS_PACKAGE")
+    matching = [v for v in package.version_list if v.arch == "amd64" and v.ver_str == "13ubuntu10"]
+    need(len(matching) == 1 and matching[0].parent_pkg.name == "base-files", "ROOT_WITNESS_VERSION")
+    locations = matching[0].file_list
+    need(len(locations) == 1, "ROOT_WITNESS_INDEX_COUNT")
+    source_file, _ = locations[0]
+    expected = str(root / "lists" / receipt["indices"]["main"])
+    need((source_file.filename, source_file.archive, source_file.component, source_file.origin, source_file.site) ==
+         (expected, "noble", "main", "Ubuntu", "archive.ubuntu.com"), "ROOT_WITNESS_INDEX")
+    index = sources.find_index(source_file)
+    need(index is not None and index.is_trusted and records.lookup(locations[0]), "ROOT_WITNESS_TRUST")
+    fields = field_values(records.record)
+    cache_name = "base-files_13ubuntu10_amd64.deb"
+    filename = "pool/main/b/base-files/" + cache_name
+    uri = "https://archive.ubuntu.com/ubuntu/" + filename
+    need((fields["package"], fields["version"], fields["architecture"], fields["filename"]) ==
+         ("base-files", "13ubuntu10", "amd64", filename) and
+         fields.get("source", "base-files") in ("base-files", "base-files (13ubuntu10)") and
+         records.source_pkg in ("", "base-files") and index.archive_uri(filename) == uri and
+         SIZE.fullmatch(fields["size"]) is not None and HASH.fullmatch(fields["sha256"]) is not None,
+         "ROOT_WITNESS_SIGNED_FIELDS")
+    size = int(fields["size"])
+    need(0 < size <= 128 * 1024, "ROOT_WITNESS_SIZE")
+    return manifest.Archive(manifest.Choice("base-files", "13ubuntu10", "amd64", "noble", "main"),
+                            uri, cache_name, size, fields["sha256"])
+
+
+def solved(api, root, receipt, manifest, *, layout=False):
     cache = api.Cache()
     package_count = cache.package_count
     need(type(package_count) is int and 0 < package_count <= 250000, "APT_PACKAGE_CACHE_CAP")
@@ -334,7 +363,17 @@ def solved(api, root, receipt, manifest):
     print(f"NOBLE_BASE_CLOSURE_SIGNED_CANDIDATE count={len(signed)} "
           f"total_advertised_bytes={sum(record.size for record in signed)} closure=PENDING payload=NOT_RUN",
           flush=True)
-    return tuple(choices), tuple(signed)
+    roots_in_plan = [record.choice for record in signed if record.choice.name == "base-files"]
+    extra = base_files_witness(cache, src, rec, root, receipt, manifest) if layout and not roots_in_plan else None
+    if layout:
+        need(len(roots_in_plan) <= 1, "ROOT_WITNESS_MULTIPLE_PRIMARY")
+        if roots_in_plan:
+            value = roots_in_plan[0]
+            need((value.version, value.architecture, value.suite, value.component) ==
+                 ("13ubuntu10", "amd64", "noble", "main"), "ROOT_WITNESS_PRIMARY_IDENTITY")
+        print(f"NOBLE_BASE_FILES_SELECTION source={'primary' if roots_in_plan else 'supplemental'} "
+              "version=13ubuntu10 architecture=amd64 suite=noble component=main", flush=True)
+    return tuple(choices), tuple(signed), extra
 
 
 def stock_uris(env, manifest):
@@ -384,7 +423,7 @@ def main():
     need(overlay_identity(root) == receipt["overlay"], "APT_OVERLAY_BEFORE_BINDING")
     api, env = load_binding(root)
     need(overlay_identity(root) == receipt["overlay"], "APT_OVERLAY_BEFORE_SOLVER")
-    choices, records = solved(api, root, receipt, manifest_api)
+    choices, records, extra = solved(api, root, receipt, manifest_api, layout=flags == ["--layout-only"])
     need(not children(root / "archives", 0) and receipt == freeze(root), "PRIVATE_FREEZE_BEFORE_PRINT")
     uri_rows = stock_uris(env, manifest_api)
     frozen = freeze(root)
@@ -423,12 +462,15 @@ def main():
         if flags == ["--layout-only"]:
             layout = load_reviewed_helper("sysroot_layout", LAYOUT_SHA)
             try:
+                if extra is not None:
+                    acquisition.acquire_base_files(root, env, extra, freeze, receipt, protected)
                 tar_bytes, headers, projected, view = layout.audit_layout(
-                    root, admitted, (count, total, payload_set), protected)
-            except layout.Refused as error:
+                    root, admitted, (count, total, payload_set), protected, extra)
+            except (layout.Refused, acquisition.Refused) as error:
                 raise Refused(str(error)) from None
             need(freeze(root) == receipt, "LAYOUT_METADATA_DRIFT")
-            print(f"NOBLE_BASE_LAYOUT_VERIFIED scope=canonical-build-input-projection packages=425 raw_tar_bytes={tar_bytes} "
+            print(f"NOBLE_BASE_LAYOUT_VERIFIED scope=canonical-build-input-projection primary_packages=425 "
+                  f"supplemental_root_packages={int(extra is not None)} raw_tar_bytes={tar_bytes} "
                   f"header_blocks={headers} projected={projected} layout_sha256={view} "
                   "materialize=NOT_RUN link=NOT_RUN deploy=NOT_RUN", flush=True)
 
