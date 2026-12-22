@@ -3,7 +3,7 @@
 use crate::policy::AccountSid;
 use std::{
     mem::{size_of, size_of_val},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
     slice,
 };
@@ -20,8 +20,8 @@ use windows_sys::{
             Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
         },
         UI::Shell::{
-            FOLDERID_LocalAppData, FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY,
-            SHGetKnownFolderPath,
+            FOLDERID_LocalAppData, FOLDERID_RoamingAppData, GetUserProfileDirectoryW,
+            KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
         },
     },
     core::{GUID, PWSTR},
@@ -74,7 +74,7 @@ struct AccountStamp {
 }
 
 pub(super) struct Subject {
-    _query_only: OwnedHandle,
+    query_only: OwnedHandle,
     stamp: AccountStamp,
     sid: AccountSid,
 }
@@ -82,6 +82,25 @@ pub(super) struct Subject {
 impl Subject {
     pub(super) fn session_id(&self) -> u32 {
         self.stamp.session
+    }
+
+    pub(super) fn user_profile_path(&self) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
+        let mut path = [0_u16; MAX_PATH_UNITS];
+        let mut size = path.len() as u32;
+        let token = self.query_only.as_raw_handle();
+        // SAFETY: this is the original held TOKEN_QUERY subject; the fixed
+        // buffer and output count remain live. No environment or file opened.
+        let observed = unsafe { GetUserProfileDirectoryW(token, path.as_mut_ptr(), &mut size) };
+        if observed == 0 {
+            return Err(ForegroundFolderRefusal::Unavailable);
+        }
+        let Some(end) = (size as usize).checked_sub(1) else {
+            return Err(ForegroundFolderRefusal::UnsupportedFolderShape);
+        };
+        if end == 0 || path.get(end) != Some(&0) || path[..end].contains(&0) {
+            return Err(ForegroundFolderRefusal::UnsupportedFolderShape);
+        }
+        Ok(path[..end].into())
     }
 
     pub(super) fn same_observation(&self, other: &Self) -> Result<bool, ForegroundFolderRefusal> {
@@ -126,10 +145,37 @@ fn stamp_part(value: LUID) -> (u32, i32) {
 
 pub(super) fn subject() -> Result<Subject, ForegroundFolderRefusal> {
     require_no_thread_token()?;
+    // SAFETY: this pseudo-handle denotes only the current process.
+    let current = unsafe { GetCurrentProcess() };
+    let result = query_primary_subject(current)?;
+    require_no_thread_token()?;
+    Ok(result)
+}
+
+// This checks a retained process object passed by the owning launcher, never
+// an ambient PID. A child can have a different token ID and ModifiedId; the
+// actual user, logon, seat and ordinary primary token must agree instead.
+pub(super) fn verify_local_child_subject(
+    owner: &Subject,
+    child: BorrowedHandle<'_>,
+) -> Result<(), ForegroundFolderRefusal> {
+    require_no_thread_token()?;
+    let observed = query_primary_subject(child.as_raw_handle())?;
+    require_no_thread_token()?;
+    if owner.stamp.logon != observed.stamp.logon
+        || owner.stamp.session != observed.stamp.session
+        || sid_bytes(&owner.sid)? != sid_bytes(&observed.sid)?
+    {
+        return Err(ForegroundFolderRefusal::SubjectChanged);
+    }
+    Ok(())
+}
+
+fn query_primary_subject(process: HANDLE) -> Result<Subject, ForegroundFolderRefusal> {
     let mut raw = null_mut();
-    // SAFETY: the current process pseudo-handle is live; the out slot may
-    // receive only a new explicitly TOKEN_QUERY handle.
-    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) };
+    // SAFETY: both callers keep the documented process object live. The
+    // local out slot may receive only a new explicitly TOKEN_QUERY handle.
+    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) };
     if ok == 0 {
         return Err(ForegroundFolderRefusal::Unavailable);
     }
@@ -142,9 +188,8 @@ pub(super) fn subject() -> Result<Subject, ForegroundFolderRefusal> {
         return Err(ForegroundFolderRefusal::UnqualifiedSubject);
     }
     let sid = token_sid(&handle)?;
-    require_no_thread_token()?;
     Ok(Subject {
-        _query_only: handle,
+        query_only: handle,
         stamp: AccountStamp {
             token: stamp_part(stats.TokenId),
             logon: stamp_part(stats.AuthenticationId),

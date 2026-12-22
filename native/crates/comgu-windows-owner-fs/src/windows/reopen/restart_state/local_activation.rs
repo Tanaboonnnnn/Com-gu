@@ -1,6 +1,9 @@
 //! One native foreground activation for the installed Core's own data only.
 
 mod first_run;
+mod home_child;
+mod home_intent;
+mod status_pipe;
 
 use super::{
     AbsentOwnProfile, ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError,
@@ -107,6 +110,7 @@ fn close_worker() {
     let switch = STOP.with(|stop| stop.borrow_mut().take());
     drop(switch);
     first_run::disconnect();
+    home_intent::disconnect();
 }
 
 /// Which same-lease, verified state the dedicated local Core owns.
@@ -166,9 +170,13 @@ pub fn run_own_local_core_activation<T: Send + 'static>(
 ) -> Result<T, ExistingLocalDefaultsError> {
     let result = run_local(
         SetupPolicy::ExistingOnly,
-        move |defaults, stop| match defaults {
-            LocalCoreDefaults::Existing(defaults) => Ok(run(defaults, stop)),
-            LocalCoreDefaults::Fresh(_) => Err(activation_refused(FirstRunRefusal::Unsafe)),
+        false,
+        move |defaults, stop, placement, _home| {
+            drop(placement);
+            match defaults {
+                LocalCoreDefaults::Existing(defaults) => Ok(run(defaults, stop)),
+                LocalCoreDefaults::Fresh(_) => Err(activation_refused(FirstRunRefusal::Unsafe)),
+            }
         },
     );
     result.map_err(|error| match error {
@@ -184,9 +192,175 @@ pub fn run_own_local_core_activation<T: Send + 'static>(
 pub fn run_own_local_core_start_or_setup<T: Send + 'static>(
     run: impl FnOnce(LocalCoreDefaults, LocalCoreStop) -> T + Send + 'static,
 ) -> Result<T, LocalCoreActivationError> {
-    run_local(SetupPolicy::OfferOnMissingRoot, move |defaults, stop| {
-        Ok(run(defaults, stop))
-    })
+    run_local(
+        SetupPolicy::OfferOnMissingRoot,
+        false,
+        move |defaults, stop, placement, _home| {
+            drop(placement);
+            Ok(run(defaults, stop))
+        },
+    )
+}
+
+/// Dedicated native Core entry with a separate, one-shot native Open Home
+/// action after existing own defaults or genuine first-time Setup. A window
+/// launch, fixed data record or renderer command does not itself open Home.
+pub fn run_own_local_core_with_home<T: Send + 'static>(
+    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop, LocalCoreHomeOffer) -> T + Send + 'static,
+) -> Result<T, LocalCoreActivationError> {
+    run_local(
+        SetupPolicy::OfferOnMissingRoot,
+        true,
+        move |defaults, stop, placement, home| {
+            let home = home.ok_or(activation_refused(FirstRunRefusal::Unavailable))?;
+            Ok(run(defaults, stop, LocalCoreHomeOffer { placement, home }))
+        },
+    )
+}
+
+/// The only status projection Home can receive in this initial channel.
+/// This is a short snapshot, not Core readiness or provider connectivity.
+pub enum HomeCoreObservation {
+    LeaseHeldStorageNotOpened,
+}
+
+/// One separate Home offer tied to the actual reserved native owner worker.
+pub struct LocalCoreHomeOffer {
+    placement: InstalledActivationPlacement,
+    home: home_intent::HomeWorker,
+}
+
+/// The successful pipe writer or uncertain suspended child stays owned by
+/// the current Core worker until its own shutdown handling.
+pub struct LocalCoreHomeAttempt {
+    inner: HomeAttempt,
+}
+
+enum HomeAttempt {
+    NoRequest,
+    NotOpened,
+    Launched {
+        _child: home_child::LiveHomeChild,
+        writer: Option<status_pipe::PublishedStatusPipe>,
+        _placement: InstalledActivationPlacement,
+    },
+    CleanupPending(home_child::CleanupPendingHome),
+}
+
+impl HomeAttempt {
+    fn notice(&self) -> Option<home_intent::Outcome> {
+        use home_intent::Outcome;
+
+        match self {
+            Self::NoRequest => None,
+            Self::NotOpened => Some(Outcome::NotOpened),
+            Self::Launched { writer: None, .. } => Some(Outcome::LaunchedNoStatus),
+            Self::Launched { writer: Some(_), .. } => Some(Outcome::StatusSent),
+            Self::CleanupPending(_) => Some(Outcome::CleanupUnconfirmed),
+        }
+    }
+}
+
+impl LocalCoreHomeOffer {
+    pub fn accept_once(
+        self,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+    ) -> LocalCoreHomeAttempt {
+        let Self { placement, home } = self;
+        let inner = Self::try_open(placement, &home, observe);
+        if let Some(outcome) = inner.notice() {
+            home.publish(outcome);
+        }
+        LocalCoreHomeAttempt { inner }
+    }
+
+    fn try_open(
+        placement: InstalledActivationPlacement,
+        home: &home_intent::HomeWorker,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+    ) -> HomeAttempt {
+        let Some(choice) = home.wait_for_open() else {
+            return HomeAttempt::NoRequest;
+        };
+        if placement.require_open().is_err()
+            || placement.approval.revalidate().is_err()
+            || placement.require_open().is_err()
+        {
+            return HomeAttempt::NotOpened;
+        }
+        let Some(HomeCoreObservation::LeaseHeldStorageNotOpened) = observe() else {
+            return HomeAttempt::NotOpened;
+        };
+        if placement.require_open().is_err() {
+            return HomeAttempt::NotOpened;
+        }
+        let owner = &placement.approval.owner;
+        let carrier = status_pipe::ConnectedStatusPipe::connect_local_self(owner);
+        let Ok(carrier) = carrier else {
+            return HomeAttempt::NotOpened;
+        };
+        let Ok((inputs, writer)) = carrier.into_launch_parts() else {
+            return HomeAttempt::NotOpened;
+        };
+        let child = match home_child::create_verified_home(&placement, choice, inputs) {
+            Ok(child) => child,
+            Err(home_child::HomeLaunchError::CleanupPending(pending)) => {
+                return HomeAttempt::CleanupPending(pending);
+            }
+            Err(home_child::HomeLaunchError::NotCreated(reason)
+                | home_child::HomeLaunchError::ChildClosed(reason)) => {
+                let _ = reason;
+                return HomeAttempt::NotOpened;
+            }
+        };
+        // A refused/late write does not undo this verified resume. Keep the
+        // exact child and original placement; no status fabrication or retry.
+        let writer = status_pipe::send_observed_health_once(writer, &placement, &child).ok();
+        HomeAttempt::Launched {
+            _child: child,
+            writer,
+            _placement: placement,
+        }
+    }
+}
+
+impl LocalCoreHomeAttempt {
+    /// Close the one writer and observe any pending rejected-child cleanup
+    /// once more. False means the actual terminal outcome is unconfirmed.
+    pub fn finish_after_close(self) -> bool {
+        use HomeAttempt::{CleanupPending, Launched, NoRequest, NotOpened};
+        match self.inner {
+            CleanupPending(cleanup) => cleanup.wait_for_cleanup().is_ok(),
+            NoRequest | NotOpened | Launched { .. } => true,
+        }
+    }
+}
+
+// Admission can be retained by the one actual installed Core owner handler.
+// This is neither a Setup permit nor consent to start another process.
+struct InstalledActivationPlacement {
+    approval: Arc<ApprovedInstalledV5DefaultsRead>,
+    state: Arc<AtomicU8>,
+}
+
+impl InstalledActivationPlacement {
+    fn hold_home_sibling(&self) -> Result<super::placement::HeldHomeSibling<'_>, FirstRunRefusal> {
+        self.require_open()?;
+        self.approval.revalidate()?;
+        let sibling = self
+            .approval
+            .program
+            .hold_home_sibling(&self.approval.owner)?;
+        self.require_open()?;
+        Ok(sibling)
+    }
+
+    fn require_open(&self) -> Result<(), FirstRunRefusal> {
+        if self.state.load(Ordering::Acquire) != RESERVED {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        Ok(())
+    }
 }
 
 fn activation_refused(reason: FirstRunRefusal) -> LocalCoreActivationError {
@@ -195,7 +369,13 @@ fn activation_refused(reason: FirstRunRefusal) -> LocalCoreActivationError {
 
 fn run_local<T: Send + 'static>(
     policy: SetupPolicy,
-    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop) -> Result<T, LocalCoreActivationError>
+    offer_home: bool,
+    run: impl FnOnce(
+        LocalCoreDefaults,
+        LocalCoreStop,
+        InstalledActivationPlacement,
+        Option<home_intent::HomeWorker>,
+    ) -> Result<T, LocalCoreActivationError>
     + Send
     + 'static,
 ) -> Result<T, LocalCoreActivationError> {
@@ -219,6 +399,12 @@ fn run_local<T: Send + 'static>(
             let (offer, intake) = handoff.map_err(activation_refused)?;
             (Some(offer), Some(intake))
         }
+    };
+    let (home_view, home_worker) = if offer_home {
+        let (view, worker) = home_intent::prepare(&window).map_err(activation_refused)?;
+        (Some(view), Some(worker))
+    } else {
+        (None, None)
     };
     let state = Arc::new(AtomicU8::new(PENDING));
     let (sender, receiver) = mpsc::sync_channel(0);
@@ -254,19 +440,19 @@ fn run_local<T: Send + 'static>(
             ensure_open()?;
             let program = HeldProgramPlacement::qualify(&owner, &local, &volume)
                 .map_err(activation_refused)?;
-            let approval = ApprovedInstalledV5DefaultsRead {
+            let approval = Arc::new(ApprovedInstalledV5DefaultsRead {
                 owner,
                 local,
                 volume,
                 program,
-            };
+            });
             ensure_open()?;
             let missing_root = if intake.is_some() {
                 MissingRootUse::RetainForSetup
             } else {
                 MissingRootUse::ReportMissing
             };
-            let observed = probe_own_local_defaults(approval, missing_root).map_err(Existing)?;
+            let observed = probe_own_local_defaults(&approval, missing_root).map_err(Existing)?;
             let defaults = match observed {
                 OwnLocalDefaultsProbe::Existing(defaults) => {
                     reserve()?;
@@ -291,13 +477,14 @@ fn run_local<T: Send + 'static>(
                 }
             };
             ensure_open()?;
-            run(defaults, LocalCoreStop { receiver })
+            let placement = InstalledActivationPlacement { approval, state };
+            run(defaults, LocalCoreStop { receiver }, placement, home_worker)
         })
         .map_err(|_| activation_refused(Unavailable))?;
 
     // The same-thread native Close latch disconnects a waiting worker even
     // if Windows is still dispatching the consent modal.
-    let event = window.wait_for_close_or_exit(&worker, offer);
+    let event = window.wait_for_close_or_exit(&worker, offer, home_view);
     close_worker();
     drop(window);
     // The window and event loop are gone. The worker retains the lease through
@@ -488,10 +675,22 @@ impl LocalCoreWindow {
         &self,
         worker: &JoinHandle<T>,
         setup: Option<first_run::SetupUi>,
+        home: Option<home_intent::HomeUi>,
     ) -> Result<(), FirstRunRefusal> {
-        let event = setup.as_ref().map_or(null_mut(), first_run::SetupUi::event);
-        let handle = [worker.as_raw_handle(), event];
-        let count = if setup.is_some() { 2 } else { 1 };
+        let mut handle = [worker.as_raw_handle(), null_mut(), null_mut()];
+        let mut count = 1u32;
+        let setup_index = setup.as_ref().map(|setup| {
+            let index = count;
+            handle[index as usize] = setup.event();
+            count += 1;
+            index
+        });
+        let home_index = home.as_ref().map(|home| {
+            let index = count;
+            handle[index as usize] = home.event();
+            count += 1;
+            index
+        });
         let mut message = MSG::default();
         while is_open(self.window) {
             // SAFETY: the JoinHandle and optional UI event remain live for
@@ -508,8 +707,14 @@ impl LocalCoreWindow {
             if observed == WAIT_OBJECT_0 {
                 return Ok(());
             }
-            if count == 2 && observed == WAIT_OBJECT_0 + 1 {
+            if setup_index.is_some_and(|index| observed == WAIT_OBJECT_0 + index) {
                 first_run::show_button(self)?;
+                continue;
+            }
+            if let Some(home) = &home
+                && home_index.is_some_and(|index| observed == WAIT_OBJECT_0 + index)
+            {
+                home.dispatch(self)?;
                 continue;
             }
             if observed != WAIT_OBJECT_0 + count {
@@ -524,8 +729,13 @@ impl LocalCoreWindow {
                 if message.message == WM_QUIT || !is_open(self.window) {
                     return Ok(());
                 }
-                if message.hwnd == self.window || first_run::button_message(message.hwnd) {
-                    if first_run::route_keyboard(self.window, &mut message) {
+                if message.hwnd == self.window
+                    || first_run::button_message(message.hwnd)
+                    || home_intent::button_message(message.hwnd)
+                {
+                    if first_run::route_keyboard(self.window, &mut message)
+                        || home_intent::route_keyboard(self.window, &mut message)
+                    {
                         continue;
                     }
                     // SAFETY: initialized queued message for our own window or child.
@@ -537,6 +747,9 @@ impl LocalCoreWindow {
             }
             if setup.is_some() {
                 first_run::deliver_if_requested(self)?;
+            }
+            if home.is_some() {
+                home_intent::deliver_if_requested(self);
             }
         }
         Ok(())
@@ -551,6 +764,7 @@ impl Drop for LocalCoreWindow {
             let _ = unsafe { DestroyWindow(self.window) };
         }
         first_run::reset_button();
+        home_intent::reset_button();
         WINDOW.with(|state| state.set(WindowState::Empty));
     }
 }
@@ -603,8 +817,12 @@ unsafe extern "system" fn window_proc(
         // SAFETY: enqueue quit only in this dedicated native window thread.
         unsafe { PostQuitMessage(0) };
     }
-    if message == WM_COMMAND && is_open(window) && first_run::observe_command(wparam, lparam) {
-        return 0;
+    if message == WM_COMMAND && is_open(window) {
+        let requested = first_run::observe_command(wparam, lparam)
+            || home_intent::observe_command(wparam, lparam);
+        if requested {
+            return 0;
+        }
     }
     if message == WM_ACTIVATE && is_open(window) && (wparam & 0xffff) != WA_INACTIVE as usize {
         // SAFETY: a fixed wake is not an admission; it is followed by the real

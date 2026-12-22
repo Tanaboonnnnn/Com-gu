@@ -18,10 +18,12 @@ pub use reopen::{
     AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
     reopen_internal_profile,
 };
+pub use reopen::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, read_existing_local_defaults,
-    run_own_local_core_activation, run_own_local_core_start_or_setup,
+    HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
+    LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
+    run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
 pub use setup_state::{CommittedFreshLocalDefaults, FreshLocalDefaultsError};
 

@@ -6,9 +6,11 @@ mod placement;
 
 pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 pub use local_activation::{
-    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, run_own_local_core_activation,
-    run_own_local_core_start_or_setup,
+    HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
+    LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation,
+    run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
+pub use placement::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 
 use self::{local_activation::require_current_console, placement::HeldProgramPlacement};
 use super::{
@@ -29,7 +31,7 @@ use crate::{
         verify_local_ntfs,
     },
 };
-use std::fs::File;
+use std::{fs::File, sync::Arc};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
 /// A genuine installed-v5 local existing-start scope, approved before any read.
@@ -86,7 +88,7 @@ pub enum ExistingLocalDefaultsError {
 pub fn read_existing_local_defaults(
     approval: ApprovedInstalledV5DefaultsRead,
 ) -> Result<HeldExistingLocalDefaults, ExistingLocalDefaultsError> {
-    match probe_own_local_defaults(approval, MissingRootUse::ReportMissing)? {
+    match probe_own_local_defaults(&Arc::new(approval), MissingRootUse::ReportMissing)? {
         OwnLocalDefaultsProbe::Existing(defaults) => Ok(defaults),
         OwnLocalDefaultsProbe::RootAbsent(_) => Err(ExistingLocalDefaultsError::Profile(
             ReopenInternalError::Missing,
@@ -107,7 +109,7 @@ enum MissingRootUse {
 // A positive missing-first-child observation, not consent or a create right.
 // The live read-only state parent and actual program placement stay retained.
 struct AbsentOwnProfile {
-    approval: ApprovedInstalledV5DefaultsRead,
+    approval: Arc<ApprovedInstalledV5DefaultsRead>,
     anchor: RetainedProfileAnchor,
 }
 
@@ -142,7 +144,7 @@ impl AbsentOwnProfile {
 }
 
 fn probe_own_local_defaults(
-    approval: ApprovedInstalledV5DefaultsRead,
+    approval: &Arc<ApprovedInstalledV5DefaultsRead>,
     missing_root: MissingRootUse,
 ) -> Result<OwnLocalDefaultsProbe, ExistingLocalDefaultsError> {
     use ExistingLocalDefaultsError::{Admission, DefaultsMissing, DefaultsUnverified, Profile};
@@ -169,7 +171,10 @@ fn probe_own_local_defaults(
                 return Err(Admission(FirstRunRefusal::Unsafe));
             }
             return Ok(OwnLocalDefaultsProbe::RootAbsent(Box::new(
-                AbsentOwnProfile { approval, anchor },
+                AbsentOwnProfile {
+                    approval: Arc::clone(approval),
+                    anchor,
+                },
             )));
         }
     };

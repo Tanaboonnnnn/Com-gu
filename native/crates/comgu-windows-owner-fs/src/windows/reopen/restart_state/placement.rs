@@ -1,13 +1,15 @@
 //! Ordinary retained installation placement, not executable or peer attestation.
 
+use super::local_activation::require_current_console;
 use crate::{
     FirstRunRefusal::{self, Unavailable, Unsafe},
     policy::{Identity, Role},
     windows::{
         RetainedProfileAnchor, SecurityAllocation, empty_receipt,
-        foreground_evidence::Subject,
+        foreground_evidence::{Subject, folder, subject, verify_local_child_subject},
         fresh_setup::{
-            LocalVolumeName, held_existing_read_anchor, refuse_observed_offline, same_subject,
+            LocalVolumeName, held_existing_read_anchor, is_guid_volume_root, local_parts,
+            query_local_volume, refuse_observed_offline, same_subject,
         },
         observe, queried, verify_local_ntfs, widen,
     },
@@ -15,7 +17,7 @@ use crate::{
 use std::{
     fs::File,
     mem::{size_of, size_of_val},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     slice,
 };
@@ -29,7 +31,7 @@ use windows_sys::Wdk::{
 use windows_sys::Win32::{
     Foundation::{
         ERROR_SUCCESS, GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-        OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, STATUS_SUCCESS, UNICODE_STRING,
+        OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, STATUS_SUCCESS, UNICODE_STRING, WAIT_TIMEOUT,
     },
     Security::{
         Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
@@ -38,9 +40,14 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_ID_INFO,
         FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK,
-        GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_NT,
+        GetFileType, GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID,
+        VOLUME_NAME_NT,
     },
-    System::Threading::{GetCurrentProcess, PROCESS_NAME_NATIVE, QueryFullProcessImageNameW},
+    System::Threading::{
+        GetCurrentProcess, GetProcessId, PROCESS_NAME_NATIVE, QueryFullProcessImageNameW,
+        WaitForSingleObject,
+    },
+    UI::Shell::FOLDERID_LocalAppData,
 };
 
 const FILE_OPENED: usize = 1;
@@ -60,6 +67,17 @@ impl HeldProgramPlacement {
         local: &[u16],
         volume: &LocalVolumeName,
     ) -> Result<Self, FirstRunRefusal> {
+        let installed = Self::qualify_program_files(owner, local, volume)?;
+        installed.revalidate()?;
+        same_subject(owner)?;
+        Ok(installed)
+    }
+
+    fn qualify_program_files(
+        owner: &Subject,
+        local: &[u16],
+        volume: &LocalVolumeName,
+    ) -> Result<Self, FirstRunRefusal> {
         same_subject(owner)?;
         let account = owner.copy_account().map_err(|_| Unsafe)?;
         let parent = held_existing_read_anchor(local, volume, account)?;
@@ -70,7 +88,7 @@ impl HeldProgramPlacement {
         if !directory_id.is_distinct_child_of(parent.information) {
             return Err(Unsafe);
         }
-        let program = open_program_child(&directory, Child::Program)?;
+        let program = open_program_child(&directory, Child::Core)?;
         let program_id = observe_program(&program)?;
         if !program_id.is_distinct_child_of(directory_id) || program_id == parent.information {
             return Err(Unsafe);
@@ -82,9 +100,68 @@ impl HeldProgramPlacement {
             directory_id,
             parent,
         };
-        held.revalidate()?;
         same_subject(owner)?;
         Ok(held)
+    }
+
+    /// Prepare the one fixed sibling under the exact held installed Core.
+    /// The caller must still hold the actual local owner role and have a
+    /// separate authorized product pairing action. This performs no launch.
+    pub(super) fn hold_home_sibling<'scope>(
+        &'scope self,
+        owner: &'scope Subject,
+    ) -> Result<HeldHomeSibling<'scope>, FirstRunRefusal> {
+        self.revalidate_owner(owner)?;
+        let (program, program_id) = self.hold_home_leaf()?;
+        let application = home_application_name(&self.directory, &program)?;
+        let held = HeldHomeSibling {
+            core: self,
+            owner,
+            program,
+            program_id,
+            application,
+        };
+        held.checked_application_name()?;
+        Ok(held)
+    }
+
+    fn hold_home_leaf(&self) -> Result<(File, Identity), FirstRunRefusal> {
+        let program = open_program_child(&self.directory, Child::Home)?;
+        let program_id = observe_program(&program)?;
+        self.check_home_id(program_id)?;
+        verify_ordinary_owner(&program, self.parent.account.checked_bytes()?)?;
+        Ok((program, program_id))
+    }
+
+    fn revalidate_home_file(&self, program: &File, id: Identity) -> Result<(), FirstRunRefusal> {
+        let current = observe_program(program)?;
+        self.check_home_id(current)?;
+        if current != id {
+            return Err(Unsafe);
+        }
+        verify_ordinary_owner(program, self.parent.account.checked_bytes()?)
+    }
+
+    fn revalidate_owner(&self, owner: &Subject) -> Result<(), FirstRunRefusal> {
+        require_current_console(owner)?;
+        same_subject(owner)?;
+        let account = owner.copy_account().map_err(|_| Unsafe)?;
+        if account.checked_bytes()? != self.parent.account.checked_bytes()? {
+            return Err(Unsafe);
+        }
+        self.revalidate()?;
+        same_subject(owner)?;
+        require_current_console(owner)
+    }
+
+    fn check_home_id(&self, observed: Identity) -> Result<(), FirstRunRefusal> {
+        if !observed.is_distinct_child_of(self.directory_id)
+            || observed == self.parent.information
+            || observed == self.program_id
+        {
+            return Err(Unsafe);
+        }
+        Ok(())
     }
 
     pub(super) fn matches_parent(&self, other: &RetainedProfileAnchor) -> bool {
@@ -92,6 +169,13 @@ impl HeldProgramPlacement {
     }
 
     pub(super) fn revalidate(&self) -> Result<(), FirstRunRefusal> {
+        self.revalidate_files()?;
+        // SAFETY: the pseudo-handle identifies only this running process.
+        let current = unsafe { GetCurrentProcess() };
+        corroborate_image_name(current, &self.program)
+    }
+
+    fn revalidate_files(&self) -> Result<(), FirstRunRefusal> {
         refuse_observed_offline(&self.parent.directory)?;
         refuse_observed_offline(&self.directory)?;
         verify_local_ntfs(&self.parent.directory)?;
@@ -105,40 +189,215 @@ impl HeldProgramPlacement {
         {
             return Err(Unsafe);
         }
-        // The current-process API supplies a *name only*. It is never opened
-        // or accepted as an image-file object/authorization. Exact equality
-        // only corroborates placement under the already opened fixed role.
-        let mut observed = [0u16; MAX_NT_UNITS];
-        let mut expected = [0u16; MAX_NT_UNITS];
-        let mut read = observed.len() as u32;
-        // SAFETY: current process pseudo-handle; both output pointers are live.
-        if unsafe {
-            QueryFullProcessImageNameW(
-                GetCurrentProcess(),
-                PROCESS_NAME_NATIVE,
-                observed.as_mut_ptr(),
-                &mut read,
-            )
-        } == 0
-        {
-            return Err(Unavailable);
-        }
-        // SAFETY: the ordinary program handle and bounded name buffer are live.
-        let qualified = unsafe {
-            GetFinalPathNameByHandleW(
-                self.program.as_raw_handle(),
-                expected.as_mut_ptr(),
-                expected.len() as u32,
-                VOLUME_NAME_NT,
-            )
-        };
-        let observed = bounded_complete_name(&observed, read)?;
-        let qualified = bounded_complete_name(&expected, qualified)?;
-        if observed != qualified {
-            return Err(Unsafe);
-        }
         Ok(())
     }
+}
+
+/// Fixed product Home leaf under the already observed ordinary install root.
+/// Both executable handles and directory/ancestor evidence stay retained.
+/// This is launch-target placement only, never a process or IPC peer grant.
+pub(super) struct HeldHomeSibling<'scope> {
+    core: &'scope HeldProgramPlacement,
+    owner: &'scope Subject,
+    program: File,
+    program_id: Identity,
+    application: Box<[u16]>,
+}
+
+impl HeldHomeSibling<'_> {
+    /// Borrow the exact NUL-terminated app target while this retained proof
+    /// lives. A caller must use it only for the fixed application-name slot
+    /// of the planned native launcher, with separate qualified child receipt.
+    pub(super) fn checked_application_name(&self) -> Result<&[u16], FirstRunRefusal> {
+        self.core.revalidate_owner(self.owner)?;
+        self.core
+            .revalidate_home_file(&self.program, self.program_id)?;
+        let application = home_application_name(&self.core.directory, &self.program)?;
+        if application != self.application {
+            return Err(Unsafe);
+        }
+        same_subject(self.owner)?;
+        require_current_console(self.owner)?;
+        Ok(&self.application)
+    }
+
+    // The pending launcher supplies its actual ProcessInformation handle,
+    // still suspended. A PID or the displayed process name cannot issue this.
+    pub(super) fn check_returned_home(
+        &self,
+        process: BorrowedHandle<'_>,
+        returned_pid: u32,
+    ) -> Result<(), FirstRunRefusal> {
+        self.checked_application_name()?;
+        check_live_process(process, returned_pid)?;
+        verify_local_child_subject(self.owner, process).map_err(|_| Unsafe)?;
+        corroborate_image_name(process.as_raw_handle(), &self.program)?;
+        self.checked_application_name()?;
+        check_live_process(process, returned_pid)
+    }
+
+    pub(super) fn into_held_image(self) -> File {
+        self.program
+    }
+}
+
+/// Retained placement of this ordinary local Home and its candidate live Core.
+/// No process creation, profile data, lease or authenticated transport is
+/// implied. The read caller must verify its connected kernel endpoints.
+pub struct HeldLocalHomeCorePeer<'core> {
+    core: BorrowedHandle<'core>,
+    core_pid: u32,
+    home_owner: Subject,
+    local: Box<[u16]>,
+    volume: LocalVolumeName,
+    installation: HeldProgramPlacement,
+    home: File,
+    home_id: Identity,
+}
+
+/// Confirm the actual current Home and supplied live process placements for
+/// a separate inbound status check. Never discover or open a peer from a PID.
+pub fn qualify_local_home_core_peer(
+    core: BorrowedHandle<'_>,
+) -> Result<HeldLocalHomeCorePeer<'_>, FirstRunRefusal> {
+    let home_owner = subject().map_err(|_| Unsafe)?;
+    require_current_console(&home_owner)?;
+    let local = folder(&FOLDERID_LocalAppData).map_err(|_| Unavailable)?;
+    let (drive, _) = local_parts(&local)?;
+    let volume = query_local_volume(drive)?;
+    // SAFETY: independently qualify the already retained candidate handle.
+    let core_pid = unsafe { GetProcessId(core.as_raw_handle()) };
+    check_live_process(core, core_pid)?;
+    // Read only the already qualified ordinary v5 install directory and
+    // fixed program metadata. No settings/profile directory or vault.
+    let installation = HeldProgramPlacement::qualify_program_files(&home_owner, &local, &volume)?;
+    let (home, home_id) = installation.hold_home_leaf()?;
+    let held = HeldLocalHomeCorePeer {
+        core,
+        core_pid,
+        home_owner,
+        local,
+        volume,
+        installation,
+        home,
+        home_id,
+    };
+    held.revalidate()?;
+    Ok(held)
+}
+
+impl HeldLocalHomeCorePeer<'_> {
+    pub fn revalidate(&self) -> Result<(), FirstRunRefusal> {
+        require_current_console(&self.home_owner)?;
+        same_subject(&self.home_owner)?;
+        let current = folder(&FOLDERID_LocalAppData).map_err(|_| Unavailable)?;
+        if current != self.local {
+            return Err(Unsafe);
+        }
+        let (drive, _) = local_parts(&current)?;
+        if query_local_volume(drive)? != self.volume {
+            return Err(Unsafe);
+        }
+        check_live_process(self.core, self.core_pid)?;
+        self.installation.revalidate_files()?;
+        self.installation
+            .revalidate_home_file(&self.home, self.home_id)?;
+        // SAFETY: the pseudo-handle denotes this caller, never the candidate.
+        let this = unsafe { GetCurrentProcess() };
+        corroborate_image_name(this, &self.home)?;
+        verify_local_child_subject(&self.home_owner, self.core).map_err(|_| Unsafe)?;
+        corroborate_image_name(self.core.as_raw_handle(), &self.installation.program)?;
+        same_subject(&self.home_owner)?;
+        require_current_console(&self.home_owner)?;
+        check_live_process(self.core, self.core_pid)
+    }
+}
+
+fn check_live_process(
+    process: BorrowedHandle<'_>,
+    returned_pid: u32,
+) -> Result<(), FirstRunRefusal> {
+    // SAFETY: only this retained kernel object is queried, without waiting.
+    let observed = unsafe { GetProcessId(process.as_raw_handle()) };
+    let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+    if returned_pid == 0 || observed != returned_pid || wait != WAIT_TIMEOUT {
+        return Err(Unsafe);
+    }
+    Ok(())
+}
+
+fn home_application_name(directory: &File, home: &File) -> Result<Box<[u16]>, FirstRunRefusal> {
+    let directory = final_guid_name(directory)?;
+    let install_leaf = widen(b"\\ComGu5NativeProgram");
+    let desktop_leaf = widen(b"\\ComGu5Desktop.exe");
+    let root_end = directory
+        .iter()
+        .position(|unit| *unit == u16::from(b'}'))
+        .and_then(|offset| offset.checked_add(2))
+        .ok_or(Unsafe)?;
+    let root = directory.get(..root_end).ok_or(Unsafe)?;
+    if !is_guid_volume_root(root) || !directory.ends_with(&install_leaf) {
+        return Err(Unsafe);
+    }
+    let mut actual = final_guid_name(home)?;
+    if actual.strip_prefix(directory.as_slice()) != Some(desktop_leaf.as_slice()) {
+        return Err(Unsafe);
+    }
+    actual.push(0);
+    Ok(actual.into_boxed_slice())
+}
+
+fn final_guid_name(file: &File) -> Result<Vec<u16>, FirstRunRefusal> {
+    let mut units = [0u16; MAX_NT_UNITS];
+    // SAFETY: the retained file handle and fixed output buffer are live.
+    // The returned name comes only from this handle, never a DOS alias.
+    let read = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            units.as_mut_ptr(),
+            units.len() as u32,
+            VOLUME_NAME_GUID,
+        )
+    };
+    Ok(bounded_complete_name(&units, read)?.to_vec())
+}
+
+// Windows reports a process image name, not an image-file handle. Only
+// corroborate this name against a separately retained exact installed leaf.
+fn corroborate_image_name(
+    process: windows_sys::Win32::Foundation::HANDLE,
+    program: &File,
+) -> Result<(), FirstRunRefusal> {
+    let mut observed = [0u16; MAX_NT_UNITS];
+    let mut expected = [0u16; MAX_NT_UNITS];
+    let mut read = observed.len() as u32;
+    // SAFETY: the caller keeps its process object live; the caller-owned buffer is fixed.
+    if unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_NATIVE,
+            observed.as_mut_ptr(),
+            &mut read,
+        )
+    } == 0
+    {
+        return Err(Unavailable);
+    }
+    // SAFETY: the ordinary program handle and bounded name buffer are live.
+    let qualified = unsafe {
+        GetFinalPathNameByHandleW(
+            program.as_raw_handle(),
+            expected.as_mut_ptr(),
+            expected.len() as u32,
+            VOLUME_NAME_NT,
+        )
+    };
+    let observed = bounded_complete_name(&observed, read)?;
+    let qualified = bounded_complete_name(&expected, qualified)?;
+    if observed != qualified {
+        return Err(Unsafe);
+    }
+    Ok(())
 }
 
 fn bounded_complete_name(input: &[u16], used: u32) -> Result<&[u16], FirstRunRefusal> {
@@ -234,21 +493,20 @@ fn verify_ordinary_owner(file: &File, account: &[u8]) -> Result<(), FirstRunRefu
 
 enum Child {
     Directory,
-    Program,
+    Core,
+    Home,
 }
 
 fn open_program_child(parent: &File, child: Child) -> Result<File, FirstRunRefusal> {
     let mut directory = widen(b"ComGu5NativeProgram");
-    let mut program = widen(b"ComGu5Core.exe");
+    let mut core = widen(b"ComGu5Core.exe");
+    let mut home = widen(b"ComGu5Desktop.exe");
     let (name, rights, options): (&mut [u16], _, _) = match child {
         // Never combine FILE_DIRECTORY_FILE with FILE_OPEN_NO_RECALL. The
         // target type is subsequently checked before use as a directory.
         Child::Directory => (&mut directory, FILE_TRAVERSE, FILE_OPEN_NO_RECALL),
-        Child::Program => (
-            &mut program,
-            0,
-            FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL,
-        ),
+        Child::Core => (&mut core, 0, FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL),
+        Child::Home => (&mut home, 0, FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL),
     };
     let length = size_of_val(name) as u16;
     let counted = UNICODE_STRING {

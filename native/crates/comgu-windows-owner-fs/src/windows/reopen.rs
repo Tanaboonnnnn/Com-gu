@@ -4,9 +4,11 @@ mod restart_state;
 pub(super) use restart_state::InstalledFreshOrigin;
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, read_existing_local_defaults,
-    run_own_local_core_activation, run_own_local_core_start_or_setup,
+    HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
+    LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
+    run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
+pub use restart_state::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 
 use super::{
     AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,

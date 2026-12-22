@@ -14,10 +14,13 @@ mod policy;
 mod windows;
 
 #[cfg(windows)]
+pub use windows::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
+#[cfg(windows)]
 pub use windows::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, read_existing_local_defaults,
-    run_own_local_core_activation, run_own_local_core_start_or_setup,
+    HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
+    LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
+    run_own_local_core_start_or_setup, run_own_local_core_with_home,
 };
 
 #[cfg(windows)]

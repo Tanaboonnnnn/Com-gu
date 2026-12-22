@@ -4,6 +4,10 @@
 #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
+#[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
+mod home_bootstrap;
+#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
+mod home_status_reply;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
 #[allow(unsafe_code)] // reuse the existing Win32 WebView cache checks
@@ -15,8 +19,11 @@ fn main() -> std::process::ExitCode {
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
+    let Ok(status) = home_bootstrap::initial_status() else {
+        return ExitCode::FAILURE;
+    };
     let result = tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let base = app
                 .path()
                 .cache_dir()
@@ -28,7 +35,7 @@ fn main() -> std::process::ExitCode {
             }
 
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
-                .title("ComGu 5")
+                .title(status.title())
                 .use_https_scheme(true)
                 // Do not override managed WebView2 settings.
                 .additional_browser_args("")

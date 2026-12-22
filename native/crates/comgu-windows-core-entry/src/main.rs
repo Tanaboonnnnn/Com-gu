@@ -5,13 +5,16 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 fn main() -> ExitCode {
     use comgu_profile::ProfileLease;
-    use comgu_runtime_owner::{MailboxCapacity, StatusHost};
-    use comgu_windows_owner_fs::{LocalCoreDefaults, run_own_local_core_start_or_setup};
+    use comgu_runtime_owner::{LeaseState, MailboxCapacity, StatusHost, StorageState};
+    use comgu_windows_owner_fs::{
+        HomeCoreObservation, LocalCoreDefaults, run_own_local_core_with_home,
+    };
+    use std::time::Duration;
 
     let Ok(capacity) = MailboxCapacity::new(8) else {
         return ExitCode::FAILURE;
     };
-    run_own_local_core_start_or_setup(move |defaults, stop| {
+    run_own_local_core_with_home(move |defaults, stop, home| {
         let lease = match defaults {
             LocalCoreDefaults::Existing(defaults) => {
                 ProfileLease::from_windows_existing_local_defaults(defaults)
@@ -23,10 +26,20 @@ fn main() -> ExitCode {
         let Ok(host) = StatusHost::start(lease, capacity) else {
             return ExitCode::FAILURE;
         };
-        // This closure runs on the same private background owner thread that
-        // verified or committed the record. No listener, bearer or Ready claim.
+        // Observe actual bounded status after the one interactive request;
+        // keep the same runtime lease through the independent close/join.
+        let attempt = home.accept_once(|| {
+            let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
+            match (health.lease, health.storage) {
+                (LeaseState::Held, StorageState::NotOpened) => {
+                    Some(HomeCoreObservation::LeaseHeldStorageNotOpened)
+                }
+            }
+        });
         stop.wait();
-        if host.shutdown().is_err() {
+        let shutdown_finished = host.shutdown().is_ok();
+        let handoff_finished = attempt.finish_after_close();
+        if !shutdown_finished || !handoff_finished {
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS

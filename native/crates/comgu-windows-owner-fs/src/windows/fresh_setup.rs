@@ -535,7 +535,7 @@ fn volume_root(
     Ok((file, actual[..length].into()))
 }
 
-fn is_guid_volume_root(path: &[u16]) -> bool {
+pub(super) fn is_guid_volume_root(path: &[u16]) -> bool {
     let prefix = widen(b"\\\\?\\Volume{");
     let suffix = widen(b"}\\");
     path.strip_prefix(prefix.as_slice())
