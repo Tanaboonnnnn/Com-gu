@@ -111,6 +111,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_ubuntu_home_private_closure_only:
+        description: Under signed-record mode, verify the complete Noble base Home plan without package payloads
+        required: false
+        default: false
+        type: boolean
       v5_ubuntu_home_reviewed_sha:
         description: Exact reviewed development revision for Linux Home link only
         required: false
@@ -126,7 +131,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -801,7 +806,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: ${{ inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
+    name: ${{ inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -810,6 +815,7 @@ jobs:
           github.run_attempt == '1' && github.workflow_sha == github.sha &&
           inputs.v5_ubuntu_home_link &&
           (!inputs.v5_ubuntu_home_signed_record_only || inputs.v5_ubuntu_home_binding_only) &&
+          (!inputs.v5_ubuntu_home_private_closure_only || (inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only)) &&
           inputs.v5_ubuntu_home_reviewed_sha == github.sha &&
           !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
@@ -967,7 +973,7 @@ jobs:
               raise SystemExit(77) from None
           APT_BINDING_REVIEWED
       - name: Read one authenticated Noble base package record
-        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only }}
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1303,6 +1309,332 @@ jobs:
               print("NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::STOCK_API_OR_LOCAL_INPUT")
               raise SystemExit(77) from None
           APT_SIGNED_RECORD_REVIEWED
+      - name: Authenticate and freeze Noble base main and universe metadata; no package payload
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        id: noble_closure_inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S - <<'APT_CLOSURE_INPUTS_REVIEWED'
+          """Freeze only signed Noble base main+universe metadata, before project checkout."""
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+
+
+          class Refused(Exception):
+              pass
+
+
+          HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
+          KEY_SHA = "2a3cc57ab6b47626b496a101c29af6dfe54d54d03d613f2326b9f2a30a15c39b"
+          SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+          KEY = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+          mQINBFufwdoBEADv/Gxytx/LcSXYuM0MwKojbBye81s0G1nEx+lz6VAUpIUZnbkq
+          dXBHC+dwrGS/CeeLuAjPRLU8AoxE/jjvZVp8xFGEWHYdklqXGZ/gJfP5d3fIUBtZ
+          HZEJl8B8m9pMHf/AQQdsC+YzizSG5t5Mhnotw044LXtdEEkx2t6Jz0OGrh+5Ioxq
+          X7pZiq6Cv19BohaUioKMdp7ES6RYfN7ol6HSLFlrMXtVfh/ijpN9j3ZhVGVeRC8k
+          KHQsJ5PkIbmvxBiUh7SJmfZUx0IQhNMaDHXfdZAGNtnhzzNReb1FqNLSVkrS/Pns
+          AQzMhG1BDm2VOSF64jebKXffFqM5LXRQTeqTLsjUbbrqR6s/GCO8UF7jfUj6I7ta
+          LygmsHO/JD4jpKRC0gbpUBfaiJyLvuepx3kWoqL3sN0LhlMI80+fA7GTvoOx4tpq
+          VlzlE6TajYu+jfW3QpOFS5ewEMdL26hzxsZg/geZvTbArcP+OsJKRmhv4kNo6Ayd
+          yHQ/3ZV/f3X9mT3/SPLbJaumkgp3Yzd6t5PeBu+ZQk/mN5WNNuaihNEV7llb1Zhv
+          Y0Fxu9BVd/BNl0rzuxp3rIinB2TX2SCg7wE5xXkwXuQ/2eTDE0v0HlGntkuZjGow
+          DZkxHZQSxZVOzdZCRVaX/WEFLpKa2AQpw5RJrQ4oZ/OfifXyJzP27o03wQARAQAB
+          tEJVYnVudHUgQXJjaGl2ZSBBdXRvbWF0aWMgU2lnbmluZyBLZXkgKDIwMTgpIDxm
+          dHBtYXN0ZXJAdWJ1bnR1LmNvbT6JAjgEEwEKACIFAlufwdoCGwMGCwkIBwMCBhUI
+          AgkKCwQWAgMBAh4BAheAAAoJEIcZINGZG8k8LHMQAKS2cnxz/5WaoCOWArf5g6UH
+          beOCgc5DBm0hCuFDZWWv427aGei3CPuLw0DGLCXZdyc5dqE8mvjMlOmmAKKlj1uG
+          g3TYCbQWjWPeMnBPZbkFgkZoXJ7/6CB7bWRht1sHzpt1LTZ+SYDwOwJ68QRp7DRa
+          Zl9Y6QiUbeuhq2DUcTofVbBxbhrckN4ZteLvm+/nG9m/ciopc66LwRdkxqfJ32Cy
+          q+1TS5VaIJDG7DWziG+Kbu6qCDM4QNlg3LH7p14CrRxAbc4lvohRgsV4eQqsIcdF
+          kuVY5HPPj2K8TqpY6STe8Gh0aprG1RV8ZKay3KSMpnyV1fAKn4fM9byiLzQAovC0
+          LZ9MMMsrAS/45AvC3IEKSShjLFn1X1dRCiO6/7jmZEoZtAp53hkf8SMBsi78hVNr
+          BumZwfIdBA1v22+LY4xQK8q4XCoRcA9G+pvzU9YVW7cRnDZZGl0uwOw7z9PkQBF5
+          KFKjWDz4fCk+K6+YtGpovGKekGBb8I7EA6UpvPgqA/QdI0t1IBP0N06RQcs1fUaA
+          QEtz6DGy5zkRhR4pGSZn+dFET7PdAjEK84y7BdY4t+U1jcSIvBj0F2B7LwRL7xGp
+          SpIKi/ekAXLs117bvFHaCvmUYN7JVp1GMmVFxhIdx6CFm3fxG8QjNb5tere/YqK+
+          uOgcXny1UlwtCUzlrSaP
+          =9AdM
+          -----END PGP PUBLIC KEY BLOCK-----
+          """
+          INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_(main|universe)_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          def protected(path):
+              real = path.resolve(strict=True)
+              need(path.lstat().st_uid == 0 and all(item.lstat().st_uid == 0 and
+                   not item.lstat().st_mode & 0o022 for item in (*path.parents, real, *real.parents))
+                   and stat.S_ISREG(real.lstat().st_mode), "STOCK_PATH")
+              return real
+
+
+          def sealed(path, cap):
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                  st = os.fstat(file.fileno())
+                  need(stat.S_ISREG(st.st_mode) and 0 <= st.st_size <= cap, "METADATA_FILE_PROFILE")
+                  hasher = hashlib.sha256()
+                  count = 0
+                  while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
+                      count += len(chunk)
+                      need(count <= cap, "METADATA_FILE_BOUND")
+                      hasher.update(chunk)
+                  need(count == st.st_size, "METADATA_FILE_DRIFT")
+                  digest = hasher.hexdigest()
+                  after = os.fstat(file.fileno())
+              identity = lambda item: (item.st_dev, item.st_ino, item.st_mode, item.st_size,
+                                       item.st_uid, item.st_mtime_ns, item.st_ctime_ns)
+              need(identity(st) == identity(after) == identity(path.lstat()), "METADATA_FILE_DRIFT")
+              return digest, identity(st)
+
+
+          def output(args, reason):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL) as process:
+                  data = process.stdout.read(128 * 1024 + 1)
+                  if len(data) > 128 * 1024:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=5) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def prepare(root):
+              for leaf in ("empty", "lists", "archives", "log"):
+                  (root / leaf).mkdir(mode=0o700)
+              for leaf in ("empty.conf", "status", "extended_states"):
+                  (root / leaf).touch(exist_ok=False)
+              key = root / "archive-2018.asc"
+              need(hashlib.sha256(KEY).hexdigest() == KEY_SHA, "ARCHIVE_PUBLIC_KEY")
+              key.write_bytes(KEY)
+              key.chmod(0o400)
+              sources = root / "official.sources"
+              sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\n"
+                                 "Components: main universe\nArchitectures: amd64\n"
+                                 f"Signed-By: {key} {SIGNER}\n", encoding="ascii")
+              config = root / "apt.conf"
+              config.write_text(f"""
+          #clear AptCli::Hooks;
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{sources}";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::State::status "{root}/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          APT::Architecture "amd64";
+          APT::Architectures {{ "amd64"; }};
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Install-Recommends "false";
+          APT::Install-Suggests "false";
+          """, encoding="ascii")
+              return config, sources, key
+
+
+          def overlay_identity(root):
+              # This leaf controls all five APT overlay namespaces. No overlay entries are admitted.
+              def root_id(st):
+                  return [st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid]
+
+              def leaf_id(st):
+                  return root_id(st) + [st.st_nlink, st.st_mtime_ns, st.st_ctime_ns]
+
+              def owned(st):
+                  return stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and st.st_uid == os.geteuid()
+
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+              top = root.lstat()
+              need(owned(top), "APT_OVERLAY_ROOT")
+              parent = os.open(root, flags)
+              try:
+                  need(root_id(top) == root_id(os.fstat(parent)), "APT_OVERLAY_ROOT")
+                  leaf = os.stat("empty", dir_fd=parent, follow_symlinks=False)
+                  need(owned(leaf), "APT_OVERLAY_SHAPE")
+                  child = os.open("empty", flags, dir_fd=parent)
+                  try:
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)), "APT_OVERLAY_DRIFT")
+                      with os.scandir(child) as entries:
+                          need(next(entries, None) is None, "APT_OVERLAY_NOT_EMPTY")
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)) ==
+                           leaf_id(os.stat("empty", dir_fd=parent, follow_symlinks=False)) and
+                           root_id(top) == root_id(os.fstat(parent)) == root_id(root.lstat()), "APT_OVERLAY_DRIFT")
+                  finally:
+                      os.close(child)
+              finally:
+                  os.close(parent)
+              return [root_id(top), leaf_id(leaf)]
+
+
+          def index_files(root):
+              where = root / "lists"
+              owner = os.geteuid()
+              listing = where.lstat()
+              need(stat.S_ISDIR(listing.st_mode) and listing.st_uid == owner and
+                   stat.S_IMODE(listing.st_mode) == 0o700, "APT_LIST_ROOT")
+              book = set()
+              files = []
+              directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+              root_fd = os.open(where, directory_flags)
+              try:
+                  opened = os.fstat(root_fd)
+                  need((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode) ==
+                       (listing.st_dev, listing.st_ino, listing.st_uid, listing.st_mode), "APT_LIST_ROOT")
+                  with os.scandir(root_fd) as entries:
+                      for number, entry in enumerate(entries, 1):
+                          need(number <= 6, "BASE_CLOSURE_INDEX_SET")
+                          st = entry.stat(follow_symlinks=False)
+                          mode = stat.S_IMODE(st.st_mode)
+                          item = where / entry.name
+                          need(st.st_uid == owner, "APT_LIST_OWNER")
+                          if entry.name in ("partial", "auxfiles"):
+                              expected = 0o700 if entry.name == "partial" else 0o755
+                              need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
+                              inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
+                              try:
+                                  child = os.fstat(inner_fd)
+                                  need((child.st_dev, child.st_ino, child.st_uid, child.st_mode) ==
+                                       (st.st_dev, st.st_ino, st.st_uid, st.st_mode), "APT_LIST_BOOKKEEPING_DIR")
+                                  with os.scandir(inner_fd) as scratch:
+                                      need(next(scratch, None) is None, "APT_LIST_BOOKKEEPING_NOT_EMPTY")
+                              finally:
+                                  os.close(inner_fd)
+                              book.add(entry.name)
+                          elif entry.name == "lock":
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0 and
+                                   mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              book.add(entry.name)
+                          else:
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not mode & 0o022 and st.st_size > 0 and
+                                   (entry.name == INRELEASE or INDEX.fullmatch(entry.name) is not None), "APT_LIST_FILE")
+                              files.append(item)
+              finally:
+                  os.close(root_fd)
+              components = {INDEX.fullmatch(item.name)[1]: item.name for item in files if item.name != INRELEASE}
+              need(book == {"lock", "partial", "auxfiles"} and len(files) == 3 and
+                   sum(item.name == INRELEASE for item in files) == 1 and set(components) == {"main", "universe"},
+                   "BASE_CLOSURE_INDEX_SET")
+              return tuple(sorted(files)), components
+
+
+          def main():
+              temp = Path("/home/runner/work/_temp")
+              st = temp.lstat()
+              need(os.geteuid() != 0 and os.environ.get("RUNNER_TEMP") == str(temp) and
+                   temp.resolve(strict=True) == temp and stat.S_ISDIR(st.st_mode) and
+                   st.st_uid == os.geteuid() and not st.st_mode & 0o022, "RUNNER_PRIVATE_SCRATCH")
+              for tool in ("/usr/bin/python3.12", "/usr/bin/apt-get", "/usr/bin/apt-config",
+                           "/usr/bin/gpgv", "/usr/lib/apt/methods/https"):
+                  protected(Path(tool))
+              os.umask(0o077)
+              root = temp / "comgu-noble-private-closure"
+              root.mkdir(mode=0o700)
+              cfg, sources, key = prepare(root)
+              os.environ.update(APT_CONFIG=str(cfg), HOME=str(root))
+              settings = (cfg, sources, key, root / "status", root / "empty.conf", root / "extended_states")
+              overlay = overlay_identity(root)
+              pinned = {item.name: sealed(item, 8192) for item in settings}
+              cfg_dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
+              need(HOOK.search(cfg_dump) is None, "APT_UNREVIEWED_HOOKS")
+              need(overlay_identity(root) == overlay and
+                   {item.name: sealed(item, 8192) for item in settings} == pinned, "APT_PRE_UPDATE_FREEZE")
+              output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
+              need(overlay_identity(root) == overlay, "APT_POST_UPDATE_OVERLAY")
+              lists, components = index_files(root)
+              frozen = {item.name: sealed(item, 64 * 1024 * 1024) for item in lists}
+              need(index_files(root) == (lists, components) and
+                   {item.name: sealed(item, 8192) for item in settings} == pinned and
+                   not any((root / "archives").iterdir()) and overlay_identity(root) == overlay, "BASE_CLOSURE_FREEZE")
+              receipt = {"schema": "comgu-noble-base-private-closure-v1", "overlay": overlay,
+                         "lists": frozen, "settings": pinned, "indices": components}
+              with (root / "receipt.json").open("xb") as file:
+                  file.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii"))
+              print("NOBLE_BASE_CLOSURE_INPUTS_SIGNED payload=NOT_RUN")
+
+
+          try:
+              main()
+          except Refused as error:
+              print(f"NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError):
+              print("NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::LOCAL_INPUT")
+              raise SystemExit(77) from None
+          APT_CLOSURE_INPUTS_REVIEWED
+          receipt="$(/usr/bin/sha256sum -- "$RUNNER_TEMP/comgu-noble-private-closure/receipt.json")"
+          receipt="${receipt%% *}"
+          [[ "$receipt" =~ ^[0-9a-f]{64}$ ]]
+          printf 'receipt_sha256=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+      - name: Check out only the reviewed public closure source
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+      - name: Test the pure manifest and resolve one private stock Noble base plan without payload
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        shell: bash
+        env:
+          NOBLE_CLOSURE_RECEIPT_SHA: ${{ steps.noble_closure_inputs.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
+          122fbcb7946622027b1f10ade6061e602c67e49da6691a1d7bf51fb2965e1ef3  apps/desktop-linux-home/sysroot_manifest.py
+          15450f1d2f6878b255fd3932c56fee2ae0c318d99977e18bb2f081d86212c356  apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          f96dbac4025192e9f4be3b1a754cdc51be4df3ea351f8c5be03ba2e03a168a7d  apps/desktop-linux-home/sysroot_closure.py
+          CLOSURE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
       - name: Provision only reviewed signed Ubuntu development dependencies
         if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
