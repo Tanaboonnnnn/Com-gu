@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
@@ -24,6 +26,10 @@ _PACKAGE_CAP = 128 * 1024 * 1024
 _MIN_SCRATCH_FREE = 1024 * 1024 * 1024
 _APT_BANNER = b"apt 2.8.4 (amd64)"
 _APT_DPKG_VERSION = b"2.8.4ubuntu0.1"
+_ERR_FAMILIES = ((b" 404 ", "HTTP_404"), (b" 403 ", "HTTP_403"),
+                 (b"permission denied", "ACCESS"), (b"file size limit exceeded", "FSIZE"),
+                 (b"could not be authenticated", "AUTH"), (b"hash sum mismatch", "HASH"),
+                 (b"temporary failure resolving", "DNS"))
 _NAME = re.compile(r"[a-z0-9][a-z0-9A-Z.+%~_-]{0,251}\.deb")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -230,6 +236,49 @@ def witness_child_cwd(fd, st, protected):
     return link
 
 
+def exit_family(code):
+    if code in (100, 124, 125, 137):
+        return f"EXIT_{code}"
+    return "SIGNAL_XFSZ" if code == -signal.SIGXFSZ else ("OTHER_SIGNAL" if code < 0 else "OTHER_EXIT")
+
+
+def stderr_family(data, overflow):
+    if overflow:
+        return "CAPTURE_LIMIT"
+    lowered = data.lower()
+    found = [family for phrase, family in _ERR_FAMILIES if phrase in lowered]
+    if found:
+        return found[0] if len(found) == 1 else "MULTIPLE"
+    return "UNCLASSIFIED" if data.strip() else "EMPTY"
+
+
+def run_witness(argv, cwd, fd, env):
+    data, overflow = bytearray(), False
+    with subprocess.Popen(argv, cwd=cwd, pass_fds=(fd,), env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
+        pipe = child.stderr.fileno()
+        os.set_blocking(pipe, False)
+        io = select.poll()
+        io.register(pipe, select.POLLIN)
+        while True:
+            active = child.poll() is None
+            if not active:
+                if overflow or not io.poll(0):
+                    break
+            elif not io.poll(200):
+                continue
+            try:
+                block = os.read(pipe, 4096)
+            except BlockingIOError:
+                continue
+            if not block:
+                break
+            room = 8192 - len(data)
+            data.extend(block[:room])
+            overflow |= len(block) > room
+        return child.wait(), stderr_family(data, overflow)
+
+
 def acquire_base_files(root, env, archive, freeze, signed_receipt, protected):
     """Get one frozen Noble base-files data witness, separate from the 425."""
     expected = base_files_expected(archive)
@@ -252,12 +301,12 @@ def acquire_base_files(root, env, archive, freeze, signed_receipt, protected):
         child_cwd = witness_child_cwd(witness_fd, st, protected)
         # Noble stock "download" uses the exact version and binary architecture
         # and puts package data in cwd, without dependency solving or install.
-        result = subprocess.run(
+        code, family = run_witness(
             [timeout, "--kill-after=2s", "30s", prlimit, f"--fsize={archive.size}:{archive.size}",
-             "--", apt, "download", "base-files:amd64=13ubuntu10"],
-            cwd=child_cwd, pass_fds=(witness_fd,), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, check=False)
-        need(result.returncode == 0, "ROOT_WITNESS_STOCK_DOWNLOAD")
+             "--", apt, "download", "base-files:amd64=13ubuntu10"], child_cwd, witness_fd, env)
+        if code:
+            print(f"NOBLE_BASE_FILES_DOWNLOAD_REFUSED {exit_family(code)} {family}", flush=True)
+        need(code == 0, "ROOT_WITNESS_STOCK_DOWNLOAD")
         after = os.fstat(witness_fd)
         need((st.st_dev, st.st_ino, st.st_mode, st.st_uid) ==
              (after.st_dev, after.st_ino, after.st_mode, after.st_uid) and

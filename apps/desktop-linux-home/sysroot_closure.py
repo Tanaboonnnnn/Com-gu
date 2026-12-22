@@ -19,7 +19,7 @@ MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-g
 MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
-ACQUISITION_SHA = "40d385bc8cf107357afcf65a0f3d4e0ca38a6c58c6f98e6ee21d8f2b0f20c363"
+ACQUISITION_SHA = "4b368ad4aa231a5fd4fd6aff7975cbb8f358b8635e0d8a57d4206eba9d951f24"
 LAYOUT_SHA = "c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")

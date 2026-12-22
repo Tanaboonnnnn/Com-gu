@@ -2,13 +2,15 @@
 import hashlib
 import os
 from pathlib import Path
+import signal
 import tempfile
 from types import SimpleNamespace
 import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from sysroot_acquisition import Refused, base_files_expected, verify_archives
+from sysroot_acquisition import (Refused, base_files_expected, verify_archives,
+                                 exit_family, stderr_family)
 
 
 class PrivateArchiveTests(unittest.TestCase):
@@ -108,6 +110,25 @@ class BaseFilesInputTests(unittest.TestCase):
                         self.fixture(sha256="none")):
             with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_PAYLOAD_EXPECTED$"):
                 base_files_expected(fixture)
+
+
+class PureWitnessDiagnosticTests(unittest.TestCase):
+    def test_exit_status_has_a_fixed_output_family(self):
+        self.assertEqual(exit_family(100), "EXIT_100")
+        self.assertEqual(exit_family(-signal.SIGXFSZ), "SIGNAL_XFSZ")
+        self.assertEqual(exit_family(-signal.SIGTERM), "OTHER_SIGNAL")
+        self.assertEqual(exit_family(106), "OTHER_EXIT")
+
+    def test_stderr_bucket_never_contains_input_bytes(self):
+        for raw, overflow, family in [
+            (b"E: 404 Not Found", False, "HTTP_404"),
+            (b"Permission denied", False, "ACCESS"),
+            (b"Permission denied\nTemporary failure resolving", False, "MULTIPLE"),
+            (b"unexpected stdout fixture identity", False, "UNCLASSIFIED"),
+            (b"", False, "EMPTY"),
+            (b"E: 404 Not Found", True, "CAPTURE_LIMIT"),
+        ]:
+            self.assertEqual(stderr_family(raw, overflow), family)
 
 
 if __name__ == "__main__":
