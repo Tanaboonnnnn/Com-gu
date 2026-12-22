@@ -11,7 +11,7 @@ use std::sync::{
 use std::time::Instant;
 use std::{fs, path::PathBuf};
 
-fn temp_profile() -> PathBuf {
+pub(super) fn temp_profile() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     let root = ROOT.get_or_init(|| {

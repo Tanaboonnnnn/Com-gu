@@ -4,13 +4,16 @@
 //!
 //! The supplied profile lease was acquired by a separate trusted selector.
 //! This crate never takes a path or opens storage, a listener, auth metadata,
-//! a command, or other workspace operation. Opt-in local Core discovery
-//! computes only historical catalog/negotiation observations. Status and
-//! catalog observations are not permission or external readiness assertions.
+//! a command, or other workspace operation. Linux can optionally hold the
+//! admitted existing native state directory without opening its contents.
+//! Opt-in Core discovery computes only catalog/negotiation observations.
+//! Neither observation is permission or external readiness.
 
 pub mod core_discovery;
 #[cfg(target_os = "linux")]
 pub mod notified_status;
+#[cfg(target_os = "linux")]
+pub mod prepared_state;
 
 #[cfg(all(test, target_os = "linux"))]
 use comgu_gemini_receipt_rules as receipt;
@@ -184,7 +187,25 @@ impl StatusHost {
     fn start_worker(
         lease: ProfileLease,
         capacity: MailboxCapacity,
+        catalog: Option<WorkerCatalog>,
+        #[cfg(all(test, target_os = "linux"))] fixture: Option<receipt::Registry>,
+    ) -> Result<Self, HostError> {
+        Self::spawn_worker(
+            lease,
+            capacity,
+            catalog,
+            #[cfg(target_os = "linux")]
+            None,
+            #[cfg(all(test, target_os = "linux"))]
+            fixture,
+        )
+    }
+
+    fn spawn_worker(
+        lease: ProfileLease,
+        capacity: MailboxCapacity,
         mut catalog: Option<WorkerCatalog>,
+        #[cfg(target_os = "linux")] preparation: Option<prepared_state::AdmissionSender>,
         #[cfg(all(test, target_os = "linux"))] fixture: Option<receipt::Registry>,
     ) -> Result<Self, HostError> {
         let (sender, receiver) = mpsc::sync_channel::<Request>(capacity.0);
@@ -196,6 +217,13 @@ impl StatusHost {
             .name("comgu-status-owner".into())
             .spawn(move || {
                 let owner = lease;
+                #[cfg(target_os = "linux")]
+                let prepared = prepared_state::prepare_mailbox(&owner, preparation);
+                #[cfg(target_os = "linux")]
+                if matches!(&prepared, prepared_state::MailboxPreparation::Refused) {
+                    drop(prepared);
+                    return owner;
+                }
                 while let Ok(request) = receiver.recv() {
                     match request {
                         Request::Health(reply) => reply.finish(LEASE_ONLY_HEALTH),
@@ -230,6 +258,8 @@ impl StatusHost {
                         }
                     }
                 }
+                #[cfg(target_os = "linux")]
+                drop(prepared);
                 owner
             })
             .map_err(|_| HostError::WorkerUnavailable)?;
