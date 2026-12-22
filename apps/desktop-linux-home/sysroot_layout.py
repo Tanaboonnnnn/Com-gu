@@ -58,14 +58,17 @@ def identity(st):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_uid, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def candidate_location(name, aliases):
+    root, sep, rest = name.partition("/")
+    return aliases[root] + sep + rest if root in aliases else name
+
+
 def projected(name):
     if name in _BASE_ALIASES:
         return True
-    p = name.split("/")
-    if p[0] in _BASE_ALIASES:
-        # Recognize legacy spellings to refuse them, not to materialize a
-        # directory member through a signed symlink.
-        p = [*_BASE_ALIASES[p[0]].split("/"), *p[1:]]
+    # Classification only. Keep the original archive name until assemble()
+    # proves signed alias provenance and physical directories in both views.
+    p = candidate_location(name, _BASE_ALIASES).split("/")
     direct, _, leaf = "/".join(p).rpartition("/")
     if "/".join(p) in _PARENT_ROOTS + _PC_ROOTS:
         return True
@@ -102,7 +105,6 @@ def member_name(raw, directory):
         return None
     parts = name.split("/")
     need(len(parts) <= 24 and all(map(safe_part, parts)), "PROJECTED_MEMBER_NAME")
-    need(parts[0] not in _BASE_ALIASES or len(parts) == 1, "MEMBER_THROUGH_ROOT_ALIAS")
     return name
 
 
@@ -118,8 +120,7 @@ def link_parts(raw):
 def hard_member(raw):
     name = raw.removeprefix("./")
     absolute, parts = link_parts(name)
-    need(not absolute and all(map(safe_part, parts)) and parts[0] not in _BASE_ALIASES,
-         "HARDLINK_MEMBER_NAME")
+    need(not absolute and all(map(safe_part, parts)), "HARDLINK_MEMBER_NAME")
     return name
 
 
@@ -199,7 +200,7 @@ def data_tree_entries(raw, records, package, stop, retained, budget):
                         tag = "link"
                     records.append((name, tag, link, 0, package, b""))
                 else:
-                    exact_parent, _, leaf = name.rpartition("/")
+                    exact_parent, _, leaf = candidate_location(name, _BASE_ALIASES).rpartition("/")
                     read_text = ((exact_parent == f"usr/lib/{_ARCH}" and leaf in _BOUND_SCRIPT) or
                                  (exact_parent in _PC_ROOTS and leaf.endswith(".pc")))
                     if read_text:
@@ -285,20 +286,45 @@ def inspect_selected(archive, admitted, verified, protected):
 
 def assemble(records):
     aliases = {}
-    entries = {}
-    for name, kind, target, size, package, prefix in records:
+    physical = {}
+    for name, kind, data, size, package, prefix in records:
+        raw = (package, name)
+        need(raw not in physical, "PROJECTED_ARCHIVE_DUPLICATE")
+        physical[raw] = (kind, data, size, package, prefix)
         if name in _BASE_ALIASES:
-            need(kind == "link" and package == "base-files" and target == _BASE_ALIASES[name] and
+            # A legacy package's bare root directory is only an archive
+            # declaration for its own descendants; it cannot replace an alias.
+            if kind == "dir" and package != "base-files":
+                continue
+            need(kind == "link" and package == "base-files" and data == _BASE_ALIASES[name] and
                  name not in aliases, "USR_MERGE_ALIAS")
-            aliases[name] = target
+            aliases[name] = data
+    need(aliases == _BASE_ALIASES, "USR_MERGE_ALIAS_MISSING")
+    entries = {}
+    adapted = [0, 0]
+    for (package, name), (kind, target, size, _, prefix) in physical.items():
+        if name in aliases:
             continue
-        need(name.split("/", 1)[0] not in _BASE_ALIASES, "MEMBER_THROUGH_ROOT_ALIAS")
-        prior = entries.get(name)
+        root = name.split("/", 1)[0]
+        if root in aliases:
+            origin = name.rsplit("/", 1)[0]
+            direct_parent = physical.get((package, origin))
+            need(direct_parent is not None and direct_parent[0] == "dir", "USR_MERGE_ARCHIVE_PARENT")
+            # Every original intermediate directory is itself checked by
+            # this loop, terminating at that package's bare root marker.
+            adapted[0 if root == "lib" else 1] += 1
+        resolved = candidate_location(name, aliases)
+        if kind == "hard":
+            original = hard_member(target)
+            regular = physical.get((package, original))
+            need(original == target and regular is not None and regular[0] == "file",
+                 "PROJECTED_HARDLINK_OWNER")
+            target = candidate_location(original, aliases)
+        prior = entries.get(resolved)
         if prior is not None:
             need(kind == prior[0] == "dir", "PROJECTED_COLLISION")
         else:
-            entries[name] = (kind, target, size, package, prefix)
-    need(aliases == _BASE_ALIASES, "USR_MERGE_ALIAS_MISSING")
+            entries[resolved] = (kind, target, size, package, prefix)
     for target in aliases.values():
         need(target in entries and entries[target][0] == "dir", "USR_MERGE_TARGET")
     for path, node in entries.items():
@@ -306,10 +332,9 @@ def assemble(records):
         if sep:
             need(parent in entries and entries[parent][0] == "dir", "PROJECTED_PARENT")
         if node[0] == "hard":
-            # Archive-root member identity, not filesystem/symlink lookup.
-            target = hard_member(node[1])
-            need(target == node[1] and target in entries and entries[target][0] == "file" and
-                 entries[target][3] == node[3], "PROJECTED_HARDLINK_OWNER")
+            target = entries.get(node[1])
+            need(target is not None and target[0] == "file" and target[3] == node[3],
+                 "PROJECTED_HARDLINK_OWNER")
 
     def referent(path, missing="PROJECTED_LINK_TARGET_ABSENT"):
         _, parts = link_parts(path)
@@ -351,7 +376,7 @@ def assemble(records):
     for path, row in entries.items():
         if row[0] in ("link", "hard"):
             referent(path)
-    return aliases, entries, referent
+    return aliases, entries, referent, tuple(adapted)
 
 
 def amd64(prefix, kinds=(1, 3)):
@@ -453,7 +478,13 @@ def audit_layout(root, admitted, verified, protected):
         raise Refused("LAYOUT_STOCK_DATA_READ") from None
     print(f"NOBLE_BASE_DATA_TARS_READ packages=425 raw_tar_bytes={raw_bytes} header_blocks={headers} "
           f"projected_members={len(records)} materialize=NOT_RUN link=NOT_RUN", flush=True)
-    aliases, entries, follow = assemble(records)
+    # Counts describe raw signed layout only, with no package names or member
+    # paths. The graph can still refuse before any readiness result.
+    roots = tuple(sum(path.startswith(root + "/") for path, *_ in records) for root in _BASE_ALIASES)
+    print(f"NOBLE_BASE_ALIAS_INPUT lib_members={roots[0]} lib64_members={roots[1]}", flush=True)
+    aliases, entries, follow, adapted = assemble(records)
+    print(f"NOBLE_BASE_ALIAS_MAPPED lib_members={adapted[0]} lib64_members={adapted[1]} "
+          "materialize=NOT_RUN link=NOT_RUN", flush=True)
     lib = f"usr/lib/{_ARCH}/"
     for name in _NEEDED_ELF + ("libc.so.6",):
         _, file = follow(lib + name, "EXPECTED_NATIVE_ELF_ABSENT")
@@ -473,6 +504,11 @@ def audit_layout(root, admitted, verified, protected):
     for name in _PKG_VARS:
         pkg_config(entries, follow, name)
     stable = [[path, *row[:4]] for path, row in sorted(entries.items())]
-    digest = hashlib.sha256(json.dumps([sorted(aliases.items()), stable],
-                                      separators=(",", ":")).encode("ascii")).hexdigest()
-    return raw_bytes, headers, len(stable), digest
+    digest = hashlib.sha256()
+    for row in (["aliases", sorted(aliases.items())], ["canonical", stable]):
+        digest.update(json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n")
+    for raw, kind, data, size, package, _ in sorted(records, key=lambda row: (row[4], row[0])):
+        mapped = candidate_location(raw, aliases) if raw not in aliases else None
+        origin = ["archive", package, raw, kind, data, size, mapped]
+        digest.update(json.dumps(origin, separators=(",", ":")).encode("ascii") + b"\n")
+    return raw_bytes, headers, len(stable), digest.hexdigest()

@@ -72,7 +72,7 @@ class LayoutTests(unittest.TestCase):
             scan(spool, [])
 
     def test_merge_alias_resolves_selected_library_and_same_owner_hardlink(self):
-        _, nodes, follow = assemble(aliases() + [
+        _, nodes, follow, _ = assemble(aliases() + [
             row(LIB + "libfixture.so.1", "file"),
             row(LIB + "libfixture.so", "link", "libfixture.so.1"),
             row(LIB + "libfixture.a", "hard", LIB + "libfixture.so.1")])
@@ -80,9 +80,40 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(follow("lib/x86_64-linux-gnu/libfixture.so")[0], LIB + "libfixture.so.1")
         self.assertEqual(follow(LIB + "libfixture.a")[0], LIB + "libfixture.so.1")
 
+    def test_legacy_members_require_signed_aliases_and_use_the_physical_parent(self):
+        loader = "ld-linux-x86-64.so.2"
+        legacy = [
+            row("lib", "dir"), row("lib/x86_64-linux-gnu", "dir"),
+            row("lib/x86_64-linux-gnu/" + loader, "file"),
+            row("lib/x86_64-linux-gnu/legacy.a", "hard", "lib/x86_64-linux-gnu/" + loader),
+            row("lib64", "dir"),
+            row("lib64/" + loader, "link", "../lib/x86_64-linux-gnu/" + loader)]
+        roots, nodes, follow, adapted = assemble(legacy + aliases())
+        self.assertEqual(roots, {"lib": "usr/lib", "lib64": "usr/lib64"})
+        self.assertEqual(adapted, (3, 1))
+        self.assertNotIn("lib64/" + loader, nodes)
+        self.assertEqual(follow("lib64/" + loader)[0], LIB + loader)
+        self.assertEqual(follow(LIB + "legacy.a")[0], LIB + loader)
+
+    def test_a_legacy_member_needs_the_own_archive_directory_chain(self):
+        spelling = "lib/x86_64-linux-gnu/libfixture.so"
+        with self.assertRaisesRegex(Refused, "^USR_MERGE_ARCHIVE_PARENT$"):
+            assemble(aliases() + [row("lib", "dir"), row(spelling, "file")])
+
+    def test_same_member_under_legacy_and_canonical_spelling_cannot_overwrite(self):
+        with self.assertRaisesRegex(Refused, "^PROJECTED_COLLISION$"):
+            assemble(aliases() + [row("lib", "dir"), row("lib/x86_64-linux-gnu", "dir"),
+                                  row("lib/x86_64-linux-gnu/libfixture.so", "file"),
+                                  row(LIB + "libfixture.so", "file")])
+
+    def test_alias_does_not_substitute_for_a_hardlink_original_member(self):
+        with self.assertRaisesRegex(Refused, "^PROJECTED_HARDLINK_OWNER$"):
+            assemble(aliases() + [row(LIB + "old-target.so", "file"),
+                                  row(LIB + "witness.a", "hard", "lib/x86_64-linux-gnu/old-target.so")])
+
     def test_symlink_component_is_resolved_before_its_parent_step(self):
         base = "usr/include/"
-        _, _, follow = assemble(aliases() + [
+        _, _, follow, _ = assemble(aliases() + [
             row(base[:-1], "dir"), row(base + "sdk", "dir"), row(base + "sdk/nested", "dir"),
             row(base + "stage", "link", "/usr/include/sdk/nested"),
             row(base + "public.h", "link", "./stage/../public.h"),
@@ -102,7 +133,7 @@ class LayoutTests(unittest.TestCase):
 
     def test_known_glibc_group_grammar_and_missing_member(self):
         ident = elf_header()
-        _, _, follow = assemble(aliases() + [row(LIB + "libfixture.so.1", "file", prefix=ident)])
+        _, _, follow, _ = assemble(aliases() + [row(LIB + "libfixture.so.1", "file", prefix=ident)])
         script = (b"/* fixture */ OUTPUT_FORMAT(elf64-x86-64) "
                   b"GROUP ( /lib/x86_64-linux-gnu/libfixture.so.1 )")
         inspect_group_script(script, follow)
@@ -119,10 +150,10 @@ class LayoutTests(unittest.TestCase):
         path = LIB + "pkgconfig/glib-2.0.pc"
         prefix = aliases() + [row(LIB + "pkgconfig", "dir")]
         for text in (b"Notes: Version: 3.2\n", b"Version: \t\n", b"Version: 3.2\nVersion: 3.3\n"):
-            _, nodes, follow = assemble(prefix + [row(path, "file", prefix=text)])
+            _, nodes, follow, _ = assemble(prefix + [row(path, "file", prefix=text)])
             with self.assertRaisesRegex(Refused, "^EXPECTED_PKG_CONFIG_VERSION$"):
                 pkg_config(nodes, follow, "glib-2.0")
-        _, nodes, follow = assemble(prefix + [row(path, "file", prefix=b"Version: 3.2\n")])
+        _, nodes, follow, _ = assemble(prefix + [row(path, "file", prefix=b"Version: 3.2\n")])
         pkg_config(nodes, follow, "glib-2.0")
         qualified = dict(nodes)
         qualified[path.replace("pkgconfig/", "extra/pkgconfig/")] = qualified.pop(path)
@@ -130,7 +161,7 @@ class LayoutTests(unittest.TestCase):
             pkg_config(qualified, follow, "glib-2.0")
 
     def test_empty_group_is_not_link_qualification(self):
-        _, _, follow = assemble(aliases())
+        _, _, follow, _ = assemble(aliases())
         with self.assertRaisesRegex(Refused, "^LINK_SCRIPT_MEMBER$"):
             inspect_group_script(b"GROUP ()", follow)
 

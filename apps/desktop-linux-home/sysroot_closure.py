@@ -20,7 +20,7 @@ MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
 ACQUISITION_SHA = "fbb4a0eca707fc479b9bb7b63ac7629a7d6787fb114f74ba3001ad498c0c361e"
-LAYOUT_SHA = "b929cd8106b00f75b07eb50c036842ff8ee2403044f8d897ed47da57b9cdfe19"
+LAYOUT_SHA = "ef05a5917f25a246e0686f262b6f13ca41399298f10e0d49db792c3dc0564836"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
 HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
