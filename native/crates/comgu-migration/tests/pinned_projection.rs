@@ -1,7 +1,8 @@
 use comgu_legacy_dry_run_candidate::{
-    Assessment, ExistingProfile, GeminiStoredMode, InertEvidence, LegacyInput, MAX_CONFIG_BYTES,
-    MAX_CONFIG_DEPTH, PairingEvidence, RecoveryReason, RouteEvidence, StoredIdRelation,
-    StoredIdShape, StoredProvider, assess,
+    Assessment, ExistingProfile, GeminiStoredMode, InertEvidence, LegacyInput, LocalePreference,
+    MAX_CONFIG_BYTES, MAX_CONFIG_DEPTH, PairingEvidence, PresentationLocale,
+    PresentationPreferences, PresentationTheme, RecoveryReason, RouteEvidence, StoredIdRelation,
+    StoredIdShape, StoredProvider, ThemePreference, assess,
 };
 use serde_json::{Value, json};
 
@@ -433,5 +434,142 @@ fn cloudflared_and_manual_keep_stored_openai_preferences_dormant_without_leaking
         assert_eq!(p.stored_transport.linux_desktop_on_core, Some(true));
         assert_eq!(p.stored_transport.id_relation, StoredIdRelation::Distinct);
         assert_eq!(p.inert, INERT);
+    }
+}
+
+fn with_ui_json(ui: &str) -> Vec<u8> {
+    let mut config = example();
+    config.as_object_mut().unwrap().remove("ui");
+    with_raw_key_duplicate(
+        &serde_json::to_string(&config).unwrap(),
+        &format!(r#""ui":{ui}"#),
+    )
+}
+
+fn presentation(ui: &str) -> PresentationPreferences {
+    let Assessment::Projection(p) = check(&with_ui_json(ui)) else {
+        panic!("expected accepted presentation")
+    };
+    p.presentation
+}
+
+#[test]
+fn presentation_defaults_do_not_infer_tray_or_auto_connect() {
+    assert_eq!(
+        presentation(r#"{"minimizeToTray":false,"autoConnect":true}"#),
+        PresentationPreferences {
+            minimize_to_tray: false,
+            theme: ThemePreference::DefaultDark,
+            locale: LocalePreference::DefaultEn,
+        }
+    );
+}
+
+#[test]
+fn accepted_presentation_keeps_saved_theme_locale_and_tray() {
+    for (theme, theme_value) in [
+        ("light", PresentationTheme::Light),
+        ("dark", PresentationTheme::Dark),
+    ] {
+        for (locale, locale_value) in [
+            ("en", PresentationLocale::En),
+            ("th", PresentationLocale::Th),
+        ] {
+            let base = r#""minimizeToTray":true,"autoConnect":false"#;
+            let input = format!(r#"{{{base},"theme":"{theme}","locale":"{locale}"}}"#);
+            assert_eq!(
+                presentation(&input),
+                PresentationPreferences {
+                    minimize_to_tray: true,
+                    theme: ThemePreference::Stored(theme_value),
+                    locale: LocalePreference::Stored(locale_value),
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn old_v5_tagged_theme_stays_accepted_but_is_not_a_stored_choice() {
+    let base = r#""minimizeToTray":true,"autoConnect":false,"locale":"th""#;
+    for theme in [r#"{"light":null}"#, r#"{"dark":null}"#] {
+        let value = presentation(&format!(r#"{{{base},"theme":{theme}}}"#));
+        assert_eq!(value.theme, ThemePreference::InvalidUnverified);
+        assert!(value.minimize_to_tray);
+        assert_eq!(
+            value.locale,
+            LocalePreference::Stored(PresentationLocale::Th)
+        );
+    }
+    let escaped = format!(r#"{{{base},"theme":"\u006cight"}}"#);
+    assert_eq!(
+        presentation(&escaped).theme,
+        ThemePreference::Stored(PresentationTheme::Light)
+    );
+}
+
+#[test]
+fn malformed_locale_falls_back_without_disturbing_accepted_settings() {
+    for locale in [
+        r#""EN""#,
+        "null",
+        "false",
+        "1e400",
+        "[]",
+        r#"{"anything":[1e400]}"#,
+    ] {
+        let input = format!(
+            r#"{{"minimizeToTray":true,"autoConnect":false,"theme":"light","locale":{locale}}}"#
+        );
+        let Assessment::Projection(p) = check(&with_ui_json(&input)) else {
+            panic!("a malformed locale must not refuse otherwise accepted config")
+        };
+        assert_eq!(p.presentation.locale, LocalePreference::InvalidFallbackEn);
+        assert!(p.presentation.minimize_to_tray);
+        assert_eq!(
+            p.presentation.theme,
+            ThemePreference::Stored(PresentationTheme::Light)
+        );
+        assert!(p.read_only);
+        assert!(!p.read_only_capped_capabilities.edit);
+    }
+}
+
+#[test]
+fn formerly_ignored_duplicate_locale_uses_last_json_value() {
+    let valid_last = format!(
+        r#"{{{},"locale":1e400,"l\u006fcale":"\u0074\u0068"}}"#,
+        r#""minimizeToTray":true,"autoConnect":false"#
+    );
+    let invalid_last = r#"{"minimizeToTray":true,"autoConnect":false,"locale":"th","locale":[]}"#;
+    assert_eq!(
+        presentation(&valid_last).locale,
+        LocalePreference::Stored(PresentationLocale::Th)
+    );
+    assert_eq!(
+        presentation(invalid_last).locale,
+        LocalePreference::InvalidFallbackEn
+    );
+}
+
+#[test]
+fn original_ui_field_errors_and_duplicates_still_refuse_the_config() {
+    for ui in [
+        r#"{"minimizeToTray":null,"autoConnect":false}"#,
+        r#"{"minimizeToTray":true}"#,
+        r#"{"minimizeToTray":true,"autoConnect":null}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"theme":"system"}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"theme":null}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"privacyScreenshots":null}"#,
+        r#"{"minimizeToTray":true,"minimizeToTray":true,"autoConnect":false}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"autoConnect":false}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"theme":"light","th\u0065me":"dark"}"#,
+        r#"{"minimizeToTray":true,"autoConnect":false,"privacyScreenshots":false,"privacyScreenshots":true}"#,
+        r#"[true,false,"dark","en"]"#,
+    ] {
+        assert_eq!(
+            check(&with_ui_json(ui)),
+            recovery(RecoveryReason::UnsupportedShape)
+        );
     }
 }

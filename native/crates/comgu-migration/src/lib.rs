@@ -9,6 +9,7 @@
 pub mod existing_routes;
 
 use serde::{Deserialize, Deserializer, de};
+use serde_json::value::RawValue;
 use std::fmt;
 
 pub const MAX_CONFIG_BYTES: usize = 512 * 1024;
@@ -73,9 +74,46 @@ pub enum Assessment {
     Projection(Projection),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentationTheme {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresentationLocale {
+    En,
+    Th,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThemePreference {
+    DefaultDark,
+    Stored(PresentationTheme),
+    /// The earlier v5 parser tolerated this shape, but v4 did not.
+    InvalidUnverified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalePreference {
+    DefaultEn,
+    Stored(PresentationLocale),
+    InvalidFallbackEn,
+}
+
+/// Display-only values from accepted legacy config. No live tray action, UI
+/// startup authority, auto-connect intent, screenshot policy or secret.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PresentationPreferences {
+    pub minimize_to_tray: bool,
+    pub theme: ThemePreference,
+    pub locale: LocalePreference,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Projection {
     pub inert: InertEvidence,
+    pub presentation: PresentationPreferences,
     pub stored_transport: StoredTransport,
     pub roots: Vec<RootAssessment>,
     pub read_only: bool,
@@ -344,23 +382,132 @@ fn stored_id_shape(id: Option<&str>) -> StoredIdShape {
     }
 }
 
-#[derive(Deserialize)]
 struct RawUi {
-    #[serde(rename = "minimizeToTray")]
-    _minimize_to_tray: bool,
-    #[serde(rename = "autoConnect")]
-    _auto_connect: bool,
-    #[serde(rename = "privacyScreenshots", default, deserialize_with = "present")]
-    _privacy_screenshots: Option<bool>,
-    #[serde(rename = "theme", default, deserialize_with = "present")]
-    _theme: Option<RawTheme>,
+    presentation: PresentationPreferences,
 }
 
 #[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "camelCase")]
+enum UiField {
+    MinimizeToTray,
+    AutoConnect,
+    PrivacyScreenshots,
+    Theme,
+    Locale,
+    #[serde(other)]
+    Ignored,
+}
+
+fn read_ui_once<'de, A, T>(
+    map: &mut A,
+    slot: &mut Option<T>,
+    name: &'static str,
+) -> Result<(), A::Error>
+where
+    A: de::MapAccess<'de>,
+    T: Deserialize<'de>,
+{
+    if slot.is_some() {
+        return Err(de::Error::duplicate_field(name));
+    }
+    *slot = Some(map.next_value()?);
+    Ok(())
+}
+
+// Keep the earlier v5 theme validation separate from v4-compatible display
+// values. Serde's unit enum also accepts a tagged object; it is not a v4
+// stored theme and must not be reconstructed as one or as a default.
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum RawTheme {
+enum AcceptedLegacyTheme {
     Light,
     Dark,
+}
+
+struct LegacyThemeChoice(ThemePreference);
+
+impl<'de> Deserialize<'de> for LegacyThemeChoice {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(d)?.get();
+        let accepted: AcceptedLegacyTheme = serde_json::from_str(raw).map_err(de::Error::custom)?;
+        let preference = if raw.starts_with('"') {
+            ThemePreference::Stored(match accepted {
+                AcceptedLegacyTheme::Light => PresentationTheme::Light,
+                AcceptedLegacyTheme::Dark => PresentationTheme::Dark,
+            })
+        } else {
+            ThemePreference::InvalidUnverified
+        };
+        Ok(Self(preference))
+    }
+}
+
+fn read_locale(value: &RawValue) -> LocalePreference {
+    let raw = value.get();
+    // No stack of arbitrary objects and numbers to interpret as a Value. A
+    // valid en/th spelling is at most two escape sequences plus two quotes.
+    if !raw.starts_with('"') || raw.len() > 14 {
+        return LocalePreference::InvalidFallbackEn;
+    }
+    match serde_json::from_str::<String>(raw).as_deref() {
+        Ok("en") => LocalePreference::Stored(PresentationLocale::En),
+        Ok("th") => LocalePreference::Stored(PresentationLocale::Th),
+        _ => LocalePreference::InvalidFallbackEn,
+    }
+}
+
+impl<'de> Deserialize<'de> for RawUi {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct UiVisitor;
+        impl<'de> de::Visitor<'de> for UiVisitor {
+            type Value = RawUi;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a legacy UI object")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<RawUi, A::Error> {
+                let mut minimize_to_tray = None;
+                let mut auto_connect: Option<bool> = None;
+                let mut privacy: Option<bool> = None;
+                let mut theme: Option<LegacyThemeChoice> = None;
+                let mut locale = LocalePreference::DefaultEn;
+                while let Some(field) = map.next_key()? {
+                    match field {
+                        UiField::MinimizeToTray => {
+                            read_ui_once(&mut map, &mut minimize_to_tray, "minimizeToTray")?;
+                        }
+                        UiField::AutoConnect => {
+                            read_ui_once(&mut map, &mut auto_connect, "autoConnect")?;
+                        }
+                        UiField::PrivacyScreenshots => {
+                            read_ui_once(&mut map, &mut privacy, "privacyScreenshots")?;
+                        }
+                        UiField::Theme => read_ui_once(&mut map, &mut theme, "theme")?,
+                        UiField::Locale => {
+                            // Previously ignored; preserve acceptance and use V4's last value.
+                            locale = read_locale(map.next_value()?);
+                        }
+                        UiField::Ignored => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let minimize_to_tray =
+                    minimize_to_tray.ok_or_else(|| de::Error::missing_field("minimizeToTray"))?;
+                auto_connect.ok_or_else(|| de::Error::missing_field("autoConnect"))?;
+                Ok(RawUi {
+                    presentation: PresentationPreferences {
+                        minimize_to_tray,
+                        theme: theme.map_or(ThemePreference::DefaultDark, |value| value.0),
+                        locale,
+                    },
+                })
+            }
+        }
+
+        d.deserialize_map(UiVisitor)
+    }
 }
 
 #[derive(Deserialize)]
@@ -458,7 +605,7 @@ fn assess_existing(bytes: &[u8], inert: InertEvidence) -> Result<Projection, Rec
     if c.token_defaults_version.is_some_and(|v| v > 1) {
         return Err(UnsupportedDefaultsRevision);
     }
-    let _ = c.ui; // Require the known UI envelope, never use its saved auto-connect intent here.
+    let presentation = c.ui.0.presentation;
     let t = c.tunnel.0;
     if t.tunnel_id.encode_utf16().count() > 128
         || t.desktop_tunnel_id
@@ -498,6 +645,7 @@ fn assess_existing(bytes: &[u8], inert: InertEvidence) -> Result<Projection, Rec
     let stored_capabilities = CapabilityLabels::from(c.capabilities.0);
     Ok(Projection {
         inert,
+        presentation,
         stored_transport: t.stored_transport(),
         roots,
         read_only: c.read_only,
