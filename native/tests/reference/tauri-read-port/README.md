@@ -24,9 +24,36 @@ Within an explicit open, subscribe first, buffer up to 500 strict early events, 
 
 `generation`, `revision` and snapshot sequence watermark are internal transport/order metadata only, not new fields in v4 or the public MCP contract. A native producer would need a locally trusted monotonic owner generation within the app/window lifetime, monotonically increasing status revision within a generation, existing unique receipt sequence, and atomic snapshot inclusion/watermarks. No generation inferred from wall time/PID. Rust producer conformance and real Tauri event ordering are not verified here.
 
+### Bootstrap ownership
+
+A close or superseding open settles the old **local** startup as stale without pretending
+to cancel native work. A late subscription result is unlistened exactly once; a late snapshot
+never publishes. The port allows at most two reserved sessions, including the current
+subscription and any superseded setup that has not settled. At the cap, a new open reports
+unavailable without closing the current view or making another call.
+
+A credit is only returned after that session retires, setup settles, and its subscription is
+confirmed removed (or it never called listen). This includes the asynchronous unlisten
+closure returned by the pinned Tauri implementation. A listen or unlisten error does not
+prove removal; retain the credit for that port lifetime and do not retry cleanup. A new scoped
+transport would need a trusted owner; the read port does not reopen it. There is still no
+polling or timeout in this client, and no claim of native IPC cancellation.
+
+Tests cover early local settlement, late cleanup, the two-way overlap cap, synchronous
+reentry, asynchronous removal, and refusal when cleanup remains unconfirmed. These use
+only inert bindings and do not run Tauri or add a release gate.
+
 ## Verification
 
-PASS: TypeScript 7.0.2 strict build (no external modules), plus no-emit type-only assignment of the actual pinned `AppState`, `LogEntry`, and `ConnectionState` source into the candidate projections. PASS: 11/11 Node 24.24.0 synthetic tests (shape, redaction, display mapping, one-shot reads, stale/reordered updates, generation, overflow, late unsubscribe). Three added regressions were RED against the prior implementation: stale receipt base plus unrelated buffered event, stale revision concealed by newer buffered revision, and invented terminal evidence. All are GREEN now. No actual app/WebView launched; no live credentials, IPC, access prompts, profile edits, provider connection or packaging.
+PASS: TypeScript 7.0.2 strict build (no external modules), plus no-emit type-only assignment of the actual pinned `AppState`, `LogEntry`, and `ConnectionState` source into the candidate projections. Historical baseline PASS: 11/11 Node 24.24.0 synthetic tests (shape, redaction, display mapping, one-shot reads, stale/reordered updates, generation, overflow, late unsubscribe). Three added regressions were RED against the prior implementation: stale receipt base plus unrelated buffered event, stale revision concealed by newer buffered revision, and invented terminal evidence. All are GREEN now. No actual app/WebView launched; no live credentials, IPC, access prompts, profile edits, provider connection or packaging.
+
+The reservation change was tested on managed read-only Linux using Node 24.24.0: the exact
+original source and tests passed 11/11, and the candidate source and tests passed 15/15. The
+five changed or added regressions failed against the original source as expected. An
+import-only in-memory loader mapped the fixture's existing module imports to the exact
+TypeScript and test bodies, with Node's built-in type stripping. This is runtime fixture
+evidence, not a strict TypeScript build or a live Tauri/IPC test. Strict TypeScript is
+NOT_RUN for the reservation change. The existing native-probe CI does not run this fixture.
 
 Use an already provisioned Node/TypeScript, from this candidate directory:
 

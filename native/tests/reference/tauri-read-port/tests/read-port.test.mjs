@@ -20,10 +20,11 @@ const packet = payload => ({ event: READ_EVENT, id: 3, payload });
 const statePush = (generation, revision, state) => packet({ kind: 'state', generation, revision, state });
 const receipt = (generation, entry) => packet({ kind: 'activity', generation, entry });
 const deferred = () => {
-  let resolve;
-  const promise = new Promise(ok => { resolve = ok; });
-  return { resolve, promise };
+  let resolve, reject;
+  const promise = new Promise((ok, error) => { resolve = ok; reject = error; });
+  return { resolve, reject, promise };
 };
+const turn = () => new Promise(resolve => setImmediate(resolve));
 function fixture(next = () => snapshot()) {
   const calls = [], incoming = [], views = [], stopped = [];
   let replies = 0;
@@ -32,7 +33,7 @@ function fixture(next = () => snapshot()) {
       calls.push(['listen', name]);
       incoming.push(handle);
       const index = incoming.length - 1;
-      return () => stopped.push(index);
+      return () => { stopped.push(index); };
     },
     async invoke(...args) { calls.push(['invoke', ...args]); return next(replies++); },
   }, v => views.push(v));
@@ -234,13 +235,121 @@ test('early event overflow is an explicit unavailable bootstrap, not retry or pa
   assert.deepEqual(f.stopped, [0]);
 });
 
-test('when listen resolves after close it unlistens and never requests a snapshot', async () => {
+test('close settles the logical open before listen resolves, then unlistens once without a snapshot', async () => {
   const pending = deferred();
+  const outcomes = [], views = [];
   let called = 0, closed = 0;
-  const port = createReadPort({ listen: () => pending.promise, invoke: async () => { called++; } }, () => {});
-  const started = port.open();
+  const port = createReadPort({ listen: () => pending.promise, invoke: async () => { called++; } }, v => views.push(v));
+  void port.open().then(outcome => outcomes.push(outcome));
   port.close();
+  await turn();
+  assert.deepEqual(outcomes, ['stale']);
+  assert.deepEqual([called, closed], [0, 0]);
   pending.resolve(() => { closed++; });
-  assert.equal(await started, 'stale');
+  await turn();
+  port.close();
   assert.deepEqual([called, closed], [0, 1]);
+  assert.deepEqual(views, [null]);
+});
+
+test('a stale snapshot holds its raw reservation until settlement while at most two boots overlap', async () => {
+  const old = deferred(), current = deferred(), outcomes = [];
+  const f = fixture(i => i === 0 ? old.promise : i === 1 ? current.promise : snapshot({ revision: 3 }));
+  void f.port.open().then(outcome => outcomes.push(outcome));
+  await turn();
+  const second = f.port.open();
+  await turn();
+  assert.deepEqual(outcomes, ['stale']);
+  for (let i = 0; i < 4; i++) assert.equal(await f.port.open(), 'unavailable');
+  assert.deepEqual(f.calls, [
+    ['listen', READ_EVENT], ['invoke', READ_COMMAND],
+    ['listen', READ_EVENT], ['invoke', READ_COMMAND],
+  ]);
+  current.resolve(snapshot({ revision: 2, state: d('connected') }));
+  assert.equal(await second, 'ready');
+  const visible = f.views.at(-1);
+  assert.equal(await f.port.open(), 'unavailable');
+  assert.equal(f.views.at(-1), visible);
+
+  old.resolve(snapshot({ generation: 20, state: d('auth-failed') }));
+  await turn();
+  assert.equal(f.views.at(-1), visible);
+  assert.equal(await f.port.open(), 'ready');
+  assert.deepEqual(f.stopped, [0, 1]);
+  f.port.close();
+  assert.deepEqual(f.stopped, [0, 1, 2]);
+});
+
+test('asynchronous unlisten retains a credit, refuses reentrant reopen, then releases once', async () => {
+  const removed = deferred(), handlers = [], stops = [], views = [];
+  let reentered;
+  const port = createReadPort({
+    async listen(_name, handle) {
+      const id = handlers.push(handle) - 1;
+      return () => {
+        stops.push(id);
+        if (id === 0) {
+          reentered = port.open();
+          return removed.promise;
+        }
+      };
+    },
+    async invoke() { return snapshot({ revision: handlers.length }); },
+  }, v => views.push(v));
+
+  assert.equal(await port.open(), 'ready');
+  assert.equal(await port.open(), 'ready');
+  assert.equal(await reentered, 'unavailable');
+  const visible = views.at(-1);
+  handlers[0](statePush(100, 99, d('auth-failed')));
+  assert.equal(await port.open(), 'unavailable');
+  assert.equal(views.at(-1), visible);
+  assert.deepEqual(stops, [0]);
+  assert.equal(handlers.length, 2);
+
+  removed.resolve();
+  await turn();
+  assert.equal(await port.open(), 'ready');
+  port.close();
+  assert.deepEqual(stops, [0, 1, 2]);
+});
+
+test('unknown unlisten retains capacity and is not retried or allowed to revoke the current view', async () => {
+  const removed = deferred(), stops = [], views = [];
+  let listens = 0;
+  const port = createReadPort({
+    async listen() {
+      const id = listens++;
+      return () => {
+        stops.push(id);
+        if (id === 0) return removed.promise;
+      };
+    },
+    async invoke() { return snapshot({ revision: listens }); },
+  }, v => views.push(v));
+
+  assert.equal(await port.open(), 'ready');
+  assert.equal(await port.open(), 'ready');
+  const visible = views.at(-1);
+  removed.reject(new Error('unlisten result unknown'));
+  await turn();
+  assert.equal(await port.open(), 'unavailable');
+  assert.equal(views.at(-1), visible);
+  assert.equal(listens, 2);
+  assert.deepEqual(stops, [0]);
+  port.close();
+  assert.equal(await port.open(), 'ready');
+  assert.equal(await port.open(), 'unavailable');
+  port.close();
+  assert.deepEqual(stops, [0, 1, 2]);
+});
+
+test('an unconfirmed listen rejection does not create unlimited retries or snapshot requests', async () => {
+  let listens = 0, snapshots = 0;
+  const port = createReadPort({
+    async listen() { listens++; throw new Error('registration result unknown'); },
+    async invoke() { snapshots++; return snapshot(); },
+  }, () => {});
+  for (let i = 0; i < 5; i++) assert.equal(await port.open(), 'unavailable');
+  assert.deepEqual([listens, snapshots], [2, 0]);
 });

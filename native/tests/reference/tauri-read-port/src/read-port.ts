@@ -1,9 +1,11 @@
 import { ACTIVITY_LIMIT, activeReceipt, type Activity, type ReadState } from './model.js';
 import { READ_COMMAND, READ_EVENT, decodeEvent, decodeSnapshot, type Snapshot, type Update } from './wire.js';
 
-type Stop = () => void;
+type Stop = () => void | Promise<void>;
 type Visible = Readonly<{ state: ReadState; activity: readonly Activity[] }>;
 type Outcome = 'ready' | 'stale' | 'unavailable';
+type RetiredOutcome = Exclude<Outcome, 'ready'>;
+const MAX_RESERVATIONS = 2;
 /** Only trusted composition code injects these fixed-name Tauri runner bindings. */
 export type TauriReadBindings = Readonly<{
   invoke: (command: typeof READ_COMMAND) => Promise<unknown>;
@@ -11,6 +13,11 @@ export type TauriReadBindings = Readonly<{
 }>;
 type Session = {
   stop?: Stop;
+  resolveOpen?: (outcome: Outcome) => void;
+  retired: boolean;
+  bootstrapping: boolean;
+  listenerUnconfirmed: boolean;
+  reserved: boolean;
   initial: Update[];
   maxGeneration: number;
   overflow: boolean;
@@ -22,6 +29,7 @@ type Session = {
 /** Caller gets only named lifecycle actions, not a generic invoke/event bus. */
 export function createReadPort(bindings: TauriReadBindings, publish: (view: Visible | null) => void) {
   let active: Session | undefined;
+  let reservations = 0;
   let maxGenerationSeen = 0;
   let lastVisibleRevision = -1;
   let lastVisibleSequence = -1;
@@ -33,23 +41,49 @@ export function createReadPort(bindings: TauriReadBindings, publish: (view: Visi
       lastVisibleSequence = -1;
     }
   }
-  function detach(stop?: Stop) {
-    // Revoke local ownership first; an unlisten failure cannot authorize this handler again.
-    try { stop?.(); } catch { /* adapter is already detached locally */ }
+  function releaseIfSettled(session: Session) {
+    if (!session.reserved || !session.retired || session.bootstrapping || session.listenerUnconfirmed) return;
+    session.reserved = false;
+    reservations--;
   }
-  function retire(previous: Session | undefined) {
-    if (!previous) return;
-    detach(previous.stop);
-    previous.initial = [];
-    previous.rows.clear();
-    delete previous.snapshot;
+  function settleOpen(session: Session, outcome: Outcome) {
+    const resolve = session.resolveOpen;
+    delete session.resolveOpen;
+    resolve?.(outcome);
+  }
+  function detach(session: Session) {
+    const stop = session.stop;
+    delete session.stop; // no replay, including under synchronous reentry.
+    if (!stop) return;
+    const confirmed = () => {
+      session.listenerUnconfirmed = false;
+      releaseIfSettled(session);
+    };
+    try {
+      const completion = stop();
+      if (completion === undefined) confirmed();
+      else void completion.then(confirmed, () => { /* native cleanup unknown */ });
+    } catch { /* native cleanup unknown */ }
+  }
+  function retire(session: Session | undefined, outcome: RetiredOutcome = 'stale') {
+    if (!session || session.retired) return;
+    session.retired = true;
+    settleOpen(session, outcome);
+    session.initial = [];
+    session.rows.clear();
+    delete session.snapshot;
+    detach(session);
+    releaseIfSettled(session);
   }
 
-  function close() {
+  function clear(outcome: RetiredOutcome) {
     const previous = active;
     active = undefined; // invalidate in-flight callbacks before detach.
-    retire(previous);
+    retire(previous, outcome);
     if (previous && !active) publish(null);
+  }
+  function close() {
+    clear('stale');
   }
   function visible(session: Session) {
     const snapshot = session.snapshot;
@@ -87,15 +121,32 @@ export function createReadPort(bindings: TauriReadBindings, publish: (view: Visi
     session.snapshot = { ...snapshot, sequence: Math.max(snapshot.sequence, entry.sequence) };
     return true;
   }
-  async function open(): Promise<Outcome> {
+  function open(): Promise<Outcome> {
+    // Bound both unfinished native calls and listeners not confirmed removed.
+    // Refusal at the cap must not revoke a current view or subscribe again.
+    if (reservations >= MAX_RESERVATIONS) return Promise.resolve('unavailable');
     const previous = active;
-    const session: Session = { initial: [], maxGeneration: 0, overflow: false, activityFloor: 0, rows: new Map() };
+    const session: Session = {
+      retired: false, bootstrapping: true, listenerUnconfirmed: false, reserved: true,
+      initial: [], maxGeneration: 0, overflow: false, activityFloor: 0, rows: new Map(),
+    };
+    const outcome = new Promise<Outcome>(resolve => { session.resolveOpen = resolve; });
+    reservations++;
     active = session;
-    retire(previous);
-    if (previous && active === session) publish(null);
-    if (active !== session) return 'stale';
+    void bootstrap(session, previous).then(
+      result => settleOpen(session, result),
+      () => settleOpen(session, 'unavailable'),
+    );
+    return outcome;
+  }
+
+  async function bootstrap(session: Session, previous: Session | undefined): Promise<Outcome> {
     try {
-      // Subscribe first. Buffer bounded early events while the one-shot snapshot is outstanding.
+      retire(previous);
+      if (previous && active === session) publish(null);
+      if (active !== session) return 'stale';
+      // Subscribe first. A rejected registration does not prove no native handler exists.
+      session.listenerUnconfirmed = true;
       const stop = await bindings.listen(READ_EVENT, wire => {
         if (active !== session) return;
         const update = decodeEvent(wire);
@@ -119,11 +170,11 @@ export function createReadPort(bindings: TauriReadBindings, publish: (view: Visi
           else session.initial.push(update);
         }
       });
+      session.stop = stop;
       if (active !== session) {
-        detach(stop);
+        detach(session);
         return 'stale';
       }
-      session.stop = stop;
       const startup = await bindings.invoke(READ_COMMAND);
       if (active !== session) return 'stale';
       const snapshot = decodeSnapshot(startup);
@@ -132,7 +183,7 @@ export function createReadPort(bindings: TauriReadBindings, publish: (view: Visi
       if (!snapshot || session.overflow || snapshot.generation < maxGenerationSeen ||
           (snapshot.generation === maxGenerationSeen &&
            (snapshot.revision < lastVisibleRevision || snapshot.sequence < lastVisibleSequence))) {
-        close();
+        clear('unavailable');
         return 'unavailable';
       }
       seeGeneration(snapshot.generation);
@@ -148,14 +199,17 @@ export function createReadPort(bindings: TauriReadBindings, publish: (view: Visi
       for (const event of earlyActivity) apply(session, event);
       session.initial = [];
       if (!visible(session)) {
-        close();
+        clear('unavailable');
         return 'unavailable';
       }
       return active === session ? 'ready' : 'stale';
     } catch {
       if (active !== session) return 'stale';
-      close();
+      clear('unavailable');
       return 'unavailable';
+    } finally {
+      session.bootstrapping = false;
+      releaseIfSettled(session);
     }
   }
   return Object.freeze({ open, close });
