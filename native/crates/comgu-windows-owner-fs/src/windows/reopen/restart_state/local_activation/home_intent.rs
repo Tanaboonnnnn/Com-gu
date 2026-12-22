@@ -745,9 +745,9 @@ pub(super) fn route_keyboard(window: HWND, message: &mut MSG) -> bool {
         Button::Offered(button) => message.hwnd == window || message.hwnd == button,
         _ => false,
     };
-    let offered = BUTTON.with(&offered)
-        || CONFIGURE_BUTTON.with(&offered)
-        || PREPARE_MCP_BUTTON.with(&offered)
+    let offered = BUTTON.with(offered)
+        || CONFIGURE_BUTTON.with(offered)
+        || PREPARE_MCP_BUTTON.with(offered)
         || VERIFY_MCP_BUTTON.with(offered);
     if !offered || !is_open(window) || !(WM_KEYFIRST..=WM_KEYLAST).contains(&message.message) {
         return false;
@@ -761,9 +761,9 @@ pub(super) fn button_message(window: HWND) -> bool {
         Button::Offered(button) | Button::Requested(button) => button == window,
         Button::Absent | Button::Spent => false,
     };
-    BUTTON.with(&belongs)
-        || CONFIGURE_BUTTON.with(&belongs)
-        || PREPARE_MCP_BUTTON.with(&belongs)
+    BUTTON.with(belongs)
+        || CONFIGURE_BUTTON.with(belongs)
+        || PREPARE_MCP_BUTTON.with(belongs)
         || VERIFY_MCP_BUTTON.with(belongs)
 }
 

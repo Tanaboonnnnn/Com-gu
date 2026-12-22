@@ -913,7 +913,7 @@ fn run_local<T: Send + 'static>(
             let defaults = match observed {
                 OwnLocalDefaultsProbe::Existing(defaults) => {
                     reserve()?;
-                    LocalCoreDefaults::Existing(defaults)
+                    LocalCoreDefaults::Existing(*defaults)
                 }
                 OwnLocalDefaultsProbe::RootAbsent(missing) => {
                     let Some(intake) = intake else {

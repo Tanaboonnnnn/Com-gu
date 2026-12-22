@@ -131,7 +131,7 @@ pub fn read_existing_local_defaults(
     approval: ApprovedInstalledV5DefaultsRead,
 ) -> Result<HeldExistingLocalDefaults, ExistingLocalDefaultsError> {
     match probe_own_local_defaults(&Arc::new(approval), MissingRootUse::ReportMissing)? {
-        OwnLocalDefaultsProbe::Existing(defaults) => Ok(defaults),
+        OwnLocalDefaultsProbe::Existing(defaults) => Ok(*defaults),
         OwnLocalDefaultsProbe::RootAbsent(_) => Err(ExistingLocalDefaultsError::Profile(
             ReopenInternalError::Missing,
         )),
@@ -139,7 +139,7 @@ pub fn read_existing_local_defaults(
 }
 
 enum OwnLocalDefaultsProbe {
-    Existing(HeldExistingLocalDefaults),
+    Existing(Box<HeldExistingLocalDefaults>),
     RootAbsent(Box<AbsentOwnProfile>),
 }
 
@@ -225,9 +225,10 @@ fn probe_own_local_defaults(
         .map_err(DefaultsUnverified)?
         .ok_or(DefaultsMissing)?;
     approval.revalidate().map_err(Admission)?;
-    Ok(OwnLocalDefaultsProbe::Existing(HeldExistingLocalDefaults {
+    let held = HeldExistingLocalDefaults {
         _verified: verified,
         _guard: locked.guard,
         identity: locked.identity,
-    }))
+    };
+    Ok(OwnLocalDefaultsProbe::Existing(Box::new(held)))
 }
