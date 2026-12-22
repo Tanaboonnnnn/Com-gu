@@ -1369,6 +1369,11 @@ jobs:
           -----END PGP PUBLIC KEY BLOCK-----
           """
           INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          # Ubuntu Noble base SHA256 manifest; admit this raw Universe file only, not a wider index allowance.
+          NOBLE_BASE_INRELEASE_SHA = "cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0"
+          UNIVERSE_RAW = "archive.ubuntu.com_ubuntu_dists_noble_universe_binary-amd64_Packages"
+          UNIVERSE_RAW_BYTES = 73379142
+          UNIVERSE_RAW_SHA = "687ffc969e7700137677b9cfe2f614ee2d638052a91a7c9bf31f3f6a3040a99a"
           INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_(main|universe)_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
 
 
@@ -1385,15 +1390,17 @@ jobs:
               return real
 
 
-          def sealed(path, cap):
+          def sealed(path, cap, label, *, exact_size=None):
               with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
                   st = os.fstat(file.fileno())
-                  need(stat.S_ISREG(st.st_mode) and 0 <= st.st_size <= cap, "METADATA_FILE_PROFILE")
+                  need(stat.S_ISREG(st.st_mode), f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                  need(0 <= st.st_size <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
+                  need(exact_size is None or st.st_size == exact_size, f"METADATA_PROFILE_{label}_NOT_EXACT_LENGTH")
                   hasher = hashlib.sha256()
                   count = 0
                   while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
                       count += len(chunk)
-                      need(count <= cap, "METADATA_FILE_BOUND")
+                      need(count <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
                       hasher.update(chunk)
                   need(count == st.st_size, "METADATA_FILE_DRIFT")
                   digest = hasher.hexdigest()
@@ -1503,6 +1510,15 @@ jobs:
               return [root_id(top), leaf_id(leaf)]
 
 
+          def index_label(name):
+              if name == INRELEASE:
+                  return "INRELEASE"
+              match = INDEX.fullmatch(name)
+              need(match is not None, "APT_LIST_FILE")
+              kind = {"lz4": "LZ4", "xz": "XZ", "gz": "GZ", "zst": "ZST"}.get(name.rsplit(".", 1)[-1], "RAW")
+              return match[1].upper() + "_" + kind
+
+
           def index_files(root):
               where = root / "lists"
               owner = os.geteuid()
@@ -1523,8 +1539,8 @@ jobs:
                           st = entry.stat(follow_symlinks=False)
                           mode = stat.S_IMODE(st.st_mode)
                           item = where / entry.name
-                          need(st.st_uid == owner, "APT_LIST_OWNER")
                           if entry.name in ("partial", "auxfiles"):
+                              need(st.st_uid == owner, "APT_LIST_BOOKKEEPING_OWNER")
                               expected = 0o700 if entry.name == "partial" else 0o755
                               need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
                               inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
@@ -1538,12 +1554,14 @@ jobs:
                                   os.close(inner_fd)
                               book.add(entry.name)
                           elif entry.name == "lock":
-                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0 and
-                                   mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              need(st.st_uid == owner and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                                   st.st_size == 0 and mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
                               book.add(entry.name)
                           else:
-                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not mode & 0o022 and st.st_size > 0 and
-                                   (entry.name == INRELEASE or INDEX.fullmatch(entry.name) is not None), "APT_LIST_FILE")
+                              label = index_label(entry.name)
+                              need(st.st_uid == owner and not mode & 0o022, f"METADATA_PROFILE_{label}_OWNER_MODE")
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                              need(st.st_size > 0, f"METADATA_PROFILE_{label}_EMPTY")
                               files.append(item)
               finally:
                   os.close(root_fd)
@@ -1568,19 +1586,35 @@ jobs:
               root.mkdir(mode=0o700)
               cfg, sources, key = prepare(root)
               os.environ.update(APT_CONFIG=str(cfg), HOME=str(root))
-              settings = (cfg, sources, key, root / "status", root / "empty.conf", root / "extended_states")
+              settings = ((cfg, "APT_CONFIG"), (sources, "SOURCES"), (key, "ARCHIVE_KEY"),
+                          (root / "status", "DPKG_STATUS"), (root / "empty.conf", "EMPTY_CONFIG"),
+                          (root / "extended_states", "EXTENDED_STATES"))
+
+              def seal_settings():
+                  return {item.name: sealed(item, 8192, label) for item, label in settings}
+
               overlay = overlay_identity(root)
-              pinned = {item.name: sealed(item, 8192) for item in settings}
+              pinned = seal_settings()
               cfg_dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
               need(HOOK.search(cfg_dump) is None, "APT_UNREVIEWED_HOOKS")
-              need(overlay_identity(root) == overlay and
-                   {item.name: sealed(item, 8192) for item in settings} == pinned, "APT_PRE_UPDATE_FREEZE")
+              need(overlay_identity(root) == overlay and seal_settings() == pinned, "APT_PRE_UPDATE_FREEZE")
               output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
               need(overlay_identity(root) == overlay, "APT_POST_UPDATE_OVERLAY")
+              print("NOBLE_BASE_CLOSURE_STOCK_SIGNED_UPDATE_OK payload=NOT_RUN", flush=True)
               lists, components = index_files(root)
-              frozen = {item.name: sealed(item, 64 * 1024 * 1024) for item in lists}
-              need(index_files(root) == (lists, components) and
-                   {item.name: sealed(item, 8192) for item in settings} == pinned and
+              frozen = {INRELEASE: sealed(root / "lists" / INRELEASE, 64 * 1024 * 1024, "INRELEASE")}
+              for item in lists:
+                  if item.name == INRELEASE:
+                      continue
+                  label = index_label(item.name)
+                  if item.name == UNIVERSE_RAW:
+                      need(frozen[INRELEASE][0] == NOBLE_BASE_INRELEASE_SHA, "METADATA_UNIVERSE_RAW_RELEASE")
+                      identity = sealed(item, UNIVERSE_RAW_BYTES, label, exact_size=UNIVERSE_RAW_BYTES)
+                      need(identity[0] == UNIVERSE_RAW_SHA, "METADATA_UNIVERSE_RAW_DIGEST")
+                  else:
+                      identity = sealed(item, 64 * 1024 * 1024, label)
+                  frozen[item.name] = identity
+              need(index_files(root) == (lists, components) and seal_settings() == pinned and
                    not any((root / "archives").iterdir()) and overlay_identity(root) == overlay, "BASE_CLOSURE_FREEZE")
               receipt = {"schema": "comgu-noble-base-private-closure-v1", "overlay": overlay,
                          "lists": frozen, "settings": pinned, "indices": components}
@@ -1628,7 +1662,7 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           122fbcb7946622027b1f10ade6061e602c67e49da6691a1d7bf51fb2965e1ef3  apps/desktop-linux-home/sysroot_manifest.py
           15450f1d2f6878b255fd3932c56fee2ae0c318d99977e18bb2f081d86212c356  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          f96dbac4025192e9f4be3b1a754cdc51be4df3ea351f8c5be03ba2e03a168a7d  apps/desktop-linux-home/sysroot_closure.py
+          a4fa0bbb471f7814ae8c4483e1bc56c78b29b0f9dd07a31322c48f15b8a746bb  apps/desktop-linux-home/sysroot_closure.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
