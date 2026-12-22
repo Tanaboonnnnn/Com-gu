@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.ProductCode)" UpgradeCode="{710B4979-2448-49B2-80FB-CC89287DA7C6}"
+           Name="ComGu 5" Language="1033" Version="$(var.ProductVersion)" Manufacturer="ComGu">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             InstallPrivileges="limited" Platform="x64"/>
+    <Media Id="1" Cabinet="ComGu5Desktop.cab" EmbedCab="yes"/>
+    <Media Id="2" Cabinet="ComGu5Core.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="V5InstallDir" Name="ComGu5NativeProgram" ShortName="C5NATIVE">
+          <Component Id="V5DesktopComponent" Guid="{D1A6E376-2498-4977-99B0-D052B137ED9F}" Win64="yes">
+            <File Id="V5DesktopExe" Name="ComGu5Desktop.exe" ShortName="C5HOME.EXE"
+                  Source="ComGu5Desktop.exe" DiskId="1" Compressed="yes" Vital="yes"/>
+            <RemoveFolder Id="V5EmptyBinaryDirectory" Directory="V5InstallDir" On="uninstall"/>
+            <RegistryValue Id="V5DesktopMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                           Name="DesktopBinary" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+          <Component Id="V5CoreComponent" Guid="{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}" Win64="yes">
+            <File Id="V5CoreExe" Name="ComGu5Core.exe" ShortName="C5CORE.EXE"
+                  Source="ComGu5Core.exe" DiskId="2" Compressed="yes" Vital="yes"/>
+            <RegistryValue Id="V5CoreMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                           Name="CoreBinary" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="V5Product" Title="ComGu 5" Level="1" AllowAdvertise="no">
+      <ComponentRef Id="V5DesktopComponent"/>
+      <ComponentRef Id="V5CoreComponent"/>
+    </Feature>
+  </Product>
+</Wix>
