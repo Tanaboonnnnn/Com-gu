@@ -331,7 +331,7 @@ jobs:
               grep -Eq "^test result: ok\\. ${expected} passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9.]+s$" <<<"$output"
           }
           suite text-golden 9 --manifest-path "$text_manifest/Cargo.toml" --test adapter -- --test-threads=1
-          suite authorized-composition 4 --manifest-path "$composition_manifest/Cargo.toml" --test combined -- --test-threads=1
+          suite authorized-composition 7 --manifest-path "$composition_manifest/Cargo.toml" --test combined -- --test-threads=1
           suite approved-metadata 3 --manifest-path native/Cargo.toml -p comgu-approved-read --lib -- --ignored metadata::tests:: --test-threads=1
       - name: Verify Windows install-over and rollback decision models (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
