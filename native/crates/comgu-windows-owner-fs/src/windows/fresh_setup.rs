@@ -381,9 +381,9 @@ fn ordinary_component(part: &[u16]) -> bool {
     !part.is_empty()
         && part.len() <= MAX_COMPONENT_UNITS
         && !matches!(part.last().copied(), Some(32 | 46))
-        && part.iter().all(|unit| {
-            !matches!(*unit, 0..=31 | 34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124)
-        })
+        && part
+            .iter()
+            .all(|unit| !matches!(*unit, 0..=31 | 34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124))
         && char::decode_utf16(part.iter().copied()).all(|decoded| decoded.is_ok())
 }
 
@@ -398,9 +398,8 @@ fn query_local_volume(drive: &[u16]) -> Result<LocalVolumeName, FirstRunRefusal>
     let mut output = [0u16; 256];
     // SAFETY: the input drive name ends in NUL, and the fixed out buffer
     // is writable. This queries Object Manager names; no filesystem is opened.
-    let used = unsafe {
-        QueryDosDeviceW(drive.as_ptr(), output.as_mut_ptr(), output.len() as u32)
-    } as usize;
+    let used = unsafe { QueryDosDeviceW(drive.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+        as usize;
     if used == 0 || used > output.len() {
         return Err(FirstRunRefusal::Unavailable);
     }
@@ -499,7 +498,11 @@ fn open_directory(at: DirectoryAt<'_>) -> Result<File, FirstRunRefusal> {
                 return Err(FirstRunRefusal::Unsafe);
             }
             // Let Windows authorize only the final namespace operation.
-            let add = if final_parent { FILE_ADD_SUBDIRECTORY } else { 0 };
+            let add = if final_parent {
+                FILE_ADD_SUBDIRECTORY
+            } else {
+                0
+            };
             (parent.as_raw_handle(), part, read | add)
         }
     };
@@ -602,8 +605,12 @@ mod tests {
     #[test]
     fn volume_root_shape_does_not_admit_a_drive_mapped_to_a_subdirectory() {
         let volume = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\";
-        assert!(is_guid_volume_root(&volume.encode_utf16().collect::<Vec<_>>()));
+        assert!(is_guid_volume_root(
+            &volume.encode_utf16().collect::<Vec<_>>()
+        ));
         let child = format!("{volume}directory");
-        assert!(!is_guid_volume_root(&child.encode_utf16().collect::<Vec<_>>()));
+        assert!(!is_guid_volume_root(
+            &child.encode_utf16().collect::<Vec<_>>()
+        ));
     }
 }

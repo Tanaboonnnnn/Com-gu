@@ -90,8 +90,8 @@ pub(super) struct VerifiedFreshLocalDefaults {
 pub(super) fn commit_fixed_fresh_defaults(
     permit: AuthorizedFreshLocalDefaultsSetup,
 ) -> Result<CommittedFreshLocalDefaults, FreshLocalDefaultsError> {
+    use FirstRunRefusal::{Occupied, Unavailable, Unsafe};
     use FreshLocalDefaultsError::{NotPublished, PublicationUnknown, StageMayRemain};
-    use FirstRunRefusal::{Occupied, Unsafe, Unavailable};
 
     let guard = &permit.held()._guard;
     let held = held_snapshot(guard).map_err(NotPublished)?;
@@ -136,7 +136,9 @@ pub(super) fn commit_fixed_fresh_defaults(
     let rename = fixed_rename_input();
     permit.revalidate_write().map_err(StageMayRemain)?;
     publish_without_replace(&staged, &rename).map_err(PublicationUnknown)?;
-    staged.sync_all().map_err(|_| PublicationUnknown(Unavailable))?;
+    staged
+        .sync_all()
+        .map_err(|_| PublicationUnknown(Unavailable))?;
     drop(staged);
     let mut verified = open_leaf(&guard.directory, Leaf::FinalRead)
         .map_err(|error| PublicationUnknown(error.reason()))?
@@ -213,7 +215,7 @@ fn verify_record(
     account: &[u8],
     dacl: &ExactDacl,
 ) -> Result<(), FirstRunRefusal> {
-    use FirstRunRefusal::{Unsafe, Unavailable};
+    use FirstRunRefusal::{Unavailable, Unsafe};
     if observe_record_file(file, RECORD_LEN as i64, account, dacl)? != expected {
         return Err(Unsafe);
     }
@@ -297,10 +299,14 @@ impl LeafError {
 }
 
 fn open_leaf(directory: &File, leaf: Leaf<'_>) -> Result<Option<File>, LeafError> {
-    use FirstRunRefusal::{Occupied, Unsafe, Unavailable};
+    use FirstRunRefusal::{Occupied, Unavailable, Unsafe};
     let mut sd = SECURITY_DESCRIPTOR::default();
     let (wide, rights, share, disposition, options, descriptor, expected, permit) = match leaf {
-        Leaf::Stage { account, dacl, permit } => {
+        Leaf::Stage {
+            account,
+            dacl,
+            permit,
+        } => {
             prepare_descriptor(&mut sd, account, dacl).map_err(LeafError::BeforeCreate)?;
             (
                 &STAGED[..],
@@ -484,7 +490,11 @@ mod tests {
             let index = NAME_AT + 2 * i;
             assert_eq!(&input[index..index + 2], &unit.to_ne_bytes());
         }
-        assert!(input[NAME_AT + size_of_val(&FINAL)..].iter().all(|&byte| byte == 0));
+        assert!(
+            input[NAME_AT + size_of_val(&FINAL)..]
+                .iter()
+                .all(|&byte| byte == 0)
+        );
         assert!(!FINAL.iter().any(|&unit| matches!(unit, 0 | 47 | 58 | 92)));
     }
 }
