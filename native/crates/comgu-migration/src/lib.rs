@@ -7,6 +7,8 @@
 //! No paths, names, addresses, IDs, or original parser errors leave this module.
 
 pub mod existing_routes;
+#[cfg(target_os = "linux")]
+pub mod linux_v417_preview;
 
 use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;

@@ -10,5 +10,8 @@ comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-approved-read = { path = "../comgu-approved-read" }
+
 [lints.rust]
 unsafe_code = "forbid"
