@@ -57,6 +57,7 @@ dependencies = [
  "comgu-core-mcp-envelope",
  "comgu-mcp-discovery-cache",
  "comgu-profile",
+ "rustix",
 ]
 
 [[package]]

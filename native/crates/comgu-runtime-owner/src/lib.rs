@@ -9,6 +9,8 @@
 //! catalog observations are not permission or external readiness assertions.
 
 pub mod core_discovery;
+#[cfg(target_os = "linux")]
+pub mod notified_status;
 
 #[cfg(all(test, target_os = "linux"))]
 use comgu_gemini_receipt_rules as receipt;
@@ -65,6 +67,11 @@ pub struct Health {
     pub storage: StorageState,
 }
 
+const LEASE_ONLY_HEALTH: Health = Health {
+    lease: LeaseState::Held,
+    storage: StorageState::NotOpened,
+};
+
 // Charge one slot until both the worker has observed the request and the
 // requester has waited for or discarded the ticket. An unread reply cannot
 // grow a separate unbounded memory tier past the request capacity.
@@ -114,6 +121,8 @@ impl<T> JobReply<T> {
 
 enum Request {
     Health(JobReply<Health>),
+    #[cfg(target_os = "linux")]
+    NotifiedHealth(notified_status::NotifiedHealthReply),
     CoreDiscovery(Selection, JobReply<DiscoveryObservation>),
     #[cfg(all(test, target_os = "linux"))]
     FixtureLogPage {
@@ -189,10 +198,9 @@ impl StatusHost {
                 let owner = lease;
                 while let Ok(request) = receiver.recv() {
                     match request {
-                        Request::Health(reply) => reply.finish(Health {
-                            lease: LeaseState::Held,
-                            storage: StorageState::NotOpened,
-                        }),
+                        Request::Health(reply) => reply.finish(LEASE_ONLY_HEALTH),
+                        #[cfg(target_os = "linux")]
+                        Request::NotifiedHealth(reply) => reply.finish(),
                         Request::CoreDiscovery(selection, reply) => {
                             if let Some(catalog) = catalog.as_mut() {
                                 reply.finish(catalog.observe(selection));
@@ -243,21 +251,30 @@ impl StatusHost {
         &self,
         request: impl FnOnce(JobReply<T>) -> Request,
     ) -> Result<Ticket<T>, HostError> {
-        let sender = self.sender.as_ref().ok_or(HostError::Closed)?;
-        let slot = Credits::take(&self.credits)?;
+        let (sender, slot) = self.reserve_slot()?;
         let (send, reply) = mpsc::sync_channel(1);
-        sender
-            .try_send(request(JobReply {
+        Self::send_reserved(
+            sender,
+            request(JobReply {
                 reply: send,
                 worker_credit: Arc::clone(&slot),
-            }))
-            .map_err(|error| match error {
-                TrySendError::Full(_) => HostError::Overloaded,
-                TrySendError::Disconnected(_) => HostError::Closed,
-            })?;
+            }),
+        )?;
         Ok(Ticket {
             reply,
             _caller_credit: slot,
+        })
+    }
+
+    fn reserve_slot(&self) -> Result<(&SyncSender<Request>, Arc<Slot>), HostError> {
+        let sender = self.sender.as_ref().ok_or(HostError::Closed)?;
+        Ok((sender, Credits::take(&self.credits)?))
+    }
+
+    fn send_reserved(sender: &SyncSender<Request>, request: Request) -> Result<(), HostError> {
+        sender.try_send(request).map_err(|error| match error {
+            TrySendError::Full(_) => HostError::Overloaded,
+            TrySendError::Disconnected(_) => HostError::Closed,
         })
     }
 
