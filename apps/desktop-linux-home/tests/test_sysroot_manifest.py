@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from sysroot_manifest import Choice, Refused, SignedRecord, reconcile
+from sysroot_manifest import Choice, NOBLE_BASE_PROBE_MAX_RECORDS, Refused, SignedRecord, reconcile
 
 
 LIST = "1" * 64
@@ -38,6 +38,23 @@ def inputs():
     return dict(authenticated_lists_sha256=LIST, resolved_lists_sha256=LIST,
                 records_lists_sha256=LIST, choices=tuple(choices),
                 signed_records=tuple(records), print_uri_rows=tuple(rows))
+
+
+def base_probe_inputs(count):
+    provided = inputs()
+    choices = [replace(choice, suite="noble") for choice in provided["choices"][:6]]
+    records = [replace(record, choice=choice)
+               for choice, record in zip(choices, provided["signed_records"][:6], strict=True)]
+    rows = [row.replace("https://security.ubuntu.com/", "https://archive.ubuntu.com/", 1)
+            for row in provided["print_uri_rows"][:6]]
+    for number in range(count - len(choices)):
+        name = f"fixture-base-{number:04d}"
+        choice = Choice(name, "1.0", "all", "noble", "universe")
+        filename = f"pool/universe/f/{name}/{name}_1.0_all.deb"
+        choices.append(choice)
+        records.append(SignedRecord(choice, "Ubuntu", name, filename, 2048, SIGNED_SHA))
+        rows.append(f"'https://archive.ubuntu.com/ubuntu/{filename}' {name}_1.0_all.deb 2048 MD5Sum:{DISPLAY_MD5}")
+    return provided | {"choices": tuple(choices), "signed_records": tuple(records), "print_uri_rows": tuple(rows)}
 
 
 class ManifestTests(unittest.TestCase):
@@ -141,6 +158,27 @@ class ManifestTests(unittest.TestCase):
         row = rows[-1].replace("%7e", "~", 1)
         with self.assertRaisesRegex(Refused, "^URI_ROW$"):
             reconcile(**(provided | {"print_uri_rows": rows[:-1] + (row,)}))
+
+    def test_exact_observed_count_is_admitted_only_in_base_probe(self):
+        cap = NOBLE_BASE_PROBE_MAX_RECORDS
+        self.assertEqual(cap, 425)
+        provided = base_probe_inputs(cap)
+        result = reconcile(**provided, noble_base_probe=True)
+        self.assertEqual(len(result.archives), cap)
+        self.assertEqual(len({entry.uri for entry in result.archives}), cap)
+        self.assertEqual(sum(entry.size for entry in result.archives),
+                         6 * 4096 + sum(range(6)) + (cap - 6) * 2048)
+        with self.assertRaisesRegex(Refused, "^MANIFEST_COUNT$"):
+            reconcile(**base_probe_inputs(cap + 1), noble_base_probe=True)
+        with self.assertRaisesRegex(Refused, "^MANIFEST_COUNT$"):
+            reconcile(**provided)
+        with self.assertRaisesRegex(Refused, "^MANIFEST_PROBE_SUITE$"):
+            reconcile(**inputs(), noble_base_probe=True)
+        with self.assertRaisesRegex(Refused, "^MANIFEST_MODE$"):
+            reconcile(**inputs(), noble_base_probe=1)
+        with self.assertRaisesRegex(Refused, "^URI_ROW$"):
+            reconcile(**(provided | {"print_uri_rows": provided["print_uri_rows"][:-1] + ("a" * 1025,)}),
+                      noble_base_probe=True)
 
     def test_caps_hold_without_real_package_data(self):
         provided = inputs()

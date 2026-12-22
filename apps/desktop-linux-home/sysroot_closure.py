@@ -18,7 +18,7 @@ class Refused(Exception):
 MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-gnu.so")
 MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
-MANIFEST_SHA = "122fbcb7946622027b1f10ade6061e602c67e49da6691a1d7bf51fb2965e1ef3"
+MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
 HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
@@ -278,7 +278,7 @@ def solved(api, root, receipt, manifest):
     need(broken == 0, "PRIVATE_SOLVER_BROKEN")
     need(deleted == 0, "PRIVATE_SOLVER_DELETIONS")
     need(installed > 0, "PRIVATE_SOLVER_EMPTY")
-    need(installed <= 256, "PRIVATE_SOLVER_INSTALL_CAP")
+    need(installed <= manifest.NOBLE_BASE_PROBE_MAX_RECORDS, "PRIVATE_SOLVER_INSTALL_CAP")
     need(selected == len(SEEDS), "PRIVATE_SOLVER_SEED_NOT_MARKED")
     src = api.SourceList()
     need(src.read_main_list(), "APT_SOURCE_LIST")
@@ -325,11 +325,15 @@ def solved(api, root, receipt, manifest):
         choices.append(choice)
         signed.append(manifest.SignedRecord(choice, file.origin, source, fields["filename"],
                                             int(fields["size"]), fields["sha256"]))
-    need(len(choices) == installed == dep.inst_count <= 256, "PRIVATE_SOLVER_COUNT")
+    need(len(choices) == installed == dep.inst_count <= manifest.NOBLE_BASE_PROBE_MAX_RECORDS,
+         "PRIVATE_SOLVER_COUNT")
+    print(f"NOBLE_BASE_CLOSURE_SIGNED_CANDIDATE count={len(signed)} "
+          f"total_advertised_bytes={sum(record.size for record in signed)} closure=PENDING payload=NOT_RUN",
+          flush=True)
     return tuple(choices), tuple(signed)
 
 
-def stock_uris(env):
+def stock_uris(env, manifest):
     apt = protected(Path("/usr/bin/apt-get"))
     args = [apt, "--print-uris", "--download-only", "--no-remove", "--no-install-recommends",
             "--assume-yes", "install", *SEEDS]
@@ -347,7 +351,8 @@ def stock_uris(env):
     rows = []
     for line in data.decode("ascii", "strict").splitlines():
         if line.lstrip().startswith("'"):
-            need(line.startswith("'https://") and len(rows) < 256 and len(line) <= 1024, "PRINT_URI_ROW")
+            need(len(rows) < manifest.NOBLE_BASE_PROBE_MAX_RECORDS, "PRINT_URI_ROW_COUNT")
+            need(line.startswith("'https://") and len(line) <= manifest.PRINT_URI_ROW_MAX_CHARS, "PRINT_URI_ROW")
             rows.append(line)
         else:
             need(not any(token in line for token in ("://", "MD5Sum:", "SHA256:", "SHA512:")) and
@@ -375,7 +380,7 @@ def main():
     need(overlay_identity(root) == receipt["overlay"], "APT_OVERLAY_BEFORE_SOLVER")
     choices, records = solved(api, root, receipt, manifest_api)
     need(not children(root / "archives", 0) and receipt == freeze(root), "PRIVATE_FREEZE_BEFORE_PRINT")
-    uri_rows = stock_uris(env)
+    uri_rows = stock_uris(env, manifest_api)
     frozen = freeze(root)
     need(receipt == frozen, "PRIVATE_FREEZE_AFTER_PRINT")
     clean_bookkeeping(root / "archives", children(root / "archives", 2))
@@ -385,7 +390,8 @@ def main():
     admitted = manifest_api.reconcile(authenticated_lists_sha256=list_digest(receipt),
                                       resolved_lists_sha256=list_digest(receipt),
                                       records_lists_sha256=list_digest(frozen),
-                                      choices=choices, signed_records=records, print_uri_rows=uri_rows)
+                                      choices=choices, signed_records=records, print_uri_rows=uri_rows,
+                                      noble_base_probe=True)
     summary = [[a.choice.name, a.choice.version, a.choice.architecture, a.choice.component, a.uri,
                 a.size, a.sha256] for a in admitted.archives]
     digest = hashlib.sha256(json.dumps(summary, separators=(",", ":")).encode("ascii")).hexdigest()

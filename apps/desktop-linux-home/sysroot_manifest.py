@@ -22,6 +22,9 @@ _REQUIRED = frozenset({
     "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev",
 })
 _COUNT_CAP = 256
+# Exact selected count observed on the reviewed, empty Noble base proof.
+NOBLE_BASE_PROBE_MAX_RECORDS = 425
+PRINT_URI_ROW_MAX_CHARS = 1024
 _ARCHIVE_CAP = 128 * 1024 * 1024
 _TOTAL_CAP = 512 * 1024 * 1024
 _NAME = re.compile(r"[a-z0-9][a-z0-9+.-]{1,63}")
@@ -92,24 +95,28 @@ def _version(choice):
 
 
 def reconcile(*, authenticated_lists_sha256, resolved_lists_sha256, records_lists_sha256,
-              choices, signed_records, print_uri_rows):
+              choices, signed_records, print_uri_rows, noble_base_probe=False):
     """Bind exact solver choices and locators to independent authenticated data.
 
     CI must prove frozen authenticated lists around each stage, use a pristine
     private archive cache, and bind each selection to its actual signed package
     index independently of the URI display. Capture the complete choice and URI
-    sets (including any duplicates). This function grants no package authority.
+    sets (including any duplicates). The named base-only probe may accept more
+    records, but not alternate suites or larger bytes. No package authority is granted.
     """
     seals = (authenticated_lists_sha256, resolved_lists_sha256, records_lists_sha256)
     _require(all(_matches(_SHA256, seal, 64) for seal in seals) and len(set(seals)) == 1,
              "LIST_SET_IDENTITY")
-    _require(all(type(rows) is tuple and 0 < len(rows) <= _COUNT_CAP
+    _require(type(noble_base_probe) is bool, "MANIFEST_MODE")
+    count_cap = NOBLE_BASE_PROBE_MAX_RECORDS if noble_base_probe else _COUNT_CAP
+    _require(all(type(rows) is tuple and 0 < len(rows) <= count_cap
                  for rows in (choices, signed_records, print_uri_rows)), "MANIFEST_COUNT")
 
     versions = {}
     names = set()
     for choice in choices:
         version = _version(choice)
+        _require(not noble_base_probe or choice.suite == "noble", "MANIFEST_PROBE_SUITE")
         _require(choice.name not in names, "DUPLICATE_CHOICE")
         names.add(choice.name)
         versions[choice] = version
@@ -145,7 +152,7 @@ def reconcile(*, authenticated_lists_sha256, resolved_lists_sha256, records_list
 
     matched = set()
     for row in print_uri_rows:
-        _require(type(row) is str and len(row) <= 1024, "URI_ROW")
+        _require(type(row) is str and len(row) <= PRINT_URI_ROW_MAX_CHARS, "URI_ROW")
         match = _PRINT_URI.fullmatch(row)
         _require(match is not None, "URI_ROW")
         uri, cache, size = match.groups()
