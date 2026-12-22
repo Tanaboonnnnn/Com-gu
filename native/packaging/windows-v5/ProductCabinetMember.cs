@@ -13,8 +13,13 @@ internal sealed class ComGuProductCabinet
     private const int MaxDecoderAlloc = 16 * 1024 * 1024;
     private const string InputName = "comgu-contained.cab";
     private static readonly IntPtr Failure = new IntPtr(-1);
-    private static readonly IntPtr Input = new IntPtr(1);
     private static readonly IntPtr Sink = new IntPtr(2);
+
+    private struct SourceSlot
+    {
+        internal IntPtr Handle;
+        internal int Position;
+    }
 
     internal sealed class MemberRefusal : IOException
     {
@@ -67,9 +72,10 @@ internal sealed class ComGuProductCabinet
     private readonly IncrementalHash digest;
     private readonly byte[] buffer = new byte[32768];
     private readonly Dictionary<IntPtr, int> allocations = new Dictionary<IntPtr, int>();
-    private int allocated, position, written, opens, inputs, members, enumerations;
+    private readonly SourceSlot[] sources = new SourceSlot[2];
+    private int allocated, written, opens, inputs, members, enumerations;
     private long readBudget;
-    private bool inputOpen, sinkOpen, closed;
+    private bool sinkOpen, closed;
     private Boundary? firstProblem;
     private bool Failed => firstProblem.HasValue;
 
@@ -171,8 +177,8 @@ internal sealed class ComGuProductCabinet
                 GC.KeepAlive(write); GC.KeepAlive(close); GC.KeepAlive(seek); GC.KeepAlive(notify);
             }
         }
-        if (!copied || Failed || inputOpen || sinkOpen || inputs != 1 ||
-            members != 1 || !closed || written != expected)
+        if (!copied || Failed || sources[0].Handle != IntPtr.Zero || sources[1].Handle != IntPtr.Zero ||
+            sinkOpen || inputs != 1 || members != 1 || !closed || written != expected)
             throw new MemberRefusal(firstProblem ?? Boundary.CabinetFdiCompletion);
         try
         {
@@ -241,13 +247,24 @@ internal sealed class ComGuProductCabinet
         catch { Mark(Boundary.CabinetFdiRelease); }
     }
 
+    private int SourceIndex(IntPtr file)
+    {
+        if (file == IntPtr.Zero || file == Sink) return -1;
+        for (int i = 0; i < sources.Length; i++)
+        {
+            if (sources[i].Handle == file) return i;
+        }
+        return -1;
+    }
+
     private IntPtr OpenSource(IntPtr name, int flags, int ignoredMode)
     {
         try
         {
             // O_RDONLY=0, O_BINARY=0x8000, O_NOINHERIT=0x80; no external file even on refusal.
             if (Failed) return Failure;
-            if (inputOpen) return Deny(Boundary.CabinetFdiOpenActive, Failure);
+            int slot = sources[0].Handle == IntPtr.Zero ? 0 : sources[1].Handle == IntPtr.Zero ? 1 : -1;
+            if (slot < 0) return Deny(Boundary.CabinetFdiOpenActive, Failure);
             if (opens >= 4) return Deny(Boundary.CabinetFdiOpenBudget, Failure);
             int extra = flags & ~0x8080;
             if (extra != 0)
@@ -261,10 +278,12 @@ internal sealed class ComGuProductCabinet
             }
             if (!IsAscii(name, InputName))
                 return Deny(Boundary.CabinetFdiOpenName, Failure);
+            // Only these four logical IDs can be issued; never reuse one during this decode.
+            // Either slot reads the same immutable CAB, with its own cursor and the shared budget.
+            IntPtr handle = new IntPtr(3 + opens);
+            sources[slot] = new SourceSlot { Handle = handle };
             opens++;
-            inputOpen = true;
-            position = 0;
-            return Input;
+            return handle;
         }
         catch { return Deny(Boundary.CabinetFdiOpenException, Failure); }
     }
@@ -273,12 +292,14 @@ internal sealed class ComGuProductCabinet
     {
         try
         {
-            if (Failed || file != Input || !inputOpen || data == IntPtr.Zero || count > MaxBytes)
+            int slot = SourceIndex(file);
+            if (Failed || slot < 0 || data == IntPtr.Zero || count > MaxBytes)
                 return Deny(Boundary.CabinetFdiRead, uint.MaxValue);
-            int n = Math.Min((int)count, cabinet.Length - position);
+            ref SourceSlot source = ref sources[slot];
+            int n = Math.Min((int)count, cabinet.Length - source.Position);
             if (n > readBudget) return Deny(Boundary.CabinetFdiRead, uint.MaxValue);
-            if (n != 0) Marshal.Copy(cabinet, position, data, n);
-            position += n;
+            if (n != 0) Marshal.Copy(cabinet, source.Position, data, n);
+            source.Position += n;
             readBudget -= n;
             return (uint)n;
         }
@@ -306,17 +327,24 @@ internal sealed class ComGuProductCabinet
 
     private int SeekSource(IntPtr file, int offset, int origin)
     {
-        if (Failed || file != Input || !inputOpen || origin < 0 || origin > 2) return Deny(Boundary.CabinetFdiSeek, -1);
-        long from = origin == 0 ? 0 : origin == 1 ? position : cabinet.Length;
+        int slot = SourceIndex(file);
+        if (Failed || slot < 0 || origin < 0 || origin > 2) return Deny(Boundary.CabinetFdiSeek, -1);
+        ref SourceSlot source = ref sources[slot];
+        long from = origin == 0 ? 0 : origin == 1 ? source.Position : cabinet.Length;
         long target = from + offset;
         if (target < 0 || target > cabinet.Length) return Deny(Boundary.CabinetFdiSeek, -1);
-        position = (int)target;
-        return position;
+        source.Position = (int)target;
+        return source.Position;
     }
 
     private int CloseLogical(IntPtr file)
     {
-        if (file == Input && inputOpen) { inputOpen = false; return 0; }
+        int slot = SourceIndex(file);
+        if (slot >= 0)
+        {
+            sources[slot] = default;
+            return 0;
+        }
         if (file == Sink && sinkOpen) sinkOpen = false;
         return Deny(Boundary.CabinetFdiClose, -1); // Only CLOSE_FILE_INFO marks the digest complete.
     }

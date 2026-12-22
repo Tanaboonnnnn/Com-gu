@@ -197,7 +197,7 @@ try {
         'scripts/rewrite/windows-core-link-only.ps1' = '767f1e581922600b4cd175687d02b2da503b07b3798f1d1d476b8fd4a0dd322b'
         'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'b6e081579c71e956e37a04f7d4352ac4c1a123ab872a37729facfbd315c122f8'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
-        'native/packaging/windows-v5/ProductCabinetMember.cs' = '15291eb64c0ab25cf49e9719ae8f0b3383ba193c7a639105d7233c23bcd087ee'
+        'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '32037b74934e65524f2384e7c5bfbe0db5c2518016c39491e0c9014da574c384'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
