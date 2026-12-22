@@ -996,7 +996,10 @@ jobs:
                       raise Refused("REMOVAL")
                   if not line.startswith(("Inst ", "Conf ")):
                       continue
-                  match = re.fullmatch(r"(Inst|Conf) ([a-z0-9][a-z0-9+.-]+)(?::(?:amd64|all))?(?: \[([^\]]+)\])? \(([0-9A-Za-z.+:~_-]+) Ubuntu:24\.04/(?:noble|noble-updates|noble-security)(?: *, *Ubuntu:24\.04/(?:noble|noble-updates|noble-security))* \[(amd64|all)\]\)", line)
+                  # APT documents an empty trailing break list as inconsequential.
+                  # Accept only the observed Inst spelling; every other token stays strict.
+                  syntax = line.removesuffix(" []") if line.startswith("Inst ") else line
+                  match = re.fullmatch(r"(Inst|Conf) ([a-z0-9][a-z0-9+.-]+)(?::(?:amd64|all))?(?: \[([^\]]+)\])? \(([0-9A-Za-z.+:~_-]+) Ubuntu:24\.04/(?:noble|noble-updates|noble-security)(?: *, *Ubuntu:24\.04/(?:noble|noble-updates|noble-security))* \[(amd64|all)\]\)", syntax)
                   ordinal += 1
                   if match is None:
                       raise Refused(refused_action_shape(line, ordinal))
