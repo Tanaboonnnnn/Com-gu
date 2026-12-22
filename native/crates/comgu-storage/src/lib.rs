@@ -404,7 +404,12 @@ impl SnapshotSink for SqliteProjection {
     ) -> Option<Result<(), SaveError>> {
         let baseline = self.adopted.filter(|baseline| baseline.sparse)?;
         let version = baseline.version;
-        Some(write_updates(&mut self.connection, version, before, updates))
+        Some(write_updates(
+            &mut self.connection,
+            version,
+            before,
+            updates,
+        ))
     }
 }
 
@@ -625,7 +630,10 @@ mod tests {
     fn external_commit_on_an_untouched_row_refuses_stale_publication() {
         let scratch = TempProfile::new();
         let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
-        let before = [row("active", State::Running), row("other", State::Completed)];
+        let before = [
+            row("active", State::Running),
+            row("other", State::Completed),
+        ];
         seed.save(&before).unwrap();
         drop(seed);
         let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
@@ -682,7 +690,10 @@ mod tests {
     fn adopted_noncanonical_fallback_refuses_drift_without_overwriting_rows() {
         let scratch = TempProfile::new();
         let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
-        let mut expected = [row("active", State::Running), row("other", State::Completed)];
+        let mut expected = [
+            row("active", State::Running),
+            row("other", State::Completed),
+        ];
         seed.save(&expected).unwrap();
         let gap = "UPDATE run_projection SET position=9 WHERE position=1";
         seed.connection.execute(gap, []).unwrap();

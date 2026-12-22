@@ -41,7 +41,12 @@ pub struct RunUpdate {
 impl RunUpdate {
     /// Locate the predecessor in the store's still-unpublished baseline.
     pub fn parts(self) -> (usize, State, u64, u64) {
-        (self.position, self.state, self.updated_at, self.lease_expires_at)
+        (
+            self.position,
+            self.state,
+            self.updated_at,
+            self.lease_expires_at,
+        )
     }
 
     fn apply(self, records: &mut [RunRecord]) {
