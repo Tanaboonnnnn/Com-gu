@@ -4,6 +4,7 @@ use std::{
     fmt::Write,
     fs::{self, File},
     io,
+    mem::{offset_of, size_of, size_of_val},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -23,7 +24,7 @@ use windows_sys::Win32::{
     },
     Security::{
         DACL_SECURITY_INFORMATION, EqualSid, GetTokenInformation, IsValidSid,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID, TOKEN_QUERY,
         TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
@@ -237,7 +238,6 @@ fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<(
             && !token.is_null(),
     )?;
     let token = Token(token);
-    // Native-aligned buffer; TokenUser's returned SID stays within the live buffer.
     let mut user_buffer = [0usize; 256];
     let mut len = 0u32;
     // SAFETY: the buffer is writable and has native pointer alignment.
@@ -247,25 +247,69 @@ fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<(
                 token.0,
                 TokenUser,
                 user_buffer.as_mut_ptr().cast(),
-                std::mem::size_of_val(&user_buffer) as u32,
+                size_of_val(&user_buffer) as u32,
                 &mut len,
             )
         } != 0,
     )?;
-    require(
-        (len as usize) >= std::mem::size_of::<TOKEN_USER>()
-            && (len as usize) <= std::mem::size_of_val(&user_buffer),
-    )?;
-    // SAFETY: successful TokenUser query initialized the aligned struct and SID.
-    // Both pointer owners (security descriptor and token buffer) are still live.
+    let used = len as usize;
+    require((size_of::<TOKEN_USER>()..=size_of_val(&user_buffer)).contains(&used))?;
+    // SAFETY: the successful read initialized a complete aligned TOKEN_USER.
+    // The SID pointer is not dereferenced here.
+    let sid = unsafe { (*user_buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    require(!sid.is_null() && sid.cast::<SID>().is_aligned())?;
+    let offset = sid
+        .addr()
+        .checked_sub(user_buffer.as_ptr().addr())
+        .ok_or_else(denied)?;
+    // SAFETY: the byte slice remains inside the initialized backing array,
+    // and ends at the checked length reported by GetTokenInformation.
+    let bytes = unsafe { slice::from_raw_parts(user_buffer.as_ptr().cast::<u8>(), used) };
+    require(token_sid_fits(bytes, offset))?;
+    // SAFETY: the token SID is aligned and its full extent fits within the
+    // live token buffer. The owner SID is held by the live security descriptor.
     let same = unsafe {
-        let sid = (*user_buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        !sid.is_null()
-            && IsValidSid(sid) != 0
-            && IsValidSid(owner) != 0
-            && EqualSid(sid, owner) != 0
+        let valid = IsValidSid(sid) != 0 && IsValidSid(owner) != 0;
+        valid && EqualSid(sid, owner) != 0
     };
     require(same && canonical_dacl(&descriptor)? == canonical_dacl(expected_acl)?)
+}
+
+fn token_sid_fits(bytes: &[u8], offset: usize) -> bool {
+    let Some(tail) = bytes.get(offset..) else {
+        return false;
+    };
+    let header = offset_of!(SID, SubAuthority);
+    if offset < size_of::<TOKEN_USER>() || tail.len() < header {
+        return false;
+    }
+    let count = usize::from(tail[offset_of!(SID, SubAuthorityCount)]);
+    count <= 15 && header + count * size_of::<u32>() <= tail.len()
+}
+
+#[cfg(test)]
+#[test]
+fn token_sid_extent_starts_after_token_user_and_has_a_complete_header() {
+    let offset = size_of::<TOKEN_USER>();
+    let bytes = [0u8; size_of::<TOKEN_USER>() + offset_of!(SID, SubAuthority)];
+    assert!(token_sid_fits(&bytes, offset));
+    assert!(!token_sid_fits(&bytes, offset - 1));
+    assert!(!token_sid_fits(&bytes[..bytes.len() - 1], offset));
+    assert!(!token_sid_fits(&bytes, bytes.len() + 1));
+}
+
+#[cfg(test)]
+#[test]
+fn token_sid_extent_checks_variable_length_and_subauthority_ceiling() {
+    const OFFSET: usize = size_of::<TOKEN_USER>();
+    const COUNT: usize = OFFSET + offset_of!(SID, SubAuthorityCount);
+    const MAX_BYTES: usize = OFFSET + offset_of!(SID, SubAuthority) + 15 * size_of::<u32>();
+    let mut bytes = [0u8; MAX_BYTES + size_of::<u32>()];
+    bytes[COUNT] = 15;
+    assert!(token_sid_fits(&bytes[..MAX_BYTES], OFFSET));
+    assert!(!token_sid_fits(&bytes[..MAX_BYTES - 1], OFFSET));
+    bytes[COUNT] = 16;
+    assert!(!token_sid_fits(&bytes, OFFSET));
 }
 
 fn canonical_dacl(sd: &LocalAllocation) -> io::Result<Vec<u16>> {
