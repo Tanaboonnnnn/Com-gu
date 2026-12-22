@@ -863,13 +863,36 @@ jobs:
               with path.open("rb") as file:
                   return hashlib.file_digest(file, "sha256").hexdigest()
 
-          def stock(command):
+          def stock(command, ordinal):
               path = pathlib.Path(command).resolve(strict=True)
               expect(path.is_absolute(), "TOOL_PATH")
-              for entry in (path, *path.parents):
+              for depth, entry in enumerate((path, *path.parents)):
                   st = entry.stat()
-                  expect(st.st_uid == 0 and not st.st_mode & 0o022, "TOOL_OWNER")
+                  if st.st_uid != 0 or st.st_mode & 0o022:
+                      faults = []
+                      if st.st_uid != 0:
+                          faults.append("NON_ROOT")
+                      if st.st_mode & 0o020:
+                          faults.append("GROUP_WRITE")
+                      if st.st_mode & 0o002:
+                          faults.append("OTHER_WRITE")
+                      level = str(depth) if depth < 9 else "9_PLUS"
+                      raise Refused(f"TOOL_OWNER::T{ordinal}:D{level}:" + "+".join(faults))
               return digest(path, 16 * 1024 * 1024)
+
+          def stock_digests(commands):
+              results, refusals = [], []
+              for ordinal, command in enumerate(commands, 1):
+                  try:
+                      results.append(stock(command, ordinal))
+                  except Refused as error:
+                      reason = str(error)
+                      if not reason.startswith("TOOL_OWNER::"):
+                          raise
+                      refusals.append(reason.removeprefix("TOOL_OWNER::"))
+              if refusals:
+                  raise Refused("TOOL_OWNER::" + ",".join(refusals))
+              return tuple(results)
 
           def packages(env):
               data = checked(["/usr/bin/dpkg-query", "-W", "-f=${Package}\t${Architecture}\t${Version}\t${db:Status-Abbrev}\t${Essential}\t${Protected}\n"], env)
@@ -923,7 +946,7 @@ jobs:
               cfgtool = "/usr/bin/apt-config"
               keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
               stock_tools = (apt, cfgtool, "/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/sudo", "/usr/bin/gpgv", "/usr/lib/apt/methods/https", "/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0", keyring)
-              identities = tuple(stock(x) for x in stock_tools)
+              identities = stock_digests(stock_tools)
               expect(identities[-1] == "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31", "KEYRING_NOT_REVIEWED")
               baseenv = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
               version_record = checked(["/usr/bin/dpkg-query", "-W", "apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring"], baseenv, 4096)
@@ -1000,7 +1023,7 @@ jobs:
                   frozen_archives = tuple(digest(x, 128 * 1024 * 1024) for x in archives)
                   expect(before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline and
                          frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
-                         identities == tuple(stock(x) for x in stock_tools) and
+                         identities == stock_digests(stock_tools) and
                          frozen_archives == tuple(digest(x, 128 * 1024 * 1024) for x in archives), "PREINSTALL_DRIFT")
                   checked(["/usr/bin/sudo", "-n", "APT_CONFIG=" + env["APT_CONFIG"], apt,
                            "-y", "--no-download", *flags, "install", *names], env, 16 * 1024 * 1024)
