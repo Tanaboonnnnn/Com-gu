@@ -1,0 +1,167 @@
+"""Acquire and verify the exact previously witnessed private Noble build package set.
+
+This compile prerequisite uses only official stock download-only, never dpkg or
+archive extraction. Its downloaded files remain in disposable runner scratch.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+
+class Refused(ValueError):
+    """Fixed diagnostic; never print a package URI or local filename."""
+
+
+_EXPECTED_PLAN = "c41d33eb4a3ea11d828a3db7c3b9275c25cd6eeaf80af1b5a8b9224e38bbeca1"
+_COUNT = 425
+_TOTAL_BYTES = 180552624
+_PACKAGE_CAP = 128 * 1024 * 1024
+_MIN_SCRATCH_FREE = 1024 * 1024 * 1024
+_APT_VERSION = b"apt 2.8.4ubuntu0.1 (amd64)"
+_NAME = re.compile(r"[a-z0-9][a-z0-9A-Z.+%~_-]{0,251}\.deb")
+_HEX = re.compile(r"[0-9a-f]{64}")
+_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+_DIR_FLAGS = _FLAGS | os.O_DIRECTORY
+_SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
+          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
+
+
+def need(ok, why):
+    if not ok:
+        raise Refused(why)
+
+
+def identity(st):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_uid, st.st_gid, st.st_size,
+            st.st_mtime_ns, st.st_ctime_ns)
+
+
+def read_entries(fd, cap):
+    entries = {}
+    with os.scandir(fd) as stream:
+        for item in stream:
+            need(len(entries) < cap, "ARCHIVE_ENTRY_COUNT")
+            entries[item.name] = item.stat(follow_symlinks=False)
+    return entries
+
+
+def verify_archives(path, expected):
+    """Check names, metadata and exact SHA256 from opened files in one directory."""
+    need(0 < len(expected) <= _COUNT, "EXPECTED_SET")
+    before = path.lstat()
+    uid = os.geteuid()
+    need(stat.S_ISDIR(before.st_mode) and before.st_uid == uid and
+         stat.S_IMODE(before.st_mode) == 0o700, "ARCHIVE_DIRECTORY")
+    directory = os.open(path, _DIR_FLAGS)
+    try:
+        need(identity(before) == identity(os.fstat(directory)), "ARCHIVE_DIRECTORY_DRIFT")
+        entries = read_entries(directory, len(expected) + 2)
+        need(set(entries) - {"lock", "partial"} == expected.keys(), "ARCHIVE_SET")
+        if "lock" in entries:
+            locked = entries["lock"]
+            need(stat.S_ISREG(locked.st_mode) and locked.st_uid == uid and locked.st_nlink == 1 and
+                 locked.st_size == 0 and stat.S_IMODE(locked.st_mode) in (0o600, 0o640), "ARCHIVE_LOCK")
+        partial = entries.get("partial")
+        if partial is not None:
+            need(stat.S_ISDIR(partial.st_mode) and partial.st_uid == uid and
+                 stat.S_IMODE(partial.st_mode) == 0o700, "ARCHIVE_PARTIAL_DIRECTORY")
+            child = os.open("partial", _DIR_FLAGS, dir_fd=directory)
+            try:
+                need(identity(partial) == identity(os.fstat(child)) and not read_entries(child, 0),
+                     "ARCHIVE_PARTIAL_NOT_EMPTY")
+            finally:
+                os.close(child)
+
+        observed = []
+        for name, (size, digest) in sorted(expected.items()):
+            need(_NAME.fullmatch(name) is not None and type(size) is int and 0 < size <= _PACKAGE_CAP and
+                 _HEX.fullmatch(digest) is not None, "EXPECTED_PAYLOAD")
+            entry = entries[name]
+            need(stat.S_ISREG(entry.st_mode) and entry.st_uid == uid and entry.st_nlink == 1 and
+                 not entry.st_mode & 0o022 and entry.st_size == size, "PAYLOAD_PROFILE")
+            fd = os.open(name, _FLAGS | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                need(identity(entry) == identity(os.fstat(stream.fileno())), "PAYLOAD_IDENTITY")
+                count = 0
+                actual = hashlib.sha256()
+                while chunk := stream.read(min(1024 * 1024, size + 1 - count)):
+                    count += len(chunk)
+                    need(count <= size, "PAYLOAD_SIZE")
+                    actual.update(chunk)
+                need(count == size and actual.hexdigest() == digest, "PAYLOAD_SHA256")
+                need(identity(entry) == identity(os.fstat(stream.fileno())) ==
+                     identity(os.stat(name, dir_fd=directory, follow_symlinks=False)), "PAYLOAD_DRIFT")
+            observed.append([name, count, actual.hexdigest()])
+
+        if partial is not None:
+            need(identity(partial) == identity(os.stat("partial", dir_fd=directory, follow_symlinks=False)),
+                 "ARCHIVE_PARTIAL_DRIFT")
+        if "lock" in entries:
+            need(identity(entries["lock"]) == identity(os.stat("lock", dir_fd=directory, follow_symlinks=False)),
+                 "ARCHIVE_LOCK_DRIFT")
+        need(identity(before) == identity(os.fstat(directory)) == identity(path.lstat()),
+             "ARCHIVE_DIRECTORY_DRIFT")
+    finally:
+        os.close(directory)
+    encoded = json.dumps(observed, separators=(",", ":")).encode("ascii")
+    return len(observed), sum(row[1] for row in observed), hashlib.sha256(encoded).hexdigest()
+
+
+def check_private_locks(root, *, absent=False):
+    # With no Print-URIs stock Apt locks the directory containing Dir::State::status.
+    for name in ("lock", "lock-frontend"):
+        try:
+            item = (root / name).lstat()
+        except FileNotFoundError:
+            continue
+        need(not absent and stat.S_ISREG(item.st_mode) and item.st_uid == os.geteuid() and
+             item.st_nlink == 1 and item.st_size == 0 and stat.S_IMODE(item.st_mode) in (0o600, 0o640),
+             "ACQUISITION_PRIVATE_LOCK_PROFILE")
+
+
+def acquire(root, env, admitted, plan_sha, freeze, signed_receipt, check_empty, protected):
+    """Run one stock no-install transfer, only after rechecking the signed proof."""
+    need(plan_sha == _EXPECTED_PLAN and len(admitted.archives) == _COUNT and
+         sum(record.size for record in admitted.archives) == _TOTAL_BYTES, "PINNED_ACQUISITION_PLAN")
+    expected = {a.cache_name: (a.size, a.sha256) for a in admitted.archives}
+    need(len(expected) == _COUNT, "PINNED_ACQUISITION_CACHE_NAMES")
+    space = os.statvfs(root)
+    need(space.f_bavail * space.f_frsize >= _MIN_SCRATCH_FREE, "ACQUISITION_SCRATCH_SPACE")
+    apt = protected(Path("/usr/bin/apt-get"))
+    timeout = protected(Path("/usr/bin/timeout"))
+    prlimit = protected(Path("/usr/bin/prlimit"))
+    need(env == {"APT_CONFIG": str(root / "apt.conf"), "HOME": str(root),
+                 "PATH": "/usr/bin:/bin", "LC_ALL": "C"} and os.geteuid() != 0, "ACQUISITION_ENV")
+    with subprocess.Popen([timeout, "--kill-after=2s", "5s", apt, "--version"], env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as probe:
+        version = probe.stdout.read(4097)
+        if len(version) > 4096:
+            probe.kill()
+            raise Refused("ACQUISITION_APT_VERSION")
+        need(probe.wait() == 0 and version.splitlines()[:1] == [_APT_VERSION],
+             "ACQUISITION_APT_VERSION")
+
+    archive_limit = max(size for size, _ in expected.values())
+    need(type(archive_limit) is int and 0 < archive_limit <= _PACKAGE_CAP, "EXPECTED_PAYLOAD_LIMIT")
+    check_empty(root / "archives")
+    check_private_locks(root, absent=True)
+    need(freeze(root) == signed_receipt, "ACQUISITION_FREEZE_BEFORE")
+    # Only stock Apt interprets its own approved target metadata. No package files
+    # are opened by a dpkg or decompressor command in this acquisition-only phase.
+    result = subprocess.run(
+        [timeout, "--kill-after=3s", "420s", prlimit, f"--fsize={archive_limit}:{archive_limit}",
+         "--", apt, "--download-only", "--no-remove", "--no-install-recommends",
+         "--assume-yes", "install", *_SEEDS],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    need(result.returncode == 0, "ACQUISITION_STOCK_DOWNLOAD_ONLY")
+    check_private_locks(root)
+    need(freeze(root) == signed_receipt, "ACQUISITION_FREEZE_AFTER_DOWNLOAD")
+    count, total, fingerprint = verify_archives(root / "archives", expected)
+    need(count == _COUNT and total == _TOTAL_BYTES and freeze(root) == signed_receipt,
+         "ACQUISITION_FINAL_PROOF")
+    return count, total, fingerprint

@@ -19,6 +19,7 @@ MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-g
 MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
+ACQUISITION_SHA = "7abf853f12d3c7ac234aca26d9f9f81f474cb626f47bc65d1f1369358cd171c0"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
 HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
@@ -213,16 +214,17 @@ def load_binding(root):
     return api, env
 
 
-def load_manifest():
-    path = Path(__file__).parent / "sysroot_manifest.py"
+def load_reviewed_helper(name, digest):
+    need(name in ("sysroot_manifest", "sysroot_acquisition"), "REVIEWED_HELPER_NAME")
+    path = Path(__file__).parent / (name + ".py")
     receipt, source = stamp(path, 16 * 1024, True)
-    need(receipt[0] == MANIFEST_SHA, "MANIFEST_SOURCE_BYTES")
+    need(receipt[0] == digest, "REVIEWED_HELPER_BYTES")
     # Source is the exact independently reviewed checked-out helper, not Apt input.
     from types import ModuleType
-    manifest = ModuleType("sysroot_manifest")
-    sys.modules["sysroot_manifest"] = manifest
-    exec(compile(source, str(path), "exec"), manifest.__dict__)
-    return manifest
+    module = ModuleType(name)
+    sys.modules[name] = module
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    return module
 
 
 def field_values(raw):
@@ -361,6 +363,8 @@ def stock_uris(env, manifest):
 
 
 def main():
+    flags = sys.argv[1:]
+    need(flags in ([], ["--acquire-only"]), "PRIVATE_CLOSURE_MODE")
     scratch = Path("/home/runner/work/_temp")
     need(os.geteuid() != 0 and sys.executable == "/usr/bin/python3.12" and
          os.environ.get("RUNNER_TEMP") == str(scratch) and scratch.resolve(strict=True) == scratch,
@@ -374,7 +378,7 @@ def main():
     need(HASH.fullmatch(wanted) is not None and info[0] == wanted, "AUTHENTICATED_RECEIPT_SHA")
     receipt = json.loads(raw)
     need(receipt == freeze(root) and not children(root / "archives", 0), "PRIVATE_FREEZE_BEFORE_SOLVE")
-    manifest_api = load_manifest()
+    manifest_api = load_reviewed_helper("sysroot_manifest", MANIFEST_SHA)
     need(overlay_identity(root) == receipt["overlay"], "APT_OVERLAY_BEFORE_BINDING")
     api, env = load_binding(root)
     need(overlay_identity(root) == receipt["overlay"], "APT_OVERLAY_BEFORE_SOLVER")
@@ -398,7 +402,22 @@ def main():
     print(f"NOBLE_BASE_CLOSURE_PLAN count={len(summary)} total_advertised_bytes="
           f"{sum(a.size for a in admitted.archives)} list_set_sha256={admitted.lists_sha256} "
           f"manifest_sha256={digest} scope=base-main-universe-amd64 "
-          "updates=NOT_RUN security=NOT_RUN payload=NOT_RUN link=NOT_RUN")
+          "updates=NOT_RUN security=NOT_RUN payload=NOT_RUN link=NOT_RUN", flush=True)
+    if flags:
+        acquisition = load_reviewed_helper("sysroot_acquisition", ACQUISITION_SHA)
+        os.umask(0o077)
+
+        def fresh_archive(path):
+            clean_bookkeeping(path, children(path, 2))
+
+        try:
+            count, total, payload_set = acquisition.acquire(
+                root, env, admitted, digest, freeze, receipt, fresh_archive, protected)
+        except acquisition.Refused as error:
+            raise Refused(str(error)) from None
+        print(f"NOBLE_BASE_ACQUISITION_VERIFIED count={count} compressed_bytes={total} "
+              f"manifest_sha256={digest} payload_set_sha256={payload_set} "
+              "extract=NOT_RUN link=NOT_RUN deploy=NOT_RUN", flush=True)
 
 
 try:
