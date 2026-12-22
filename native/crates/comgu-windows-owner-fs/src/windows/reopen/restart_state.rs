@@ -8,8 +8,8 @@ mod placement;
 
 pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 pub use local_activation::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
-    PrepareCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
 };
 pub use local_activation::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
@@ -35,8 +35,9 @@ use crate::{
         observe,
         setup_state::{
             DisabledConnectorWriteError, PrepareLocalMcpError, PreparedLocalCoreMcp,
-            VerifiedDisabledConnectorDefaults, open_verified_local_defaults,
-            prepare_local_core_mcp, save_disabled_connector_defaults,
+            VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+            open_verified_local_defaults, prepare_local_core_mcp, save_disabled_connector_defaults,
+            verify_local_core_mcp,
         },
         verify_local_ntfs,
     },
@@ -83,6 +84,13 @@ pub struct HeldExistingLocalDefaults {
 }
 
 impl HeldExistingLocalDefaults {
+    pub fn verify_local_core_mcp(
+        &self,
+        permit: ApprovedVerifyLocalCoreMcp,
+    ) -> Result<VerifiedLocalCoreMcp<'_>, VerifyLocalMcpError> {
+        verify_local_core_mcp(&self._guard, permit)
+    }
+
     pub(in crate::windows) fn arm_core_mcp(&mut self, activation: Arc<()>) {
         debug_assert!(self._guard.core_mcp_activation.is_none());
         self._guard.core_mcp_activation = Some(activation);

@@ -10,7 +10,7 @@ fn main() -> ExitCode {
     use comgu_runtime_owner::{LeaseState, MailboxCapacity, StatusHost, StorageState};
     use comgu_windows_owner_fs::{
         ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, PrepareCoreMcpNotice,
-        run_own_local_core_with_home,
+        VerifyCoreMcpNotice, run_own_local_core_with_home,
     };
     use std::time::Duration;
 
@@ -31,7 +31,7 @@ fn main() -> ExitCode {
         };
         // Observe actual bounded status after the one interactive request;
         // keep the same runtime lease through the independent close/join.
-        let attempt = home.dispatch_with_local_mcp_until_close(
+        let attempt = home.dispatch_with_local_mcp_verification_until_close(
             stop,
             || {
                 let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
@@ -67,6 +67,16 @@ fn main() -> ExitCode {
                         PrepareCoreMcpNotice::NotPrepared
                     }
                     _ => PrepareCoreMcpNotice::Unconfirmed,
+                }
+            },
+            |permit| {
+                let Ok(pending) = host.try_verify_local_core_mcp(permit) else {
+                    return VerifyCoreMcpNotice::NotVerified;
+                };
+                match pending.wait(Duration::from_secs(2)) {
+                    Ok(Ok(())) => VerifyCoreMcpNotice::Verified,
+                    Ok(Err(_)) => VerifyCoreMcpNotice::NotVerified,
+                    Err(_) => VerifyCoreMcpNotice::Unconfirmed,
                 }
             },
         );

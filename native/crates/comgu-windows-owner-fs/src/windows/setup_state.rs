@@ -4,14 +4,20 @@
 //! No record grants provider configuration, startup or legacy access.
 
 mod prepare_core_mcp;
-pub(super) use prepare_core_mcp::prepare as prepare_local_core_mcp;
-pub use prepare_core_mcp::{PrepareLocalMcpError, PreparedLocalCoreMcp};
+pub(super) use prepare_core_mcp::{
+    prepare as prepare_local_core_mcp, verify as verify_local_core_mcp,
+};
+pub use prepare_core_mcp::{
+    PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+};
 
 use super::{
     DIRECTORY_NAME, HeldInternalFirstRun, HeldProductProfile, empty_receipt,
     fresh_setup::{AuthorizedFreshLocalDefaultsSetup, refuse_observed_offline},
     observe, prepare_descriptor, queried,
-    reopen::{ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp},
+    reopen::{
+        ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    },
     verify_local_ntfs, verify_retained_ids, verify_security, widen,
 };
 use crate::{
@@ -56,6 +62,8 @@ const CONNECTOR_FINAL: [u16; FINAL.len()] = widen(b".v5-conn-config");
 const CONNECTOR_STAGED: [u16; STAGED.len()] = widen(b".v5-conn-config.pending");
 const CORE_MCP_FINAL: [u16; FINAL.len()] = widen(b".v5-mcp-corekey");
 const CORE_MCP_STAGED: [u16; STAGED.len()] = widen(b".v5-mcp-corekey.pending");
+const CORE_MCP_BIRTH: [u16; FINAL.len()] = widen(b".v5-mcp-birthid");
+const CORE_MCP_BIRTH_STAGED: [u16; STAGED.len()] = widen(b".v5-mcp-birthid.pending");
 const CONNECTOR_MARK: &[u8; 16] = b"ComGu5.Conn.V1\0\0";
 const FILE_OPENED: usize = 1;
 const FILE_CREATED: usize = 2;
@@ -70,6 +78,7 @@ enum RecordSlot {
     Setup,
     Connector,
     CoreMcp,
+    CoreMcpBirth,
 }
 
 impl RecordSlot {
@@ -78,6 +87,7 @@ impl RecordSlot {
             Self::Setup => &FINAL,
             Self::Connector => &CONNECTOR_FINAL,
             Self::CoreMcp => &CORE_MCP_FINAL,
+            Self::CoreMcpBirth => &CORE_MCP_BIRTH,
         }
     }
 
@@ -86,6 +96,7 @@ impl RecordSlot {
             Self::Setup => &STAGED,
             Self::Connector => &CONNECTOR_STAGED,
             Self::CoreMcp => &CORE_MCP_STAGED,
+            Self::CoreMcpBirth => &CORE_MCP_BIRTH_STAGED,
         }
     }
 }
@@ -139,6 +150,13 @@ pub struct CommittedFreshLocalDefaults {
 }
 
 impl CommittedFreshLocalDefaults {
+    pub fn verify_local_core_mcp(
+        &self,
+        permit: ApprovedVerifyLocalCoreMcp,
+    ) -> Result<VerifiedLocalCoreMcp<'_>, VerifyLocalMcpError> {
+        verify_local_core_mcp(&self._fresh._guard, permit)
+    }
+
     pub(super) fn arm_core_mcp(&mut self, activation: std::sync::Arc<()>) {
         debug_assert!(self._fresh._guard.core_mcp_activation.is_none());
         self._fresh._guard.core_mcp_activation = Some(activation);
@@ -595,6 +613,7 @@ enum RecordPermit<'a> {
     Setup(&'a AuthorizedFreshLocalDefaultsSetup),
     Connector(&'a ApprovedDisabledConnectorDefaults),
     CoreMcp(&'a ApprovedPrepareLocalCoreMcp),
+    CoreMcpBirth(&'a ApprovedPrepareLocalCoreMcp),
 }
 
 impl RecordPermit<'_> {
@@ -604,6 +623,7 @@ impl RecordPermit<'_> {
             (Self::Setup(_), RecordSlot::Setup)
                 | (Self::Connector(_), RecordSlot::Connector)
                 | (Self::CoreMcp(_), RecordSlot::CoreMcp)
+                | (Self::CoreMcpBirth(_), RecordSlot::CoreMcpBirth)
         )
     }
 
@@ -611,7 +631,7 @@ impl RecordPermit<'_> {
         match self {
             Self::Setup(permit) => permit.revalidate_write(),
             Self::Connector(permit) => permit.revalidate_write(),
-            Self::CoreMcp(permit) => permit.revalidate_write(),
+            Self::CoreMcp(permit) | Self::CoreMcpBirth(permit) => permit.revalidate_write(),
         }
     }
 }

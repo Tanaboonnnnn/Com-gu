@@ -140,6 +140,60 @@ pub enum PrepareCoreMcpNotice {
     Unconfirmed,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum VerifyCoreMcpNotice {
+    Verified = 1,
+    NotVerified,
+    Unconfirmed,
+}
+
+/// One separate native read-only decision. It cannot prepare, repair or use
+/// a key, open a transport, or authorize an older profile.
+pub struct ApprovedVerifyLocalCoreMcp {
+    current: Arc<ConnectorConfigureOrigin>,
+    activation: Arc<()>,
+    approved_at: Instant,
+}
+
+impl ApprovedVerifyLocalCoreMcp {
+    pub(in crate::windows) fn matches_activation(
+        &self,
+        current: Option<&Arc<()>>,
+    ) -> Result<(), FirstRunRefusal> {
+        if current.is_some_and(|bound| Arc::ptr_eq(bound, &self.activation)) {
+            Ok(())
+        } else {
+            Err(FirstRunRefusal::Unsafe)
+        }
+    }
+
+    pub(in crate::windows) fn matches_held(
+        &self,
+        found: EstablishedIdentity,
+        current: Option<&Arc<()>>,
+    ) -> Result<(), FirstRunRefusal> {
+        self.matches_activation(current)?;
+        if self
+            .current
+            .held
+            .matches(found.parent, found.directory, found.lock)
+        {
+            Ok(())
+        } else {
+            Err(FirstRunRefusal::Unsafe)
+        }
+    }
+
+    pub(in crate::windows) fn revalidate_read(&self) -> Result<(), FirstRunRefusal> {
+        self.current.revalidate()?;
+        if self.approved_at.elapsed() > Duration::from_secs(30) {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        self.current.require_open()
+    }
+}
+
 /// A separate approval to write only the fixed dormant Core key. It never
 /// authorizes reading an existing key, activation, or accessing Home.
 pub struct ApprovedPrepareLocalCoreMcp {
@@ -297,6 +351,46 @@ impl PrepareCoreMcpOrigin {
             approved_at,
         };
         permit.revalidate_write().ok()?;
+        window.require_foreground().ok()?;
+        Some(permit)
+    }
+}
+
+struct VerifyCoreMcpOrigin {
+    current: Arc<ConnectorConfigureOrigin>,
+    activation: Arc<()>,
+}
+
+impl VerifyCoreMcpOrigin {
+    fn confirm(&self, window: &LocalCoreWindow) -> Option<ApprovedVerifyLocalCoreMcp> {
+        self.current.revalidate().ok()?;
+        window.require_foreground().ok()?;
+        let text = widen(
+            b"Verify the ComGu 5 Core key prepared earlier?\r\n\r\n\
+              This only checks the saved local key. It will not start MCP, \
+              show the key, or contact a provider.\0",
+        );
+        let title = widen(b"Verify ComGu 5 local Core key\0");
+        // SAFETY: exact owned native window and fixed default-No text. The
+        // Close-owned intent sender is not borrowed across this modal call.
+        let answer = unsafe {
+            MessageBoxW(
+                window.window,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        };
+        if answer != IDYES {
+            return None;
+        }
+        let approved_at = Instant::now();
+        let permit = ApprovedVerifyLocalCoreMcp {
+            current: Arc::clone(&self.current),
+            activation: Arc::clone(&self.activation),
+            approved_at,
+        };
+        permit.revalidate_read().ok()?;
         window.require_foreground().ok()?;
         Some(permit)
     }
@@ -515,6 +609,7 @@ impl LocalCoreHomeOffer {
             observe,
             save,
             None::<fn(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
+            None::<fn(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
         )
     }
 
@@ -527,7 +622,26 @@ impl LocalCoreHomeOffer {
         save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
         prepare: impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice,
     ) -> LocalCoreHomeAttempt {
-        self.dispatch_local(stop, observe, save, Some(prepare))
+        self.dispatch_local(
+            stop,
+            observe,
+            save,
+            Some(prepare),
+            None::<fn(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
+        )
+    }
+
+    /// The actual Core entry may present separate prepare and verify choices.
+    /// Neither starts a local transport, and normal activation reads no key.
+    pub fn dispatch_with_local_mcp_verification_until_close(
+        self,
+        stop: LocalCoreStop,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+        save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+        prepare: impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice,
+        verify: impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice,
+    ) -> LocalCoreHomeAttempt {
+        self.dispatch_local(stop, observe, save, Some(prepare), Some(verify))
     }
 
     fn dispatch_local(
@@ -536,6 +650,7 @@ impl LocalCoreHomeOffer {
         observe: impl FnOnce() -> Option<HomeCoreObservation>,
         mut save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
         mut prepare: Option<impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
+        mut verify: Option<impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
     ) -> LocalCoreHomeAttempt {
         let Self {
             placement,
@@ -549,13 +664,19 @@ impl LocalCoreHomeOffer {
             held: connector_identity,
         });
         home.offer_configure_origin(Arc::clone(&current));
-        if prepare.is_some()
-            && let Some(activation) = core_mcp_activation
-        {
-            home.offer_core_mcp_origin(PrepareCoreMcpOrigin {
-                current,
-                activation,
-            });
+        if let Some(activation) = core_mcp_activation {
+            if prepare.is_some() {
+                home.offer_core_mcp_origin(PrepareCoreMcpOrigin {
+                    current: Arc::clone(&current),
+                    activation: Arc::clone(&activation),
+                });
+            }
+            if verify.is_some() {
+                home.offer_verify_mcp_origin(VerifyCoreMcpOrigin {
+                    current,
+                    activation,
+                });
+            }
         }
         let mut unused_open = Some((placement, observe));
         let mut inner = HomeAttempt::NoRequest;
@@ -588,6 +709,13 @@ impl LocalCoreHomeOffer {
                             _ => PrepareCoreMcpNotice::NotPrepared,
                         };
                         home.publish_core_mcp(outcome);
+                    }
+                    home_intent::OwnerIntent::VerifyLocalCoreMcp(permit) => {
+                        let outcome = match verify.take() {
+                            Some(verify) if permit.revalidate_read().is_ok() => verify(permit),
+                            _ => VerifyCoreMcpNotice::NotVerified,
+                        };
+                        home.publish_verified_mcp(outcome);
                     }
                 }
             }
@@ -910,7 +1038,7 @@ impl LocalCoreWindow {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 420,
-                if with_home { 210 } else { 155 },
+                if with_home { 254 } else { 155 },
                 null_mut(),
                 null_mut(),
                 class.instance,

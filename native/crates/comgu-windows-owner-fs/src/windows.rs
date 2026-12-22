@@ -19,8 +19,8 @@ pub use reopen::{
     reopen_internal_profile,
 };
 pub use reopen::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
-    PrepareCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
 };
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
@@ -32,7 +32,7 @@ pub use reopen::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 pub use setup_state::{
     CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
     FreshLocalDefaultsError, PrepareLocalMcpError, PreparedLocalCoreMcp,
-    VerifiedDisabledConnectorDefaults,
+    VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
 };
 
 use crate::{

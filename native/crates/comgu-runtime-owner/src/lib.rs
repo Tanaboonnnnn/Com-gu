@@ -21,8 +21,9 @@ use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
 #[cfg(windows)]
 use comgu_profile::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, DisabledConnectorOutcome,
-    DisabledConnectorWriteError, PrepareLocalMcpError,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError,
+    VerifyLocalMcpError,
 };
 use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
@@ -144,6 +145,11 @@ enum Request {
         permit: ApprovedPrepareLocalCoreMcp,
         reply: JobReply<Result<(), PrepareLocalMcpError>>,
     },
+    #[cfg(windows)]
+    VerifyLocalCoreMcp {
+        permit: ApprovedVerifyLocalCoreMcp,
+        reply: JobReply<Result<(), VerifyLocalMcpError>>,
+    },
     #[cfg(all(test, target_os = "linux"))]
     FixtureLogPage {
         access: receipt::Access,
@@ -189,6 +195,17 @@ pub struct PrepareLocalMcpTicket(Ticket<Result<(), PrepareLocalMcpError>>);
 impl PrepareLocalMcpTicket {
     /// Timeout is not cancellation or permission to retry a native effect.
     pub fn wait(self, timeout: Duration) -> Result<Result<(), PrepareLocalMcpError>, HostError> {
+        self.0.wait(timeout)
+    }
+}
+
+#[cfg(windows)]
+pub struct VerifyLocalMcpTicket(Ticket<Result<(), VerifyLocalMcpError>>);
+
+#[cfg(windows)]
+impl VerifyLocalMcpTicket {
+    /// Timeout is not evidence that the exact read has finished.
+    pub fn wait(self, timeout: Duration) -> Result<Result<(), VerifyLocalMcpError>, HostError> {
         self.0.wait(timeout)
     }
 }
@@ -303,6 +320,13 @@ impl StatusHost {
                             };
                             reply.finish(result);
                         }
+                        #[cfg(windows)]
+                        Request::VerifyLocalCoreMcp { permit, reply } => {
+                            match owner.verify_local_core_mcp(permit) {
+                                Ok(observed) => reply.finish(observed.completion()),
+                                Err(error) => reply.finish(Err(error)),
+                            }
+                        }
                         #[cfg(all(test, target_os = "linux"))]
                         Request::FixtureLogPage {
                             access,
@@ -355,6 +379,16 @@ impl StatusHost {
     ) -> Result<PrepareLocalMcpTicket, HostError> {
         self.try_queue(|reply| Request::PrepareLocalCoreMcp { permit, reply })
             .map(PrepareLocalMcpTicket)
+    }
+
+    /// One affirmative native read-only verification, never credential use.
+    #[cfg(windows)]
+    pub fn try_verify_local_core_mcp(
+        &self,
+        permit: ApprovedVerifyLocalCoreMcp,
+    ) -> Result<VerifyLocalMcpTicket, HostError> {
+        self.try_queue(|reply| Request::VerifyLocalCoreMcp { permit, reply })
+            .map(VerifyLocalMcpTicket)
     }
 
     /// Only the private native foreground window issues the one-shot permit.

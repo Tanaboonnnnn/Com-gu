@@ -26,8 +26,13 @@ use windows_sys::Win32::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const PLAIN_MARK: &[u8; 16] = b"ComGu5.McpCore1\0";
-const CIPHER_MARK: &[u8; 16] = b"ComGu5.McpSeal1\0";
+mod dormant_birth;
+
+pub(in crate::windows) use dormant_birth::verify;
+pub use dormant_birth::{VerifiedLocalCoreMcp, VerifyLocalMcpError};
+
+const PLAIN_MARK: &[u8; 16] = b"ComGu5.McpCore2\0";
+const CIPHER_MARK: &[u8; 16] = b"ComGu5.McpSeal2\0";
 const SECRET_AT: usize = 88;
 const PLAIN_LEN: usize = SECRET_AT + 32;
 const PREFIX_LEN: usize = 24;
@@ -64,13 +69,17 @@ pub(in crate::windows) fn prepare(
     let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock).map_err(NotPublished)?;
     let slot = RecordSlot::CoreMcp;
 
-    // Never request data access for an incumbent, even for apparently valid state.
-    for leaf in [Leaf::ProbeStage, Leaf::Probe] {
-        if open_leaf(&guard.directory, slot, leaf)
-            .map_err(|error| NotPublished(error.reason()))?
-            .is_some()
-        {
-            return Err(Occupied);
+    // Both the old key filename and the new commit marker are occupancy
+    // boundaries. Incumbents are not opened with data rights or migrated.
+    for fixed in [slot, RecordSlot::CoreMcpBirth] {
+        for leaf in [Leaf::ProbeStage, Leaf::Probe] {
+            check_profile_scope(guard, expected, scope).map_err(NotPublished)?;
+            if open_leaf(&guard.directory, fixed, leaf)
+                .map_err(|error| NotPublished(error.reason()))?
+                .is_some()
+            {
+                return Err(Occupied);
+            }
         }
     }
     let directory = open_same_settings_directory(guard, expected, scope).map_err(NotPublished)?;
@@ -113,6 +122,10 @@ pub(in crate::windows) fn prepare(
 
     let mut record = [0u8; RECORD_CAP];
     let used = seal_and_check(&mut plain, &mut record).map_err(StageMayRemain)?;
+    let digests = dormant_birth::Digests {
+        packet: dormant_birth::hash(used).map_err(StageMayRemain)?,
+        plain: dormant_birth::hash(&plain[..]).map_err(StageMayRemain)?,
+    };
     drop(plain);
     check_profile_scope(guard, expected, scope).map_err(StageMayRemain)?;
     staged
@@ -131,7 +144,19 @@ pub(in crate::windows) fn prepare(
     // on that same no-share object while still held, never by final name.
     verify_ciphertext(&mut staged, id, used, account, &dacl).map_err(PublicationUnknown)?;
     check_profile_scope(guard, expected, scope).map_err(PublicationUnknown)?;
-    // Nothing keeps write/delete authority after this verified observation.
+    dormant_birth::publish(
+        guard,
+        &directory,
+        expected,
+        &permit,
+        dormant_birth::WrittenKey {
+            file: &mut staged,
+            identity: id,
+            packet: used,
+            digests,
+        },
+    )?;
+    // Nothing keeps write/delete authority after both verified publications.
     drop(staged);
     Ok(PreparedLocalCoreMcp { _verified: () })
 }
@@ -234,12 +259,37 @@ fn seal_and_check<'a>(
     let protected = DpapiBlob::from_success(ok, protected, DpapiPayload::Ciphertext)?;
     let encoded = protected.bounded(CIPHER_CAP).ok_or(Unavailable)?;
 
+    let opened = open_qualified_dpapi(encoded)?;
+    let validation = opened.with_plain(|actual| {
+        if exact_plain(actual, plain) {
+            Ok(())
+        } else {
+            Err(Unsafe)
+        }
+    });
+    opened.finish()?;
+    validation?;
+    let used = frame_ciphertext(record, encoded).ok_or(Unavailable)?;
+    protected.finish()?;
+    Ok(used)
+}
+
+/// The only callers present either freshly returned known output or exact
+/// committed ciphertext already verified by the private birth receipt path.
+fn open_qualified_dpapi(cipher: &[u8]) -> Result<DpapiBlob, FirstRunRefusal> {
+    if cipher.is_empty() || cipher.len() > CIPHER_CAP {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr().cast_mut(),
+    };
     let mut opened = empty_blob();
-    // SAFETY: input is only the bounded, checked output of this actual
-    // CurrentUser call, not file content. Windows owns output until success.
+    // SAFETY: pDataIn is input-only by the documented DPAPI contract. The
+    // retained bounded input lives through this call, no UI or optional fields.
     let ok = unsafe {
         CryptUnprotectData(
-            &protected.input(),
+            &input,
             null_mut(),
             null(),
             null(),
@@ -248,17 +298,7 @@ fn seal_and_check<'a>(
             &mut opened,
         )
     };
-    let opened = DpapiBlob::from_success(ok, opened, DpapiPayload::Plaintext)?;
-    let matches = opened
-        .bounded(PLAIN_LEN)
-        .is_some_and(|actual| exact_plain(actual, plain));
-    opened.finish()?;
-    if !matches {
-        return Err(Unsafe);
-    }
-    let used = frame_ciphertext(record, encoded).ok_or(Unavailable)?;
-    protected.finish()?;
-    Ok(used)
+    DpapiBlob::from_success(ok, opened, DpapiPayload::Plaintext)
 }
 
 fn empty_blob() -> CRYPT_INTEGER_BLOB {
@@ -298,15 +338,6 @@ impl DpapiBlob {
         })
     }
 
-    fn input(&self) -> CRYPT_INTEGER_BLOB {
-        CRYPT_INTEGER_BLOB {
-            cbData: self.api_count,
-            pbData: self
-                .allocation
-                .map_or(null_mut(), |allocation| allocation.as_ptr()),
-        }
-    }
-
     fn bounded(&self, cap: usize) -> Option<&[u8]> {
         let count = self.api_count as usize;
         if count == 0 || count > cap || count > isize::MAX as usize {
@@ -316,6 +347,17 @@ impl DpapiBlob {
         // SAFETY: Windows reports the byte extent of the successful returned
         // buffer. The live guard owns it and readers never exceed the app cap.
         Some(unsafe { from_raw_parts(allocation.as_ptr(), count) })
+    }
+
+    fn with_plain<T>(
+        &self,
+        check: impl FnOnce(&[u8; PLAIN_LEN]) -> Result<T, FirstRunRefusal>,
+    ) -> Result<T, FirstRunRefusal> {
+        let fixed = self
+            .bounded(PLAIN_LEN)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(FirstRunRefusal::Unsafe)?;
+        check(fixed)
     }
 
     fn finish(mut self) -> Result<(), FirstRunRefusal> {

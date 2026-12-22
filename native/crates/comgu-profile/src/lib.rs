@@ -8,9 +8,10 @@ pub use native_state::{NativeStateDir, NativeStateDirError};
 
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, DisabledConnectorOutcome,
-    DisabledConnectorWriteError, PrepareLocalMcpError, PreparedLocalCoreMcp,
-    VerifiedDisabledConnectorDefaults,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError,
+    PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp,
+    VerifyLocalMcpError,
 };
 
 #[cfg(unix)]
@@ -281,6 +282,24 @@ impl ProfileLease {
             WindowsGuard::ExistingDefaults { _guard } => _guard.prepare_local_core_mcp(permit),
             WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
                 Err(PrepareLocalMcpError::NotPublished(
+                    comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
+                ))
+            }
+        }
+    }
+
+    /// Read-only verification under the original approved Windows owner.
+    /// A positive result grants neither the key nor activation permission.
+    #[cfg(windows)]
+    pub fn verify_local_core_mcp(
+        &self,
+        permit: ApprovedVerifyLocalCoreMcp,
+    ) -> Result<VerifiedLocalCoreMcp<'_>, VerifyLocalMcpError> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => _guard.verify_local_core_mcp(permit),
+            WindowsGuard::ExistingDefaults { _guard } => _guard.verify_local_core_mcp(permit),
+            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
+                Err(VerifyLocalMcpError::NotVerified(
                     comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
                 ))
             }

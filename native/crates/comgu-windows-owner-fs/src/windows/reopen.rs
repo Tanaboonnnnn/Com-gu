@@ -3,8 +3,8 @@
 mod restart_state;
 pub(super) use restart_state::InstalledFreshOrigin;
 pub use restart_state::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
-    PrepareCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
 };
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,

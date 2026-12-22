@@ -15,8 +15,8 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
-    PrepareCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
+    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -29,7 +29,7 @@ pub use windows::{
 pub use windows::{
     DisabledConnectorOutcome, DisabledConnectorWriteError, HeldLocalHomeCorePeer,
     PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults,
-    qualify_local_home_core_peer,
+    VerifiedLocalCoreMcp, VerifyLocalMcpError, qualify_local_home_core_peer,
 };
 
 #[cfg(windows)]
