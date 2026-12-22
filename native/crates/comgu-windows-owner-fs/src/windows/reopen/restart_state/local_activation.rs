@@ -8,7 +8,7 @@ use crate::{
     FirstRunRefusal,
     windows::{
         foreground_evidence::{Subject, folder, subject},
-        fresh_setup::{current_foreground, local_parts, query_local_volume},
+        fresh_setup::{current_foreground, local_parts, query_local_volume, same_subject},
         widen,
     },
 };
