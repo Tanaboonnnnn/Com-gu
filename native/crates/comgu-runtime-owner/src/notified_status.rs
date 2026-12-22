@@ -19,6 +19,8 @@ use std::{
 pub enum NotificationError {
     Host(HostError),
     SignalUnavailable,
+    #[cfg(feature = "tokio-status-notification")]
+    ReactorUnavailable,
     InvalidSignal,
     AlreadyConsumed,
 }
@@ -56,6 +58,46 @@ impl StatusHost {
         self.try_health_with_pipe(|| pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK))
     }
 
+    /// Wait from the existing Linux consumer on an already admitted local
+    /// exchange's I/O-enabled Tokio runtime. The caller owns the deadline.
+    /// Cancelling the wait drops its original pipe reader and caller credit.
+    ///
+    /// An unavailable reactor, or a build with abort-on-panic, refuses this
+    /// opt-in development operation before submitting any owner work.
+    #[cfg(feature = "tokio-status-notification")]
+    pub async fn notified_health_tokio(&self) -> Result<Health, NotificationError> {
+        use tokio::net::unix::pipe::Receiver;
+        use tokio::runtime::Handle;
+
+        if !cfg!(panic = "unwind") || Handle::try_current().is_err() {
+            return Err(NotificationError::ReactorUnavailable);
+        }
+        let (sender, credit) = self.reserve_slot().map_err(NotificationError::Host)?;
+        let (read_end, write_end) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
+            .map_err(|_| NotificationError::SignalUnavailable)?;
+
+        // The checked conversion owns the original fd even if a runtime has
+        // no I/O driver and it panics. Do not change the panic hook or try
+        // another reactor. No owner request is queued before registration.
+        let signal = std::panic::catch_unwind(|| Receiver::from_owned_fd(read_end))
+            .map_err(|_| NotificationError::ReactorUnavailable)?
+            .map_err(|_| NotificationError::SignalUnavailable)?;
+        let reply = Self::enqueue_notification(sender, &credit, write_end)?;
+        let mut byte = [0_u8; 1];
+        loop {
+            signal
+                .readable()
+                .await
+                .map_err(|_| NotificationError::SignalUnavailable)?;
+            match signal.try_read(&mut byte) {
+                Ok(0) => return receive_finished(reply),
+                Ok(_) => return Err(NotificationError::InvalidSignal),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return Err(NotificationError::SignalUnavailable),
+            }
+        }
+    }
+
     // The factory is private and runs on the requesting side, never the owner.
     // Reserve first so fd allocation is bounded even when callers race.
     fn try_health_with_pipe(
@@ -65,18 +107,27 @@ impl StatusHost {
         let (sender, slot) = self.reserve_slot().map_err(NotificationError::Host)?;
         let pipe = make_pipe().map_err(|_| NotificationError::SignalUnavailable)?;
         let (read_end, write_end) = pipe;
-        let (send, reply) = mpsc::sync_channel(1);
-        let work = Request::NotifiedHealth(NotifiedHealthReply {
-            reply: send,
-            _write_end: write_end,
-            _worker_credit: Arc::clone(&slot),
-        });
-        Self::send_reserved(sender, work).map_err(NotificationError::Host)?;
+        let reply = Self::enqueue_notification(sender, &slot, write_end)?;
         Ok(StatusNotification {
             read_end,
             reply: Some(reply),
             _caller_credit: slot,
         })
+    }
+
+    fn enqueue_notification(
+        sender: &mpsc::SyncSender<Request>,
+        credit: &Arc<Slot>,
+        write_end: OwnedFd,
+    ) -> Result<mpsc::Receiver<Health>, NotificationError> {
+        let (send, reply) = mpsc::sync_channel(1);
+        let work = Request::NotifiedHealth(NotifiedHealthReply {
+            reply: send,
+            _write_end: write_end,
+            _worker_credit: Arc::clone(credit),
+        });
+        Self::send_reserved(sender, work).map_err(NotificationError::Host)?;
+        Ok(reply)
     }
 }
 
@@ -97,13 +148,15 @@ impl StatusNotification {
             .take()
             .ok_or(NotificationError::AlreadyConsumed)?;
         signal?;
-        match reply.try_recv() {
-            Ok(health) => Ok(Some(health)),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(NotificationError::Host(HostError::Closed))
-            }
-            Err(mpsc::TryRecvError::Empty) => Err(NotificationError::InvalidSignal),
-        }
+        receive_finished(reply).map(Some)
+    }
+}
+
+fn receive_finished(reply: mpsc::Receiver<Health>) -> Result<Health, NotificationError> {
+    match reply.try_recv() {
+        Ok(health) => Ok(health),
+        Err(mpsc::TryRecvError::Disconnected) => Err(NotificationError::Host(HostError::Closed)),
+        Err(mpsc::TryRecvError::Empty) => Err(NotificationError::InvalidSignal),
     }
 }
 

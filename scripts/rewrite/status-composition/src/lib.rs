@@ -3,6 +3,9 @@
 //! The transport has no mutation methods, profile selector, or data access.
 
 use comgu_local_control::{Challenge, FRAME_LIMIT, Method, read_once};
+#[cfg(target_os = "linux")]
+use comgu_runtime_owner::{Health, LeaseState, StatusHost, StorageState};
+#[cfg(not(target_os = "linux"))]
 use comgu_status_host_candidate::{Health, HostError, LeaseState, StatusHost, StorageState};
 use std::io;
 use std::time::Duration;
@@ -37,13 +40,14 @@ pub async fn serve_once<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|_| ExchangeFailure::ReadDeadline)?
         .map_err(|_| ExchangeFailure::TransportUnavailable)?;
     let reply = if method == Some(Method::Status) {
+        let now = Instant::now();
         let remaining = deadline
-            .checked_duration_since(Instant::now())
+            .checked_duration_since(now)
             .filter(|remaining| !remaining.is_zero())
             .ok_or(ExchangeFailure::StatusDeadline)?;
-        // Deliberate fixture boundary: a bounded synchronous bridge into the
-        // approved host. No detached wait thread survives the exchange. A real
-        // multi-peer/runtime integration needs a cancellable async handoff.
+        #[cfg(target_os = "linux")]
+        let status = wait_notified_health(owner, now + remaining.min(WORKER_WAIT)).await?;
+        #[cfg(not(target_os = "linux"))]
         let status = owner
             .try_health()
             .map_err(|_| ExchangeFailure::StatusUnavailable)?
@@ -75,6 +79,29 @@ pub async fn serve_once<S: AsyncRead + AsyncWrite + Unpin>(
     .map_err(|_| ExchangeFailure::WriteDeadline)?
     .map_err(|_| ExchangeFailure::TransportUnavailable)
 }
+
+#[cfg(target_os = "linux")]
+async fn wait_notified_health(
+    owner: &StatusHost,
+    deadline: Instant,
+) -> Result<Health, ExchangeFailure> {
+    let health = timeout_at(deadline, async {
+        if Instant::now() >= deadline {
+            return Err(ExchangeFailure::StatusDeadline);
+        }
+        owner
+            .notified_health_tokio()
+            .await
+            .map_err(|_| ExchangeFailure::StatusUnavailable)
+    })
+    .await
+    .map_err(|_| ExchangeFailure::StatusDeadline)??;
+    if Instant::now() >= deadline {
+        return Err(ExchangeFailure::StatusDeadline);
+    }
+    Ok(health)
+}
+
 async fn receive(
     reader: &mut (impl AsyncRead + Unpin),
     challenge: &Challenge,

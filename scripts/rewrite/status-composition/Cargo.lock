@@ -46,6 +46,7 @@ dependencies = [
  "comgu-mcp-discovery-cache",
  "comgu-profile",
  "rustix",
+ "tokio",
 ]
 
 [[package]]
@@ -54,6 +55,7 @@ version = "0.1.0"
 dependencies = [
  "comgu-local-control",
  "comgu-profile",
+ "comgu-runtime-owner",
  "comgu-status-host-candidate",
  "rustix",
  "tokio",

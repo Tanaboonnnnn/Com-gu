@@ -3,7 +3,7 @@
 mod support;
 use comgu_local_control::Challenge;
 use comgu_profile::{LeaseError, ProfileLease};
-use comgu_status_composition::{ExchangeFailure, serve_once};
+use comgu_status_composition::{ExchangeFailure, TOTAL_BUDGET, serve_once};
 use std::time::Duration;
 use support::{Fixture, KEY, WRONG, frame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
@@ -65,6 +65,40 @@ async fn wrong_challenge_and_shutdown_request_stay_denied_without_contacting_hos
     h.shutdown().unwrap();
 }
 
+#[test]
+fn unavailable_io_driver_yields_no_status_and_cannot_stop_the_owner() {
+    let f = Fixture::new();
+    let h = f.host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (mut client, server) = duplex(256);
+        let challenge = Challenge::from_verified_profile(KEY).unwrap();
+        client
+            .write_all(frame(KEY, "status").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            serve_once(server, &challenge, &h).await,
+            Err(ExchangeFailure::StatusUnavailable)
+        );
+        let mut byte = [0_u8; 1];
+        let result = tokio::time::timeout(TOTAL_BUDGET, client.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, 0);
+    });
+    assert!(h.try_health().is_ok(), "registration returned the only credit");
+    assert!(matches!(
+        ProfileLease::try_acquire(f.path()),
+        Err(LeaseError::Busy)
+    ));
+    h.shutdown().unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn partial_input_cannot_extend_absolute_receive_budget() {
     let f = Fixture::new();
@@ -94,24 +128,37 @@ async fn slow_write_does_not_get_fresh_budget_after_read() {
     let h = f.host();
     let (mut client, server) = duplex(32);
     let challenge = Challenge::from_verified_profile(KEY).unwrap();
-    let traffic = async {
-        // Spend most of the budget before completing an authenticated request.
-        client.write_all(b" ").await.unwrap();
-        tokio::time::sleep(Duration::from_millis(1400)).await;
-        client
-            .write_all(frame(KEY, "status").as_bytes())
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    };
-    let owner = async {
+    {
         let start = tokio::time::Instant::now();
-        let result = serve_once(server, &challenge, &h).await;
-        (result, start.elapsed())
-    };
-    let ((), (result, elapsed)) = tokio::join!(traffic, owner);
-    assert_eq!(result, Err(ExchangeFailure::WriteDeadline));
-    assert_eq!(elapsed, comgu_status_composition::TOTAL_BUDGET);
+        let deadline = start + comgu_status_composition::TOTAL_BUDGET;
+        let mut exchange = std::pin::pin!(serve_once(server, &challenge, &h));
+        client.write_all(b" ").await.unwrap();
+        tokio::select! {
+            biased;
+            result = &mut exchange => panic!("exchange ended before the request: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(1400)) => {}
+        }
+        // The real owner thread and reactor do not follow paused Tokio time.
+        // Observe one reply byte with the timer running, bounded by the same
+        // absolute exchange deadline, before pausing the timer again.
+        tokio::time::resume();
+        let first_reply_byte = tokio::time::timeout_at(deadline, async {
+            client
+                .write_all(frame(KEY, "status").as_bytes())
+                .await
+                .unwrap();
+            client.read_u8().await.unwrap()
+        });
+        tokio::select! {
+            result = &mut exchange => panic!("exchange ended before any reply: {result:?}"),
+            byte = first_reply_byte => assert_eq!(byte.unwrap(), b'{'),
+        }
+        tokio::time::pause();
+        // One byte cannot free enough room for this reply. The exact outer
+        // deadline makes a fresh write-stage budget fail the assertion.
+        let result = tokio::time::timeout_at(deadline, exchange).await.unwrap();
+        assert_eq!(result, Err(ExchangeFailure::WriteDeadline));
+    }
     h.shutdown().unwrap();
 }
 
