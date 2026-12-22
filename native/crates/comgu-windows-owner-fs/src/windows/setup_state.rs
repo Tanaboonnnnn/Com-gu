@@ -5,8 +5,9 @@
 
 use super::{
     HeldInternalFirstRun, HeldProductProfile, empty_receipt,
-    fresh_setup::AuthorizedFreshLocalDefaultsSetup, observe, prepare_descriptor, queried,
-    verify_local_ntfs, verify_retained_ids, verify_security, widen,
+    fresh_setup::{AuthorizedFreshLocalDefaultsSetup, refuse_observed_offline},
+    observe, prepare_descriptor, queried, verify_local_ntfs, verify_retained_ids, verify_security,
+    widen,
 };
 use crate::{
     FirstRunRefusal,
@@ -154,6 +155,47 @@ pub(super) fn commit_fixed_fresh_defaults(
         _verified: verified,
         _fresh: fresh,
     })
+}
+
+/// Read fixed, initialized own-v5 local defaults under the independently
+/// admitted existing reader's same live lock. No path or state replay.
+/// Only the crate's Windows held-owner adapter sees the retained file; it
+/// must keep that file with the same guard and cannot issue a grant from it.
+pub(super) fn open_verified_local_defaults(
+    guard: &HeldProductProfile,
+    expected: EstablishedIdentity,
+) -> Result<Option<File>, FirstRunRefusal> {
+    use FirstRunRefusal::Unsafe;
+    let before = read_defaults_snapshot(guard)?;
+    if !expected.matches(before.parent, before.directory, before.lock) {
+        return Err(Unsafe);
+    }
+    let account = guard.parent.account.checked_bytes()?;
+    let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock)?;
+    // FinalRead is fixed FILE_OPEN + FILE_OPEN_NO_RECALL. It never opens or
+    // promotes a staged record and does not read contents before qualification.
+    let Some(mut file) = open_leaf(&guard.directory, Leaf::FinalRead).map_err(LeafError::reason)?
+    else {
+        return Ok(None);
+    };
+    let file_id = observe_record_file(&file, RECORD_LEN as i64, account, &dacl)?;
+    let encoded = record_bytes(expected, file_id).ok_or(Unsafe)?;
+    verify_record(&mut file, file_id, &encoded, account, &dacl)?;
+    let after = read_defaults_snapshot(guard)?;
+    if !expected.matches(after.parent, after.directory, after.lock) {
+        return Err(Unsafe);
+    }
+    Ok(Some(file))
+}
+
+fn read_defaults_snapshot(
+    guard: &HeldProductProfile,
+) -> Result<EstablishedIdentity, FirstRunRefusal> {
+    let lock = guard.lock.as_ref().ok_or(FirstRunRefusal::Unavailable)?;
+    refuse_observed_offline(&guard.parent.directory)?;
+    refuse_observed_offline(&guard.directory)?;
+    refuse_observed_offline(lock)?;
+    held_snapshot(guard)
 }
 
 fn held_snapshot(guard: &HeldProductProfile) -> Result<EstablishedIdentity, FirstRunRefusal> {

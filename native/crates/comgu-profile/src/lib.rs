@@ -46,6 +46,9 @@ enum WindowsGuard {
     CommittedFresh {
         _guard: comgu_windows_owner_fs::CommittedFreshLocalDefaults,
     },
+    ExistingDefaults {
+        _guard: comgu_windows_owner_fs::HeldExistingLocalDefaults,
+    },
 }
 
 #[cfg(windows)]
@@ -222,6 +225,18 @@ impl ProfileLease {
     pub fn from_windows_existing(guard: comgu_windows_owner_fs::HeldInternalExisting) -> Self {
         Self {
             _windows_guard: WindowsGuard::Existing { _guard: guard },
+        }
+    }
+
+    /// Own the verified existing settings observation and its same Windows lock.
+    /// This is not provider/IPC readiness or a new installed-role authorization.
+    #[cfg(windows)]
+    #[must_use = "dropping the lease releases the verified existing lock"]
+    pub fn from_windows_existing_local_defaults(
+        guard: comgu_windows_owner_fs::HeldExistingLocalDefaults,
+    ) -> Self {
+        Self {
+            _windows_guard: WindowsGuard::ExistingDefaults { _guard: guard },
         }
     }
 

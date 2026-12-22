@@ -15,6 +15,12 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
+    ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
+    read_existing_local_defaults,
+};
+
+#[cfg(windows)]
+pub use windows::{
     AdmittedExistingInternalProfile, AdmittedInternalParent, ApprovedForegroundEvidenceRead,
     ApprovedForegroundFreshLocalDefaults, ApprovedForegroundFreshSetup,
     CommittedFreshLocalDefaults, ConfirmedFreshLocalDefaultsError, ForegroundFolderEvidence,

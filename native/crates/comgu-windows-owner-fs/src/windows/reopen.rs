@@ -1,8 +1,15 @@
 //! Open an established internal v5 namespace without create or recovery.
 
+mod restart_state;
+pub use restart_state::{
+    ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
+    read_existing_local_defaults,
+};
+
 use super::{
-    AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, empty_receipt, observe,
-    verify_local_ntfs, verify_retained_ids, verify_security,
+    AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,
+    empty_receipt, fresh_setup::refuse_observed_offline, observe, verify_local_ntfs,
+    verify_retained_ids, verify_security,
 };
 use crate::{
     FirstRunRefusal,
@@ -17,13 +24,13 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
-        NtCreateFile,
+        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL,
+        FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
     },
 };
 use windows_sys::Win32::{
     Foundation::{
-        GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+        GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
         STATUS_OBJECT_NAME_NOT_FOUND, STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SUCCESS,
         UNICODE_STRING,
     },
@@ -79,11 +86,74 @@ pub fn reopen_internal_profile(
         parent,
         established,
     } = admission;
+    let locked = lock_existing_profile(parent.anchor, ExistingExpectation::Bound(established))?;
+    Ok(HeldInternalExisting {
+        _guard: locked.guard,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ExistingExpectation {
+    Bound(EstablishedIdentity),
+    LocalDefaultsRead,
+}
+
+impl ExistingExpectation {
+    fn bound(self) -> Option<EstablishedIdentity> {
+        match self {
+            Self::Bound(identity) => Some(identity),
+            Self::LocalDefaultsRead => None,
+        }
+    }
+
+    fn directory_options(self) -> u32 {
+        match self {
+            Self::Bound(_) => FILE_DIRECTORY_FILE,
+            Self::LocalDefaultsRead => FILE_OPEN_NO_RECALL,
+        }
+    }
+
+    fn lock_access(self) -> u32 {
+        match self {
+            Self::Bound(_) => GENERIC_WRITE,
+            Self::LocalDefaultsRead => GENERIC_READ,
+        }
+    }
+
+    fn lock_options(self) -> u32 {
+        match self {
+            Self::Bound(_) => FILE_NON_DIRECTORY_FILE,
+            Self::LocalDefaultsRead => FILE_NON_DIRECTORY_FILE | FILE_OPEN_NO_RECALL,
+        }
+    }
+
+    fn verify_metadata(self, file: &File) -> Result<(), FirstRunRefusal> {
+        match self {
+            Self::Bound(_) => Ok(()),
+            Self::LocalDefaultsRead => refuse_observed_offline(file),
+        }
+    }
+}
+
+// Scope is supplied by a real distinct owner-side admission before any open.
+// A live lock and an observed tuple alone confer no existing setup authority.
+struct LockedExistingProfile {
+    guard: HeldProductProfile,
+    identity: EstablishedIdentity,
+}
+
+fn lock_existing_profile(
+    parent: RetainedProfileAnchor,
+    expected: ExistingExpectation,
+) -> Result<LockedExistingProfile, ReopenInternalError> {
+    use ReopenInternalError::Unsafe;
+    let bound = expected.bound();
     if parent.ancestors.is_empty()
-        || parent.information != established.parent
-        || !established.is_consistent()
+        || bound.is_some_and(|value| {
+            parent.information != value.parent || !value.is_consistent()
+        })
     {
-        return Err(ReopenInternalError::Unsafe);
+        return Err(Unsafe);
     }
 
     let account = parent
@@ -91,29 +161,45 @@ pub fn reopen_internal_profile(
         .checked_bytes()
         .map_err(observation_refusal)?;
     let parent_id = observe(&parent.directory, Role::Directory).map_err(observation_refusal)?;
-    if parent_id != established.parent {
-        return Err(ReopenInternalError::Unsafe);
+    if parent_id != parent.information {
+        return Err(Unsafe);
     }
     verify_local_ntfs(&parent.directory).map_err(observation_refusal)?;
+    expected
+        .verify_metadata(&parent.directory)
+        .map_err(observation_refusal)?;
     let profile_dacl =
         ExactDacl::for_object(&parent.account, Role::Directory).map_err(observation_refusal)?;
     let lock_dacl =
         ExactDacl::for_object(&parent.account, Role::Lock).map_err(observation_refusal)?;
 
-    let directory = open_existing_child(&parent.directory, Role::Directory)?;
+    let directory = open_existing_child(&parent.directory, Role::Directory, expected)?;
     let directory_id = observe(&directory, Role::Directory).map_err(observation_refusal)?;
-    if directory_id != established.directory {
-        return Err(ReopenInternalError::Unsafe);
+    if !directory_id.is_distinct_child_of(parent_id)
+        || bound.is_some_and(|value| value.directory != directory_id)
+    {
+        return Err(Unsafe);
     }
     verify_local_ntfs(&directory).map_err(observation_refusal)?;
+    expected
+        .verify_metadata(&directory)
+        .map_err(observation_refusal)?;
     verify_security(&directory, account, &profile_dacl).map_err(observation_refusal)?;
 
-    let lock = open_existing_child(&directory, Role::Lock)?;
+    let lock = open_existing_child(&directory, Role::Lock, expected)?;
     let lock_id = observe(&lock, Role::Lock).map_err(observation_refusal)?;
-    if !established.matches(parent_id, directory_id, lock_id) {
-        return Err(ReopenInternalError::Unsafe);
+    let identity = EstablishedIdentity {
+        parent: parent_id,
+        directory: directory_id,
+        lock: lock_id,
+    };
+    if !identity.is_consistent()
+        || bound.is_some_and(|value| !value.matches(parent_id, directory_id, lock_id))
+    {
+        return Err(Unsafe);
     }
     verify_local_ntfs(&lock).map_err(observation_refusal)?;
+    expected.verify_metadata(&lock).map_err(observation_refusal)?;
     verify_security(&lock, account, &lock_dacl).map_err(observation_refusal)?;
 
     match lock.try_lock() {
@@ -130,17 +216,17 @@ pub fn reopen_internal_profile(
         .lock
         .as_ref()
         .ok_or(ReopenInternalError::Unavailable)?;
-    // Recheck the actual retained handles under the lock. This observes the
-    // previously qualified namespace at this point, not continuous immunity
-    // to another process with authority to change that namespace.
-    verify_retained_ids(
-        &guard.parent,
-        &guard.directory,
-        lock,
-        established.directory,
-        established.lock,
-    )
-    .map_err(observation_refusal)?;
+    // Point-in-time role observations under this exact kernel lock; there is
+    // no claim about other same-authority shell/process activity.
+    verify_retained_ids(&guard.parent, &guard.directory, lock, directory_id, lock_id)
+        .map_err(observation_refusal)?;
+    expected
+        .verify_metadata(&guard.parent.directory)
+        .map_err(observation_refusal)?;
+    expected
+        .verify_metadata(&guard.directory)
+        .map_err(observation_refusal)?;
+    expected.verify_metadata(lock).map_err(observation_refusal)?;
     let account = guard
         .parent
         .account
@@ -148,7 +234,7 @@ pub fn reopen_internal_profile(
         .map_err(observation_refusal)?;
     verify_security(&guard.directory, account, &profile_dacl).map_err(observation_refusal)?;
     verify_security(lock, account, &lock_dacl).map_err(observation_refusal)?;
-    Ok(HeldInternalExisting { _guard: guard })
+    Ok(LockedExistingProfile { guard, identity })
 }
 
 fn observation_refusal(refusal: FirstRunRefusal) -> ReopenInternalError {
@@ -158,10 +244,14 @@ fn observation_refusal(refusal: FirstRunRefusal) -> ReopenInternalError {
     }
 }
 
-fn open_existing_child(parent: &File, role: Role) -> Result<File, ReopenInternalError> {
+fn open_existing_child(
+    parent: &File,
+    role: Role,
+    expected: ExistingExpectation,
+) -> Result<File, ReopenInternalError> {
     let (wide, rights, kind): (&[u16], _, _) = match role {
-        Role::Directory => (&DIRECTORY_NAME, FILE_TRAVERSE, FILE_DIRECTORY_FILE),
-        Role::Lock => (&LOCK_NAME, GENERIC_WRITE, FILE_NON_DIRECTORY_FILE),
+        Role::Directory => (&DIRECTORY_NAME, FILE_TRAVERSE, expected.directory_options()),
+        Role::Lock => (&LOCK_NAME, expected.lock_access(), expected.lock_options()),
     };
     let mut name = [0; DIRECTORY_NAME.len()];
     name[..wide.len()].copy_from_slice(wide);
@@ -184,7 +274,9 @@ fn open_existing_child(parent: &File, role: Role) -> Result<File, ReopenInternal
     // SAFETY: the fixed name is relative to the held ordinary parent, the
     // call uses documented synchronous FILE_OPEN, and all stack slots are
     // live until it completes. FILE_OPEN cannot install a security descriptor
-    // or create an object. No delete sharing, inheritance or backup intent.
+    // or create an object. The settings-read scope asks filters not to recall
+    // content on open, with no fallback to a less constrained open. No delete
+    // sharing, inheritance or backup intent.
     let status = unsafe {
         NtCreateFile(
             &mut raw,

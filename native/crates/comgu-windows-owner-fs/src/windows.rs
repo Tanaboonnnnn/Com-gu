@@ -18,6 +18,10 @@ pub use reopen::{
     AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
     reopen_internal_profile,
 };
+pub use reopen::{
+    ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
+    read_existing_local_defaults,
+};
 pub use setup_state::{CommittedFreshLocalDefaults, FreshLocalDefaultsError};
 
 use crate::{
@@ -111,6 +115,12 @@ const _: () = assert!(size_of::<DeviceInformation>() == 8);
 /// handle requests only the namespace right needed for fresh creation.
 /// Established profile reopening still requires its own separate admission.
 pub struct AdmittedInternalParent {
+    anchor: RetainedProfileAnchor,
+}
+
+// Physical retention shared with the distinct read-only restart role. This
+// representation has no public constructor and does not grant fresh create.
+struct RetainedProfileAnchor {
     directory: File,
     ancestors: Box<[File]>,
     information: Identity,
@@ -128,7 +138,7 @@ pub struct HeldInternalFirstRun {
 struct HeldProductProfile {
     lock: Option<File>,
     directory: File,
-    parent: AdmittedInternalParent,
+    parent: RetainedProfileAnchor,
 }
 
 impl Drop for HeldProductProfile {
@@ -152,6 +162,7 @@ fn create_internal_first_run(
 ) -> Result<HeldInternalFirstRun, FirstRunError> {
     use FirstRunError::{MayHaveLeftInertObjects, NoNewRoot};
 
+    let parent = parent.anchor;
     if parent.ancestors.is_empty() {
         return Err(NoNewRoot(FirstRunRefusal::Unsafe));
     }
@@ -226,7 +237,7 @@ fn create_internal_first_run(
 }
 
 fn verify_retained_ids(
-    parent: &AdmittedInternalParent,
+    parent: &RetainedProfileAnchor,
     directory: &File,
     lock: &File,
     directory_id: Identity,

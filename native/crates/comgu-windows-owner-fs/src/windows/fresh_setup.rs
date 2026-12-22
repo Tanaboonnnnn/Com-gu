@@ -2,7 +2,8 @@
 //! No legacy profile, provider authority, automatic startup, or restart binding.
 
 use super::{
-    AdmittedInternalParent, HeldInternalFirstRun, create_internal_first_run, empty_receipt,
+    AdmittedInternalParent, HeldInternalFirstRun, RetainedProfileAnchor, create_internal_first_run,
+    empty_receipt,
     foreground_evidence::{Subject, folder, subject},
     observe, queried,
     setup_state::{
@@ -11,7 +12,10 @@ use super::{
     },
     verify_local_ntfs, widen,
 };
-use crate::{FirstRunError, FirstRunRefusal, policy::Role};
+use crate::{
+    FirstRunError, FirstRunRefusal,
+    policy::{AccountSid, Role},
+};
 use std::{
     fs::File,
     mem::{size_of, size_of_val},
@@ -23,7 +27,8 @@ use std::{
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+        FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_NO_RECALL, FILE_SYNCHRONOUS_IO_NONALERT,
+        NtCreateFile,
     },
 };
 use windows_sys::Win32::{
@@ -249,7 +254,7 @@ fn acquire_confirmed_fresh(
     approval
         .revalidate_scope()
         .map_err(FirstRunError::NoNewRoot)?;
-    let inspect_parent = held_local_parent(&approval.local, &approval.volume);
+    let inspect_parent = held_local_parent(&approval.local, &approval.volume, ParentUse::Fresh);
     let parent = inspect_parent.map_err(FirstRunError::NoNewRoot)?;
     let account = approval
         .owner
@@ -257,10 +262,7 @@ fn acquire_confirmed_fresh(
         .map_err(|_| FirstRunError::NoNewRoot(FirstRunRefusal::Unsafe))?;
     create_internal_first_run(
         AdmittedInternalParent {
-            directory: parent.directory,
-            ancestors: parent.ancestors,
-            information: parent.identity,
-            account,
+            anchor: parent.into_anchor(account),
         },
         approval,
     )
@@ -288,7 +290,7 @@ impl FreshApprovalContext {
     }
 }
 
-fn same_subject(expected: &Subject) -> Result<(), FirstRunRefusal> {
+pub(super) fn same_subject(expected: &Subject) -> Result<(), FirstRunRefusal> {
     let current = subject().map_err(|_| FirstRunRefusal::Unsafe)?;
     if !expected
         .same_observation(&current)
@@ -305,26 +307,72 @@ struct HeldLocalParent {
     identity: super::Identity,
 }
 
+impl HeldLocalParent {
+    fn into_anchor(self, account: AccountSid) -> RetainedProfileAnchor {
+        RetainedProfileAnchor {
+            directory: self.directory,
+            ancestors: self.ancestors,
+            information: self.identity,
+            account,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ParentUse {
+    Fresh,
+    ExistingRead,
+}
+
+impl ParentUse {
+    fn options(self) -> u32 {
+        match self {
+            Self::Fresh => FILE_DIRECTORY_FILE,
+            // Windows does not document combining DIRECTORY_FILE with
+            // NO_RECALL. Only metadata opens, with mandatory typed checks.
+            Self::ExistingRead => FILE_OPEN_NO_RECALL,
+        }
+    }
+
+    fn leaf_access(self, final_parent: bool) -> u32 {
+        match self {
+            Self::Fresh if final_parent => FILE_ADD_SUBDIRECTORY,
+            _ => 0,
+        }
+    }
+}
+
+pub(super) fn held_existing_read_anchor(
+    candidate: &[u16],
+    approved_volume: &LocalVolumeName,
+    account: AccountSid,
+) -> Result<RetainedProfileAnchor, FirstRunRefusal> {
+    held_local_parent(candidate, approved_volume, ParentUse::ExistingRead)
+        .map(|parent| parent.into_anchor(account))
+}
+
 fn held_local_parent(
     candidate: &[u16],
     approved_volume: &LocalVolumeName,
+    usage: ParentUse,
 ) -> Result<HeldLocalParent, FirstRunRefusal> {
     let (drive, parts) = local_parts(candidate)?;
     if query_local_volume(drive)? != *approved_volume {
         return Err(FirstRunRefusal::Unsafe);
     }
-    let (root, root_guid) = volume_root(approved_volume)?;
+    let (root, root_guid) = volume_root(approved_volume, usage)?;
     let root_id = observe(&root, Role::Directory)?;
     let mut retained = Vec::with_capacity(parts.len() + 1);
     retained.push((root, root_id));
     for (index, part) in parts.iter().enumerate() {
         let (previous, parent_id) = retained.last().ok_or(FirstRunRefusal::Unsafe)?;
-        refuse_observed_offline_directory(previous)?;
-        let child = open_directory(DirectoryAt::Relative {
+        refuse_observed_offline(previous)?;
+        let at = DirectoryAt::Relative {
             parent: previous,
             part,
             final_parent: index + 1 == parts.len(),
-        })?;
+        };
+        let child = open_directory(at, usage)?;
         let id = observe(&child, Role::Directory)?;
         if !id.is_distinct_child_of(*parent_id) || retained.iter().any(|(_, old)| *old == id) {
             return Err(FirstRunRefusal::Unsafe);
@@ -337,12 +385,12 @@ fn held_local_parent(
     if query_local_volume(drive)? != *approved_volume {
         return Err(FirstRunRefusal::Unsafe);
     }
-    let (second_root, second_guid) = volume_root(approved_volume)?;
+    let (second_root, second_guid) = volume_root(approved_volume, usage)?;
     if observe(&second_root, Role::Directory)? != root_id || second_guid != root_guid {
         return Err(FirstRunRefusal::Unsafe);
     }
     for (dir, expected) in &retained {
-        refuse_observed_offline_directory(dir)?;
+        refuse_observed_offline(dir)?;
         if observe(dir, Role::Directory)? != *expected {
             return Err(FirstRunRefusal::Unsafe);
         }
@@ -360,7 +408,7 @@ fn held_local_parent(
     })
 }
 
-fn local_parts(candidate: &[u16]) -> Result<(&[u16], Vec<&[u16]>), FirstRunRefusal> {
+pub(super) fn local_parts(candidate: &[u16]) -> Result<(&[u16], Vec<&[u16]>), FirstRunRefusal> {
     let Some((root, tail)) = candidate.split_at_checked(3) else {
         return Err(FirstRunRefusal::Unsafe);
     };
@@ -388,9 +436,9 @@ fn ordinary_component(part: &[u16]) -> bool {
 }
 
 #[derive(Eq, PartialEq)]
-struct LocalVolumeName(Box<[u16]>);
+pub(super) struct LocalVolumeName(Box<[u16]>);
 
-fn query_local_volume(drive: &[u16]) -> Result<LocalVolumeName, FirstRunRefusal> {
+pub(super) fn query_local_volume(drive: &[u16]) -> Result<LocalVolumeName, FirstRunRefusal> {
     if !matches!(drive, [65..=90 | 97..=122, 58, 92]) {
         return Err(FirstRunRefusal::Unsafe);
     }
@@ -424,7 +472,7 @@ fn one_native_volume(output: &[u16]) -> Option<LocalVolumeName> {
     Some(LocalVolumeName(rooted.into_boxed_slice()))
 }
 
-fn refuse_observed_offline_directory(file: &File) -> Result<(), FirstRunRefusal> {
+pub(super) fn refuse_observed_offline(file: &File) -> Result<(), FirstRunRefusal> {
     // These handle attributes can reveal offline or virtualized contents.
     // A clear result is not a no-recall guarantee for a directory open.
     let tag: FILE_ATTRIBUTE_TAG_INFO = queried(file)?;
@@ -434,10 +482,16 @@ fn refuse_observed_offline_directory(file: &File) -> Result<(), FirstRunRefusal>
     Ok(())
 }
 
-fn volume_root(name: &LocalVolumeName) -> Result<(File, Box<[u16]>), FirstRunRefusal> {
-    let file = open_directory(DirectoryAt::NativeVolume(name))?;
-    refuse_observed_offline_directory(&file)?;
+fn volume_root(
+    name: &LocalVolumeName,
+    usage: ParentUse,
+) -> Result<(File, Box<[u16]>), FirstRunRefusal> {
+    let file = open_directory(DirectoryAt::NativeVolume(name), usage)?;
+    refuse_observed_offline(&file)?;
     verify_local_ntfs(&file)?;
+    if matches!(usage, ParentUse::ExistingRead) {
+        observe(&file, Role::Directory)?;
+    }
     let mut actual = [0u16; 64];
     // SAFETY: borrow the owned root handle and writable fixed-size stack buffer.
     let length = unsafe {
@@ -483,7 +537,7 @@ enum DirectoryAt<'a> {
     },
 }
 
-fn open_directory(at: DirectoryAt<'_>) -> Result<File, FirstRunRefusal> {
+fn open_directory(at: DirectoryAt<'_>, usage: ParentUse) -> Result<File, FirstRunRefusal> {
     let read = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
     let (root, units, rights) = match at {
         // No DOS link is opened. This sealed absolute NT name is only the
@@ -498,11 +552,7 @@ fn open_directory(at: DirectoryAt<'_>) -> Result<File, FirstRunRefusal> {
                 return Err(FirstRunRefusal::Unsafe);
             }
             // Let Windows authorize only the final namespace operation.
-            let add = if final_parent {
-                FILE_ADD_SUBDIRECTORY
-            } else {
-                0
-            };
+            let add = usage.leaf_access(final_parent);
             (parent.as_raw_handle(), part, read | add)
         }
     };
@@ -537,7 +587,7 @@ fn open_directory(at: DirectoryAt<'_>) -> Result<File, FirstRunRefusal> {
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             FILE_OPEN,
-            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            usage.options() | FILE_SYNCHRONOUS_IO_NONALERT,
             null(),
             0,
         )
