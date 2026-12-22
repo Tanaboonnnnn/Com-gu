@@ -3,9 +3,7 @@
 //! handler must drive this after their same installed Core lease is live.
 
 use super::{
-    InstalledActivationPlacement,
-    home_intent::OpenHome,
-    status_pipe::InheritedStatusInputs,
+    InstalledActivationPlacement, home_intent::OpenHome, status_pipe::InheritedStatusInputs,
 };
 use crate::{
     FirstRunRefusal::{self, Unavailable, Unsafe},
@@ -27,9 +25,9 @@ use windows_sys::Win32::{
         Threading::{
             CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, ResumeThread, STARTUPINFOEXW, STARTUPINFOW,
-            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTUPINFOEXW,
+            STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };

@@ -255,7 +255,9 @@ impl HomeAttempt {
             Self::NoRequest => None,
             Self::NotOpened => Some(Outcome::NotOpened),
             Self::Launched { writer: None, .. } => Some(Outcome::LaunchedNoStatus),
-            Self::Launched { writer: Some(_), .. } => Some(Outcome::StatusSent),
+            Self::Launched {
+                writer: Some(_), ..
+            } => Some(Outcome::StatusSent),
             Self::CleanupPending(_) => Some(Outcome::CleanupUnconfirmed),
         }
     }
@@ -307,8 +309,10 @@ impl LocalCoreHomeOffer {
             Err(home_child::HomeLaunchError::CleanupPending(pending)) => {
                 return HomeAttempt::CleanupPending(pending);
             }
-            Err(home_child::HomeLaunchError::NotCreated(reason)
-                | home_child::HomeLaunchError::ChildClosed(reason)) => {
+            Err(
+                home_child::HomeLaunchError::NotCreated(reason)
+                | home_child::HomeLaunchError::ChildClosed(reason),
+            ) => {
                 let _ = reason;
                 return HomeAttempt::NotOpened;
             }
