@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 comgu-core = { path = "../comgu-core" }
+comgu-gemini-receipt-rules = { path = "../comgu-gemini-receipts" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "limits"] }
 
 [lints.rust]

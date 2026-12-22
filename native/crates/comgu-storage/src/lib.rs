@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-//! SQLite adapter for the native run projection, not yet wired to a service.
+//! SQLite adapters for native state, not yet wired to a service.
+
+pub mod gemini_receipt_sql;
 
 use std::fs::{self, OpenOptions};
 use std::path::Path;

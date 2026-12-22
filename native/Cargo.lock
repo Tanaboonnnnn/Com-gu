@@ -104,6 +104,7 @@ name = "comgu-storage"
 version = "0.1.0"
 dependencies = [
  "comgu-core",
+ "comgu-gemini-receipt-rules",
  "rusqlite",
 ]
 
