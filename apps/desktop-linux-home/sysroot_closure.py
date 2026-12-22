@@ -241,17 +241,45 @@ def field_values(raw):
 
 def solved(api, root, receipt, manifest):
     cache = api.Cache()
-    need(0 < cache.package_count <= 250000, "APT_PACKAGE_CACHE_CAP")
+    package_count = cache.package_count
+    need(type(package_count) is int and 0 < package_count <= 250000, "APT_PACKAGE_CACHE_CAP")
+    need(all(p.current_ver is None for p in cache.packages), "PRIVATE_SOLVER_NONEMPTY_STATE")
     dep = api.DepCache(cache)
     roots = [cache[name] for name in SEEDS]
+    candidates = [dep.get_candidate_ver(target) for target in roots]
+    need(all(version is not None for version in candidates), "HOME_SEED_NOT_AVAILABLE")
     resolver = api.ProblemResolver(dep)
-    for target in roots:
-        need(dep.get_candidate_ver(target) is not None, "HOME_SEED_NOT_AVAILABLE")
-        dep.mark_install(target, True, True)
+    # Stock apt-get first protects/marks explicit versions in command order, then visits
+    # the same queued explicit roots in order with auto-install enabled.
+    for target, version in zip(roots, candidates, strict=True):
+        need(dep.set_candidate_ver(target, version), "PRIVATE_SOLVER_SEED_CANDIDATE")
+        resolver.clear(target)
         resolver.protect(target)
-    need(resolver.resolve(False) and dep.broken_count == 0 and dep.del_count == 0 and
-         0 < dep.inst_count <= 256 and all(dep.marked_install(p) for p in roots),
-         "PRIVATE_SOLVER_NO_COMPLETE_PLAN")
+        dep.mark_install(target, False, True)
+    for target in roots:
+        dep.mark_install(target, True, True)
+
+    # Match the scored stock Resolve(true) phase; any nonempty old state has already
+    # been refused and this API only manipulates the bounded private in-memory cache.
+    try:
+        result = resolver.resolve(True)
+    except SystemError:
+        result = None
+    usage = (dep.broken_count, dep.del_count, dep.inst_count)
+    need(all(type(value) is int and 0 <= value <= package_count for value in usage), "PRIVATE_SOLVER_COUNTS")
+    broken, deleted, installed = usage
+    selected = sum(1 for target in roots if dep.marked_install(target))
+    need(result is None or type(result) is bool, "PRIVATE_SOLVER_RESULT_TYPE")
+    state = "error" if result is None else ("true" if result else "false")
+    print(f"NOBLE_BASE_CLOSURE_SOLVER_STATE result={state} broken={broken} deleted={deleted} "
+          f"installs={installed} explicit_seeds={selected}/{len(SEEDS)} payload=NOT_RUN", flush=True)
+    need(result is not None, "PRIVATE_SOLVER_NATIVE_ERROR")
+    need(result, "PRIVATE_SOLVER_RETURNED_FALSE")
+    need(broken == 0, "PRIVATE_SOLVER_BROKEN")
+    need(deleted == 0, "PRIVATE_SOLVER_DELETIONS")
+    need(installed > 0, "PRIVATE_SOLVER_EMPTY")
+    need(installed <= 256, "PRIVATE_SOLVER_INSTALL_CAP")
+    need(selected == len(SEEDS), "PRIVATE_SOLVER_SEED_NOT_MARKED")
     src = api.SourceList()
     need(src.read_main_list(), "APT_SOURCE_LIST")
     rec = api.PackageRecords(cache)
@@ -297,7 +325,7 @@ def solved(api, root, receipt, manifest):
         choices.append(choice)
         signed.append(manifest.SignedRecord(choice, file.origin, source, fields["filename"],
                                             int(fields["size"]), fields["sha256"]))
-    need(len(choices) == dep.inst_count <= 256, "PRIVATE_SOLVER_COUNT")
+    need(len(choices) == installed == dep.inst_count <= 256, "PRIVATE_SOLVER_COUNT")
     return tuple(choices), tuple(signed)
 
 
