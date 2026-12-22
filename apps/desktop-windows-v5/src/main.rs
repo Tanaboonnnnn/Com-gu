@@ -1,0 +1,56 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#![deny(unsafe_code)]
+
+#[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
+compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
+
+#[path = "../../desktop-windows-home/src/origin.rs"]
+mod origin;
+#[allow(unsafe_code)] // reuse the existing Win32 WebView cache checks
+#[path = "../../desktop-windows-home/src/windows_cache.rs"]
+mod windows_cache;
+
+fn main() -> std::process::ExitCode {
+    use std::{io, process::ExitCode};
+    use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
+    use tauri::{Manager, WebviewUrl};
+
+    let result = tauri::Builder::default()
+        .setup(|app| {
+            let base = app
+                .path()
+                .cache_dir()
+                .map_err(|_| io::Error::other("Local Home cache unavailable"))?;
+            let cache = windows_cache::PrivateWebCache::create(&base)?;
+            let path = cache.path().to_path_buf();
+            if !app.manage(cache) {
+                return Err(io::Error::other("Local Home cache unavailable").into());
+            }
+
+            WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
+                .title("ComGu 5")
+                .use_https_scheme(true)
+                // Do not override managed WebView2 settings.
+                .additional_browser_args("")
+                .browser_extensions_enabled(false)
+                .disable_javascript()
+                .data_directory(path)
+                .incognito(true)
+                .devtools(false)
+                .on_navigation(|url| origin::is_packaged_document(url.as_str()))
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_permission_request(|_, _| PermissionResponse::Deny)
+                .on_download(|_, _| false)
+                .build()
+                .map_err(|_| io::Error::other("Local Home window unavailable"))?;
+
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+
+    if result.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

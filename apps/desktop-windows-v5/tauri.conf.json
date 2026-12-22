@@ -1,0 +1,22 @@
+{
+  "productName": "ComGu 5 Desktop",
+  "version": "5.0.0",
+  "identifier": "dev.comgu.v5.desktop",
+  "build": {
+    "frontendDist": [
+      "assets/index.html",
+      "../desktop-windows-home/assets/styles.css",
+      "../../artwork/comgu-logo.jpg"
+    ]
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "capabilities": [],
+      "assetProtocol": { "enable": false, "scope": [] },
+      "csp": "default-src 'none'; connect-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src https://tauri.localhost; img-src https://tauri.localhost"
+    }
+  },
+  "bundle": { "active": false, "resources": [], "externalBin": [], "icon": [] }
+}
