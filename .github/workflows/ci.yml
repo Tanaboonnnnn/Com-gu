@@ -106,6 +106,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_ubuntu_home_signed_record_only:
+        description: Under Linux Home binding-only mode; witness one signed Noble base package record without payload
+        required: false
+        default: false
+        type: boolean
       v5_ubuntu_home_reviewed_sha:
         description: Exact reviewed development revision for Linux Home link only
         required: false
@@ -121,7 +126,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -796,7 +801,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: ${{ inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
+    name: ${{ inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -804,6 +809,7 @@ jobs:
           github.event_name == 'workflow_dispatch' &&
           github.run_attempt == '1' && github.workflow_sha == github.sha &&
           inputs.v5_ubuntu_home_link &&
+          (!inputs.v5_ubuntu_home_signed_record_only || inputs.v5_ubuntu_home_binding_only) &&
           inputs.v5_ubuntu_home_reviewed_sha == github.sha &&
           !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
@@ -960,6 +966,343 @@ jobs:
               print("APT_BINDING_UNQUALIFIED::STATIC_INPUT_UNAVAILABLE")
               raise SystemExit(77) from None
           APT_BINDING_REVIEWED
+      - name: Read one authenticated Noble base package record
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The preceding static step has already inspected these exact rooted stock files.
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload ||
+                ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S - <<'APT_SIGNED_RECORD_REVIEWED'
+          """Read one signed Noble base/main package record, no archive payloads."""
+          import hashlib
+          import importlib.machinery
+          import importlib.util
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+
+
+          class Refused(Exception):
+              pass
+
+
+          MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-gnu.so")
+          MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
+          LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
+          KEY_SHA = "2a3cc57ab6b47626b496a101c29af6dfe54d54d03d613f2326b9f2a30a15c39b"
+          SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+          KEY = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+          mQINBFufwdoBEADv/Gxytx/LcSXYuM0MwKojbBye81s0G1nEx+lz6VAUpIUZnbkq
+          dXBHC+dwrGS/CeeLuAjPRLU8AoxE/jjvZVp8xFGEWHYdklqXGZ/gJfP5d3fIUBtZ
+          HZEJl8B8m9pMHf/AQQdsC+YzizSG5t5Mhnotw044LXtdEEkx2t6Jz0OGrh+5Ioxq
+          X7pZiq6Cv19BohaUioKMdp7ES6RYfN7ol6HSLFlrMXtVfh/ijpN9j3ZhVGVeRC8k
+          KHQsJ5PkIbmvxBiUh7SJmfZUx0IQhNMaDHXfdZAGNtnhzzNReb1FqNLSVkrS/Pns
+          AQzMhG1BDm2VOSF64jebKXffFqM5LXRQTeqTLsjUbbrqR6s/GCO8UF7jfUj6I7ta
+          LygmsHO/JD4jpKRC0gbpUBfaiJyLvuepx3kWoqL3sN0LhlMI80+fA7GTvoOx4tpq
+          VlzlE6TajYu+jfW3QpOFS5ewEMdL26hzxsZg/geZvTbArcP+OsJKRmhv4kNo6Ayd
+          yHQ/3ZV/f3X9mT3/SPLbJaumkgp3Yzd6t5PeBu+ZQk/mN5WNNuaihNEV7llb1Zhv
+          Y0Fxu9BVd/BNl0rzuxp3rIinB2TX2SCg7wE5xXkwXuQ/2eTDE0v0HlGntkuZjGow
+          DZkxHZQSxZVOzdZCRVaX/WEFLpKa2AQpw5RJrQ4oZ/OfifXyJzP27o03wQARAQAB
+          tEJVYnVudHUgQXJjaGl2ZSBBdXRvbWF0aWMgU2lnbmluZyBLZXkgKDIwMTgpIDxm
+          dHBtYXN0ZXJAdWJ1bnR1LmNvbT6JAjgEEwEKACIFAlufwdoCGwMGCwkIBwMCBhUI
+          AgkKCwQWAgMBAh4BAheAAAoJEIcZINGZG8k8LHMQAKS2cnxz/5WaoCOWArf5g6UH
+          beOCgc5DBm0hCuFDZWWv427aGei3CPuLw0DGLCXZdyc5dqE8mvjMlOmmAKKlj1uG
+          g3TYCbQWjWPeMnBPZbkFgkZoXJ7/6CB7bWRht1sHzpt1LTZ+SYDwOwJ68QRp7DRa
+          Zl9Y6QiUbeuhq2DUcTofVbBxbhrckN4ZteLvm+/nG9m/ciopc66LwRdkxqfJ32Cy
+          q+1TS5VaIJDG7DWziG+Kbu6qCDM4QNlg3LH7p14CrRxAbc4lvohRgsV4eQqsIcdF
+          kuVY5HPPj2K8TqpY6STe8Gh0aprG1RV8ZKay3KSMpnyV1fAKn4fM9byiLzQAovC0
+          LZ9MMMsrAS/45AvC3IEKSShjLFn1X1dRCiO6/7jmZEoZtAp53hkf8SMBsi78hVNr
+          BumZwfIdBA1v22+LY4xQK8q4XCoRcA9G+pvzU9YVW7cRnDZZGl0uwOw7z9PkQBF5
+          KFKjWDz4fCk+K6+YtGpovGKekGBb8I7EA6UpvPgqA/QdI0t1IBP0N06RQcs1fUaA
+          QEtz6DGy5zkRhR4pGSZn+dFET7PdAjEK84y7BdY4t+U1jcSIvBj0F2B7LwRL7xGp
+          SpIKi/ekAXLs117bvFHaCvmUYN7JVp1GMmVFxhIdx6CFm3fxG8QjNb5tere/YqK+
+          uOgcXny1UlwtCUzlrSaP
+          =9AdM
+          -----END PGP PUBLIC KEY BLOCK-----
+          """
+          NAME = "libgtk-3-dev"
+          INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_main_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
+          HEX = re.compile(r"[0-9a-f]{64}")
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          def protected(path):
+              real = path.resolve(strict=True)
+              need(path.lstat().st_uid == 0 and all(item.lstat().st_uid == 0 and
+                   not item.lstat().st_mode & 0o022 for item in (*path.parents, real, *real.parents))
+                   and stat.S_ISREG(real.lstat().st_mode), "STOCK_PATH")
+              return real
+
+
+          def sealed(path, cap):
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                  st = os.fstat(file.fileno())
+                  need(stat.S_ISREG(st.st_mode) and 0 <= st.st_size <= cap, "METADATA_FILE_PROFILE")
+                  hasher = hashlib.sha256()
+                  count = 0
+                  while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
+                      count += len(chunk)
+                      need(count <= cap, "METADATA_FILE_BOUND")
+                      hasher.update(chunk)
+                  need(count == st.st_size, "METADATA_FILE_DRIFT")
+                  digest = hasher.hexdigest()
+                  after = os.fstat(file.fileno())
+              identity = lambda item: (item.st_dev, item.st_ino, item.st_mode, item.st_size,
+                                       item.st_uid, item.st_mtime_ns, item.st_ctime_ns)
+              need(identity(st) == identity(after) == identity(path.lstat()), "METADATA_FILE_DRIFT")
+              return digest, identity(st)
+
+
+          def output(args, reason):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL) as process:
+                  data = process.stdout.read(128 * 1024 + 1)
+                  if len(data) > 128 * 1024:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=5) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def prepare(root):
+              for leaf in ("empty", "lists", "archives", "log"):
+                  (root / leaf).mkdir(mode=0o700)
+              for leaf in ("empty.conf", "status", "extended_states"):
+                  (root / leaf).touch(exist_ok=False)
+              key = root / "archive-2018.asc"
+              need(hashlib.sha256(KEY).hexdigest() == KEY_SHA, "ARCHIVE_PUBLIC_KEY")
+              key.write_bytes(KEY)
+              key.chmod(0o400)
+              sources = root / "official.sources"
+              sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\n"
+                                 "Components: main\nArchitectures: amd64\n"
+                                 f"Signed-By: {key} {SIGNER}\n", encoding="ascii")
+              config = root / "apt.conf"
+              config.write_text(f"""
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{sources}";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::State::status "{root}/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          APT::Architecture "amd64";
+          APT::Architectures {{ "amd64"; }};
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          """, encoding="ascii")
+              return config, sources, key
+
+
+          def index_files(root):
+              where = root / "lists"
+              owner = os.geteuid()
+              listing = where.lstat()
+              need(stat.S_ISDIR(listing.st_mode) and listing.st_uid == owner and
+                   stat.S_IMODE(listing.st_mode) == 0o700, "APT_LIST_ROOT")
+              book = set()
+              files = []
+              directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+              root_fd = os.open(where, directory_flags)
+              try:
+                  opened = os.fstat(root_fd)
+                  need((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode) ==
+                       (listing.st_dev, listing.st_ino, listing.st_uid, listing.st_mode), "APT_LIST_ROOT")
+                  with os.scandir(root_fd) as entries:
+                      for number, entry in enumerate(entries, 1):
+                          need(number <= 5, "BASE_MAIN_INDEX_SET")
+                          st = entry.stat(follow_symlinks=False)
+                          mode = stat.S_IMODE(st.st_mode)
+                          item = where / entry.name
+                          need(st.st_uid == owner, "APT_LIST_OWNER")
+                          if entry.name in ("partial", "auxfiles"):
+                              expected = 0o700 if entry.name == "partial" else 0o755
+                              need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
+                              inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
+                              try:
+                                  child = os.fstat(inner_fd)
+                                  need((child.st_dev, child.st_ino, child.st_uid, child.st_mode) ==
+                                       (st.st_dev, st.st_ino, st.st_uid, st.st_mode), "APT_LIST_BOOKKEEPING_DIR")
+                                  with os.scandir(inner_fd) as scratch:
+                                      need(next(scratch, None) is None, "APT_LIST_BOOKKEEPING_NOT_EMPTY")
+                              finally:
+                                  os.close(inner_fd)
+                              book.add(entry.name)
+                          elif entry.name == "lock":
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0 and
+                                   mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              book.add(entry.name)
+                          else:
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not mode & 0o022 and st.st_size > 0 and
+                                   (entry.name == INRELEASE or INDEX.fullmatch(entry.name) is not None), "APT_LIST_FILE")
+                              files.append(item)
+              finally:
+                  os.close(root_fd)
+              need(book == {"lock", "partial", "auxfiles"} and len(files) == 2 and
+                   sum(item.name == INRELEASE for item in files) == 1 and
+                   sum(INDEX.fullmatch(item.name) is not None for item in files) == 1, "BASE_MAIN_INDEX_SET")
+              return tuple(sorted(files))
+
+
+          def read_package(root, config, idx, module, library):
+              frozen_module = sealed(module, 8 * 1024 * 1024)
+              need(protected(MODULE) == module and protected(LIBAPT) == library and
+                   frozen_module[0] == MODULE_SHA, "STOCK_BINDING_DIGEST")
+              need("apt_pkg" not in sys.modules, "PRELOADED_APT_BINDING")
+              spec = importlib.util.spec_from_file_location("apt_pkg", module)
+              need(spec is not None and type(spec.loader) is importlib.machinery.ExtensionFileLoader and
+                   spec.origin == str(module), "STOCK_BINDING_LOADER")
+              api = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(api)
+              with open("/proc/self/maps", "rb") as maps:
+                  observed = maps.read(512 * 1024 + 1)
+              need(len(observed) <= 512 * 1024, "BINDING_LOADER_MAP_BOUND")
+              mapped = {row.split(None, 5)[5] for row in observed.splitlines() if len(row.split(None, 5)) == 6}
+              apt_libraries = {path for path in mapped if b"/libapt-pkg.so." in path}
+              need(os.fsencode(module) in mapped and apt_libraries == {os.fsencode(library)}, "BINDING_LOADED_PATH")
+              need(sealed(module, 8 * 1024 * 1024) == frozen_module and
+                   frozen_module[0] == MODULE_SHA, "STOCK_BINDING_DRIFT")
+              api.init_config()
+              need(api.config.find_file("Dir::Etc::sourcelist") == str(root / "official.sources") and
+                   api.config.find_file("Dir::State::status") == str(root / "status") and
+                   api.config.find_dir("Dir::State::lists").rstrip("/") == str(root / "lists") and
+                   api.config.find("APT::Architecture") == "amd64" and
+                   os.environ.get("APT_CONFIG") == str(config), "BINDING_FROZEN_CONFIG")
+              api.init_system()
+              cache = api.Cache()
+              selected = api.Policy(cache).get_candidate_ver(cache[NAME])
+              need(selected is not None and selected.parent_pkg.name == NAME and
+                   selected.arch == "amd64" and re.fullmatch(r"[0-9][0-9A-Za-z.+~-]{0,100}", selected.ver_str),
+                   "BASE_MAIN_CANDIDATE")
+              candidates = selected.file_list
+              need(len(candidates) == 1, "BASE_MAIN_INDEX_AMBIGUOUS")
+              file, _ = candidates[0]
+              need(file.filename == str(idx) and file.archive == "noble" and file.component == "main" and
+                   file.origin == "Ubuntu" and file.site == "archive.ubuntu.com", "BASE_MAIN_CANDIDATE_INDEX")
+              sl = api.SourceList()
+              need(sl.read_main_list(), "APT_SOURCE_LIST")
+              index = sl.find_index(file)
+              need(index is not None and index.is_trusted, "APT_INDEX_TRUST")
+              rec = api.PackageRecords(cache)
+              need(rec.lookup(candidates[0]), "APT_RECORD_LOOKUP")
+              raw = rec.record
+              need(type(raw) is str and 0 < len(raw) <= 64 * 1024, "APT_RECORD_BOUND")
+              fields = {}
+              required = {"package", "version", "architecture", "filename", "size", "sha256"}
+              for line in raw.splitlines():
+                  name, separator, value = line.partition(":")
+                  if separator and name.lower() in required:
+                      key = name.lower()
+                      need(key not in fields and value.startswith(" "), "APT_RECORD_FIELD_SHAPE")
+                      fields[key] = value[1:]
+              need(set(fields) == required and fields["package"] == NAME and
+                   fields["version"] == selected.ver_str and fields["architecture"] == "amd64" and
+                   rec.source_pkg == "gtk+3.0", "APT_RECORD_IDENTITY")
+              filename = f"pool/main/g/gtk+3.0/{NAME}_{selected.ver_str}_amd64.deb"
+              need(fields["filename"] == filename and HEX.fullmatch(fields["sha256"]) is not None and
+                   re.fullmatch(r"[1-9][0-9]{0,7}", fields["size"]) and int(fields["size"]) <= 32 * 1024 * 1024,
+                   "APT_RECORD_SIGNED_FIELDS")
+              literal = "https://archive.ubuntu.com/ubuntu/" + filename
+              uri = literal.replace("+", "%2b").replace("~", "%7e")
+              need(index.archive_uri(filename) in (literal, uri), "APT_INDEX_ARCHIVE_URI")
+              return selected.ver_str, fields["size"], fields["sha256"], hashlib.sha256(uri.encode("ascii")).hexdigest()
+
+
+          def inspect_index():
+              temp = Path("/home/runner/work/_temp")
+              st = temp.lstat()
+              preload = Path("/etc/ld.so.preload")
+              need(os.geteuid() != 0 and os.environ.get("RUNNER_TEMP") == str(temp) and
+                   sys.executable == "/usr/bin/python3.12" and sys.implementation.name == "cpython" and
+                   sys.version_info[:2] == (3, 12) and
+                   temp.resolve(strict=True) == temp and stat.S_ISDIR(st.st_mode) and
+                   st.st_uid == os.geteuid() and not st.st_mode & 0o022 and
+                   not preload.exists() and not preload.is_symlink(), "RUNNER_PRIVATE_SCRATCH")
+              interpreter = Path("/usr/bin/python3.12")
+              need(protected(interpreter) == interpreter, "STOCK_INTERPRETER")
+              loader_cache = Path("/etc/ld.so.cache")
+              if loader_cache.exists() or loader_cache.is_symlink():
+                  need(protected(loader_cache) == loader_cache, "STOCK_LOADER_CACHE")
+              module = protected(MODULE)
+              library = protected(LIBAPT)
+              need(module == MODULE and library.parent == LIBAPT.parent and
+                   sealed(module, 8 * 1024 * 1024)[0] == MODULE_SHA, "STOCK_BINDING_DIGEST")
+              for tool in ("/usr/bin/apt-get", "/usr/bin/apt-config", "/usr/bin/gpgv",
+                           "/usr/lib/apt/methods/https"):
+                  protected(Path(tool))
+              os.umask(0o077)
+              with tempfile.TemporaryDirectory(prefix="comgu-noble-base-record-", dir=temp) as private:
+                  root = Path(private)
+                  config, sources, key = prepare(root)
+                  os.environ.update(APT_CONFIG=str(config), HOME=str(root))
+                  bindings = (config, sources, key, root / "status", root / "empty.conf")
+                  bound = tuple(sealed(item, 8192) for item in bindings)
+                  dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
+                  need(not re.search(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::)", dump, re.I),
+                       "APT_UNREVIEWED_HOOKS")
+                  output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
+                  lists = index_files(root)
+                  frozen = tuple(sealed(item, 64 * 1024 * 1024) for item in lists)
+                  index = next(item for item in lists if INDEX.fullmatch(item.name))
+                  version, size, digest, uri_digest = read_package(root, config, index, module, library)
+                  need(index_files(root) == lists and
+                       tuple(sealed(item, 64 * 1024 * 1024) for item in lists) == frozen and
+                       tuple(sealed(item, 8192) for item in bindings) == bound and
+                       not any((root / "archives").glob("*.deb")), "APT_FROZEN_METADATA_DRIFT")
+                  release_sha = next(row[0] for item, row in zip(lists, frozen) if item.name == INRELEASE)
+                  index_sha = next(row[0] for item, row in zip(lists, frozen) if item == index)
+                  print(f"NOBLE_BASE_MAIN_RECORD package={NAME} version={version} arch=amd64 size={size} "
+                        f"package_sha256={digest} uri_sha256={uri_digest} "
+                        f"inrelease_sha256={release_sha} index_sha256={index_sha} "
+                        "payload=NOT_RUN resolver=NOT_RUN link=NOT_RUN")
+
+
+          try:
+              inspect_index()
+          except Refused as error:
+              print(f"NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError, ImportError, AttributeError, KeyError, RuntimeError, SystemError, TypeError, ValueError):
+              print("NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::STOCK_API_OR_LOCAL_INPUT")
+              raise SystemExit(77) from None
+          APT_SIGNED_RECORD_REVIEWED
       - name: Provision only reviewed signed Ubuntu development dependencies
         if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
