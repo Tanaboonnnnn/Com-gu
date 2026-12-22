@@ -112,6 +112,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-windows-core-entry"
+version = "0.1.0"
+dependencies = [
+ "comgu-profile",
+ "comgu-runtime-owner",
+ "comgu-windows-owner-fs",
+]
+
+[[package]]
 name = "comgu-windows-owner-fs"
 version = "0.1.0"
 dependencies = [

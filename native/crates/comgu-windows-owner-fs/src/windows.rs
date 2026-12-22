@@ -20,7 +20,7 @@ pub use reopen::{
 };
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    read_existing_local_defaults,
+    LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
 };
 pub use setup_state::{CommittedFreshLocalDefaults, FreshLocalDefaultsError};
 

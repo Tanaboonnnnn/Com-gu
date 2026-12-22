@@ -80,6 +80,10 @@ pub(super) struct Subject {
 }
 
 impl Subject {
+    pub(super) fn session_id(&self) -> u32 {
+        self.stamp.session
+    }
+
     pub(super) fn same_observation(&self, other: &Self) -> Result<bool, ForegroundFolderRefusal> {
         Ok(self.stamp == other.stamp && sid_bytes(&self.sid)? == sid_bytes(&other.sid)?)
     }

@@ -112,7 +112,7 @@ pub(super) struct FreshApprovalContext {
     _one_decision: OneDecision,
 }
 
-fn current_foreground() -> Result<HWND, FreshSetupApprovalError> {
+pub(super) fn current_foreground() -> Result<HWND, FreshSetupApprovalError> {
     // SAFETY: these queries transfer no handles; the process-ID out slot is local.
     let window = unsafe { GetForegroundWindow() };
     if window.is_null() {

@@ -3,7 +3,7 @@
 mod restart_state;
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    read_existing_local_defaults,
+    LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
 };
 
 use super::{

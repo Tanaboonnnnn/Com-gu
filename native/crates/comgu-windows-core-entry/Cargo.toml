@@ -1,0 +1,24 @@
+[package]
+name = "comgu-windows-core-entry"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[features]
+internal-core-entry = []
+
+[[bin]]
+name = "comgu-v5-core"
+path = "src/main.rs"
+required-features = ["internal-core-entry"]
+test = false
+bench = false
+
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+comgu-profile = { path = "../comgu-profile" }
+comgu-runtime-owner = { path = "../comgu-runtime-owner" }
+comgu-windows-owner-fs = { path = "../comgu-windows-owner-fs" }
+
+[lints.rust]
+unsafe_code = "forbid"

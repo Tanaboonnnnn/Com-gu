@@ -1,6 +1,12 @@
 //! Read the fixed local-defaults leaf under the same acquired profile lock.
 //! No legacy input, recovery, writes, credentials, readiness or provider capability.
 
+mod local_activation;
+mod placement;
+
+pub use local_activation::{LocalCoreStop, run_own_local_core_activation};
+
+use self::{local_activation::require_current_console, placement::HeldProgramPlacement};
 use super::{ExistingExpectation, ReopenInternalError, lock_existing_profile};
 use crate::{
     FirstRunRefusal,
@@ -19,17 +25,19 @@ use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
 /// A genuine installed-v5 local existing-start scope, approved before any read.
 ///
-/// Fields are private and there is no current issuer. A future installed owner
-/// must bind this scope to its genuine same-account start, not a settings
-/// marker, filename, unverified launcher, fresh grant or caller-supplied path.
+/// Only the owned native local Core window can issue this capability. The
+/// retained program placement corroborates the expected location but is not
+/// executable attestation. There is no DTO, path, or generic constructor.
 pub struct ApprovedInstalledV5DefaultsRead {
     owner: Subject,
     local: Box<[u16]>,
     volume: LocalVolumeName,
+    program: HeldProgramPlacement,
 }
 
 impl ApprovedInstalledV5DefaultsRead {
     fn revalidate(&self) -> Result<(), FirstRunRefusal> {
+        require_current_console(&self.owner)?;
         same_subject(&self.owner)?;
         let current = folder(&FOLDERID_LocalAppData).map_err(|_| FirstRunRefusal::Unavailable)?;
         if current != self.local {
@@ -39,7 +47,9 @@ impl ApprovedInstalledV5DefaultsRead {
         if query_local_volume(drive)? != self.volume {
             return Err(FirstRunRefusal::Unsafe);
         }
-        same_subject(&self.owner)
+        self.program.revalidate()?;
+        same_subject(&self.owner)?;
+        require_current_console(&self.owner)
     }
 }
 
@@ -76,6 +86,9 @@ pub fn read_existing_local_defaults(
     let anchor =
         held_existing_read_anchor(&approval.local, &approval.volume, account).map_err(Admission)?;
     approval.revalidate().map_err(Admission)?;
+    if !approval.program.matches_parent(&anchor) {
+        return Err(Admission(FirstRunRefusal::Unsafe));
+    }
     let locked =
         lock_existing_profile(anchor, ExistingExpectation::LocalDefaultsRead).map_err(Profile)?;
     approval.revalidate().map_err(Admission)?;

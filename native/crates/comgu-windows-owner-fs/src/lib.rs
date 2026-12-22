@@ -16,7 +16,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    read_existing_local_defaults,
+    LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
 };
 
 #[cfg(windows)]
