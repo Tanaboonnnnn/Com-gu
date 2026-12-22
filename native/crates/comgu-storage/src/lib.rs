@@ -22,6 +22,8 @@ const FORMAT: i64 = 1;
 const MAX_ROWS: usize = 100_000;
 const MAX_SNAPSHOT_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const SQLITE_ROW_BYTES: i32 = 65_536;
+const READ_ROWS: &str = "SELECT id, owner, state, updated_at, lease_expires_at, position
+    FROM main.run_projection NOT INDEXED LIMIT ?1";
 const CREATE_PROJECTION: &str = "CREATE TABLE run_projection(
                     id TEXT NOT NULL PRIMARY KEY,
                     owner TEXT NOT NULL,
@@ -183,12 +185,9 @@ impl SqliteProjection {
         if self.mode != Mode::OpenExisting {
             return Err(RecoveryError::NotExisting);
         }
-        let ((records, sparse), version) = inspect_stable_baseline(&self.connection, || {
-            let (records, canonical_order) = self.load_with_order()?;
-            let exact_schema = canonical_schema(&self.connection)?;
-            Ok((records, canonical_order && exact_schema))
-        })
-        .map_err(RecoveryError::Snapshot)?;
+        let inspect = || self.read_projection(true);
+        let observed = inspect_stable_baseline(&self.connection, inspect);
+        let ((records, sparse), version) = observed.map_err(RecoveryError::Snapshot)?;
         // A known noncanonical layout keeps the full-snapshot write path,
         // but neither read failures nor concurrent changes get that fallback.
         self.adopted = Some(AdoptedBaseline { version, sparse });
@@ -196,54 +195,143 @@ impl SqliteProjection {
     }
 
     pub fn load(&self) -> Result<Vec<RunRecord>, StorageError> {
-        self.load_with_order().map(|(records, _)| records)
+        self.read_projection(false).map(|(records, _)| records)
     }
 
-    fn load_with_order(&self) -> Result<(Vec<RunRecord>, bool), StorageError> {
-        let mut canonical_order = true;
-        let mut rows = self
-            .connection
-            .prepare(
-                "SELECT id, owner, state, updated_at, lease_expires_at, position
-             FROM run_projection ORDER BY position LIMIT ?1",
-            )
-            .map_err(|_| StorageError::WrongFormat)?;
-        let mut cursor = rows
-            .query([(MAX_ROWS + 1) as i64])
-            .map_err(|_| StorageError::WrongFormat)?;
-        let mut result = Vec::new();
-        let mut bytes = 0;
-        while let Some(row) = cursor.next().map_err(|_| StorageError::WrongFormat)? {
-            if result.len() == MAX_ROWS {
-                return Err(StorageError::WrongFormat);
-            }
-            let idx = result.len() as i64;
-            canonical_order &= matches!(row.get_ref(5), Ok(ValueRef::Integer(n)) if n == idx);
-            let id = bounded_text(row, 0)?;
-            let owner = bounded_text(row, 1)?;
-            bytes = add_row_bytes(bytes, id, owner).ok_or(StorageError::WrongFormat)?;
-            let state = match row
-                .get::<_, i64>(2)
-                .map_err(|_| StorageError::WrongFormat)?
-            {
-                0 => State::Running,
-                1 => State::Waiting,
-                2 => State::Suspended,
-                3 => State::NeedsReconciliation,
-                4 => State::Completed,
-                5 => State::Cancelled,
-                _ => return Err(StorageError::WrongFormat),
+    fn read_projection(&self, classify: bool) -> Result<(Vec<RunRecord>, bool), StorageError> {
+        use rusqlite::Transaction;
+
+        // The connection is private to this adapter and no caller starts a
+        // transaction for load. A deferred read snapshot binds the table and
+        // columns checked below to the actual scan and schema observation.
+        let connection = &self.connection;
+        let tx = Transaction::new_unchecked(connection, TransactionBehavior::Deferred)
+            .map_err(|_| StorageError::Unavailable)?;
+        check_projection_table(&tx)?;
+        let (records, dense) = read_rows(&tx, MAX_ROWS, MAX_SNAPSHOT_TEXT_BYTES)?;
+        let exact_schema = classify && canonical_schema(&tx)?;
+        tx.commit().map_err(|_| StorageError::Unavailable)?;
+        Ok((records, exact_schema && dense))
+    }
+}
+
+fn check_projection_table(connection: &Connection) -> Result<(), StorageError> {
+    // Direct PRAGMAs are metadata commands, not table names that an unrelated
+    // object in the database may shadow. Keep the schema and object pin literal.
+    let table = "PRAGMA main.table_list('run_projection')";
+    let ordinary = connection
+        .query_row(table, [], |row| {
+            let main = matches!(row.get_ref(0)?, ValueRef::Text(name) if name == b"main");
+            let projection = match row.get_ref(1)? {
+                ValueRef::Text(name) => name.eq_ignore_ascii_case(b"run_projection"),
+                _ => false,
             };
-            result.push(RunRecord {
+            let physical = matches!(row.get_ref(2)?, ValueRef::Text(kind) if kind == b"table");
+            Ok(main && projection && physical)
+        })
+        .map_err(|_| StorageError::WrongFormat)?;
+    if !ordinary {
+        return Err(StorageError::WrongFormat);
+    }
+
+    const REQUIRED: [&[u8]; 6] = [
+        b"id",
+        b"owner",
+        b"state",
+        b"updated_at",
+        b"lease_expires_at",
+        b"position",
+    ];
+    let mut statement = connection
+        .prepare("PRAGMA main.table_xinfo('run_projection')")
+        .map_err(|_| StorageError::WrongFormat)?;
+    let mut cursor = statement.query([]).map_err(|_| StorageError::WrongFormat)?;
+    let mut seen = [false; REQUIRED.len()];
+    while let Some(row) = cursor.next().map_err(|_| StorageError::WrongFormat)? {
+        let ValueRef::Text(name) = row.get_ref(1).map_err(|_| StorageError::WrongFormat)? else {
+            return Err(StorageError::WrongFormat);
+        };
+        let required = REQUIRED
+            .iter()
+            .position(|key| name.eq_ignore_ascii_case(key));
+        let Some(index) = required else {
+            continue;
+        };
+        let hidden: i64 = row.get(6).map_err(|_| StorageError::WrongFormat)?;
+        if hidden != 0 || seen[index] {
+            return Err(StorageError::WrongFormat);
+        }
+        seen[index] = true;
+    }
+    if !seen.into_iter().all(|physical| physical) {
+        return Err(StorageError::WrongFormat);
+    }
+    Ok(())
+}
+
+fn read_rows(
+    connection: &Connection,
+    max_rows: usize,
+    max_text: usize,
+) -> Result<(Vec<RunRecord>, bool), StorageError> {
+    let scan_limit = i64::try_from(max_rows)
+        .ok()
+        .and_then(|limit| limit.checked_add(1))
+        .ok_or(StorageError::Unavailable)?;
+    // An ordinary table scan returns one bounded SQLite row at a time. Do not
+    // ORDER BY here: a noncanonical layout need not have the position index.
+    let mut statement = connection
+        .prepare(READ_ROWS)
+        .map_err(|_| StorageError::WrongFormat)?;
+    let mut cursor = statement
+        .query([scan_limit])
+        .map_err(|_| StorageError::WrongFormat)?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = cursor.next().map_err(|_| StorageError::WrongFormat)? {
+        if rows.len() == max_rows {
+            return Err(StorageError::WrongFormat);
+        }
+        let position: i64 = row.get(5).map_err(|_| StorageError::WrongFormat)?;
+        let id = bounded_text(row, 0)?;
+        let owner = bounded_text(row, 1)?;
+        bytes = add_row_bytes(bytes, id, owner, max_text).ok_or(StorageError::WrongFormat)?;
+        let state = match row
+            .get::<_, i64>(2)
+            .map_err(|_| StorageError::WrongFormat)?
+        {
+            0 => State::Running,
+            1 => State::Waiting,
+            2 => State::Suspended,
+            3 => State::NeedsReconciliation,
+            4 => State::Completed,
+            5 => State::Cancelled,
+            _ => return Err(StorageError::WrongFormat),
+        };
+        let updated_at = timestamp(row, 3)?;
+        let lease_expires_at = timestamp(row, 4)?;
+        rows.push((
+            position,
+            RunRecord {
                 id: id.to_owned(),
                 owner: owner.to_owned(),
                 state,
-                updated_at: timestamp(row, 3)?,
-                lease_expires_at: timestamp(row, 4)?,
-            });
-        }
-        Ok((result, canonical_order))
+                updated_at,
+                lease_expires_at,
+            },
+        ));
     }
+    if !rows.is_sorted_by_key(|row| row.0) {
+        rows.sort_unstable_by_key(|row| row.0);
+    }
+    if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(StorageError::WrongFormat);
+    }
+    let dense = rows
+        .iter()
+        .enumerate()
+        .all(|(index, row)| row.0 == index as i64);
+    Ok((rows.into_iter().map(|(_, record)| record).collect(), dense))
 }
 
 fn data_version(connection: &Connection) -> rusqlite::Result<i64> {
@@ -324,12 +412,12 @@ fn bounded_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str,
     }
 }
 
-fn add_row_bytes(current: usize, id: &str, owner: &str) -> Option<usize> {
+fn add_row_bytes(current: usize, id: &str, owner: &str, maximum: usize) -> Option<usize> {
     if !valid_field(id) || !valid_field(owner) {
         return None;
     }
     let size = current.checked_add(id.len())?.checked_add(owner.len())?;
-    (size <= MAX_SNAPSHOT_TEXT_BYTES).then_some(size)
+    (size <= maximum).then_some(size)
 }
 
 fn timestamp(row: &rusqlite::Row<'_>, index: usize) -> Result<u64, StorageError> {
@@ -351,7 +439,7 @@ impl SnapshotSink for SqliteProjection {
                 .try_fold(0, |bytes, r| {
                     i64::try_from(r.updated_at).ok()?;
                     i64::try_from(r.lease_expires_at).ok()?;
-                    add_row_bytes(bytes, &r.id, &r.owner)
+                    add_row_bytes(bytes, &r.id, &r.owner, MAX_SNAPSHOT_TEXT_BYTES)
                 })
                 .is_none()
         {
@@ -526,6 +614,144 @@ mod tests {
     }
 
     #[test]
+    fn physical_order_and_extra_index_do_not_change_gapped_recovery() {
+        let scratch = TempProfile::new();
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let first = row("first", State::Running);
+        let second = row("second", State::Completed);
+        seed.save(&[first.clone(), second.clone()]).unwrap();
+        seed.connection
+            .execute_batch(
+                "UPDATE run_projection SET position=50 WHERE id='first';
+                 UPDATE run_projection SET position=10 WHERE id='second';
+                 CREATE INDEX run_state_lookup ON run_projection(state);",
+            )
+            .unwrap();
+        drop(seed);
+
+        let db = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(db.load().unwrap(), [second.clone(), first.clone()]);
+        let (records, sink) = db.into_existing_baseline().unwrap();
+        assert!(!sink.adopted.unwrap().sparse);
+        let mut store = RunStore::from_snapshot(records, sink).unwrap();
+        store
+            .advance("first", "fixture-owner", Event::Wait, 5, 5)
+            .unwrap();
+        drop(store);
+        let db = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let updated = RunRecord {
+            state: State::Waiting,
+            updated_at: 5,
+            lease_expires_at: 10,
+            ..first
+        };
+        assert_eq!(db.load().unwrap(), [second, updated]);
+    }
+
+    fn memory_projection(schema: &str) -> SqliteProjection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_ROW_BYTES)
+            .unwrap();
+        connection.execute_batch(schema).unwrap();
+        SqliteProjection {
+            connection,
+            mode: Mode::OpenExisting,
+            adopted: None,
+        }
+    }
+
+    #[test]
+    fn direct_metadata_is_independent_of_unrelated_ordinary_names() {
+        let db = memory_projection(
+            "CREATE TABLE RUN_PROJECTION
+             (ID, OWNER, STATE, UPDATED_AT, LEASE_EXPIRES_AT, POSITION, additional TEXT);
+             CREATE TABLE pragma_table_list (unrelated TEXT);
+             CREATE TABLE pragma_table_xinfo (unrelated TEXT);
+             INSERT INTO run_projection VALUES ('id', 'owner', 0, 1, 2, 0, 'unused');",
+        );
+        let (records, sink) = db.into_existing_baseline().unwrap();
+        assert_eq!(records[0].id, "id");
+        assert!(!sink.adopted.unwrap().sparse);
+    }
+
+    #[test]
+    fn load_refuses_nonphysical_projection_rows() {
+        let view = memory_projection(
+            "CREATE VIEW run_projection AS
+             SELECT 'id' AS id, 'owner' AS owner, 0 AS state,
+             1 AS updated_at, 2 AS lease_expires_at, 0 AS position;",
+        );
+        assert!(matches!(view.load(), Err(StorageError::WrongFormat)));
+        assert!(matches!(
+            view.recover_existing(0),
+            Err(RecoveryError::Snapshot(StorageError::WrongFormat))
+        ));
+        let generated = memory_projection(
+            "CREATE TABLE run_projection(id, owner, state, updated_at, lease_expires_at,
+             position INTEGER GENERATED ALWAYS AS (updated_at + 1) VIRTUAL);
+             INSERT INTO run_projection(id, owner, state, updated_at, lease_expires_at)
+             VALUES ('id', 'owner', 0, 1, 2);",
+        );
+        assert!(matches!(generated.load(), Err(StorageError::WrongFormat)));
+        let virtual_table = memory_projection(
+            "CREATE VIRTUAL TABLE run_projection
+             USING fts5(id, owner, state, updated_at, lease_expires_at, position);",
+        );
+        let virtual_rows = virtual_table.load();
+        assert!(matches!(virtual_rows, Err(StorageError::WrongFormat)));
+    }
+
+    #[test]
+    fn load_refuses_noninteger_or_duplicate_positions_and_malformed_values() {
+        let schema = "CREATE TABLE run_projection
+            (id, owner, state, updated_at, lease_expires_at, position);
+            INSERT INTO run_projection VALUES ('id', 'owner', 0, 1, 2, 4);";
+        for bad in [
+            "UPDATE run_projection SET position='four';",
+            "INSERT INTO run_projection VALUES ('other', 'owner', 0, 1, 2, 4);",
+            "UPDATE run_projection SET state=6;",
+            "UPDATE run_projection SET updated_at=-1;",
+            "UPDATE run_projection SET id=x'30';",
+        ] {
+            let db = memory_projection(schema);
+            db.connection.execute_batch(bad).unwrap();
+            assert!(matches!(db.load(), Err(StorageError::WrongFormat)));
+        }
+    }
+
+    #[test]
+    fn row_scan_keeps_the_existing_row_and_identity_byte_caps() {
+        let db = memory_projection(
+            "CREATE TABLE run_projection
+             (id, owner, state, updated_at, lease_expires_at, position);
+             INSERT INTO run_projection VALUES ('bb', 'owner', 0, 1, 2, 7);
+             INSERT INTO run_projection VALUES ('aa', 'owner', 0, 1, 2, 2);",
+        );
+        let tx = db.connection.unchecked_transaction().unwrap();
+        check_projection_table(&tx).unwrap();
+        let too_many_rows = read_rows(&tx, 1, 14);
+        let too_many_bytes = read_rows(&tx, 2, 13);
+        assert!(matches!(too_many_rows, Err(StorageError::WrongFormat)));
+        assert!(matches!(too_many_bytes, Err(StorageError::WrongFormat)));
+        let (rows, dense) = read_rows(&tx, 2, 14).unwrap();
+        assert_eq!(rows[0].id, "aa");
+        assert_eq!(rows[1].id, "bb");
+        assert!(!dense);
+
+        let mut probe = tx.prepare(READ_ROWS).unwrap();
+        {
+            let mut cursor = probe.query([1]).unwrap();
+            assert!(cursor.next().unwrap().is_some());
+            assert!(cursor.next().unwrap().is_none());
+        }
+        assert_eq!(probe.get_status(rusqlite::StatementStatus::Sort), 0);
+        assert_eq!(probe.get_status(rusqlite::StatementStatus::FullscanStep), 0);
+        drop(probe);
+        tx.commit().unwrap();
+    }
+
+    #[test]
     fn existing_delta_changes_one_then_two_of_sixty_four_and_keeps_order_on_reopen() {
         use std::cell::Cell;
 
@@ -661,9 +887,8 @@ mod tests {
 
         let version = data_version(&reader.connection).unwrap();
         let result = inspect_stable_baseline(&reader.connection, || {
-            let (records, ordered) = reader.load_with_order()?;
-            assert!(ordered);
-            assert!(canonical_schema(&reader.connection)?);
+            let (records, sparse) = reader.read_projection(true)?;
+            assert!(sparse);
             assert_eq!(records, [completed]);
             // The read and schema inspection succeeded, and no lease is due,
             // but a change before the handoff still prohibits adoption.
