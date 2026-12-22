@@ -116,6 +116,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_ubuntu_home_private_acquire_only:
+        description: Under private closure mode, verify the exact Noble base payloads in disposable scratch only
+        required: false
+        default: false
+        type: boolean
       v5_ubuntu_home_reviewed_sha:
         description: Exact reviewed development revision for Linux Home link only
         required: false
@@ -131,7 +136,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only && !inputs.v5_ubuntu_home_private_acquire_only }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -806,7 +811,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: ${{ inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
+    name: ${{ inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 signed Noble base packages (acquisition only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -816,6 +821,7 @@ jobs:
           inputs.v5_ubuntu_home_link &&
           (!inputs.v5_ubuntu_home_signed_record_only || inputs.v5_ubuntu_home_binding_only) &&
           (!inputs.v5_ubuntu_home_private_closure_only || (inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only)) &&
+          (!inputs.v5_ubuntu_home_private_acquire_only || inputs.v5_ubuntu_home_private_closure_only) &&
           inputs.v5_ubuntu_home_reviewed_sha == github.sha &&
           !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
@@ -1646,11 +1652,12 @@ jobs:
           fetch-tags: false
           submodules: false
           persist-credentials: false
-      - name: Test the pure manifest and resolve one private stock Noble base plan without payload
+      - name: Test and reconcile the Noble base plan; verify payloads only in acquisition mode
         if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
         shell: bash
         env:
           NOBLE_CLOSURE_RECEIPT_SHA: ${{ steps.noble_closure_inputs.outputs.receipt_sha256 }}
+          NOBLE_ACQUIRE_ONLY: ${{ inputs.v5_ubuntu_home_private_acquire_only }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -1662,13 +1669,23 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
           a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          a98463e2c0074385f20429c563c98d430a8d3794e3ed08c660929da5cbbe5b45  apps/desktop-linux-home/sysroot_closure.py
+          33d6c0cace85b9406ef6955e63c573816cab804204b9b4e83d0ac8b739b5ff33  apps/desktop-linux-home/sysroot_closure.py
+          7abf853f12d3c7ac234aca26d9f9f81f474cb626f47bc65d1f1369358cd171c0  apps/desktop-linux-home/sysroot_acquisition.py
+          7ed718f86083a1acc89d9c235aa71902e53de2284bbff71048466c7f7babcf87  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
-            RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
-            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
+          if [[ "$NOBLE_ACQUIRE_ONLY" == true ]]; then
+            /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+            /usr/bin/timeout --kill-after=5s 480s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py --acquire-only
+          else
+            /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
+          fi
       - name: Provision only reviewed signed Ubuntu development dependencies
         if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
