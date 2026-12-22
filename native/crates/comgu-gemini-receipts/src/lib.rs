@@ -602,6 +602,31 @@ impl Registry {
         self.open()?;
         Ok(self.find(scope, id)?.view())
     }
+
+    /// Project an already authorized, committed status into the legacy JSON body.
+    /// This does not acknowledge writes or assert that the job settled successfully.
+    pub fn status_json(&self, access: Access, id: JobId) -> Result<String, Error> {
+        let view = self.status(access, id)?;
+        let exit_code = view
+            .exit_code
+            .map_or_else(|| "null".to_owned(), |code| code.get().to_string());
+        let retained_until = view
+            .retained_until
+            .map_or_else(|| "null".to_owned(), |at| at.get().to_string());
+        Ok(format!(
+            concat!(
+                r#"{{"job_id":"{}","state":"{}","exit_code":{},"#,
+                r#""created_at":{},"updated_at":{},"retained_until":{}}}"#
+            ),
+            view.job_id,
+            view.state.wire(),
+            exit_code,
+            view.created_at.get(),
+            view.updated_at.get(),
+            retained_until
+        ))
+    }
+
     pub fn allow_log_lookup(&self, access: Access, id: JobId) -> Result<(), Error> {
         let scope = access.check(Operation::Logs)?;
         self.open()?;

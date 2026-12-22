@@ -1224,3 +1224,105 @@ fn a_retired_slot_cannot_settle_the_matching_current_fixture() {
     );
     assert_eq!(applied(&mut r, p).view.unwrap().state, WireState::Succeeded);
 }
+
+#[test]
+fn status_json_matches_the_six_legacy_receipt_fields() {
+    let mut r = ready(1);
+    begin(&mut r, start_key(1, 1, 0xab));
+    assert_eq!(
+        r.status_json(permit(1, Operation::Status), id(0xab))
+            .unwrap(),
+        concat!(
+            r#"{"job_id":"abababab-abab-abab-abab-abababababab","state":"queued","#,
+            r#""exit_code":null,"created_at":10,"updated_at":10,"retained_until":null}"#
+        )
+    );
+
+    let mut r = ready(1);
+    let work = run(&mut r);
+    let plan = write(r.advance(work, settled(-9, false), t(40)).unwrap());
+    applied(&mut r, plan);
+    assert_eq!(
+        r.status_json(permit(1, Operation::Status), id(1)).unwrap(),
+        concat!(
+            r#"{"job_id":"01010101-0101-0101-0101-010101010101","state":"failed","#,
+            r#""exit_code":-9,"created_at":10,"updated_at":40,"retained_until":604800040}"#
+        )
+    );
+}
+
+#[test]
+fn status_json_preserves_scope_and_lookup_errors() {
+    let mut r = ready(1);
+    begin(&mut r, start_key(1, 1, 1));
+    assert_eq!(
+        r.status_json(permit(2, Operation::Status), id(1)),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        r.status_json(Access::new(s(1), Operation::Status, false), id(1)),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        r.status_json(permit(1, Operation::Cancel), id(1)),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        r.status_json(permit(1, Operation::Status), id(2)),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
+fn status_json_never_publishes_while_a_write_is_pending() {
+    let mut r = ready(2);
+    begin(&mut r, start_key(1, 1, 1));
+    let request = start_key(1, 2, 2);
+    let plan = submit(&mut r, request);
+    assert_eq!(
+        r.start(permit(1, Operation::Start), request, t(11)),
+        Ok(Decision::JoinPending(plan.id()))
+    );
+    for job in [id(1), id(2)] {
+        assert_eq!(
+            r.status_json(permit(1, Operation::Status), job),
+            Err(Error::WritePending)
+        );
+    }
+    applied(&mut r, plan);
+    assert!(r.status_json(permit(1, Operation::Status), id(2)).is_ok());
+}
+
+#[test]
+fn status_json_returns_unavailable_when_commit_is_unknown() {
+    let mut r = ready(2);
+    begin(&mut r, start_key(1, 1, 1));
+    let plan = submit(&mut r, start_key(1, 2, 2));
+    assert!(
+        r.confirm(plan.id(), Commit::Unknown)
+            .unwrap()
+            .view
+            .is_none()
+    );
+    for job in [id(1), id(2)] {
+        assert_eq!(
+            r.status_json(permit(1, Operation::Status), job),
+            Err(Error::Unavailable)
+        );
+    }
+}
+
+#[test]
+fn status_json_reports_interrupted_without_inventing_a_verdict() {
+    let mut r = ready(1);
+    let work = run(&mut r);
+    let plan = write(r.advance(work, Event::UncertainOutcome, t(41)).unwrap());
+    applied(&mut r, plan);
+    assert_eq!(
+        r.status_json(permit(1, Operation::Status), id(1)).unwrap(),
+        concat!(
+            r#"{"job_id":"01010101-0101-0101-0101-010101010101","state":"interrupted","#,
+            r#""exit_code":null,"created_at":10,"updated_at":41,"retained_until":604800041}"#
+        )
+    );
+}
