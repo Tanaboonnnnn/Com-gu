@@ -47,6 +47,7 @@ version = "0.1.0"
 name = "comgu-profile"
 version = "0.1.0"
 dependencies = [
+ "comgu-windows-owner-fs",
  "rustix",
 ]
 
@@ -78,6 +79,13 @@ name = "comgu-status-host-candidate"
 version = "0.1.0"
 dependencies = [
  "comgu-runtime-owner",
+]
+
+[[package]]
+name = "comgu-windows-owner-fs"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

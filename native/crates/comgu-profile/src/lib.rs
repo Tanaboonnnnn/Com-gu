@@ -23,14 +23,23 @@ pub enum LeaseError {
 /// ```compile_fail
 /// let _ = comgu_profile::ProfileLease {};
 /// ```
-#[derive(Debug)]
+#[cfg_attr(not(windows), derive(Debug))]
 pub struct ProfileLease {
     #[cfg(unix)]
     _directory: rustix::fd::OwnedFd,
     #[cfg(unix)]
     _lock: std::fs::File,
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    _first_run: comgu_windows_owner_fs::HeldInternalFirstRun,
+    #[cfg(not(any(unix, windows)))]
     _unsupported: std::convert::Infallible,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for ProfileLease {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ProfileLease { .. }")
+    }
 }
 
 impl ProfileLease {
@@ -140,6 +149,25 @@ impl ProfileLease {
         })
     }
 
+    /// Transfers the genuine Windows first-run guard and its already held lock.
+    ///
+    /// The guard came from a separate admitted owner. This neither discovers nor
+    /// creates a profile, opens native state, or starts a runtime. It retains
+    /// the whole guard intact; dropping the lease releases it.
+    ///
+    /// ```compile_fail
+    /// use comgu_profile::ProfileLease;
+    /// use comgu_windows_owner_fs::HeldInternalFirstRun;
+    /// fn borrowed_is_not_accepted(guard: &HeldInternalFirstRun) {
+    ///     let _ = ProfileLease::from_windows_first_run(guard);
+    /// }
+    /// ```
+    #[cfg(windows)]
+    #[must_use = "dropping the lease releases the held first-run lock"]
+    pub fn from_windows_first_run(guard: comgu_windows_owner_fs::HeldInternalFirstRun) -> Self {
+        Self { _first_run: guard }
+    }
+
     /// No fall-through to a best-effort lock on an unqualified platform.
     #[cfg(not(unix))]
     pub fn try_acquire(_profile: &Path) -> Result<Self, LeaseError> {
@@ -163,6 +191,27 @@ impl Drop for ProfileLease {
         // alive briefly in a concurrent fork. Explicitly end ownership before
         // dropping the handle. A killed process still relies on kernel close.
         let _ = self._lock.unlock();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_path_acquisition_remains_unsupported() {
+        assert_eq!(
+            ProfileLease::try_acquire(Path::new("")).unwrap_err(),
+            LeaseError::Unsupported
+        );
+    }
+
+    #[test]
+    fn windows_held_first_run_lease_is_owned_and_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<ProfileLease>();
+        let _: fn(comgu_windows_owner_fs::HeldInternalFirstRun) -> ProfileLease =
+            ProfileLease::from_windows_first_run;
     }
 }
 

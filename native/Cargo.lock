@@ -86,6 +86,7 @@ version = "0.1.0"
 name = "comgu-profile"
 version = "0.1.0"
 dependencies = [
+ "comgu-windows-owner-fs",
  "rustix",
 ]
 
