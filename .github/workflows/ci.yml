@@ -133,7 +133,7 @@ on:
         type: string
 
       v5_windows_core_link_reviewed_sha:
-        description: 'Windows x64 static link only: bare reviewed SHA for Core, home:SHA for Product Desktop'
+        description: 'Optional Windows x64: bare SHA Core link; home:SHA Desktop link; product-msi:SHA static pair/package prototype'
         required: false
         default: ''
         type: string
@@ -142,7 +142,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}${{ inputs.v5_ubuntu_home_link && '-v5-ubuntu-home-link' || '' }}${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && '-v5-windows-product-desktop-link' || inputs.v5_windows_core_link_reviewed_sha && '-v5-windows-core-link' || '' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}${{ inputs.v5_ubuntu_home_link && '-v5-ubuntu-home-link' || '' }}${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && '-v5-windows-product-desktop-link' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && '-v5-windows-product-msi-prototype' || inputs.v5_windows_core_link_reviewed_sha && '-v5-windows-core-link' || '' }}
   cancel-in-progress: ${{ !inputs.v5_windows_core_link_reviewed_sha && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
 
 jobs:
@@ -2240,7 +2240,7 @@ jobs:
           printf 'NATIVE_HOME_LINK_ONLY source=%s staged=%s elf_bytes=%s elf_sha256=%s\n' "$GITHUB_SHA" "$expected" "$bytes" "$(sha256sum "$elf" | cut -d' ' -f1)"
 
   v5-windows-core-link-only:
-    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 Product Desktop link and static manifest only' || 'Windows x64 dedicated Core link and static manifest only' }}
+    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 same-job product MSI static prototype only' || 'Windows x64 dedicated Core link and static manifest only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -2261,7 +2261,7 @@ jobs:
           !inputs.v5_ubuntu_home_private_closure_only && !inputs.v5_ubuntu_home_private_acquire_only &&
           !inputs.v5_ubuntu_home_private_layout_only && !inputs.v5_ubuntu_home_reviewed_sha }}
     runs-on: windows-2025
-    timeout-minutes: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 30 || 20 }}
+    timeout-minutes: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 30 || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 40 || 20 }}
     permissions:
       contents: read
     steps:
@@ -2275,8 +2275,9 @@ jobs:
           $ordinal = [System.StringComparison]::Ordinal
           if ($sha -cnotmatch '\A[a-f0-9]{40}\z' -or
               (-not [string]::Equals($selector, $sha, $ordinal) -and
-               -not [string]::Equals($selector, ('home:' + $sha), $ordinal))) {
-            throw 'NOT_RUN: link-only exact reviewed SHA or home:SHA required.'
+               -not [string]::Equals($selector, ('home:' + $sha), $ordinal) -and
+               -not [string]::Equals($selector, ('product-msi:' + $sha), $ordinal))) {
+            throw 'NOT_RUN: an exact reviewed Core/Home link or product static MSI selector is required.'
           }
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # existing immutable pin
         with:
@@ -2295,7 +2296,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '41e6c0b8d773fa5440d77222dbbed2aaff05683af91a61403e32c4ac4e799d2e') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '767f1e581922600b4cd175687d02b2da503b07b3798f1d1d476b8fd4a0dd322b') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2310,7 +2311,23 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'fcaf57b5886b9461ddb67c929d81dafdec0fa19f52cd4cb4a3a32a45ccb4ee4d') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'b6e081579c71e956e37a04f7d4352ac4c1a123ab872a37729facfbd315c122f8') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
+
+      - name: Co-build and inspect the reviewed Windows x64 product MSI prototype
+        if: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_PRODUCT_MSI_SELECTOR: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5dad71580101c24df91ac56839fa32b31fadf31cf34acdf5263e814106b20426') {
+            throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
+          }
+          & $path
+          exit $LASTEXITCODE
