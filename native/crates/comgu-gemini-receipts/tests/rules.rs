@@ -1823,7 +1823,10 @@ fn cancel_reply_rejects_pending_missing_and_unrelated_plan_proofs() {
         r.finish_cancel_reply(permit(1, Operation::Cancel), early, None),
         Err(Error::WritePending)
     );
-    assert!(matches!(applied(&mut r, plan).effect, Effect::AbortLocal(_)));
+    assert!(matches!(
+        applied(&mut r, plan).effect,
+        Effect::AbortLocal(_)
+    ));
 }
 
 #[test]
