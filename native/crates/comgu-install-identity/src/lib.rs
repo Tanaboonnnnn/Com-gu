@@ -5,6 +5,11 @@
 pub mod lineage;
 
 #[cfg(any(windows, test))]
+mod program_bytes;
+#[cfg(windows)]
+pub use program_bytes::{ProgramByteMatch, ProgramStreamError, verify_v417_program_bytes};
+
+#[cfg(any(windows, test))]
 mod evidence;
 #[cfg(windows)]
 #[allow(unsafe_code)]

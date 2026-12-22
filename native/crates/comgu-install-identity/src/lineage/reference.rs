@@ -55,6 +55,12 @@ impl Reference {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn v417_program_reference() -> (u64, ProgramDigest) {
+    // Byte count for ComGu.exe in the same pinned public payload catalog.
+    (235_649_536, PUBLISHED.program)
+}
+
 pub(super) fn matches_published(payload: &PayloadObservation) -> bool {
     PUBLISHED.matches(payload)
 }

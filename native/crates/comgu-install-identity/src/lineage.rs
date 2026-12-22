@@ -4,6 +4,11 @@
 
 mod reference;
 
+#[cfg(windows)]
+pub(crate) fn v417_program_reference() -> (u64, ProgramDigest) {
+    reference::v417_program_reference()
+}
+
 pub const V417_SOURCE: [u8; 40] = *b"11bcbf23d30b2332483e78bbcd29b3be6cebdbb6";
 pub const V417_SETUP: SetupDigest = SetupDigest([
     0x7e, 0x0f, 0x1b, 0xf9, 0x5e, 0xa6, 0xb3, 0x53, 0x14, 0xcc, 0x9c, 0x2c, 0xbe, 0xbe, 0x9a, 0xf7,
