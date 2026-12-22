@@ -1676,11 +1676,11 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
           a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          afc355aa394fd524f706a56f98460550d1737acdccce5128e664b85101843730  apps/desktop-linux-home/sysroot_closure.py
+          10c388f3b661887a443f44d57241ea5a250aee3a086cc600510d9968a9a200e9  apps/desktop-linux-home/sysroot_closure.py
           fbb4a0eca707fc479b9bb7b63ac7629a7d6787fb114f74ba3001ad498c0c361e  apps/desktop-linux-home/sysroot_acquisition.py
           7ed718f86083a1acc89d9c235aa71902e53de2284bbff71048466c7f7babcf87  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
-          b929cd8106b00f75b07eb50c036842ff8ee2403044f8d897ed47da57b9cdfe19  apps/desktop-linux-home/sysroot_layout.py
-          b0ba6b9c64a9f69ef05f0bbbbe8ed7f40d482771cdd4250ee2a6967927d8dd53  apps/desktop-linux-home/tests/test_sysroot_layout.py
+          ef05a5917f25a246e0686f262b6f13ca41399298f10e0d49db792c3dc0564836  apps/desktop-linux-home/sysroot_layout.py
+          2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
