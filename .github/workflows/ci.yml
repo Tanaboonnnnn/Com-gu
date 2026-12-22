@@ -96,17 +96,27 @@ on:
         description: Exact independently reviewed development commit for the six-index metadata receipt
         required: false
         type: string
+      v5_ubuntu_home_link:
+        description: Link the Linux x64 Native Home with official signed Ubuntu build dependencies only
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_reviewed_sha:
+        description: Exact reviewed development revision for Linux Home link only
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}
-  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}${{ inputs.v5_ubuntu_home_link && '-v5-ubuntu-home-link' || '' }}
+  cancel-in-progress: ${{ !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
 
 jobs:
   verify:
-    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -146,7 +156,7 @@ jobs:
 
   windows-gemini-probe:
     name: Windows x64 Gemini native probe
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: windows-2025
     timeout-minutes: 20
     env:
@@ -167,7 +177,7 @@ jobs:
 
   v5-native-probe:
     name: Verify v5 native prototype (${{ matrix.platform }})
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -355,7 +365,7 @@ jobs:
 
   v5-tauri-lock-probe:
     name: Resolve v5 Tauri fixture dependency metadata (no build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -396,7 +406,7 @@ jobs:
 
   v5-namespace-probe:
     name: Check disposable Linux namespace capability (no network or build)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -418,7 +428,7 @@ jobs:
 
   v5-tauri-candidate-probe:
     name: Tauri dependency candidate metadata (no build, no kernel isolation claim)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     permissions:
@@ -470,7 +480,7 @@ jobs:
 
   v5-windows-desktop-presence:
     name: Windows x64 Desktop prerequisites (read-only; no WebView launch)
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: windows-2025
     timeout-minutes: 5
     permissions:
@@ -503,7 +513,7 @@ jobs:
 
   v5-windows-desktop-graph:
     name: ${{ inputs.v5_windows_desktop_package_rehearsal && 'Windows x64 Native Home side-by-side packaging-only' || inputs.v5_windows_desktop_link && 'Windows x64 v5 Native Home compile/link only' || 'Windows x64 v5 Native Home dependency graph only' }}
-    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+    if: ${{ github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: windows-2025
     timeout-minutes: 35
     permissions:
@@ -578,7 +588,7 @@ jobs:
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
           !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
           !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
-          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt }}
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -650,7 +660,7 @@ jobs:
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
           !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
           !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
-          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_six_index_metadata_receipt }}
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -722,7 +732,7 @@ jobs:
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
           !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
           !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
-          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal }}
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_ubuntu_home_link }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -778,3 +788,304 @@ jobs:
           b5889b6c1ce470b221220201376bf29413e91fd17f825974ab9767cf24940dcc  index_receipts.py
           REVIEWED
           /bin/bash ./ingress_wrapper.sh --approved-six-packages-index-metadata-only
+
+
+  v5-ubuntu-home-link:
+    name: Linux x64 Native Home compile/link only
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha &&
+          inputs.v5_ubuntu_home_link &&
+          inputs.v5_ubuntu_home_reviewed_sha == github.sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal &&
+          !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness &&
+          !inputs.v5_noble_six_index_metadata_receipt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Provision only reviewed signed Ubuntu development dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
+          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
+          test "$(/usr/bin/id -u)" -ne 0
+          /usr/bin/grep -Fxq ID=ubuntu /etc/os-release
+          /usr/bin/grep -Fxq 'VERSION_ID="24.04"' /etc/os-release
+          test "$(/usr/bin/dpkg --print-architecture)" = amd64
+          # Refuse ambient routing/trust instead of overriding provider controls.
+          for key in APT_CONFIG http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy SSL_CERT_FILE SSL_CERT_DIR LD_PRELOAD LD_LIBRARY_PATH RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; do
+            if [[ -v "$key" ]]; then echo 'NATIVE_HOME_NOT_RUN::AMBIENT_APT_OR_TRUST'; exit 77; fi
+          done
+          test "$HOME" = /home/runner && test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -d "$RUNNER_TEMP" && test -O "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test "$(/usr/bin/realpath -e -- "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test "$((8#$(/usr/bin/stat -c '%a' -- "$RUNNER_TEMP") & 8#022))" -eq 0
+          tool=/home/runner/.cargo/bin/rustup
+          test -x "$tool" && test ! -L "$tool"
+          rusthome="$RUNNER_TEMP/comgu-native-home-rustup"
+          test ! -e "$rusthome" && test ! -L "$rusthome"
+          /usr/bin/install -d -m 0700 -- "$rusthome"
+          /usr/bin/timeout --kill-after=10s 8m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            HOME="$rusthome" RUSTUP_HOME="$rusthome" RUSTUP_DIST_SERVER=https://static.rust-lang.org \
+            "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
+          /usr/bin/timeout --kill-after=10s 12m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -I -B -S - <<'APT_REVIEWED'
+          import contextlib, hashlib, os, pathlib, re, resource, subprocess, tempfile
+
+          class Refused(Exception):
+              pass
+
+          def expect(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+          def checked(args, env, cap=8 * 1024 * 1024):
+              with tempfile.TemporaryFile() as log:
+                  result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
+                                          stdout=log, stderr=subprocess.STDOUT, check=False)
+                  expect(result.returncode == 0 and log.tell() <= cap, "APT_COMMAND")
+                  log.seek(0)
+                  return log.read(cap + 1).decode("ascii", "strict")
+
+          def digest(path, cap):
+              expect(path.is_file() and not path.is_symlink() and path.stat().st_size <= cap, "INPUT_IDENTITY")
+              with path.open("rb") as file:
+                  return hashlib.file_digest(file, "sha256").hexdigest()
+
+          def stock(command):
+              path = pathlib.Path(command).resolve(strict=True)
+              expect(path.is_absolute(), "TOOL_PATH")
+              for entry in (path, *path.parents):
+                  st = entry.stat()
+                  expect(st.st_uid == 0 and not st.st_mode & 0o022, "TOOL_OWNER")
+              return digest(path, 16 * 1024 * 1024)
+
+          def packages(env):
+              data = checked(["/usr/bin/dpkg-query", "-W", "-f=${Package}\t${Architecture}\t${Version}\t${db:Status-Abbrev}\t${Essential}\t${Protected}\n"], env)
+              rows = {}
+              for row in data.splitlines():
+                  name, arch, version, status, essential, protected = row.split("\t")
+                  expect((name, arch) not in rows, "DUPLICATE_DPKG")
+                  expect(status in ("ii ", "hi ", "rc ", "un "), "INCOMPLETE_DPKG")
+                  if status in ("ii ", "hi "):
+                      rows[name, arch] = (version, status, essential, protected)
+              return rows
+
+          def transaction(text, baseline, env):
+              adds = {}
+              configures = {}
+              for line in text.splitlines():
+                  if line.startswith(("Remv ", "Purg ")):
+                      raise Refused("REMOVAL")
+                  if not line.startswith(("Inst ", "Conf ")):
+                      continue
+                  match = re.fullmatch(r"(Inst|Conf) ([a-z0-9][a-z0-9+.-]+)(?::(?:amd64|all))?(?: \[([^\]]+)\])? \(([0-9A-Za-z.+:~_-]+) Ubuntu:24\.04/(?:noble|noble-updates|noble-security)(?: *, *Ubuntu:24\.04/(?:noble|noble-updates|noble-security))* \[(amd64|all)\]\)", line)
+                  expect(match is not None, "APT_ACTION_OR_ORIGIN")
+                  action, name, previous, version, arch = match.groups()
+                  key = (name, arch)
+                  table = adds if action == "Inst" else configures
+                  expect(key not in table, "DUPLICATE_ACTION")
+                  expect(name not in ("apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring", "sudo"), "BASE_TOOL_CHANGE")
+                  if action == "Inst":
+                      before = baseline.get(key)
+                      expect((before[0] if before else None) == previous, "STALE_ACTION")
+                      if before:
+                          expect(before[1] == "ii " and all(v in ("", "no") for v in before[2:]), "PROTECTED_ACTION")
+                          checked(["/usr/bin/dpkg", "--compare-versions", version, "gt", previous], env)
+                  table[key] = version
+              expect(adds == configures and 0 < len(adds) <= 192, "INCOMPLETE_PLAN")
+              return adds
+
+          @contextlib.contextmanager
+          def private_runner_scratch():
+              root = pathlib.Path(tempfile.mkdtemp(prefix="comgu-noble-link-", dir=os.environ["RUNNER_TEMP"]))
+              try:
+                  yield root
+              finally:
+                  # Stock APT may assign scratch children to _apt. No privileged
+                  # cleanup or chmod: the private parent stays until VM disposal.
+                  print("NOBLE_BUILD_DEPS_SCRATCH cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
+
+          def provision():
+              resource.setrlimit(resource.RLIMIT_FSIZE, (134217728, 134217728))
+              apt = "/usr/bin/apt-get"
+              cfgtool = "/usr/bin/apt-config"
+              keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+              stock_tools = (apt, cfgtool, "/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/sudo", "/usr/bin/gpgv", "/usr/lib/apt/methods/https", "/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0", keyring)
+              identities = tuple(stock(x) for x in stock_tools)
+              expect(identities[-1] == "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31", "KEYRING_NOT_REVIEWED")
+              baseenv = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+              version_record = checked(["/usr/bin/dpkg-query", "-W", "apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring"], baseenv, 4096)
+              with private_runner_scratch() as root:
+                  temp = str(root)
+                  for child in ("empty", "lists", "archives", "log"):
+                      (root / child).mkdir(mode=0o700)
+                  (root / "sources").write_text(
+                      "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\n\n"
+                      "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble-updates\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\nValid-Until-Max: 604800\n\n"
+                      "Types: deb\nURIs: https://security.ubuntu.com/ubuntu\nSuites: noble-security\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\nValid-Until-Max: 604800\n", encoding="ascii")
+                  # APT treats sources as deb822 by filename.
+                  (root / "sources").rename(root / "official.sources")
+                  (root / "empty.conf").touch()
+                  (root / "apt.conf").write_text(f"""
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{root}/official.sources";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::State::status "/var/lib/dpkg/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Get::Never-Include-Phased-Updates "true";
+          APT::Get::Install-Recommends "false";
+          """, encoding="ascii")
+                  env = dict(baseenv, APT_CONFIG=str(root / "apt.conf"), HOME=temp)
+                  config = checked([cfgtool, "dump"], env)
+                  expect(not re.search(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::)", config, re.I), "APT_HOOK")
+                  status = pathlib.Path("/var/lib/dpkg/status")
+                  before = digest(status, 16 * 1024 * 1024)
+                  baseline = packages(env)
+                  expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
+                  checked([apt, "-o", "APT::Update::Error-Mode=any", "update"], env)
+                  lists = sorted(x for x in (root / "lists").iterdir() if x.is_file())
+                  expect(len(lists) <= 24 and sum(x.name.endswith("_InRelease") for x in lists) == 3, "SIGNED_LIST_SET")
+                  inputs = lists + [root / "apt.conf", root / "official.sources"]
+                  frozen = tuple(digest(x, 128 * 1024 * 1024) for x in inputs)
+                  seeds = ["libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev", "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev"]
+                  flags = ["--no-remove", "--no-install-recommends"]
+                  plan = transaction(checked([apt, "-s", *flags, "install", *seeds], env), baseline, env)
+                  names = [f"{name}={version}" for (name, _), version in sorted(plan.items())]
+                  expect(len({name for name, _ in plan}) == len(names), "AMBIGUOUS_ARCH")
+                  expect(plan == transaction(checked([apt, "-s", *flags, "install", *names], env), baseline, env), "PLAN_DRIFT")
+                  status_copy = root / "status-copy"
+                  with status.open("rb") as source:
+                      snapshot = source.read(16 * 1024 * 1024 + 1)
+                  expect(len(snapshot) <= 16 * 1024 * 1024, "DPKG_SNAPSHOT_CAP")
+                  status_copy.write_bytes(snapshot)
+                  expect(digest(status_copy, 16 * 1024 * 1024) == before, "DPKG_SNAPSHOT")
+                  # Only the unprivileged download-only phase has a private dpkg lock anchor.
+                  checked([apt, "-o", f"Dir::State::status={status_copy}", "--download-only",
+                           "-y", *flags, "install", *names], env, 16 * 1024 * 1024)
+                  archives = sorted((root / "archives").glob("*.deb"))
+                  expect(len(archives) == len(plan), "ARCHIVE_SET")
+                  frozen_archives = tuple(digest(x, 128 * 1024 * 1024) for x in archives)
+                  expect(before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline and
+                         frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
+                         identities == tuple(stock(x) for x in stock_tools) and
+                         frozen_archives == tuple(digest(x, 128 * 1024 * 1024) for x in archives), "PREINSTALL_DRIFT")
+                  checked(["/usr/bin/sudo", "-n", "APT_CONFIG=" + env["APT_CONFIG"], apt,
+                           "-y", "--no-download", *flags, "install", *names], env, 16 * 1024 * 1024)
+                  after = packages(env)
+                  observed = {key: value[0] for key, value in after.items()
+                              if key not in baseline or value[0] != baseline[key][0]}
+                  expect(observed == plan and baseline.keys() <= after.keys(), "INSTALLED_DELTA")
+                  expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
+                  checked(["/usr/bin/pkg-config", "--exists", "gtk+-3.0 >= 3.24", "gdk-3.0 >= 3.24",
+                           "glib-2.0 >= 2.70", "cairo >= 1.14", "libsoup-3.0",
+                           "javascriptcoregtk-4.1 >= 2.40", "webkit2gtk-4.1 >= 2.40"], baseenv)
+                  print("NOBLE_BUILD_DEPS count=" + str(len(plan)) + " plan_sha256=" +
+                        hashlib.sha256(("\n".join(names) + "\n").encode("ascii")).hexdigest() +
+                        " tool_versions_sha256=" + hashlib.sha256(version_record.encode("ascii")).hexdigest())
+
+          try:
+              provision()
+          except (Refused, OSError, UnicodeError, ValueError) as error:
+              reason = str(error) if isinstance(error, Refused) else "LOCAL_VALIDATION"
+              print("NATIVE_HOME_DEPENDENCIES_REFUSED::" + reason)
+              raise SystemExit(1)
+          APT_REVIEWED
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+      - name: Link the exact Linux Home and statically verify the ELF
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          stage="$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B -S apps/desktop-linux-home/stage.py)"
+          cd -- "$stage"
+          test "$(find . -type f | wc -l)" -eq 10
+          test "$(find . -type l -print -quit)" = ''
+          expected=d3872ba1c732c5d0aaf0df40e29d8596cf769db287ec96b1125787eea65cba33
+          manifest() {
+            LC_ALL=C find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1
+          }
+          test "$(manifest)" = "$expected"
+          printf '%s  Cargo.lock\n' 9edfea5e104d43d343ec160a83149fc8c0e62e1c407d5eb1d5445b773165dc17 | sha256sum --check --status
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          for dir in "$stage" /tmp /; do
+            test ! -e "$dir/.cargo" && test ! -L "$dir/.cargo"
+          done
+          tool=/home/runner/.cargo/bin/rustup
+          rusthome="$RUNNER_TEMP/comgu-native-home-rustup"
+          rustbin="$rusthome/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin"
+          rustenv=(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$rusthome" RUSTUP_HOME="$rusthome")
+          toolchain="$("${rustenv[@]}" "$tool" which --toolchain 1.100.1 rustc)"
+          test "$toolchain" = "$rustbin/rustc"
+          test "$("$toolchain" --version | cut -d' ' -f2)" = 1.100.1
+          cargo="$("${rustenv[@]}" "$tool" which --toolchain 1.100.1 cargo)"
+          test "$cargo" = "$rustbin/cargo"
+          "$cargo" --version | grep -Eq '^cargo 1\.100\.1 '
+          buildenv=(/usr/bin/env -i PATH="$(dirname "$toolchain"):/usr/bin:/bin"
+                    HOME="$scratch" CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                    LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
+          "${buildenv[@]}" "$cargo" fetch --locked
+          test "$(manifest)" = "$expected"
+          "${buildenv[@]}" "$cargo" build --release --locked --offline
+          test "$(manifest)" = "$expected"
+          elf="$scratch/target/release/comgu-linux-home-link-dev"
+          test -f "$elf" && test ! -L "$elf"
+          bytes="$(stat -c '%s' "$elf")"
+          test "$bytes" -gt 0 && test "$bytes" -le 134217728
+          export LC_ALL=C
+          (ulimit -f 32768; /usr/bin/timeout 30 /usr/bin/readelf -h "$elf" > "$scratch/header"
+            /usr/bin/timeout 30 /usr/bin/readelf -dW "$elf" > "$scratch/dynamic"
+            /usr/bin/timeout 30 /usr/bin/readelf -SW "$elf" > "$scratch/sections"
+            /usr/bin/timeout 30 /usr/bin/readelf -sW --demangle=rust "$elf" > "$scratch/symbols")
+          grep -Eq '^ +Class: +ELF64$' "$scratch/header"
+          grep -Eq '^ +Data: .*little endian' "$scratch/header"
+          grep -Eq '^ +Machine: +Advanced Micro Devices X86-64$' "$scratch/header"
+          if ! grep -Eq '^ +Type: +EXEC' "$scratch/header"; then
+            grep -Eq '^ +Type: +DYN' "$scratch/header"
+            grep -Eq '\(FLAGS_1\).*Flags:.*\bPIE\b' "$scratch/dynamic"
+          fi
+          grep -Eq '\(NEEDED\).*\[libgtk-3\.so\.0\]$' "$scratch/dynamic"
+          grep -Eq '\(NEEDED\).*\[libwebkit2gtk-4\.1\.so\.0\]$' "$scratch/dynamic"
+          section="$(sed -nE 's/^ +\[ *([0-9]+)\] +\.text +PROGBITS .* [[:upper:]]*X[[:upper:]]* +[0-9]+ +[0-9]+ +[0-9]+ *$/\1/p' "$scratch/sections")"
+          [[ "$section" =~ ^[0-9]+$ ]]
+          awk -v sec="$section" '$4=="FUNC" && $7==sec && ($8=="comgu_linux_home_link_dev::configure_home" || ($8 ~ /^comgu_linux_home_link_dev::configure_home::h[0-9a-f]+$/ && length($8)==length("comgu_linux_home_link_dev::configure_home::h")+16)) { found++ } END { exit found!=1 }' "$scratch/symbols"
+          printf 'NATIVE_HOME_LINK_ONLY source=%s staged=%s elf_bytes=%s elf_sha256=%s\n' "$GITHUB_SHA" "$expected" "$bytes" "$(sha256sum "$elf" | cut -d' ' -f1)"
