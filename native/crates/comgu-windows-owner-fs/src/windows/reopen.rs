@@ -86,7 +86,10 @@ pub fn reopen_internal_profile(
         return Err(ReopenInternalError::Unsafe);
     }
 
-    let account = parent.account.checked_bytes().map_err(observation_refusal)?;
+    let account = parent
+        .account
+        .checked_bytes()
+        .map_err(observation_refusal)?;
     let parent_id = observe(&parent.directory, Role::Directory).map_err(observation_refusal)?;
     if parent_id != established.parent {
         return Err(ReopenInternalError::Unsafe);
@@ -123,7 +126,10 @@ pub fn reopen_internal_profile(
         directory,
         parent,
     };
-    let lock = guard.lock.as_ref().ok_or(ReopenInternalError::Unavailable)?;
+    let lock = guard
+        .lock
+        .as_ref()
+        .ok_or(ReopenInternalError::Unavailable)?;
     // Recheck the actual retained handles under the lock. This observes the
     // previously qualified namespace at this point, not continuous immunity
     // to another process with authority to change that namespace.
