@@ -1,8 +1,9 @@
-//! Held filesystem kernel for a future explicit Windows internal first run.
+//! Held filesystem kernel for an explicit private Windows v5 first run.
 //!
-//! This crate does not select or authorize a directory, expose path authority,
-//! open an existing profile, start a runtime, or change a Windows installation.
-//! There is deliberately no production issuer for the parent capability yet.
+//! One native foreground decision can authorize the fresh fixed v5 folder,
+//! its lock, and fixed local defaults. No caller path or legacy profile is
+//! accepted. Reopening still requires separately authorized established state.
+//! These operations do not authorize providers, startup, or installation changes.
 #![deny(unsafe_code)]
 
 #[cfg(any(test, windows))]
@@ -15,9 +16,12 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     AdmittedExistingInternalProfile, AdmittedInternalParent, ApprovedForegroundEvidenceRead,
-    ForegroundFolderEvidence, ForegroundFolderRefusal, HeldInternalExisting, HeldInternalFirstRun,
-    ReopenInternalError, create_internal_first_run, observe_foreground_folders,
-    reopen_internal_profile,
+    ApprovedForegroundFreshLocalDefaults, ApprovedForegroundFreshSetup,
+    CommittedFreshLocalDefaults, ConfirmedFreshLocalDefaultsError, ForegroundFolderEvidence,
+    ForegroundFolderRefusal, FreshLocalDefaultsError, FreshSetupApprovalError,
+    HeldInternalExisting, HeldInternalFirstRun, ReopenInternalError, confirm_fresh_internal_setup,
+    confirm_fresh_local_defaults_setup, create_confirmed_internal_first_run,
+    initialize_confirmed_fresh_local_defaults, observe_foreground_folders, reopen_internal_profile,
 };
 
 /// No refusal exposes a path, SID, or raw operating system status.

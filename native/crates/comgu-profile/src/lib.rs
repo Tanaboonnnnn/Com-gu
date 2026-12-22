@@ -43,6 +43,9 @@ enum WindowsGuard {
     Existing {
         _guard: comgu_windows_owner_fs::HeldInternalExisting,
     },
+    CommittedFresh {
+        _guard: comgu_windows_owner_fs::CommittedFreshLocalDefaults,
+    },
 }
 
 #[cfg(windows)]
@@ -180,6 +183,28 @@ impl ProfileLease {
         }
     }
 
+    /// Move an actual committed fresh local setup and its still-held Windows lock.
+    ///
+    /// This retains both record observation and ownership through drain. It
+    /// neither issues an established profile nor makes an IPC or provider ready.
+    ///
+    /// ```compile_fail
+    /// use comgu_profile::ProfileLease;
+    /// use comgu_windows_owner_fs::HeldInternalFirstRun;
+    /// fn unspent_is_not_committed(fresh: HeldInternalFirstRun) {
+    ///     let _ = ProfileLease::from_windows_committed_fresh(fresh);
+    /// }
+    /// ```
+    #[cfg(windows)]
+    #[must_use = "dropping the lease releases the committed first-run lock"]
+    pub fn from_windows_committed_fresh(
+        guard: comgu_windows_owner_fs::CommittedFreshLocalDefaults,
+    ) -> Self {
+        Self {
+            _windows_guard: WindowsGuard::CommittedFresh { _guard: guard },
+        }
+    }
+
     /// Transfer an already reopened established v5 directory and exclusive lock.
     ///
     /// This cannot initialize a new profile or make a pooled path an owner.
@@ -244,6 +269,14 @@ mod windows_tests {
         assert_send::<ProfileLease>();
         let _: fn(comgu_windows_owner_fs::HeldInternalFirstRun) -> ProfileLease =
             ProfileLease::from_windows_first_run;
+    }
+
+    #[test]
+    fn windows_committed_fresh_lease_owns_the_phase_bound_setup() {
+        fn assert_send<T: Send>() {}
+        assert_send::<comgu_windows_owner_fs::CommittedFreshLocalDefaults>();
+        let _: fn(comgu_windows_owner_fs::CommittedFreshLocalDefaults) -> ProfileLease =
+            ProfileLease::from_windows_committed_fresh;
     }
 
     #[test]

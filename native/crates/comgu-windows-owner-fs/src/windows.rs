@@ -1,15 +1,24 @@
 //! Windows-owned FFI boundary. Only fixed children of already admitted handles.
 
 mod foreground_evidence;
+mod fresh_setup;
 mod reopen;
+mod setup_state;
 pub use foreground_evidence::{
     ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
     observe_foreground_folders,
+};
+pub use fresh_setup::{
+    ApprovedForegroundFreshLocalDefaults, ApprovedForegroundFreshSetup,
+    ConfirmedFreshLocalDefaultsError, FreshSetupApprovalError, confirm_fresh_local_defaults_setup,
+    confirm_fresh_setup as confirm_fresh_internal_setup, create_confirmed_internal_first_run,
+    initialize_confirmed_fresh_local_defaults,
 };
 pub use reopen::{
     AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
     reopen_internal_profile,
 };
+pub use setup_state::{CommittedFreshLocalDefaults, FreshLocalDefaultsError};
 
 use crate::{
     FirstRunError, FirstRunRefusal,
@@ -60,8 +69,8 @@ use windows_sys::Win32::{
 };
 
 // Counted UTF-16, with no separator, stream delimiter or terminator in the name.
-// Internal preview namespace only. No installer or public default is selected.
-const DIRECTORY_NAME: [u16; 24] = widen(b"ComGu.Native.Internal.v5");
+// Private v5 state namespace, separate from the MSI binary/uninstall leaf.
+const DIRECTORY_NAME: [u16; 17] = widen(b"ComGu5NativeState");
 const LOCK_NAME: [u16; 16] = widen(b".v5-profile.lock");
 
 const fn widen<const N: usize>(ascii: &[u8; N]) -> [u16; N] {
@@ -95,13 +104,12 @@ const _: () = assert!(size_of::<DeviceInformation>() == 8);
 
 /// An already authorized same-account local NTFS parent and retained ancestry.
 ///
-/// There is deliberately no production issuer, no public constructor and no
-/// conversion from caller paths, raw handles, token claims or the WebView cache.
-/// A future issuer must prove ordinary local identity, authorized namespace
-/// mutation rights, stable held ordinary ancestry and the fixed case policy
-/// before supplying the actual account SID. Its directory handle must have
-/// been opened synchronously, not as an overlapped/query-substitution handle.
-/// These admission facts cannot be derived from metadata here.
+/// The private confirmed fresh setup path qualifies this exact parent from
+/// then-current local account and protected OS folder observations. No public
+/// constructor, caller path, raw handle, token claim or WebView cache can issue
+/// a parent. Ordinary ancestry is retained; the final synchronous directory
+/// handle requests only the namespace right needed for fresh creation.
+/// Established profile reopening still requires its own separate admission.
 pub struct AdmittedInternalParent {
     directory: File,
     ancestors: Box<[File]>,
@@ -138,8 +146,9 @@ impl Drop for HeldProductProfile {
 ///
 /// The two creates are not a filesystem transaction. Refusal can leave an
 /// inert occupied directory. A later call will refuse it, not adopt or repair it.
-pub fn create_internal_first_run(
+fn create_internal_first_run(
     parent: AdmittedInternalParent,
+    approval: &fresh_setup::FreshApprovalContext,
 ) -> Result<HeldInternalFirstRun, FirstRunError> {
     use FirstRunError::{MayHaveLeftInertObjects, NoNewRoot};
 
@@ -156,8 +165,14 @@ pub fn create_internal_first_run(
         ExactDacl::for_object(&parent.account, Role::Directory).map_err(NoNewRoot)?;
     let lock_dacl = ExactDacl::for_object(&parent.account, Role::Lock).map_err(NoNewRoot)?;
 
-    let directory = create_child(&parent.directory, Role::Directory, account, &profile_dacl)
-        .map_err(CreateRefusal::first_child)?;
+    let directory = create_child(
+        &parent.directory,
+        Role::Directory,
+        account,
+        &profile_dacl,
+        approval,
+    )
+    .map_err(CreateRefusal::first_child)?;
     let id = observe(&directory, Role::Directory).map_err(MayHaveLeftInertObjects)?;
     if !id.is_distinct_child_of(parent_id) {
         return Err(MayHaveLeftInertObjects(FirstRunRefusal::Unsafe));
@@ -165,7 +180,7 @@ pub fn create_internal_first_run(
     verify_local_ntfs(&directory).map_err(MayHaveLeftInertObjects)?;
     verify_security(&directory, account, &profile_dacl).map_err(MayHaveLeftInertObjects)?;
 
-    let lock = create_child(&directory, Role::Lock, account, &lock_dacl)
+    let lock = create_child(&directory, Role::Lock, account, &lock_dacl, approval)
         .map_err(CreateRefusal::after_root)?;
     let lock_id = observe(&lock, Role::Lock).map_err(MayHaveLeftInertObjects)?;
     if !lock_id.is_distinct_child_of(id) || lock_id == parent_id {
@@ -231,6 +246,7 @@ fn create_child(
     role: Role,
     account: &[u8],
     dacl: &ExactDacl,
+    approval: &fresh_setup::FreshApprovalContext,
 ) -> Result<File, CreateRefusal> {
     let (wide, rights, kind): (&[u16], _, _) = match role {
         Role::Directory => (
@@ -261,6 +277,11 @@ fn create_child(
     };
     let mut raw = null_mut();
     let mut receipt = empty_receipt();
+    // Keep the same one-use scope through each actual CREATE disposition.
+    // Failure before the second call leaves the existing inert-root outcome.
+    approval
+        .revalidate_scope()
+        .map_err(CreateRefusal::BeforeCall)?;
     // SAFETY: the documented synchronous file creation call completes before
     // any of its live stack inputs or outputs end. There is no asynchronous
     // stream/OVERLAPPED submission or asynchronous ownership path here.

@@ -73,10 +73,21 @@ struct AccountStamp {
     session: u32,
 }
 
-struct Subject {
+pub(super) struct Subject {
     _query_only: OwnedHandle,
     stamp: AccountStamp,
     sid: AccountSid,
+}
+
+impl Subject {
+    pub(super) fn same_observation(&self, other: &Self) -> Result<bool, ForegroundFolderRefusal> {
+        Ok(self.stamp == other.stamp && sid_bytes(&self.sid)? == sid_bytes(&other.sid)?)
+    }
+
+    pub(super) fn copy_account(&self) -> Result<AccountSid, ForegroundFolderRefusal> {
+        AccountSid::from_observed_bytes(sid_bytes(&self.sid)?)
+            .map_err(|_| ForegroundFolderRefusal::UnqualifiedSubject)
+    }
 }
 
 /// Observe the current process account around two read-only Shell lookups.
@@ -109,7 +120,7 @@ fn stamp_part(value: LUID) -> (u32, i32) {
     (value.LowPart, value.HighPart)
 }
 
-fn subject() -> Result<Subject, ForegroundFolderRefusal> {
+pub(super) fn subject() -> Result<Subject, ForegroundFolderRefusal> {
     require_no_thread_token()?;
     let mut raw = null_mut();
     // SAFETY: the current process pseudo-handle is live; the out slot may
@@ -262,7 +273,7 @@ impl Drop for ShellAllocation {
     }
 }
 
-fn folder(role: &GUID) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
+pub(super) fn folder(role: &GUID) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
     let mut returned = null_mut();
     // SAFETY: the two internal role constants and the out slot are valid.
     // NULL chooses the current user, with no impersonation token. Verify
