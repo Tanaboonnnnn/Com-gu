@@ -1,12 +1,17 @@
-//! Separate fixed local-defaults and disabled-connector records.
+//! Fixed local-defaults, disabled-connector, and dormant Core key records.
 //!
 //! Each publication requires its own native decision and the actual v5 lock.
-//! Neither record grants provider configuration, startup or legacy access.
+//! No record grants provider configuration, startup or legacy access.
+
+mod prepare_core_mcp;
+pub(super) use prepare_core_mcp::prepare as prepare_local_core_mcp;
+pub use prepare_core_mcp::{PrepareLocalMcpError, PreparedLocalCoreMcp};
 
 use super::{
     DIRECTORY_NAME, HeldInternalFirstRun, HeldProductProfile, empty_receipt,
     fresh_setup::{AuthorizedFreshLocalDefaultsSetup, refuse_observed_offline},
-    observe, prepare_descriptor, queried, reopen::ApprovedDisabledConnectorDefaults,
+    observe, prepare_descriptor, queried,
+    reopen::{ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp},
     verify_local_ntfs, verify_retained_ids, verify_security, widen,
 };
 use crate::{
@@ -49,6 +54,8 @@ const STAGED: [u16; b".v5-local-setup.pending".len()] = widen(b".v5-local-setup.
 const FINAL: [u16; b".v5-local-setup".len()] = widen(b".v5-local-setup");
 const CONNECTOR_FINAL: [u16; FINAL.len()] = widen(b".v5-conn-config");
 const CONNECTOR_STAGED: [u16; STAGED.len()] = widen(b".v5-conn-config.pending");
+const CORE_MCP_FINAL: [u16; FINAL.len()] = widen(b".v5-mcp-corekey");
+const CORE_MCP_STAGED: [u16; STAGED.len()] = widen(b".v5-mcp-corekey.pending");
 const CONNECTOR_MARK: &[u8; 16] = b"ComGu5.Conn.V1\0\0";
 const FILE_OPENED: usize = 1;
 const FILE_CREATED: usize = 2;
@@ -62,6 +69,7 @@ const LOCAL_DEFAULTS: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0];
 enum RecordSlot {
     Setup,
     Connector,
+    CoreMcp,
 }
 
 impl RecordSlot {
@@ -69,6 +77,7 @@ impl RecordSlot {
         match self {
             Self::Setup => &FINAL,
             Self::Connector => &CONNECTOR_FINAL,
+            Self::CoreMcp => &CORE_MCP_FINAL,
         }
     }
 
@@ -76,6 +85,7 @@ impl RecordSlot {
         match self {
             Self::Setup => &STAGED,
             Self::Connector => &CONNECTOR_STAGED,
+            Self::CoreMcp => &CORE_MCP_STAGED,
         }
     }
 }
@@ -129,6 +139,18 @@ pub struct CommittedFreshLocalDefaults {
 }
 
 impl CommittedFreshLocalDefaults {
+    pub(super) fn arm_core_mcp(&mut self, activation: std::sync::Arc<()>) {
+        debug_assert!(self._fresh._guard.core_mcp_activation.is_none());
+        self._fresh._guard.core_mcp_activation = Some(activation);
+    }
+
+    pub fn prepare_local_core_mcp(
+        &self,
+        permit: ApprovedPrepareLocalCoreMcp,
+    ) -> Result<PreparedLocalCoreMcp, PrepareLocalMcpError> {
+        prepare_local_core_mcp(&self._fresh._guard, permit)
+    }
+
     pub(super) fn verified_identity(&self) -> EstablishedIdentity {
         self.identity
     }
@@ -273,6 +295,7 @@ pub(super) fn save_disabled_connector_defaults(
     let account = guard.parent.account.checked_bytes().map_err(NotPublished)?;
     let dacl = ExactDacl::for_object(&guard.parent.account, Role::Lock).map_err(NotPublished)?;
     let slot = RecordSlot::Connector;
+    let scope = ExistingWriteScope::Connector(&permit);
 
     // A partial is never treated as absence, even if a final also exists.
     if open_leaf(&guard.directory, slot, Leaf::ProbeStage)
@@ -288,14 +311,14 @@ pub(super) fn save_disabled_connector_defaults(
         let id = id.map_err(NotPublished)?;
         let bytes = connector_record_bytes(expected, id).ok_or(NotPublished(Unsafe))?;
         verify_record(&mut existing, id, &bytes, account, &dacl).map_err(NotPublished)?;
-        check_connector_scope(guard, expected, &permit).map_err(NotPublished)?;
+        check_profile_scope(guard, expected, scope).map_err(NotPublished)?;
         return Ok(VerifiedDisabledConnectorDefaults {
             _record: existing,
             outcome: AlreadyDisabled,
         });
     }
 
-    let directory = open_same_connector_directory(guard, expected, &permit).map_err(NotPublished)?;
+    let directory = open_same_settings_directory(guard, expected, scope).map_err(NotPublished)?;
     let staged_open = open_leaf(
         &directory,
         slot,
@@ -314,13 +337,13 @@ pub(super) fn save_disabled_connector_defaults(
     let id = observe_record_file(&staged, 0, account, &dacl).map_err(StageMayRemain)?;
     let bytes = connector_record_bytes(expected, id).ok_or(StageMayRemain(Unsafe))?;
 
-    check_connector_scope(guard, expected, &permit).map_err(StageMayRemain)?;
+    check_profile_scope(guard, expected, scope).map_err(StageMayRemain)?;
     let stage_io = |_| StageMayRemain(Unavailable);
     staged.write_all(&bytes).map_err(stage_io)?;
     staged.sync_all().map_err(stage_io)?;
     verify_record(&mut staged, id, &bytes, account, &dacl).map_err(StageMayRemain)?;
     let rename = rename_input(slot);
-    check_connector_scope(guard, expected, &permit).map_err(StageMayRemain)?;
+    check_profile_scope(guard, expected, scope).map_err(StageMayRemain)?;
     publish_without_replace(&staged, &rename).map_err(PublicationUnknown)?;
     staged
         .sync_all()
@@ -331,7 +354,7 @@ pub(super) fn save_disabled_connector_defaults(
         .map_err(|error| PublicationUnknown(error.reason()))?
         .ok_or(PublicationUnknown(Unavailable))?;
     verify_record(&mut verified, id, &bytes, account, &dacl).map_err(PublicationUnknown)?;
-    check_connector_scope(guard, expected, &permit).map_err(PublicationUnknown)?;
+    check_profile_scope(guard, expected, scope).map_err(PublicationUnknown)?;
     Ok(VerifiedDisabledConnectorDefaults {
         _record: verified,
         outcome: Saved,
@@ -346,23 +369,37 @@ fn connector_record_bytes(held: EstablishedIdentity, file: Identity) -> Option<[
     Some(bytes)
 }
 
-fn check_connector_scope(
+#[derive(Clone, Copy)]
+enum ExistingWriteScope<'a> {
+    Connector(&'a ApprovedDisabledConnectorDefaults),
+    CoreMcp(&'a ApprovedPrepareLocalCoreMcp),
+}
+
+fn check_profile_scope(
     guard: &HeldProductProfile,
     expected: EstablishedIdentity,
-    permit: &ApprovedDisabledConnectorDefaults,
+    scope: ExistingWriteScope<'_>,
 ) -> Result<(), FirstRunRefusal> {
     let found = read_defaults_snapshot(guard)?;
     if !expected.matches(found.parent, found.directory, found.lock) {
         return Err(FirstRunRefusal::Unsafe);
     }
-    permit.matches_held(found)?;
-    permit.revalidate_write()
+    match scope {
+        ExistingWriteScope::Connector(permit) => {
+            permit.matches_held(found)?;
+            permit.revalidate_write()
+        }
+        ExistingWriteScope::CoreMcp(permit) => {
+            permit.matches_held(found, guard.core_mcp_activation.as_ref())?;
+            permit.revalidate_write()
+        }
+    }
 }
 
-fn open_same_connector_directory(
+fn open_same_settings_directory(
     guard: &HeldProductProfile,
     expected: EstablishedIdentity,
-    permit: &ApprovedDisabledConnectorDefaults,
+    scope: ExistingWriteScope<'_>,
 ) -> Result<File, FirstRunRefusal> {
     use FirstRunRefusal::{Unavailable, Unsafe};
 
@@ -383,7 +420,7 @@ fn open_same_connector_directory(
     };
     let mut raw = null_mut();
     let mut receipt = empty_receipt();
-    check_connector_scope(guard, expected, permit)?;
+    check_profile_scope(guard, expected, scope)?;
     // SAFETY: fixed relative name, ordinary retained parent, stack arguments
     // live through this synchronous open. FILE_OPEN never creates a directory.
     let status = unsafe {
@@ -421,7 +458,7 @@ fn open_same_connector_directory(
     verify_local_ntfs(&directory)?;
     let dacl = ExactDacl::for_object(&guard.parent.account, Role::Directory)?;
     verify_security(&directory, guard.parent.account.checked_bytes()?, &dacl)?;
-    check_connector_scope(guard, expected, permit)?;
+    check_profile_scope(guard, expected, scope)?;
     Ok(directory)
 }
 
@@ -557,13 +594,24 @@ fn observe_record_file(
 enum RecordPermit<'a> {
     Setup(&'a AuthorizedFreshLocalDefaultsSetup),
     Connector(&'a ApprovedDisabledConnectorDefaults),
+    CoreMcp(&'a ApprovedPrepareLocalCoreMcp),
 }
 
 impl RecordPermit<'_> {
+    fn permits_slot(&self, slot: RecordSlot) -> bool {
+        matches!(
+            (self, slot),
+            (Self::Setup(_), RecordSlot::Setup)
+                | (Self::Connector(_), RecordSlot::Connector)
+                | (Self::CoreMcp(_), RecordSlot::CoreMcp)
+        )
+    }
+
     fn revalidate_write(self) -> Result<(), FirstRunRefusal> {
         match self {
             Self::Setup(permit) => permit.revalidate_write(),
             Self::Connector(permit) => permit.revalidate_write(),
+            Self::CoreMcp(permit) => permit.revalidate_write(),
         }
     }
 }
@@ -605,6 +653,9 @@ fn open_leaf(
             dacl,
             permit,
         } => {
+            if !permit.permits_slot(slot) {
+                return Err(LeafError::BeforeCreate(Unsafe));
+            }
             prepare_descriptor(&mut sd, account, dacl).map_err(LeafError::BeforeCreate)?;
             (
                 &slot.staged_name()[..],
@@ -820,6 +871,21 @@ mod tests {
                 .iter()
                 .any(|&unit| matches!(unit, 0 | 47 | 58 | 92))
         );
+    }
+
+    #[test]
+    fn core_mcp_publication_names_are_fixed_separate_and_never_replaced() {
+        let input = rename_input(RecordSlot::CoreMcp).0;
+        assert_ne!(input, fixed_rename_input().0);
+        assert_ne!(input, rename_input(RecordSlot::Connector).0);
+        assert!(input[..NAME_LENGTH_AT].iter().all(|&byte| byte == 0));
+        let len = (size_of_val(&CORE_MCP_FINAL) as u32).to_ne_bytes();
+        assert_eq!(&input[NAME_LENGTH_AT..NAME_LENGTH_AT + 4], &len);
+        for (index, unit) in CORE_MCP_FINAL.iter().enumerate() {
+            let offset = NAME_AT + index * 2;
+            assert_eq!(&input[offset..offset + 2], &unit.to_ne_bytes());
+        }
+        assert_eq!(CORE_MCP_STAGED, widen(b".v5-mcp-corekey.pending"));
     }
 
     #[test]

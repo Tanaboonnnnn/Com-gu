@@ -8,7 +8,8 @@ pub use native_state::{NativeStateDir, NativeStateDirError};
 
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    ApprovedDisabledConnectorDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, DisabledConnectorOutcome,
+    DisabledConnectorWriteError, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults,
 };
 
@@ -262,6 +263,24 @@ impl ProfileLease {
             }
             WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
                 Err(DisabledConnectorWriteError::NotPublished(
+                    comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
+                ))
+            }
+        }
+    }
+
+    /// Consume a distinct Core-only decision while owning the same live
+    /// installed activation. This does not permit retrieving or using a key.
+    #[cfg(windows)]
+    pub fn prepare_local_core_mcp(
+        &self,
+        permit: ApprovedPrepareLocalCoreMcp,
+    ) -> Result<PreparedLocalCoreMcp, PrepareLocalMcpError> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => _guard.prepare_local_core_mcp(permit),
+            WindowsGuard::ExistingDefaults { _guard } => _guard.prepare_local_core_mcp(permit),
+            WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => {
+                Err(PrepareLocalMcpError::NotPublished(
                     comgu_windows_owner_fs::FirstRunRefusal::Unsafe,
                 ))
             }

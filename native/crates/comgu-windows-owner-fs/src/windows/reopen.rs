@@ -2,7 +2,10 @@
 
 mod restart_state;
 pub(super) use restart_state::InstalledFreshOrigin;
-pub use restart_state::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
+pub use restart_state::{
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
+    PrepareCoreMcpNotice,
+};
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
@@ -226,6 +229,7 @@ fn lock_existing_profile(
         Err(TryLockError::Error(_)) => return Err(ReopenInternalError::Unavailable),
     }
     let guard = HeldProductProfile {
+        core_mcp_activation: None,
         lock: Some(lock),
         directory,
         parent,

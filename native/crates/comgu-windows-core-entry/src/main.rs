@@ -4,10 +4,13 @@ use std::process::ExitCode;
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 fn main() -> ExitCode {
-    use comgu_profile::{DisabledConnectorOutcome, DisabledConnectorWriteError, ProfileLease};
+    use comgu_profile::{
+        DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError, ProfileLease,
+    };
     use comgu_runtime_owner::{LeaseState, MailboxCapacity, StatusHost, StorageState};
     use comgu_windows_owner_fs::{
-        ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, run_own_local_core_with_home,
+        ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, PrepareCoreMcpNotice,
+        run_own_local_core_with_home,
     };
     use std::time::Duration;
 
@@ -28,7 +31,7 @@ fn main() -> ExitCode {
         };
         // Observe actual bounded status after the one interactive request;
         // keep the same runtime lease through the independent close/join.
-        let attempt = home.dispatch_until_close(
+        let attempt = home.dispatch_with_local_mcp_until_close(
             stop,
             || {
                 let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
@@ -51,6 +54,19 @@ fn main() -> ExitCode {
                         ConnectorSaveNotice::NotSaved
                     }
                     _ => ConnectorSaveNotice::Unconfirmed,
+                }
+            },
+            |permit| {
+                let Ok(pending) = host.try_prepare_local_core_mcp(permit) else {
+                    return PrepareCoreMcpNotice::NotPrepared;
+                };
+                match pending.wait(Duration::from_secs(2)) {
+                    Ok(Ok(())) => PrepareCoreMcpNotice::Prepared,
+                    Ok(Err(PrepareLocalMcpError::Occupied)) => PrepareCoreMcpNotice::Occupied,
+                    Ok(Err(PrepareLocalMcpError::NotPublished(_))) => {
+                        PrepareCoreMcpNotice::NotPrepared
+                    }
+                    _ => PrepareCoreMcpNotice::Unconfirmed,
                 }
             },
         );

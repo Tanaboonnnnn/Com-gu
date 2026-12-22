@@ -14,7 +14,10 @@ mod policy;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
+pub use windows::{
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
+    PrepareCoreMcpNotice,
+};
 #[cfg(windows)]
 pub use windows::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
@@ -25,7 +28,8 @@ pub use windows::{
 #[cfg(windows)]
 pub use windows::{
     DisabledConnectorOutcome, DisabledConnectorWriteError, HeldLocalHomeCorePeer,
-    VerifiedDisabledConnectorDefaults, qualify_local_home_core_peer,
+    PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults,
+    qualify_local_home_core_peer,
 };
 
 #[cfg(windows)]

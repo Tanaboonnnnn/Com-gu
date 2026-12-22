@@ -18,7 +18,10 @@ pub use reopen::{
     AdmittedExistingInternalProfile, HeldInternalExisting, ReopenInternalError,
     reopen_internal_profile,
 };
-pub use reopen::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
+pub use reopen::{
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
+    PrepareCoreMcpNotice,
+};
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
@@ -28,7 +31,8 @@ pub use reopen::{
 pub use reopen::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 pub use setup_state::{
     CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
-    FreshLocalDefaultsError, VerifiedDisabledConnectorDefaults,
+    FreshLocalDefaultsError, PrepareLocalMcpError, PreparedLocalCoreMcp,
+    VerifiedDisabledConnectorDefaults,
 };
 
 use crate::{
@@ -143,6 +147,7 @@ pub struct HeldInternalFirstRun {
 }
 
 struct HeldProductProfile {
+    core_mcp_activation: Option<std::sync::Arc<()>>,
     lock: Option<File>,
     directory: File,
     parent: RetainedProfileAnchor,
@@ -221,6 +226,7 @@ fn create_internal_first_run(
         }
     }
     let held = HeldProductProfile {
+        core_mcp_activation: None,
         lock: Some(lock),
         directory,
         parent,

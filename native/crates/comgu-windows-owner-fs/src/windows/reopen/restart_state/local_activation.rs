@@ -131,6 +131,61 @@ impl LocalCoreDefaults {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PrepareCoreMcpNotice {
+    Prepared = 1,
+    Occupied,
+    NotPrepared,
+    Unconfirmed,
+}
+
+/// A separate approval to write only the fixed dormant Core key. It never
+/// authorizes reading an existing key, activation, or accessing Home.
+pub struct ApprovedPrepareLocalCoreMcp {
+    origin: Arc<ConnectorConfigureOrigin>,
+    activation: Arc<()>,
+    approved_at: Instant,
+}
+
+impl ApprovedPrepareLocalCoreMcp {
+    pub(in crate::windows) fn matches_held(
+        &self,
+        found: EstablishedIdentity,
+        activation: Option<&Arc<()>>,
+    ) -> Result<(), FirstRunRefusal> {
+        self.matches_activation(activation)?;
+        if self
+            .origin
+            .held
+            .matches(found.parent, found.directory, found.lock)
+        {
+            Ok(())
+        } else {
+            Err(FirstRunRefusal::Unsafe)
+        }
+    }
+
+    pub(in crate::windows) fn matches_activation(
+        &self,
+        activation: Option<&Arc<()>>,
+    ) -> Result<(), FirstRunRefusal> {
+        if activation.is_some_and(|bound| Arc::ptr_eq(bound, &self.activation)) {
+            Ok(())
+        } else {
+            Err(FirstRunRefusal::Unsafe)
+        }
+    }
+
+    pub(in crate::windows) fn revalidate_write(&self) -> Result<(), FirstRunRefusal> {
+        self.origin.revalidate()?;
+        if self.approved_at.elapsed() > Duration::from_secs(30) {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        self.origin.require_open()
+    }
+}
+
 /// Redacted completion of the fixed local-only configuration action.
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -198,6 +253,47 @@ impl ConnectorConfigureOrigin {
         let approved_at = Instant::now();
         let permit = ApprovedDisabledConnectorDefaults {
             origin: Arc::clone(self),
+            approved_at,
+        };
+        permit.revalidate_write().ok()?;
+        window.require_foreground().ok()?;
+        Some(permit)
+    }
+}
+
+struct PrepareCoreMcpOrigin {
+    current: Arc<ConnectorConfigureOrigin>,
+    activation: Arc<()>,
+}
+
+impl PrepareCoreMcpOrigin {
+    fn confirm(&self, window: &LocalCoreWindow) -> Option<ApprovedPrepareLocalCoreMcp> {
+        self.current.revalidate().ok()?;
+        window.require_foreground().ok()?;
+        let text = widen(
+            b"Prepare local MCP for ComGu 5 Core?\r\n\r\n\
+              This saves a new local access key if none exists. It does not \
+              start MCP, show or publish an address, connect to a provider, \
+              or change another installation.\0",
+        );
+        let title = widen(b"ComGu 5 local Core MCP\0");
+        // SAFETY: actual owned GUI window; fixed synchronous default-No
+        // consent, with private live buffers and no elevation.
+        let answer = unsafe {
+            MessageBoxW(
+                window.window,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        };
+        if answer != IDYES {
+            return None;
+        }
+        let approved_at = Instant::now();
+        let permit = ApprovedPrepareLocalCoreMcp {
+            origin: Arc::clone(&self.current),
+            activation: Arc::clone(&self.activation),
             approved_at,
         };
         permit.revalidate_write().ok()?;
@@ -318,13 +414,26 @@ pub fn run_own_local_core_with_home<T: Send + 'static>(
     run_local(
         SetupPolicy::OfferOnMissingRoot,
         true,
-        move |defaults, stop, placement, home| {
+        move |mut defaults, stop, placement, home| {
             let home = home.ok_or(activation_refused(FirstRunRefusal::Unavailable))?;
             let connector_identity = defaults.verified_identity();
+            let core_mcp_activation =
+                cfg!(all(target_arch = "x86_64", target_env = "msvc")).then(|| Arc::new(()));
+            if let Some(binding) = &core_mcp_activation {
+                match &mut defaults {
+                    LocalCoreDefaults::Existing(defaults) => {
+                        defaults.arm_core_mcp(Arc::clone(binding))
+                    }
+                    LocalCoreDefaults::Fresh(defaults) => {
+                        defaults.arm_core_mcp(Arc::clone(binding))
+                    }
+                }
+            }
             let offer = LocalCoreHomeOffer {
                 placement,
                 home,
                 connector_identity,
+                core_mcp_activation,
             };
             Ok(run(defaults, stop, offer))
         },
@@ -342,6 +451,7 @@ pub struct LocalCoreHomeOffer {
     placement: InstalledActivationPlacement,
     home: home_intent::HomeWorker,
     connector_identity: EstablishedIdentity,
+    core_mcp_activation: Option<Arc<()>>,
 }
 
 /// The successful pipe writer or uncertain suspended child stays owned by
@@ -393,24 +503,60 @@ impl LocalCoreHomeOffer {
         LocalCoreHomeAttempt { inner }
     }
 
-    /// Run the installed Core's bounded local UI inbox on its existing
-    /// worker. Open Home is one-shot; Close ends the owning session.
+    /// Run the existing Home and disabled settings actions only.
     pub fn dispatch_until_close(
         self,
         stop: LocalCoreStop,
         observe: impl FnOnce() -> Option<HomeCoreObservation>,
+        save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+    ) -> LocalCoreHomeAttempt {
+        self.dispatch_local(
+            stop,
+            observe,
+            save,
+            None::<fn(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
+        )
+    }
+
+    /// The installed Core can separately offer preparing its dormant key.
+    /// Open Home remains one-shot and Close ends the owning session.
+    pub fn dispatch_with_local_mcp_until_close(
+        self,
+        stop: LocalCoreStop,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+        save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+        prepare: impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice,
+    ) -> LocalCoreHomeAttempt {
+        self.dispatch_local(stop, observe, save, Some(prepare))
+    }
+
+    fn dispatch_local(
+        self,
+        stop: LocalCoreStop,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
         mut save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+        mut prepare: Option<impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
     ) -> LocalCoreHomeAttempt {
         let Self {
             placement,
             home,
             connector_identity,
+            core_mcp_activation,
         } = self;
-        home.offer_configure_origin(Arc::new(ConnectorConfigureOrigin {
+        let current = Arc::new(ConnectorConfigureOrigin {
             approval: Arc::clone(&placement.approval),
             state: Arc::clone(&placement.state),
             held: connector_identity,
-        }));
+        });
+        home.offer_configure_origin(Arc::clone(&current));
+        if prepare.is_some()
+            && let Some(activation) = core_mcp_activation
+        {
+            home.offer_core_mcp_origin(PrepareCoreMcpOrigin {
+                current,
+                activation,
+            });
+        }
         let mut unused_open = Some((placement, observe));
         let mut inner = HomeAttempt::NoRequest;
         if home.offer() {
@@ -435,6 +581,13 @@ impl LocalCoreHomeOffer {
                             ConnectorSaveNotice::NotSaved
                         };
                         home.publish_connector(notice);
+                    }
+                    home_intent::OwnerIntent::PrepareLocalCoreMcp(permit) => {
+                        let outcome = match prepare.take() {
+                            Some(prepare) if permit.revalidate_write().is_ok() => prepare(permit),
+                            _ => PrepareCoreMcpNotice::NotPrepared,
+                        };
+                        home.publish_core_mcp(outcome);
                     }
                 }
             }
@@ -554,7 +707,7 @@ fn run_local<T: Send + 'static>(
 
     let owner = subject().map_err(|_| activation_refused(Unsafe))?;
     require_current_console(&owner).map_err(activation_refused)?;
-    let window = LocalCoreWindow::create().map_err(activation_refused)?;
+    let window = LocalCoreWindow::create(offer_home).map_err(activation_refused)?;
     window
         .wait_for_own_activation()
         .map_err(activation_refused)?;
@@ -733,7 +886,7 @@ struct LocalCoreWindow {
 }
 
 impl LocalCoreWindow {
-    fn create() -> Result<Self, FirstRunRefusal> {
+    fn create(with_home: bool) -> Result<Self, FirstRunRefusal> {
         let class = CoreClass::register()?;
         if !WINDOW.with(|state| {
             if matches!(state.get(), WindowState::Empty) {
@@ -757,7 +910,7 @@ impl LocalCoreWindow {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 420,
-                155,
+                if with_home { 210 } else { 155 },
                 null_mut(),
                 null_mut(),
                 class.instance,
@@ -902,7 +1055,7 @@ impl LocalCoreWindow {
                 if message.message == WM_PAINT
                     && home
                         .as_ref()
-                        .is_some_and(|home| home.owns_configure_label(message.hwnd))
+                        .is_some_and(|home| home.owns_result_label(message.hwnd))
                 {
                     // SAFETY: this queued paint targets only the retained
                     // native read-only result label on this same GUI thread.

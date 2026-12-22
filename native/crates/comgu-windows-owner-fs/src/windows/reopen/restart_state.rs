@@ -1,12 +1,16 @@
 //! Read the fixed local-defaults leaf under the same acquired profile lock.
 //! Ordinary reopen does not write. A separate affirmative Configure action may
-//! save only the fixed disabled v5 record, without legacy, credentials or providers.
+//! save the fixed disabled v5 record. A separate Core action may prepare one
+//! dormant key; it does not start MCP, use legacy files or grant providers.
 
 mod local_activation;
 mod placement;
 
 pub(in crate::windows) use local_activation::InstalledFreshOrigin;
-pub use local_activation::{ApprovedDisabledConnectorDefaults, ConnectorSaveNotice};
+pub use local_activation::{
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ConnectorSaveNotice,
+    PrepareCoreMcpNotice,
+};
 pub use local_activation::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation,
@@ -30,8 +34,9 @@ use crate::{
         },
         observe,
         setup_state::{
-            DisabledConnectorWriteError, VerifiedDisabledConnectorDefaults,
-            open_verified_local_defaults, save_disabled_connector_defaults,
+            DisabledConnectorWriteError, PrepareLocalMcpError, PreparedLocalCoreMcp,
+            VerifiedDisabledConnectorDefaults, open_verified_local_defaults,
+            prepare_local_core_mcp, save_disabled_connector_defaults,
         },
         verify_local_ntfs,
     },
@@ -78,6 +83,18 @@ pub struct HeldExistingLocalDefaults {
 }
 
 impl HeldExistingLocalDefaults {
+    pub(in crate::windows) fn arm_core_mcp(&mut self, activation: Arc<()>) {
+        debug_assert!(self._guard.core_mcp_activation.is_none());
+        self._guard.core_mcp_activation = Some(activation);
+    }
+
+    pub fn prepare_local_core_mcp(
+        &self,
+        permit: ApprovedPrepareLocalCoreMcp,
+    ) -> Result<PreparedLocalCoreMcp, PrepareLocalMcpError> {
+        prepare_local_core_mcp(&self._guard, permit)
+    }
+
     /// A distinct, verified local Configure decision is required even with
     /// a successfully read local-defaults record and its original live lock.
     pub fn save_disabled_connector_defaults(

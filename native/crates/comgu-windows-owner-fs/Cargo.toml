@@ -6,6 +6,7 @@ rust-version = "1.89"
 publish = false
 
 [target.'cfg(windows)'.dependencies]
+zeroize = { version = "=1.8.2", default-features = false }
 windows-sys = { version = "=0.61.2", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",

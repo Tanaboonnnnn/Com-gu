@@ -21,7 +21,8 @@ use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
 #[cfg(windows)]
 use comgu_profile::{
-    ApprovedDisabledConnectorDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
+    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, DisabledConnectorOutcome,
+    DisabledConnectorWriteError, PrepareLocalMcpError,
 };
 use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
@@ -138,6 +139,11 @@ enum Request {
         permit: ApprovedDisabledConnectorDefaults,
         reply: JobReply<Result<DisabledConnectorOutcome, DisabledConnectorWriteError>>,
     },
+    #[cfg(windows)]
+    PrepareLocalCoreMcp {
+        permit: ApprovedPrepareLocalCoreMcp,
+        reply: JobReply<Result<(), PrepareLocalMcpError>>,
+    },
     #[cfg(all(test, target_os = "linux"))]
     FixtureLogPage {
         access: receipt::Access,
@@ -172,6 +178,17 @@ impl StatusTicket {
     /// A bounded blocking wait for trusted internal callers, not a UI-thread API.
     /// Timeout only discards this snapshot request; it calls no native operation.
     pub fn wait(self, timeout: Duration) -> Result<Health, HostError> {
+        self.0.wait(timeout)
+    }
+}
+
+#[cfg(windows)]
+pub struct PrepareLocalMcpTicket(Ticket<Result<(), PrepareLocalMcpError>>);
+
+#[cfg(windows)]
+impl PrepareLocalMcpTicket {
+    /// Timeout is not cancellation or permission to retry a native effect.
+    pub fn wait(self, timeout: Duration) -> Result<Result<(), PrepareLocalMcpError>, HostError> {
         self.0.wait(timeout)
     }
 }
@@ -246,6 +263,8 @@ impl StatusHost {
                 let owner = lease;
                 #[cfg(windows)]
                 let mut connector_record = None;
+                #[cfg(windows)]
+                let mut prepared_core_record = None;
                 #[cfg(target_os = "linux")]
                 let prepared = prepared_state::prepare_mailbox(&owner, preparation);
                 #[cfg(target_os = "linux")]
@@ -272,6 +291,17 @@ impl StatusHost {
                                 outcome
                             });
                             reply.finish(outcome);
+                        }
+                        #[cfg(windows)]
+                        Request::PrepareLocalCoreMcp { permit, reply } => {
+                            let result = if prepared_core_record.is_some() {
+                                Err(PrepareLocalMcpError::Occupied)
+                            } else {
+                                owner.prepare_local_core_mcp(permit).map(|record| {
+                                    prepared_core_record = Some(record);
+                                })
+                            };
+                            reply.finish(result);
                         }
                         #[cfg(all(test, target_os = "linux"))]
                         Request::FixtureLogPage {
@@ -315,6 +345,16 @@ impl StatusHost {
     /// is exposed, so shutdown cannot wait on a detached command handler.
     pub fn try_health(&self) -> Result<StatusTicket, HostError> {
         self.try_queue(Request::Health).map(StatusTicket)
+    }
+
+    /// The actual native Core window approves this new one-shot action.
+    #[cfg(windows)]
+    pub fn try_prepare_local_core_mcp(
+        &self,
+        permit: ApprovedPrepareLocalCoreMcp,
+    ) -> Result<PrepareLocalMcpTicket, HostError> {
+        self.try_queue(|reply| Request::PrepareLocalCoreMcp { permit, reply })
+            .map(PrepareLocalMcpTicket)
     }
 
     /// Only the private native foreground window issues the one-shot permit.
