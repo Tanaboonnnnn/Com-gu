@@ -198,7 +198,7 @@ try {
         'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'b6e081579c71e956e37a04f7d4352ac4c1a123ab872a37729facfbd315c122f8'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '27903de2211237a4a5847bf5ce218b53b2ed94150a51a98ff87ab03288138b87'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7a516a75080d2040a3e41773417c376d1dadf775b02049736a91713e93368ed1'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = 'c78a35ac4cec3d18b0a1735cd919d3033c6dc7ead3191d598104c53e6ded2efa'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
         'native/packaging/windows-v5/ComGu5.wxs' = 'ffd63fd23bb2f74ac1809d4987c737f74f4b96c8e39eb56625fa14aa59f9fac2'
@@ -261,12 +261,14 @@ try {
     if (!(Is-Missing (Join-Path $work.FullName 'ComGu5.msi'))) { throw 'Fixed package slot already occupied.' }
     [ComGuProductMsiPrototypeTools]::BindStatic($light.FullName, $work.FullName, $wixTemp.FullName, $stage.StageRoot)
 
-    $phase = 'typed_msi_cab_readback'
+    $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
+    $phase = 'typed_msi_cab_readback'
     $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.0')
 
-    $phase = 'fixed_projection'
+    $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress
+    $phase = 'fixed_projection'
     $result = [ComGuProductMsiPrototypeTools]::Project($node.FullName, $work.FullName,
         $source['native/packaging/windows-v5/verify_product_msi_readback.mjs'].Name, $wire)
     Write-Output "Product role bindings core_bytes=$($core.bytes) core_sha256=$($core.sha256) desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
@@ -276,6 +278,18 @@ try {
         Write-Output 'PRODUCT_MSI_STATIC_PROTOTYPE NOT_RUN reason=stock_preflight_unqualified'
     } else {
         Write-Output "PRODUCT_MSI_STATIC_PROTOTYPE FAIL phase=$phase"
+        if ($phase -ceq 'typed_msi_cab_readback') {
+            $boundary = 'Unclassified'
+            $failure = $_.Exception
+            for ($depth = 0; $depth -lt 4 -and $null -ne $failure; $depth++) {
+                if ($failure -is [ComGuProductMsiReadback+ReadbackRefusal]) {
+                    $boundary = $failure.Boundary.ToString()
+                    break
+                }
+                $failure = $failure.InnerException
+            }
+            Write-Output "PRODUCT_MSI_READBACK_FAILURE boundary=$boundary"
+        }
     }
     exit 2
 } finally {

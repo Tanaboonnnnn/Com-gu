@@ -125,7 +125,7 @@ public static class ComGuProductMsiReadback
     [DllImport(Msi, CharSet = CharSet.Unicode, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint MsiSummaryInfoGetPropertyW(uint summary, uint field, out uint variant,
-        out int integer, out System.Runtime.InteropServices.ComTypes.FILETIME date, StringBuilder? text, ref uint count);
+        out int integer, out System.Runtime.InteropServices.ComTypes.FILETIME date, StringBuilder text, ref uint count);
     [DllImport(Msi, CharSet = CharSet.Unicode, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint MsiGetFileVersionW(string path, StringBuilder version, ref uint versionCount,
@@ -273,9 +273,11 @@ public static class ComGuProductMsiReadback
             type == VariantString && text.ToString() == "x64;1033", "summary template");
         int ReadNumber(uint property)
         {
-            uint ignored = 0;
+            // Windows Installer still requires a non-null caller buffer for its string output slot.
+            var unusedText = new StringBuilder(1);
+            uint capacity = (uint)unusedText.Capacity;
             Require(MsiSummaryInfoGetPropertyW(sum.Value, property, out uint kind, out int value,
-                out _, null, ref ignored) == 0 && kind == VariantInteger, "summary numeric type");
+                out _, unusedText, ref capacity) == 0 && kind == VariantInteger, "summary numeric type");
             return value;
         }
         int version = ReadNumber(14);
@@ -355,8 +357,46 @@ public static class ComGuProductMsiReadback
     // Only called by the separately reviewed stock co-builder after New-ComGu5ProductPayloadStage.
     // The caller must own the fresh scratch tree, open the exact fresh MSI with FileShare.Read,
     // and keep Stage V2's original holds through this call and the JS projection. No path/workspace API.
+    public enum ReadbackBoundary
+    {
+        HeldInputs, HeldMsiDigest, OpenDatabase, Summary, TableInventory, SubstorageInventory,
+        StandardActions, AuthoredRows, FileMetadata, CabinetInventory, CabinetStreamBytes,
+        CabinetMember, CabinetDigest, HeldMsiRecheck, CloseDatabase,
+    }
+
+    public sealed class ReadbackRefusal : IOException
+    {
+        public ReadbackBoundary Boundary { get; }
+
+        internal ReadbackRefusal(ReadbackBoundary boundary)
+            : base("Product MSI typed readback did not complete.")
+        {
+            Boundary = boundary;
+        }
+    }
+
+    private sealed class Trace
+    {
+        internal ReadbackBoundary Boundary = ReadbackBoundary.HeldInputs;
+    }
+
     public static Dictionary<string, object> Collect(FileStream database, FileStream[] holds,
         object[][] payloads, string productCode, string version)
+    {
+        var trace = new Trace();
+        try
+        {
+            return CollectObserved(database, holds, payloads, productCode, version, trace);
+        }
+        catch
+        {
+            // Keep only local fixed boundary names, never native errors, paths, or record content.
+            throw new ReadbackRefusal(trace.Boundary);
+        }
+    }
+
+    private static Dictionary<string, object> CollectObserved(FileStream database, FileStream[] holds,
+        object[][] payloads, string productCode, string version, Trace trace)
     {
         Require(OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
@@ -409,13 +449,17 @@ public static class ComGuProductMsiReadback
             expected[i] = new object[] { Names[i], size[i], sha[i], "amd64", "pe32+" };
         }
         Require(!Same(sha[0], sha[1]), "distinct role hashes");
+        trace.Boundary = ReadbackBoundary.HeldMsiDigest;
         long msiBytes = database.Length;
         string msiSha = HashHeld(database, msiBytes);
 
+        trace.Boundary = ReadbackBoundary.OpenDatabase;
         uint status = MsiOpenDatabaseW(database.Name, IntPtr.Zero, out uint raw);
         using var db = new Handle(status, raw, "open MSIDBOPEN_READONLY");
         uint d = db.Value;
+        trace.Boundary = ReadbackBoundary.Summary;
         object[] summary = Summary(d);
+        trace.Boundary = ReadbackBoundary.TableInventory;
         HashSet<string> allowed = new HashSet<string>(Required, StringComparer.Ordinal);
         allowed.UnionWith(NonActionMetadata);
         allowed.UnionWith(Actions.Select(x => x.Table));
@@ -426,9 +470,12 @@ public static class ComGuProductMsiReadback
             Require(allowed.Contains(name) && tables.Add(name), "ordinary table set");
         }, "Name");
         Require(Required.All(tables.Contains) && Actions.All(scope => tables.Contains(scope.Table)), "required tables");
+        trace.Boundary = ReadbackBoundary.SubstorageInventory;
         Rows(d, "_Storages", 0, "s", _ => throw new InvalidDataException("Unexpected MSI substorage."), "Name");
+        trace.Boundary = ReadbackBoundary.StandardActions;
         CheckActions(d);
 
+        trace.Boundary = ReadbackBoundary.AuthoredRows;
         var observed = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["summary"] = summary,
@@ -463,6 +510,7 @@ public static class ComGuProductMsiReadback
             "media source/label");
         observed["media"] = TakeColumns(media, 3);
 
+        trace.Boundary = ReadbackBoundary.FileMetadata;
         var files = Data(d, "File", 2, "sssiiiSS",
             "File", "Component_", "FileName", "FileSize", "Attributes", "Sequence", "Version", "Language");
         Require(files.Length == 2, "exact file rows");
@@ -489,6 +537,7 @@ public static class ComGuProductMsiReadback
         }
         observed["files"] = TakeColumns(files, 6);
 
+        trace.Boundary = ReadbackBoundary.CabinetInventory;
         var members = new List<object[]>(2);
         var remaining = new HashSet<string>(Cabs, StringComparer.Ordinal);
         Rows(d, "_Streams", 2, "sb", r =>
@@ -496,16 +545,23 @@ public static class ComGuProductMsiReadback
             string name = Text(r, 1);
             Require(remaining.Remove(name), "exact cabinet names");
             int i = name == Cabs[0] ? 0 : 1;
-            string hash = ComGuProductCabinet.Verify(Stream(r, 2), Keys[i], size[i]);
+            trace.Boundary = ReadbackBoundary.CabinetStreamBytes;
+            byte[] contained = Stream(r, 2);
+            trace.Boundary = ReadbackBoundary.CabinetMember;
+            string hash = ComGuProductCabinet.Verify(contained, Keys[i], size[i]);
+            trace.Boundary = ReadbackBoundary.CabinetDigest;
             Require(Same(hash, sha[i]), "cabinet member vs held staged bytes");
             members.Add(new object[] { name, Keys[i], size[i], hash });
+            trace.Boundary = ReadbackBoundary.CabinetInventory;
         }, "Name", "Data");
         Require(remaining.Count == 0, "missing cabinet");
         observed["members"] = members.ToArray();
+        trace.Boundary = ReadbackBoundary.HeldMsiRecheck;
         Require(Same(HashHeld(database, msiBytes), msiSha), "recheck held MSI");
 
         // This is a detached observation. The caller must run the existing WXS projection before
         // reporting it. No install, UAC, default ICE, process pairing, or useful release is observed.
+        trace.Boundary = ReadbackBoundary.CloseDatabase;
         return new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["build"] = new Dictionary<string, object>(StringComparer.Ordinal) {
