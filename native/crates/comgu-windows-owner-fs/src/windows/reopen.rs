@@ -3,8 +3,10 @@
 mod restart_state;
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
+    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, read_existing_local_defaults,
+    run_own_local_core_activation, run_own_local_core_start_or_setup,
 };
+pub(super) use restart_state::InstalledFreshOrigin;
 
 use super::{
     AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,
@@ -86,10 +88,12 @@ pub fn reopen_internal_profile(
         parent,
         established,
     } = admission;
-    let locked = lock_existing_profile(parent.anchor, ExistingExpectation::Bound(established))?;
-    Ok(HeldInternalExisting {
-        _guard: locked.guard,
-    })
+    match lock_existing_profile(parent.anchor, ExistingExpectation::Bound(established))? {
+        ExistingProfileProbe::Locked(locked) => Ok(HeldInternalExisting {
+            _guard: locked.guard,
+        }),
+        ExistingProfileProbe::RootAbsent(_) => Err(ReopenInternalError::Missing),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -142,10 +146,15 @@ struct LockedExistingProfile {
     identity: EstablishedIdentity,
 }
 
+enum ExistingProfileProbe {
+    Locked(LockedExistingProfile),
+    RootAbsent(RetainedProfileAnchor),
+}
+
 fn lock_existing_profile(
     parent: RetainedProfileAnchor,
     expected: ExistingExpectation,
-) -> Result<LockedExistingProfile, ReopenInternalError> {
+) -> Result<ExistingProfileProbe, ReopenInternalError> {
     use ReopenInternalError::Unsafe;
     let bound = expected.bound();
     if parent.ancestors.is_empty()
@@ -171,7 +180,13 @@ fn lock_existing_profile(
     let lock_dacl =
         ExactDacl::for_object(&parent.account, Role::Lock).map_err(observation_refusal)?;
 
-    let directory = open_existing_child(&parent.directory, Role::Directory, expected)?;
+    // Only absence of the fixed first child under the qualified live parent
+    // is fresh-setup evidence. Missing lock and all later failures stay errors.
+    let directory = match open_existing_child(&parent.directory, Role::Directory, expected) {
+        Ok(directory) => directory,
+        Err(ReopenInternalError::Missing) => return Ok(ExistingProfileProbe::RootAbsent(parent)),
+        Err(error) => return Err(error),
+    };
     let directory_id = observe(&directory, Role::Directory).map_err(observation_refusal)?;
     if !directory_id.is_distinct_child_of(parent_id)
         || bound.is_some_and(|value| value.directory != directory_id)
@@ -236,7 +251,10 @@ fn lock_existing_profile(
         .map_err(observation_refusal)?;
     verify_security(&guard.directory, account, &profile_dacl).map_err(observation_refusal)?;
     verify_security(lock, account, &lock_dacl).map_err(observation_refusal)?;
-    Ok(LockedExistingProfile { guard, identity })
+    Ok(ExistingProfileProbe::Locked(LockedExistingProfile {
+        guard,
+        identity,
+    }))
 }
 
 fn observation_refusal(refusal: FirstRunRefusal) -> ReopenInternalError {

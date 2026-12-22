@@ -1,14 +1,23 @@
 //! One native foreground activation for the installed Core's own data only.
 
+mod first_run;
+
 use super::{
-    ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
-    placement::HeldProgramPlacement, read_existing_local_defaults,
+    AbsentOwnProfile, ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError,
+    HeldExistingLocalDefaults, MissingRootUse, OwnLocalDefaultsProbe,
+    placement::HeldProgramPlacement, probe_own_local_defaults,
 };
 use crate::{
     FirstRunRefusal,
     windows::{
+        RetainedProfileAnchor,
         foreground_evidence::{Subject, folder, subject},
-        fresh_setup::{current_foreground, local_parts, query_local_volume, same_subject},
+        fresh_setup::{
+            ConfirmedFreshLocalDefaultsError, FreshSetupApprovalError, LocalVolumeName,
+            current_foreground, initialize_installed_fresh_local_defaults, local_parts,
+            query_local_volume, same_subject,
+        },
+        setup_state::CommittedFreshLocalDefaults,
         widen,
     },
 };
@@ -38,7 +47,8 @@ use windows_sys::Win32::{
             MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
             QS_ALLINPUT, RegisterClassW, SM_REMOTECONTROL, SM_REMOTESESSION, SW_SHOWNORMAL,
             ShowWindow, TranslateMessage, UnregisterClassW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-            WM_CLOSE, WM_NCCREATE, WM_NCDESTROY, WM_QUIT, WNDCLASSW, WS_CAPTION, WS_SYSMENU,
+            WM_CLOSE, WM_COMMAND, WM_NCCREATE, WM_NCDESTROY, WM_QUIT, WNDCLASSW, WS_CAPTION,
+            WS_SYSMENU,
         },
     },
 };
@@ -96,25 +106,115 @@ fn close_worker() {
     // No Win32 call or other borrow is made while accessing the TLS slot.
     let switch = STOP.with(|stop| stop.borrow_mut().take());
     drop(switch);
+    first_run::disconnect();
 }
 
-/// Run the dedicated local Core owner after its own native foreground start.
-/// The in-process callback receives only its verified own-v5 record and a
-/// closing-only signal. No extra prompt, raw IPC, Setup/create, or listener.
+/// Which same-lease, verified state the dedicated local Core owns.
+/// Neither result asserts a live provider, IPC or application readiness.
+pub enum LocalCoreDefaults {
+    Existing(HeldExistingLocalDefaults),
+    Fresh(CommittedFreshLocalDefaults),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalCoreActivationError {
+    Existing(ExistingLocalDefaultsError),
+    Confirmation(FreshSetupApprovalError),
+    Setup(ConfirmedFreshLocalDefaultsError),
+}
+
+enum SetupPolicy {
+    ExistingOnly,
+    OfferOnMissingRoot,
+}
+
+// Only the native activation owner can construct this. Still holds the
+// read-only parent + exact installed placement and the reserved worker phase.
+pub(in crate::windows) struct InstalledFreshOrigin {
+    missing: Box<AbsentOwnProfile>,
+    state: Arc<AtomicU8>,
+}
+
+impl InstalledFreshOrigin {
+    pub(in crate::windows) fn revalidate(
+        &self,
+        owner: &Subject,
+        local: &[u16],
+        volume: &LocalVolumeName,
+    ) -> Result<(), FirstRunRefusal> {
+        self.require_reserved()?;
+        self.missing.revalidate(owner, local, volume)?;
+        self.require_reserved()
+    }
+
+    pub(in crate::windows) fn require_reserved(&self) -> Result<(), FirstRunRefusal> {
+        if self.state.load(Ordering::Acquire) != RESERVED {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        Ok(())
+    }
+
+    pub(in crate::windows) fn matches_parent(&self, parent: &RetainedProfileAnchor) -> bool {
+        self.missing.matches_parent(parent)
+    }
+}
+
+/// Run the explicit read-only local activation. Existing users see no change
+/// of error distinctions and no fresh Setup action.
 pub fn run_own_local_core_activation<T: Send + 'static>(
     run: impl FnOnce(HeldExistingLocalDefaults, LocalCoreStop) -> T + Send + 'static,
 ) -> Result<T, ExistingLocalDefaultsError> {
-    use ExistingLocalDefaultsError::Admission;
+    let result = run_local(SetupPolicy::ExistingOnly, move |defaults, stop| match defaults {
+        LocalCoreDefaults::Existing(defaults) => Ok(run(defaults, stop)),
+        LocalCoreDefaults::Fresh(_) => Err(activation_refused(FirstRunRefusal::Unsafe)),
+    });
+    result.map_err(|error| match error {
+        LocalCoreActivationError::Existing(error) => error,
+        _ => ExistingLocalDefaultsError::Admission(FirstRunRefusal::Unavailable),
+    })
+}
+
+/// Dedicated installed Core action. A checked existing fixed record goes
+/// straight to the owner. Only a genuinely absent first root offers a native
+/// Setup button. Its one explicit Yes is still separate, with no provider,
+/// IPC or live status grant.
+pub fn run_own_local_core_start_or_setup<T: Send + 'static>(
+    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop) -> T + Send + 'static,
+) -> Result<T, LocalCoreActivationError> {
+    run_local(SetupPolicy::OfferOnMissingRoot, move |defaults, stop| {
+        Ok(run(defaults, stop))
+    })
+}
+
+fn activation_refused(reason: FirstRunRefusal) -> LocalCoreActivationError {
+    LocalCoreActivationError::Existing(ExistingLocalDefaultsError::Admission(reason))
+}
+
+fn run_local<T: Send + 'static>(
+    policy: SetupPolicy,
+    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop) -> Result<T, LocalCoreActivationError>
+        + Send
+        + 'static,
+) -> Result<T, LocalCoreActivationError> {
     use FirstRunRefusal::{Unavailable, Unsafe};
+    use LocalCoreActivationError::{Confirmation, Existing, Setup};
 
-    let owner = subject().map_err(|_| Admission(Unsafe))?;
-    require_current_console(&owner).map_err(Admission)?;
-    let window = LocalCoreWindow::create().map_err(Admission)?;
-    window.wait_for_own_activation().map_err(Admission)?;
-    same_subject(&owner).map_err(Admission)?;
-    require_current_console(&owner).map_err(Admission)?;
-    window.require_foreground().map_err(Admission)?;
+    let owner = subject().map_err(|_| activation_refused(Unsafe))?;
+    require_current_console(&owner).map_err(activation_refused)?;
+    let window = LocalCoreWindow::create().map_err(activation_refused)?;
+    window.wait_for_own_activation().map_err(activation_refused)?;
+    same_subject(&owner).map_err(activation_refused)?;
+    require_current_console(&owner).map_err(activation_refused)?;
+    window.require_foreground().map_err(activation_refused)?;
 
+    let (offer, intake) = match policy {
+        SetupPolicy::ExistingOnly => (None, None),
+        SetupPolicy::OfferOnMissingRoot => {
+            let handoff = first_run::handoff(&window);
+            let (offer, intake) = handoff.map_err(activation_refused)?;
+            (Some(offer), Some(intake))
+        }
+    };
     let state = Arc::new(AtomicU8::new(PENDING));
     let (sender, receiver) = mpsc::sync_channel(0);
     window
@@ -122,51 +222,83 @@ pub fn run_own_local_core_activation<T: Send + 'static>(
             state: Arc::clone(&state),
             _sender: sender,
         })
-        .map_err(Admission)?;
+        .map_err(activation_refused)?;
     let worker = thread::Builder::new()
         .name("comgu-local-core-start".into())
         .spawn(move || {
             let ensure_open = || {
                 if state.load(Ordering::Acquire) == CANCELLED {
-                    Err(Admission(Unavailable))
+                    Err(activation_refused(Unavailable))
                 } else {
                     Ok(())
                 }
             };
+            let reserve = || {
+                state
+                    .compare_exchange(PENDING, RESERVED, Ordering::AcqRel, Ordering::Acquire)
+                    .map_err(|_| activation_refused(Unavailable))?;
+                ensure_open()
+            };
             ensure_open()?;
-            require_current_console(&owner).map_err(Admission)?;
-            same_subject(&owner).map_err(Admission)?;
-            let local = folder(&FOLDERID_LocalAppData).map_err(|_| Admission(Unavailable))?;
-            let (drive, _) = local_parts(&local).map_err(Admission)?;
-            let volume = query_local_volume(drive).map_err(Admission)?;
+            require_current_console(&owner).map_err(activation_refused)?;
+            same_subject(&owner).map_err(activation_refused)?;
+            let local =
+                folder(&FOLDERID_LocalAppData).map_err(|_| activation_refused(Unavailable))?;
+            let (drive, _) = local_parts(&local).map_err(activation_refused)?;
+            let volume = query_local_volume(drive).map_err(activation_refused)?;
             ensure_open()?;
             let program =
-                HeldProgramPlacement::qualify(&owner, &local, &volume).map_err(Admission)?;
+                HeldProgramPlacement::qualify(&owner, &local, &volume).map_err(activation_refused)?;
             let approval = ApprovedInstalledV5DefaultsRead {
                 owner,
                 local,
                 volume,
                 program,
             };
-            // Possible pending filesystem work is read-only. Closing wins
-            // if it precedes either the observation checkpoint or owner reservation.
             ensure_open()?;
-            let defaults = read_existing_local_defaults(approval)?;
-            state
-                .compare_exchange(PENDING, RESERVED, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| Admission(Unavailable))?;
+            let missing_root = if intake.is_some() {
+                MissingRootUse::RetainForSetup
+            } else {
+                MissingRootUse::ReportMissing
+            };
+            let observed = probe_own_local_defaults(approval, missing_root).map_err(Existing)?;
+            let defaults = match observed {
+                OwnLocalDefaultsProbe::Existing(defaults) => {
+                    reserve()?;
+                    LocalCoreDefaults::Existing(defaults)
+                }
+                OwnLocalDefaultsProbe::RootAbsent(missing) => {
+                    let Some(intake) = intake else {
+                        return Err(Existing(ExistingLocalDefaultsError::Profile(
+                            super::ReopenInternalError::Missing,
+                        )));
+                    };
+                    ensure_open()?;
+                    let approval = intake.offer_and_wait().map_err(Confirmation)?;
+                    reserve()?;
+                    let origin = InstalledFreshOrigin {
+                        missing,
+                        state: Arc::clone(&state),
+                    };
+                    let defaults =
+                        initialize_installed_fresh_local_defaults(approval, origin).map_err(Setup)?;
+                    LocalCoreDefaults::Fresh(defaults)
+                }
+            };
             ensure_open()?;
-            Ok(run(defaults, LocalCoreStop { receiver }))
+            run(defaults, LocalCoreStop { receiver })
         })
-        .map_err(|_| Admission(Unavailable))?;
+        .map_err(|_| activation_refused(Unavailable))?;
 
-    let event = window.wait_for_close_or_exit(&worker);
+    // The same-thread native Close latch disconnects a waiting worker even
+    // if Windows is still dispatching the consent modal.
+    let event = window.wait_for_close_or_exit(&worker, offer);
     close_worker();
     drop(window);
-    // The main window and event loop are gone. The private worker retains
-    // the lease through owner shutdown/join; no join waits on a responsive UI.
-    let result = worker.join().map_err(|_| Admission(Unavailable))?;
-    event.map_err(Admission)?;
+    // The window and event loop are gone. The worker retains the lease through
+    // owner shutdown/join; never wait for a still-needed UI acknowledgment.
+    let result = worker.join().map_err(|_| activation_refused(Unavailable))?;
+    event.map_err(activation_refused)?;
     result
 }
 
@@ -347,19 +479,35 @@ impl LocalCoreWindow {
         Err(FirstRunRefusal::Unavailable)
     }
 
-    fn wait_for_close_or_exit<T>(&self, worker: &JoinHandle<T>) -> Result<(), FirstRunRefusal> {
-        let handle = worker.as_raw_handle();
+    fn wait_for_close_or_exit<T>(
+        &self,
+        worker: &JoinHandle<T>,
+        setup: Option<first_run::SetupUi>,
+    ) -> Result<(), FirstRunRefusal> {
+        let event = setup.as_ref().map_or(null_mut(), first_run::SetupUi::event);
+        let handle = [worker.as_raw_handle(), event];
+        let count = if setup.is_some() { 2 } else { 1 };
         let mut message = MSG::default();
         while is_open(self.window) {
-            // SAFETY: the JoinHandle retains a real Windows thread handle for
-            // the complete wait. No impersonation, duplication, or ownership change.
+            // SAFETY: the JoinHandle and optional UI event remain live for
+            // the complete wait. No handle is transferred or duplicated.
             let observed = unsafe {
-                MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                MsgWaitForMultipleObjectsEx(
+                    count,
+                    handle.as_ptr(),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
             };
             if observed == WAIT_OBJECT_0 {
                 return Ok(());
             }
-            if observed != WAIT_OBJECT_0 + 1 {
+            if count == 2 && observed == WAIT_OBJECT_0 + 1 {
+                first_run::show_button(self)?;
+                continue;
+            }
+            if observed != WAIT_OBJECT_0 + count {
                 return Err(FirstRunRefusal::Unavailable);
             }
             // Bound dispatch work before re-observing actual worker termination.
@@ -371,13 +519,19 @@ impl LocalCoreWindow {
                 if message.message == WM_QUIT || !is_open(self.window) {
                     return Ok(());
                 }
-                if message.hwnd == self.window {
-                    // SAFETY: initialized queued message for our one owned window.
+                if message.hwnd == self.window || first_run::button_message(message.hwnd) {
+                    if first_run::route_keyboard(self.window, &mut message) {
+                        continue;
+                    }
+                    // SAFETY: initialized queued message for our own window or child.
                     unsafe {
                         TranslateMessage(&message);
                         DispatchMessageW(&message);
                     }
                 }
+            }
+            if setup.is_some() {
+                first_run::deliver_if_requested(self)?;
             }
         }
         Ok(())
@@ -391,6 +545,7 @@ impl Drop for LocalCoreWindow {
             // SAFETY: same thread, own still-live HWND, before dropping its class.
             let _ = unsafe { DestroyWindow(self.window) };
         }
+        first_run::reset_button();
         WINDOW.with(|state| state.set(WindowState::Empty));
     }
 }
@@ -442,6 +597,9 @@ unsafe extern "system" fn window_proc(
         WINDOW.with(|state| state.set(WindowState::Destroyed));
         // SAFETY: enqueue quit only in this dedicated native window thread.
         unsafe { PostQuitMessage(0) };
+    }
+    if message == WM_COMMAND && is_open(window) && first_run::observe_command(wparam, lparam) {
+        return 0;
     }
     if message == WM_ACTIVATE && is_open(window) && (wparam & 0xffff) != WA_INACTIVE as usize {
         // SAFETY: a fixed wake is not an admission; it is followed by the real

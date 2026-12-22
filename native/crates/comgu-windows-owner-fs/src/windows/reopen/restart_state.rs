@@ -4,20 +4,27 @@
 mod local_activation;
 mod placement;
 
-pub use local_activation::{LocalCoreStop, run_own_local_core_activation};
+pub use local_activation::{
+    LocalCoreActivationError, LocalCoreDefaults, LocalCoreStop, run_own_local_core_activation,
+    run_own_local_core_start_or_setup,
+};
+pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 
 use self::{local_activation::require_current_console, placement::HeldProgramPlacement};
-use super::{ExistingExpectation, ReopenInternalError, lock_existing_profile};
+use super::{ExistingExpectation, ExistingProfileProbe, ReopenInternalError, lock_existing_profile};
 use crate::{
     FirstRunRefusal,
+    policy::Role,
     windows::{
-        HeldProductProfile,
+        HeldProductProfile, RetainedProfileAnchor,
         foreground_evidence::{Subject, folder},
         fresh_setup::{
             LocalVolumeName, held_existing_read_anchor, local_parts, query_local_volume,
-            same_subject,
+            refuse_observed_offline, same_subject,
         },
+        observe,
         setup_state::open_verified_local_defaults,
+        verify_local_ntfs,
     },
 };
 use std::fs::File;
@@ -77,6 +84,65 @@ pub enum ExistingLocalDefaultsError {
 pub fn read_existing_local_defaults(
     approval: ApprovedInstalledV5DefaultsRead,
 ) -> Result<HeldExistingLocalDefaults, ExistingLocalDefaultsError> {
+    match probe_own_local_defaults(approval, MissingRootUse::ReportMissing)? {
+        OwnLocalDefaultsProbe::Existing(defaults) => Ok(defaults),
+        OwnLocalDefaultsProbe::RootAbsent(_) => {
+            Err(ExistingLocalDefaultsError::Profile(ReopenInternalError::Missing))
+        }
+    }
+}
+
+enum OwnLocalDefaultsProbe {
+    Existing(HeldExistingLocalDefaults),
+    RootAbsent(Box<AbsentOwnProfile>),
+}
+
+enum MissingRootUse {
+    ReportMissing,
+    RetainForSetup,
+}
+
+// A positive missing-first-child observation, not consent or a create right.
+// The live read-only state parent and actual program placement stay retained.
+struct AbsentOwnProfile {
+    approval: ApprovedInstalledV5DefaultsRead,
+    anchor: RetainedProfileAnchor,
+}
+
+impl AbsentOwnProfile {
+    fn revalidate(
+        &self,
+        owner: &Subject,
+        local: &[u16],
+        volume: &LocalVolumeName,
+    ) -> Result<(), FirstRunRefusal> {
+        let approval = &self.approval;
+        let same_owner = approval.owner.same_observation(owner);
+        if !same_owner.map_err(|_| FirstRunRefusal::Unsafe)?
+            || approval.local.as_ref() != local
+            || &approval.volume != volume
+            || !approval.program.matches_parent(&self.anchor)
+        {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        refuse_observed_offline(&self.anchor.directory)?;
+        verify_local_ntfs(&self.anchor.directory)?;
+        if observe(&self.anchor.directory, Role::Directory)? != self.anchor.information {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        approval.revalidate()
+    }
+
+    fn matches_parent(&self, parent: &RetainedProfileAnchor) -> bool {
+        parent.information == self.anchor.information
+            && self.approval.program.matches_parent(parent)
+    }
+}
+
+fn probe_own_local_defaults(
+    approval: ApprovedInstalledV5DefaultsRead,
+    missing_root: MissingRootUse,
+) -> Result<OwnLocalDefaultsProbe, ExistingLocalDefaultsError> {
     use ExistingLocalDefaultsError::{Admission, DefaultsMissing, DefaultsUnverified, Profile};
     approval.revalidate().map_err(Admission)?;
     let account = approval
@@ -89,15 +155,30 @@ pub fn read_existing_local_defaults(
     if !approval.program.matches_parent(&anchor) {
         return Err(Admission(FirstRunRefusal::Unsafe));
     }
-    let locked =
-        lock_existing_profile(anchor, ExistingExpectation::LocalDefaultsRead).map_err(Profile)?;
+    let probe = lock_existing_profile(anchor, ExistingExpectation::LocalDefaultsRead);
+    let locked = match probe.map_err(Profile)? {
+        ExistingProfileProbe::Locked(locked) => locked,
+        ExistingProfileProbe::RootAbsent(anchor) => {
+            if matches!(missing_root, MissingRootUse::ReportMissing) {
+                return Err(Profile(ReopenInternalError::Missing));
+            }
+            approval.revalidate().map_err(Admission)?;
+            if !approval.program.matches_parent(&anchor) {
+                return Err(Admission(FirstRunRefusal::Unsafe));
+            }
+            return Ok(OwnLocalDefaultsProbe::RootAbsent(Box::new(AbsentOwnProfile {
+                approval,
+                anchor,
+            })));
+        }
+    };
     approval.revalidate().map_err(Admission)?;
     let verified = open_verified_local_defaults(&locked.guard, locked.identity)
         .map_err(DefaultsUnverified)?
         .ok_or(DefaultsMissing)?;
     approval.revalidate().map_err(Admission)?;
-    Ok(HeldExistingLocalDefaults {
+    Ok(OwnLocalDefaultsProbe::Existing(HeldExistingLocalDefaults {
         _verified: verified,
         _guard: locked.guard,
-    })
+    }))
 }

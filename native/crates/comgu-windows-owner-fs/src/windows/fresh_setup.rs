@@ -6,6 +6,7 @@ use super::{
     empty_receipt,
     foreground_evidence::{Subject, folder, subject},
     observe, queried,
+    reopen::InstalledFreshOrigin,
     setup_state::{
         CommittedFreshLocalDefaults, FreshLocalDefaultsError, VerifiedFreshLocalDefaults,
         commit_fixed_fresh_defaults,
@@ -109,6 +110,7 @@ pub(super) struct FreshApprovalContext {
     local: Box<[u16]>,
     volume: LocalVolumeName,
     approved_at: Instant,
+    origin: Option<InstalledFreshOrigin>,
     _one_decision: OneDecision,
 }
 
@@ -195,6 +197,7 @@ fn confirm_fresh_context(
         local,
         volume,
         approved_at,
+        origin: None,
         _one_decision: one_decision,
     };
     approval
@@ -223,6 +226,16 @@ pub fn initialize_confirmed_fresh_local_defaults(
         .map_err(ConfirmedFreshLocalDefaultsError::Acquisition)?;
     let permit = AuthorizedFreshLocalDefaultsSetup { held, approval };
     commit_fixed_fresh_defaults(permit).map_err(ConfirmedFreshLocalDefaultsError::LocalDefaults)
+}
+
+// Bind the native Yes to this exact installed owner's earlier qualified
+// missing-root observation. Both are required on the product path.
+pub(super) fn initialize_installed_fresh_local_defaults(
+    mut approval: ApprovedForegroundFreshLocalDefaults,
+    origin: InstalledFreshOrigin,
+) -> Result<CommittedFreshLocalDefaults, ConfirmedFreshLocalDefaultsError> {
+    approval.0.origin = Some(origin);
+    initialize_confirmed_fresh_local_defaults(approval)
 }
 
 // The first-run guard drops before the in-flight decision on the error path.
@@ -260,12 +273,15 @@ fn acquire_confirmed_fresh(
         .owner
         .copy_account()
         .map_err(|_| FirstRunError::NoNewRoot(FirstRunRefusal::Unsafe))?;
-    create_internal_first_run(
-        AdmittedInternalParent {
-            anchor: parent.into_anchor(account),
-        },
-        approval,
-    )
+    let anchor = parent.into_anchor(account);
+    if approval
+        .origin
+        .as_ref()
+        .is_some_and(|origin| !origin.matches_parent(&anchor))
+    {
+        return Err(FirstRunError::NoNewRoot(FirstRunRefusal::Unsafe));
+    }
+    create_internal_first_run(AdmittedInternalParent { anchor }, approval)
 }
 
 impl FreshApprovalContext {
@@ -282,9 +298,17 @@ impl FreshApprovalContext {
         if query_local_volume(drive)? != self.volume {
             return Err(FirstRunRefusal::Unsafe);
         }
+        if let Some(origin) = &self.origin {
+            origin.revalidate(&self.owner, &self.local, &self.volume)?;
+        }
         same_subject(&self.owner)?;
         if self.approved_at.elapsed() > CONSENT_AGE {
             return Err(FirstRunRefusal::Unsafe);
+        }
+        // The account observation above can block. Check the live worker
+        // reservation once more without I/O immediately before the effect.
+        if let Some(origin) = &self.origin {
+            origin.require_reserved()?;
         }
         Ok(())
     }
