@@ -92,7 +92,10 @@ impl StatusNotification {
         if signal == Ok(false) {
             return Ok(None);
         }
-        let reply = self.reply.take().ok_or(NotificationError::AlreadyConsumed)?;
+        let reply = self
+            .reply
+            .take()
+            .ok_or(NotificationError::AlreadyConsumed)?;
         signal?;
         match reply.try_recv() {
             Ok(health) => Ok(Some(health)),

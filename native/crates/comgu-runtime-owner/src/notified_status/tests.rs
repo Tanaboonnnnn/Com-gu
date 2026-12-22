@@ -33,7 +33,10 @@ fn queued_snapshot_is_hidden_until_the_writer_closes_and_consumed_once() {
     assert_eq!(ticket.try_receive(), Ok(None));
     drop(work);
     assert_eq!(ticket.try_receive(), Ok(Some(LEASE_ONLY_HEALTH)));
-    assert_eq!(ticket.try_receive(), Err(NotificationError::AlreadyConsumed));
+    assert_eq!(
+        ticket.try_receive(),
+        Err(NotificationError::AlreadyConsumed)
+    );
 
     // The completed read end still belongs to this ticket, and therefore
     // still occupies the same credit until the ticket is actually dropped.
@@ -61,7 +64,10 @@ fn discarded_worker_reply_closes_without_claiming_health() {
 
     let expected = NotificationError::Host(HostError::Closed);
     assert_eq!(ticket.try_receive(), Err(expected));
-    assert_eq!(ticket.try_receive(), Err(NotificationError::AlreadyConsumed));
+    assert_eq!(
+        ticket.try_receive(),
+        Err(NotificationError::AlreadyConsumed)
+    );
     drop(ticket);
     let no_worker = host.try_notified_health();
     let closed = NotificationError::Host(HostError::Closed);
@@ -81,7 +87,10 @@ fn eof_without_a_snapshot_cannot_turn_into_late_health() {
     drop(write_end);
     assert_eq!(ticket.try_receive(), Err(NotificationError::InvalidSignal));
     assert!(reply.try_send(LEASE_ONLY_HEALTH).is_err());
-    assert_eq!(ticket.try_receive(), Err(NotificationError::AlreadyConsumed));
+    assert_eq!(
+        ticket.try_receive(),
+        Err(NotificationError::AlreadyConsumed)
+    );
 }
 
 #[test]
@@ -122,7 +131,10 @@ fn no_allocation_before_credit_and_descriptor_failure_returns_the_reservation() 
     drop(sync_ticket);
 
     let allocation = host.try_health_with_pipe(|| Err(Errno::MFILE));
-    assert!(matches!(allocation, Err(NotificationError::SignalUnavailable)));
+    assert!(matches!(
+        allocation,
+        Err(NotificationError::SignalUnavailable)
+    ));
     let after_failure = queue.try_recv();
     assert!(matches!(after_failure, Err(mpsc::TryRecvError::Empty)));
     assert!(host.try_health().is_ok());
