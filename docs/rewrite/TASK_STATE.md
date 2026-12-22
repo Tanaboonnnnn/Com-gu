@@ -95,7 +95,7 @@
   a disposable packaged-origin v4 capture before claiming upgrade behavior.
   Keep Windows sandbox and connector authorization unchanged.
 
-## Development checkpoint, 2026-12-22 ICT
+## Earlier development checkpoint, 2026-12-22 ICT
 
 - **Current state:** Development source verified; production MCP file authorization and release qualification remain **BLOCKED**. Latest verified dev commit: [`2615495fcf692f6b9ef9f473ea92b88a4cf8d996`](https://github.com/Tanaboonnnnn/Com-gu/commit/2615495fcf692f6b9ef9f473ea92b88a4cf8d996). No downloadable v5 release; [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains the published stable release.
 - **PASS (author-local synthetic):** [`b4ea3ac9e7f4dacc80096bc2cbc39f8ad93c04a0`](https://github.com/Tanaboonnnnn/Com-gu/commit/b4ea3ac9e7f4dacc80096bc2cbc39f8ad93c04a0), **5/5**, adds detached normalization of already-decoded Core `read` arguments, not a parser, route, permission grant or filesystem call. `2615495`, **7/7**, adds a Linux-only developer fixture: one in-memory legacy request reaches a bounded descriptor read of a disposable file; refusals enter no read, and revocation after reading withholds the result. It matches a selected v4 result projection, not full HTTP, auth or tool parity. Both changes received independent exact-source review and GitHub byte verification; these two counts are not hosted CI.
@@ -103,9 +103,9 @@
 - **FAIL (Ubuntu metadata projection):** [50899073383](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50899073383/job/157114583245) verified size and SHA-256 of all six pinned Noble index inputs before the parser rejected a record (`INDEX_LINE_INVALID`). No projection receipt or verified package closure. Isolated APT/package staging and Linux native link/launch remain **NOT_RUN**.
 - **Windows:** [50826934759](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50826934759) built and statically verified a side-by-side MSI rehearsal. This was not an update installer. Actual Windows v5 install, install-over, rollback and retention of existing settings are **NOT_RUN**. Real credential/profile migration, live connector/provider integration and production Core reads are **NOT_RUN**.
 
-**Next:** Establish the real local, owner-bound selected-root approval issuer and an authenticated Core peer/response boundary before wiring any file request. Review the exact Ubuntu parser rejection before any new metadata run; qualify the signed closure and a separately isolated build path before linking. For Windows, qualify a team-owned disposable UAC-on standard-user host and separately reviewed install-over candidate before testing synthetic predecessor data. No stable or release changes.
+**Then-next plan (historical; the initial release scope is updated below):** Establish the real local, owner-bound selected-root approval issuer and an authenticated Core peer/response boundary before wiring any file request. Review the exact Ubuntu parser rejection before any new metadata run; qualify the signed closure and a separately isolated build path before linking. For Windows, qualify a team-owned disposable UAC-on standard-user host and separately reviewed install-over candidate before testing synthetic predecessor data. No stable or release changes.
 
-## Development evidence checkpoint, 2026-12-22 ICT
+## Earlier development evidence checkpoint, 2026-12-22 ICT
 
 - **RUNNING; release not ready.** Latest verified dev source:
   [`e35e4ed`](https://github.com/Tanaboonnnnn/Com-gu/commit/e35e4ed199c504fdd059de056079df92ef28ea9a).
@@ -145,17 +145,50 @@
   still carries an older source-manifest digest. This is not current graph
   attestation, an app launch or an install-over; no artifact was retained.
 
-### Remaining work and skipped verification
+### Current first-release scope and remaining work
 
-- **Windows:** Trusted same-owner predecessor binding and the actual v5
-  upgrade path are not implemented. Tests that require a real local
-  Windows host, including install-over, rollback and retaining prior settings,
-  are intentionally **NOT_RUN**. They do not pause hosted development.
-- **Ubuntu:** The prior six-index projection failed with
-  `INDEX_LINE_INVALID`. Qualify that exact input and signed dependency
-  closure before a separately isolated build. Actual APT isolation, Linux
-  desktop link and packaging are **NOT_RUN**.
-- **Next:** Continue with independently reviewed hosted build and packaging
-  work that does not require a local machine. Keep production authorization
-  and connector compatibility separate from these checks. No downloadable
-  v5 release.
+- **RUNNING; no v5 release.** Latest verified development source for this
+  checkpoint: [`76f0864`](https://github.com/Tanaboonnnnn/Com-gu/commit/76f0864697d89ceb99f735509e7c10bf219e1088).
+  This verifies the source revision, not a packaged build, install or runtime.
+  [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains
+  published stable.
+- **First checkpoint: clean Windows x64 installation.** Install v5 separately,
+  with its own installation, configuration, credential and runtime state. Leave
+  the installed v4 and its state intact. Verify the real packaged native UI
+  and native Core work together through authenticated local IPC. Complete
+  explicit one-time setup, then verify v5 reuses its own approved settings and
+  connections after a normal v5 restart. A static build or ownership fixture
+  alone does not establish this behavior.
+- **Deferred for the first release:** installing over v4, automatic settings
+  or credentials migration, and qualification against a v4 predecessor.
+  These are out of the initial clean-install scope, not new gates or a
+  **PASS**/**FAIL** result. Actual install-over and automatic migration remain
+  **NOT_RUN**. The earlier migration and installer evidence above is unchanged;
+  it does not qualify the clean install. No tests on the user's computer.
+- **Supported connection contracts remain in scope.** Preserve MCP schemas,
+  authentication and permissions for ChatGPT, Dotmai and Gemini, and the
+  supported OpenAI tunnel, Tailscale and zrok2 provider paths. Fresh setup
+  establishes only v5-owned state with explicit authorization; it must not
+  adopt, restart, rewrite or remove another instance's provider routes or
+  reservations. In the
+  [pinned v4 Tailscale shared-route implementation](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/gemini-path.ts#L19-L55),
+  shared HTTPS 443 uses `/comgu`,
+  `/.well-known/oauth-protected-resource/comgu/mcp`, and
+  `/.well-known/oauth-authorization-server/comgu`. Serve/Funnel visibility
+  applies to the HTTPS host and port, not an individual mount. Refuse conflicting
+  or unproven ownership of the mount group or port mode, including a private
+  Serve port that would become public. Refuse an incumbent or unproven zrok2
+  reserved name without modifying or claiming it. Keep provider identity and
+  existing routes unchanged on refusal. This describes expected isolation,
+  not live provider evidence or a new release gate.
+- **Ubuntu desktop: BLOCKED on hosted CI.**
+  [51074785643](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51074785643/job/157704295604)
+  verified 425 signed Noble package payloads; the separate size-limited
+  stock APT download for the supplemental `base-files` witness stopped with
+  `SIGXFSZ`. The failing file is not known. Complete private layout, a native
+  Home link/launch and Linux packaging are **NOT_RUN**. Linux headless CI
+  remains independent. Do not rerun the held host APT provisioning path.
+- **Next:** Advance the real Windows x64 clean install and one-time setup
+  through independently reviewed development-branch work and hosted CI.
+  Keep authorization and connector compatibility intact. No stable branch or
+  release publication change.
