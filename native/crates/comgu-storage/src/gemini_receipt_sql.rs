@@ -1,8 +1,15 @@
 //! Ordered Gemini receipt mutations inside an already admitted owner transaction.
 //! This module does not open a database, initialize a schema or authorize access.
 
-use comgu_gemini_receipt_rules::{Change, MAX_RECEIPTS, StoredReceipt};
-use rusqlite::{Connection, ToSql, Transaction, params_from_iter};
+use std::collections::BTreeSet;
+
+use comgu_gemini_receipt_rules::{
+    Change, ExitCode, Fingerprint, JobId, MAX_RECEIPTS, Millis, ReceiptKey, RequestKey, ScopeKey,
+    StoredReceipt, WireState,
+};
+use rusqlite::{
+    Connection, Row, ToSql, Transaction, limits::Limit, params_from_iter, types::ValueRef,
+};
 
 const INSERT: &str = "INSERT INTO main.gemini_receipts_v5
     (id, scope, request_key, fingerprint, state, code, created, updated)
@@ -27,6 +34,118 @@ const UPDATE: &str = concat!(
     "UPDATE main.gemini_receipts_v5 SET state = ?9, code = ?10, updated = ?11 WHERE ",
     full_predecessor!()
 );
+
+// An admitted owner must limit SQLite's encoded rows/values before scanning.
+// The fixed-size valid receipt encoding fits with ample headroom.
+const MAX_SNAPSHOT_ROW_BYTES: i32 = 4096;
+const SELECT_SNAPSHOT: &str =
+    "SELECT id, scope, request_key, fingerprint, state, code, created, updated
+     FROM main.gemini_receipts_v5 LIMIT ?1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptSnapshotError {
+    NoOuterTransaction,
+    UnboundedConnection,
+    ReadFailed,
+    TooManyRows,
+    InvalidRow,
+    DuplicateIdentity,
+}
+
+/// Decode a bounded Gemini v5 snapshot within an already-admitted owner
+/// transaction. The same owner/storage/schema assumptions as staging apply.
+/// The caller must first cap the connection's SQLite length limit at 4096
+/// bytes. This function checks it without altering the connection.
+///
+/// A snapshot is just data. It does not open storage, repair rows, authorize
+/// a caller, attest old-runner quiescence, or apply or acknowledge recovery.
+/// The recovery owner must check quiescence and stage changes against this
+/// snapshot in the same transaction before separately verifying durability.
+pub fn load_receipt_snapshot(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<StoredReceipt>, ReceiptSnapshotError> {
+    if transaction.is_autocommit() {
+        return Err(ReceiptSnapshotError::NoOuterTransaction);
+    }
+    let length_limit = transaction
+        .limit(Limit::SQLITE_LIMIT_LENGTH)
+        .map_err(|_| ReceiptSnapshotError::ReadFailed)?;
+    if !(1..=MAX_SNAPSHOT_ROW_BYTES).contains(&length_limit) {
+        return Err(ReceiptSnapshotError::UnboundedConnection);
+    }
+
+    // Fetch one extra row to distinguish overflow from a valid full snapshot.
+    // Do not ask SQLite to sort or materialize an unbounded source.
+    let mut statement = transaction
+        .prepare(SELECT_SNAPSHOT)
+        .map_err(|_| ReceiptSnapshotError::ReadFailed)?;
+    let mut cursor = statement
+        .query([(MAX_RECEIPTS + 1) as i64])
+        .map_err(|_| ReceiptSnapshotError::ReadFailed)?;
+    let mut rows = Vec::new();
+    let mut ids = BTreeSet::new();
+    while let Some(row) = cursor.next().map_err(|_| ReceiptSnapshotError::ReadFailed)? {
+        if rows.len() == MAX_RECEIPTS {
+            return Err(ReceiptSnapshotError::TooManyRows);
+        }
+        let receipt = decode_receipt(row)?;
+        if !ids.insert(receipt.id()) {
+            return Err(ReceiptSnapshotError::DuplicateIdentity);
+        }
+        rows.push(receipt);
+    }
+    rows.sort_unstable_by_key(|row| row.key());
+    if rows.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
+        return Err(ReceiptSnapshotError::DuplicateIdentity);
+    }
+    Ok(rows)
+}
+
+fn decode_receipt(row: &Row<'_>) -> Result<StoredReceipt, ReceiptSnapshotError> {
+    use ReceiptSnapshotError::InvalidRow;
+
+    let get = |column: usize| row.get_ref(column).map_err(|_| InvalidRow);
+    let id = JobId::from_bytes(fixed_blob(get(0)?)?);
+    let key = ReceiptKey {
+        scope: ScopeKey::from_bridge(fixed_blob(get(1)?)?),
+        request: RequestKey::from_bridge(fixed_blob(get(2)?)?),
+    };
+    let fingerprint = Fingerprint::from_bridge(fixed_blob(get(3)?)?);
+    let ValueRef::Text(state) = get(4)? else {
+        return Err(InvalidRow);
+    };
+    let state = WireState::ALL
+        .into_iter()
+        .find(|value| state == value.wire().as_bytes())
+        .ok_or(InvalidRow)?;
+    let code = match get(5)? {
+        ValueRef::Null => None,
+        ValueRef::Integer(number) => Some(ExitCode::new(number).ok_or(InvalidRow)?),
+        _ => return Err(InvalidRow),
+    };
+    let created = millis(get(6)?)?;
+    let updated = millis(get(7)?)?;
+    StoredReceipt::for_recovery(key, id, fingerprint, state, code, created, updated)
+        .map_err(|_| InvalidRow)
+}
+
+fn fixed_blob<const N: usize>(raw: ValueRef<'_>) -> Result<[u8; N], ReceiptSnapshotError> {
+    let ValueRef::Blob(blob) = raw else {
+        return Err(ReceiptSnapshotError::InvalidRow);
+    };
+    blob.try_into()
+        .map_err(|_| ReceiptSnapshotError::InvalidRow)
+}
+
+fn millis(raw: ValueRef<'_>) -> Result<Millis, ReceiptSnapshotError> {
+    let ValueRef::Integer(number) = raw else {
+        return Err(ReceiptSnapshotError::InvalidRow);
+    };
+    u64::try_from(number)
+        .ok()
+        .and_then(Millis::new)
+        .ok_or(ReceiptSnapshotError::InvalidRow)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReceiptBatchError {
@@ -159,9 +278,6 @@ fn apply_change(connection: &Connection, change: Change) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use comgu_gemini_receipt_rules::{
-        ExitCode, Fingerprint, JobId, Millis, ReceiptKey, RequestKey, ScopeKey, WireState,
-    };
     use rusqlite::OptionalExtension;
 
     fn database() -> Connection {
@@ -390,5 +506,178 @@ mod tests {
         );
         assert!(tx.is_autocommit());
         assert_eq!(count(&tx), 0);
+    }
+
+    fn limited(db: &Connection) {
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_SNAPSHOT_ROW_BYTES)
+            .unwrap();
+    }
+
+    fn loose_database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE main.gemini_receipts_v5(
+                id, scope, request_key, fingerprint, state, code, created, updated
+            );",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn snapshot_orders_exact_rows_without_recovering_active_work() {
+        let mut db = database();
+        limited(&db);
+        let seed = receipt(1, 1, 3);
+        let running = StoredReceipt::for_recovery(
+            seed.key(),
+            seed.id(),
+            seed.fingerprint(),
+            WireState::Running,
+            None,
+            Millis::new(10).unwrap(),
+            Millis::new(40).unwrap(),
+        )
+        .unwrap();
+        let seed = receipt(2, 9, 3);
+        let failed = StoredReceipt::for_recovery(
+            seed.key(),
+            seed.id(),
+            seed.fingerprint(),
+            WireState::Failed,
+            ExitCode::new(-9),
+            Millis::new(20).unwrap(),
+            Millis::new(41).unwrap(),
+        )
+        .unwrap();
+        let mut tx = db.transaction().unwrap();
+        stage_receipt_changes(&mut tx, &[insert(failed), insert(running)]).unwrap();
+        assert_eq!(load_receipt_snapshot(&tx).unwrap(), vec![running, failed]);
+        tx.rollback().unwrap();
+        assert_eq!(count(&db), 0);
+    }
+
+    #[test]
+    fn snapshot_requires_current_transaction_and_preconfigured_value_limit() {
+        let mut db = database();
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_SNAPSHOT_ROW_BYTES + 1)
+            .unwrap();
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            load_receipt_snapshot(&tx),
+            Err(ReceiptSnapshotError::UnboundedConnection)
+        );
+        tx.rollback().unwrap();
+
+        limited(&db);
+        let tx = db.transaction().unwrap();
+        assert!(load_receipt_snapshot(&tx).unwrap().is_empty());
+        tx.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(
+            load_receipt_snapshot(&tx),
+            Err(ReceiptSnapshotError::NoOuterTransaction)
+        );
+    }
+
+    #[test]
+    fn snapshot_rejects_coercions_bad_widths_states_and_integer_invariants() {
+        let mut db = loose_database();
+        limited(&db);
+        for assignment in [
+            "id = CAST(id AS TEXT)",
+            "id = zeroblob(15)",
+            "scope = zeroblob(31)",
+            "request_key = NULL",
+            "fingerprint = zeroblob(33)",
+            "state = CAST(state AS BLOB)",
+            "state = CAST(x'ff' AS TEXT)",
+            "state = 'cancelled '",
+            "code = '0'",
+            "code = 0.5",
+            "code = 9007199254740992",
+            "created = -1",
+            "updated = '20'",
+            "updated = 9007199254740991",
+            "state = 'succeeded', code = NULL",
+            "state = 'running', code = 0",
+        ] {
+            let mut tx = db.transaction().unwrap();
+            stage_receipt_changes(&mut tx, &[insert(receipt(1, 1, 1))]).unwrap();
+            tx.execute_batch(&format!("UPDATE main.gemini_receipts_v5 SET {assignment}"))
+                .unwrap();
+            assert_eq!(
+                load_receipt_snapshot(&tx),
+                Err(ReceiptSnapshotError::InvalidRow),
+                "accepted {assignment}"
+            );
+            tx.rollback().unwrap();
+        }
+    }
+
+    #[test]
+    fn snapshot_refuses_duplicate_job_id_or_scoped_request_key() {
+        let mut db = loose_database();
+        limited(&db);
+        for (id, request) in [("id", "zeroblob(32)"), ("zeroblob(16)", "request_key")] {
+            let mut tx = db.transaction().unwrap();
+            stage_receipt_changes(&mut tx, &[insert(receipt(1, 1, 1))]).unwrap();
+            tx.execute_batch(&format!(
+                "INSERT INTO main.gemini_receipts_v5
+                 SELECT {id}, scope, {request}, fingerprint, state, code, created, updated
+                 FROM main.gemini_receipts_v5"
+            ))
+            .unwrap();
+            assert_eq!(
+                load_receipt_snapshot(&tx),
+                Err(ReceiptSnapshotError::DuplicateIdentity)
+            );
+            tx.rollback().unwrap();
+        }
+    }
+
+    #[test]
+    fn snapshot_reads_at_most_one_row_past_the_bound() {
+        let mut db = database();
+        limited(&db);
+        let tx = db.transaction().unwrap();
+        let overflow = (MAX_RECEIPTS + 1) as i64;
+        tx.execute(
+            "WITH RECURSIVE ids(n) AS (
+                VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ?1
+             )
+             INSERT INTO main.gemini_receipts_v5
+             SELECT CAST(printf('%016x', n) AS BLOB), zeroblob(32),
+                 CAST(printf('%032x', n) AS BLOB), zeroblob(32), 'queued', NULL, 1, 1
+             FROM ids",
+            [overflow],
+        )
+        .unwrap();
+        assert_eq!(
+            load_receipt_snapshot(&tx),
+            Err(ReceiptSnapshotError::TooManyRows)
+        );
+        tx.execute(
+            "DELETE FROM main.gemini_receipts_v5 WHERE id = CAST(printf('%016x', ?1) AS BLOB)",
+            [overflow],
+        )
+        .unwrap();
+        assert_eq!(load_receipt_snapshot(&tx).unwrap().len(), MAX_RECEIPTS);
+    }
+
+    #[test]
+    fn snapshot_rejects_a_blob_inserted_before_the_length_limit() {
+        let mut db = loose_database();
+        db.execute(
+            "INSERT INTO main.gemini_receipts_v5
+             VALUES(zeroblob(?1), zeroblob(32), zeroblob(32), zeroblob(32), 'queued', NULL, 1, 1)",
+            [MAX_SNAPSHOT_ROW_BYTES + 1],
+        )
+        .unwrap();
+        limited(&db);
+        let tx = db.transaction().unwrap();
+        assert!(matches!(
+            load_receipt_snapshot(&tx),
+            Err(ReceiptSnapshotError::ReadFailed | ReceiptSnapshotError::InvalidRow)
+        ));
     }
 }
