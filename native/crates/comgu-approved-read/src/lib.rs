@@ -13,6 +13,7 @@ use rustix::{
 use std::{error::Error, fmt, fs::File, io::Read, os::fd::AsRawFd};
 
 pub mod browse;
+pub mod legacy_config;
 mod metadata;
 pub mod text;
 
@@ -123,7 +124,19 @@ impl ApprovedRoot {
         // Open only the existing pinned regular object. This is the intentional
         // internal procfd dereference: the name comes from the still-owned fd,
         // not from the request. Never reopen the original path for data access.
-        let reader = openat(
+        let reader = self.open_pinned_reader(&pinned)?;
+        let after = fstat(&reader).map_err(|_| ReadError::ReadFailed)?;
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) {
+            return Err(ReadError::Denied);
+        }
+        require_regular(&after, limit)?;
+        read_limited(File::from(reader), limit)
+    }
+
+    // Only internal callers which pinned and checked a regular file may use
+    // this. The fd is still owned during the procfs dereference.
+    fn open_pinned_reader(&self, pinned: &OwnedFd) -> Result<OwnedFd, ReadError> {
+        openat(
             &self.proc_fd,
             pinned.as_raw_fd().to_string().as_str(),
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
@@ -132,13 +145,7 @@ impl ApprovedRoot {
         .map_err(|code| match code {
             Errno::ACCESS | Errno::PERM => ReadError::Denied,
             _ => ReadError::Unavailable,
-        })?;
-        let after = fstat(&reader).map_err(|_| ReadError::ReadFailed)?;
-        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) {
-            return Err(ReadError::Denied);
-        }
-        require_regular(&after, limit)?;
-        read_limited(File::from(reader), limit)
+        })
     }
 }
 
