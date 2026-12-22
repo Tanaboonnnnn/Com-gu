@@ -91,7 +91,8 @@ mod tests {
     use std::io::{self, Cursor};
 
     const SYNTHETIC: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const HEALTH: &[u8] = b"{\"ok\":true,\"data\":{\"lease\":\"held\",\"storage\":\"not_opened\"}}\n";
+    const HEALTH: &[u8] =
+        b"{\"ok\":true,\"data\":{\"lease\":\"held\",\"storage\":\"not_opened\"}}\n";
     const REFUSAL: &[u8] = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
 
     #[test]
