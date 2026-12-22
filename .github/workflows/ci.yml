@@ -841,7 +841,7 @@ jobs:
             "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
           /usr/bin/timeout --kill-after=10s 12m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -I -B -S - <<'APT_REVIEWED'
-          import contextlib, hashlib, os, pathlib, re, resource, subprocess, tempfile
+          import contextlib, hashlib, os, pathlib, re, resource, stat, subprocess, tempfile
 
           class Refused(Exception):
               pass
@@ -940,17 +940,75 @@ jobs:
                   # cleanup or chmod: the private parent stays until VM disposal.
                   print("NOBLE_BUILD_DEPS_SCRATCH cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
 
+          @contextlib.contextmanager
+          def pinned_public_keyring():
+              source = pathlib.Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+              expected = "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
+              cap = 1024 * 1024
+              read_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+              expect(source.resolve(strict=True) == source, "KEYRING_SOURCE_PATH")
+              for entry in source.parents:
+                  st = entry.lstat()
+                  expect(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and
+                         not st.st_mode & 0o022, "KEYRING_SOURCE_PARENT")
+              with os.fdopen(os.open(source, read_flags), "rb") as handle:
+                  st = os.fstat(handle.fileno())
+                  expect(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and
+                         0 < st.st_size <= cap, "KEYRING_SOURCE_TYPE")
+                  public = handle.read(cap + 1)
+              expect(0 < len(public) <= cap and hashlib.sha256(public).hexdigest() == expected,
+                     "KEYRING_NOT_REVIEWED")
+
+              # _apt must be able to traverse to the read-only public key.
+              # Only this keyring (never APT state/config/credentials) lives here.
+              tmp = pathlib.Path("/tmp")
+              owner = os.geteuid()
+
+              def directory_id(path, uid, mode):
+                  st = path.lstat()
+                  expect(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and
+                         stat.S_IMODE(st.st_mode) == mode, "KEYRING_COPY_PARENT")
+                  return st.st_dev, st.st_ino
+
+              tmp_id = directory_id(tmp, 0, 0o1777)
+              public_dir = pathlib.Path(tempfile.mkdtemp(prefix="comgu-noble-public-key-", dir=tmp))
+              try:
+                  directory_id(public_dir, owner, 0o700)
+                  copy = public_dir / "archive.gpg"
+                  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
+                  with os.fdopen(os.open(copy, flags, 0o444), "wb") as handle:
+                      handle.write(public)
+                      st = os.fstat(handle.fileno())
+                      pinned_inode = st.st_dev, st.st_ino
+                  public_dir.chmod(0o711)
+                  dir_id = directory_id(public_dir, owner, 0o711)
+
+                  def verify_copy():
+                      expect(directory_id(tmp, 0, 0o1777) == tmp_id and
+                             directory_id(public_dir, owner, 0o711) == dir_id, "KEYRING_COPY_DRIFT")
+                      with os.fdopen(os.open(copy, read_flags), "rb") as handle:
+                          st = os.fstat(handle.fileno())
+                          expect(stat.S_ISREG(st.st_mode) and st.st_uid == owner and
+                                 stat.S_IMODE(st.st_mode) == 0o444 and st.st_nlink == 1 and
+                                 st.st_size == len(public) and (st.st_dev, st.st_ino) == pinned_inode,
+                                 "KEYRING_COPY_DRIFT")
+                          observed = handle.read(cap + 1)
+                      expect(hashlib.sha256(observed).hexdigest() == expected, "KEYRING_COPY_BYTES")
+
+                  verify_copy()
+                  yield str(copy), verify_copy
+              finally:
+                  print("NOBLE_ARCHIVE_PUBLIC_KEY cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
+
           def provision():
               resource.setrlimit(resource.RLIMIT_FSIZE, (134217728, 134217728))
               apt = "/usr/bin/apt-get"
               cfgtool = "/usr/bin/apt-config"
-              keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
-              stock_tools = (apt, cfgtool, "/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/sudo", "/usr/bin/gpgv", "/usr/lib/apt/methods/https", "/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0", keyring)
+              stock_tools = (apt, cfgtool, "/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/sudo", "/usr/bin/gpgv", "/usr/lib/apt/methods/https", "/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
               identities = stock_digests(stock_tools)
-              expect(identities[-1] == "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31", "KEYRING_NOT_REVIEWED")
               baseenv = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
               version_record = checked(["/usr/bin/dpkg-query", "-W", "apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring"], baseenv, 4096)
-              with private_runner_scratch() as root:
+              with private_runner_scratch() as root, pinned_public_keyring() as (keyring, verify_keyring):
                   temp = str(root)
                   for child in ("empty", "lists", "archives", "log"):
                       (root / child).mkdir(mode=0o700)
@@ -998,6 +1056,7 @@ jobs:
                   before = digest(status, 16 * 1024 * 1024)
                   baseline = packages(env)
                   expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
+                  verify_keyring()
                   checked([apt, "-o", "APT::Update::Error-Mode=any", "update"], env)
                   lists = sorted(x for x in (root / "lists").iterdir() if x.is_file())
                   expect(len(lists) <= 24 and sum(x.name.endswith("_InRelease") for x in lists) == 3, "SIGNED_LIST_SET")
@@ -1025,6 +1084,7 @@ jobs:
                          frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
                          identities == stock_digests(stock_tools) and
                          frozen_archives == tuple(digest(x, 128 * 1024 * 1024) for x in archives), "PREINSTALL_DRIFT")
+                  verify_keyring()
                   checked(["/usr/bin/sudo", "-n", "APT_CONFIG=" + env["APT_CONFIG"], apt,
                            "-y", "--no-download", *flags, "install", *names], env, 16 * 1024 * 1024)
                   after = packages(env)
