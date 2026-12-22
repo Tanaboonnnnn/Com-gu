@@ -3,6 +3,7 @@
 //! This module cannot select a path, access a handle/registry or change state.
 
 mod reference;
+pub mod reported_registration;
 
 #[cfg(windows)]
 pub(crate) fn v417_program_reference() -> (u64, ProgramDigest) {
