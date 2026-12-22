@@ -941,16 +941,65 @@ jobs:
               expect(len(encoded) <= PREFERENCES_CAP, "BASELINE_PIN_CAP")
               return immutable, encoded
 
+          def refused_action_shape(line, ordinal):
+              # Only fixed shape categories. No raw package, version, origin,
+              # line text, locator or package-manager output is logged.
+              action = "INST" if line.startswith("Inst ") else "CONF"
+              mark = f"APT_ACTION_OR_ORIGIN::{action}:R{min(ordinal, 999)}"
+              if len(line) > 1024:
+                  return mark + ":OVERLONG"
+              if not re.fullmatch(r"[\x20-\x7e]+", line):
+                  return mark + ":NONPRINTABLE"
+              head = re.fullmatch(r"(?:Inst|Conf) ([a-z0-9][a-z0-9+.-]{1,127})(?::([a-z0-9-]{1,24}))? (.+)", line)
+              if not head:
+                  return mark + ":HEADER_SHAPE"
+              head_arch, rest = head[2], head[3]
+              if head_arch not in (None, "amd64", "all"):
+                  return mark + ":HEADER_ARCH_OTHER"
+              if rest == "broken":
+                  return mark + ":EXPLICIT_BROKEN"
+              if rest.startswith("["):
+                  previous = re.fullmatch(r"\[[^\[\]]{1,128}\] (.+)", rest)
+                  if not previous:
+                      return mark + ":PREVIOUS_SHAPE"
+                  rest = previous[1]
+              candidate = re.fullmatch(r"\(([0-9A-Za-z.+:~_-]+) (.*?)\[([a-z0-9-]{1,24})\]\)(.*)", rest)
+              if not candidate:
+                  return mark + ":CANDIDATE_SHAPE"
+              source, arch, trailer = candidate[2], candidate[3], candidate[4]
+              noble = r"Ubuntu:24\.04/(?:noble|noble-updates|noble-security)"
+              if re.fullmatch(noble + r"(?: *, *" + noble + r")* ", source):
+                  origin = "NOBLE_EXACT"
+              elif not source.strip():
+                  origin = "ORIGIN_MISSING"
+              elif "Ubuntu:24.04/" in source:
+                  origin = "NOBLE_DISPLAY_OTHER"
+              else:
+                  origin = "ORIGIN_OTHER"
+              arch = {"amd64": "AMD64", "all": "ALL"}.get(arch, "ARCH_OTHER")
+              if not trailer:
+                  tail = "NO_SUFFIX"
+              elif trailer == " []":
+                  tail = "EMPTY_BRACKETS"
+              elif re.fullmatch(r" \[[^\[\]]+\]", trailer):
+                  tail = "NONEMPTY_BRACKETS"
+              else:
+                  tail = "SUFFIX_OTHER"
+              return f"{mark}:{origin}:{arch}:{tail}"
+
           def transaction(text, baseline, immutable, env):
               adds = {}
               configures = {}
+              ordinal = 0
               for line in text.splitlines():
                   if line.startswith(("Remv ", "Purg ")):
                       raise Refused("REMOVAL")
                   if not line.startswith(("Inst ", "Conf ")):
                       continue
                   match = re.fullmatch(r"(Inst|Conf) ([a-z0-9][a-z0-9+.-]+)(?::(?:amd64|all))?(?: \[([^\]]+)\])? \(([0-9A-Za-z.+:~_-]+) Ubuntu:24\.04/(?:noble|noble-updates|noble-security)(?: *, *Ubuntu:24\.04/(?:noble|noble-updates|noble-security))* \[(amd64|all)\]\)", line)
-                  expect(match is not None, "APT_ACTION_OR_ORIGIN")
+                  ordinal += 1
+                  if match is None:
+                      raise Refused(refused_action_shape(line, ordinal))
                   action, name, previous, version, arch = match.groups()
                   key = (name, arch)
                   table = adds if action == "Inst" else configures
@@ -1152,6 +1201,8 @@ jobs:
                   expect(len(lists) <= 24 and sum(x.name.endswith("_InRelease") for x in lists) == 3, "SIGNED_LIST_SET")
                   inputs = lists + [root / "apt.conf", root / "official.sources"]
                   frozen = tuple(digest(x, 128 * 1024 * 1024) for x in inputs)
+                  list_set = hashlib.sha256("".join(frozen[:len(lists)]).encode("ascii")).hexdigest()
+                  print(f"NOBLE_SIGNED_LIST_SET inrelease=3 list_files={len(lists)} list_set_sha256={list_set}")
                   seeds = ["libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev", "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev"]
                   flags = ["--no-remove", "--no-install-recommends"]
                   immutable, encoded = immutable_baseline(baseline)
