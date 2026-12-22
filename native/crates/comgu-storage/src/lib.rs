@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use comgu_core::durable_run::State;
 use comgu_core::run_store::{
-    Error as RunStoreError, MAX_PERSISTED_IDENTITY_BYTES, RunRecord, RunStore, SaveError,
-    SnapshotSink,
+    Error as RunStoreError, MAX_PERSISTED_IDENTITY_BYTES, RunRecord, RunStore, RunUpdate,
+    SaveError, SnapshotSink,
 };
 use rusqlite::{
     Connection, OpenFlags, TransactionBehavior, limits::Limit, params, types::ValueRef,
@@ -22,6 +22,14 @@ const FORMAT: i64 = 1;
 const MAX_ROWS: usize = 100_000;
 const MAX_SNAPSHOT_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const SQLITE_ROW_BYTES: i32 = 65_536;
+const CREATE_PROJECTION: &str = "CREATE TABLE run_projection(
+                    id TEXT NOT NULL PRIMARY KEY,
+                    owner TEXT NOT NULL,
+                    position INTEGER NOT NULL UNIQUE,
+                    state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 5),
+                    updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+                    lease_expires_at INTEGER NOT NULL CHECK(lease_expires_at >= 0)
+                ) STRICT;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -45,6 +53,14 @@ pub enum RecoveryError {
 pub struct SqliteProjection {
     connection: Connection,
     mode: Mode,
+    // Set only by the consuming existing-store handoff, never by open/save.
+    adopted: Option<AdoptedBaseline>,
+}
+
+#[derive(Clone, Copy)]
+struct AdoptedBaseline {
+    version: i64,
+    sparse: bool,
 }
 
 impl SqliteProjection {
@@ -128,24 +144,19 @@ impl SqliteProjection {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| StorageError::Unavailable)?;
-            tx.execute_batch(
-                "CREATE TABLE run_projection(
-                    id TEXT NOT NULL PRIMARY KEY,
-                    owner TEXT NOT NULL,
-                    position INTEGER NOT NULL UNIQUE,
-                    state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 5),
-                    updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
-                    lease_expires_at INTEGER NOT NULL CHECK(lease_expires_at >= 0)
-                ) STRICT;",
-            )
-            .map_err(|_| StorageError::Unavailable)?;
+            tx.execute_batch(CREATE_PROJECTION)
+                .map_err(|_| StorageError::Unavailable)?;
             tx.pragma_update(None, "application_id", APP_ID)
                 .map_err(|_| StorageError::Unavailable)?;
             tx.pragma_update(None, "user_version", FORMAT)
                 .map_err(|_| StorageError::Unavailable)?;
             tx.commit().map_err(|_| StorageError::Unavailable)?;
         }
-        Ok(Self { connection, mode })
+        Ok(Self {
+            connection,
+            mode,
+            adopted: None,
+        })
     }
 
     /// Consume an already opened existing v5 projection under the caller's
@@ -160,22 +171,40 @@ impl SqliteProjection {
     /// automatically retry it.
     /// This does not observe a live process, dispatch work, or replay effects.
     pub fn recover_existing(self, recover_at: u64) -> Result<RunStore<Self>, RecoveryError> {
-        if self.mode != Mode::OpenExisting {
-            return Err(RecoveryError::NotExisting);
-        }
-        let records = self.load().map_err(RecoveryError::Snapshot)?;
-        let mut store = RunStore::from_snapshot(records, self).map_err(RecoveryError::Store)?;
+        let (records, sink) = self.into_existing_baseline()?;
+        let mut store = RunStore::from_snapshot(records, sink).map_err(RecoveryError::Store)?;
         store
             .recover_leases(recover_at)
             .map_err(RecoveryError::Store)?;
         Ok(store)
     }
 
+    fn into_existing_baseline(mut self) -> Result<(Vec<RunRecord>, Self), RecoveryError> {
+        if self.mode != Mode::OpenExisting {
+            return Err(RecoveryError::NotExisting);
+        }
+        let ((records, sparse), version) = inspect_stable_baseline(&self.connection, || {
+            let (records, canonical_order) = self.load_with_order()?;
+            let exact_schema = canonical_schema(&self.connection)?;
+            Ok((records, canonical_order && exact_schema))
+        })
+        .map_err(RecoveryError::Snapshot)?;
+        // A known noncanonical layout keeps the full-snapshot write path,
+        // but neither read failures nor concurrent changes get that fallback.
+        self.adopted = Some(AdoptedBaseline { version, sparse });
+        Ok((records, self))
+    }
+
     pub fn load(&self) -> Result<Vec<RunRecord>, StorageError> {
+        self.load_with_order().map(|(records, _)| records)
+    }
+
+    fn load_with_order(&self) -> Result<(Vec<RunRecord>, bool), StorageError> {
+        let mut canonical_order = true;
         let mut rows = self
             .connection
             .prepare(
-                "SELECT id, owner, state, updated_at, lease_expires_at
+                "SELECT id, owner, state, updated_at, lease_expires_at, position
              FROM run_projection ORDER BY position LIMIT ?1",
             )
             .map_err(|_| StorageError::WrongFormat)?;
@@ -188,6 +217,8 @@ impl SqliteProjection {
             if result.len() == MAX_ROWS {
                 return Err(StorageError::WrongFormat);
             }
+            let idx = result.len() as i64;
+            canonical_order &= matches!(row.get_ref(5), Ok(ValueRef::Integer(n)) if n == idx);
             let id = bounded_text(row, 0)?;
             let owner = bounded_text(row, 1)?;
             bytes = add_row_bytes(bytes, id, owner).ok_or(StorageError::WrongFormat)?;
@@ -211,7 +242,55 @@ impl SqliteProjection {
                 lease_expires_at: timestamp(row, 4)?,
             });
         }
-        Ok(result)
+        Ok((result, canonical_order))
+    }
+}
+
+fn data_version(connection: &Connection) -> rusqlite::Result<i64> {
+    let sql = "PRAGMA main.data_version";
+    connection.query_row(sql, [], |row| row.get(0))
+}
+
+fn version_matches(connection: &Connection, expected: i64) -> bool {
+    data_version(connection).is_ok_and(|current| current == expected)
+}
+
+fn inspect_stable_baseline<T>(
+    connection: &Connection,
+    inspect: impl FnOnce() -> Result<T, StorageError>,
+) -> Result<(T, i64), StorageError> {
+    // Sample outside the scans, on the same connection. A concurrent commit
+    // during either observation invalidates the handoff even on a no-op reopen.
+    let version = data_version(connection).map_err(|_| StorageError::Unavailable)?;
+    let value = inspect()?;
+    if !version_matches(connection, version) {
+        return Err(StorageError::Unavailable);
+    }
+    Ok((value, version))
+}
+
+fn canonical_schema(connection: &Connection) -> Result<bool, StorageError> {
+    // Exclude auxiliary triggers, views, explicit indexes and extra tables.
+    // Missing/unknown layouts keep the legacy path rather than assuming parity.
+    connection
+        .query_row(
+            "SELECT COUNT(*) = 1 AND
+             COUNT(CASE WHEN type = 'table' AND name = 'run_projection' AND sql = ?1
+                        THEN 1 END) = 1 FROM main.sqlite_schema WHERE sql IS NOT NULL",
+            [CREATE_PROJECTION.trim_end_matches(';')],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|_| StorageError::WrongFormat)
+}
+
+fn state_code(state: State) -> i64 {
+    match state {
+        State::Running => 0,
+        State::Waiting => 1,
+        State::Suspended => 2,
+        State::NeedsReconciliation => 3,
+        State::Completed => 4,
+        State::Cancelled => 5,
     }
 }
 
@@ -282,6 +361,14 @@ impl SnapshotSink for SqliteProjection {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| SaveError::NotWritten)?;
+        if self
+            .adopted
+            .is_some_and(|baseline| !version_matches(&tx, baseline.version))
+        {
+            // Neither rollback outcome reestablishes the adopted in-memory view.
+            let _ = tx.rollback();
+            return Err(SaveError::Unknown);
+        }
         let write = (|| -> rusqlite::Result<()> {
             tx.execute("DELETE FROM run_projection", [])?;
             let mut insert = tx.prepare(
@@ -289,14 +376,7 @@ impl SnapshotSink for SqliteProjection {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for (position, row) in records.iter().enumerate() {
-                let state = match row.state {
-                    State::Running => 0,
-                    State::Waiting => 1,
-                    State::Suspended => 2,
-                    State::NeedsReconciliation => 3,
-                    State::Completed => 4,
-                    State::Cancelled => 5,
-                };
+                let state = state_code(row.state);
                 insert.execute(params![
                     row.id,
                     row.owner,
@@ -316,6 +396,72 @@ impl SnapshotSink for SqliteProjection {
         }
         tx.commit().map_err(|_| SaveError::Unknown)
     }
+
+    fn try_save_updates(
+        &mut self,
+        before: &[RunRecord],
+        updates: &[RunUpdate],
+    ) -> Option<Result<(), SaveError>> {
+        let baseline = self.adopted.filter(|baseline| baseline.sparse)?;
+        let version = baseline.version;
+        Some(write_updates(&mut self.connection, version, before, updates))
+    }
+}
+
+fn write_updates(
+    connection: &mut Connection,
+    version: i64,
+    before: &[RunRecord],
+    updates: &[RunUpdate],
+) -> Result<(), SaveError> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| SaveError::NotWritten)?;
+    let write = (|| {
+        // The exclusive owner should be the only writer. Refuse to publish a
+        // cached projection if an external commit changed even a different row.
+        if !version_matches(&tx, version) {
+            return Err(SaveError::Unknown);
+        }
+        let mut command = tx
+            .prepare(
+                "UPDATE main.run_projection
+                 SET state = ?1, updated_at = ?2, lease_expires_at = ?3
+                 WHERE id = ?4 AND owner = ?5 AND position = ?6 AND state = ?7
+                 AND updated_at = ?8 AND lease_expires_at = ?9",
+            )
+            .map_err(|_| SaveError::NotWritten)?;
+        for update in updates {
+            let (position, state, updated, expiry) = update.parts();
+            let old = before.get(position).ok_or(SaveError::Unknown)?;
+            let changed = command
+                .execute(params![
+                    state_code(state),
+                    i64::try_from(updated).map_err(|_| SaveError::NotWritten)?,
+                    i64::try_from(expiry).map_err(|_| SaveError::NotWritten)?,
+                    old.id,
+                    old.owner,
+                    position as i64,
+                    state_code(old.state),
+                    old.updated_at as i64,
+                    old.lease_expires_at as i64
+                ])
+                .map_err(|_| SaveError::NotWritten)?;
+            if changed != 1 {
+                // The predecessor is not the one from this store. Even proven
+                // rollback of this transaction does not reestablish that view.
+                return Err(SaveError::Unknown);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = write {
+        return match tx.rollback() {
+            Ok(()) => Err(error),
+            Err(_) => Err(SaveError::Unknown),
+        };
+    }
+    tx.commit().map_err(|_| SaveError::Unknown)
 }
 
 #[cfg(test)]
@@ -372,6 +518,234 @@ mod tests {
             updated_at: 3,
             lease_expires_at: 18,
         }
+    }
+
+    #[test]
+    fn existing_delta_changes_one_then_two_of_sixty_four_and_keeps_order_on_reopen() {
+        use std::cell::Cell;
+
+        struct Measured<'a> {
+            sink: SqliteProjection,
+            written: &'a Cell<i64>,
+        }
+        impl SnapshotSink for Measured<'_> {
+            fn save(&mut self, _: &[RunRecord]) -> Result<(), SaveError> {
+                panic!("canonical existing rows must not use full replacement");
+            }
+
+            fn try_save_updates(
+                &mut self,
+                before: &[RunRecord],
+                updates: &[RunUpdate],
+            ) -> Option<Result<(), SaveError>> {
+                let result = self.sink.try_save_updates(before, updates);
+                self.written.set(
+                    self.sink
+                        .connection
+                        .query_row("SELECT total_changes()", [], |row| row.get(0))
+                        .unwrap(),
+                );
+                result
+            }
+        }
+
+        let scratch = TempProfile::new();
+        let mut expected: Vec<_> = (0..64)
+            .map(|i| row(&format!("run-{i}"), State::Completed))
+            .collect();
+        expected[0].state = State::Running;
+        expected[1].state = State::Waiting;
+        expected[2].state = State::Suspended;
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        seed.save(&expected).unwrap();
+        drop(seed);
+        let (records, sink) = SqliteProjection::open(&scratch.0, Mode::OpenExisting)
+            .unwrap()
+            .into_existing_baseline()
+            .unwrap();
+        let written = Cell::new(0);
+        let measured = Measured {
+            sink,
+            written: &written,
+        };
+        let mut store = RunStore::from_snapshot(records, measured).unwrap();
+        let wrong_owner = store.advance("run-0", "wrong", Event::Cancel, 5, 1);
+        assert!(wrong_owner.is_err());
+        assert_eq!(written.get(), 0);
+        store
+            .advance("run-0", "fixture-owner", Event::Cancel, 5, 1)
+            .unwrap();
+        assert_eq!(written.get(), 1);
+        store.recover_leases(18).unwrap();
+        assert_eq!(written.get(), 3);
+        store.recover_leases(18).unwrap();
+        assert_eq!(written.get(), 3);
+        expected[0].state = State::Cancelled;
+        expected[0].updated_at = 5;
+        expected[0].lease_expires_at = 6;
+        for record in &mut expected[1..=2] {
+            record.state = State::Suspended;
+            record.updated_at = 18;
+        }
+        drop(store);
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        assert_eq!(check.load().unwrap(), expected);
+    }
+
+    #[test]
+    fn conflicting_second_predecessor_rolls_back_first_row_and_quarantines_store() {
+        let scratch = TempProfile::new();
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let original = [row("first", State::Running), row("second", State::Waiting)];
+        seed.save(&original).unwrap();
+        drop(seed);
+        let (records, sink) = SqliteProjection::open(&scratch.0, Mode::OpenExisting)
+            .unwrap()
+            .into_existing_baseline()
+            .unwrap();
+        // Same-connection test disturbance isolates the predecessor check
+        // from the separate external-commit check.
+        let revise_second = "UPDATE run_projection SET updated_at=4 WHERE id='second'";
+        sink.connection.execute(revise_second, []).unwrap();
+        let mut store = RunStore::from_snapshot(records, sink).unwrap();
+        assert_eq!(
+            store.recover_leases(18),
+            Err(RunStoreError::Save(SaveError::Unknown))
+        );
+        assert_eq!(store.observe("first"), Err(RunStoreError::Unavailable));
+        assert_eq!(store.recover_leases(18), Err(RunStoreError::Unavailable));
+        drop(store);
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let mut expected = original;
+        expected[1].updated_at = 4;
+        assert_eq!(check.load().unwrap(), expected);
+    }
+
+    #[test]
+    fn external_commit_on_an_untouched_row_refuses_stale_publication() {
+        let scratch = TempProfile::new();
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let before = [row("active", State::Running), row("other", State::Completed)];
+        seed.save(&before).unwrap();
+        drop(seed);
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let mut store = existing.recover_existing(0).unwrap();
+        let other = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let revise_other = "UPDATE run_projection SET updated_at=4 WHERE id='other'";
+        other.connection.execute(revise_other, []).unwrap();
+        assert_eq!(
+            store.advance("active", "fixture-owner", Event::Wait, 5, 9),
+            Err(RunStoreError::Save(SaveError::Unknown))
+        );
+        assert_eq!(store.observe("other"), Err(RunStoreError::Unavailable));
+        assert_eq!(other.load().unwrap()[0], before[0]);
+    }
+
+    #[test]
+    fn baseline_rejects_a_commit_during_inspection_and_preserves_read_refusal() {
+        let scratch = TempProfile::new();
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let completed = row("completed", State::Completed);
+        seed.save(std::slice::from_ref(&completed)).unwrap();
+        drop(seed);
+        let reader = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let writer = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+
+        let version = data_version(&reader.connection).unwrap();
+        let result = inspect_stable_baseline(&reader.connection, || {
+            let (records, ordered) = reader.load_with_order()?;
+            assert!(ordered);
+            assert!(canonical_schema(&reader.connection)?);
+            assert_eq!(records, [completed]);
+            // The read and schema inspection succeeded, and no lease is due,
+            // but a change before the handoff still prohibits adoption.
+            writer
+                .connection
+                .execute("UPDATE run_projection SET updated_at=4", [])
+                .unwrap();
+            Ok(records)
+        });
+        assert!(matches!(result, Err(StorageError::Unavailable)));
+        assert!(!version_matches(&reader.connection, version));
+
+        let refused = inspect_stable_baseline(&reader.connection, || {
+            reader
+                .connection
+                .prepare("SELECT * FROM nonexisting_projection")
+                .map(|_| ())
+                .map_err(|_| StorageError::WrongFormat)
+        });
+        assert!(matches!(refused, Err(StorageError::WrongFormat)));
+    }
+
+    #[test]
+    fn adopted_noncanonical_fallback_refuses_drift_without_overwriting_rows() {
+        let scratch = TempProfile::new();
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        let mut expected = [row("active", State::Running), row("other", State::Completed)];
+        seed.save(&expected).unwrap();
+        let gap = "UPDATE run_projection SET position=9 WHERE position=1";
+        seed.connection.execute(gap, []).unwrap();
+        drop(seed);
+        let existing = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let (records, sink) = existing.into_existing_baseline().unwrap();
+        assert!(!sink.adopted.unwrap().sparse);
+        let mut store = RunStore::from_snapshot(records, sink).unwrap();
+
+        let other = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let revise_other = "UPDATE run_projection SET updated_at=4 WHERE id='other'";
+        other.connection.execute(revise_other, []).unwrap();
+        let external_version = data_version(&other.connection).unwrap();
+        assert_eq!(
+            store.advance("active", "fixture-owner", Event::Wait, 5, 9),
+            Err(RunStoreError::Save(SaveError::Unknown))
+        );
+        assert_eq!(store.observe("active"), Err(RunStoreError::Unavailable));
+        assert!(version_matches(&other.connection, external_version));
+        let current_position = "SELECT position FROM run_projection WHERE id='other'";
+        let position: i64 = other
+            .connection
+            .query_row(current_position, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(position, 9);
+        expected[1].updated_at = 4;
+        assert_eq!(other.load().unwrap(), expected);
+    }
+
+    #[test]
+    fn unadopted_existing_and_noncanonical_order_keep_snapshot_replacement() {
+        let scratch = TempProfile::new();
+        let before = row("initial", State::Running);
+        let mut seed = SqliteProjection::open(&scratch.0, Mode::CreateNew).unwrap();
+        seed.save(std::slice::from_ref(&before)).unwrap();
+        drop(seed);
+        let untouched = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        // Merely opening a file does not mean a supplied snapshot matches it.
+        let replacement_rows = vec![row("replacement", State::Running)];
+        let mut replacement = RunStore::from_snapshot(replacement_rows, untouched).unwrap();
+        replacement
+            .advance("replacement", "fixture-owner", Event::Wait, 5, 5)
+            .unwrap();
+        drop(replacement);
+        let gapped = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        gapped
+            .connection
+            .execute("UPDATE run_projection SET position=9", [])
+            .unwrap();
+        let mut store = gapped.recover_existing(10).unwrap();
+        assert_eq!(store.observe("initial"), Ok(None));
+        assert_eq!(
+            store.observe("replacement").unwrap().unwrap().state,
+            State::Suspended
+        );
+        store.recover_leases(11).unwrap();
+        drop(store);
+        let check = SqliteProjection::open(&scratch.0, Mode::OpenExisting).unwrap();
+        let position: i64 = check
+            .connection
+            .query_row("SELECT position FROM run_projection", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(position, 0);
     }
 
     #[test]

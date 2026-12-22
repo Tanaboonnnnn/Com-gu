@@ -29,8 +29,42 @@ pub enum SaveError {
     Unknown,
 }
 
+/// A projection-only change prepared by the store; identities and order cannot change.
+#[derive(Clone, Copy)]
+pub struct RunUpdate {
+    position: usize,
+    state: State,
+    updated_at: u64,
+    lease_expires_at: u64,
+}
+
+impl RunUpdate {
+    /// Locate the predecessor in the store's still-unpublished baseline.
+    pub fn parts(self) -> (usize, State, u64, u64) {
+        (self.position, self.state, self.updated_at, self.lease_expires_at)
+    }
+
+    fn apply(self, records: &mut [RunRecord]) {
+        let record = &mut records[self.position];
+        record.state = self.state;
+        record.updated_at = self.updated_at;
+        record.lease_expires_at = self.lease_expires_at;
+    }
+}
+
 pub trait SnapshotSink {
     fn save(&mut self, records: &[RunRecord]) -> Result<(), SaveError>;
+
+    /// None requests the original full snapshot path and must perform no write.
+    /// Only a sink that already knows its baseline may opt in. An attempted
+    /// transaction must return Some, including uncertain outcomes; never retry.
+    fn try_save_updates(
+        &mut self,
+        _before: &[RunRecord],
+        _updates: &[RunUpdate],
+    ) -> Option<Result<(), SaveError>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,11 +170,12 @@ impl<S: SnapshotSink> RunStore<S> {
         // Persisted timestamps use wall time. An OS clock correction must not
         // block an owner from cancelling or strand the rest of a due batch.
         let expires_at = now.checked_add(lease_ms).ok_or(Error::InvalidClock)?;
-        let mut staged = self.records.clone();
-        staged[position].state = state;
-        staged[position].updated_at = now;
-        staged[position].lease_expires_at = expires_at;
-        self.publish(staged)
+        self.publish(&[RunUpdate {
+            position,
+            state,
+            updated_at: now,
+            lease_expires_at: expires_at,
+        }])
     }
 
     pub fn recover_leases(&mut self, now: u64) -> Result<(), Error> {
@@ -157,17 +192,23 @@ impl<S: SnapshotSink> RunStore<S> {
         // No new snapshot to publish if the exact state and observation time
         // were already recorded. A different observation time still updates
         // eligible suspended rows, including after a wall-clock correction.
-        if !self.records.iter().any(|record| update(record).is_some()) {
+        let updates: Vec<_> = self
+            .records
+            .iter()
+            .enumerate()
+            .filter_map(|(position, record)| {
+                Some(RunUpdate {
+                    position,
+                    state: update(record)?,
+                    updated_at: now,
+                    lease_expires_at: record.lease_expires_at,
+                })
+            })
+            .collect();
+        if updates.is_empty() {
             return Ok(());
         }
-        let mut staged = self.records.clone();
-        for record in &mut staged {
-            if let Some(state) = update(record) {
-                record.state = state;
-                record.updated_at = now;
-            }
-        }
-        self.publish(staged)
+        self.publish(&updates)
     }
 
     fn ensure_available(&self) -> Result<(), Error> {
@@ -178,10 +219,22 @@ impl<S: SnapshotSink> RunStore<S> {
         }
     }
 
-    fn publish(&mut self, staged: Vec<RunRecord>) -> Result<(), Error> {
-        match self.sink.save(&staged) {
+    fn publish(&mut self, updates: &[RunUpdate]) -> Result<(), Error> {
+        let result = match self.sink.try_save_updates(&self.records, updates) {
+            Some(result) => result,
+            None => {
+                let mut staged = self.records.clone();
+                for update in updates {
+                    update.apply(&mut staged);
+                }
+                self.sink.save(&staged)
+            }
+        };
+        match result {
             Ok(()) => {
-                self.records = staged;
+                for update in updates {
+                    update.apply(&mut self.records);
+                }
                 Ok(())
             }
             Err(error) => {
