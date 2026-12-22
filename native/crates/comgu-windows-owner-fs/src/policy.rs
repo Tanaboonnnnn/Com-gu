@@ -28,6 +28,20 @@ pub(super) struct AccountSid {
 }
 
 impl AccountSid {
+    #[cfg(windows)]
+    pub(super) fn from_observed_bytes(input: &[u8]) -> Result<Self, FirstRunRefusal> {
+        if input.len() > MAX_SID {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let mut sid = Self {
+            bytes: [0; MAX_SID],
+            len: input.len(),
+        };
+        sid.bytes[..input.len()].copy_from_slice(input);
+        sid.checked_bytes()?;
+        Ok(sid)
+    }
+
     /// Check representation, not account, seat, profile or token authority.
     pub(super) fn checked_bytes(&self) -> Result<&[u8], FirstRunRefusal> {
         let sid = self.bytes.get(..self.len).ok_or(FirstRunRefusal::Unsafe)?;

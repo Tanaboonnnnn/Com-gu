@@ -1,5 +1,11 @@
 //! Windows-owned FFI boundary. Only fixed children of already admitted handles.
 
+mod foreground_evidence;
+pub use foreground_evidence::{
+    ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
+    observe_foreground_folders,
+};
+
 use crate::{
     FirstRunError, FirstRunRefusal,
     policy::{

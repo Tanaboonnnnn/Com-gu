@@ -13,7 +13,11 @@ mod policy;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{AdmittedInternalParent, HeldInternalFirstRun, create_internal_first_run};
+pub use windows::{
+    AdmittedInternalParent, ApprovedForegroundEvidenceRead, ForegroundFolderEvidence,
+    ForegroundFolderRefusal, HeldInternalFirstRun, create_internal_first_run,
+    observe_foreground_folders,
+};
 
 /// No refusal exposes a path, SID, or raw operating system status.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
