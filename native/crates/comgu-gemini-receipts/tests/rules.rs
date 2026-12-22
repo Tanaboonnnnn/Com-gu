@@ -1326,3 +1326,352 @@ fn status_json_reports_interrupted_without_inventing_a_verdict() {
         )
     );
 }
+
+fn start_reply(r: &mut Registry, req: StartRequest, now: u64) -> (Plan, StartReply) {
+    let StartSubmission::Write { plan, reply } = r
+        .start_for_reply(permit(1, Operation::Start), req, t(now))
+        .unwrap()
+    else {
+        panic!()
+    };
+    (plan, reply)
+}
+
+fn join_reply(r: &mut Registry, req: StartRequest, plan: PlanId) -> StartReply {
+    let StartSubmission::JoinPending {
+        plan: joined,
+        reply,
+    } = r
+        .start_for_reply(permit(1, Operation::Start), req, t(11))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(plan, joined);
+    reply
+}
+
+#[test]
+fn start_replies_join_one_confirmed_insert_by_actual_id() {
+    let mut r = ready(2);
+    let req = start_key(1, 1, 1);
+    let (plan, author) = start_reply(&mut r, req, 10);
+    let retransmit = StartRequest {
+        suggested_id: id(99),
+        ..req
+    };
+    let early = join_reply(&mut r, retransmit, plan.id());
+    let waiter = join_reply(&mut r, retransmit, plan.id());
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), early, None),
+        Err(Error::WritePending)
+    );
+    let conflict = StartRequest {
+        fingerprint: fp(8),
+        ..req
+    };
+    assert!(matches!(
+        r.start_for_reply(permit(1, Operation::Start), conflict, t(11)),
+        Err(Error::WritePending)
+    ));
+
+    let (applied, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    assert!(matches!(applied.effect, Effect::CheckRunGrant(_)));
+    assert!(matches!(
+        r.confirm_with_proof(plan.id(), Commit::Confirmed),
+        Err(Error::StalePlan)
+    ));
+    let expected = r.status_json(permit(1, Operation::Status), id(1)).unwrap();
+    for reply in [author, waiter] {
+        assert_eq!(
+            r.finish_start_reply(permit(1, Operation::Start), reply, proof.as_ref())
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(r.records_for_test().len(), 1);
+    assert!(matches!(
+        r.start_for_reply(permit(1, Operation::Start), conflict, t(11)),
+        Err(Error::IdempotencyConflict)
+    ));
+}
+
+#[test]
+fn start_reply_rechecks_scope_and_operation_after_confirm() {
+    let mut r = ready(1);
+    let req = start_key(1, 1, 1);
+    let (plan, revoked) = start_reply(&mut r, req, 10);
+    let swapped_scope = join_reply(&mut r, req, plan.id());
+    let swapped_op = join_reply(&mut r, req, plan.id());
+    let (_, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+
+    for (access, reply) in [
+        (Access::new(s(1), Operation::Start, false), revoked),
+        (permit(2, Operation::Start), swapped_scope),
+        (permit(1, Operation::Status), swapped_op),
+    ] {
+        assert_eq!(
+            r.finish_start_reply(access, reply, proof.as_ref()),
+            Err(Error::Denied)
+        );
+    }
+}
+
+#[test]
+fn start_reply_withholds_unknown_or_rejected_commits_but_keeps_abort() {
+    for ack in [Commit::Unknown, Commit::Rejected] {
+        let mut r = ready(2);
+        let (first, old_reply) = start_reply(&mut r, start_key(1, 1, 1), 10);
+        let (_, old_proof) = r.confirm_with_proof(first.id(), Commit::Confirmed).unwrap();
+        let (plan, reply) = start_reply(&mut r, start_key(1, 2, 2), 11);
+        let (applied, proof) = r.confirm_with_proof(plan.id(), ack).unwrap();
+        assert_eq!(applied.effect, Effect::AbortOwner(epoch(1)));
+        assert!(proof.is_none());
+        assert_eq!(r.records_for_test().len(), 1);
+        for (reply, proof) in [(reply, proof.as_ref()), (old_reply, old_proof.as_ref())] {
+            assert_eq!(
+                r.finish_start_reply(permit(1, Operation::Start), reply, proof),
+                Err(Error::Unavailable)
+            );
+        }
+        assert!(matches!(
+            r.confirm_with_proof(plan.id(), Commit::Confirmed),
+            Err(Error::Unavailable)
+        ));
+    }
+}
+
+#[test]
+fn start_reply_rejects_missing_or_unrelated_confirmed_plan() {
+    let mut r = ready(2);
+    let first = submit(&mut r, start_key(1, 1, 1));
+    let (_, wrong_proof) = r.confirm_with_proof(first.id(), Commit::Confirmed).unwrap();
+    let req = start_key(1, 2, 2);
+    let (plan, wrong) = start_reply(&mut r, req, 10);
+    let missing = join_reply(&mut r, req, plan.id());
+    let rightful = join_reply(&mut r, req, plan.id());
+    let (_, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), wrong, wrong_proof.as_ref()),
+        Err(Error::StalePlan)
+    );
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), missing, None),
+        Err(Error::StalePlan)
+    );
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), rightful, proof.as_ref()),
+        r.status_json(permit(1, Operation::Status), id(2))
+    );
+}
+
+#[test]
+fn start_reply_for_existing_receipt_needs_no_new_write_and_is_owner_bound() {
+    let req = start_key(1, 1, 1);
+    let mut r = ready(1);
+    begin(&mut r, req);
+    let mut other = Recovery::prepare(
+        epoch(2),
+        Vec::new(),
+        1,
+        t(1),
+        PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap()
+    .confirm(Commit::Confirmed)
+    .unwrap();
+    begin(&mut other, req);
+    let existing = |r: &mut Registry| {
+        let StartSubmission::Existing(reply) = r
+            .start_for_reply(permit(1, Operation::Start), req, t(12))
+            .unwrap()
+        else {
+            panic!()
+        };
+        reply
+    };
+    let foreign = existing(&mut r);
+    assert_eq!(
+        other.finish_start_reply(permit(1, Operation::Start), foreign, None),
+        Err(Error::StalePlan)
+    );
+    let same_owner = existing(&mut r);
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), same_owner, None),
+        r.status_json(permit(1, Operation::Status), id(1))
+    );
+}
+
+#[test]
+fn start_reply_for_existing_receipt_waits_for_committed_pruning() {
+    let mut r = ready(2);
+    let expired = begin(&mut r, start_key(1, 1, 1));
+    let plan = write(
+        r.advance(expired, Event::InitialGrant(false), t(20))
+            .unwrap(),
+    );
+    applied(&mut r, plan);
+    let req = start_key(1, 2, 2);
+    begin(&mut r, req);
+    let now = 21 + RETENTION_MS;
+    let StartSubmission::Write { plan, reply } = r
+        .start_for_reply(permit(1, Operation::Start), req, t(now))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        plan.changes(),
+        [Change::Remove { before }] if before.id() == id(1)
+    ));
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(2)),
+        Err(Error::WritePending)
+    );
+    let (applied, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    assert_eq!(applied.effect, Effect::None);
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), reply, proof.as_ref()),
+        r.status_json(permit(1, Operation::Status), id(2))
+    );
+}
+
+#[test]
+fn start_reply_cannot_rebind_after_prune_and_exact_identity_reuse() {
+    let mut r = ready(2);
+    let earlier = begin(&mut r, start_key(1, 2, 2));
+    let done = write(
+        r.advance(earlier, Event::InitialGrant(false), t(20))
+            .unwrap(),
+    );
+    applied(&mut r, done);
+
+    let req = start_key(1, 1, 1);
+    let (plan, original) = start_reply(&mut r, req, 30);
+    let (committed, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    let Effect::CheckRunGrant(old_work) = committed.effect else {
+        panic!()
+    };
+    let expect = r.status_json(permit(1, Operation::Status), id(1)).unwrap();
+    let original_row = r
+        .records_for_test()
+        .into_iter()
+        .find(|row| row.key() == req.key)
+        .unwrap();
+    let StartSubmission::Existing(existing) = r
+        .start_for_reply(permit(1, Operation::Start), req, t(31))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (prune_only, prune_reply) = start_reply(&mut r, req, RETENTION_MS + 21);
+    assert!(matches!(
+        prune_only.changes(),
+        [Change::Remove { before }] if before.id() == id(2)
+    ));
+    let (committed, prune_proof) = r
+        .confirm_with_proof(prune_only.id(), Commit::Confirmed)
+        .unwrap();
+    assert_eq!(committed.effect, Effect::None);
+
+    let done = write(
+        r.advance(old_work, Event::InitialGrant(false), t(40))
+            .unwrap(),
+    );
+    applied(&mut r, done);
+    let (prune, _) = start_reply(&mut r, start_key(1, 3, 3), RETENTION_MS + 41);
+    assert!(
+        prune
+            .changes()
+            .iter()
+            .any(|change| matches!(change, Change::Remove { before } if before.id() == id(1)))
+    );
+    applied(&mut r, prune);
+    assert_eq!(
+        r.status(permit(1, Operation::Status), id(1)),
+        Err(Error::NotFound)
+    );
+
+    // The wall clock moves back. The replacement has exactly the same
+    // persisted row, public UUID, keys, and timestamps as the original.
+    let (replacement, fresh_reply) = start_reply(&mut r, req, 30);
+    let (committed, fresh_proof) = r
+        .confirm_with_proof(replacement.id(), Commit::Confirmed)
+        .unwrap();
+    let Effect::CheckRunGrant(new_work) = committed.effect else {
+        panic!()
+    };
+    assert_ne!(old_work, new_work);
+    let replacement_row = r
+        .records_for_test()
+        .into_iter()
+        .find(|row| row.key() == req.key)
+        .unwrap();
+    assert_eq!(original_row, replacement_row);
+    for (reply, proof) in [
+        (original, proof.as_ref()),
+        (existing, None),
+        (prune_reply, prune_proof.as_ref()),
+    ] {
+        assert_eq!(
+            r.finish_start_reply(permit(1, Operation::Start), reply, proof),
+            Err(Error::StalePlan)
+        );
+    }
+    assert_eq!(
+        r.finish_start_reply(
+            permit(1, Operation::Start),
+            fresh_reply,
+            fresh_proof.as_ref()
+        )
+        .unwrap(),
+        expect
+    );
+}
+
+#[test]
+fn start_reply_rejects_other_owner_proof_and_stops_at_owner_stop() {
+    let mut r = ready(1);
+    let req = start_key(1, 1, 1);
+    let (plan, wrong_proof) = start_reply(&mut r, req, 10);
+    let stopping = join_reply(&mut r, req, plan.id());
+    let sealed = join_reply(&mut r, req, plan.id());
+    let mut other = Recovery::prepare(
+        epoch(2),
+        Vec::new(),
+        1,
+        t(1),
+        PriorOwnerWork::VerifiedQuiescent,
+    )
+    .unwrap()
+    .confirm(Commit::Confirmed)
+    .unwrap();
+    let foreign_plan = submit(&mut other, req);
+    let (_, foreign_proof) = other
+        .confirm_with_proof(foreign_plan.id(), Commit::Confirmed)
+        .unwrap();
+    let (_, proof) = r.confirm_with_proof(plan.id(), Commit::Confirmed).unwrap();
+    assert_eq!(
+        r.finish_start_reply(
+            permit(1, Operation::Start),
+            wrong_proof,
+            foreign_proof.as_ref()
+        ),
+        Err(Error::StalePlan)
+    );
+    let stop = write(r.stop_owner(t(15)).unwrap());
+    assert!(matches!(
+        applied(&mut r, stop).effect,
+        Effect::OwnerStopping { .. }
+    ));
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), stopping, proof.as_ref()),
+        Err(Error::Unavailable)
+    );
+    r.seal().unwrap();
+    assert_eq!(
+        r.finish_start_reply(permit(1, Operation::Start), sealed, proof.as_ref()),
+        Err(Error::Unavailable)
+    );
+}

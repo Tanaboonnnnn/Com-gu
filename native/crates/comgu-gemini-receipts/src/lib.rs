@@ -411,6 +411,29 @@ pub enum Decision {
     Existing(ReceiptView),
     Ignored,
 }
+
+/// Proof that this owner adopted one exact storage plan. Only the registry
+/// can issue it, after the storage owner attests to an atomic durable commit.
+/// This proof correlates replies; it does not run or authorize any effect.
+pub struct ConfirmedPlan(PlanId);
+
+/// An in-memory continuation for one authorized Start request. The snapshot
+/// must not be returned to the caller until `finish_start_reply` succeeds.
+pub struct StartReply {
+    owner: OwnerEpoch,
+    key: ReceiptKey,
+    fingerprint: Fingerprint,
+    generation: ReceiptGeneration,
+    view: ReceiptView,
+    plan: Option<PlanId>,
+}
+
+pub enum StartSubmission {
+    Existing(StartReply),
+    Write { plan: Plan, reply: StartReply },
+    JoinPending { plan: PlanId, reply: StartReply },
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Commit {
     Confirmed,
@@ -501,9 +524,15 @@ impl Recovery {
         if ack != Commit::Confirmed {
             return Err(Error::Unavailable);
         }
+        let generations = self
+            .rows
+            .values()
+            .map(|row| (row.id, ReceiptGeneration(0)))
+            .collect();
         Ok(Registry {
             owner: self.owner,
             rows: self.rows,
+            generations,
             lives: BTreeMap::new(),
             max_active: self.max_active,
             state: OwnerState::Open,
@@ -531,6 +560,12 @@ impl Live {
 /// retained public IDs, an incarnation is not reused after pruning.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct Incarnation(u64);
+
+/// A confirmed insertion's sequence, retained even after the live slot ends.
+/// Recovered rows use zero under a new owner epoch; new plans always use a
+/// positive, checked sequence. No public ID or clock value is a generation.
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct ReceiptGeneration(u64);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct LiveSlot {
@@ -561,6 +596,7 @@ struct Prepare {
 pub struct Registry {
     owner: OwnerEpoch,
     rows: BTreeMap<ReceiptKey, StoredReceipt>,
+    generations: BTreeMap<JobId, ReceiptGeneration>,
     lives: BTreeMap<ReceiptKey, LiveSlot>,
     max_active: usize,
     state: OwnerState,
@@ -606,14 +642,17 @@ impl Registry {
     /// Project an already authorized, committed status into the legacy JSON body.
     /// This does not acknowledge writes or assert that the job settled successfully.
     pub fn status_json(&self, access: Access, id: JobId) -> Result<String, Error> {
-        let view = self.status(access, id)?;
+        Ok(Self::receipt_json(self.status(access, id)?))
+    }
+
+    fn receipt_json(view: ReceiptView) -> String {
         let exit_code = view
             .exit_code
             .map_or_else(|| "null".to_owned(), |code| code.get().to_string());
         let retained_until = view
             .retained_until
             .map_or_else(|| "null".to_owned(), |at| at.get().to_string());
-        Ok(format!(
+        format!(
             concat!(
                 r#"{{"job_id":"{}","state":"{}","exit_code":{},"#,
                 r#""created_at":{},"updated_at":{},"retained_until":{}}}"#
@@ -624,7 +663,7 @@ impl Registry {
             view.created_at.get(),
             view.updated_at.get(),
             retained_until
-        ))
+        )
     }
 
     pub fn allow_log_lookup(&self, access: Access, id: JobId) -> Result<(), Error> {
@@ -710,6 +749,17 @@ impl Registry {
         )
     }
     pub fn confirm(&mut self, id: PlanId, ack: Commit) -> Result<Applied, Error> {
+        self.confirm_with_proof(id, ack).map(|(applied, _)| applied)
+    }
+
+    /// The trusted storage owner may attest only after comparing predecessors
+    /// and committing all changes. Even on unknown/rejected writes, the owner
+    /// still receives the emergency effect; no reply proof is issued.
+    pub fn confirm_with_proof(
+        &mut self,
+        id: PlanId,
+        ack: Commit,
+    ) -> Result<(Applied, Option<ConfirmedPlan>), Error> {
         if matches!(self.state, OwnerState::Sealed | OwnerState::Quarantined) {
             return Err(Error::Unavailable);
         }
@@ -719,18 +769,26 @@ impl Registry {
         let prepared = self.pending.take().ok_or(Error::StalePlan)?;
         if ack != Commit::Confirmed {
             self.state = OwnerState::Quarantined;
+            self.generations.clear();
             self.lives.clear();
-            return Ok(Applied {
-                effect: Effect::AbortOwner(self.owner),
-                view: None,
-            });
+            return Ok((
+                Applied {
+                    effect: Effect::AbortOwner(self.owner),
+                    view: None,
+                },
+                None,
+            ));
         }
         for change in prepared.plan.changes {
             match change {
-                Change::Upsert { before: _, after } => {
+                Change::Upsert { before, after } => {
+                    if before.is_none() {
+                        self.generations.insert(after.id, ReceiptGeneration(id.1));
+                    }
                     self.rows.insert(after.key, after);
                 }
                 Change::Remove { before } => {
+                    self.generations.remove(&before.id);
                     self.rows.remove(&before.key);
                 }
             }
@@ -745,11 +803,106 @@ impl Registry {
         if prepared.begin_stop {
             self.state = OwnerState::Stopping;
         }
-        Ok(Applied {
-            effect: prepared.effect,
-            view: prepared.view,
-        })
+        Ok((
+            Applied {
+                effect: prepared.effect,
+                view: prepared.view,
+            },
+            Some(ConfirmedPlan(id)),
+        ))
     }
+
+    fn reply_generation(&self, id: JobId) -> Result<ReceiptGeneration, Error> {
+        self.generations
+            .get(&id)
+            .copied()
+            .ok_or(Error::InvalidRegistry)
+    }
+
+    /// Prepare a Start result without exposing its wire body. Exact retry
+    /// joiners get their own reply continuation, not another write or effect.
+    pub fn start_for_reply(
+        &mut self,
+        access: Access,
+        req: StartRequest,
+        now: Millis,
+    ) -> Result<StartSubmission, Error> {
+        let decision = self.start(access, req, now)?;
+        let owner = self.owner;
+        let reply = |view, generation, plan| StartReply {
+            owner,
+            key: req.key,
+            fingerprint: req.fingerprint,
+            generation,
+            view,
+            plan,
+        };
+        let pending_reply = |id: PlanId| -> Result<StartReply, Error> {
+            let prepared = self
+                .pending
+                .as_ref()
+                .filter(|prepared| prepared.plan.id == id)
+                .ok_or(Error::InvalidRegistry)?;
+            let view = prepared.view.ok_or(Error::InvalidRegistry)?;
+            let inserts = prepared.plan.changes.iter().any(|change| {
+                matches!(change, Change::Upsert { before: None, after }
+                    if after.key == req.key && after.id == view.job_id)
+            });
+            let generation = if inserts {
+                ReceiptGeneration(id.1)
+            } else {
+                self.reply_generation(view.job_id)?
+            };
+            Ok(reply(view, generation, Some(id)))
+        };
+        match decision {
+            Decision::Existing(view) => Ok(StartSubmission::Existing(reply(
+                view,
+                self.reply_generation(view.job_id)?,
+                None,
+            ))),
+            Decision::Write(plan) => {
+                let reply = pending_reply(plan.id())?;
+                Ok(StartSubmission::Write { plan, reply })
+            }
+            Decision::JoinPending(id) => {
+                let reply = pending_reply(id)?;
+                Ok(StartSubmission::JoinPending { plan: id, reply })
+            }
+            Decision::Ignored => Err(Error::InvalidRegistry),
+        }
+    }
+
+    /// Release the legacy Start body after checking a fresh trusted grant for
+    /// this original request. The adapter revalidates the original bearer and
+    /// the current writable workspace/pair before creating `access`; no client
+    /// input or scope key alone is proof of authorization.
+    /// A waiter may borrow the exact commit proof, but never its effects.
+    /// This consumes one reply even on `WritePending`. Settle and publish under
+    /// the serialized owner before another write; never replay a side effect.
+    pub fn finish_start_reply(
+        &self,
+        access: Access,
+        reply: StartReply,
+        confirmed: Option<&ConfirmedPlan>,
+    ) -> Result<String, Error> {
+        if access.check(Operation::Start)? != reply.key.scope {
+            return Err(Error::Denied);
+        }
+        self.open()?;
+        if self.owner != reply.owner || reply.plan.as_ref() != confirmed.map(|proof| &proof.0) {
+            return Err(Error::StalePlan);
+        }
+        let row = self.rows.get(&reply.key).ok_or(Error::NotFound)?;
+        if row.id != reply.view.job_id
+            || row.fingerprint != reply.fingerprint
+            || self.reply_generation(row.id)? != reply.generation
+        {
+            return Err(Error::StalePlan);
+        }
+        Ok(Self::receipt_json(reply.view))
+    }
+
     pub fn start(
         &mut self,
         access: Access,
@@ -1039,6 +1192,7 @@ impl Registry {
         if self.state != OwnerState::Stopping {
             return Err(Error::InvalidTransition);
         }
+        self.generations.clear();
         self.lives.clear();
         self.state = OwnerState::Sealed;
         Ok(())
