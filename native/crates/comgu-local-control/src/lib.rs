@@ -2,6 +2,8 @@
 
 //! Bounded, side-effect-free local control framing (no listener or secret store).
 
+pub mod status_client;
+
 use serde::Deserialize;
 use std::{borrow::Cow, io::BufRead};
 use subtle::ConstantTimeEq;
