@@ -104,3 +104,58 @@
 - **Windows:** [50826934759](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50826934759) built and statically verified a side-by-side MSI rehearsal. This was not an update installer. Actual Windows v5 install, install-over, rollback and retention of existing settings are **NOT_RUN**. Real credential/profile migration, live connector/provider integration and production Core reads are **NOT_RUN**.
 
 **Next:** Establish the real local, owner-bound selected-root approval issuer and an authenticated Core peer/response boundary before wiring any file request. Review the exact Ubuntu parser rejection before any new metadata run; qualify the signed closure and a separately isolated build path before linking. For Windows, qualify a team-owned disposable UAC-on standard-user host and separately reviewed install-over candidate before testing synthetic predecessor data. No stable or release changes.
+
+## Development evidence checkpoint, 2026-12-22 ICT
+
+- **RUNNING; release not ready.** Latest verified dev source:
+  [`e35e4ed`](https://github.com/Tanaboonnnnn/Com-gu/commit/e35e4ed199c504fdd059de056079df92ef28ea9a).
+  Latest hosted native probe: `7fe26d5`, on Linux x64, Windows x64 and
+  macOS arm64. These are development checkpoints, not a v5 release.
+
+### Verified evidence
+
+- **PASS (hosted native probes):** Gemini receipt status
+  [50974545267](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50974545267),
+  Start commit proof
+  [50978940345](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50978940345),
+  Cancel commit proof
+  [50980433057](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50980433057),
+  SQLite batch staging
+  [50981816925](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50981816925),
+  snapshot decoding
+  [50983321793](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50983321793)
+  and log receipt generation
+  [50984494609](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50984494609).
+  These exercise receipt and in-memory storage behavior, not a live Gemini
+  connector, profile database recovery or runner ownership.
+- **PASS (hosted native probes):** detached program-byte integrity checks
+  [50986730147](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50986730147)
+  and pure Windows registration report decoding
+  [50988693706](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50988693706).
+  This is not evidence of an installed program's identity or a live registry
+  observation.
+- **PASS (standalone Node fixture only):** Tauri read-port reservation at
+  `e35e4ed`, 15/15. Strict TypeScript checking, hosted tests for this fixture
+  and real Tauri IPC are **NOT_RUN**. The existing native probe does not
+  execute the standalone fixture.
+- **Historical PASS (Windows x64 compile/link only):**
+  [50877307651](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/50877307651/job/157039489114)
+  at `e8af1cd` compiled the same checked Windows Home app inputs now on dev.
+  The build staging checked the actual app inputs, while the graph witness
+  still carries an older source-manifest digest. This is not current graph
+  attestation, an app launch or an install-over; no artifact was retained.
+
+### Remaining work and skipped verification
+
+- **Windows:** Trusted same-owner predecessor binding and the actual v5
+  upgrade path are not implemented. Tests that require a real local
+  Windows host, including install-over, rollback and retaining prior settings,
+  are intentionally **NOT_RUN**. They do not pause hosted development.
+- **Ubuntu:** The prior six-index projection failed with
+  `INDEX_LINE_INVALID`. Qualify that exact input and signed dependency
+  closure before a separately isolated build. Actual APT isolation, Linux
+  desktop link and packaging are **NOT_RUN**.
+- **Next:** Continue with independently reviewed hosted build and packaging
+  work that does not require a local machine. Keep production authorization
+  and connector compatibility separate from these checks. No downloadable
+  v5 release.
