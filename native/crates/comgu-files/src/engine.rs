@@ -335,7 +335,8 @@ impl<A: RootAuthority> FileEngine<A> {
         if text::is_image_extension(&resolved.relative) {
             return Err(unsupported_text());
         }
-        let (bytes, meta) = read_bounded_file(&resolved.physical, max, "full text exceeds read budget")?;
+        let (bytes, meta) =
+            read_bounded_file(&resolved.physical, max, "full text exceeds read budget")?;
         let projection = text::project_text(&bytes, start, end, max)?;
         let metadata = metadata_from(&resolved.virtual_path, &meta, bytes.len() as u64)?;
         self.recheck_root(&snapshot, &resolved.root_alias)?;
