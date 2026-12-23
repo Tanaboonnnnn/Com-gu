@@ -160,6 +160,12 @@ public static class ComGu5ProofNative
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool ReleaseMutex(IntPtr hMutex);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr GetThreadDesktop(uint dwThreadId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
+
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
@@ -379,6 +385,37 @@ public static class ComGu5ProofNative
             return builder.ToString();
         }
         finally { CloseHandle(process); }
+    }
+
+    public static string GetCurrentDesktopName()
+    {
+        IntPtr desktop = GetThreadDesktop(GetCurrentThreadId());
+        if (desktop == IntPtr.Zero) return "";
+        StringBuilder builder = new StringBuilder(256);
+        int needed;
+        if (!GetUserObjectInformationW(desktop, 2, builder, builder.Capacity * 2, out needed)) return "";
+        return builder.ToString();
+    }
+
+    public static string GetProcessDesktopName(int pid)
+    {
+        try
+        {
+            using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(pid))
+            {
+                foreach (System.Diagnostics.ProcessThread thread in process.Threads)
+                {
+                    IntPtr desktop = GetThreadDesktop((uint)thread.Id);
+                    if (desktop == IntPtr.Zero) continue;
+                    StringBuilder builder = new StringBuilder(256);
+                    int needed;
+                    if (GetUserObjectInformationW(desktop, 2, builder, builder.Capacity * 2, out needed))
+                        return builder.ToString();
+                }
+            }
+        }
+        catch { }
+        return "";
     }
 
     public static string MutexState(string name)
@@ -1047,6 +1084,13 @@ function Invoke-Proof {
                         $states += ($state + ':' + $reason)
                     }
                     $clientThreads = ($states -join ',')
+                    $script:Facts.msi_client_desktop = [ComGu5ProofNative]::GetProcessDesktopName($installPid)
+                    $script:Facts.script_desktop = [ComGu5ProofNative]::GetCurrentDesktopName()
+                    try {
+                        $names = @($client.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
+                        $script:Facts.msi_client_msi_dll = ($names -contains 'msi.dll')
+                        $script:Facts.msi_client_rpcrt = ($names -contains 'rpcrt4.dll')
+                    } catch { }
                 }
             } catch { }
             try {
@@ -1054,6 +1098,18 @@ function Invoke-Proof {
                 $sessions = @()
                 foreach ($proc in $procs) { $sessions += [string][ComGu5ProofNative]::GetProcessSession($proc.Id) }
                 $clientProcs = ('count=' + $procs.Count + ';sessions=' + ($sessions -join ','))
+                $clientInfo = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId=' + $installPid) -ErrorAction SilentlyContinue
+                if ($null -ne $clientInfo -and $clientInfo.CommandLine) {
+                    $script:Facts.msi_client_cmd = (Get-SafeText $clientInfo.CommandLine $script:Password)
+                }
+                foreach ($proc in $procs) {
+                    if ([ComGu5ProofNative]::GetProcessSession($proc.Id) -eq 0) {
+                        $svcInfo = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId=' + $proc.Id) -ErrorAction SilentlyContinue
+                        if ($null -ne $svcInfo -and $svcInfo.CommandLine) {
+                            $script:Facts.msi_service_cmd = (Get-SafeText $svcInfo.CommandLine $script:Password)
+                        }
+                    }
+                }
             } catch { }
             try {
                 if (@(Get-Process -Name consent -ErrorAction SilentlyContinue).Count -gt 0) { $consentSeen = $true }
