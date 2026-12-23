@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use x11rb::connection::Connection;
+use x11rb::cookie::VoidCookie;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ButtonPressEvent, ButtonReleaseEvent, ChangeWindowAttributesAux,
@@ -1313,14 +1314,14 @@ struct SyntheticPoint {
     event_y: i32,
 }
 
-fn send_button_event(
-    x11: &X11,
+fn send_button_event<'a>(
+    x11: &'a X11,
     window: Window,
     button: Button,
     press: bool,
     point: SyntheticPoint,
     state: KeyButMask,
-) -> XResult<()> {
+) -> XResult<VoidCookie<'a, RustConnection>> {
     let detail = u32::from(button_code(button));
     if press {
         let event = ButtonPressEvent {
@@ -1341,7 +1342,7 @@ fn send_button_event(
         xerr(
             x11.conn
                 .send_event(true, window, EventMask::BUTTON_PRESS, event),
-        )?;
+        )
     } else {
         let event = ButtonReleaseEvent {
             response_type: x11rb::protocol::xproto::BUTTON_RELEASE_EVENT,
@@ -1361,9 +1362,8 @@ fn send_button_event(
         xerr(
             x11.conn
                 .send_event(true, window, EventMask::BUTTON_RELEASE, event),
-        )?;
+        )
     }
-    Ok(())
 }
 
 fn send_motion_event(
@@ -1427,31 +1427,40 @@ fn click_background(
     };
     let mut sent_any = false;
     for index in 0..request.count {
-        let result = (|| -> XResult<()> {
-            send_button_event(
+        let result = (|| -> Result<(), String> {
+            let press = send_button_event(
                 x11,
                 target,
                 request.button,
                 true,
                 point,
                 KeyButMask::default(),
-            )?;
-            send_button_event(
+            )
+            .map_err(|_| "the background click could not be posted".to_string())?;
+            let release = send_button_event(
                 x11,
                 target,
                 request.button,
                 false,
                 point,
                 button_mask(request.button),
-            )?;
-            x11.flush()?;
+            )
+            .map_err(|_| "the background click could not be posted".to_string())?;
+            x11.flush()
+                .map_err(|_| "the background click could not be posted".to_string())?;
+            press
+                .check()
+                .map_err(|error| format!("the X server rejected the background click: {error}"))?;
+            release
+                .check()
+                .map_err(|error| format!("the X server rejected the background click: {error}"))?;
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(message) = result {
             return Err(if sent_any {
-                applied_error("CLICK_FAILED", "the background click could not be posted")
+                DriverError::applied("CLICK_FAILED", message)
             } else {
-                rejected("CLICK_FAILED", "the background click could not be posted")
+                DriverError::rejected("CLICK_FAILED", message)
             });
         }
         sent_any = true;
@@ -1464,6 +1473,22 @@ fn click_background(
         "route": "send_event",
         "button": request.button.name(),
         "count": request.count,
+        "sent": {
+            "destination": target,
+            "event_mask": u32::from(EventMask::BUTTON_PRESS),
+            "release_event_mask": u32::from(EventMask::BUTTON_RELEASE),
+            "event_window": target,
+            "root": x11.root,
+            "same_screen": true,
+            "event_x": i32::from(root_coord(event_x)),
+            "event_y": i32::from(root_coord(event_y)),
+            "root_x": i32::from(root_coord(point.root_x)),
+            "root_y": i32::from(root_coord(point.root_y)),
+            "state": 0,
+            "release_state": u16::from(button_mask(request.button)),
+            "detail": button_code(request.button),
+            "time": 0,
+        },
     }))
 }
 

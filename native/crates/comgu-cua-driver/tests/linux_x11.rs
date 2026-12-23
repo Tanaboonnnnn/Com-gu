@@ -728,6 +728,19 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
             .count()
             >= 1
     });
+    if !events
+        .iter()
+        .any(|event| matches!(event, Event::ButtonPress(_)))
+    {
+        let attributes = test_window
+            .conn
+            .get_window_attributes(test_window.window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        eprintln!("background click response: {background}");
+        eprintln!("test window attributes: {attributes:?}");
+        eprintln!("events observed: {events:?}");
+    }
     let press = events
         .iter()
         .find_map(|event| match event {
