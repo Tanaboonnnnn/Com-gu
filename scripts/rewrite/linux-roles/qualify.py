@@ -70,7 +70,6 @@ def inspect_elf(path, scratch):
     need(
         stat.S_ISREG(st.st_mode)
         and st.st_uid == os.geteuid()
-        and st.st_nlink == 1
         and 0 < st.st_size <= MAX_ELF,
         "ELF_SHAPE",
     )
