@@ -40,7 +40,9 @@ impl<'lease> LocalCoreConnectorOwner<'lease> {
         reply: JobReply<Result<(), PrepareLocalMcpError>>,
     ) {
         let lease = self.lease;
-        let result = self.records.prepare_once(|| lease.prepare_local_core_mcp(permit));
+        let result = self
+            .records
+            .prepare_once(|| lease.prepare_local_core_mcp(permit));
         reply.finish(result);
     }
 
