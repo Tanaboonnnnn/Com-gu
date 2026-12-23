@@ -241,6 +241,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-bench"
+version = "0.1.0"
+dependencies = [
+ "comgu-core-backend",
+ "comgu-files",
+ "comgu-jobs",
+ "comgu-local-control",
+ "comgu-mcp-server",
+ "serde_json",
+]
+
+[[package]]
 name = "comgu-cli"
 version = "5.0.0-dev.0"
 dependencies = [
