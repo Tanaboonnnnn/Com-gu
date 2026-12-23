@@ -609,6 +609,17 @@ public static class ComGu5ProofNative
 }
 '@
 
+function Get-SafeText {
+    param([string]$Text, [string]$Secret)
+    if ($null -eq $Text) { return '' }
+    $value = $Text
+    if ($Secret) { $value = $value.Replace($Secret, '<redacted>') }
+    $value = $value -replace '[A-Za-z]:\\[^\s"'']+', '<path>'
+    $value = ($value -replace '\s+', ' ').Trim()
+    if ($value.Length -gt 160) { $value = $value.Substring(0, 160) }
+    return $value
+}
+
 function Get-FactString {
     $parts = @()
     foreach ($key in $script:Facts.Keys) {
@@ -771,8 +782,24 @@ function Invoke-Proof {
     $chars.Add('7')
     $script:Password = -join $chars
     $net = Join-Path $env:SystemRoot 'System32\net.exe'
-    & $net user $script:UserName $script:Password /add /passwordchg:no /passwordreq:yes /active:yes 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $userOutput = (& $net user $script:UserName $script:Password /add /passwordchg:no /passwordreq:yes /active:yes 2>&1) -join ' '
+    $userExit = $LASTEXITCODE
+    if ($userExit -ne 0) {
+        $script:Facts.standard_user_exit = $userExit
+        $script:Facts.standard_user_output = (Get-SafeText $userOutput $script:Password)
+        $localUser = Get-Command New-LocalUser -ErrorAction SilentlyContinue
+        if ($null -ne $localUser) {
+            try {
+                $secure = ConvertTo-SecureString $script:Password -AsPlainText -Force
+                $null = New-LocalUser -Name $script:UserName -Password $secure -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop
+                $userExit = 0
+                $script:Facts.standard_user_method = 'New-LocalUser'
+            } catch {
+                $script:Facts.local_user_error = (Get-SafeText $_.Exception.Message $script:Password)
+            }
+        }
+    }
+    if ($userExit -ne 0) {
         Set-Outcome 'NOT_RUN' 'standard_user_create_failed' 0
         return
     }
