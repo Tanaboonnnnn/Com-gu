@@ -403,6 +403,60 @@ def stock_uris(env, manifest):
     return tuple(rows)
 
 
+def layout_receipt(admitted, extra, manifest_digest, payload_set, layout_view, tar_bytes, headers, projected):
+    archives = [{
+        "package": archive.choice.name,
+        "version": archive.choice.version,
+        "architecture": archive.choice.architecture,
+        "component": archive.choice.component,
+        "cache_name": archive.cache_name,
+        "size": archive.size,
+        "sha256": archive.sha256,
+        "location": "archives",
+    } for archive in admitted.archives]
+    if extra is not None:
+        archives.append({
+            "package": extra.choice.name,
+            "version": extra.choice.version,
+            "architecture": extra.choice.architecture,
+            "component": extra.choice.component,
+            "cache_name": extra.cache_name,
+            "size": extra.size,
+            "sha256": extra.sha256,
+            "location": "alias-witness",
+        })
+    return {
+        "schema": "comgu-noble-layout-receipt-v1",
+        "layout_sha256": layout_view,
+        "raw_tar_bytes": tar_bytes,
+        "header_blocks": headers,
+        "projected": projected,
+        "primary_packages": len(admitted.archives),
+        "supplemental_root_packages": int(extra is not None),
+        "payload_set_sha256": payload_set,
+        "manifest_sha256": manifest_digest,
+        "archives": archives,
+    }
+
+
+def write_layout_receipt(scratch, payload):
+    path = scratch / "comgu-noble-layout-receipt.json"
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    need(len(data) <= 512 * 1024, "LAYOUT_RECEIPT_SIZE")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1,
+             "LAYOUT_RECEIPT_SHAPE")
+        total = 0
+        while total < len(data):
+            total += os.write(fd, data[total:])
+        need(os.fstat(fd).st_size == len(data), "LAYOUT_RECEIPT_BYTES")
+    finally:
+        os.close(fd)
+    return path
+
+
 def main():
     flags = sys.argv[1:]
     need(flags in ([], ["--acquire-only"], ["--layout-only"]), "PRIVATE_CLOSURE_MODE")
@@ -469,10 +523,15 @@ def main():
             except (layout.Refused, acquisition.Refused) as error:
                 raise Refused(str(error)) from None
             need(freeze(root) == receipt, "LAYOUT_METADATA_DRIFT")
+            receipt_path = write_layout_receipt(scratch, layout_receipt(
+                admitted, extra, digest, payload_set, view, tar_bytes, headers, projected))
             print(f"NOBLE_BASE_LAYOUT_VERIFIED scope=canonical-build-input-projection primary_packages=425 "
                   f"supplemental_root_packages={int(extra is not None)} raw_tar_bytes={tar_bytes} "
                   f"header_blocks={headers} projected={projected} layout_sha256={view} "
                   "materialize=NOT_RUN link=NOT_RUN deploy=NOT_RUN", flush=True)
+            print(f"NOBLE_BASE_LAYOUT_RECEIPT name={receipt_path.name} "
+                  f"bytes={receipt_path.stat().st_size} "
+                  f"sha256={stamp(receipt_path, 512 * 1024)[0]}", flush=True)
 
 
 try:

@@ -1,0 +1,22 @@
+[package]
+name = "comgu-linux-core-entry"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[[bin]]
+name = "comgu5-core"
+path = "src/main.rs"
+
+[dependencies]
+comgu-linux-location = { path = "../comgu-linux-location" }
+comgu-local-control = { path = "../comgu-local-control" }
+comgu-profile = { path = "../comgu-profile" }
+comgu-runtime-owner = { path = "../comgu-runtime-owner" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

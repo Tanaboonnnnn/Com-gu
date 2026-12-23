@@ -126,6 +126,11 @@ on:
         required: false
         default: false
         type: boolean
+      v5_ubuntu_home_private_build_only:
+        description: Under private layout mode, materialize the verified sysroot and build/qualify the real Linux Desktop and Core roles
+        required: false
+        default: false
+        type: boolean
       v5_ubuntu_home_reviewed_sha:
         description: Exact reviewed development revision for Linux Home link only
         required: false
@@ -822,7 +827,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: ${{ inputs.v5_ubuntu_home_private_layout_only && 'Linux x64 private Noble build-input layout only' || inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 signed Noble base packages (acquisition only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
+    name: ${{ inputs.v5_ubuntu_home_private_build_only && 'Linux x64 private Noble Desktop/Core build and role qualification' || inputs.v5_ubuntu_home_private_layout_only && 'Linux x64 private Noble build-input layout only' || inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 signed Noble base packages (acquisition only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
     if: >-
       ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -834,6 +839,7 @@ jobs:
           (!inputs.v5_ubuntu_home_private_closure_only || (inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only)) &&
           (!inputs.v5_ubuntu_home_private_acquire_only || inputs.v5_ubuntu_home_private_closure_only) &&
           (!inputs.v5_ubuntu_home_private_layout_only || inputs.v5_ubuntu_home_private_acquire_only) &&
+          (!inputs.v5_ubuntu_home_private_build_only || inputs.v5_ubuntu_home_private_layout_only) &&
           inputs.v5_ubuntu_home_reviewed_sha == github.sha &&
           !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
           !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
@@ -1682,11 +1688,15 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
           a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          378c2cf94e58d9443d2e2a29b2715b53704a1d69cebb3e4e90541872a9aa43a1  apps/desktop-linux-home/sysroot_closure.py
+          360adea99c5d8c3ebd8ac314b321b367756bfdd27b41a96c55614f5be9a2bbb9  apps/desktop-linux-home/sysroot_closure.py
           1d01589aad64cd98c0bc3bdc7fa7d5c612fd87f0858aa0ea559f196621df28a4  apps/desktop-linux-home/sysroot_acquisition.py
           ee893bee77ddc7eb3f985bd53f2cdd4cb2f886f52c7b5ac6d1dce179b689e7c1  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
           c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd  apps/desktop-linux-home/sysroot_layout.py
           2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
+          da470e51bf20fd6ff5ca092935935aca27413adc32ce6b6b9778d40c5e080863  apps/desktop-linux-home/sysroot_materialize.py
+          0b069cf18e0f0b405de2d14be48cb1b459d319183431a4535c57b47ae7ecc9d5  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          a473dccff67b82f74b5598741be15a42c3d8ebbac118737c747203551eaff704  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
@@ -1709,6 +1719,102 @@ jobs:
               RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
               /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
           fi
+      - name: Build and qualify the real Linux Desktop and Core roles against the verified private sysroot
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only && inputs.v5_ubuntu_home_private_build_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
+          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
+          test "$(/usr/bin/id -u)" -ne 0
+          test "$HOME" = /home/runner && test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -d "$RUNNER_TEMP" && test -O "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test "$(/usr/bin/realpath -e -- "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test "$((8#$(/usr/bin/stat -c '%a' -- "$RUNNER_TEMP") & 8#022))" -eq 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
+          da470e51bf20fd6ff5ca092935935aca27413adc32ce6b6b9778d40c5e080863  apps/desktop-linux-home/sysroot_materialize.py
+          0b069cf18e0f0b405de2d14be48cb1b459d319183431a4535c57b47ae7ecc9d5  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          a473dccff67b82f74b5598741be15a42c3d8ebbac118737c747203551eaff704  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          d9d53dee574b3999b018b90b7301eab6468b1297c711b10b03c71ca4277eed32  apps/desktop-linux-v5/Cargo.toml
+          b55037b2413f090e3f2b15bf74f513a2b5724a6696462ed0b40a8ec5b142de05  apps/desktop-linux-v5/Cargo.lock
+          e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
+          94718184a31c887a034a5feb5e612477243d7c8bb1651a71893b8b16e8d70b05  apps/desktop-linux-v5/tauri.conf.json
+          b12c600d5c2c517979d04d19e626518097aee7993e52a51898a5d2f66771af57  apps/desktop-linux-v5/src/main.rs
+          ebe59c9223ba4f5402bbce2400aa22488ac333d41ad4ab126ac1ae5b43fa2340  apps/desktop-linux-v5/src/status.rs
+          bb318bfbeedba50ced229b9894edf4067cfceb37592c23bd688a3e984faef831  apps/desktop-linux-v5/assets/index.html
+          3d9028032e20336dc770c14e2f50010efd5fe7dfa5766c9db2af516a17995e7c  apps/desktop-linux-v5/tests/test_source.py
+          edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
+          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
+          3e4ad33ecd2afc887af4507eb2027f5b1a9a7381ffdb5905dffa5a077de333fa  native/crates/comgu-linux-core-entry/Cargo.toml
+          d8e6a5a7ace95025e4659f9f7d83904b787aff1c0df9712d4fc6b7343ee257b8  native/crates/comgu-linux-core-entry/src/main.rs
+          996f3fb8f88e2873171c9fd579c818203b25d2fa783e877944afa57720103e75  native/Cargo.toml
+          c47bd0378eb1263b517b8f581fa4004cc97f925c28a440c496c126a8439a62c6  native/Cargo.lock
+          4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
+          cb76c46a8415d8d980886354d8a7c7a3af410d99f8dfe2b975282b7cf9878cc9  native/crates/comgu-local-control/src/status_client/reply.rs
+          4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
+          f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
+          ROLE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/test_qualify.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-v5/tests/test_source.py
+          /usr/bin/timeout --kill-after=5s 600s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_materialize.py \
+            --root "$RUNNER_TEMP/comgu-noble-private-closure" \
+            --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --receipt "$RUNNER_TEMP/comgu-noble-layout-receipt.json"
+          tool=/home/runner/.cargo/bin/rustup
+          test -x "$tool" && test ! -L "$tool"
+          rusthome="$RUNNER_TEMP/comgu-linux-roles-rustup"
+          test ! -e "$rusthome" && test ! -L "$rusthome"
+          /usr/bin/install -d -m 0700 -- "$rusthome"
+          /usr/bin/timeout --kill-after=10s 8m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            HOME="$rusthome" RUSTUP_HOME="$rusthome" RUSTUP_DIST_SERVER=https://static.rust-lang.org \
+            "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
+          rustbin="$rusthome/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin"
+          test "$("$rustbin/rustc" --version | cut -d' ' -f2)" = 1.100.1
+          "$rustbin/cargo" --version | grep -Eq '^cargo 1\.100\.1 '
+          scratch="$RUNNER_TEMP/comgu-linux-roles-build"
+          test ! -e "$scratch" && test ! -L "$scratch"
+          /usr/bin/install -d -m 0700 -- "$scratch"
+          buildenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                    CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                    LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
+          "${buildenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path native/Cargo.toml
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path native/Cargo.toml -p comgu-linux-core-entry --bin comgu5-core
+          sysroot="$RUNNER_TEMP/comgu-noble-sysroot"
+          desktopenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                      CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                      LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+                      PKG_CONFIG_SYSROOT_DIR="$sysroot"
+                      PKG_CONFIG_LIBDIR="$sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:$sysroot/usr/share/pkgconfig:$sysroot/usr/lib/pkgconfig"
+                      PKG_CONFIG_PATH=""
+                      RUSTFLAGS="-C link-arg=-Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu"
+                      CFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      CXXFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      LDFLAGS="-L$sysroot/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu")
+          "${desktopenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path apps/desktop-linux-v5/Cargo.toml
+          "${desktopenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
+          "${desktopenv[@]}" "$rustbin/cargo" test --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml
+          /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
+            --desktop "$scratch/target/release/comgu5-desktop" \
+            --core "$scratch/target/release/comgu5-core" \
+            --sysroot "$sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --scratch "$RUNNER_TEMP/comgu-linux-roles-qualify"
       - name: Provision only reviewed signed Ubuntu development dependencies
         if: ${{ !inputs.v5_ubuntu_home_binding_only }}
         shell: bash
