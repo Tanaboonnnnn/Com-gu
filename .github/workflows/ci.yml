@@ -133,7 +133,7 @@ on:
         type: string
 
       v5_windows_core_link_reviewed_sha:
-        description: 'Optional Windows x64: bare SHA Core link; home:SHA Desktop link; product-msi:SHA static pair/package prototype'
+        description: 'Optional Windows x64: bare SHA Core link; home:SHA Desktop link; product-msi:SHA static pair/package prototype and ordinary-user Setup proof'
         required: false
         default: ''
         type: string
@@ -2240,7 +2240,7 @@ jobs:
           printf 'NATIVE_HOME_LINK_ONLY source=%s staged=%s elf_bytes=%s elf_sha256=%s\n' "$GITHUB_SHA" "$expected" "$bytes" "$(sha256sum "$elf" | cut -d' ' -f1)"
 
   v5-windows-core-link-only:
-    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 same-job product MSI static prototype only' || 'Windows x64 dedicated Core link and static manifest only' }}
+    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 same-job product MSI static prototype and ordinary-user Setup proof' || 'Windows x64 dedicated Core link and static manifest only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -2328,6 +2328,22 @@ jobs:
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
               (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5ab8a4fcb07192baa168c483c1d5e1f3c2a23bb303b2f197ed959cd3a11f2279') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
+          }
+          & $path
+          exit $LASTEXITCODE
+
+      - name: Ordinary-user fresh Setup and Core/Home startup proof (same-job MSI)
+        if: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_PRODUCT_MSI_SELECTOR: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9bda832b1e8b88e15ee91c8ddd542cf47e3819cbd7b0aa4fca5bc4f2a2851f80') {
+            throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path
           exit $LASTEXITCODE
