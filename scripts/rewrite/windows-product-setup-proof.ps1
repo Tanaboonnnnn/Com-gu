@@ -975,6 +975,29 @@ function Invoke-Proof {
         return
     }
 
+    $script:Phase = 'profile_handler'
+    $handlerClsid = 'D63AA156-D534-4BAC-9BF1-55359CF5EC30'
+    $profileRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileNotification'
+    $removedHandlers = 0
+    try {
+        $handlerKeys = @(Get-ChildItem -LiteralPath $profileRoot -ErrorAction Stop)
+        foreach ($key in $handlerKeys) {
+            $match = $key.PSChildName -like ('*' + $handlerClsid + '*')
+            if (-not $match) {
+                foreach ($name in $key.GetValueNames()) {
+                    if ("$($key.GetValue($name))" -like ('*' + $handlerClsid + '*')) { $match = $true; break }
+                }
+            }
+            if ($match) {
+                Remove-Item -LiteralPath $key.PSPath -Recurse -Force -ErrorAction Stop
+                $removedHandlers++
+            }
+        }
+        $script:Facts.sync_center_handler = if ($removedHandlers -gt 0) { 'removed' } else { 'absent' }
+    } catch {
+        $script:Facts.sync_center_handler = 'failed'
+    }
+
     $script:Phase = 'standard_user'
     $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
     $symbols = '-_.'
