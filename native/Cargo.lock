@@ -49,6 +49,13 @@ name = "comgu-cua-driver-lifecycle"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-files"
+version = "0.1.0"
+dependencies = [
+ "comgu-approved-read",
+]
+
+[[package]]
 name = "comgu-gemini-receipt-rules"
 version = "0.1.0"
 
