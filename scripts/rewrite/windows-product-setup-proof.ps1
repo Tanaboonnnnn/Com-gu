@@ -1112,8 +1112,28 @@ function Invoke-Proof {
     } catch { }
     $cscript = Join-Path $env:SystemRoot 'System32\cscript.exe'
     $comProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $comProbePid = $comProbe.dwProcessId
     $script:Facts.com_probe_exit = [ComGu5ProofNative]::WaitProcess($comProbe.hProcess, 15000)
-    if ($script:Facts.com_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe.hProcess, 1) }
+    if ($script:Facts.com_probe_exit -eq -1) {
+        try {
+            $cp = Get-Process -Id $comProbePid -ErrorAction SilentlyContinue
+            if ($null -ne $cp) {
+                $cpStates = @()
+                foreach ($t in $cp.Threads) {
+                    $state = [string]$t.ThreadState
+                    $reason = ''
+                    if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                    $cpStates += ($state + ':' + $reason)
+                }
+                $script:Facts.com_probe_threads = (Get-SafeText ($cpStates -join ',') $script:Password)
+                $cpNames = @($cp.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
+                $cpModText = ($cpNames -join ',')
+                if ($cpModText.Length -gt 240) { $cpModText = $cpModText.Substring(0, 240) }
+                $script:Facts.com_probe_modules = $cpModText
+            }
+        } catch { }
+        [void][ComGu5ProofNative]::TerminateProcess($comProbe.hProcess, 1)
+    }
     [void][ComGu5ProofNative]::CloseHandle($comProbe.hProcess)
     try {
         $comProbe2 = [ComGu5ProofNative]::StartProcessEx($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'), 0)
@@ -1244,6 +1264,9 @@ class ComInitProbe {
                         $script:Facts.msi_client_rpcrt = ($names -contains 'rpcrt4.dll')
                         $script:Facts.msi_client_ole32 = ($names -contains 'ole32.dll')
                         $script:Facts.msi_client_combase = ($names -contains 'combase.dll')
+                        $modText = ($names -join ',')
+                        if ($modText.Length -gt 240) { $modText = $modText.Substring(0, 240) }
+                        $script:Facts.msi_client_module_names = $modText
                     } catch { }
                 }
             } catch { }
@@ -1271,8 +1294,10 @@ class ComInitProbe {
             try {
                 $rpcSvc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue
                 $dcomSvc = Get-Service -Name DcomLaunch -ErrorAction SilentlyContinue
+                $eptSvc = Get-Service -Name RpcEptMapper -ErrorAction SilentlyContinue
                 $script:Facts.rpcss_status = if ($null -ne $rpcSvc) { [string]$rpcSvc.Status } else { 'absent' }
                 $script:Facts.dcomlaunch_status = if ($null -ne $dcomSvc) { [string]$dcomSvc.Status } else { 'absent' }
+                $script:Facts.rpceptmapper_status = if ($null -ne $eptSvc) { [string]$eptSvc.Status } else { 'absent' }
                 $rpcInfo = Get-CimInstance -ClassName Win32_Service -Filter "Name='RpcSs'" -ErrorAction SilentlyContinue
                 if ($null -ne $rpcInfo -and $rpcInfo.ProcessId -gt 0) {
                     $rpcProc = Get-Process -Id $rpcInfo.ProcessId -ErrorAction SilentlyContinue
