@@ -1011,15 +1011,20 @@ function Invoke-Proof {
     $script:Facts.msiexec_token_users = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-32-545')
     $installExit = -1
     $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    $startedAt = [DateTime]::UtcNow
     $seenServices = New-Object System.Collections.Generic.List[string]
     $seenWindows = ''
     $seenMutex = New-Object System.Collections.Generic.List[string]
     $logSeen = $false
+    $clientThreads = ''
+    $clientProcs = ''
+    $consentSeen = $false
     while ([DateTime]::UtcNow -lt $deadline) {
         if (-not [ComGu5ProofNative]::IsProcessAlive($installPid)) {
             $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 0)
             break
         }
+        $elapsed = ([DateTime]::UtcNow - $startedAt).TotalSeconds
         $svc = Get-Service -Name msiserver -ErrorAction SilentlyContinue
         if ($null -ne $svc) {
             $state = [string]$svc.Status
@@ -1030,6 +1035,30 @@ function Invoke-Proof {
         if (-not $logSeen -and (Test-Path -LiteralPath $msiLog -PathType Leaf)) { $logSeen = $true }
         $win = [ComGu5ProofNative]::DescribeProcessWindows($installPid)
         if ($win -and $win -cne $seenWindows) { $seenWindows = $win }
+        if ($elapsed -ge 4 -and -not $clientThreads) {
+            try {
+                $client = Get-Process -Id $installPid -ErrorAction SilentlyContinue
+                if ($null -ne $client) {
+                    $states = @()
+                    foreach ($t in $client.Threads) {
+                        $state = [string]$t.ThreadState
+                        $reason = ''
+                        if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                        $states += ($state + ':' + $reason)
+                    }
+                    $clientThreads = ($states -join ',')
+                }
+            } catch { }
+            try {
+                $procs = @(Get-Process -Name msiexec -ErrorAction SilentlyContinue)
+                $sessions = @()
+                foreach ($proc in $procs) { $sessions += [string][ComGu5ProofNative]::GetProcessSession($proc.Id) }
+                $clientProcs = ('count=' + $procs.Count + ';sessions=' + ($sessions -join ','))
+            } catch { }
+            try {
+                if (@(Get-Process -Name consent -ErrorAction SilentlyContinue).Count -gt 0) { $consentSeen = $true }
+            } catch { }
+        }
         Start-Sleep -Milliseconds 1000
     }
     $timedOut = ($installExit -eq -1)
@@ -1041,6 +1070,9 @@ function Invoke-Proof {
     if ($seenServices.Count -gt 0) { $script:Facts.msiserver_seen = ($seenServices -join '>') }
     if ($seenMutex.Count -gt 0) { $script:Facts.msi_mutex_seen = ($seenMutex -join '>') }
     if ($seenWindows) { $script:Facts.msi_windows = (Get-SafeText $seenWindows $script:Password) }
+    if ($clientThreads) { $script:Facts.msi_client_threads = (Get-SafeText $clientThreads $script:Password) }
+    if ($clientProcs) { $script:Facts.msi_procs_during = $clientProcs }
+    if ($consentSeen) { $script:Facts.msi_consent_seen = $true }
     $script:Facts.msi_log_seen = $logSeen
     if ($installExit -ne 0) {
         $script:Facts.msi_timeout = $timedOut
