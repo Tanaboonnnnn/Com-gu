@@ -154,6 +154,12 @@ public static class ComGu5ProofNative
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool GetUserProfileDirectoryW(IntPtr hToken, StringBuilder lpProfileDir, ref uint lpcchSize);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr OpenMutexW(uint dwDesiredAccess, bool bInheritHandle, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool ReleaseMutex(IntPtr hMutex);
+
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
@@ -373,6 +379,27 @@ public static class ComGu5ProofNative
             return builder.ToString();
         }
         finally { CloseHandle(process); }
+    }
+
+    public static string MutexState(string name)
+    {
+        IntPtr handle = OpenMutexW(SYNCHRONIZE, false, name);
+        if (handle == IntPtr.Zero)
+        {
+            int error = Marshal.GetLastWin32Error();
+            return error == 2 ? "absent" : "error" + error;
+        }
+        try
+        {
+            uint wait = WaitForSingleObject(handle, 0);
+            if (wait == WAIT_OBJECT_0)
+            {
+                ReleaseMutex(handle);
+                return "free";
+            }
+            return wait == WAIT_TIMEOUT ? "held" : "unknown";
+        }
+        finally { CloseHandle(handle); }
     }
 
     public static string GetProcessProfileDirectory(int pid)
@@ -977,6 +1004,7 @@ function Invoke-Proof {
     } else {
         $script:Facts.msiserver_state = 'absent'
     }
+    $script:Facts.msi_mutex_before = [ComGu5ProofNative]::MutexState('Global\_MSIExecute')
     $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
     $installPid = $install.dwProcessId
     $script:Facts.msiexec_token_interactive = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-4')
@@ -985,6 +1013,7 @@ function Invoke-Proof {
     $deadline = [DateTime]::UtcNow.AddSeconds(120)
     $seenServices = New-Object System.Collections.Generic.List[string]
     $seenWindows = ''
+    $seenMutex = New-Object System.Collections.Generic.List[string]
     $logSeen = $false
     while ([DateTime]::UtcNow -lt $deadline) {
         if (-not [ComGu5ProofNative]::IsProcessAlive($installPid)) {
@@ -996,6 +1025,8 @@ function Invoke-Proof {
             $state = [string]$svc.Status
             if ($seenServices.Count -eq 0 -or $seenServices[$seenServices.Count - 1] -cne $state) { $seenServices.Add($state) }
         }
+        $mutex = [ComGu5ProofNative]::MutexState('Global\_MSIExecute')
+        if ($seenMutex.Count -eq 0 -or $seenMutex[$seenMutex.Count - 1] -cne $mutex) { $seenMutex.Add($mutex) }
         if (-not $logSeen -and (Test-Path -LiteralPath $msiLog -PathType Leaf)) { $logSeen = $true }
         $win = [ComGu5ProofNative]::DescribeProcessWindows($installPid)
         if ($win -and $win -cne $seenWindows) { $seenWindows = $win }
@@ -1008,10 +1039,68 @@ function Invoke-Proof {
     [void][ComGu5ProofNative]::CloseHandle($install.hProcess)
     $script:Facts.msi_exit = $installExit
     if ($seenServices.Count -gt 0) { $script:Facts.msiserver_seen = ($seenServices -join '>') }
+    if ($seenMutex.Count -gt 0) { $script:Facts.msi_mutex_seen = ($seenMutex -join '>') }
     if ($seenWindows) { $script:Facts.msi_windows = (Get-SafeText $seenWindows $script:Password) }
     $script:Facts.msi_log_seen = $logSeen
     if ($installExit -ne 0) {
         $script:Facts.msi_timeout = $timedOut
+        try {
+            $procs = @(Get-Process -Name msiexec -ErrorAction SilentlyContinue)
+            $sessions = @()
+            $svcCpu = 0.0
+            $svcThreads = ''
+            $clientThreads = ''
+            foreach ($proc in $procs) {
+                $procSession = [ComGu5ProofNative]::GetProcessSession($proc.Id)
+                $sessions += [string]$procSession
+                $states = @()
+                foreach ($t in $proc.Threads) {
+                    $state = [string]$t.ThreadState
+                    $reason = ''
+                    if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                    $states += ($state + ':' + $reason)
+                }
+                $summary = ($states -join ',')
+                if ($summary.Length -gt 120) { $summary = $summary.Substring(0, 120) }
+                if ($procSession -eq 0) {
+                    $svcCpu = [math]::Round($proc.CPU, 2)
+                    $svcThreads = $summary
+                    $svcWin = [ComGu5ProofNative]::DescribeProcessWindows($proc.Id)
+                    if ($svcWin) { $script:Facts.msi_service_windows = (Get-SafeText $svcWin $script:Password) }
+                } elseif ($proc.Id -eq $installPid) {
+                    $clientThreads = $summary
+                }
+            }
+            $script:Facts.msiexec_procs = ('count=' + $procs.Count + ';sessions=' + ($sessions -join ',') + ';svc_cpu=' + $svcCpu)
+            if ($clientThreads) { $script:Facts.msi_client_threads = (Get-SafeText $clientThreads $script:Password) }
+            if ($svcThreads) { $script:Facts.msi_service_threads = (Get-SafeText $svcThreads $script:Password) }
+        } catch {
+            $script:Facts.msiexec_procs = 'unknown'
+        }
+        try {
+            $since = (Get-Date).AddMinutes(-5)
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 60 -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProviderName -match 'MsiInstaller|Application Error|Windows Error Reporting' } | Select-Object -First 3)
+            $texts = @()
+            foreach ($ev in $events) {
+                $msg = [string]$ev.Message
+                if ($msg.Length -gt 100) { $msg = $msg.Substring(0, 100) }
+                $texts += ($ev.ProviderName + ':' + $msg)
+            }
+            if ($texts.Count -gt 0) { $script:Facts.msi_events = (Get-SafeText ($texts -join ' | ') $script:Password) }
+        } catch { }
+        try {
+            $since = (Get-Date).AddMinutes(-5)
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $since } -MaxEvents 30 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Message -match 'msiserver' } | Select-Object -First 3)
+            $texts = @()
+            foreach ($ev in $events) {
+                $msg = [string]$ev.Message
+                if ($msg.Length -gt 100) { $msg = $msg.Substring(0, 100) }
+                $texts += $msg
+            }
+            if ($texts.Count -gt 0) { $script:Facts.scm_events = (Get-SafeText ($texts -join ' | ') $script:Password) }
+        } catch { }
         if (Test-Path -LiteralPath $msiLog -PathType Leaf) {
             try {
                 $logItem = Get-Item -LiteralPath $msiLog -Force
