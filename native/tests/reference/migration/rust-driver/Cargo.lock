@@ -46,9 +46,11 @@ dependencies = [
 name = "comgu-local-control"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "subtle",
+ "tokio",
 ]
 
 [[package]]
