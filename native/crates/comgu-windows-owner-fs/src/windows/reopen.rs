@@ -1,18 +1,21 @@
 //! Open an established internal v5 namespace without create or recovery.
 
 mod restart_state;
-pub(super) use restart_state::InstalledFreshOrigin;
 pub use restart_state::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, ConnectorSaveNotice,
+    LocalWorkspaceIntent, LocalWorkspacePreviewOffer, LocalWorkspaceResult, PrepareCoreMcpNotice,
+    VerifyCoreMcpNotice,
 };
 pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
+    run_own_local_core_with_preview,
 };
 pub use restart_state::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
+pub(super) use restart_state::{InstalledFreshOrigin, WorkspacePaintAuthority, WorkspaceReadBinding};
 
 use super::{
     AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,
@@ -228,12 +231,7 @@ fn lock_existing_profile(
         Err(TryLockError::WouldBlock) => return Err(ReopenInternalError::Busy),
         Err(TryLockError::Error(_)) => return Err(ReopenInternalError::Unavailable),
     }
-    let guard = HeldProductProfile {
-        core_mcp_activation: None,
-        lock: Some(lock),
-        directory,
-        parent,
-    };
+    let guard = HeldProductProfile::new(lock, directory, parent);
     let lock = guard
         .lock
         .as_ref()

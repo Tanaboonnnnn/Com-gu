@@ -9,15 +9,16 @@ fn main() -> ExitCode {
     };
     use comgu_runtime_owner::{LeaseState, MailboxCapacity, StatusHost, StorageState};
     use comgu_windows_owner_fs::{
-        ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, PrepareCoreMcpNotice,
-        VerifyCoreMcpNotice, run_own_local_core_with_home,
+        ConnectorSaveNotice, HomeCoreObservation, LocalCoreDefaults, LocalWorkspaceIntent,
+        LocalWorkspaceResult, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
+        run_own_local_core_with_preview,
     };
     use std::time::Duration;
 
     let Ok(capacity) = MailboxCapacity::new(8) else {
         return ExitCode::FAILURE;
     };
-    run_own_local_core_with_home(move |defaults, stop, home| {
+    run_own_local_core_with_preview(move |defaults, stop, home| {
         let lease = match defaults {
             LocalCoreDefaults::Existing(defaults) => {
                 ProfileLease::from_windows_existing_local_defaults(defaults)
@@ -31,7 +32,7 @@ fn main() -> ExitCode {
         };
         // Observe actual bounded status after the one interactive request;
         // keep the same runtime lease through the independent close/join.
-        let attempt = home.dispatch_with_local_mcp_verification_until_close(
+        let attempt = home.dispatch_with_workspace_preview_until_close(
             stop,
             || {
                 let health = host.try_health().ok()?.wait(Duration::from_secs(1)).ok()?;
@@ -77,6 +78,28 @@ fn main() -> ExitCode {
                     Ok(Ok(())) => VerifyCoreMcpNotice::Verified,
                     Ok(Err(_)) => VerifyCoreMcpNotice::NotVerified,
                     Err(_) => VerifyCoreMcpNotice::Unconfirmed,
+                }
+            },
+            |request| match request {
+                LocalWorkspaceIntent::Inspect(permit) => {
+                    let offer = host
+                        .try_inspect_local_workspace(permit)
+                        .ok()
+                        .and_then(|ticket| ticket.wait(Duration::from_secs(8)).ok())
+                        .and_then(Result::ok);
+                    LocalWorkspaceResult::Qualified(offer)
+                }
+                LocalWorkspaceIntent::Read(permit) => {
+                    let view = host
+                        .try_preview_local_workspace(permit)
+                        .ok()
+                        .and_then(|ticket| ticket.wait(Duration::from_secs(8)).ok())
+                        .and_then(Result::ok);
+                    LocalWorkspaceResult::Snapshot(view)
+                }
+                LocalWorkspaceIntent::Discard(offer) => {
+                    let _ = host.discard_local_workspace(offer);
+                    LocalWorkspaceResult::Discarded
                 }
             },
         );

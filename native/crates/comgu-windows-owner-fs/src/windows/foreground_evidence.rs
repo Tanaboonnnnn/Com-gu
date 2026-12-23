@@ -323,11 +323,22 @@ impl Drop for ShellAllocation {
 }
 
 pub(super) fn folder(role: &GUID) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
+    folder_at(role, false)
+}
+
+pub(super) fn default_folder(role: &GUID) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
+    folder_at(role, true)
+}
+
+fn folder_at(role: &GUID, default_location: bool) -> Result<Box<[u16]>, ForegroundFolderRefusal> {
     let mut returned = null_mut();
     // SAFETY: the two internal role constants and the out slot are valid.
     // NULL chooses the current user, with no impersonation token. Verify
     // or create no directory, and never fall back to an ambient path.
-    let flags = KF_FLAG_DONT_VERIFY as u32;
+    let mut flags = KF_FLAG_DONT_VERIFY as u32;
+    if default_location {
+        flags |= windows_sys::Win32::UI::Shell::KF_FLAG_DEFAULT_PATH as u32;
+    }
     let result = unsafe { SHGetKnownFolderPath(role, flags, null_mut(), &mut returned) };
     let allocation = ShellAllocation(returned);
     if result != S_OK || allocation.0.is_null() || !allocation.0.is_aligned() {

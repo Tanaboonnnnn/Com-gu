@@ -3,8 +3,9 @@
 
 use super::{
     ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    ConnectorConfigureOrigin, ConnectorSaveNotice, LocalCoreWindow, PrepareCoreMcpNotice,
-    PrepareCoreMcpOrigin, VerifyCoreMcpNotice, VerifyCoreMcpOrigin, is_open,
+    ConnectorConfigureOrigin, ConnectorSaveNotice, LocalCoreWindow, LocalWorkspaceIntent,
+    LocalWorkspaceResult, PrepareCoreMcpNotice, PrepareCoreMcpOrigin, VerifyCoreMcpNotice,
+    VerifyCoreMcpOrigin, WorkspacePreviewOrigin, is_open, workspace_ui,
 };
 use crate::{FirstRunRefusal, windows::widen};
 use std::{
@@ -68,6 +69,7 @@ pub(super) enum OwnerIntent {
     SaveDisabledConnector(ApprovedDisabledConnectorDefaults),
     PrepareLocalCoreMcp(ApprovedPrepareLocalCoreMcp),
     VerifyLocalCoreMcp(ApprovedVerifyLocalCoreMcp),
+    Workspace(LocalWorkspaceIntent),
 }
 
 pub(super) struct HomeUi {
@@ -83,6 +85,8 @@ pub(super) struct HomeUi {
     configure_label: Cell<HWND>,
     prepare_label: Cell<HWND>,
     verify_label: Cell<HWND>,
+    preview: Option<Arc<OnceLock<WorkspacePreviewOrigin>>>,
+    preview_result: Receiver<LocalWorkspaceResult>,
 }
 
 pub(super) struct HomeWorker {
@@ -95,9 +99,14 @@ pub(super) struct HomeWorker {
     prepare_notice: Arc<AtomicU8>,
     verify: Arc<OnceLock<VerifyCoreMcpOrigin>>,
     verify_notice: Arc<AtomicU8>,
+    preview: Option<Arc<OnceLock<WorkspacePreviewOrigin>>>,
+    preview_result: SyncSender<LocalWorkspaceResult>,
 }
 
-pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), FirstRunRefusal> {
+pub(super) fn prepare(
+    window: &LocalCoreWindow,
+    offer_preview: bool,
+) -> Result<(HomeUi, HomeWorker), FirstRunRefusal> {
     if !is_open(window.window) {
         return Err(FirstRunRefusal::Unavailable);
     }
@@ -110,7 +119,7 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
     let ready = Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) });
     // One terminal intent per real controlled button; Home decline and open
     // consume the same place. No GUI thread waits to send.
-    let (send, decision) = mpsc::sync_channel(4);
+    let (send, decision) = mpsc::sync_channel(if offer_preview { 5 } else { 4 });
     DECISION.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_some() {
@@ -126,6 +135,8 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
     let prepare_notice = Arc::new(AtomicU8::new(0));
     let verify = Arc::new(OnceLock::new());
     let verify_notice = Arc::new(AtomicU8::new(0));
+    let preview = offer_preview.then(|| Arc::new(OnceLock::new()));
+    let (preview_send, preview_recv) = mpsc::sync_channel(1);
     Ok((
         HomeUi {
             ready: Arc::clone(&ready),
@@ -140,6 +151,8 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
             configure_label: Cell::new(null_mut()),
             prepare_label: Cell::new(null_mut()),
             verify_label: Cell::new(null_mut()),
+            preview: preview.clone(),
+            preview_result: preview_recv,
         },
         HomeWorker {
             ready,
@@ -151,6 +164,8 @@ pub(super) fn prepare(window: &LocalCoreWindow) -> Result<(HomeUi, HomeWorker), 
             prepare_notice,
             verify,
             verify_notice,
+            preview,
+            preview_result: preview_send,
         },
     ))
 }
@@ -190,6 +205,9 @@ impl HomeUi {
             {
                 self.verify_label.set(label);
             }
+            if self.preview.as_ref().is_some_and(|origin| origin.get().is_some()) {
+                let _ = workspace_ui::offer(window);
+            }
             return Ok(());
         }
         let home = self.notice.swap(OFFER, Ordering::AcqRel);
@@ -208,6 +226,29 @@ impl HomeUi {
         if verify != 0 {
             set_verify_result(window, self.verify_label.get(), verify);
         }
+        if let Some(origin) = self.preview.as_ref().and_then(|cell| cell.get())
+            && let Ok(result) = self.preview_result.try_recv()
+        {
+            match result {
+                LocalWorkspaceResult::Qualified(offer) => workspace_ui::qualified(
+                    window,
+                    origin,
+                    offer,
+                    |permit| {
+                        let request = LocalWorkspaceIntent::Read(permit);
+                        send_intent(OwnerIntent::Workspace(request))
+                    },
+                    |offer| {
+                        let request = LocalWorkspaceIntent::Discard(offer);
+                        let _ = send_intent(OwnerIntent::Workspace(request));
+                    },
+                ),
+                LocalWorkspaceResult::Snapshot(view) => {
+                    workspace_ui::completed(window, origin, view);
+                }
+                LocalWorkspaceResult::Discarded => {}
+            }
+        }
         Ok(())
     }
 
@@ -221,6 +262,11 @@ impl HomeUi {
         }
         if let Some(origin) = self.verify.get() {
             deliver_verify_if_requested(window, origin, self.verify_label.get());
+        }
+        if let Some(origin) = self.preview.as_ref().and_then(|cell| cell.get()) {
+            workspace_ui::deliver(window, origin, |permit| {
+                send_intent(OwnerIntent::Workspace(LocalWorkspaceIntent::Inspect(permit)))
+            });
         }
     }
 }
@@ -255,6 +301,18 @@ impl HomeWorker {
         let _ = self.verify.set(origin);
     }
 
+    pub(super) fn offer_preview_origin(&self, origin: WorkspacePreviewOrigin) {
+        if let Some(slot) = &self.preview {
+            let _ = slot.set(origin);
+        }
+    }
+
+    pub(super) fn publish_preview(&self, outcome: LocalWorkspaceResult) {
+        if self.preview_result.try_send(outcome).is_ok() {
+            self.wake_results();
+        }
+    }
+
     pub(super) fn offer(&self) -> bool {
         // SAFETY: this is the sole configured private signal for our UI.
         (unsafe { SetEvent(self.ready.as_raw_handle()) }) != 0
@@ -273,7 +331,8 @@ impl HomeWorker {
             OwnerIntent::HomeDeclined
             | OwnerIntent::SaveDisabledConnector(_)
             | OwnerIntent::PrepareLocalCoreMcp(_)
-            | OwnerIntent::VerifyLocalCoreMcp(_) => None,
+            | OwnerIntent::VerifyLocalCoreMcp(_)
+            | OwnerIntent::Workspace(_) => None,
         }
     }
 

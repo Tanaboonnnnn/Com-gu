@@ -4,6 +4,7 @@ mod first_run;
 mod home_child;
 mod home_intent;
 mod status_pipe;
+mod workspace_ui;
 
 use super::{
     AbsentOwnProfile, ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError,
@@ -14,14 +15,15 @@ use crate::{
     FirstRunRefusal,
     policy::EstablishedIdentity,
     windows::{
-        RetainedProfileAnchor,
+        HeldProductProfile, RetainedProfileAnchor,
         foreground_evidence::{Subject, folder, subject},
         fresh_setup::{
             ConfirmedFreshLocalDefaultsError, FreshSetupApprovalError, LocalVolumeName,
             current_foreground, initialize_installed_fresh_local_defaults, local_parts,
             query_local_volume, same_subject,
         },
-        setup_state::CommittedFreshLocalDefaults,
+        setup_state::{CommittedFreshLocalDefaults, read_defaults_snapshot},
+        workspace_preview::{LocalWorkspacePreview, WorkspaceChoice, WorkspaceRole},
         widen,
     },
 };
@@ -113,6 +115,7 @@ fn close_worker() {
     drop(switch);
     first_run::disconnect();
     home_intent::disconnect();
+    workspace_ui::clear_on_close();
 }
 
 /// Which same-lease, verified state the dedicated local Core owns.
@@ -356,6 +359,282 @@ impl PrepareCoreMcpOrigin {
     }
 }
 
+/// Closed local preview operations; every input is native and owner-bound.
+pub enum LocalWorkspaceIntent {
+    Inspect(ApprovedWorkspaceInspection),
+    Read(ApprovedLocalWorkspacePreview),
+    Discard(LocalWorkspacePreviewOffer),
+}
+
+/// Private binary handoff. No access to results' paths, bytes, or handles.
+pub enum LocalWorkspaceResult {
+    Qualified(Option<LocalWorkspacePreviewOffer>),
+    Snapshot(Option<LocalWorkspacePreview>),
+    Discarded,
+}
+
+struct WorkspacePreviewOrigin {
+    current: Arc<ConnectorConfigureOrigin>,
+    binding: Arc<()>,
+}
+
+const PREVIEW_AGE: Duration = Duration::from_secs(30);
+const PREVIEW_DISPLAY: Duration = Duration::from_secs(12);
+
+struct WorkspaceReadScope {
+    current: Arc<ConnectorConfigureOrigin>,
+    binding: Arc<()>,
+    selection: Arc<()>,
+    choice: WorkspaceChoice,
+    role: WorkspaceRole,
+    began_at: Instant,
+}
+
+impl WorkspaceReadScope {
+    fn remaining(&self) -> Option<Duration> {
+        self.current.require_open().ok()?;
+        PREVIEW_AGE
+            .checked_sub(self.began_at.elapsed())
+            .filter(|time| !time.is_zero())
+    }
+
+    fn check_live(&self) -> Result<(), FirstRunRefusal> {
+        self.remaining()
+            .map(|_| ())
+            .ok_or(FirstRunRefusal::Unavailable)
+    }
+
+    fn revalidate_held(&self, owner: &HeldProductProfile) -> Result<(), FirstRunRefusal> {
+        self.check_live()?;
+        self.current.revalidate()?;
+        if !owner
+            .core_mcp_activation
+            .as_ref()
+            .is_some_and(|stamp| Arc::ptr_eq(stamp, &self.binding))
+        {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let found = read_defaults_snapshot(owner)?;
+        if !self
+            .current
+            .held
+            .matches(found.parent, found.directory, found.lock)
+            || WorkspaceRole::observe(&self.current.approval.owner)? != self.role
+        {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        self.check_live()
+    }
+
+    fn matches_origin(&self, origin: &WorkspacePreviewOrigin, selection: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.current, &origin.current)
+            && Arc::ptr_eq(&self.binding, &origin.binding)
+            && Arc::ptr_eq(&self.selection, selection)
+    }
+}
+
+/// First native metadata-only approval. It cannot request file contents.
+pub struct ApprovedWorkspaceInspection(Arc<WorkspaceReadScope>);
+
+impl ApprovedWorkspaceInspection {
+    pub(in crate::windows) fn check_live(&self) -> Result<(), FirstRunRefusal> {
+        self.0.check_live()
+    }
+
+    pub(in crate::windows) fn revalidate_held(
+        &self,
+        owner: &HeldProductProfile,
+    ) -> Result<(), FirstRunRefusal> {
+        self.0.revalidate_held(owner)
+    }
+
+    pub(in crate::windows) fn selection(&self) -> (&WorkspaceChoice, &WorkspaceRole) {
+        (&self.0.choice, &self.0.role)
+    }
+
+    pub(in crate::windows) fn qualify(self) -> (WorkspaceReadBinding, LocalWorkspacePreviewOffer) {
+        let binding = WorkspaceReadBinding {
+            context: self.0,
+            challenge: Arc::new(()),
+        };
+        LocalWorkspacePreviewOffer::pair(binding)
+    }
+}
+
+pub(in crate::windows) struct WorkspaceReadBinding {
+    context: Arc<WorkspaceReadScope>,
+    challenge: Arc<()>,
+}
+
+impl WorkspaceReadBinding {
+    pub(in crate::windows) fn remaining(&self) -> Option<Duration> {
+        self.context.remaining()
+    }
+
+    pub(in crate::windows) fn matches(&self, approval: &ApprovedLocalWorkspacePreview) -> bool {
+        self.same(&approval.0)
+    }
+
+    pub(in crate::windows) fn matches_offer(&self, offer: &LocalWorkspacePreviewOffer) -> bool {
+        self.same(&offer.0)
+    }
+
+    fn same(&self, counterpart: &Self) -> bool {
+        Arc::ptr_eq(&self.context, &counterpart.context)
+            && Arc::ptr_eq(&self.challenge, &counterpart.challenge)
+    }
+}
+
+/// Opaque metadata qualification; no file handles, bytes, or content permission.
+pub struct LocalWorkspacePreviewOffer(WorkspaceReadBinding);
+
+impl LocalWorkspacePreviewOffer {
+    fn pair(binding: WorkspaceReadBinding) -> (WorkspaceReadBinding, Self) {
+        let reply = Self(WorkspaceReadBinding {
+            context: Arc::clone(&binding.context),
+            challenge: Arc::clone(&binding.challenge),
+        });
+        (binding, reply)
+    }
+}
+
+/// Second native consent, restricted to the one already-qualified object.
+pub struct ApprovedLocalWorkspacePreview(WorkspaceReadBinding);
+
+impl ApprovedLocalWorkspacePreview {
+    pub(in crate::windows) fn check_live(&self) -> Result<(), FirstRunRefusal> {
+        self.0.context.check_live()
+    }
+
+    pub(in crate::windows) fn revalidate_held(
+        &self,
+        owner: &HeldProductProfile,
+    ) -> Result<(), FirstRunRefusal> {
+        self.0.context.revalidate_held(owner)
+    }
+
+    pub(in crate::windows) fn selection(&self) -> &WorkspaceChoice {
+        &self.0.context.choice
+    }
+
+    pub(in crate::windows) fn into_paint_scope(self) -> WorkspacePaintAuthority {
+        let context = self.0.context;
+        WorkspacePaintAuthority {
+            scope: Arc::clone(&context.current),
+            binding: Arc::clone(&context.binding),
+            selection: Arc::clone(&context.selection),
+            challenge: self.0.challenge,
+            began_at: context.began_at,
+            captured_at: Instant::now(),
+        }
+    }
+}
+
+// The view retains no selected file name, root path, or general read permit.
+pub(in crate::windows) struct WorkspacePaintAuthority {
+    scope: Arc<ConnectorConfigureOrigin>,
+    binding: Arc<()>,
+    selection: Arc<()>,
+    challenge: Arc<()>,
+    began_at: Instant,
+    captured_at: Instant,
+}
+
+impl WorkspacePaintAuthority {
+    pub(in crate::windows) fn check_live(&self) -> Result<(), FirstRunRefusal> {
+        if self.began_at.elapsed() >= PREVIEW_AGE || self.captured_at.elapsed() >= PREVIEW_DISPLAY {
+            return Err(FirstRunRefusal::Unavailable);
+        }
+        self.scope.require_open()
+    }
+
+    fn matches_view(&self, origin: &WorkspacePreviewOrigin, pending: &PendingView) -> bool {
+        Arc::ptr_eq(&self.scope, &origin.current)
+            && Arc::ptr_eq(&self.binding, &origin.binding)
+            && Arc::ptr_eq(&self.selection, &pending.selection)
+            && Arc::ptr_eq(&self.challenge, &pending.challenge)
+    }
+
+    fn current_subject(&self) -> Result<(), FirstRunRefusal> {
+        let owner = &self.scope.approval.owner;
+        same_subject(owner)?;
+        require_current_console(owner)?;
+        self.check_live()
+    }
+}
+
+struct PendingView {
+    selection: Arc<()>,
+    challenge: Arc<()>,
+}
+
+impl WorkspacePreviewOrigin {
+    fn inspect(
+        &self,
+        window: &LocalCoreWindow,
+        choice: WorkspaceChoice,
+    ) -> Option<(ApprovedWorkspaceInspection, Arc<()>)> {
+        let began_at = Instant::now();
+        self.current.revalidate().ok()?;
+        window.require_foreground().ok()?;
+        let role = WorkspaceRole::observe(&self.current.approval.owner).ok()?;
+        window.require_foreground().ok()?;
+        self.current.require_open().ok()?;
+        let selection = Arc::new(());
+        let permit = ApprovedWorkspaceInspection(Arc::new(WorkspaceReadScope {
+            current: Arc::clone(&self.current),
+            binding: Arc::clone(&self.binding),
+            selection: Arc::clone(&selection),
+            choice,
+            role,
+            began_at,
+        }));
+        permit.check_live().ok()?;
+        Some((permit, selection))
+    }
+
+    fn confirm(
+        &self,
+        window: &LocalCoreWindow,
+        inspected: LocalWorkspacePreviewOffer,
+        selection: &Arc<()>,
+    ) -> Result<(ApprovedLocalWorkspacePreview, PendingView), LocalWorkspacePreviewOffer> {
+        let context = &inspected.0.context;
+        if !context.matches_origin(self, selection)
+            || context.check_live().is_err()
+            || context.current.revalidate().is_err()
+            || window.require_foreground().is_err()
+            || context.check_live().is_err()
+        {
+            return Err(inspected);
+        }
+        let text = context.choice.consent_text();
+        let title = widen(b"ComGu 5 private local snapshot\0");
+        // SAFETY: actual owned foreground window, exact qualified choice and
+        // bounded private text; the separate worker owns the pending handles.
+        let answer = unsafe {
+            MessageBoxW(
+                window.window,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        };
+        if answer != IDYES
+            || context.current.revalidate().is_err()
+            || window.require_foreground().is_err()
+            || context.check_live().is_err()
+        {
+            return Err(inspected);
+        }
+        let pending = PendingView {
+            selection: Arc::clone(selection),
+            challenge: Arc::clone(&inspected.0.challenge),
+        };
+        Ok((ApprovedLocalWorkspacePreview(inspected.0), pending))
+    }
+}
+
 struct VerifyCoreMcpOrigin {
     current: Arc<ConnectorConfigureOrigin>,
     activation: Arc<()>,
@@ -472,6 +751,7 @@ pub fn run_own_local_core_activation<T: Send + 'static>(
     let result = run_local(
         SetupPolicy::ExistingOnly,
         false,
+        false,
         move |defaults, stop, placement, _home| {
             drop(placement);
             match defaults {
@@ -496,6 +776,7 @@ pub fn run_own_local_core_start_or_setup<T: Send + 'static>(
     run_local(
         SetupPolicy::OfferOnMissingRoot,
         false,
+        false,
         move |defaults, stop, placement, _home| {
             drop(placement);
             Ok(run(defaults, stop))
@@ -509,9 +790,24 @@ pub fn run_own_local_core_start_or_setup<T: Send + 'static>(
 pub fn run_own_local_core_with_home<T: Send + 'static>(
     run: impl FnOnce(LocalCoreDefaults, LocalCoreStop, LocalCoreHomeOffer) -> T + Send + 'static,
 ) -> Result<T, LocalCoreActivationError> {
+    run_with_home(false, run)
+}
+
+/// Installed Core's one optional private preview plus its existing actions.
+pub fn run_own_local_core_with_preview<T: Send + 'static>(
+    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop, LocalCoreHomeOffer) -> T + Send + 'static,
+) -> Result<T, LocalCoreActivationError> {
+    run_with_home(true, run)
+}
+
+fn run_with_home<T: Send + 'static>(
+    preview: bool,
+    run: impl FnOnce(LocalCoreDefaults, LocalCoreStop, LocalCoreHomeOffer) -> T + Send + 'static,
+) -> Result<T, LocalCoreActivationError> {
     run_local(
         SetupPolicy::OfferOnMissingRoot,
         true,
+        preview,
         move |mut defaults, stop, placement, home| {
             let home = home.ok_or(activation_refused(FirstRunRefusal::Unavailable))?;
             let connector_identity = defaults.verified_identity();
@@ -616,6 +912,7 @@ impl LocalCoreHomeOffer {
             save,
             None::<fn(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
             None::<fn(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
+            None::<fn(LocalWorkspaceIntent) -> LocalWorkspaceResult>,
         )
     }
 
@@ -634,6 +931,7 @@ impl LocalCoreHomeOffer {
             save,
             Some(prepare),
             None::<fn(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
+            None::<fn(LocalWorkspaceIntent) -> LocalWorkspaceResult>,
         )
     }
 
@@ -647,7 +945,27 @@ impl LocalCoreHomeOffer {
         prepare: impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice,
         verify: impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice,
     ) -> LocalCoreHomeAttempt {
-        self.dispatch_local(stop, observe, save, Some(prepare), Some(verify))
+        self.dispatch_local(
+            stop,
+            observe,
+            save,
+            Some(prepare),
+            Some(verify),
+            None::<fn(LocalWorkspaceIntent) -> LocalWorkspaceResult>,
+        )
+    }
+
+    /// Accept one additional typed preview, issued only by the actual native GUI.
+    pub fn dispatch_with_workspace_preview_until_close(
+        self,
+        stop: LocalCoreStop,
+        observe: impl FnOnce() -> Option<HomeCoreObservation>,
+        save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
+        prepare: impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice,
+        verify: impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice,
+        preview: impl FnMut(LocalWorkspaceIntent) -> LocalWorkspaceResult,
+    ) -> LocalCoreHomeAttempt {
+        self.dispatch_local(stop, observe, save, Some(prepare), Some(verify), Some(preview))
     }
 
     fn dispatch_local(
@@ -657,6 +975,7 @@ impl LocalCoreHomeOffer {
         mut save: impl FnMut(ApprovedDisabledConnectorDefaults) -> ConnectorSaveNotice,
         mut prepare: Option<impl FnOnce(ApprovedPrepareLocalCoreMcp) -> PrepareCoreMcpNotice>,
         mut verify: Option<impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice>,
+        mut preview: Option<impl FnMut(LocalWorkspaceIntent) -> LocalWorkspaceResult>,
     ) -> LocalCoreHomeAttempt {
         let Self {
             placement,
@@ -679,8 +998,14 @@ impl LocalCoreHomeOffer {
             }
             if verify.is_some() {
                 home.offer_verify_mcp_origin(VerifyCoreMcpOrigin {
+                    current: Arc::clone(&current),
+                    activation: Arc::clone(&activation),
+                });
+            }
+            if preview.is_some() {
+                home.offer_preview_origin(WorkspacePreviewOrigin {
                     current,
-                    activation,
+                    binding: activation,
                 });
             }
         }
@@ -723,6 +1048,33 @@ impl LocalCoreHomeOffer {
                         };
                         home.publish_verified_mcp(outcome);
                     }
+                    home_intent::OwnerIntent::Workspace(request) => match request {
+                        LocalWorkspaceIntent::Inspect(permit) => {
+                            let result = preview
+                                .as_mut()
+                                .map(|run| run(LocalWorkspaceIntent::Inspect(permit)));
+                            let inspected = match result {
+                                Some(LocalWorkspaceResult::Qualified(value)) => value,
+                                _ => None,
+                            };
+                            home.publish_preview(LocalWorkspaceResult::Qualified(inspected));
+                        }
+                        LocalWorkspaceIntent::Read(permit) => {
+                            let result = preview
+                                .as_mut()
+                                .map(|run| run(LocalWorkspaceIntent::Read(permit)));
+                            let completed = match result {
+                                Some(LocalWorkspaceResult::Snapshot(value)) => value,
+                                _ => None,
+                            };
+                            home.publish_preview(LocalWorkspaceResult::Snapshot(completed));
+                        }
+                        LocalWorkspaceIntent::Discard(offer) => {
+                            if let Some(run) = preview.as_mut() {
+                                drop(run(LocalWorkspaceIntent::Discard(offer)));
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -827,6 +1179,7 @@ fn activation_refused(reason: FirstRunRefusal) -> LocalCoreActivationError {
 fn run_local<T: Send + 'static>(
     policy: SetupPolicy,
     offer_home: bool,
+    offer_preview: bool,
     run: impl FnOnce(
         LocalCoreDefaults,
         LocalCoreStop,
@@ -841,7 +1194,7 @@ fn run_local<T: Send + 'static>(
 
     let owner = subject().map_err(|_| activation_refused(Unsafe))?;
     require_current_console(&owner).map_err(activation_refused)?;
-    let window = LocalCoreWindow::create(offer_home).map_err(activation_refused)?;
+    let window = LocalCoreWindow::create(offer_home, offer_preview).map_err(activation_refused)?;
     window
         .wait_for_own_activation()
         .map_err(activation_refused)?;
@@ -858,7 +1211,8 @@ fn run_local<T: Send + 'static>(
         }
     };
     let (home_view, home_worker) = if offer_home {
-        let (view, worker) = home_intent::prepare(&window).map_err(activation_refused)?;
+        let (view, worker) =
+            home_intent::prepare(&window, offer_preview).map_err(activation_refused)?;
         (Some(view), Some(worker))
     } else {
         (None, None)
@@ -1020,7 +1374,7 @@ struct LocalCoreWindow {
 }
 
 impl LocalCoreWindow {
-    fn create(with_home: bool) -> Result<Self, FirstRunRefusal> {
+    fn create(with_home: bool, with_preview: bool) -> Result<Self, FirstRunRefusal> {
         let class = CoreClass::register()?;
         if !WINDOW.with(|state| {
             if matches!(state.get(), WindowState::Empty) {
@@ -1033,6 +1387,11 @@ impl LocalCoreWindow {
             return Err(FirstRunRefusal::Unavailable);
         }
         let title = widen(b"ComGu 5 Native Core - Local settings\0");
+        let (size_x, size_y, extra_style) = if with_preview {
+            (720, 460, windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN)
+        } else {
+            (420, if with_home { 254 } else { 155 }, 0)
+        };
         // SAFETY: all strings and the class/instance live through creation.
         // No parent, supplied HWND, callback state, WebView, or external message hook.
         let window = unsafe {
@@ -1040,11 +1399,11 @@ impl LocalCoreWindow {
                 0,
                 class.name.as_ptr(),
                 title.as_ptr(),
-                WS_CAPTION | WS_SYSMENU,
+                WS_CAPTION | WS_SYSMENU | extra_style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                420,
-                if with_home { 254 } else { 155 },
+                size_x,
+                size_y,
                 null_mut(),
                 null_mut(),
                 class.instance,
@@ -1200,9 +1559,11 @@ impl LocalCoreWindow {
                 if message.hwnd == self.window
                     || first_run::button_message(message.hwnd)
                     || home_intent::button_message(message.hwnd)
+                    || workspace_ui::belongs(message.hwnd)
                 {
                     if first_run::route_keyboard(self.window, &mut message)
                         || home_intent::route_keyboard(self.window, &mut message)
+                        || workspace_ui::route_keyboard(self.window, &mut message)
                     {
                         continue;
                     }
@@ -1233,6 +1594,7 @@ impl Drop for LocalCoreWindow {
         }
         first_run::reset_button();
         home_intent::reset_button();
+        workspace_ui::reset();
         WINDOW.with(|state| state.set(WindowState::Empty));
     }
 }
@@ -1287,10 +1649,14 @@ unsafe extern "system" fn window_proc(
     }
     if message == WM_COMMAND && is_open(window) {
         let requested = first_run::observe_command(wparam, lparam)
-            || home_intent::observe_command(wparam, lparam);
+            || home_intent::observe_command(wparam, lparam)
+            || workspace_ui::observe_command(wparam, lparam);
         if requested {
             return 0;
         }
+    }
+    if workspace_ui::handles(window, message, wparam, lparam) {
+        return 0;
     }
     if message == WM_ACTIVATE && is_open(window) && (wparam & 0xffff) != WA_INACTIVE as usize {
         // SAFETY: a fixed wake is not an admission; it is followed by the real

@@ -4,6 +4,7 @@ mod foreground_evidence;
 mod fresh_setup;
 mod reopen;
 mod setup_state;
+mod workspace_preview;
 pub use foreground_evidence::{
     ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
     observe_foreground_folders,
@@ -19,20 +20,28 @@ pub use reopen::{
     reopen_internal_profile,
 };
 pub use reopen::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, ConnectorSaveNotice,
+    LocalWorkspaceIntent, LocalWorkspacePreviewOffer, LocalWorkspaceResult, PrepareCoreMcpNotice,
+    VerifyCoreMcpNotice,
 };
 pub use reopen::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
+    run_own_local_core_with_preview,
 };
 pub use reopen::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
+use reopen::{WorkspacePaintAuthority, WorkspaceReadBinding};
 pub use setup_state::{
     CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
     FreshLocalDefaultsError, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+};
+pub use workspace_preview::{
+    CompletedLocalWorkspaceRead, HeldLocalWorkspaceQualification, LocalWorkspacePreview,
+    LocalWorkspacePublishHold,
 };
 
 use crate::{
@@ -48,6 +57,10 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     slice,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
@@ -147,20 +160,90 @@ pub struct HeldInternalFirstRun {
 }
 
 struct HeldProductProfile {
-    core_mcp_activation: Option<std::sync::Arc<()>>,
+    core_mcp_activation: Option<Arc<()>>,
+    physical: Arc<PhysicalProfileLease>,
+}
+
+struct PhysicalProfileLease {
+    active: Arc<AtomicBool>,
     lock: Option<File>,
     directory: File,
     parent: RetainedProfileAnchor,
 }
 
+impl HeldProductProfile {
+    fn new(lock: File, directory: File, parent: RetainedProfileAnchor) -> Self {
+        Self {
+            core_mcp_activation: None,
+            physical: Arc::new(PhysicalProfileLease {
+                active: Arc::new(AtomicBool::new(true)),
+                lock: Some(lock),
+                directory,
+                parent,
+            }),
+        }
+    }
+
+    fn paint_lease(&self) -> PaintLease {
+        PaintLease {
+            physical: Arc::downgrade(&self.physical),
+            active: Arc::clone(&self.physical.active),
+        }
+    }
+}
+
+impl std::ops::Deref for HeldProductProfile {
+    type Target = PhysicalProfileLease;
+
+    fn deref(&self) -> &Self::Target {
+        &self.physical
+    }
+}
+
 impl Drop for HeldProductProfile {
     fn drop(&mut self) {
-        // Close the kernel lock handle before either directory is released.
-        // Paths are never reopened, unlinked or modified during teardown.
+        // The sole logical owner withdraws new paints, including on unwind.
+        // A paint already admitted can briefly retain the physical lock.
+        self.physical.active.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for PhysicalProfileLease {
+    fn drop(&mut self) {
+        // Release the actual kernel lock before either directory. No reopen,
+        // deletion, GUI acknowledgement or dependency on queued UI work.
         if let Some(lock) = self.lock.take() {
             let _ = lock.unlock();
             drop(lock);
         }
+    }
+}
+
+// No accessor or return of the real guard or a platform handle.
+struct PaintLease {
+    physical: Weak<PhysicalProfileLease>,
+    active: Arc<AtomicBool>,
+}
+
+struct PaintPin(Arc<PhysicalProfileLease>);
+
+impl PaintLease {
+    fn try_pin(&self) -> Option<PaintPin> {
+        let held = self.physical.upgrade()?;
+        held.active
+            .load(Ordering::Acquire)
+            .then_some(PaintPin(held))
+    }
+
+    // Cheap housekeeping only. Never painting admission or physical custody.
+    fn revoked(&self) -> bool {
+        !self.active.load(Ordering::Acquire)
+    }
+}
+
+impl PaintPin {
+    fn is_current(&self) -> bool {
+        self.0.active.load(Ordering::Acquire)
     }
 }
 
@@ -225,12 +308,7 @@ fn create_internal_first_run(
             return Err(MayHaveLeftInertObjects(FirstRunRefusal::Unavailable));
         }
     }
-    let held = HeldProductProfile {
-        core_mcp_activation: None,
-        lock: Some(lock),
-        directory,
-        parent,
-    };
+    let held = HeldProductProfile::new(lock, directory, parent);
     let locked = held
         .lock
         .as_ref()

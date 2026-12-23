@@ -8,10 +8,12 @@ pub use native_state::{NativeStateDir, NativeStateDirError};
 
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError,
-    PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp,
-    VerifyLocalMcpError,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, CompletedLocalWorkspaceRead,
+    DisabledConnectorOutcome, DisabledConnectorWriteError, FirstRunRefusal,
+    HeldLocalWorkspaceQualification, LocalWorkspacePreview, LocalWorkspacePreviewOffer,
+    PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults,
+    VerifiedLocalCoreMcp, VerifyLocalMcpError,
 };
 
 #[cfg(unix)]
@@ -288,6 +290,37 @@ impl ProfileLease {
 
     /// Read-only verification under the original approved Windows owner.
     /// A positive result grants neither the key nor activation permission.
+    /// Metadata-only native qualification under the same committed owner.
+    #[cfg(windows)]
+    pub fn inspect_local_workspace(
+        &self,
+        permit: ApprovedWorkspaceInspection,
+    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => _guard.inspect_local_workspace(permit),
+            WindowsGuard::ExistingDefaults { _guard } => _guard.inspect_local_workspace(permit),
+            _ => Err(FirstRunRefusal::Unsafe),
+        }
+    }
+
+    /// Read only the matching qualified object after distinct actual consent.
+    #[cfg(windows)]
+    pub fn preview_local_workspace(
+        &self,
+        qualified: HeldLocalWorkspaceQualification,
+        permit: ApprovedLocalWorkspacePreview,
+    ) -> Result<CompletedLocalWorkspaceRead, FirstRunRefusal> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => {
+                _guard.preview_local_workspace(qualified, permit)
+            }
+            WindowsGuard::ExistingDefaults { _guard } => {
+                _guard.preview_local_workspace(qualified, permit)
+            }
+            _ => Err(FirstRunRefusal::Unsafe),
+        }
+    }
+
     #[cfg(windows)]
     pub fn verify_local_core_mcp(
         &self,

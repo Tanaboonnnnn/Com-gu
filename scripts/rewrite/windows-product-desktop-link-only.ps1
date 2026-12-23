@@ -312,24 +312,26 @@ $inputFiles = [ordered]@{
     'apps/desktop-windows-v5/src/home_bootstrap.rs' = @(13543, '6348197b621e49d167d7d08dd825531db7eb759d19a487588243205dbe571f9e')
     'native/crates/comgu-local-control/src/status_client/reply.rs' = @(1644, 'cb76c46a8415d8d980886354d8a7c7a3af410d99f8dfe2b975282b7cf9878cc9')
     'native/crates/comgu-windows-owner-fs/Cargo.toml' = @(806, '18d56563c35a885a86cf3420131f33e091ea0cf236bfdd980a86dc790e77a08e')
-    'native/crates/comgu-windows-owner-fs/src/lib.rs' = @(2885, '81084bfed85132f84871e5ee43e82663b7a42900cac1d445326b8c9da349332a')
+    'native/crates/comgu-windows-owner-fs/src/lib.rs' = @(3182, '9aa0ce0a67b24ae4a0aa0b1520e166cff71a4c4a35f2fb9dc652ae50dbcabd86')
     'native/crates/comgu-windows-owner-fs/src/policy.rs' = @(15647, '02d9f858185ee48e50a1de46e121f9ef55135e28e0fae01f60b28782c73c0704')
-    'native/crates/comgu-windows-owner-fs/src/windows.rs' = @(24867, 'c224046c04fb406cbc9f9a36df6d17872669621660d28604ac518eb5a669224c')
-    'native/crates/comgu-windows-owner-fs/src/windows/foreground_evidence.rs' = @(14022, '0a66b80f30fe7302e4ac361237d8717fbc0a4d105de383ff19418e533ea92d43')
-    'native/crates/comgu-windows-owner-fs/src/windows/fresh_setup.rs' = @(25137, '42d576d524cb31f13cd24c380b92c256eb487b2be35f5626ee2850e23bf9349d')
-    'native/crates/comgu-windows-owner-fs/src/windows/reopen.rs' = @(12701, '2c5460b884ecdc7354083830426025fe3883458388d1d19f9873500c0b99afa3')
-    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state.rs' = @(9146, 'b18c3aa1b7850c737ef31f10f22051f8987546b8e5171d897a2e7fbfb8faea60')
-    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation.rs' = @(46741, 'da292c791a95b0534c67f4692f171a353431061e0c71ab9693a9fefe4cd603f2')
+    'native/crates/comgu-windows-owner-fs/src/windows.rs' = @(27083, '28d1b7352ba0c1993689714682e3813a2347718754f1eae0e42d175028beb9d9')
+    'native/crates/comgu-windows-owner-fs/src/windows/foreground_evidence.rs' = @(14384, '5f5388d1293a68e6078107cb17e30b7bb7e480c4e35beeebf0213d48d111c206')
+    'native/crates/comgu-windows-owner-fs/src/windows/fresh_setup.rs' = @(30370, '4cae25a3eb06764f3c6feb6988c839920e1f636e8776a4fea071a0e5f601d0da')
+    'native/crates/comgu-windows-owner-fs/src/windows/reopen.rs' = @(12853, 'e3e389ea62a153218ea1f33ffe9e66f5bc36c29e49facfeecf8e81366905e4f7')
+    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state.rs' = @(10025, '6183b0198979615ef5b34eba65853b1b42d7e6f5bca91b649fde15f1a3ccb93e')
+    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation.rs' = @(60023, '407e2d17348ed618167631b0babcdfbdeb5029f616ec3ef85cd30661c566166c')
     'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/first_run.rs' = @(7080, '399fd5fb23b890ccfa4195148f48c81bb3f16f8c34416b927af816ff70dbe00f')
     'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/home_child.rs' = @(12494, 'fb18c9d1d8d7c666ae9136dfa660f2c2e26d81a2595c395281b15c69868e218f')
-    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/home_intent.rs' = @(26246, '0773e6781dce25f4dbb54e3727508b042f62bae0178c5515762a6d521ac25112')
+    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/home_intent.rs' = @(28735, '7c82a8ef2d0b1a8d63cc03adb47d3c0e2ef6bfcf42994e4ce4dc8e1f6759a3df')
     'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/status_pipe.rs' = @(10635, '68ae7fbf13476a713c9be080380e337c756363abf32ecd5e4291712e64dcd759')
+    'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation/workspace_ui.rs' = @(17711, '069a2bf162a1cbdeb3e40575f71d03c879b43c7cc6ac1497754e51c04ced2c7c')
     'native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/placement.rs' = @(20746, '764b1aae88a12d262e33ce675f390faecb904e4cc560a591a3191c1eae841110')
-    'native/crates/comgu-windows-owner-fs/src/windows/setup_state.rs' = @(35269, '808f76279aebd92e5dff04d3dc74516b5d77bc983abb4e9a096b548f6438ca57')
+    'native/crates/comgu-windows-owner-fs/src/windows/setup_state.rs' = @(35917, '92896eead1106e8e72531d22e0638dbc16bdb220ba597ce0ed12bb8b1c0fa5f1')
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp.rs' = @(15769, '2a806aaed24cad0ce549a20569f530f01f03f31be8769d0e7061650c1100dbc2')
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp/dormant_birth.rs' = @(21917, 'a0e0f841ba6eca8e3dee4a4fdaf65218c7930b52aec5020229fb0af25c86b6e5')
+    'native/crates/comgu-windows-owner-fs/src/windows/workspace_preview.rs' = @(19158, '232efe0db8375089b507449f65608a26736d49b9a8ddc2b2b268c40afc1c9933')
 }
-if ($inputFiles.Count -ne 31) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 33) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'

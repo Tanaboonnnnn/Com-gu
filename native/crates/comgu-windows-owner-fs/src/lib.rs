@@ -15,8 +15,10 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, ConnectorSaveNotice,
+    LocalWorkspaceIntent, LocalWorkspacePreviewOffer, LocalWorkspaceResult, PrepareCoreMcpNotice,
+    VerifyCoreMcpNotice,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -24,12 +26,15 @@ pub use windows::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
+    run_own_local_core_with_preview,
 };
 #[cfg(windows)]
 pub use windows::{
-    DisabledConnectorOutcome, DisabledConnectorWriteError, HeldLocalHomeCorePeer,
-    PrepareLocalMcpError, PreparedLocalCoreMcp, VerifiedDisabledConnectorDefaults,
-    VerifiedLocalCoreMcp, VerifyLocalMcpError, qualify_local_home_core_peer,
+    CompletedLocalWorkspaceRead, DisabledConnectorOutcome, DisabledConnectorWriteError,
+    HeldLocalHomeCorePeer, HeldLocalWorkspaceQualification, LocalWorkspacePreview,
+    LocalWorkspacePublishHold, PrepareLocalMcpError, PreparedLocalCoreMcp,
+    VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+    qualify_local_home_core_peer,
 };
 
 #[cfg(windows)]

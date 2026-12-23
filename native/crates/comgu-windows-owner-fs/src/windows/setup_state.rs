@@ -150,6 +150,24 @@ pub struct CommittedFreshLocalDefaults {
 }
 
 impl CommittedFreshLocalDefaults {
+    pub fn inspect_local_workspace(
+        &self,
+        permit: crate::ApprovedWorkspaceInspection,
+    ) -> Result<
+        (crate::HeldLocalWorkspaceQualification, crate::LocalWorkspacePreviewOffer),
+        FirstRunRefusal,
+    > {
+        super::workspace_preview::inspect(&self._fresh._guard, permit)
+    }
+
+    pub fn preview_local_workspace(
+        &self,
+        qualified: crate::HeldLocalWorkspaceQualification,
+        permit: crate::ApprovedLocalWorkspacePreview,
+    ) -> Result<crate::CompletedLocalWorkspaceRead, FirstRunRefusal> {
+        super::workspace_preview::read(&self._fresh._guard, qualified, permit)
+    }
+
     pub fn verify_local_core_mcp(
         &self,
         permit: ApprovedVerifyLocalCoreMcp,
@@ -480,7 +498,7 @@ fn open_same_settings_directory(
     Ok(directory)
 }
 
-fn read_defaults_snapshot(
+pub(super) fn read_defaults_snapshot(
     guard: &HeldProductProfile,
 ) -> Result<EstablishedIdentity, FirstRunRefusal> {
     let lock = guard.lock.as_ref().ok_or(FirstRunRefusal::Unavailable)?;

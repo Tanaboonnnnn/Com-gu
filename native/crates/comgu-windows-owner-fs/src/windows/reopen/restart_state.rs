@@ -6,15 +6,20 @@
 mod local_activation;
 mod placement;
 
-pub(in crate::windows) use local_activation::InstalledFreshOrigin;
 pub use local_activation::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    ConnectorSaveNotice, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, ConnectorSaveNotice,
+    LocalWorkspaceIntent, LocalWorkspacePreviewOffer, LocalWorkspaceResult, PrepareCoreMcpNotice,
+    VerifyCoreMcpNotice,
 };
 pub use local_activation::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation,
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
+    run_own_local_core_with_preview,
+};
+pub(in crate::windows) use local_activation::{
+    InstalledFreshOrigin, WorkspacePaintAuthority, WorkspaceReadBinding,
 };
 pub use placement::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
 
@@ -26,7 +31,8 @@ use crate::{
     FirstRunRefusal,
     policy::{EstablishedIdentity, Role},
     windows::{
-        HeldProductProfile, RetainedProfileAnchor,
+        CompletedLocalWorkspaceRead, HeldLocalWorkspaceQualification, HeldProductProfile,
+        RetainedProfileAnchor,
         foreground_evidence::{Subject, folder},
         fresh_setup::{
             LocalVolumeName, held_existing_read_anchor, local_parts, query_local_volume,
@@ -84,6 +90,21 @@ pub struct HeldExistingLocalDefaults {
 }
 
 impl HeldExistingLocalDefaults {
+    pub fn inspect_local_workspace(
+        &self,
+        permit: ApprovedWorkspaceInspection,
+    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal> {
+        crate::windows::workspace_preview::inspect(&self._guard, permit)
+    }
+
+    pub fn preview_local_workspace(
+        &self,
+        qualified: HeldLocalWorkspaceQualification,
+        permit: ApprovedLocalWorkspacePreview,
+    ) -> Result<CompletedLocalWorkspaceRead, FirstRunRefusal> {
+        crate::windows::workspace_preview::read(&self._guard, qualified, permit)
+    }
+
     pub fn verify_local_core_mcp(
         &self,
         permit: ApprovedVerifyLocalCoreMcp,

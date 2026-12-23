@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     FirstRunError, FirstRunRefusal,
-    policy::{AccountSid, Role},
+    policy::{AccountSid, Identity, Role},
 };
 use std::{
     fs::File,
@@ -533,6 +533,148 @@ fn volume_root(
         return Err(FirstRunRefusal::Unsafe);
     }
     Ok((file, actual[..length].into()))
+}
+
+// Scope confined to the separately explicit direct workspace read. Reuses
+// the existing no-create directory access, not the fresh app-data authority.
+pub(super) struct HeldWorkspaceDirectory {
+    chain: Vec<(File, Identity, Vec<u16>)>,
+}
+
+impl HeldWorkspaceDirectory {
+    pub(super) fn open(
+        documents: &[u16],
+        mapped: &LocalVolumeName,
+        project: &[u16],
+    ) -> Result<Self, FirstRunRefusal> {
+        let (drive, parts) = local_parts(documents)?;
+        if parts.len() != 3 || query_local_volume(drive)? != *mapped {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let usage = ParentUse::ExistingRead;
+        let (root, guid) = volume_root(mapped, usage)?;
+        let root_id = workspace_directory_identity(&root)?;
+        let mut canonical = guid.into_vec();
+        let mut chain = vec![(root, root_id, canonical.clone())];
+        for part in parts.into_iter().chain(std::iter::once(project)) {
+            let (parent, parent_id, _) = chain.last().ok_or(FirstRunRefusal::Unsafe)?;
+            let child = open_directory(
+                DirectoryAt::Relative {
+                    parent,
+                    part,
+                    final_parent: false,
+                },
+                usage,
+            )?;
+            let id = workspace_directory_identity(&child)?;
+            if !id.is_distinct_child_of(*parent_id)
+                || chain.iter().any(|(_, existing, _)| *existing == id)
+            {
+                return Err(FirstRunRefusal::Unsafe);
+            }
+            if canonical.last() != Some(&92) {
+                canonical.push(92);
+            }
+            canonical.extend_from_slice(part);
+            require_normalized_name(&child, &canonical)?;
+            chain.push((child, id, canonical.clone()));
+        }
+        let (again, again_guid) = volume_root(mapped, usage)?;
+        if query_local_volume(drive)? != *mapped
+            || workspace_directory_identity(&again)? != root_id
+            || Some(again_guid.as_ref()) != chain.first().map(|entry| entry.2.as_slice())
+        {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let result = Self { chain };
+        result.revalidate()?;
+        Ok(result)
+    }
+
+    pub(super) fn revalidate(&self) -> Result<(), FirstRunRefusal> {
+        for (file, id, exact) in &self.chain {
+            if workspace_directory_identity(file)? != *id {
+                return Err(FirstRunRefusal::Unsafe);
+            }
+            require_normalized_name(file, exact)?;
+        }
+        Ok(())
+    }
+
+    // The two rooted walks already hold each actual local NTFS directory
+    // object. This is containment by physical identity, not lexical case or
+    // by comparing only today's two terminal path spellings.
+    pub(super) fn require_appdata_disjoint(
+        &self,
+        owner: &super::HeldProductProfile,
+    ) -> Result<(), FirstRunRefusal> {
+        use FirstRunRefusal::Unsafe;
+
+        if owner.parent.ancestors.is_empty() {
+            return Err(Unsafe);
+        }
+        let (_, project, _) = self.project()?;
+        let protected_parent = workspace_directory_identity(&owner.parent.directory)?;
+        let protected_state = workspace_directory_identity(&owner.directory)?;
+        if protected_parent != owner.parent.information
+            || project == protected_state
+            || self.chain.iter().any(|(_, id, _)| *id == protected_parent)
+        {
+            return Err(Unsafe);
+        }
+        for ancestor in owner.parent.ancestors.as_ref() {
+            if workspace_directory_identity(ancestor)? == project {
+                return Err(Unsafe);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn into_handles(self) -> Box<[File]> {
+        self.chain
+            .into_iter()
+            .map(|(handle, _, _)| handle)
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    }
+
+    pub(super) fn project(&self) -> Result<(&File, Identity, &[u16]), FirstRunRefusal> {
+        self.chain
+            .last()
+            .map(|(file, id, path)| (file, *id, path.as_slice()))
+            .ok_or(FirstRunRefusal::Unsafe)
+    }
+}
+
+fn workspace_directory_identity(file: &File) -> Result<Identity, FirstRunRefusal> {
+    refuse_observed_offline(file)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO = queried(file)?;
+    if tag.FileAttributes
+        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_OPEN
+        != 0
+    {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    verify_local_ntfs(file)?;
+    observe(file, Role::Directory)
+}
+
+// Only called after positive local NTFS/ordinary handle qualification.
+pub(super) fn require_normalized_name(file: &File, exact: &[u16]) -> Result<(), FirstRunRefusal> {
+    let mut actual = [0u16; 1024];
+    // SAFETY: scoped handle, fixed buffer; no alias/opened fallback.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            actual.as_mut_ptr(),
+            actual.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_GUID,
+        )
+    } as usize;
+    if length == 0 || length >= actual.len() || &actual[..length] != exact {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    Ok(())
 }
 
 pub(super) fn is_guid_volume_root(path: &[u16]) -> bool {

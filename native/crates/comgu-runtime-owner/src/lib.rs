@@ -21,9 +21,10 @@ use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
 #[cfg(windows)]
 use comgu_profile::{
-    ApprovedDisabledConnectorDefaults, ApprovedPrepareLocalCoreMcp, ApprovedVerifyLocalCoreMcp,
-    DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError,
-    VerifyLocalMcpError,
+    ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
+    ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, DisabledConnectorOutcome,
+    DisabledConnectorWriteError, FirstRunRefusal, HeldLocalWorkspaceQualification,
+    LocalWorkspacePreview, LocalWorkspacePreviewOffer, PrepareLocalMcpError, VerifyLocalMcpError,
 };
 use core_discovery::{DiscoveryObservation, Selection, WorkerCatalog};
 use std::sync::{
@@ -150,6 +151,21 @@ enum Request {
         permit: ApprovedVerifyLocalCoreMcp,
         reply: JobReply<Result<(), VerifyLocalMcpError>>,
     },
+    #[cfg(windows)]
+    PreviewLocalWorkspace {
+        permit: ApprovedLocalWorkspacePreview,
+        reply: JobReply<Result<LocalWorkspacePreview, FirstRunRefusal>>,
+    },
+    #[cfg(windows)]
+    InspectWorkspace {
+        permit: ApprovedWorkspaceInspection,
+        reply: JobReply<Result<LocalWorkspacePreviewOffer, FirstRunRefusal>>,
+    },
+    #[cfg(windows)]
+    DiscardWorkspace {
+        offer: LocalWorkspacePreviewOffer,
+        reply: JobReply<()>,
+    },
     #[cfg(all(test, target_os = "linux"))]
     FixtureLogPage {
         access: receipt::Access,
@@ -206,6 +222,36 @@ pub struct VerifyLocalMcpTicket(Ticket<Result<(), VerifyLocalMcpError>>);
 impl VerifyLocalMcpTicket {
     /// Timeout is not evidence that the exact read has finished.
     pub fn wait(self, timeout: Duration) -> Result<Result<(), VerifyLocalMcpError>, HostError> {
+        self.0.wait(timeout)
+    }
+}
+
+#[cfg(windows)]
+pub struct LocalWorkspaceInspectionTicket(
+    Ticket<Result<LocalWorkspacePreviewOffer, FirstRunRefusal>>,
+);
+
+#[cfg(windows)]
+impl LocalWorkspaceInspectionTicket {
+    /// A dropped receipt cannot independently authorize a content request.
+    pub fn wait(
+        self,
+        timeout: Duration,
+    ) -> Result<Result<LocalWorkspacePreviewOffer, FirstRunRefusal>, HostError> {
+        self.0.wait(timeout)
+    }
+}
+
+#[cfg(windows)]
+pub struct LocalWorkspacePreviewTicket(Ticket<Result<LocalWorkspacePreview, FirstRunRefusal>>);
+
+#[cfg(windows)]
+impl LocalWorkspacePreviewTicket {
+    /// A missed deadline drops the reply, not an already accepted native read.
+    pub fn wait(
+        self,
+        timeout: Duration,
+    ) -> Result<Result<LocalWorkspacePreview, FirstRunRefusal>, HostError> {
         self.0.wait(timeout)
     }
 }
@@ -289,7 +335,16 @@ impl StatusHost {
                     drop(prepared);
                     return owner;
                 }
-                while let Ok(request) = receiver.recv() {
+                #[cfg(windows)]
+                let mut workspace_pending = None;
+                loop {
+                    #[cfg(windows)]
+                    let request = next_request_with_preview(&receiver, &mut workspace_pending);
+                    #[cfg(not(windows))]
+                    let request = receiver.recv().ok();
+                    let Some(request) = request else {
+                        break;
+                    };
                     match request {
                         Request::Health(reply) => reply.finish(LEASE_ONLY_HEALTH),
                         #[cfg(target_os = "linux")]
@@ -327,6 +382,23 @@ impl StatusHost {
                                 Err(error) => reply.finish(Err(error)),
                             }
                         }
+                        #[cfg(windows)]
+                        Request::PreviewLocalWorkspace { permit, reply } => {
+                            finish_workspace_request(&owner, &mut workspace_pending, permit, reply);
+                        }
+                        #[cfg(windows)]
+                        Request::InspectWorkspace { permit, reply } => {
+                            inspect_workspace_request(
+                                &owner,
+                                &mut workspace_pending,
+                                permit,
+                                reply,
+                            );
+                        }
+                        #[cfg(windows)]
+                        Request::DiscardWorkspace { offer, reply } => {
+                            discard_workspace_request(&mut workspace_pending, offer, reply);
+                        }
                         #[cfg(all(test, target_os = "linux"))]
                         Request::FixtureLogPage {
                             access,
@@ -353,6 +425,8 @@ impl StatusHost {
                 }
                 #[cfg(target_os = "linux")]
                 drop(prepared);
+                #[cfg(windows)]
+                drop(workspace_pending);
                 #[cfg(windows)]
                 drop(connector_record);
                 owner
@@ -389,6 +463,36 @@ impl StatusHost {
     ) -> Result<VerifyLocalMcpTicket, HostError> {
         self.try_queue(|reply| Request::VerifyLocalCoreMcp { permit, reply })
             .map(VerifyLocalMcpTicket)
+    }
+
+    /// Park one bounded metadata-only qualification in the actual lease owner.
+    #[cfg(windows)]
+    pub fn try_inspect_local_workspace(
+        &self,
+        permit: ApprovedWorkspaceInspection,
+    ) -> Result<LocalWorkspaceInspectionTicket, HostError> {
+        self.try_queue(|reply| Request::InspectWorkspace { permit, reply })
+            .map(LocalWorkspaceInspectionTicket)
+    }
+
+    /// Retire only the matching parked receipt. No wait for worker or GUI.
+    #[cfg(windows)]
+    pub fn discard_local_workspace(
+        &self,
+        offer: LocalWorkspacePreviewOffer,
+    ) -> Result<(), HostError> {
+        self.try_queue(|reply| Request::DiscardWorkspace { offer, reply })
+            .map(drop)
+    }
+
+    /// A local Core preview, not a status or external read command.
+    #[cfg(windows)]
+    pub fn try_preview_local_workspace(
+        &self,
+        permit: ApprovedLocalWorkspacePreview,
+    ) -> Result<LocalWorkspacePreviewTicket, HostError> {
+        self.try_queue(|reply| Request::PreviewLocalWorkspace { permit, reply })
+            .map(LocalWorkspacePreviewTicket)
     }
 
     /// Only the private native foreground window issues the one-shot permit.
@@ -495,6 +599,94 @@ fn join_worker(worker: &mut Option<JoinHandle<ProfileLease>>) -> Result<(), Host
         let _lease = worker.join().map_err(|_| HostError::WorkerUnavailable)?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn next_request_with_preview(
+    inbox: &Receiver<Request>,
+    pending: &mut Option<HeldLocalWorkspaceQualification>,
+) -> Option<Request> {
+    if let Some(held) = pending.as_ref() {
+        if let Some(remaining) = held.remaining() {
+            match inbox.recv_timeout(remaining) {
+                Ok(request) => return Some(request),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        // Absolute admission age: unrelated requests cannot renew the hold.
+        drop(pending.take());
+    }
+    inbox.recv().ok()
+}
+
+#[cfg(windows)]
+fn inspect_workspace_request(
+    owner: &ProfileLease,
+    pending: &mut Option<HeldLocalWorkspaceQualification>,
+    permit: ApprovedWorkspaceInspection,
+    reply: JobReply<Result<LocalWorkspacePreviewOffer, FirstRunRefusal>>,
+) {
+    if pending.is_some() {
+        reply.finish(Err(FirstRunRefusal::Unavailable));
+        return;
+    }
+    match owner.inspect_local_workspace(permit) {
+        Ok((qualified, offer)) if qualified.remaining().is_some() => {
+            *pending = Some(qualified);
+            reply.finish(Ok(offer));
+        }
+        Ok(_) => reply.finish(Err(FirstRunRefusal::Unavailable)),
+        Err(reason) => reply.finish(Err(reason)),
+    }
+}
+
+#[cfg(windows)]
+fn finish_workspace_request(
+    owner: &ProfileLease,
+    pending: &mut Option<HeldLocalWorkspaceQualification>,
+    permit: ApprovedLocalWorkspacePreview,
+    reply: JobReply<Result<LocalWorkspacePreview, FirstRunRefusal>>,
+) {
+    let matches = pending
+        .as_ref()
+        .is_some_and(|held| held.matches_content(&permit));
+    if !matches {
+        reply.finish(Err(FirstRunRefusal::Unsafe));
+        return;
+    }
+    let Some(qualified) = pending.take() else {
+        reply.finish(Err(FirstRunRefusal::Unavailable));
+        return;
+    };
+    match owner.preview_local_workspace(qualified, permit) {
+        Ok(completed) => {
+            if let Some((view, short_source_hold)) = completed.for_reply() {
+                reply.finish(Ok(view));
+                // The immutable view keeps the original metadata/ancestry.
+                // Release the content handle regardless of acceptance; no GUI ack.
+                drop(short_source_hold);
+            } else {
+                reply.finish(Err(FirstRunRefusal::Unavailable));
+            }
+        }
+        Err(reason) => reply.finish(Err(reason)),
+    }
+}
+
+#[cfg(windows)]
+fn discard_workspace_request(
+    pending: &mut Option<HeldLocalWorkspaceQualification>,
+    offer: LocalWorkspacePreviewOffer,
+    reply: JobReply<()>,
+) {
+    if pending
+        .as_ref()
+        .is_some_and(|held| held.matches_offer(&offer))
+    {
+        drop(pending.take());
+    }
+    reply.finish(());
 }
 
 #[cfg(all(test, target_os = "linux"))]
