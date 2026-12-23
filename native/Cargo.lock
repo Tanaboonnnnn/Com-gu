@@ -53,6 +53,20 @@ name = "comgu-gemini-receipt-rules"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-install-identity"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "comgu-jobs"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "comgu-legacy-dry-run-candidate"
 version = "0.1.0"
 dependencies = [
@@ -60,13 +74,6 @@ dependencies = [
  "comgu-core-mcp-admission",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "comgu-install-identity"
-version = "0.1.0"
-dependencies = [
- "windows-sys",
 ]
 
 [[package]]

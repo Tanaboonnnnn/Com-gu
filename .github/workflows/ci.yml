@@ -1746,8 +1746,8 @@ jobs:
           86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
           3e4ad33ecd2afc887af4507eb2027f5b1a9a7381ffdb5905dffa5a077de333fa  native/crates/comgu-linux-core-entry/Cargo.toml
           d8e6a5a7ace95025e4659f9f7d83904b787aff1c0df9712d4fc6b7343ee257b8  native/crates/comgu-linux-core-entry/src/main.rs
-          996f3fb8f88e2873171c9fd579c818203b25d2fa783e877944afa57720103e75  native/Cargo.toml
-          c47bd0378eb1263b517b8f581fa4004cc97f925c28a440c496c126a8439a62c6  native/Cargo.lock
+          d4293b0b8309d18d911196cccb2f13aa5a97b14219a565d86b7eace1c0fe3ab6  native/Cargo.toml
+          691420401f219328fd3ec80f4b20b2a7a428321f1ca91bfeca7f398c01d2aa9c  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           cb76c46a8415d8d980886354d8a7c7a3af410d99f8dfe2b975282b7cf9878cc9  native/crates/comgu-local-control/src/status_client/reply.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
@@ -2397,7 +2397,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'efc02efb82857e1e3d2813d8c9877d374d1875a848b39ae803f344741b5a0752') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'de42938800c9d6dcc1a5ac914c433cf81153a1553d8e09138e0989f4efecd37e') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2427,7 +2427,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '66623b0f64059f0531125a4c8cf39a9f46e418691c7181431d16236418df575d') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'bf885ed5c489cf0937a94ea9e11e8b75d04c402d7e7c1f915cfdcc825ab46302') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
