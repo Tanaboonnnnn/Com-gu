@@ -998,7 +998,7 @@ fn main() {
             cli_bytes.map_or_else(|| "none".to_owned(), |bytes| bytes.to_string()),
         );
         println!(
-            "{:<20} {:<10} {:>4} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}  {}",
+            "{:<20} {:<10} {:>4} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}  detail",
             "scenario",
             "status",
             "runs",
@@ -1008,8 +1008,7 @@ fn main() {
             "mean_ms",
             "max_ms",
             "ttfb_med",
-            "ttfb_p95",
-            "detail"
+            "ttfb_p95"
         );
         for result in &results {
             println!(

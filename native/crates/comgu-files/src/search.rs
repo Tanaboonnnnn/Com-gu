@@ -28,6 +28,8 @@ const MAX_EXCLUDES: usize = 50;
 const MAX_RESULTS: usize = 500;
 const DEFAULT_RESULTS: usize = 50;
 
+type ContentMatches = Vec<(usize, String)>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchMode {
     Name,
@@ -461,7 +463,7 @@ fn scan_content_files(
         }
         return (hits, stopped);
     }
-    let slots: Vec<Mutex<Option<Vec<(usize, String)>>>> =
+    let slots: Vec<Mutex<Option<ContentMatches>>> =
         (0..files.len()).map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -570,7 +572,7 @@ fn scan_content_file(
     query_lower: &str,
     case_sensitive: bool,
     limit: usize,
-) -> Result<Vec<(usize, String)>, FileError> {
+) -> Result<ContentMatches, FileError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
