@@ -1747,9 +1747,9 @@ jobs:
           3e4ad33ecd2afc887af4507eb2027f5b1a9a7381ffdb5905dffa5a077de333fa  native/crates/comgu-linux-core-entry/Cargo.toml
           d8e6a5a7ace95025e4659f9f7d83904b787aff1c0df9712d4fc6b7343ee257b8  native/crates/comgu-linux-core-entry/src/main.rs
           6119483779e81722a3e1e04ec514605567ceb230d37dbbb1b850bb92fe0a2948  native/Cargo.toml
-          43e0dfa2f1c58ea13a1ab7ddf45a15fe4bd2f48cac2d033554382b9511f8b021  native/Cargo.lock
+          ea0c6ed6a5a9c1150c0379b7cac8cf2ab74d6d9389611bbb6ebde3f5936fadc4  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
-          cb76c46a8415d8d980886354d8a7c7a3af410d99f8dfe2b975282b7cf9878cc9  native/crates/comgu-local-control/src/status_client/reply.rs
+          3480d23b8b4cca34af1ae8a840faa96fabff3b00c1fa846973693c80038212c7  native/crates/comgu-local-control/src/status_client/reply.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
           f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
           ROLE_REVIEWED_SOURCE
@@ -2397,7 +2397,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5c925a16e1cb82eebdbe7d07f396d15bac7b2d363954e525741d84e70c08cee0') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'bc508a2b28a0da06417de13146f89c7d740e6ee7cc3a9aed8707266c6cec873b') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2412,7 +2412,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd66d586b7e40b107a832641b465fd44b8d5822aa958aed6d6ff1e6c669c8b563') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9bf67b332150c8604eb08dad4e62f6978011905de7d085d766f8f39c0dc3317d') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2427,7 +2427,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd3542dc82c62976eb1fcb14a8257bf737cc4e4f5c32d437efdb3f7627a40e8c9') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'ada7bd5726c2226ce00ca17730ed7aec2aab6cd3c57501a7114ab5a041669231') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
