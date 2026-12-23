@@ -781,22 +781,27 @@ function Invoke-Proof {
     $chars.Add('a')
     $chars.Add('7')
     $script:Password = -join $chars
-    $net = Join-Path $env:SystemRoot 'System32\net.exe'
-    $userOutput = (& $net user $script:UserName $script:Password /add /passwordchg:no /passwordreq:yes /active:yes 2>&1) -join ' '
-    $userExit = $LASTEXITCODE
+    $userExit = 1
+    $localUser = Get-Command New-LocalUser -ErrorAction SilentlyContinue
+    if ($null -ne $localUser) {
+        try {
+            $secure = ConvertTo-SecureString $script:Password -AsPlainText -Force
+            $null = New-LocalUser -Name $script:UserName -Password $secure -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop
+            $userExit = 0
+            $script:Facts.standard_user_method = 'New-LocalUser'
+        } catch {
+            $script:Facts.local_user_error = (Get-SafeText $_.Exception.Message $script:Password)
+        }
+    }
     if ($userExit -ne 0) {
-        $script:Facts.standard_user_exit = $userExit
-        $script:Facts.standard_user_output = (Get-SafeText $userOutput $script:Password)
-        $localUser = Get-Command New-LocalUser -ErrorAction SilentlyContinue
-        if ($null -ne $localUser) {
-            try {
-                $secure = ConvertTo-SecureString $script:Password -AsPlainText -Force
-                $null = New-LocalUser -Name $script:UserName -Password $secure -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop
-                $userExit = 0
-                $script:Facts.standard_user_method = 'New-LocalUser'
-            } catch {
-                $script:Facts.local_user_error = (Get-SafeText $_.Exception.Message $script:Password)
-            }
+        $net = Join-Path $env:SystemRoot 'System32\net.exe'
+        $userOutput = (& $net user $script:UserName $script:Password /add /passwordchg:no /passwordreq:yes /active:yes 2>&1) -join ' '
+        $userExit = $LASTEXITCODE
+        if ($userExit -ne 0) {
+            $script:Facts.standard_user_exit = $userExit
+            $script:Facts.standard_user_output = (Get-SafeText $userOutput $script:Password)
+        } else {
+            $script:Facts.standard_user_method = 'net_user'
         }
     }
     if ($userExit -ne 0) {
@@ -804,6 +809,7 @@ function Invoke-Proof {
         return
     }
     $script:UserCreated = $true
+    $net = Join-Path $env:SystemRoot 'System32\net.exe'
     $account = New-Object System.Security.Principal.NTAccount($env:COMPUTERNAME, $script:UserName)
     $sid = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
     $adminMembers = (& $net localgroup Administrators 2>&1) -join "`n"
@@ -846,11 +852,34 @@ function Invoke-Proof {
     $msiLog = 'C:\Users\comgu5proof\AppData\Local\Temp\comgu5-msi.log'
     $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
     $msiCommand = '"' + $msiexec + '" /i "' + $stageMsi + '" /qn /norestart /l*v "' + $msiLog + '"'
+    $msiService = Get-CimInstance -ClassName Win32_Service -Filter "Name='msiserver'" -ErrorAction SilentlyContinue
+    if ($null -ne $msiService) {
+        $script:Facts.msiserver_state = $msiService.State
+        $script:Facts.msiserver_startmode = $msiService.StartMode
+    } else {
+        $script:Facts.msiserver_state = 'absent'
+    }
     $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
-    $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 180000)
+    $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 120000)
+    if ($installExit -eq -1) {
+        [void][ComGu5ProofNative]::TerminateProcess($install.hProcess, 1)
+    }
     [void][ComGu5ProofNative]::CloseHandle($install.hProcess)
     $script:Facts.msi_exit = $installExit
     if ($installExit -ne 0) {
+        if (Test-Path -LiteralPath $msiLog -PathType Leaf) {
+            try {
+                $logText = [System.IO.File]::ReadAllText($msiLog)
+                $tail = if ($logText.Length -gt 600) { $logText.Substring($logText.Length - 600) } else { $logText }
+                $script:Facts.msi_log_tail = (Get-SafeText $tail $script:Password)
+            } catch {
+                $script:Facts.msi_log_tail = 'unreadable'
+            }
+        } else {
+            $script:Facts.msi_log_tail = 'absent'
+        }
+        $script:Facts.installed_core_exists = (Test-Path -LiteralPath (Join-Path $script:InstallDirectory 'ComGu5Core.exe') -PathType Leaf)
+        $script:Facts.installed_desktop_exists = (Test-Path -LiteralPath (Join-Path $script:InstallDirectory 'ComGu5Desktop.exe') -PathType Leaf)
         Set-Outcome 'FAIL' 'msi_install_failed' 1
         return
     }
