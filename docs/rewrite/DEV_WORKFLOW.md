@@ -7,7 +7,7 @@ verification split. It does not change product logic, security checks or
 `.github/workflows/ci.yml`; the CI fast-lane split is **NOT done** (see
 [Local versus hosted checks](#5-local-versus-hosted-checks)).
 
-Line numbers below are from commit `8d4bd65` (2026-12-23). Pin sites are
+Line numbers below are from commit `95252d5` (2026-12-23). Pin sites are
 identified by symbol as well as line so they remain findable after edits.
 
 ## 1. Local-first verification
@@ -91,36 +91,46 @@ Example: editing
 its size/SHA-256 entry in
 `scripts/rewrite/windows-product-desktop-link-only.ps1`, then that helper's
 digest in `scripts/rewrite/windows-product-msi-prototype.ps1` and in
-`.github/workflows/ci.yml` (helper pins around lines 2314/2329), then the MSI
+`.github/workflows/ci.yml` (helper pins around lines 2420/2435), then the MSI
 prototype's digest in `ci.yml`.
+
+Current known drift at `95252d5`: `native/Cargo.lock` changed in `95252d5`
+(9950 bytes, `c47bd037...`) without refreshing the `windows-core-link-only.ps1`
+pin (still 9675 bytes, `24600dc8...`). `--check` reports exactly that one
+drift; running the refresh updates 4 pins in 3 files
+(`windows-core-link-only.ps1`, `windows-product-msi-prototype.ps1` and the
+`ci.yml` helper pins). That refresh touches `ci.yml`, so it is left to the lane
+that owns the lock change or the Captain.
 
 ## 3. Pin inventory
 
 ### 3.1 Refreshable source-pin graph (covered by `refresh-source-pins.mjs`)
 
-121 pins across 22 sites at head.
+147 pins across 22 sites at head (at `95252d5`, one of them — `native/Cargo.lock`
+in `windows-core-link-only.ps1` — is drifted; see the note in section 2).
 
 | Pin site | Pin key / target | What it pins | Enforced by |
 | --- | --- | --- | --- |
 | `scripts/rewrite/windows-product-desktop-link-only.ps1:299-333` | `$inputFiles` table (33 entries, `@(size, sha256)`) | `apps/desktop-windows-v5/{Cargo.toml, Cargo.lock, build.rs, ComGu5Desktop.exe.manifest, tauri.conf.json, src/main.rs, assets/index.html, src/home_bootstrap.rs}`; `apps/desktop-windows-home/{src/origin.rs, src/windows_cache.rs, assets/styles.css, icons/icon.ico.b64}`; `artwork/comgu-logo.jpg`; `native/crates/comgu-local-control/src/status_client/reply.rs`; `native/crates/comgu-windows-owner-fs/{Cargo.toml, src/lib.rs, src/policy.rs, src/windows.rs, src/windows/foreground_evidence.rs, src/windows/fresh_setup.rs, src/windows/reopen.rs, src/windows/reopen/restart_state.rs, .../local_activation.rs, .../first_run.rs, .../home_child.rs, .../home_intent.rs, .../status_pipe.rs, .../workspace_ui.rs, .../placement.rs, src/windows/setup_state.rs, .../prepare_core_mcp.rs, .../dormant_birth.rs, src/windows/workspace_preview.rs}` | `v5-windows-core-link-only` (Product Desktop link with `home:` selector; product MSI with `product-msi:` selector via the MSI prototype) |
 | `scripts/rewrite/windows-product-msi-prototype.ps1:196-206` | `$pin` table (9 entries, sha256) | `scripts/rewrite/windows-core-link-only.ps1`; `scripts/rewrite/windows-product-desktop-link-only.ps1`; `native/packaging/windows-v5/{stage_product_payloads.psm1, ProductCabinetMember.cs, ReadProductMsiEvidence.cs, verify_product_msi_readback.mjs, ProductMsiPrototypeTools.cs, ComGu5.wxs, verify_static_evidence.mjs}` | `v5-windows-core-link-only` (`product-msi:` selector) |
-| `.github/workflows/ci.yml:2299,2314,2329,2345` | `Get-FileHash ... -cne '<sha>'` helper pins | `scripts/rewrite/windows-core-link-only.ps1`; `scripts/rewrite/windows-product-desktop-link-only.ps1`; `scripts/rewrite/windows-product-msi-prototype.ps1`; `scripts/rewrite/windows-product-setup-proof.ps1` | `v5-windows-core-link-only` (steps "Link reviewed Core...", "Link reviewed Product Desktop...", "Co-build and inspect...", "Ordinary-user fresh Setup...") |
+| `.github/workflows/ci.yml:2405,2420,2435,2451` | `Get-FileHash ... -cne '<sha>'` helper pins | `scripts/rewrite/windows-core-link-only.ps1`; `scripts/rewrite/windows-product-desktop-link-only.ps1`; `scripts/rewrite/windows-product-msi-prototype.ps1`; `scripts/rewrite/windows-product-setup-proof.ps1` | `v5-windows-core-link-only` (steps "Link reviewed Core...", "Link reviewed Product Desktop...", "Co-build and inspect...", "Ordinary-user fresh Setup...") |
 | `scripts/rewrite/windows-core-link-only.ps1:110-113` | `$lockItem.Length` + `Get-Sha256 $Lock`; `$xmlItem.Length` + `Get-Sha256 $Manifest` | `native/Cargo.lock` (9675 bytes); `native/packaging/windows-v5/ComGu5Core.exe.manifest` (481 bytes) | `v5-windows-core-link-only` (Core link step) and `windows-product-msi-prototype.ps1` |
 | `apps/desktop-windows-home/SOURCE.SHA256` | 11 manifest lines | `apps/desktop-windows-home/{Cargo.toml, Cargo.lock, build.rs, tauri.conf.json, src/main.rs, src/origin.rs, src/windows_cache.rs, assets/index.html, assets/styles.css}`; `assets/comgu-logo.jpg` maps to `artwork/comgu-logo.jpg`; `icons/icon.ico` maps to the decoded bytes of `apps/desktop-windows-home/icons/icon.ico.b64` | `v5-windows-desktop-graph` (manifest hash pinned by `windows-native-home-graph.ps1` `$manifestHash`; entries verified while staging) |
 | `scripts/rewrite/windows-native-home-graph.ps1:6,7,129,133,134,158,166,271` | `$lock`, `$manifestHash`, `$packagerPin`, `$previewHelperPin`, `$previewTestsPin`, projector hash, icon transport hash, publicSourceCollector hash | `apps/desktop-windows-home/Cargo.lock`; `apps/desktop-windows-home/SOURCE.SHA256`; `apps/desktop-windows-home/packaging-rehearsal/{build_rehearsal.ps1, portable_preview.py, test_portable_preview.py}`; `scripts/rewrite/windows_home_graph.py`; `apps/desktop-windows-home/icons/icon.ico.b64`; `scripts/rewrite/windows_home_hook_provenance.py` | `v5-windows-desktop-graph` (graph, link and package-rehearsal steps) |
 | `scripts/rewrite/windows_home_graph.py:15` | `LOCK_SHA` | `apps/desktop-windows-home/Cargo.lock` | `v5-windows-desktop-graph` (projector invoked by `windows-native-home-graph.ps1`) |
 | `scripts/rewrite/windows_home_attribution_manifest.py:16` | `LOCK_SHA` | `apps/desktop-windows-home/Cargo.lock` | No current `ci.yml` job; local helper tested by `scripts/rewrite/test_windows_home_attribution_manifest.py` |
 | `scripts/rewrite/windows_home_hook_provenance.py:91,93` | `LOCK_SHA`, `LOCAL_BUILD` | `apps/desktop-windows-home/Cargo.lock`; `apps/desktop-windows-home/build.rs` | `v5-windows-desktop-graph` (public provenance collector step) |
-| `.github/workflows/ci.yml:577` | `Get-FileHash ... -cne '<sha>'` | `scripts/rewrite/windows-native-home-graph.ps1` | `v5-windows-desktop-graph` |
-| `.github/workflows/ci.yml:414` | `printf ... lock-only.sh \| sha256sum --check` | `scripts/rewrite/tauri-shell/lock-only.sh` | `v5-tauri-lock-probe` |
-| `.github/workflows/ci.yml:457` | `printf ... namespace-preflight.sh \| sha256sum --check` | `scripts/rewrite/tauri-shell/inventory/namespace-capability-preflight/namespace-preflight.sh` | `v5-namespace-probe` |
-| `.github/workflows/ci.yml:493` | `printf ... "$launcher" \| sha256sum --check` | `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/run-candidate.py` | `v5-tauri-candidate-probe` |
-| `.github/workflows/ci.yml:540` | `$hash -cne '<sha>'` | `scripts/rewrite/tauri-shell/inventory/windows-readonly-preflight.ps1` | `v5-windows-desktop-presence` |
-| `.github/workflows/ci.yml:672-676` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-inrelease-witness/{README.md, wrapper.sh, witness.py}` | `noble_inrelease_witness` |
-| `.github/workflows/ci.yml:744-748` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-base-updates-projection/{caller.py, caller_wrapper.sh, policy.py}` | `noble_base_updates_metadata_witness` |
-| `.github/workflows/ci.yml:816-820` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-six-index-projection/{ingress.py, ingress_wrapper.sh, index_receipts.py}` | `noble_six_index_metadata_receipt` |
-| `.github/workflows/ci.yml:1682-1690` | `CLOSURE_REVIEWED_SOURCE` heredoc (7 lines) | `apps/desktop-linux-home/{sysroot_manifest.py, tests/test_sysroot_manifest.py, sysroot_closure.py, sysroot_acquisition.py, tests/test_sysroot_acquisition.py, sysroot_layout.py, tests/test_sysroot_layout.py}` | `v5-ubuntu-home-link` |
-| `.github/workflows/ci.yml:2196` | `printf ... Cargo.lock \| sha256sum --check` | Derived staged `Cargo.lock` (`scripts/rewrite/tauri-shell/Cargo.lock` with package name `comgu-tauri-shell-proof` replaced by `comgu-linux-home-link-dev`) | `v5-ubuntu-home-link` |
+| `.github/workflows/ci.yml:582` | `Get-FileHash ... -cne '<sha>'` | `scripts/rewrite/windows-native-home-graph.ps1` | `v5-windows-desktop-graph` |
+| `.github/workflows/ci.yml:419` | `printf ... lock-only.sh \| sha256sum --check` | `scripts/rewrite/tauri-shell/lock-only.sh` | `v5-tauri-lock-probe` |
+| `.github/workflows/ci.yml:462` | `printf ... namespace-preflight.sh \| sha256sum --check` | `scripts/rewrite/tauri-shell/inventory/namespace-capability-preflight/namespace-preflight.sh` | `v5-namespace-probe` |
+| `.github/workflows/ci.yml:498` | `printf ... "$launcher" \| sha256sum --check` | `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/run-candidate.py` | `v5-tauri-candidate-probe` |
+| `.github/workflows/ci.yml:545` | `$hash -cne '<sha>'` | `scripts/rewrite/tauri-shell/inventory/windows-readonly-preflight.ps1` | `v5-windows-desktop-presence` |
+| `.github/workflows/ci.yml:677-681` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-inrelease-witness/{README.md, wrapper.sh, witness.py}` | `noble_inrelease_witness` |
+| `.github/workflows/ci.yml:749-753` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-base-updates-projection/{caller.py, caller_wrapper.sh, policy.py}` | `noble_base_updates_metadata_witness` |
+| `.github/workflows/ci.yml:821-825` | `REVIEWED` heredoc (3 lines) | `scripts/rewrite/noble-six-index-projection/{ingress.py, ingress_wrapper.sh, index_receipts.py}` | `noble_six_index_metadata_receipt` |
+| `.github/workflows/ci.yml:1688-1700` | `CLOSURE_REVIEWED_SOURCE` heredoc (11 lines) | `apps/desktop-linux-home/{sysroot_manifest.py, tests/test_sysroot_manifest.py, sysroot_closure.py, sysroot_acquisition.py, tests/test_sysroot_acquisition.py, sysroot_layout.py, tests/test_sysroot_layout.py, sysroot_materialize.py, tests/test_sysroot_materialize.py}`; `scripts/rewrite/linux-roles/{qualify.py, test_qualify.py}` | `v5-ubuntu-home-link` |
+| `.github/workflows/ci.yml:1737-1760` | `ROLE_REVIEWED_SOURCE` heredoc (22 lines) | `apps/desktop-linux-home/{sysroot_materialize.py, tests/test_sysroot_materialize.py, src/origin.rs}`; `scripts/rewrite/linux-roles/{qualify.py, test_qualify.py}`; `apps/desktop-linux-v5/{Cargo.toml, Cargo.lock, build.rs, tauri.conf.json, src/main.rs, src/status.rs, assets/index.html, tests/test_source.py}`; `native/crates/comgu-linux-location/{Cargo.toml, src/lib.rs}`; `native/crates/comgu-linux-core-entry/{Cargo.toml, src/main.rs}`; `native/{Cargo.toml, Cargo.lock}`; `native/crates/comgu-local-control/src/status_client/reply.rs`; `apps/desktop-windows-home/assets/styles.css`; `artwork/comgu-logo.jpg` | `v5-ubuntu-home-link` (step "Build and qualify the real Linux Desktop and Core roles against the verified private sysroot", line 1722) |
+| `.github/workflows/ci.yml:2302` | `printf ... Cargo.lock \| sha256sum --check` | Derived staged `Cargo.lock` (`scripts/rewrite/tauri-shell/Cargo.lock` with package name `comgu-tauri-shell-proof` replaced by `comgu-linux-home-link-dev`) | `v5-ubuntu-home-link` |
 | `scripts/rewrite/noble-inrelease-witness/wrapper.sh:45` | `assert hashlib.sha256(data).hexdigest()==...` | `scripts/rewrite/noble-inrelease-witness/witness.py` | `noble_inrelease_witness` |
 | `scripts/rewrite/noble-base-updates-projection/caller_wrapper.sh:50-51` | `reviewed` dict | `scripts/rewrite/noble-base-updates-projection/{caller.py, policy.py}` | `noble_base_updates_metadata_witness` |
 | `scripts/rewrite/noble-six-index-projection/ingress_wrapper.sh:50-51` | `reviewed` dict | `scripts/rewrite/noble-six-index-projection/{ingress.py, index_receipts.py}` | `noble_six_index_metadata_receipt` |
@@ -129,11 +139,11 @@ prototype's digest in `ci.yml`.
 | `apps/desktop-linux-home/stage.py:19-28` | `UPSTREAM` dict (4 entries) | `scripts/rewrite/tauri-shell/Cargo.lock`; `apps/desktop-windows-home/assets/styles.css`; `artwork/comgu-logo.jpg`; `scripts/rewrite/tauri-shell/icons/icon.png.b64` | `v5-ubuntu-home-link` (stage step) |
 | `apps/desktop-linux-home/tests/test_source.py:66-67` | logo SHA assertion | `artwork/comgu-logo.jpg` | No current `ci.yml` job; local test |
 | `scripts/rewrite/tauri-shell/Cargo.lock.sha256` | `Cargo.lock` checksum line | `scripts/rewrite/tauri-shell/Cargo.lock` | No current `ci.yml` job; checked-in reference checksum documented in `scripts/rewrite/tauri-shell/README.md` and `DEPENDENCY_AUDIT.md` |
-| `scripts/rewrite/tauri-shell/lock-only.sh:9,16` | `$INPUT_MANIFEST` and `$stage/Cargo.toml` | `scripts/rewrite/tauri-shell/Cargo.toml` | `v5-tauri-lock-probe` (`lock-only.sh` pinned at `ci.yml:414`) |
+| `scripts/rewrite/tauri-shell/lock-only.sh:9,16` | `$INPUT_MANIFEST` and `$stage/Cargo.toml` | `scripts/rewrite/tauri-shell/Cargo.toml` | `v5-tauri-lock-probe` (`lock-only.sh` pinned at `ci.yml:419`) |
 | `scripts/rewrite/tauri-shell/inventory/inventory.py:13-14` | `LOCK_SHA`, `MANIFEST_SHA` | `scripts/rewrite/tauri-shell/{Cargo.lock, Cargo.toml}` | `v5-tauri-candidate-probe` (via `candidate.py`/`run-candidate.py`) |
 | `scripts/rewrite/tauri-shell/inventory/fixed-origin-proof/fixed_origin.py:20` | `LOCK_SHA` | `scripts/rewrite/tauri-shell/Cargo.lock` | `v5-tauri-candidate-probe` |
 | `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/candidate.py:16-20` | `VERIFIER`, `PARSER`, `MANIFEST` | `scripts/rewrite/tauri-shell/inventory/fixed-origin-proof/fixed_origin.py`; `scripts/rewrite/tauri-shell/inventory/inventory.py`; `scripts/rewrite/tauri-shell/Cargo.toml` | `v5-tauri-candidate-probe` |
-| `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/run-candidate.py:18-28` | `LOCK`, `MANIFEST`, `CANDIDATE`, `SOURCE_PINS` inline verifier/parser | `scripts/rewrite/tauri-shell/{Cargo.lock, Cargo.toml}`; `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/candidate.py`; `scripts/rewrite/tauri-shell/inventory/fixed-origin-proof/fixed_origin.py`; `scripts/rewrite/tauri-shell/inventory/inventory.py` | `v5-tauri-candidate-probe` (launcher pinned at `ci.yml:493`) |
+| `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/run-candidate.py:18-28` | `LOCK`, `MANIFEST`, `CANDIDATE`, `SOURCE_PINS` inline verifier/parser | `scripts/rewrite/tauri-shell/{Cargo.lock, Cargo.toml}`; `scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/candidate.py`; `scripts/rewrite/tauri-shell/inventory/fixed-origin-proof/fixed_origin.py`; `scripts/rewrite/tauri-shell/inventory/inventory.py` | `v5-tauri-candidate-probe` (launcher pinned at `ci.yml:498`) |
 
 ### 3.2 Non-refreshable pins (external artifacts, generated outputs, historical constants, frozen specimens)
 
@@ -164,32 +174,34 @@ specimens and cannot be recomputed from the working tree alone.
 | `scripts/rewrite/windows-v417-nsis-identity-rehearsal/audit_portable_zip.py:23`, `compiler-source.json` | v4.1.7 portable ZIP / compiler source hashes | v4 release artifacts |
 | `scripts/rewrite/noble-six-index-projection/ingress.py:23-28` | `WANTED` (6 Ubuntu `Packages.xz` sizes/hashes) | External Ubuntu archive artifacts |
 | `scripts/rewrite/noble-six-index-projection/index_receipts.py:17-19,60-65` | Ubuntu InRelease/index pins | External Ubuntu archive artifacts |
-| `scripts/rewrite/windows-product-setup-proof.ps1` | No static source pins; runtime hashes of generated MSI/installed executables only | Pinned by `ci.yml:2345`; `v5-windows-core-link-only` |
+| `scripts/rewrite/windows-product-setup-proof.ps1` | No static source pins; runtime hashes of generated MSI/installed executables only | Pinned by `ci.yml:2451`; `v5-windows-core-link-only` |
 
 ### 3.3 Pin chains (cascade examples)
 
 - **Windows Product Desktop/MSI:** `workspace_preview.rs` ->
   `windows-product-desktop-link-only.ps1` `$inputFiles` ->
-  `windows-product-msi-prototype.ps1` `$pin` + `ci.yml:2314` ->
-  `ci.yml:2329`.
+  `windows-product-msi-prototype.ps1` `$pin` + `ci.yml:2420` ->
+  `ci.yml:2435`.
 - **Windows Home graph:** `apps/desktop-windows-home/src/origin.rs` ->
   `windows-product-desktop-link-only.ps1` `$inputFiles` +
   `apps/desktop-windows-home/SOURCE.SHA256` ->
-  `windows-product-msi-prototype.ps1` + `ci.yml:2314` +
-  `windows-native-home-graph.ps1` `$manifestHash` -> `ci.yml:2329` +
-  `ci.yml:577`.
+  `windows-product-msi-prototype.ps1` + `ci.yml:2420` +
+  `windows-native-home-graph.ps1` `$manifestHash` -> `ci.yml:2435` +
+  `ci.yml:582`.
 - **Noble witness:** `witness.py` -> `wrapper.sh` internal digest +
-  `ci.yml:673-675` -> `ci.yml:674` (wrapper digest).
+  `ci.yml:678-680` -> `ci.yml:679` (wrapper digest).
 - **Noble six-index:** `index_receipts.py` -> `ingress.py` `MODULE_SHA` +
-  `ingress_wrapper.sh` + `ci.yml:817-819` -> `ci.yml:817` (`ingress.py`) and
-  `ci.yml:818` (`ingress_wrapper.sh`).
+  `ingress_wrapper.sh` + `ci.yml:822-824` -> `ci.yml:822` (`ingress.py`) and
+  `ci.yml:823` (`ingress_wrapper.sh`).
 - **Linux Home closure:** `sysroot_manifest.py` -> `sysroot_closure.py`
-  `MANIFEST_SHA` + `ci.yml:1682-1690` -> `ci.yml:1685`
+  `MANIFEST_SHA` + `ci.yml:1688-1700` -> `ci.yml:1691`
   (`sysroot_closure.py`).
+- **Linux Desktop/Core roles:** `apps/desktop-linux-v5/src/status.rs` ->
+  `ci.yml:1737-1760` (`ROLE_REVIEWED_SOURCE`).
 - **Tauri-shell lock/candidate:** `scripts/rewrite/tauri-shell/Cargo.lock` ->
   `stage.py` + `inventory.py` + `fixed_origin.py` + `run-candidate.py` +
-  `Cargo.lock.sha256` + `ci.yml:2196` -> `candidate.py` +
-  `run-candidate.py` -> `ci.yml:493`.
+  `Cargo.lock.sha256` + `ci.yml:2302` -> `candidate.py` +
+  `run-candidate.py` -> `ci.yml:498`.
 
 ## 4. Git hooks
 
@@ -267,7 +279,8 @@ lands. No new CI jobs, pins or release gates were added.
 ## 6. Files added or changed by this lane
 
 - `scripts/rewrite/refresh-source-pins.mjs` — deterministic pin refresh/check
-  tool.
+  tool covering 147 pins across 22 sites, including the `CLOSURE_REVIEWED_SOURCE`
+  and `ROLE_REVIEWED_SOURCE` heredocs added by `95252d5`.
 - `scripts/rewrite/check-staged-rustfmt.mjs` — staged rustfmt check used by
   `pre-commit`.
 - `.githooks/pre-commit` — runs the staged rustfmt check, then the existing

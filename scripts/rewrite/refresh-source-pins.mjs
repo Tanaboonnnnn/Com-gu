@@ -356,7 +356,7 @@ function parseCiYml(text) {
   ];
   for (const { dir, files } of nobleBlocks) {
     const regex = new RegExp(
-      `working-directory: ${escapeRegExp(dir)}[\\s\\S]{0,1600}?sha256sum --check --strict --status <<'REVIEWED'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_.-]+\\n){3})          REVIEWED`,
+      `working-directory: ${escapeRegExp(dir)}[\\s\\S]{0,1600}?sha256sum --check --strict --status <<'REVIEWED'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_.-]+\\n)+)          REVIEWED`,
       'd',
     );
     const block = requireOne(text, regex, siteId, `REVIEWED heredoc ${dir}`);
@@ -382,39 +382,78 @@ function parseCiYml(text) {
     }
   }
 
-  const closureFiles = [
-    'apps/desktop-linux-home/sysroot_manifest.py',
-    'apps/desktop-linux-home/tests/test_sysroot_manifest.py',
-    'apps/desktop-linux-home/sysroot_closure.py',
-    'apps/desktop-linux-home/sysroot_acquisition.py',
-    'apps/desktop-linux-home/tests/test_sysroot_acquisition.py',
-    'apps/desktop-linux-home/sysroot_layout.py',
-    'apps/desktop-linux-home/tests/test_sysroot_layout.py',
+  const heredocBlocks = [
+    {
+      marker: 'CLOSURE_REVIEWED_SOURCE',
+      key: 'closure',
+      files: [
+        'apps/desktop-linux-home/sysroot_manifest.py',
+        'apps/desktop-linux-home/tests/test_sysroot_manifest.py',
+        'apps/desktop-linux-home/sysroot_closure.py',
+        'apps/desktop-linux-home/sysroot_acquisition.py',
+        'apps/desktop-linux-home/tests/test_sysroot_acquisition.py',
+        'apps/desktop-linux-home/sysroot_layout.py',
+        'apps/desktop-linux-home/tests/test_sysroot_layout.py',
+        'apps/desktop-linux-home/sysroot_materialize.py',
+        'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
+        'scripts/rewrite/linux-roles/qualify.py',
+        'scripts/rewrite/linux-roles/test_qualify.py',
+      ],
+    },
+    {
+      marker: 'ROLE_REVIEWED_SOURCE',
+      key: 'role',
+      files: [
+        'apps/desktop-linux-home/sysroot_materialize.py',
+        'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
+        'scripts/rewrite/linux-roles/qualify.py',
+        'scripts/rewrite/linux-roles/test_qualify.py',
+        'apps/desktop-linux-v5/Cargo.toml',
+        'apps/desktop-linux-v5/Cargo.lock',
+        'apps/desktop-linux-v5/build.rs',
+        'apps/desktop-linux-v5/tauri.conf.json',
+        'apps/desktop-linux-v5/src/main.rs',
+        'apps/desktop-linux-v5/src/status.rs',
+        'apps/desktop-linux-v5/assets/index.html',
+        'apps/desktop-linux-v5/tests/test_source.py',
+        'native/crates/comgu-linux-location/Cargo.toml',
+        'native/crates/comgu-linux-location/src/lib.rs',
+        'native/crates/comgu-linux-core-entry/Cargo.toml',
+        'native/crates/comgu-linux-core-entry/src/main.rs',
+        'native/Cargo.toml',
+        'native/Cargo.lock',
+        'apps/desktop-linux-home/src/origin.rs',
+        'native/crates/comgu-local-control/src/status_client/reply.rs',
+        'apps/desktop-windows-home/assets/styles.css',
+        'artwork/comgu-logo.jpg',
+      ],
+    },
   ];
-  const closure = requireOne(
-    text,
-    /sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'\n((?:          [a-f0-9]{64}  [A-Za-z0-9_./-]+\n){7})          CLOSURE_REVIEWED_SOURCE/d,
-    siteId,
-    'CLOSURE_REVIEWED_SOURCE heredoc',
-  );
-  const closureStart = closure.indices[1][0];
-  const closureLines = [...closure[1].matchAll(/^          ([a-f0-9]{64})  ([A-Za-z0-9_./-]+)\n/gmd)];
-  if (closureLines.length !== closureFiles.length) {
-    refuse(`${siteId}: closure heredoc has ${closureLines.length} entries, expected ${closureFiles.length}`);
-  }
-  const closureSeen = new Set();
-  for (const line of closureLines) {
-    const file = line[2];
-    if (!closureFiles.includes(file) || closureSeen.has(file)) {
-      refuse(`${siteId}: unexpected or duplicate closure entry ${file}`);
-    }
-    closureSeen.add(file);
-    add(
-      `closure:${file}`,
-      fileTarget(file),
-      line[1],
-      [closureStart + line.indices[1][0], closureStart + line.indices[1][1]],
+  for (const { marker, key, files } of heredocBlocks) {
+    const regex = new RegExp(
+      `sha256sum --check --strict --status <<'${marker}'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_./-]+\\n)+)          ${marker}`,
+      'd',
     );
+    const block = requireOne(text, regex, siteId, `${marker} heredoc`);
+    const blockStart = block.indices[1][0];
+    const lines = [...block[1].matchAll(/^          ([a-f0-9]{64})  ([A-Za-z0-9_./-]+)\n/gmd)];
+    if (lines.length !== files.length) {
+      refuse(`${siteId}: ${marker} heredoc has ${lines.length} entries, expected ${files.length}`);
+    }
+    const seen = new Set();
+    for (const line of lines) {
+      const file = line[2];
+      if (!files.includes(file) || seen.has(file)) {
+        refuse(`${siteId}: unexpected or duplicate ${marker} entry ${file}`);
+      }
+      seen.add(file);
+      add(
+        `${key}:${file}`,
+        fileTarget(file),
+        line[1],
+        [blockStart + line.indices[1][0], blockStart + line.indices[1][1]],
+      );
+    }
   }
 
   const derivedLock = requireOne(
