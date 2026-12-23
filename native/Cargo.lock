@@ -46,6 +46,18 @@ name = "comgu-core"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-core-backend"
+version = "0.1.0"
+dependencies = [
+ "comgu-files",
+ "comgu-jobs",
+ "comgu-mcp-server",
+ "httparse",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "comgu-core-mcp-admission"
 version = "0.1.0"
 dependencies = [
