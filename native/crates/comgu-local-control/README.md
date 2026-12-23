@@ -19,6 +19,15 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   exact refusal; unknown shapes, truncation, trailing data and over-limit
   replies are invalid, never downgraded to health. A failed write is never
   replayed.
+- `host`: `ControlHost` owns the authenticated host loop: it reads one
+  bounded frame, checks the token via `Challenge`, parses `Method`, refuses
+  invalid frames without dispatching, dispatches one `Request` to a
+  host-supplied `Dispatch` and writes the exact reply bytes. `HostReply`
+  carries the reply body and whether the loop must stop after writing it;
+  `HEALTH_TIMEOUT` is the bounded status probe deadline. `comgu-cli` owner
+  and `comgu-linux-core-entry` implement only `Dispatch` (status, shutdown,
+  activity) and supply their bound endpoint; the Unix socket accept loop, the
+  Windows named-pipe loop, peer check, timeouts and reply writing live here.
 - `token`: reads the private `control.token` file (64 ASCII hex characters
   plus an optional LF). On Unix the file must be a regular, single-link,
   effective-user-owned file with mode 0600 opened without following symlinks,
@@ -30,11 +39,14 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   `<profile>/control.sock` bound at mode 0600 in the private profile directory
   with socket type, owner, mode and link-count checks; a leftover socket with
   exactly that identity is replaced only after the owner holds the profile
-  lease, and any other existing path is refused. Accepted peers are checked
-  with `SO_PEERCRED` on Linux. Windows uses a deterministic local named pipe
-  `\\.\pipe\comgu5-<24 hex>` derived from the canonical profile path, with
-  `first_pipe_instance`, remote-client rejection and bounded read/write
-  deadlines. Every exchange is bounded by a two-second I/O deadline.
+  lease, and any other existing path is refused. Windows uses a deterministic
+  local named pipe `\\.\pipe\comgu5-<24 hex>` derived from the canonical
+  profile path, with `first_pipe_instance`, remote-client rejection and
+  bounded read/write deadlines. Every exchange is bounded by a two-second I/O
+  deadline. The transport's `serve`/`serve_requests` helpers are thin
+  adapters over `host::ControlHost` kept for existing method-only callers;
+  the host loop, peer ownership check (`SO_PEERCRED` on Linux) and its
+  framing live in `host`.
 
 A future local listener must supply a challenge from a verified private v5
 profile and current owner generation, never a value chosen by the requester.

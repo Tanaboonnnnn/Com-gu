@@ -1,8 +1,8 @@
 //! Local control transport: Unix domain socket and Windows named pipe.
 //!
 //! The transport carries the authenticated frames from `status_client` and
-//! `read_once`/`read_request`; it does not select a profile, authorize a
-//! method or retry an exchange whose outcome is unknown.
+//! `host::ControlHost`; it does not select a profile, authorize a method or
+//! retry an exchange whose outcome is unknown.
 
 use crate::Method;
 use crate::activity::{
@@ -116,18 +116,16 @@ fn request_activity_raw(
 #[cfg(unix)]
 pub mod unix {
     use super::{IO_TIMEOUT, TransportError};
+    use crate::host::{ControlHost, HostReply};
     use crate::status_client::StatusReply;
-    use crate::{Challenge, Method, Reply, Request, read_request};
+    use crate::{Challenge, Method, Reply, Request};
     use std::fs;
-    use std::io::{self, BufReader, Write};
+    use std::io;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::thread;
-    use std::time::Duration;
 
     pub const SOCKET_NAME: &str = "control.sock";
-    const ACCEPT_POLL: Duration = Duration::from_millis(25);
 
     pub fn endpoint(profile: &Path) -> PathBuf {
         profile.join(SOCKET_NAME)
@@ -202,7 +200,7 @@ pub mod unix {
         challenge: &Challenge,
         mut handler: impl FnMut(Method) -> (StatusReply, bool),
     ) -> bool {
-        serve_requests(listener, challenge, |request| {
+        serve_requests(listener, challenge, move |request| {
             if request.job_id.is_some() {
                 return (Reply::Status(StatusReply::Refused), false);
             }
@@ -218,61 +216,12 @@ pub mod unix {
         challenge: &Challenge,
         mut handler: impl FnMut(Request) -> (Reply, bool),
     ) -> bool {
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if handle(stream, challenge, &mut handler) {
-                        return true;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(ACCEPT_POLL);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-    }
-
-    fn handle(
-        stream: UnixStream,
-        challenge: &Challenge,
-        handler: &mut impl FnMut(Request) -> (Reply, bool),
-    ) -> bool {
-        if !peer_is_owner(&stream) {
-            return false;
-        }
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let Ok(mut writer) = stream.try_clone() else {
-            return false;
-        };
-        let mut reader = BufReader::new(stream);
-        let (reply, stop) = match read_request(&mut reader, challenge) {
-            Ok(request) => handler(request),
-            Err(_) => (Reply::Status(StatusReply::Refused), false),
-        };
-        let _ = writer.write_all(&reply.wire_bytes());
-        let _ = writer.flush();
-        stop
-    }
-
-    fn peer_is_owner(stream: &UnixStream) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            match rustix::net::sockopt::socket_peercred(stream) {
-                Ok(credentials) => credentials.uid.as_raw() == rustix::process::geteuid().as_raw(),
-                Err(_) => false,
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            // Non-Linux Unix has no SO_PEERCRED in this workspace's safe API.
-            // The 0700 profile directory and 0600 socket/token modes remain the
-            // boundary; the caller still has to present the exact token.
-            let _ = stream;
-            true
-        }
+        ControlHost::new(challenge, move |request: Request| {
+            let (reply, stop) = handler(request);
+            let reply = HostReply::from_reply(reply);
+            if stop { reply.stop() } else { reply }
+        })
+        .serve_unix(listener)
     }
 }
 
@@ -280,15 +229,15 @@ pub mod unix {
 pub mod windows {
     use super::{ActivityClientError, IO_TIMEOUT, RequestError, TransportError};
     use crate::activity::ACTIVITY_REPLY_LIMIT;
+    use crate::host::{ControlHost, HostReply};
     use crate::status_client::{
         ExchangeError, LineReadError, ReplyReadError, STATUS_REPLY_LIMIT, StatusDecodeError,
         StatusReply, StatusWriteError, decode_status_reply, write_request,
     };
-    use crate::{Challenge, FRAME_LIMIT, Method, Reply, Request, read_request};
-    use std::io::{BufReader, Cursor};
+    use crate::{Challenge, Method, Reply, Request};
     use std::path::Path;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+    use tokio::net::windows::named_pipe::ClientOptions;
     use tokio::time::timeout;
 
     /// Deterministic local pipe name for one profile path. The name is not a
@@ -297,7 +246,7 @@ pub mod windows {
         crate::windows_client::pipe_name(profile)
     }
 
-    fn runtime() -> Result<tokio::runtime::Runtime, ()> {
+    pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, ()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
@@ -348,7 +297,7 @@ pub mod windows {
         challenge: &Challenge,
         mut handler: impl FnMut(Method) -> (StatusReply, bool),
     ) -> Result<(), TransportError> {
-        serve_requests(profile, challenge, |request| {
+        serve_requests(profile, challenge, move |request| {
             if request.job_id.is_some() {
                 return (Reply::Status(StatusReply::Refused), false);
             }
@@ -364,29 +313,12 @@ pub mod windows {
         challenge: &Challenge,
         mut handler: impl FnMut(Request) -> (Reply, bool),
     ) -> Result<(), TransportError> {
-        let name = pipe_name(profile);
-        let runtime = runtime().map_err(|_| TransportError::Unavailable)?;
-        runtime.block_on(async move {
-            let mut server = ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create(&name)
-                .map_err(|_| TransportError::Unavailable)?;
-            loop {
-                server
-                    .connect()
-                    .await
-                    .map_err(|_| TransportError::Unavailable)?;
-                let connected = server;
-                server = ServerOptions::new()
-                    .reject_remote_clients(true)
-                    .create(&name)
-                    .map_err(|_| TransportError::Unavailable)?;
-                if handle_connection(connected, challenge, &mut handler).await {
-                    return Ok(());
-                }
-            }
+        ControlHost::new(challenge, move |request: Request| {
+            let (reply, stop) = handler(request);
+            let reply = HostReply::from_reply(reply);
+            if stop { reply.stop() } else { reply }
         })
+        .serve_windows(profile)
     }
 
     pub(crate) fn request_activity_raw(
@@ -414,49 +346,6 @@ pub mod windows {
             .map_err(|_| ActivityClientError::Decode)?
             .map_err(|_| ActivityClientError::Decode)
         })
-    }
-
-    async fn handle_connection(
-        mut pipe: NamedPipeServer,
-        challenge: &Challenge,
-        handler: &mut impl FnMut(Request) -> (Reply, bool),
-    ) -> bool {
-        let frame = match timeout(IO_TIMEOUT, read_frame(&mut pipe)).await {
-            Ok(Ok(frame)) => frame,
-            _ => Vec::new(),
-        };
-        let (reply, stop) = match read_request(
-            &mut BufReader::new(Cursor::new(frame.as_slice())),
-            challenge,
-        ) {
-            Ok(request) => handler(request),
-            Err(_) => (Reply::Status(StatusReply::Refused), false),
-        };
-        let _ = timeout(IO_TIMEOUT, async {
-            pipe.write_all(&reply.wire_bytes()).await?;
-            pipe.flush().await
-        })
-        .await;
-        stop
-    }
-
-    async fn read_frame(pipe: &mut NamedPipeServer) -> std::io::Result<Vec<u8>> {
-        let mut frame = Vec::with_capacity(256);
-        let mut chunk = [0_u8; 512];
-        loop {
-            if frame.len() >= FRAME_LIMIT {
-                return Ok(frame);
-            }
-            let want = (FRAME_LIMIT - frame.len()).min(chunk.len());
-            let read = pipe.read(&mut chunk[..want]).await?;
-            if read == 0 {
-                return Ok(frame);
-            }
-            frame.extend_from_slice(&chunk[..read]);
-            if frame.contains(&b'\n') {
-                return Ok(frame);
-            }
-        }
     }
 
     async fn read_line_bounded_async(

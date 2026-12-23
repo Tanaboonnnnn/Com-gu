@@ -6,11 +6,14 @@
 //! already owns the verified profile secret. `read_request` additionally
 //! carries the bounded job id for read-only Activity detail requests.
 //! `status_client` writes one authenticated request and decodes the bounded
-//! reply. `token` reads or creates the private `control.token` file.
-//! `transport` carries those frames over a Unix domain socket or a Windows
-//! named pipe. `activity` holds the bounded read-only Activity wire codec.
+//! reply. `host` owns the authenticated host loop and the `Dispatch` seam a
+//! profile owner implements. `token` reads or creates the private
+//! `control.token` file. `transport` carries those frames over a Unix domain
+//! socket or a Windows named pipe. `activity` holds the bounded read-only
+//! Activity wire codec.
 
 pub mod activity;
+pub mod host;
 pub mod status_client;
 pub mod token;
 pub mod transport;

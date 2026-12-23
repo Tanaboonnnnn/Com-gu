@@ -430,6 +430,22 @@ impl StatusHost {
         self.try_queue(Request::Health).map(StatusTicket)
     }
 
+    /// One bounded health observation: submits one health request and waits up
+    /// to `timeout` for the worker. Returns `true` only when the worker
+    /// observed a held lease with unopened storage.
+    pub fn probe_health(&self, timeout: Duration) -> bool {
+        let Ok(ticket) = self.try_health() else {
+            return false;
+        };
+        matches!(
+            ticket.wait(timeout),
+            Ok(Health {
+                lease: LeaseState::Held,
+                storage: StorageState::NotOpened,
+            })
+        )
+    }
+
     /// The actual native Core window approves this new one-shot action.
     #[cfg(windows)]
     pub fn try_prepare_local_core_mcp(

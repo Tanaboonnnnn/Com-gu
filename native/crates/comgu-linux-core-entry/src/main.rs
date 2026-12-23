@@ -15,26 +15,42 @@ fn main() -> ExitCode {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux {
     use comgu_linux_location::{admit_profile, effective_uid};
+    use comgu_local_control::host::{ControlHost, Dispatch, HEALTH_TIMEOUT, HostReply};
     use comgu_local_control::status_client::StatusReply;
-    use comgu_local_control::{Challenge, Method, Reply, read_request};
+    use comgu_local_control::{Challenge, Method, Request};
     use comgu_profile::ProfileLease;
-    use comgu_runtime_owner::{Health, LeaseState, MailboxCapacity, StatusHost, StorageState};
+    use comgu_runtime_owner::{MailboxCapacity, StatusHost};
     use std::ffi::{OsStr, OsString};
-    use std::fs::{self, File};
-    use std::io::{BufReader, Read, Write};
+    use std::fs;
+    use std::io::Write;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::time::Duration;
 
-    const TOKEN_NAME: &str = "control.token";
     const SOCKET_NAME: &str = "control.sock";
-    const TOKEN_LEN: usize = 64;
-    const IO_TIMEOUT: Duration = Duration::from_secs(2);
     const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
-    const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
-    const ACCEPT_POLL: Duration = Duration::from_millis(25);
+
+    struct HostDispatch<'a> {
+        host: &'a StatusHost,
+        profile: &'a Path,
+    }
+
+    impl Dispatch for HostDispatch<'_> {
+        fn handle(&mut self, request: Request) -> HostReply {
+            match request.method {
+                Method::Status => HostReply::health(self.host.probe_health(HEALTH_TIMEOUT)),
+                Method::Shutdown => {
+                    HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened).stop()
+                }
+                Method::ActivityList | Method::ActivityDetail => {
+                    HostReply::from_reply(comgu_activity::handle(self.profile, &request))
+                }
+                _ => HostReply::from_status(StatusReply::Refused),
+            }
+        }
+    }
 
     pub(super) fn run() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -69,7 +85,13 @@ mod linux {
             return ExitCode::from(78);
         };
         announce("COMGU5_CORE_READY profile=admitted state=existing lease=held");
-        let served = serve(&listener, &challenge, &host, admitted.path());
+        let served = {
+            let dispatch = HostDispatch {
+                host: &host,
+                profile: admitted.path(),
+            };
+            ControlHost::new(&challenge, dispatch).serve_unix(&listener)
+        };
         drop(listener);
         let _ = remove_own_socket(admitted.path());
         let stopped = host.shutdown().is_ok();
@@ -99,55 +121,8 @@ mod linux {
     }
 
     fn read_token(profile: &Path) -> Result<Challenge, ()> {
-        use rustix::fs::{FileType, Mode, OFlags, fstat, open};
-
-        let owner = effective_uid().ok_or(())?;
-        let fd = open(
-            profile.join(TOKEN_NAME),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|_| ())?;
-        let before = fstat(&fd).map_err(|_| ())?;
-        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
-            || before.st_uid != owner
-            || before.st_mode & 0o7777 != 0o600
-            || before.st_nlink != 1
-            || !(TOKEN_LEN as i64..=TOKEN_LEN as i64 + 1).contains(&before.st_size)
-        {
-            return Err(());
-        }
-        let mut file = File::from(fd);
-        let mut bytes = Vec::with_capacity(TOKEN_LEN + 1);
-        std::io::Read::take(&mut file, TOKEN_LEN as u64 + 2)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ())?;
-        let after = fstat(&file).map_err(|_| ())?;
-        if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime,
-            before.st_mtime_nsec,
-            before.st_ctime,
-            before.st_ctime_nsec,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime,
-            after.st_mtime_nsec,
-            after.st_ctime,
-            after.st_ctime_nsec,
-        ) {
-            return Err(());
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|_| ())?;
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        if text.len() != TOKEN_LEN || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(());
-        }
-        Challenge::from_verified_profile(text).map_err(|_| ())
+        let token = comgu_local_control::token::read_token(profile).map_err(|_| ())?;
+        token.challenge().map_err(|_| ())
     }
 
     fn bind_private_socket(profile: &Path) -> Result<UnixListener, ()> {
@@ -187,79 +162,6 @@ mod linux {
         fs::remove_file(&path).map_err(|_| ())
     }
 
-    fn serve(
-        listener: &UnixListener,
-        challenge: &Challenge,
-        host: &StatusHost,
-        profile: &Path,
-    ) -> bool {
-        let Some(owner) = effective_uid() else {
-            return false;
-        };
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if handle(stream, owner, challenge, host, profile) {
-                        return true;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(ACCEPT_POLL);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-    }
-
-    fn handle(
-        stream: UnixStream,
-        owner: u32,
-        challenge: &Challenge,
-        host: &StatusHost,
-        profile: &Path,
-    ) -> bool {
-        let Some(peer) = comgu_linux_location::socket_peer_uid(&stream) else {
-            return false;
-        };
-        if peer != owner {
-            return false;
-        }
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let Ok(mut writer) = stream.try_clone() else {
-            return false;
-        };
-        let mut reader = BufReader::new(stream);
-        let (reply, stop) = match read_request(&mut reader, challenge) {
-            Ok(request) => match request.method {
-                Method::Status => (Reply::Status(status_reply(host)), false),
-                Method::Shutdown => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true),
-                Method::ActivityList | Method::ActivityDetail => {
-                    (comgu_activity::handle(profile, &request), false)
-                }
-                _ => (Reply::Status(StatusReply::Refused), false),
-            },
-            Err(_) => (Reply::Status(StatusReply::Refused), false),
-        };
-        let _ = writer.write_all(&reply.wire_bytes());
-        let _ = writer.flush();
-        stop
-    }
-
-    fn status_reply(host: &StatusHost) -> StatusReply {
-        let Ok(ticket) = host.try_health() else {
-            return StatusReply::Refused;
-        };
-        match ticket.wait(HEALTH_TIMEOUT) {
-            Ok(Health {
-                lease: LeaseState::Held,
-                storage: StorageState::NotOpened,
-            }) => StatusReply::LeaseHeldStorageNotOpened,
-            _ => StatusReply::Refused,
-        }
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -267,10 +169,14 @@ mod linux {
             StatusReply, decode_status_reply, write_status_request,
         };
         use comgu_runtime_owner::prepared_state::ExistingStateAdmission;
+        use std::io::Read;
         use std::os::unix::fs::{DirBuilderExt, symlink};
+        use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::thread;
 
+        const TOKEN_NAME: &str = "control.token";
+        const IO_TIMEOUT: Duration = Duration::from_secs(2);
         const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const WRONG: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
@@ -393,7 +299,13 @@ mod linux {
             };
             let listener = bind_private_socket(&scratch.0).unwrap();
             let profile = scratch.0.clone();
-            let server = thread::spawn(move || serve(&listener, &challenge, &host, &profile));
+            let server = thread::spawn(move || {
+                let dispatch = HostDispatch {
+                    host: &host,
+                    profile: profile.as_path(),
+                };
+                ControlHost::new(&challenge, dispatch).serve_unix(&listener)
+            });
 
             let mut status = Vec::new();
             write_status_request(TOKEN, &mut status).unwrap();

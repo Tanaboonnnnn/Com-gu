@@ -244,9 +244,9 @@ fn unix_socket_round_trip_serves_activity_read_only() {
 
     let mut raw = UnixStream::connect(profile.0.join("control.sock")).unwrap();
     raw.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    write!(
+    writeln!(
         raw,
-        "{{\"token\":\"{TOKEN}\",\"method\":\"activity.detail\"}}\n"
+        "{{\"token\":\"{TOKEN}\",\"method\":\"activity.detail\"}}"
     )
     .unwrap();
     let mut reply = Vec::new();
