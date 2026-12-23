@@ -481,6 +481,17 @@ fn matches_approved_read_text_formatter_on_linux() {
             end_line: end,
             max_bytes: max,
         };
+        if row[7] == "INVERTED" {
+            assert_eq!(
+                bound.read_range(&row[2], start, end, max).unwrap_err(),
+                comgu_approved_read::text::ReadFailure::InvalidRange
+            );
+            assert_eq!(
+                engine.read(request).unwrap_err().kind(),
+                ErrorKind::InvalidRange
+            );
+            continue;
+        }
         if row[7] == "NATIVE_LIMIT" {
             assert_eq!(
                 bound.read_range(&row[2], start, end, max).unwrap_err(),

@@ -600,6 +600,7 @@ fn root_liveness_and_replacement() {
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::RootUnavailable);
         assert_no_physical_leak(&error, &root);
+        let _ = fs::remove_file(&root);
         let _ = fs::remove_dir(&root);
     }
 
