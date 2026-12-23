@@ -1335,7 +1335,8 @@ fn keep_alive_connection_serves_multiple_and_pipelined_requests() {
     );
     stream.write_all(keep_alive.as_bytes()).unwrap();
     stream.flush().unwrap();
-    let first = read_one_response(&mut stream);
+    let mut buffered = Vec::new();
+    let first = read_one_response(&mut stream, &mut buffered);
     assert_eq!(first.status, 200);
     assert_eq!(first.header("connection"), Some("keep-alive"));
     assert_eq!(tool_names(&first), ["read", "view_image", "find"]);
@@ -1345,8 +1346,8 @@ fn keep_alive_connection_serves_multiple_and_pipelined_requests() {
     pipelined.push_str(&keep_alive);
     stream.write_all(pipelined.as_bytes()).unwrap();
     stream.flush().unwrap();
-    let second = read_one_response(&mut stream);
-    let third = read_one_response(&mut stream);
+    let second = read_one_response(&mut stream, &mut buffered);
+    let third = read_one_response(&mut stream, &mut buffered);
     assert_eq!(second.status, 200);
     assert_eq!(third.status, 200);
     assert_eq!(second.header("connection"), Some("keep-alive"));
@@ -1361,9 +1362,10 @@ fn keep_alive_connection_serves_multiple_and_pipelined_requests() {
     );
     stream.write_all(close.as_bytes()).unwrap();
     stream.flush().unwrap();
-    let last = read_one_response(&mut stream);
+    let last = read_one_response(&mut stream, &mut buffered);
     assert_eq!(last.status, 200);
     assert_eq!(last.header("connection"), Some("close"));
+    assert!(buffered.is_empty());
     let mut rest = Vec::new();
     let _ = stream.read_to_end(&mut rest);
     assert!(rest.is_empty());

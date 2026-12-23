@@ -293,18 +293,17 @@ pub fn parse_response(raw: &[u8]) -> TestResponse {
     }
 }
 
-pub fn read_one_response(stream: &mut TcpStream) -> TestResponse {
-    let mut raw = Vec::new();
+pub fn read_one_response(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> TestResponse {
     let mut chunk = [0u8; 4096];
     let head_end = loop {
-        if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
             break position + 4;
         }
         let read = stream.read(&mut chunk).expect("read response head");
         assert!(read > 0, "connection closed before response head");
-        raw.extend_from_slice(&chunk[..read]);
+        buffer.extend_from_slice(&chunk[..read]);
     };
-    let head_text = String::from_utf8_lossy(&raw[..head_end - 4]).into_owned();
+    let head_text = String::from_utf8_lossy(&buffer[..head_end - 4]).into_owned();
     let content_length = head_text
         .lines()
         .find_map(|line| {
@@ -314,12 +313,12 @@ pub fn read_one_response(stream: &mut TcpStream) -> TestResponse {
                 .flatten()
         })
         .expect("content-length");
-    while raw.len() < head_end + content_length {
+    while buffer.len() < head_end + content_length {
         let read = stream.read(&mut chunk).expect("read response body");
         assert!(read > 0, "connection closed before response body");
-        raw.extend_from_slice(&chunk[..read]);
+        buffer.extend_from_slice(&chunk[..read]);
     }
-    raw.truncate(head_end + content_length);
+    let raw: Vec<u8> = buffer.drain(..head_end + content_length).collect();
     parse_response(&raw)
 }
 
