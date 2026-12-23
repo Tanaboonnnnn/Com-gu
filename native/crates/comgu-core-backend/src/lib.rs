@@ -3,9 +3,10 @@
 //!
 //! [`NativeCoreBackend`] implements [`comgu_mcp_server::CoreBackend`] and
 //! connects the server's `read`, `view_image`, `find` and `apply_patch` tools
-//! to the approved-root [`comgu_files::FileEngine`], and exposes job
-//! submission/status over the durable [`comgu_jobs::JobRuntime`]. Tools whose
-//! engines are not present in this native build return an explicit
+//! to the approved-root [`comgu_files::FileEngine`], runs `exec_command` and
+//! `write_stdin` over an optional wired [`comgu_exec::ExecManager`], and
+//! exposes job submission/status over the durable [`comgu_jobs::JobRuntime`].
+//! Tools whose engines are not present in this native build return an explicit
 //! `TOOL_UNAVAILABLE` error instead of a synthetic result. The backend opens no
 //! listener, reads no profile and performs no network I/O.
 
@@ -92,7 +93,6 @@ impl NativeCoreBackend {
             CoreTool::ExecCommand | CoreTool::WriteStdin => {
                 self.exec_tool(call.tool, call.arguments, call.live).await
             }
-            other => ToolOutcome::error(unavailable_message(other)),
         }
     }
 
