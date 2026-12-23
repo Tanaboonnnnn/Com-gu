@@ -185,6 +185,21 @@ public static class ComGu5ProofNative
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
 
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool LookupPrivilegeValueW(string lpSystemName, string lpName, out long lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, IntPtr NewState, int BufferLength, IntPtr PreviousState, out int ReturnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern IntPtr OpenThreadWaitChainSession(uint Flags, IntPtr callback);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool GetThreadWaitChain(IntPtr WctHandle, IntPtr Context, uint Flags, uint ThreadId, ref uint NodeCount, IntPtr NodeInfoArray, out int IsCycle);
+
+    [DllImport("advapi32.dll")]
+    public static extern void CloseThreadWaitChainSession(IntPtr WctHandle);
+
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
@@ -425,16 +440,109 @@ public static class ComGu5ProofNative
                 foreach (System.Diagnostics.ProcessThread thread in process.Threads)
                 {
                     IntPtr desktop = GetThreadDesktop((uint)thread.Id);
-                    if (desktop == IntPtr.Zero) continue;
+                    if (desktop == IntPtr.Zero) return "thread_error" + Marshal.GetLastWin32Error();
                     StringBuilder builder = new StringBuilder(256);
                     int needed;
                     if (GetUserObjectInformationW(desktop, 2, builder, builder.Capacity * 2, out needed))
                         return builder.ToString();
+                    return "desk_error" + Marshal.GetLastWin32Error();
                 }
             }
         }
         catch { }
         return "";
+    }
+
+    public static bool EnableDebugPrivilege()
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (int)GetCurrentProcessId());
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, 0x0020 | 0x0008, out token)) return false;
+            try
+            {
+                long luid;
+                if (!LookupPrivilegeValueW(null, "SeDebugPrivilege", out luid)) return false;
+                IntPtr buffer = Marshal.AllocHGlobal(16);
+                try
+                {
+                    Marshal.WriteInt32(buffer, 0, 1);
+                    Marshal.WriteInt64(buffer, 4, luid);
+                    Marshal.WriteInt32(buffer, 12, 2);
+                    int needed;
+                    bool ok = AdjustTokenPrivileges(token, false, buffer, 0, IntPtr.Zero, out needed);
+                    return ok && Marshal.GetLastWin32Error() == 0;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static string WaitChainSummary(int pid)
+    {
+        uint threadId = 0;
+        try
+        {
+            using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(pid))
+            {
+                foreach (System.Diagnostics.ProcessThread thread in process.Threads)
+                {
+                    threadId = (uint)thread.Id;
+                    break;
+                }
+            }
+        }
+        catch { return "no_thread"; }
+        if (threadId == 0) return "no_thread";
+        IntPtr session = OpenThreadWaitChainSession(0, IntPtr.Zero);
+        if (session == IntPtr.Zero) return "session_error" + Marshal.GetLastWin32Error();
+        try
+        {
+            uint count = 16;
+            int size = 280;
+            IntPtr nodes = Marshal.AllocHGlobal((int)(count * (uint)size));
+            try
+            {
+                int cycle;
+                bool ok = GetThreadWaitChain(session, IntPtr.Zero, 1, threadId, ref count, nodes, out cycle);
+                int error = ok ? 0 : Marshal.GetLastWin32Error();
+                if (!ok && error != 234 && count == 0) return "error" + error;
+                if (count > 16) count = 16;
+                System.Collections.Generic.List<string> parts = new System.Collections.Generic.List<string>();
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr node = IntPtr.Add(nodes, i * size);
+                    int type = Marshal.ReadInt32(node, 0);
+                    int status = Marshal.ReadInt32(node, 4);
+                    if (type == 8)
+                    {
+                        int p = Marshal.ReadInt32(node, 8);
+                        int t = Marshal.ReadInt32(node, 12);
+                        parts.Add("thread:" + p + ":" + t + ":" + status);
+                    }
+                    else if (type == 4)
+                    {
+                        int p = Marshal.ReadInt32(node, 8);
+                        int t = Marshal.ReadInt32(node, 12);
+                        parts.Add("alpc:" + p + ":" + t + ":" + status);
+                    }
+                    else
+                    {
+                        string name = Marshal.PtrToStringUni(IntPtr.Add(node, 8), 64);
+                        int zero = name.IndexOf('\0');
+                        if (zero >= 0) name = name.Substring(0, zero);
+                        parts.Add("type" + type + ":" + status + ":" + name);
+                    }
+                }
+                return string.Join(";", parts.ToArray());
+            }
+            finally { Marshal.FreeHGlobal(nodes); }
+        }
+        finally { CloseThreadWaitChainSession(session); }
     }
 
     public static string MutexState(string name)
@@ -975,6 +1083,8 @@ function Invoke-Proof {
         return
     }
 
+    $script:Facts.debug_privilege = [ComGu5ProofNative]::EnableDebugPrivilege()
+
     $script:Phase = 'profile_handler'
     $handlerClsid = 'D63AA156-D534-4BAC-9BF1-55359CF5EC30'
     $profileRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileNotification'
@@ -1126,6 +1236,7 @@ function Invoke-Proof {
                     $cpStates += ($state + ':' + $reason)
                 }
                 $script:Facts.com_probe_threads = (Get-SafeText ($cpStates -join ',') $script:Password)
+                $script:Facts.com_probe_waitchain = (Get-SafeText ([ComGu5ProofNative]::WaitChainSummary($comProbePid)) $script:Password)
                 $cpNames = @($cp.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
                 $cpModText = ($cpNames -join ',')
                 if ($cpModText.Length -gt 240) { $cpModText = $cpModText.Substring(0, 240) }
@@ -1257,6 +1368,7 @@ class ComInitProbe {
                     $clientThreads = ($states -join ',')
                     $script:Facts.msi_client_desktop = [ComGu5ProofNative]::GetProcessDesktopName($installPid)
                     $script:Facts.script_desktop = [ComGu5ProofNative]::GetCurrentDesktopName()
+                    $script:Facts.msi_client_waitchain = (Get-SafeText ([ComGu5ProofNative]::WaitChainSummary($installPid)) $script:Password)
                     try {
                         $names = @($client.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
                         $script:Facts.msi_client_modules = $names.Count
