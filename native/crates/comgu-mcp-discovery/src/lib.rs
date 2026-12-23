@@ -39,6 +39,47 @@ pub struct EffectiveCapabilities {
     pub clipboard_write: bool,
 }
 
+/// Whole-feature switches that expose Core tools independently of the
+/// capability checkboxes. The owning service supplies the effective values
+/// after runtime-profile policy; this crate only remembers the cumulative
+/// union for one listener.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CoreFeatures {
+    pub session: bool,
+    pub agents: bool,
+}
+
+/// Feature-gated Core tools. They follow the same monotonic exposure rule as
+/// capability tools: once exposed for a listener they stay listed, while the
+/// live handler refuses with a feature-disabled result when switched off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum FeatureTool {
+    Session,
+    Agents,
+}
+
+impl FeatureTool {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Agents => "agents",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    const fn live(self, features: CoreFeatures) -> bool {
+        match self {
+            Self::Session => features.session,
+            Self::Agents => features.agents,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Tool {
@@ -108,6 +149,7 @@ impl Tool {
 struct SurfaceMemory {
     built: bool,
     exposed: u8,
+    features: u8,
 }
 
 /// Request-local view for constructing one handler. Do not reuse it across
@@ -115,6 +157,7 @@ struct SurfaceMemory {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExposureSnapshot {
     bits: u8,
+    features: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,6 +179,23 @@ impl ExposureSnapshot {
         if self.bits & tool.bit() == 0 {
             Prerequisite::NotRegistered
         } else if !tool.coarse_prerequisite(current) {
+            Prerequisite::DisabledByLiveCapability
+        } else {
+            Prerequisite::NeedsDispatchAuthorization
+        }
+    }
+
+    pub fn feature_tools(self) -> impl Iterator<Item = FeatureTool> {
+        [FeatureTool::Session, FeatureTool::Agents]
+            .into_iter()
+            .filter(move |tool| self.features & tool.bit() != 0)
+    }
+
+    #[must_use]
+    pub fn assess_feature_live(self, tool: FeatureTool, live: CoreFeatures) -> Prerequisite {
+        if self.features & tool.bit() == 0 {
+            Prerequisite::NotRegistered
+        } else if !tool.live(live) {
             Prerequisite::DisabledByLiveCapability
         } else {
             Prerequisite::NeedsDispatchAuthorization
@@ -173,6 +233,17 @@ impl ExposureCache {
         surface: Surface,
         current: EffectiveCapabilities,
     ) -> ExposureSnapshot {
+        self.build_for_request_with_features(surface, current, CoreFeatures::default())
+    }
+
+    /// Same monotonic construction as `build_for_request`, plus the Core-only
+    /// feature switches. A Desktop request never latches or widens them.
+    pub fn build_for_request_with_features(
+        &mut self,
+        surface: Surface,
+        current: EffectiveCapabilities,
+        features: CoreFeatures,
+    ) -> ExposureSnapshot {
         let memory = match surface {
             Surface::Core => &mut self.core,
             Surface::Desktop => &mut self.desktop,
@@ -207,8 +278,17 @@ impl ExposureCache {
                 }
             }
         }
+        if surface == Surface::Core {
+            if features.session {
+                memory.features |= FeatureTool::Session.bit();
+            }
+            if features.agents {
+                memory.features |= FeatureTool::Agents.bit();
+            }
+        }
         ExposureSnapshot {
             bits: memory.exposed,
+            features: memory.features,
         }
     }
 }

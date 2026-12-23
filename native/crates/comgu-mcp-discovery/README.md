@@ -10,6 +10,19 @@ Pinned [ComGu v4.1.7 commit 11bcbf23d30b2332483e78bbcd29b3be6cebdbb6](https://gi
 - [Actual Core registration/guards](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/tools-core.ts) and [Desktop registration/guards](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/mcp/tools-desktop.ts) use positive single or grouped capability predicates; the memory here inserts names monotonically. This is equivalent for the supported independent booleans to remembering their cumulative union, with the special find latch treated separately. Classic find may appear alongside newly enabled exec names when find was first latched; a fresh listener with command enabled omits it. An initial no-search Core build likewise stays without find until a new listener, even if live search later becomes true. Browser/session/Goal/agent tools are not revived under either old runtime profile.
 - [Prior 26-observation real v4 loopback authority capture](../../tests/reference/mcp/authority/reference-authority.json), SHA-256 `16e86e065e521bca7a2c2dbf253fadc82054756dc1ee0f3d024fa2cf78de868d`, supplies 13 selected projections for the pure cache: six exact listings (initial/cached/fresh for both surfaces) and seven coarse classifications. Baseline tool successes map only to `NeedsDispatchAuthorization`, not a v5 success guarantee; v4 wrong-surface known-good fixture input maps to `NotRegistered`; v4 cached `TOOL_DISABLED` maps to `DisabledByLiveCapability`. No clients, wire fixtures, or tool calls are run by this Rust crate. Private Linux shared mode and command/write advertisement tests are synthetic source-derived cases, not coverage of a real Linux driver or commands.
 
+## Core feature switches
+
+`CoreFeatures { session, agents }` and `FeatureTool { Session, Agents }` extend
+the same per-listener monotonic rule to the two Core feature tools that are
+not capability checkboxes. `ExposureCache::build_for_request_with_features`
+latches them on Core only (a Desktop request never widens them), and
+`ExposureSnapshot::assess_feature_live` returns `NotRegistered`,
+`DisabledByLiveCapability` or `NeedsDispatchAuthorization` exactly like the
+capability tools. `build_for_request` keeps its existing signature and is
+equivalent to passing `CoreFeatures::default()`. The owning service supplies
+the effective values after runtime-profile policy; shipped v4 profiles disable
+both features, so they stay off unless a caller explicitly enables them.
+
 ## Owner contract and gaps
 
 Create one instance per actual listener and apply builds serially or under one short owner lock; current booleans must be the **effective** grants supplied by trusted config after platform/read-only/profile checks. Desktop placement is fixed for the listener. Default isolated Core and Desktop remain separate; no driver means no Desktop names. Only the old explicitly configured Linux/OpenAI option (`platform=linux`,

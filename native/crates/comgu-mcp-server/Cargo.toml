@@ -1,0 +1,18 @@
+[package]
+name = "comgu-mcp-server"
+version = "5.0.0-dev.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
+comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
+comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
+httparse = "=1.10.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.55.0", features = ["io-util", "net", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
