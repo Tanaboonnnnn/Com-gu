@@ -195,7 +195,7 @@ try {
 
     $pin = [ordered]@{
         'scripts/rewrite/windows-core-link-only.ps1' = '03a8fdb0733b756c8d51abb27a22ba7618314bb85678d36469131e888ca47da7'
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'd6b8a5dfdeb6aedde9cf783ce2aff69e1d5a3aa01c472f5597d5c2ef3f6146e0'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '9b66344ed4c3da02d2ebc0693a1eb3c93005e42a22086f55c45b576f95e748ec'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '06260479bf1aa2e2c866a3fa4e741545475eb8560a2eb99c6d32da6079cc7379'
