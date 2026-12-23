@@ -25,6 +25,7 @@ $script:CoreWindow = [IntPtr]::Zero
 $script:DesktopPid = 0
 $script:DesktopWindow = [IntPtr]::Zero
 $script:StagingDirectory = 'C:\Users\Public\ComGu5Proof'
+$script:ProfileDirectory = 'C:\Users\comgu5proof'
 $script:InstallDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeProgram'
 $script:StateDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeState'
 
@@ -149,6 +150,9 @@ public static class ComGu5ProofNative
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetUserProfileDirectoryW(IntPtr hToken, StringBuilder lpProfileDir, ref uint lpcchSize);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
@@ -369,6 +373,85 @@ public static class ComGu5ProofNative
             return builder.ToString();
         }
         finally { CloseHandle(process); }
+    }
+
+    public static string GetProcessProfileDirectory(int pid)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return "";
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return "";
+            try
+            {
+                uint size = 0;
+                GetUserProfileDirectoryW(token, null, ref size);
+                if (size == 0 || size > 1024) return "";
+                StringBuilder builder = new StringBuilder((int)size);
+                if (!GetUserProfileDirectoryW(token, builder, ref size)) return "";
+                return builder.ToString();
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static bool TokenHasWellKnownGroup(int pid, string sidString)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return false;
+            try
+            {
+                int needed = 0;
+                GetTokenInformation(token, 2, IntPtr.Zero, 0, out needed);
+                if (needed <= 0 || needed > 65536) return false;
+                IntPtr buffer = Marshal.AllocHGlobal(needed);
+                try
+                {
+                    if (!GetTokenInformation(token, 2, buffer, needed, out needed)) return false;
+                    int count = Marshal.ReadInt32(buffer);
+                    IntPtr array = IntPtr.Add(buffer, 8);
+                    int stride = IntPtr.Size * 2;
+                    for (int i = 0; i < count; i++)
+                    {
+                        IntPtr sid = Marshal.ReadIntPtr(array, i * stride);
+                        if (sid == IntPtr.Zero) continue;
+                        IntPtr sidStringPtr;
+                        if (!ConvertSidToStringSidW(sid, out sidStringPtr)) continue;
+                        string value;
+                        try { value = Marshal.PtrToStringUni(sidStringPtr); }
+                        finally { LocalFree(sidStringPtr); }
+                        if (string.Equals(value, sidString, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    return false;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static string DescribeProcessWindows(int pid)
+    {
+        System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr lparam)
+        {
+            uint windowPid;
+            GetWindowThreadProcessId(hwnd, out windowPid);
+            if ((int)windowPid != pid) return true;
+            string cls = GetClassName(hwnd);
+            string title = GetWindowTitle(hwnd);
+            if (title.Length > 80) title = title.Substring(0, 80);
+            rows.Add(cls + (IsWindowVisible(hwnd) ? "+" : "-") + ":" + title);
+            return rows.Count < 6;
+        }, IntPtr.Zero);
+        return string.Join(";", rows.ToArray());
     }
 
     public static bool IsProcessAlive(int pid)
@@ -817,6 +900,18 @@ function Invoke-Proof {
         Set-Outcome 'FAIL' 'standard_user_is_administrator' 1
         return
     }
+    $userMembers = (& $net localgroup Users 2>&1) -join "`n"
+    if ($userMembers -match ('\b' + [regex]::Escape($script:UserName) + '\b')) {
+        $script:Facts.standard_user_users_group = 'present'
+    } else {
+        $addOutput = (& $net localgroup Users $script:UserName /add 2>&1) -join ' '
+        if ($LASTEXITCODE -eq 0) {
+            $script:Facts.standard_user_users_group = 'added'
+        } else {
+            $script:Facts.standard_user_users_group = 'failed'
+            $script:Facts.standard_user_users_output = (Get-SafeText $addOutput $script:Password)
+        }
+    }
     $script:Facts.standard_user = 'created'
     $script:Facts.standard_user_admin = $false
 
@@ -849,28 +944,80 @@ function Invoke-Proof {
     }
 
     $script:Phase = 'msi_install'
-    $msiLog = 'C:\Users\comgu5proof\AppData\Local\Temp\comgu5-msi.log'
+    $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, (Join-Path $env:SystemRoot 'System32\cmd.exe'), '"' + (Join-Path $env:SystemRoot 'System32\cmd.exe') + '" /c exit 0', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $profileDir = [ComGu5ProofNative]::GetProcessProfileDirectory($probe.dwProcessId)
+    [void][ComGu5ProofNative]::WaitProcess($probe.hProcess, 30000)
+    [void][ComGu5ProofNative]::CloseHandle($probe.hProcess)
+    if ($profileDir -and $profileDir.Length -gt 3 -and $profileDir.StartsWith('C:\Users\', [StringComparison]::OrdinalIgnoreCase)) {
+        $script:ProfileDirectory = $profileDir
+        $script:InstallDirectory = Join-Path $profileDir 'AppData\Local\ComGu5NativeProgram'
+        $script:StateDirectory = Join-Path $profileDir 'AppData\Local\ComGu5NativeState'
+        $script:Facts.profile_dir = 'resolved'
+    } else {
+        $script:Facts.profile_dir = 'default'
+    }
+    $msiLog = Join-Path $script:ProfileDirectory 'AppData\Local\Temp\comgu5-msi.log'
+    $script:Facts.profile_temp_exists = (Test-Path -LiteralPath (Join-Path $script:ProfileDirectory 'AppData\Local\Temp') -PathType Container)
     $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
     $msiCommand = '"' + $msiexec + '" /i "' + $stageMsi + '" /qn /norestart /l*v "' + $msiLog + '"'
     $msiService = Get-CimInstance -ClassName Win32_Service -Filter "Name='msiserver'" -ErrorAction SilentlyContinue
     if ($null -ne $msiService) {
         $script:Facts.msiserver_state = $msiService.State
         $script:Facts.msiserver_startmode = $msiService.StartMode
+        if ($msiService.State -ne 'Running') {
+            try {
+                Start-Service -Name msiserver -ErrorAction Stop
+                $script:Facts.msiserver_prestart = 'started'
+            } catch {
+                $script:Facts.msiserver_prestart = 'failed'
+            }
+        } else {
+            $script:Facts.msiserver_prestart = 'already_running'
+        }
     } else {
         $script:Facts.msiserver_state = 'absent'
     }
     $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
-    $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 120000)
-    if ($installExit -eq -1) {
+    $installPid = $install.dwProcessId
+    $script:Facts.msiexec_token_interactive = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-4')
+    $script:Facts.msiexec_token_users = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-32-545')
+    $installExit = -1
+    $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    $seenServices = New-Object System.Collections.Generic.List[string]
+    $seenWindows = ''
+    $logSeen = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not [ComGu5ProofNative]::IsProcessAlive($installPid)) {
+            $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 0)
+            break
+        }
+        $svc = Get-Service -Name msiserver -ErrorAction SilentlyContinue
+        if ($null -ne $svc) {
+            $state = [string]$svc.Status
+            if ($seenServices.Count -eq 0 -or $seenServices[$seenServices.Count - 1] -cne $state) { $seenServices.Add($state) }
+        }
+        if (-not $logSeen -and (Test-Path -LiteralPath $msiLog -PathType Leaf)) { $logSeen = $true }
+        $win = [ComGu5ProofNative]::DescribeProcessWindows($installPid)
+        if ($win -and $win -cne $seenWindows) { $seenWindows = $win }
+        Start-Sleep -Milliseconds 1000
+    }
+    $timedOut = ($installExit -eq -1)
+    if ($timedOut) {
         [void][ComGu5ProofNative]::TerminateProcess($install.hProcess, 1)
     }
     [void][ComGu5ProofNative]::CloseHandle($install.hProcess)
     $script:Facts.msi_exit = $installExit
+    if ($seenServices.Count -gt 0) { $script:Facts.msiserver_seen = ($seenServices -join '>') }
+    if ($seenWindows) { $script:Facts.msi_windows = (Get-SafeText $seenWindows $script:Password) }
+    $script:Facts.msi_log_seen = $logSeen
     if ($installExit -ne 0) {
+        $script:Facts.msi_timeout = $timedOut
         if (Test-Path -LiteralPath $msiLog -PathType Leaf) {
             try {
+                $logItem = Get-Item -LiteralPath $msiLog -Force
+                $script:Facts.msi_log_bytes = $logItem.Length
                 $logText = [System.IO.File]::ReadAllText($msiLog)
-                $tail = if ($logText.Length -gt 600) { $logText.Substring($logText.Length - 600) } else { $logText }
+                $tail = if ($logText.Length -gt 800) { $logText.Substring($logText.Length - 800) } else { $logText }
                 $script:Facts.msi_log_tail = (Get-SafeText $tail $script:Password)
             } catch {
                 $script:Facts.msi_log_tail = 'unreadable'
