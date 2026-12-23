@@ -127,6 +127,25 @@ public static class ComGu5ProofNative
         IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOW lpStartupInfo,
         out PROCESS_INFORMATION lpProcessInformation);
 
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool LogonUserW(string lpszUsername, string lpszDomain, string lpszPassword,
+        int dwLogonType, int dwLogonProvider, out IntPtr phToken);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool DuplicateTokenEx(IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
+        int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool CreateProcessWithTokenW(IntPtr hToken, uint dwLogonFlags, string lpApplicationName,
+        StringBuilder lpCommandLine, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+        ref STARTUPINFOW lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    public static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    public static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
 
@@ -536,18 +555,59 @@ public static class ComGu5ProofNative
 
     public static PROCESS_INFORMATION StartProcess(string user, string password, string application, string commandLine, string desktop, bool noWindow, string currentDirectory)
     {
+        return StartProcessEx(user, password, application, commandLine, desktop, noWindow, currentDirectory, LOGON_WITH_PROFILE);
+    }
+
+    public static PROCESS_INFORMATION StartProcessEx(string user, string password, string application, string commandLine, string desktop, bool noWindow, string currentDirectory, uint logonFlags)
+    {
         STARTUPINFOW info = new STARTUPINFOW();
         info.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
         info.lpDesktop = desktop;
         PROCESS_INFORMATION process;
         StringBuilder command = new StringBuilder(commandLine);
         uint flags = CREATE_UNICODE_ENVIRONMENT | (noWindow ? CREATE_NO_WINDOW : 0);
-        bool ok = CreateProcessWithLogonW(user, Environment.MachineName, password, LOGON_WITH_PROFILE,
+        bool ok = CreateProcessWithLogonW(user, Environment.MachineName, password, logonFlags,
             application, command, flags, IntPtr.Zero, currentDirectory, ref info, out process);
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessWithLogonW");
         CloseHandle(process.hThread);
         process.hThread = IntPtr.Zero;
         return process;
+    }
+
+    public static PROCESS_INFORMATION StartProcessWithToken(string user, string password, string application, string commandLine, string desktop, bool noWindow, string currentDirectory)
+    {
+        IntPtr token;
+        if (!LogonUserW(user, Environment.MachineName, password, 2, 0, out token))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "LogonUser");
+        try
+        {
+            IntPtr primary;
+            if (!DuplicateTokenEx(token, 0xF01FF, IntPtr.Zero, 2, 1, out primary))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "DuplicateTokenEx");
+            try
+            {
+                IntPtr env;
+                bool envOk = CreateEnvironmentBlock(out env, primary, false);
+                try
+                {
+                    STARTUPINFOW info = new STARTUPINFOW();
+                    info.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+                    info.lpDesktop = desktop;
+                    PROCESS_INFORMATION process;
+                    StringBuilder command = new StringBuilder(commandLine);
+                    uint flags = CREATE_UNICODE_ENVIRONMENT | (noWindow ? CREATE_NO_WINDOW : 0);
+                    bool ok = CreateProcessWithTokenW(primary, LOGON_WITH_PROFILE, application, command, flags,
+                        envOk ? env : IntPtr.Zero, currentDirectory, ref info, out process);
+                    if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessWithTokenW");
+                    CloseHandle(process.hThread);
+                    process.hThread = IntPtr.Zero;
+                    return process;
+                }
+                finally { if (envOk) DestroyEnvironmentBlock(env); }
+            }
+            finally { CloseHandle(primary); }
+        }
+        finally { CloseHandle(token); }
     }
 
     public static int WaitProcess(IntPtr process, uint timeoutMs)
@@ -1032,6 +1092,22 @@ function Invoke-Proof {
     $script:Facts.com_probe_exit = [ComGu5ProofNative]::WaitProcess($comProbe.hProcess, 15000)
     if ($script:Facts.com_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe.hProcess, 1) }
     [void][ComGu5ProofNative]::CloseHandle($comProbe.hProcess)
+    try {
+        $comProbe2 = [ComGu5ProofNative]::StartProcessEx($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'), 0)
+        $script:Facts.com_probe_noprofile_exit = [ComGu5ProofNative]::WaitProcess($comProbe2.hProcess, 15000)
+        if ($script:Facts.com_probe_noprofile_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe2.hProcess, 1) }
+        [void][ComGu5ProofNative]::CloseHandle($comProbe2.hProcess)
+    } catch {
+        $script:Facts.com_probe_noprofile_exit = 'error'
+    }
+    try {
+        $comProbe3 = [ComGu5ProofNative]::StartProcessWithToken($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+        $script:Facts.com_probe_token_exit = [ComGu5ProofNative]::WaitProcess($comProbe3.hProcess, 15000)
+        if ($script:Facts.com_probe_token_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe3.hProcess, 1) }
+        [void][ComGu5ProofNative]::CloseHandle($comProbe3.hProcess)
+    } catch {
+        $script:Facts.com_probe_token_exit = 'error'
+    }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
     $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
