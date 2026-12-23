@@ -991,13 +991,13 @@ public static class ComGu5ProofNative
 '@
 
 function Get-SafeText {
-    param([string]$Text, [string]$Secret)
+    param([string]$Text, [string]$Secret, [int]$MaxLength = 160)
     if ($null -eq $Text) { return '' }
     $value = $Text
     if ($Secret) { $value = $value.Replace($Secret, '<redacted>') }
     $value = $value -replace '[A-Za-z]:\\[^\s"'']+', '<path>'
     $value = ($value -replace '\s+', ' ').Trim()
-    if ($value.Length -gt 160) { $value = $value.Substring(0, 160) }
+    if ($value.Length -gt $MaxLength) { $value = $value.Substring(0, $MaxLength) }
     return $value
 }
 
@@ -1299,6 +1299,7 @@ function Invoke-Proof {
     }
     $msiLog = Join-Path $script:ProfileDirectory 'AppData\Local\Temp\comgu5-msi.log'
     $script:Facts.profile_temp_exists = (Test-Path -LiteralPath (Join-Path $script:ProfileDirectory 'AppData\Local\Temp') -PathType Container)
+    $script:Facts.profile_dir_default = ($script:ProfileDirectory -ieq 'C:\Users\comgu5proof')
     $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
     $probeJs = Join-Path $script:StagingDirectory 'comprobe.js'
     try {
@@ -1631,11 +1632,26 @@ class ComInitProbe {
             $texts = @()
             foreach ($ev in $events) {
                 $msg = [string]$ev.Message
-                if ($msg.Length -gt 100) { $msg = $msg.Substring(0, 100) }
-                $texts += ($ev.ProviderName + ':' + $msg)
+                if ($msg.Length -gt 200) { $msg = $msg.Substring(0, 200) }
+                $texts += ($ev.ProviderName + '#' + $ev.Id + ':' + $msg)
             }
-            if ($texts.Count -gt 0) { $script:Facts.msi_events = (Get-SafeText ($texts -join ' | ') $script:Password) }
+            if ($texts.Count -gt 0) { $script:Facts.msi_events = (Get-SafeText ($texts -join ' | ') $script:Password 400) }
         } catch { }
+        try {
+            $policyNames = @()
+            foreach ($policyKey in @('HKLM:\Software\Policies\Microsoft\Windows\Installer', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\Installer')) {
+                if (Test-Path -LiteralPath $policyKey) {
+                    $props = Get-ItemProperty -LiteralPath $policyKey -ErrorAction SilentlyContinue
+                    if ($null -ne $props) {
+                        foreach ($prop in $props.PSObject.Properties) {
+                            if ($prop.Name -notmatch '^PS') { $policyNames += ($prop.Name + '=' + $prop.Value) }
+                        }
+                    }
+                }
+            }
+            if ($policyNames.Count -gt 0) { $script:Facts.installer_policy = (Get-SafeText ($policyNames -join ',') $script:Password 200) }
+            else { $script:Facts.installer_policy = 'absent' }
+        } catch { $script:Facts.installer_policy = 'error' }
         try {
             $since = (Get-Date).AddMinutes(-5)
             $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
@@ -1655,6 +1671,16 @@ class ComInitProbe {
                 $logText = [System.IO.File]::ReadAllText($msiLog)
                 $tail = if ($logText.Length -gt 800) { $logText.Substring($logText.Length - 800) } else { $logText }
                 $script:Facts.msi_log_tail = (Get-SafeText $tail $script:Password)
+                $picked = @()
+                foreach ($line in ($logText -split "`r?`n")) {
+                    if ($line -match 'Return value 3|Note: 1: 1402|Error |Installation success or error status|Rejecting|DisableMSI|DisableUserInstalls|ALLUSERS|MSIINSTALLPERUSER|InstallPrivileges|InstallScope|Package name|Product: |Product Code|MainEngineThread|Action ended|policy|Policy|LocalAppDataFolder|V5InstallDir') {
+                        $picked += $line
+                    }
+                }
+                $picked = @($picked | Select-Object -Last 12)
+                if ($picked.Count -gt 0) {
+                    $script:Facts.msi_log_excerpt = (Get-SafeText ($picked -join ' | ') $script:Password 420)
+                }
             } catch {
                 $script:Facts.msi_log_tail = 'unreadable'
             }
@@ -1663,6 +1689,8 @@ class ComInitProbe {
         }
         $script:Facts.installed_core_exists = (Test-Path -LiteralPath (Join-Path $script:InstallDirectory 'ComGu5Core.exe') -PathType Leaf)
         $script:Facts.installed_desktop_exists = (Test-Path -LiteralPath (Join-Path $script:InstallDirectory 'ComGu5Desktop.exe') -PathType Leaf)
+        $script:Facts.install_dir_exists = (Test-Path -LiteralPath $script:InstallDirectory -PathType Container)
+        $script:Facts.state_dir_exists = (Test-Path -LiteralPath $script:StateDirectory -PathType Container)
         Set-Outcome 'FAIL' 'msi_install_failed' 1
         return
     }
