@@ -499,8 +499,9 @@ fn numbered(raw: &[u8], request: &WorkspaceChoice) -> Result<NumberedPreview, Fi
     use FirstRunRefusal::Unsafe;
 
     let text = std::str::from_utf8(raw).map_err(|_| Unsafe)?;
-    // v4.1.7 strips exactly one leading UTF-8 byte-order mark before numbering.
-    // A second one, or any embedded mark, still fails the display check below.
+    // v4.1.7 strips a leading UTF-8 byte-order mark before numbering, up to two in
+    // practice because TextDecoder drops one and stripBom the next. v5 strips
+    // exactly one; a second, or any embedded mark, still fails the display check.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut wide = Box::new(Zeroizing::new([0; DISPLAY]));
     let mut used = 0;
