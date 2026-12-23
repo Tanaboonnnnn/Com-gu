@@ -1,5 +1,71 @@
 # Rewrite task state
 
+## Current handoff, 2026-12-23 12:26 ICT (UTC+7)
+
+**RUNNING on dev; no v5 release.** Branch: `rewrite/v5-native`. This handoff
+snapshots dev at [01b491e](https://github.com/Tanaboonnnnn/Com-gu/commit/01b491e010c12d6a63740080cd3034d43a24022b).
+First-release scope is a clean, separate Windows x64 install and Ubuntu 24.04
+amd64, tracked independently. Keep v4 and its data intact; install-over and
+automatic migration are deferred. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7)
+remains the published stable release. There is no v5 download.
+
+### Verified checkpoints
+
+- **PASS, hosted native checks:** [51235317045](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51235317045)
+  at `b75a45d25da2886d6738a6595a43b5a646783332`. Format, locked workspace
+  tests and Clippy passed on Windows x64, Ubuntu x64 and macOS arm64. The
+  Windows Core connector-owner cases passed **4/4**, covering only the
+  local record, duplicate Prepare, Verify and teardown behavior in fixtures.
+- **PASS, Windows Workspace Preview fixtures:** [51231061616](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51231061616)
+  at `b4ddad7df62ec9b77940f004ca6391b2c89f634d`, **2/2** for allowed file and
+  line bounds and literal text selection. This is not a native UI or live
+  file test. A v4.1.7 parity fix for one leading UTF-8 byte-order mark (BOM)
+  is pending independent review; not merged, compiled or tested.
+- **PASS, Windows same-job static MSI readback:** [51240325051](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51240325051)
+  at `5794b5f9b7fae92880267f0c05f484effaceb916` checked both Core and Home
+  payloads. MSI: **2,121,728 bytes**, SHA-256
+  `440f322aa6b37911672243186bede45fb4b2840945b0d0964b51d16476dfcd19`.
+  Zero retained artifacts. ICE validation, ordinary-user install, first
+  Setup, restart and actual Core/Home pairing remain **NOT_RUN**. See the
+  [conditional first-launch guide](../../native/packaging/windows-v5/README.md).
+- **Ubuntu desktop blocked; Ubuntu package work is metadata only:** the
+  [draft package roles](../../native/packaging/linux-v5/ubuntu24-amd64/README.md)
+  do not admit either executable. Hosted CI saw seven missing GTK/WebKit
+  prerequisites in its `pkg-config` view. The
+  [signed Noble input run](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51074785643/job/157704295604)
+  verified 425 package payloads, then refused the bounded supplemental
+  download. That is not a completed build-input closure or a runtime
+  `Depends` list. Native Ubuntu GUI link, packaging and install are **NOT_RUN**.
+
+### Resume here
+
+1. Independently review the Preview BOM change; if it passes, update only
+   affected source digests and run the existing focused GitHub native checks.
+2. Continue the actual Windows fresh Setup and same-account Core/Home startup
+   path. An ordinary-user hosted proof is still missing; static MSI and
+   dormant connector state do not establish live MCP or provider readiness.
+   Preserve the ChatGPT, Dotmai and Gemini contracts and OpenAI tunnel,
+   Tailscale and zrok2 ownership without adopting old routes or credentials.
+3. For Ubuntu, resolve the signed build-input blocker within the approved
+   scope, then qualify real Desktop and Core roles and derive their runtime
+   dependencies. Do not rerun the held APT path or package a link diagnostic.
+   Before Tauri builds the base WebKit context, require an explicitly
+   pre-admitted v5-only data/cache location separate from v4. If admission
+   fails, refuse without falling back to a default or legacy location.
+   This is a design requirement, not runtime proof or launch approval.
+
+Use approved GitHub Actions only for builds and tests. No paid services.
+Skip checks needing the owner's computer or external account and record them
+as **NOT_RUN**, not **FAIL** or **PASS**. Do not add release gates. No owner
+action is needed for current dev work.
+Windows artifact retention, distribution and publication are on hold: notify
+the owner before any Windows release and wait for their remaining release
+instructions and explicit approval. Do not change stable or publish v5.
+
+## Historical checkpoints
+
+The entries below record earlier states; they do not supersede this handoff.
+
 - RUNNING: Phase 0 environment/pinned Git baseline completed. Phase 1 initial
   inventories captured by independent Core, connection and Desktop lanes.
 - Phase 2: Verified Linux x64 DEB archive, hashed Windows setup reference,
