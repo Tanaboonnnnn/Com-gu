@@ -1,13 +1,16 @@
 mod common;
 
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
 use comgu_cua_adapter::{
     AdapterConfig, Authorizer, CapabilitySet, CuaAdapter, CuaError, GrantTable, GuiRequest,
     LifecycleConfig, Operation, SidecarCommand,
 };
-use serde_json::{Value, json};
+#[cfg(windows)]
+use serde_json::Value;
+use serde_json::json;
 
 fn driver_command() -> SidecarCommand {
     SidecarCommand::new(env!("CARGO_BIN_EXE_comgu-cua-driver"))
@@ -99,7 +102,7 @@ fn adapter_handshake_with_real_driver() {
         let response = result.expect("list_windows on windows");
         assert!(response.payload["windows"].is_array());
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         match result {
             Err(CuaError::DriverRejected { code, .. }) => {
@@ -108,6 +111,138 @@ fn adapter_handshake_with_real_driver() {
             other => panic!("expected UNSUPPORTED_PLATFORM, got {other:?}"),
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        match result {
+            Ok(response) => assert!(response.payload["windows"].is_array()),
+            Err(CuaError::DriverRejected { code, .. })
+                if code == "ACCESSIBILITY_PERMISSION_DENIED" =>
+            {
+                println!(
+                    "NOT_RUN macos list_windows through adapter: Accessibility is not granted on this host"
+                );
+            }
+            other => panic!(
+                "expected list_windows or ACCESSIBILITY_PERMISSION_DENIED on macOS, got {other:?}"
+            ),
+        }
+    }
+    adapter.shutdown().expect("shutdown");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_host_non_gui_ops_and_permission_gate() {
+    let adapter = adapter();
+    let waited = adapter
+        .execute(GuiRequest::new(
+            Operation::Control,
+            json!({"action": "wait", "ms": 10}),
+        ))
+        .expect("wait works without permissions");
+    assert_eq!(waited.payload["waited_ms"], json!(10));
+
+    let started = adapter
+        .execute(GuiRequest::new(
+            Operation::Observe,
+            json!({"action": "start_session", "session": "macos-run"}),
+        ))
+        .expect("start_session");
+    assert_eq!(started.payload["active"], json!(true));
+    let ended = adapter
+        .execute(GuiRequest::new(
+            Operation::Control,
+            json!({"action": "end_session", "session": "macos-run"}),
+        ))
+        .expect("end_session");
+    assert_eq!(ended.payload["active"], json!(false));
+
+    let background = adapter.execute(GuiRequest::new(
+        Operation::Control,
+        json!({"action": "click", "x": 1, "y": 1, "delivery_mode": "background"}),
+    ));
+    match background {
+        Err(CuaError::DriverRejected { code, .. }) => {
+            assert_eq!(code, "BACKGROUND_UNAVAILABLE");
+        }
+        other => panic!("expected BACKGROUND_UNAVAILABLE, got {other:?}"),
+    }
+
+    match adapter.execute(GuiRequest::new(
+        Operation::Observe,
+        json!({"action": "get_desktop_state"}),
+    )) {
+        Ok(response) => {
+            assert_eq!(response.payload["platform"], json!("macos"));
+            assert_eq!(response.payload["screenshot_mime_type"], json!("image/png"));
+            let bytes = common::base64_decode(
+                response.payload["image_base64"]
+                    .as_str()
+                    .expect("image_base64"),
+            );
+            let (width, height) = common::png_dimensions(&bytes);
+            assert_eq!(
+                u64::from(width),
+                response.payload["screenshot_width"].as_u64().unwrap()
+            );
+            assert_eq!(
+                u64::from(height),
+                response.payload["screenshot_height"].as_u64().unwrap()
+            );
+        }
+        Err(CuaError::DriverRejected { code, .. })
+            if code == "SCREEN_RECORDING_PERMISSION_DENIED" =>
+        {
+            println!(
+                "NOT_RUN macos get_desktop_state through adapter: Screen Recording is not granted on this host"
+            );
+        }
+        other => panic!(
+            "expected desktop state or SCREEN_RECORDING_PERMISSION_DENIED on macOS, got {other:?}"
+        ),
+    }
+
+    let previous = match adapter.execute(GuiRequest::new(Operation::ClipboardRead, json!({}))) {
+        Ok(response) => response.payload["text"].as_str().unwrap_or("").to_string(),
+        Err(CuaError::DriverRejected { code, .. }) if code == "CLIPBOARD_FAILED" => {
+            println!("NOT_RUN macos clipboard roundtrip: the pasteboard is unavailable");
+            adapter.shutdown().expect("shutdown");
+            return;
+        }
+        other => panic!("clipboard read failed: {other:?}"),
+    };
+    let unique = format!(
+        "comgu-cua-driver-adapter-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let written = match adapter.execute(GuiRequest::new(
+        Operation::ClipboardWrite,
+        json!({"text": unique}),
+    )) {
+        Ok(response) => response.payload,
+        Err(CuaError::DriverRejected { code, .. }) if code == "CLIPBOARD_FAILED" => {
+            println!("NOT_RUN macos clipboard roundtrip: the pasteboard is unavailable");
+            adapter.shutdown().expect("shutdown");
+            return;
+        }
+        other => panic!("clipboard write failed: {other:?}"),
+    };
+    assert_eq!(written["written_type"], json!("text"));
+    let read_back = adapter
+        .execute(GuiRequest::new(Operation::ClipboardRead, json!({})))
+        .expect("clipboard read back")
+        .payload;
+    assert_eq!(read_back["text"], json!(unique));
+    adapter
+        .execute(GuiRequest::new(
+            Operation::ClipboardWrite,
+            json!({"text": previous}),
+        ))
+        .expect("clipboard restore");
     adapter.shutdown().expect("shutdown");
 }
 

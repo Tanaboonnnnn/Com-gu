@@ -95,10 +95,18 @@ reuse an active session and never revive an ended one.
 Screenshot details:
 
 - `target:"screen"` captures the virtual desktop with GDI `BitBlt` (the
-  `CopyFromScreen` equivalent). `target:{"window":id}` captures that exact
-  window with `PrintWindow(PW_RENDERFULLCONTENT)` and **never** falls back to
-  desktop pixels; if the window is minimized or `PrintWindow` fails the result
+  `CopyFromScreen` equivalent) on Windows, or the primary display with
+  ScreenCaptureKit (`SCShareableContent` + `SCScreenshotManager`) on macOS.
+  `target:{"window":id}` captures that exact window with
+  `PrintWindow(PW_RENDERFULLCONTENT)` on Windows or a ScreenCaptureKit
+  desktop-independent window filter on macOS, and **never** falls back to
+  desktop pixels; if the window is minimized or the capture fails the result
   is `CAPTURE_FAILED`.
+- macOS captures are requested at point resolution and normalized to RGBA
+  through a CoreGraphics bitmap context. `origin` is the display or window
+  top-left in global display points (the same space as `AXPosition`/`AXSize`
+  and `CGEvent` locations), so the mapping above holds without a backing-scale
+  correction.
 - PNG encoding uses the `png` crate (RGBA, fast compression). Captures are
   downscaled with bilinear filtering when wider than the cap. Encoded base64
   is bounded to 5.5 MB so the result frame stays below the adapter's 8 MiB
@@ -117,6 +125,16 @@ Accessibility walk (`get_window_state`):
   (`max_elements`, `max_depth`, `timeout`, `budget`). When MSAA is unavailable
   or empty, a bounded child-window enumeration provides elements and the
   result is flagged `degraded` (`msaa_unavailable` / `msaa_empty`).
+- macOS uses a bounded `AXUIElement` walk from the exact `AXWindow` (mapped to
+  its `CGWindowID` through `_AXUIElementGetWindow`) with the same budgets and
+  reasons. Roles are normalized (`AXButton` → `button`, `AXTextField` →
+  `edit`, `AXWindow` → `window`, ...), `automation_id` comes from
+  `AXIdentifier`, actions come from `AXActions`, and `AXSecureTextField`
+  values are never returned (`is_password:true`). Window listing uses
+  `AXWindows` enriched with `CGWindowListCopyWindowInfo` z-order and
+  on-screen state. If a window capture fails during `get_window_state`, the
+  result is flagged `degraded:true` with `degraded_reason:"capture_unavailable"`
+  (except permission denials and cancellation, which fail the call).
 - `element_token` is `s<snapshot:08x>:<index>` and is valid for the last 16
   snapshots. `click` with `element_token` resolves the stored element frame
   center and clicks there in the foreground; unknown/expired tokens return
@@ -148,40 +166,62 @@ Key names: `ctrl`/`control`, `alt`, `shift`, `win`/`super`/`cmd`, `enter`/`retur
 
 Coordinates and delivery:
 
-- Desktop targets use virtual-desktop pixels (the same space as
-  `list_windows` bounds and `get_desktop_state`). Window targets use
-  window-local pixels (origin = the window's top-left corner from
-  `list_windows`). Out-of-desktop points are rejected with `INVALID_ARGUMENT`.
+- Desktop targets use virtual-desktop pixels on Windows and global display
+  points on macOS (the same space as `list_windows` bounds and
+  `get_desktop_state`; origin at the main display's top-left, y downward).
+  Window targets use window-local pixels/points (origin = the window's
+  top-left corner from `list_windows`). Out-of-desktop points are rejected
+  with `INVALID_ARGUMENT`.
 - Foreground input uses `SendInput` with absolute coordinates normalized to
   0..65535 across the virtual desktop (`MOUSEEVENTF_ABSOLUTE |
   MOUSEEVENTF_VIRTUALDESK`), Unicode keyboard events (`KEYEVENTF_UNICODE`),
-  virtual keys and wheel events. Chords hold modifiers for 35 ms before
-  release; typing flushes in batches of 200 events; drags pace steps (12 ms
-  default, or `duration_ms / steps`).
-- Background delivery is available for window targets only: `click`, `scroll`
-  and `drag` post `WM_*` messages to the window without moving the pointer or
-  focus. Desktop targets refuse `background` with `BACKGROUND_UNAVAILABLE`
-  (`applied:false`).
+  virtual keys and wheel events on Windows. On macOS it uses `CGEvent` via
+  the HID event tap (`route:"cgevent"`): pointer warp + `MouseMoved`, button
+  down/up with click state, `*MouseDragged` steps, pixel-unit scroll wheel
+  events, Unicode keyboard events (`CGEventKeyboardSetUnicodeString`) for
+  `type_text`, and ANSI keycodes with modifier flags for `press_key`/`hotkey`.
+  Chords hold keys for 35 ms before release on both platforms; drags pace
+  steps (12 ms default, or `duration_ms / steps`).
+- Background delivery is available for window targets only on Windows:
+  `click`, `scroll` and `drag` post `WM_*` messages to the window without
+  moving the pointer or focus. On macOS there is no public per-window
+  injection, so every `background` request is refused with
+  `BACKGROUND_UNAVAILABLE` (`applied:false`); desktop targets refuse it on
+  both platforms.
 - `focus_window` uses `SetForegroundWindow` with the v4 fallback
   (`AttachThreadInput` to the foreground thread, restore if minimized, and an
-  ALT tap retry), then confirms the foreground change within 250 ms.
+  ALT tap retry), then confirms the foreground change within 250 ms on
+  Windows. On macOS it activates the owning application
+  (`NSRunningApplication`), unminimizes, performs `AXRaise`, sets
+  `AXMain`/`AXFocused`/`AXFocusedWindow`, and confirms the frontmost
+  application and focused window within 250 ms.
 - `invoke_menu` resolves each label one live Win32 menu level at a time,
   refuses missing/ambiguous/disabled items and posts `WM_COMMAND` for the
-  final command id. It never falls back to pixels.
+  final command id. On macOS it walks the application's `AXMenuBar` children
+  level by level (case-sensitive trimmed titles), refuses
+  missing/ambiguous/disabled items and performs `AXPress` on the final item,
+  returning `{effect:"confirmed", route:"menu", menu_item, action:"AXPress"}`
+  (macOS has no command id). It never falls back to pixels.
 - `set_window_frame` calls `SetWindowPos(SWP_NOZORDER | SWP_NOACTIVATE)` and
-  verifies the resulting geometry with `GetWindowRect` (1 px tolerance).
+  verifies the resulting geometry with `GetWindowRect` (1 px tolerance) on
+  Windows; on macOS it sets `AXPosition` and `AXSize` on the window element
+  (`route:"ax_position_size"`) and verifies the read-back frame (1 point
+  tolerance), reporting `partial` when the size change is refused or clamped.
 
 ### `clipboard_read` / `clipboard_write`
 
 - `clipboard_read`: payload `{}` (optional `include_text`, `session`). Returns
   `{text, types:["text"], supported:true, privacy_sensitive:true,
-  content_redacted_from_telemetry:true}`. Reads `CF_UNICODETEXT`, bounded to
-  64,000 UTF-16 units (a trailing split surrogate is dropped). Non-text or
-  empty clipboard returns `text:""`.
+  content_redacted_from_telemetry:true}`. Reads `CF_UNICODETEXT` on Windows
+  (bounded to 64,000 UTF-16 units; a trailing split surrogate is dropped) or
+  `NSPasteboardTypeString` from `NSPasteboard.generalPasteboard` on macOS
+  (bounded to 64,000 characters). Non-text or empty clipboard returns `text:""`.
 - `clipboard_write`: payload `{text}` (≤100,000 chars). Returns
   `{ok:true, supported:true, written_type:"text", types:["text"],
   privacy_sensitive:true, content_redacted_from_telemetry:true}`. Writes
-  `CF_UNICODETEXT`; clipboard open is retried up to 10 times (20 ms apart).
+  `CF_UNICODETEXT` on Windows (clipboard open is retried up to 10 times,
+  20 ms apart) or clears and writes the general pasteboard on macOS; a clear
+  followed by a failed publish is reported `applied:true`.
 - Clipboard content is never logged, persisted or included in errors.
 
 ## Platform status
@@ -190,12 +230,12 @@ Coordinates and delivery:
 | --- | --- |
 | Windows x64 | Complete: GDI/PrintWindow capture, SendInput, clipboard, EnumWindows, Toolhelp process list, MSAA walk + child-window fallback, Win32 menus, SetWindowPos, sessions, snapshots. |
 | Linux x64 | Split point for a follow-up lane. `platform/unsupported.rs` compiles and returns `UNSUPPORTED_PLATFORM` (`applied:false`) for GUI/clipboard calls; protocol, validation, sessions and `wait` work. Planned: X11 (`XGetImage`, XTest, X selections) and Wayland portal (`org.freedesktop.portal.ScreenCast` + `RemoteDesktop` over the session bus). |
-| macOS arm64 | Split point for a follow-up lane. Same fail-closed stub. Planned: AX (`AXUIElement`) bounded walk, ScreenCaptureKit capture, CGEvent input, NSPasteboard. |
+| macOS arm64 | Implemented in `platform/macos.rs`: AX window listing (with the `CGWindowID` bridge) and bounded AX tree walk, ScreenCaptureKit display/window capture, CGEvent input, CGDisplay screen geometry, NSPasteboard clipboard, `NSWorkspace` app listing, AX focus/menu/frame control. TCC gates fail closed (`ACCESSIBILITY_PERMISSION_DENIED`, `SCREEN_RECORDING_PERMISSION_DENIED`) without prompting. Compiles with `--locked` and passes the non-GUI tests on the hosted macOS arm64 runner; live GUI/TCC behavior on a signed Mac is NOT_RUN. |
 
 The shared crate (protocol, strict payload parsing, validation, capture
 scaling/PNG/base64, sessions, snapshot tokens, `Platform` trait) is complete
-and OS-independent; a Linux or macOS lane only needs to add
-`platform/linux.rs` or `platform/macos.rs` and wire it in `platform::current()`.
+and OS-independent; a Linux lane only needs to add `platform/linux.rs` and
+wire it in `platform::current()`.
 
 ## Privacy and safety
 
@@ -208,8 +248,16 @@ and OS-independent; a Linux or macOS lane only needs to add
 - Clipboard tests save the previous clipboard text, write a unique test
   string, verify the round trip and restore the previous text; content is
   never printed.
-- `screenshot` of a window never falls back to desktop pixels; `PrintWindow`
-  failure is reported as `CAPTURE_FAILED`.
+- `screenshot` of a window never falls back to desktop pixels;
+  `PrintWindow`/ScreenCaptureKit failure is reported as `CAPTURE_FAILED`.
+- macOS permission gates only call preflight probes (`AXIsProcessTrusted`,
+  `CGPreflightScreenCaptureAccess`). The driver never calls
+  `AXIsProcessTrustedWithOptions` with the prompt option, never calls
+  `CGRequestScreenCaptureAccess`, and never automates or suppresses an OS
+  permission prompt. GUI tests on macOS are gated on the TCC grants being
+  present and print `NOT_RUN` when they are absent (the hosted macOS arm64
+  runner is headless); they never write captures to disk or move the pointer
+  when privileged.
 
 ## Verification
 
@@ -218,10 +266,19 @@ Local Windows x64 (Rust 1.97.1 `x86_64-pc-windows-gnu`, `CARGO_TARGET_DIR` on
 
 ```sh
 export PATH="/c/Users/teant/mingw64/bin:$PATH"
-export CARGO_TARGET_DIR=D:/comgu_v5/.capy-build/COMG-29
+export CARGO_TARGET_DIR=D:/comgu_v5/.capy-build/COMG-31
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu fmt --manifest-path native/Cargo.toml --all -- --check
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --locked --workspace
+```
+
+macOS type-check on this Windows host (no link/run; the hosted macOS arm64
+probe compiles and runs the non-GUI tests):
+
+```sh
+rustup target add aarch64-apple-darwin --toolchain 1.97.1-x86_64-pc-windows-gnu
+node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu check --manifest-path native/Cargo.toml --locked --target aarch64-apple-darwin -p comgu-cua-driver --all-targets
+node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --target aarch64-apple-darwin -p comgu-cua-driver --all-targets -- -D warnings
 ```
 
 Test coverage:
@@ -238,16 +295,32 @@ Test coverage:
   get_screen_size, get_cursor_position, list_apps, get_desktop_state), control
   (focus, move, click, double_click, scroll, type_text, press_key, hotkey,
   drag, set_window_frame, invoke_menu, wait), clipboard round trip with
-  restore, and sessions. On non-Windows hosts the adapter+driver handshake and
-  fail-closed `UNSUPPORTED_PLATFORM` path are exercised.
+  restore, and sessions. On Linux the adapter+driver handshake and
+  fail-closed `UNSUPPORTED_PLATFORM` path are exercised. On macOS the
+  handshake accepts either a real `list_windows` result (Accessibility
+  granted) or the fail-closed `ACCESSIBILITY_PERMISSION_DENIED` rejection,
+  and a macOS-only test exercises `wait`, sessions, background-delivery
+  refusal, clipboard round trip with restore, and either real
+  `get_desktop_state` output (Screen Recording granted) or
+  `SCREEN_RECORDING_PERMISSION_DENIED`.
 - `tests/no_network.rs`: scans `src/` for network APIs and PowerShell/Node/HTTP
   strings.
+- macOS unit tests in `src/platform/macos.rs`: pure keycode/role mapping tests,
+  background-delivery refusal, invalid-key argument rejection, permission
+  fail-closed tests (when the grant is absent), and read-only
+  observe/clipboard tests gated on the grants being present (`NOT_RUN` when
+  absent).
 
 ## NOT_RUN
 
-- Real GUI capture/input on Linux and macOS (hosted runners are headless);
-  those platform modules are the documented split point.
+- Real GUI capture/input on macOS and live TCC permission grants on a signed
+  Mac: the hosted macOS arm64 runner is headless and has no Accessibility or
+  Screen Recording grant, so those paths record `NOT_RUN` there. Linux GUI
+  remains unimplemented (`platform/unsupported.rs`).
 - Real UIA (as opposed to MSAA) tree walking, DPI-scaled multi-monitor
   coordinate edge cases, elevated (UIPI) windows, and OS permission prompts.
+- macOS multi-display capture, native menu invocation against a live app,
+  window-only capture of occluded/minimized windows, and scroll-direction
+  verification against a real application.
 - Packaging, bundling, signing or installation of the driver binary.
 - Resource/latency measurements of the driver process.

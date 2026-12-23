@@ -6,10 +6,13 @@
 //!
 //! - `windows.rs`: Win32 GDI/PrintWindow capture, SendInput, clipboard,
 //!   EnumWindows, MSAA accessibility walk with budgets, Win32 menus.
-//! - Linux and macOS modules are the split point for follow-up lanes; until
-//!   they land, `unsupported.rs` compiles everywhere and fails closed with
-//!   `UNSUPPORTED_PLATFORM` instead of pretending to capture or synthesize
-//!   input.
+//! - `macos.rs`: `AXUIElement` window listing and bounded tree walk,
+//!   ScreenCaptureKit capture, `CGEvent` input, `CGDisplay` geometry,
+//!   `NSPasteboard` clipboard and `NSWorkspace` app listing, with fail-closed
+//!   TCC preflight gates.
+//! - `linux.rs` is the split point for a follow-up lane; until it lands,
+//!   `unsupported.rs` fails closed with `UNSUPPORTED_PLATFORM` instead of
+//!   pretending to capture or synthesize input.
 
 use std::sync::atomic::AtomicBool;
 
