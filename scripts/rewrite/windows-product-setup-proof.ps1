@@ -28,6 +28,7 @@ $script:CoreWindow = [IntPtr]::Zero
 $script:DesktopPid = 0
 $script:DesktopWindow = [IntPtr]::Zero
 $script:StagingDirectory = 'C:\Users\Public\ComGu5Proof'
+$script:ProbeOutDirectory = 'C:\Users\Public\ComGu5Proof\out'
 $script:ProfileDirectory = 'C:\Users\comgu5proof'
 $script:InstallDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeProgram'
 $script:StateDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeState'
@@ -1066,6 +1067,45 @@ function Wait-ProcessGone {
     return $false
 }
 
+function Invoke-RecordProbe {
+    param([string]$OutName)
+    $probeExe = Join-Path $script:StagingDirectory 'recordprobe.exe'
+    $outPath = Join-Path $script:ProbeOutDirectory $OutName
+    if (Test-Path -LiteralPath $outPath -PathType Leaf) { Remove-Item -LiteralPath $outPath -Force -ErrorAction SilentlyContinue }
+    if (-not (Test-Path -LiteralPath $probeExe -PathType Leaf)) { return '' }
+    $recordPath = Join-Path $script:StateDirectory '.v5-local-setup'
+    $lockPath = Join-Path $script:StateDirectory '.v5-profile.lock'
+    $pendingPath = Join-Path $script:StateDirectory '.v5-local-setup.pending'
+    $command = '"' + $probeExe + '" "' + $recordPath + '" "' + $lockPath + '" "' + $pendingPath + '" "' + $outPath + '" "' + $script:StateDirectory + '"'
+    try {
+        $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $probeExe, $command, $null, $true, (Join-Path $env:SystemRoot 'System32'))
+        $exit = [ComGu5ProofNative]::WaitProcess($probe.hProcess, 15000)
+        if ($exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($probe.hProcess, 1) }
+        [void][ComGu5ProofNative]::CloseHandle($probe.hProcess)
+        if ($exit -ne 0) { return '' }
+    } catch {
+        return ''
+    }
+    if (-not (Test-Path -LiteralPath $outPath -PathType Leaf)) { return '' }
+    try {
+        return ([System.IO.File]::ReadAllText($outPath)).Trim()
+    } catch {
+        return ''
+    }
+}
+
+function ConvertFrom-RecordProbe {
+    param([string]$Text)
+    $fields = @{}
+    if ($Text) {
+        foreach ($pair in ($Text -split ';')) {
+            $kv = $pair -split '=', 2
+            if ($kv.Length -eq 2) { $fields[$kv[0]] = $kv[1] }
+        }
+    }
+    return $fields
+}
+
 function Invoke-Cleanup {
     try {
         if ($script:DesktopPid -gt 0 -and [ComGu5ProofNative]::IsProcessAlive($script:DesktopPid)) {
@@ -1321,6 +1361,13 @@ function Invoke-Proof {
         Set-Outcome 'NOT_RUN' 'staging_acl_failed' 0
         return
     }
+    $script:ProbeOutDirectory = Join-Path $script:StagingDirectory 'out'
+    $null = New-Item -ItemType Directory -Path $script:ProbeOutDirectory -Force
+    & $icacls $script:ProbeOutDirectory /grant ('*' + $sid + ':(OI)(CI)(M)') /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Set-Outcome 'NOT_RUN' 'staging_acl_failed' 0
+        return
+    }
 
     $script:Phase = 'msi_install'
     $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, (Join-Path $env:SystemRoot 'System32\cmd.exe'), '"' + (Join-Path $env:SystemRoot 'System32\cmd.exe') + '" /c exit 0', $null, $true, (Join-Path $env:SystemRoot 'System32'))
@@ -1423,6 +1470,72 @@ class ComInitProbe {
         }
     } else {
         $script:Facts.com_init_probe_exit = 'absent'
+    }
+    $recordProbeSource = @'
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+class RecordProbe {
+    static int Main(string[] args) {
+        if (args.Length != 5) return 2;
+        string recordPath = args[0];
+        string lockPath = args[1];
+        string pendingPath = args[2];
+        string outPath = args[3];
+        string stateDir = args[4];
+        StringBuilder sb = new StringBuilder();
+        try {
+            bool dirOk = Directory.Exists(stateDir);
+            bool lockOk = File.Exists(lockPath);
+            bool pendingOk = File.Exists(pendingPath);
+            bool recordOk = File.Exists(recordPath);
+            int length = -1;
+            bool mark = false;
+            bool defaults = false;
+            string hash = "";
+            if (recordOk) {
+                byte[] bytes = File.ReadAllBytes(recordPath);
+                length = bytes.Length;
+                if (bytes.Length >= 16) {
+                    mark = Encoding.ASCII.GetString(bytes, 0, 15) == "ComGu5.Local.V1" && bytes[15] == 0;
+                }
+                defaults = bytes.Length == 96 && mark && bytes[88] == 1 && bytes[89] == 0 && bytes[90] == 0 && bytes[91] == 0 &&
+                    bytes[92] == 0 && bytes[93] == 0 && bytes[94] == 0 && bytes[95] == 0;
+                using (SHA256 sha = SHA256.Create()) {
+                    hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            sb.Append("dir=" + (dirOk ? 1 : 0));
+            sb.Append(";lock=" + (lockOk ? 1 : 0));
+            sb.Append(";pending=" + (pendingOk ? 1 : 0));
+            sb.Append(";record=" + (recordOk ? 1 : 0));
+            sb.Append(";bytes=" + length);
+            sb.Append(";mark=" + (mark ? 1 : 0));
+            sb.Append(";defaults=" + (defaults ? 1 : 0));
+            sb.Append(";sha256=" + hash);
+        } catch (Exception ex) {
+            sb.Append("error=" + ex.GetType().Name);
+        }
+        File.WriteAllText(outPath, sb.ToString());
+        return 0;
+    }
+}
+'@
+    $recordProbeExe = Join-Path $script:StagingDirectory 'recordprobe.exe'
+    if (Test-Path -LiteralPath $csc -PathType Leaf) {
+        try {
+            $recordProbeCs = Join-Path $script:StagingDirectory 'recordprobe.cs'
+            [System.IO.File]::WriteAllText($recordProbeCs, $recordProbeSource, [System.Text.Encoding]::ASCII)
+            $recordCompile = Start-Process -FilePath $csc -ArgumentList ('/nologo /out:"' + $recordProbeExe + '" "' + $recordProbeCs + '"') -Wait -PassThru -WindowStyle Hidden
+            if ($recordCompile.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $recordProbeExe -PathType Leaf)) {
+                $script:Facts.record_probe = 'compile_failed'
+            }
+        } catch {
+            $script:Facts.record_probe = 'compile_error'
+        }
+    } else {
+        $script:Facts.record_probe = 'csc_absent'
     }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
@@ -1871,28 +1984,16 @@ class ComInitProbe {
     $script:Facts.home_button = 'observed'
 
     $script:Phase = 'fresh_record'
-    $recordPath = Join-Path $script:StateDirectory '.v5-local-setup'
-    $lockPath = Join-Path $script:StateDirectory '.v5-profile.lock'
-    $pendingPath = Join-Path $script:StateDirectory '.v5-local-setup.pending'
-    if (-not (Test-Path -LiteralPath $script:StateDirectory -PathType Container) -or
-        -not (Test-Path -LiteralPath $lockPath -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $recordPath -PathType Leaf) -or
-        (Test-Path -LiteralPath $pendingPath)) {
-        Set-Outcome 'FAIL' 'fresh_record_missing_or_pending' 1
-        return
-    }
-    $recordBytes = [System.IO.File]::ReadAllBytes($recordPath)
-    $mark = ''
-    if ($recordBytes.Length -ge 16) {
-        $mark = [System.Text.Encoding]::ASCII.GetString($recordBytes, 0, 15)
-    }
-    $defaultsOk = ($recordBytes.Length -eq 96) -and ($mark -ceq 'ComGu5.Local.V1') -and ($recordBytes[15] -eq 0) -and
-        ($recordBytes[88] -eq 1) -and ($recordBytes[89] -eq 0) -and ($recordBytes[90] -eq 0) -and ($recordBytes[91] -eq 0) -and
-        ($recordBytes[92] -eq 0) -and ($recordBytes[93] -eq 0) -and ($recordBytes[94] -eq 0) -and ($recordBytes[95] -eq 0)
-    $recordHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $recordPath).Hash.ToLowerInvariant()
-    $script:Facts.setup_record_bytes = $recordBytes.Length
-    $script:Facts.setup_record_mark = ($mark -ceq 'ComGu5.Local.V1')
-    $script:Facts.setup_record_defaults = $defaultsOk
+    $recordProbeText = Invoke-RecordProbe 'record-fresh.txt'
+    $recordFields = ConvertFrom-RecordProbe $recordProbeText
+    $script:Facts.fresh_record_probe = (Get-SafeText $recordProbeText $script:Password 200)
+    $recordHash = if ($recordFields.ContainsKey('sha256')) { [string]$recordFields['sha256'] } else { '' }
+    $defaultsOk = ($recordFields['dir'] -eq '1') -and ($recordFields['lock'] -eq '1') -and ($recordFields['pending'] -eq '0') -and
+        ($recordFields['record'] -eq '1') -and ($recordFields['bytes'] -eq '96') -and ($recordFields['mark'] -eq '1') -and
+        ($recordFields['defaults'] -eq '1') -and ($recordHash -cmatch '\A[a-f0-9]{64}\z')
+    $script:Facts.setup_record_bytes = if ($recordFields.ContainsKey('bytes')) { [string]$recordFields['bytes'] } else { 'absent' }
+    $script:Facts.setup_record_mark = ($recordFields['mark'] -eq '1')
+    $script:Facts.setup_record_defaults = ($recordFields['defaults'] -eq '1')
     $script:Facts.setup_record_sha256 = $recordHash
     if (-not $defaultsOk) {
         Set-Outcome 'FAIL' 'fresh_record_invalid' 1
@@ -1994,9 +2095,14 @@ class ComInitProbe {
         Set-Outcome 'FAIL' 'restart_offered_setup_again' 1
         return
     }
-    $recordHash2 = (Get-FileHash -Algorithm SHA256 -LiteralPath $recordPath).Hash.ToLowerInvariant()
-    $script:Facts.restart_record_unchanged = ($recordHash2 -ceq $recordHash)
-    if ($recordHash2 -cne $recordHash) {
+    $recordProbeText2 = Invoke-RecordProbe 'record-restart.txt'
+    $recordFields2 = ConvertFrom-RecordProbe $recordProbeText2
+    $script:Facts.restart_record_probe = (Get-SafeText $recordProbeText2 $script:Password 200)
+    $recordHash2 = if ($recordFields2.ContainsKey('sha256')) { [string]$recordFields2['sha256'] } else { '' }
+    $recordUnchanged = ($recordHash2 -ceq $recordHash) -and ($recordHash2 -cmatch '\A[a-f0-9]{64}\z') -and
+        ($recordFields2['defaults'] -eq '1') -and ($recordFields2['pending'] -eq '0')
+    $script:Facts.restart_record_unchanged = $recordUnchanged
+    if (-not $recordUnchanged) {
         Set-Outcome 'FAIL' 'restart_changed_setup_record' 1
         return
     }
