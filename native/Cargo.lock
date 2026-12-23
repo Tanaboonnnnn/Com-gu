@@ -69,6 +69,15 @@ name = "comgu-core-mcp-envelope"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-cua-adapter"
+version = "0.1.0"
+dependencies = [
+ "comgu-cua-driver-lifecycle",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "comgu-cua-driver-lifecycle"
 version = "0.1.0"
 
