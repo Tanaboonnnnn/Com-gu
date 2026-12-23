@@ -24,6 +24,7 @@ mod unix {
     use std::os::unix::fs::MetadataExt;
     use std::time::Duration;
 
+    #[cfg(target_os = "linux")]
     const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
     const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 

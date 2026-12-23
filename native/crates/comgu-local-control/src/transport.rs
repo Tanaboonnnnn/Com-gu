@@ -496,14 +496,20 @@ mod tests {
 
         let path = unix::endpoint(&scratch.0);
         fs::write(&path, b"not a socket").unwrap();
-        assert_eq!(unix::bind_private(&scratch.0), Err(TransportError::Refused));
+        assert!(matches!(
+            unix::bind_private(&scratch.0),
+            Err(TransportError::Refused)
+        ));
         assert_eq!(fs::read(&path).unwrap(), b"not a socket");
         fs::remove_file(&path).unwrap();
 
         let target = scratch.0.join("target");
         fs::write(&target, b"unchanged").unwrap();
         symlink(&target, &path).unwrap();
-        assert_eq!(unix::bind_private(&scratch.0), Err(TransportError::Refused));
+        assert!(matches!(
+            unix::bind_private(&scratch.0),
+            Err(TransportError::Refused)
+        ));
         assert_eq!(fs::read(&target).unwrap(), b"unchanged");
     }
 
