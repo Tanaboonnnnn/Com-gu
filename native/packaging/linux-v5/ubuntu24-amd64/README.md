@@ -97,7 +97,7 @@ and dpkg admindir from `apps/desktop-linux-home/sysroot_materialize.py`
 ELFs built from the same immutable revision (as in the CI role step).
 
 ```sh
-native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
+bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
   --desktop "$scratch/target/release/comgu5-desktop" \
   --core "$scratch/target/release/comgu5-core" \
   --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
