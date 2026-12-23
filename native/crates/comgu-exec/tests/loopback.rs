@@ -662,10 +662,18 @@ fn cwd_outside_root_and_non_absolute_program_are_refused() {
     let fixture_bin = fixture_binary();
     let outside = fixture.scratch.dir("outside");
 
+    // On Windows every `/...` path is virtual, so an unknown alias is outside
+    // the approved folders. On Unix `/...` is a native path unless its first
+    // segment names an alias, so a missing path is unavailable instead.
+    let missing_virtual = if cfg!(windows) {
+        "workdir is outside the approved folders"
+    } else {
+        "workdir is not available"
+    };
     let cases = [
         (
-            json!({ "cmd": command(&fixture_bin, "args x"), "workdir": "/outside" }),
-            "workdir is outside the approved folders",
+            json!({ "cmd": command(&fixture_bin, "args x"), "workdir": "/comgu-exec-no-such-folder" }),
+            missing_virtual,
         ),
         (
             json!({ "cmd": command(&fixture_bin, "args x"), "workdir": "/project/../project" }),
@@ -1032,7 +1040,9 @@ fn manager_status_cancel_close_and_echo_latency() {
             .exec
             .write_stdin(&json!({ "session_id": session_id, "yield_time_ms": 5000 }))
             .expect("poll");
-        if poll.structured.get("exit_code").is_some() {
+        // A signalled exit on Unix has no exit code, so the absence of a
+        // session id is the portable "no longer running" signal.
+        if poll.structured.get("session_id").is_none() {
             break;
         }
         assert!(Instant::now() < deadline, "cancelled session did not exit");

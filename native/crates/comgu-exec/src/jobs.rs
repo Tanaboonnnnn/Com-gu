@@ -214,6 +214,11 @@ mod tests {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
             _ => std::env::temp_dir(),
         };
+        std::fs::create_dir_all(&base).unwrap();
+        // The job store refuses paths with symlink components (macOS /var and
+        // /tmp are symlinks), so resolve the base before creating the profile.
+        #[cfg(unix)]
+        let base = base.canonicalize().unwrap();
         let path = base.join(format!(
             "comgu-exec-jobs-{label}-{}-{}",
             std::process::id(),
@@ -227,7 +232,6 @@ mod tests {
             builder.mode(0o700);
             builder
         };
-        std::fs::create_dir_all(&base).unwrap();
         builder.create(&path).unwrap();
         path
     }

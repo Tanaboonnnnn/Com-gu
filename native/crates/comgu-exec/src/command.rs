@@ -353,9 +353,14 @@ mod tests {
                 OsString::from("plain")
             ]
         );
-        let windows = parse_command_line(r#""C:\Program Files\tool.exe" arg"#).unwrap();
-        assert_eq!(windows.program, PathBuf::from(r"C:\Program Files\tool.exe"));
-        assert_eq!(windows.args, vec![OsString::from("arg")]);
+        let spaced_program = if cfg!(windows) {
+            r"C:\Program Files\tool.exe"
+        } else {
+            "/opt/Program Files/tool"
+        };
+        let spaced = parse_command_line(&format!("\"{spaced_program}\" arg")).unwrap();
+        assert_eq!(spaced.program, PathBuf::from(spaced_program));
+        assert_eq!(spaced.args, vec![OsString::from("arg")]);
         assert!(parse_command_line("echo hi").is_err());
         assert!(parse_command_line(&format!("{program} hi | cat")).is_err());
         assert!(parse_command_line(&format!("{program} hi > out")).is_err());
