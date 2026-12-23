@@ -522,7 +522,9 @@ public static class ComGu5ProofNative
                     {
                         int p = Marshal.ReadInt32(node, 8);
                         int t = Marshal.ReadInt32(node, 12);
-                        parts.Add("thread:" + p + ":" + t + ":" + status);
+                        string image = "";
+                        try { image = System.IO.Path.GetFileName(GetProcessImage(p)); } catch { }
+                        parts.Add("thread:" + p + ":" + t + ":" + status + ":" + image);
                     }
                     else if (type == 4)
                     {
@@ -1402,6 +1404,14 @@ class ComInitProbe {
             } catch { }
             try {
                 if (@(Get-Process -Name consent -ErrorAction SilentlyContinue).Count -gt 0) { $consentSeen = $true }
+            } catch { }
+            try {
+                $pids = @()
+                foreach ($svcName in @('RpcSs', 'ProfSvc', 'DcomLaunch', 'SamSs', 'seclogon', 'services')) {
+                    $info = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $svcName + "'") -ErrorAction SilentlyContinue
+                    if ($null -ne $info) { $pids += ($svcName + '=' + $info.ProcessId) }
+                }
+                $script:Facts.service_pids = ($pids -join ';')
             } catch { }
             try {
                 $rpcSvc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue
