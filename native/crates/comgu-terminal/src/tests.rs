@@ -784,14 +784,18 @@ fn resize_input_limits_and_wait_timeouts() {
     let id = engine
         .create_session(owner, spec(&dir, &["sleep", "3000"]))
         .unwrap();
+    let mut cursor = OutputCursor::start();
+    loop {
+        let chunk = engine
+            .wait_output(owner, id, cursor, 1024, Duration::from_millis(100))
+            .unwrap();
+        cursor = chunk.next;
+        if chunk.data.is_empty() {
+            break;
+        }
+    }
     let empty = engine
-        .wait_output(
-            owner,
-            id,
-            OutputCursor::start(),
-            1024,
-            Duration::from_millis(50),
-        )
+        .wait_output(owner, id, cursor, 1024, Duration::from_millis(50))
         .unwrap();
     assert!(empty.data.is_empty());
     assert!(!empty.closed);
