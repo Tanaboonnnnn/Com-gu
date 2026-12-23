@@ -1139,6 +1139,7 @@ class ComInitProbe {
     static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
     [DllImport("ole32.dll")]
     static extern void CoUninitialize();
+    [STAThread]
     static int Main() {
         int hr = CoInitializeEx(IntPtr.Zero, 2);
         if (hr >= 0) CoUninitialize();
@@ -1289,6 +1290,25 @@ class ComInitProbe {
                         $script:Facts.rpcss_threads = (Get-SafeText $rpcSummary $script:Password)
                     }
                 }
+                $profSvc = Get-Service -Name ProfSvc -ErrorAction SilentlyContinue
+                $script:Facts.profsvc_status = if ($null -ne $profSvc) { [string]$profSvc.Status } else { 'absent' }
+                $profInfo = Get-CimInstance -ClassName Win32_Service -Filter "Name='ProfSvc'" -ErrorAction SilentlyContinue
+                if ($null -ne $profInfo -and $profInfo.ProcessId -gt 0) {
+                    $profProc = Get-Process -Id $profInfo.ProcessId -ErrorAction SilentlyContinue
+                    if ($null -ne $profProc) {
+                        $script:Facts.profsvc_cpu = [math]::Round($profProc.CPU, 2)
+                        $profStates = @()
+                        foreach ($t in $profProc.Threads) {
+                            $state = [string]$t.ThreadState
+                            $reason = ''
+                            if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                            $profStates += ($state + ':' + $reason)
+                        }
+                        $profSummary = ($profStates -join ',')
+                        if ($profSummary.Length -gt 120) { $profSummary = $profSummary.Substring(0, 120) }
+                        $script:Facts.profsvc_threads = (Get-SafeText $profSummary $script:Password)
+                    }
+                }
             } catch { }
         }
         Start-Sleep -Milliseconds 1000
@@ -1343,8 +1363,8 @@ class ComInitProbe {
         }
         try {
             $since = (Get-Date).AddMinutes(-5)
-            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 60 -ErrorAction SilentlyContinue |
-                Where-Object { $_.ProviderName -match 'MsiInstaller|Application Error|Windows Error Reporting' } | Select-Object -First 3)
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProviderName -match 'MsiInstaller|Application Error|Windows Error Reporting|\.NET Runtime' } | Select-Object -First 3)
             $texts = @()
             foreach ($ev in $events) {
                 $msg = [string]$ev.Message
@@ -1355,15 +1375,15 @@ class ComInitProbe {
         } catch { }
         try {
             $since = (Get-Date).AddMinutes(-5)
-            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $since } -MaxEvents 30 -ErrorAction SilentlyContinue |
-                Where-Object { $_.Message -match 'msiserver' } | Select-Object -First 3)
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProviderName -match 'Service Control Manager|DistributedCOM|RPC|User Profile Service' } | Select-Object -First 3)
             $texts = @()
             foreach ($ev in $events) {
                 $msg = [string]$ev.Message
                 if ($msg.Length -gt 100) { $msg = $msg.Substring(0, 100) }
-                $texts += $msg
+                $texts += ($ev.ProviderName + ':' + $msg)
             }
-            if ($texts.Count -gt 0) { $script:Facts.scm_events = (Get-SafeText ($texts -join ' | ') $script:Password) }
+            if ($texts.Count -gt 0) { $script:Facts.system_events = (Get-SafeText ($texts -join ' | ') $script:Password) }
         } catch { }
         if (Test-Path -LiteralPath $msiLog -PathType Leaf) {
             try {
