@@ -6,8 +6,8 @@
 
 use crate::Method;
 use crate::activity::{
-    ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData, decode_detail_reply,
-    decode_list_reply,
+    ACTIVITY_REPLY_LIMIT, ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData,
+    decode_detail_reply, decode_list_reply,
 };
 use crate::status_client::{ExchangeError, StatusReply};
 use std::path::Path;
