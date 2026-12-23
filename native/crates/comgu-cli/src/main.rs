@@ -1,25 +1,35 @@
 #![forbid(unsafe_code)]
 
+mod client;
+mod owner;
+mod profile;
+
 use std::{
     env,
     ffi::OsString,
     io::{self, Write},
+    path::Path,
     process::ExitCode,
 };
 
 const VERSION_LINE: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes();
 const PROFILE_USAGE: &[u8] = b"Usage: --profile <path>\n";
-const UNAVAILABLE: &[u8] = b"Only version reporting is available in the native CLI foundation.\n";
+const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n";
 
 enum PositionalCommand {
     Version,
+    Status,
     Start,
+    Stop,
     Other,
 }
 
 enum Invocation {
     Version,
-    Start { explicit_profile: Option<OsString> },
+    Status { profile: OsString, json: bool },
+    Start { profile: OsString },
+    Stop { profile: OsString },
+    MissingProfile,
     InvalidProfileOption,
     Unavailable,
 }
@@ -27,8 +37,10 @@ enum Invocation {
 fn classify(mut args: impl Iterator<Item = OsString>) -> Invocation {
     let mut first = None;
     let mut explicit_profile = None;
+    let mut json = false;
     while let Some(arg) = args.next() {
         if arg == "--json" {
+            json = true;
             continue;
         }
         if arg == "--profile" {
@@ -46,40 +58,56 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Invocation {
         if first.is_none() {
             first = Some(match arg.to_str() {
                 Some("version" | "--version" | "-v") => PositionalCommand::Version,
+                Some("status") => PositionalCommand::Status,
                 Some("start") => PositionalCommand::Start,
+                Some("stop") => PositionalCommand::Stop,
                 _ => PositionalCommand::Other,
             });
         }
     }
     match first {
         Some(PositionalCommand::Version) => Invocation::Version,
-        Some(PositionalCommand::Start) => Invocation::Start { explicit_profile },
+        Some(PositionalCommand::Status) => match explicit_profile {
+            Some(profile) => Invocation::Status { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Start) => match explicit_profile {
+            Some(profile) => Invocation::Start { profile },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Stop) => match explicit_profile {
+            Some(profile) => Invocation::Stop { profile },
+            None => Invocation::MissingProfile,
+        },
         Some(PositionalCommand::Other) | None => Invocation::Unavailable,
     }
 }
 
-fn unavailable() -> ExitCode {
-    let _ = io::stderr().lock().write_all(UNAVAILABLE);
-    ExitCode::from(2)
+fn write_stdout(bytes: &[u8]) -> ExitCode {
+    match io::stdout().lock().write_all(bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn write_stderr(bytes: &[u8]) -> ExitCode {
+    let _ = io::stderr().lock().write_all(bytes);
+    ExitCode::FAILURE
 }
 
 fn main() -> ExitCode {
     match classify(env::args_os().skip(1)) {
-        Invocation::Version => match io::stdout().lock().write_all(VERSION_LINE) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
-        Invocation::InvalidProfileOption => {
-            let _ = io::stderr().lock().write_all(PROFILE_USAGE);
-            ExitCode::FAILURE
+        Invocation::Version => write_stdout(VERSION_LINE),
+        Invocation::InvalidProfileOption | Invocation::MissingProfile => {
+            write_stderr(PROFILE_USAGE)
         }
-        Invocation::Start { explicit_profile } => {
-            // This operand is only launch intent, not authority to open a
-            // v5 profile or to migrate existing state. Do not echo it.
-            drop(explicit_profile);
-            unavailable()
+        Invocation::Unavailable => {
+            let _ = io::stderr().lock().write_all(USAGE);
+            ExitCode::from(2)
         }
-        Invocation::Unavailable => unavailable(),
+        Invocation::Status { profile, json } => client::status(Path::new(&profile), json),
+        Invocation::Stop { profile } => client::stop(Path::new(&profile)),
+        Invocation::Start { profile } => owner::start(Path::new(&profile)),
     }
 }
 
@@ -92,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn start_preserves_the_last_global_override_or_its_absence() {
+    fn start_preserves_the_last_global_override() {
         let invocation = parse(&[
             "--profile",
             "ignored",
@@ -103,24 +131,37 @@ mod tests {
             "../synthetic/./profile",
             "version",
         ]);
-        let Invocation::Start { explicit_profile } = invocation else {
-            panic!("start intent expected");
-        };
-        assert_eq!(
-            explicit_profile,
-            Some(OsString::from("../synthetic/./profile"))
-        );
         assert!(matches!(
-            parse(&["--json", "start", "-v"]),
-            Invocation::Start {
-                explicit_profile: None
-            }
+            invocation,
+            Invocation::Start { profile } if profile.to_str() == Some("../synthetic/./profile")
         ));
         assert!(matches!(
             parse(&["start", "--profile", "-"]),
-            Invocation::Start {
-                explicit_profile: Some(value)
-            } if value == "-"
+            Invocation::Start { profile } if profile == "-"
+        ));
+    }
+
+    #[test]
+    fn runtime_commands_require_an_explicit_profile() {
+        for args in [
+            &["start"][..],
+            &["--json", "start", "-v"],
+            &["status"],
+            &["status", "--json"],
+            &["stop"],
+        ] {
+            assert!(
+                matches!(parse(args), Invocation::MissingProfile),
+                "{args:?}"
+            );
+        }
+        assert!(matches!(
+            parse(&["--json", "status", "--profile", "synthetic"]),
+            Invocation::Status { profile, json: true } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["stop", "--profile", "synthetic", "--json"]),
+            Invocation::Stop { profile } if profile == "synthetic"
         ));
     }
 
@@ -153,6 +194,7 @@ mod tests {
             &["start", "--profile"][..],
             &["version", "--profile", ""],
             &["--profile", "first", "start", "--profile", "--json"],
+            &["status", "--profile", "--json"],
         ] {
             assert!(matches!(parse(args), Invocation::InvalidProfileOption));
         }
@@ -167,9 +209,7 @@ mod tests {
         let input = ["start".into(), "--profile".into(), value.clone()];
         assert!(matches!(
             classify(input.into_iter()),
-            Invocation::Start {
-                explicit_profile: Some(actual)
-            } if actual == value
+            Invocation::Start { profile } if profile == value
         ));
     }
 
@@ -182,9 +222,7 @@ mod tests {
         let input = ["start".into(), "--profile".into(), value.clone()];
         assert!(matches!(
             classify(input.into_iter()),
-            Invocation::Start {
-                explicit_profile: Some(actual)
-            } if actual == value
+            Invocation::Start { profile } if profile == value
         ));
     }
 }

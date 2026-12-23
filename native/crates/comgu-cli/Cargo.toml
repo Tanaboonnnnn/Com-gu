@@ -8,3 +8,14 @@ publish.workspace = true
 [[bin]]
 name = "comgu-v5-cli-foundation"
 path = "src/main.rs"
+
+[dependencies]
+comgu-local-control = { path = "../comgu-local-control" }
+comgu-profile = { path = "../comgu-profile" }
+comgu-runtime-owner = { path = "../comgu-runtime-owner" }
+
+[target.'cfg(unix)'.dependencies]
+comgu-linux-location = { path = "../comgu-linux-location" }
+
+[lints.rust]
+unsafe_code = "forbid"

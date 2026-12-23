@@ -1,0 +1,501 @@
+#[cfg(unix)]
+mod unix {
+    use comgu_profile::ProfileLease;
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Output, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    const BIN: &str = env!("CARGO_BIN_EXE_comgu-v5-cli-foundation");
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER_TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    struct Scratch {
+        root: PathBuf,
+        profile: PathBuf,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let base = if Path::new("/tmp").is_dir() {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            };
+            let base = fs::canonicalize(&base).unwrap_or(base);
+            let root = base.join(format!(
+                "comgu5-cli-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let profile = root.join("comgu5");
+            fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(profile.join("native-state-v5"))
+                .unwrap();
+            Self { root, profile }
+        }
+
+        fn path(&self) -> &str {
+            self.profile.to_str().unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn run(args: &[&str]) -> Output {
+        Command::new(BIN)
+            .env_clear()
+            .args(args)
+            .output()
+            .expect("run native CLI")
+    }
+
+    fn start_owner(scratch: &Scratch) -> Child {
+        Command::new(BIN)
+            .env_clear()
+            .args(["start", "--profile", scratch.path()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn owner")
+    }
+
+    fn wait_ready(scratch: &Scratch, owner: &mut Child) -> Output {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = run(&["status", "--profile", scratch.path(), "--json"]);
+            if output.status.code() == Some(0) {
+                return output;
+            }
+            if let Ok(Some(status)) = owner.try_wait() {
+                panic!("owner exited before readiness: {status:?}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owner did not become ready: {output:?}"
+            );
+            sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn wait_exit(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "owner did not exit in time");
+            sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn write_token(profile: &Path, token: &str, mode: u32) {
+        let path = profile.join("control.token");
+        fs::write(&path, format!("{token}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn start_status_stop_round_trip_over_the_private_control_socket() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        let ready = wait_ready(&scratch, &mut owner);
+        assert_eq!(
+            ready.stdout,
+            b"{\"runtime\":\"running\",\"lease\":\"held\",\"storage\":\"not_opened\"}\n"
+        );
+        assert!(ready.stderr.is_empty());
+
+        let plain = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(plain.status.code(), Some(0));
+        assert_eq!(
+            plain.stdout,
+            b"ComGu Core: running\nLease: held\nStorage: not_opened\n"
+        );
+        assert!(plain.stderr.is_empty());
+
+        let token = fs::symlink_metadata(scratch.profile.join("control.token")).unwrap();
+        assert_eq!(token.permissions().mode() & 0o7777, 0o600);
+        assert!(scratch.profile.join("control.sock").exists());
+
+        let second = run(&["start", "--profile", scratch.path()]);
+        assert_eq!(second.status.code(), Some(78));
+        assert!(second.stdout.is_empty());
+        assert_eq!(second.stderr, b"ComGu profile already has an owner.\n");
+
+        let stop = run(&["stop", "--profile", scratch.path()]);
+        assert_eq!(stop.status.code(), Some(0));
+        assert_eq!(stop.stdout, b"Stop requested.\n");
+        assert!(stop.stderr.is_empty());
+
+        let status = wait_exit(&mut owner, Duration::from_secs(5));
+        assert_eq!(status.code(), Some(0));
+        assert!(!scratch.profile.join("control.sock").exists());
+        assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
+
+        let after = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(after.status.code(), Some(1));
+        assert!(after.stdout.is_empty());
+        assert_eq!(after.stderr, b"No ComGu Core owns this profile.\n");
+    }
+
+    #[test]
+    fn wrong_token_is_refused_and_the_original_token_still_works() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let original = fs::read_to_string(scratch.profile.join("control.token")).unwrap();
+        write_token(&scratch.profile, OTHER_TOKEN, 0o600);
+        let refused = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(refused.stderr, b"ComGu Core refused the control request.\n");
+        write_token(&scratch.profile, original.trim(), 0o600);
+        let ok = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(ok.status.code(), Some(0));
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn token_and_profile_permissions_fail_closed() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let token_path = scratch.profile.join("control.token");
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let refused = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(refused.stderr, b"ComGu control token refused.\n");
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            run(&["status", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+
+        fs::set_permissions(&scratch.profile, fs::Permissions::from_mode(0o750)).unwrap();
+        let refused = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(refused.stderr, b"ComGu profile location refused.\n");
+        fs::set_permissions(&scratch.profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            run(&["status", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn start_requires_existing_state_and_creates_nothing_on_refusal() {
+        let scratch = Scratch::new();
+        fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
+        let refused = run(&["start", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(78));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(refused.stderr, b"ComGu existing native state refused.\n");
+        assert!(!scratch.profile.join("control.sock").exists());
+        assert!(!scratch.profile.join("control.token").exists());
+        assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
+    }
+
+    #[test]
+    fn profile_admission_refuses_legacy_and_non_v5_paths() {
+        let scratch = Scratch::new();
+        let legacy = scratch.root.join("comgu");
+        fs::DirBuilder::new().mode(0o700).create(&legacy).unwrap();
+        let out = run(&["status", "--profile", legacy.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.stderr, b"ComGu profile location refused.\n");
+        let other = scratch.root.join("other");
+        fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+        assert_eq!(
+            run(&["status", "--profile", other.to_str().unwrap()])
+                .status
+                .code(),
+            Some(1)
+        );
+        assert_eq!(
+            run(&["status", "--profile", "relative/comgu5"])
+                .status
+                .code(),
+            Some(1)
+        );
+        let missing = scratch.root.join("comgu5-missing");
+        assert_eq!(
+            run(&["status", "--profile", missing.to_str().unwrap()])
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn token_is_reused_across_owner_restarts() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let first = fs::read_to_string(scratch.profile.join("control.token")).unwrap();
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let second = fs::read_to_string(scratch.profile.join("control.token")).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn status_and_stop_without_an_owner_fail() {
+        let scratch = Scratch::new();
+        write_token(&scratch.profile, TOKEN, 0o600);
+        let status = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(status.status.code(), Some(1));
+        assert_eq!(status.stderr, b"No ComGu Core owns this profile.\n");
+        let stop = run(&["stop", "--profile", scratch.path()]);
+        assert_eq!(stop.status.code(), Some(1));
+        assert_eq!(stop.stderr, b"No ComGu Core owns this profile.\n");
+    }
+
+    #[test]
+    fn malformed_or_missing_token_fails_closed() {
+        let scratch = Scratch::new();
+        let missing = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert_eq!(missing.stderr, b"ComGu control token refused.\n");
+        let long = "z".repeat(64);
+        let short = "a".repeat(63);
+        for bad in ["", "abc", long.as_str(), short.as_str()] {
+            write_token(&scratch.profile, bad, 0o600);
+            let out = run(&["status", "--profile", scratch.path()]);
+            assert_eq!(out.status.code(), Some(1), "{bad:?}");
+            assert_eq!(out.stderr, b"ComGu control token refused.\n");
+        }
+    }
+
+    #[test]
+    fn stale_socket_is_replaced_after_owner_loss() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        owner.kill().unwrap();
+        let _ = owner.wait();
+        assert!(scratch.profile.join("control.sock").exists());
+        let mut owner = start_owner(&scratch);
+        let ready = wait_ready(&scratch, &mut owner);
+        assert_eq!(ready.status.code(), Some(0));
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use comgu_local_control::status_client::StatusReply;
+    use comgu_local_control::transport::windows as pipe;
+    use comgu_local_control::{Challenge, Method};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const BIN: &str = env!("CARGO_BIN_EXE_comgu-v5-cli-foundation");
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER_TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    struct Scratch {
+        root: PathBuf,
+        profile: PathBuf,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let base =
+                fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+            let root = base.join(format!(
+                "comgu5-cli-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let profile = root.join("comgu5");
+            fs::create_dir_all(&profile).unwrap();
+            Self { root, profile }
+        }
+
+        fn path(&self) -> &str {
+            self.profile.to_str().unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn run(args: &[&str]) -> Output {
+        Command::new(BIN)
+            .env_clear()
+            .args(args)
+            .output()
+            .expect("run native CLI")
+    }
+
+    fn write_token(profile: &Path, token: &str) {
+        fs::write(profile.join("control.token"), format!("{token}\n")).unwrap();
+    }
+
+    fn handler(method: Method) -> (StatusReply, bool) {
+        match method {
+            Method::Status => (StatusReply::LeaseHeldStorageNotOpened, false),
+            Method::Shutdown => (StatusReply::LeaseHeldStorageNotOpened, true),
+            _ => (StatusReply::Refused, false),
+        }
+    }
+
+    fn wait_ready(scratch: &Scratch) -> Output {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = run(&["status", "--profile", scratch.path(), "--json"]);
+            if output.status.code() == Some(0) {
+                return output;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture pipe did not answer: {output:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn status_and_stop_work_over_the_authenticated_local_pipe() {
+        let scratch = Scratch::new();
+        write_token(&scratch.profile, TOKEN);
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let profile = scratch.profile.clone();
+        let server = thread::spawn(move || pipe::serve(&profile, &challenge, handler));
+
+        let ready = wait_ready(&scratch);
+        assert_eq!(
+            ready.stdout,
+            b"{\"runtime\":\"running\",\"lease\":\"held\",\"storage\":\"not_opened\"}\n"
+        );
+        assert!(ready.stderr.is_empty());
+
+        let plain = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(plain.status.code(), Some(0));
+        assert_eq!(
+            plain.stdout,
+            b"ComGu Core: running\nLease: held\nStorage: not_opened\n"
+        );
+
+        write_token(&scratch.profile, OTHER_TOKEN);
+        let refused = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(refused.stderr, b"ComGu Core refused the control request.\n");
+        write_token(&scratch.profile, TOKEN);
+
+        let stop = run(&["stop", "--profile", scratch.path()]);
+        assert_eq!(stop.status.code(), Some(0));
+        assert_eq!(stop.stdout, b"Stop requested.\n");
+        assert_eq!(server.join().unwrap(), Ok(()));
+
+        let after = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(after.status.code(), Some(1));
+        assert_eq!(after.stderr, b"No ComGu Core owns this profile.\n");
+    }
+
+    #[test]
+    fn start_fails_closed_without_windows_profile_ownership() {
+        let scratch = Scratch::new();
+        let out = run(&["start", "--profile", scratch.path()]);
+        assert_eq!(out.status.code(), Some(78));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            b"ComGu profile ownership is not available on this platform.\n"
+        );
+        assert!(!scratch.profile.join("control.token").exists());
+    }
+
+    #[test]
+    fn profile_and_token_admission_fail_closed() {
+        let scratch = Scratch::new();
+        let missing = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert_eq!(missing.stderr, b"ComGu control token refused.\n");
+
+        write_token(&scratch.profile, "not-a-token");
+        let bad = run(&["status", "--profile", scratch.path()]);
+        assert_eq!(bad.status.code(), Some(1));
+        assert_eq!(bad.stderr, b"ComGu control token refused.\n");
+
+        let legacy = scratch.root.join("comgu");
+        fs::create_dir_all(&legacy).unwrap();
+        let out = run(&["status", "--profile", legacy.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.stderr, b"ComGu profile location refused.\n");
+
+        let other = scratch.root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        assert_eq!(
+            run(&["status", "--profile", other.to_str().unwrap()])
+                .status
+                .code(),
+            Some(1)
+        );
+        assert_eq!(
+            run(&["status", "--profile", "relative\\comgu5"])
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+}

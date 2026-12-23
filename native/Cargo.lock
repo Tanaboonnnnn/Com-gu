@@ -34,6 +34,12 @@ dependencies = [
 [[package]]
 name = "comgu-cli"
 version = "5.0.0-dev.0"
+dependencies = [
+ "comgu-linux-location",
+ "comgu-local-control",
+ "comgu-profile",
+ "comgu-runtime-owner",
+]
 
 [[package]]
 name = "comgu-core"
@@ -111,9 +117,11 @@ dependencies = [
 name = "comgu-local-control"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "subtle",
+ "tokio",
 ]
 
 [[package]]

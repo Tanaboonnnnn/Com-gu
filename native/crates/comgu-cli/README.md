@@ -1,59 +1,98 @@
-# Native CLI foundation: version only
+# Native CLI: version, status, start, stop
 
 This is compiled from the main native workspace, not the developer diagnostics
 fixture. Its private build target is `comgu-v5-cli-foundation`: it is not
-installed as `comgu`, does not replace v4, and is not a release artifact.
-There are no Cargo dependencies. It does not load Core, a desktop library or
-Node; it handles OS arguments and stdout/stderr only. No profile path is
-opened, canonicalized, expanded, saved or reported. There is no status route,
-permission change, environment lookup, network, token, or subprocess in the
-binary.
+installed as `comgu`, does not replace v4, and is not a release artifact. It
+does not load Core, a desktop library or Node. `version` handles OS arguments
+and stdout/stderr only; runtime commands require an explicit `--profile <path>`
+and never discover, create or fall back to a default or legacy v4 location.
 
-## Selected legacy invocation contract
+## Invocation contract
 
-- The first positional argument may be `version`, `--version`, or `-v`.
-  It writes only the package version and one LF to stdout (currently the
-  preview marker `5.0.0-dev.0`) and exits 0. Stderr is empty. This changes
-  the version value, not the output shape.
-- Like v4, the parser consumes `--json` and `--profile VALUE` anywhere in
-  argv, ignores other arguments after the first positional command, and does
-  not treat `--` as an end-of-options marker. These options do not select a
-  profile or request JSON for version. Missing, empty, or `--`-prefixed
+- `version`, `--version`, `-v`: writes only the package version and one LF to
+  stdout (currently `5.0.0-dev.0`) and exits 0. Stderr is empty. `--json` and
+  `--profile VALUE` are consumed anywhere in argv but do not change version.
+- `status --profile <path> [--json]`: admits the explicit v5-only profile,
+  reads the private `control.token`, connects to the running Core's local
+  control endpoint (Unix domain socket `control.sock`; Windows named pipe
+  `\\.\pipe\comgu5-<hash>`), sends the authenticated `status` frame and decodes
+  the bounded reply. Plain output is three lines; `--json` prints
+  `{"runtime":"running","lease":"held","storage":"not_opened"}`.
+- `start --profile <path>`: the explicit ordinary-user owner start. It admits
+  the profile, acquires the per-profile lease, requires the existing
+  `native-state-v5` directory, ensures the private `control.token`, starts the
+  status host and serves authenticated `status`/`shutdown` until `stop`. It is
+  never started by install or Desktop launch. On Windows the path-based
+  profile lease is unsupported and `start` fails closed (exit 78); the Windows
+  Core entry remains the Home/Core activation flow.
+- `stop --profile <path>`: sends the authenticated `shutdown` frame and prints
+  `Stop requested.` after the Core accepts it.
+- Like v4, the parser consumes `--json` and `--profile VALUE` anywhere in argv,
+  ignores other arguments after the first positional command, and does not
+  treat `--` as an end-of-options marker. Missing, empty, or `--`-prefixed
   profile values produce `Usage: --profile <path>` plus LF on stderr, exit 1,
-  and no version output. A single leading dash is not rejected in a value.
-- Everything outside that selected surface is unavailable. Help, no-argument
-  behavior, unknown commands and all runtime/admin operations do **not** have
-  v4 compatibility. The private target neither advertises those operations
-  nor echoes arguments. Its constant diagnostic is stderr-only, exit 2.
-  Handling an output-write failure is not a v4 contract claim.
-- Alias matching needs only the fixed ASCII strings. The Rust parser keeps
-  profile values opaque and rejects the ASCII `--` prefix; the Unix test
-  checks non-UTF-8 values, prefixes and positional names. This does not claim
-  byte-for-byte legacy decoding or validation of OS paths.
+  and no command output. Runtime commands without `--profile` fail the same
+  way. Help, no-argument behavior and unknown commands are unavailable: a
+  constant usage line on stderr, exit 2, and no argument echo.
 
-Pinned source:
-[v4.1.7 argument, version, help and error dispatch](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/cli/index.ts#L39-L60)
-([dispatch](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/cli/index.ts#L93-L109),
-[help/errors](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/cli/index.ts#L174-L187))
-and [release version constant](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/version.ts#L1-L2).
+## Exit codes
 
-## Build-only payload
+- `0`: success.
+- `1`: malformed or missing profile option, refused profile/token, no owner,
+  refused or failed control exchange.
+- `2`: unavailable command (help, unknown, no command).
+- `78`: owner start refused (location, lease, existing state, token, socket).
 
-With the project-pinned Rust on a disposable worker and a pre-existing locked
-dependency cache, build to private scratch. Do not install or upload it as a
-CLI distribution or add it to legacy installer/update files.
+## Security posture
+
+- Profile admission is the existing v5-only location admission on Unix
+  (canonical absolute path containing a literal `comgu5` component, no legacy
+  `comgu` component, owned by the effective user, mode 0700). On Windows the
+  CLI admits only a canonical, non-reparse directory whose path contains a
+  `comgu5` component and no legacy component; Windows ACL ownership proof for
+  this path-based entry is NOT_RUN (the installed Windows profile uses the
+  fixed-folder owner-fs admission).
+- The token file must be a private regular file owned by the effective user
+  with mode 0600 (Unix) or a regular non-reparse file (Windows) containing
+  exactly 64 ASCII hex characters plus an optional LF. Reading never follows a
+  symlink. `start` creates a missing token only after acquiring the profile
+  lease; an existing invalid token is refused, never overwritten.
+- The owner binds `control.sock` at mode 0600 in the 0700 profile directory,
+  verifies socket type, owner, mode and link count, and replaces only an
+  identical stale socket after acquiring the lease. On Linux each accepted
+  peer is checked with `SO_PEERCRED` against the effective user; other Unix
+  targets rely on the private directory/socket modes and the token.
+- Every request is one bounded newline-delimited frame authenticated with the
+  exact 64-hex token; every reply is bounded and decoded exactly. Unknown
+  methods, wrong tokens, malformed replies, timeouts and missing owners fail
+  closed. The CLI never retries a request whose outcome is unknown.
+
+## Verification
+
+Local Windows x64 (Rust 1.97.1 `x86_64-pc-windows-gnu`, mingw64 gcc on PATH,
+`CARGO_TARGET_DIR` and `TMP`/`TEMP` on `D:`, every cargo command wrapped with
+`node D:/comgu_v5/.capy-build/build-slot.mjs --`):
 
 ```sh
-export CARGO_TARGET_DIR=/absolute/path/to/private/scratch/target
-cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --offline -p comgu-cli
-CARGO_PROFILE_RELEASE_STRIP=true cargo +1.100.1 build --manifest-path native/Cargo.toml \
-  --locked --offline --release -p comgu-cli --bin comgu-v5-cli-foundation
+cargo +1.97.1-x86_64-pc-windows-gnu fmt --manifest-path native/Cargo.toml --all -- --check
+cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --locked --workspace
+cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 ```
 
-Linux x64 development verification: five native subprocess test groups,
-including the Unix non-UTF-8 case. A stripped default release-profile build
-on Debian 13 with Rust 1.100.1 produced a **338,968-byte** dynamically linked
-ELF. It uses system libc, libgcc_s and the ELF loader. This is one private
-CLI-only sample, not a stable digest across toolchains, installed package size,
-performance result or desktop/Core budget. This build does not establish Windows/macOS
-behavior, installation, authenticated status, help, or full CLI parity.
+Hosted `v5_native_probe` runs the same format, locked workspace tests and
+Clippy on Linux x64, Windows x64 and macOS arm64. The Unix integration tests
+spawn the real CLI binary as the owner, poll authenticated `status`, exercise
+wrong tokens and permission refusals, `stop`, lease release and stale-socket
+recovery. The Windows integration test serves the authenticated protocol over
+a real named pipe and exercises `status`, `stop`, wrong-token refusal and the
+fail-closed `start`.
+
+## NOT_RUN
+
+- Windows path-based owner `start` (unsupported by design; the Windows Core
+  entry is the Home/Core activation flow) and Windows ACL ownership proof for
+  the CLI profile admission.
+- Non-Linux Unix peer credential verification (`SO_PEERCRED` is Linux-only in
+  the workspace's safe API).
+- Installed CLI, packaging, release, v4 profile import and any live provider
+  or connector.

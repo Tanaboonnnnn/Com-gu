@@ -1,16 +1,16 @@
-//! One-shot Status client wire for the current native status host.
+//! One-shot authenticated local control client wire and bounded reply reader.
 //!
 //! No profile lookup, OS peer admission, IPC connection, deadline, method
 //! selection or retry. A caller must already own the verified local stream and
 //! the current control secret. This codec is not a v4 status response decoder.
 
-use super::Challenge;
-use std::io::Write;
+use super::{Challenge, Method};
+use std::io::{Read, Write};
 
 const TOKEN_LEN: usize = 64;
 const REQUEST_PREFIX: &[u8] = b"{\"token\":\"";
-const REQUEST_SUFFIX: &[u8] = b"\",\"method\":\"status\"}\n";
-const REQUEST_LEN: usize = REQUEST_PREFIX.len() + TOKEN_LEN + REQUEST_SUFFIX.len();
+const REQUEST_MIDDLE: &[u8] = b"\",\"method\":\"";
+const REQUEST_SUFFIX: &[u8] = b"\"}\n";
 mod reply;
 
 pub use reply::{STATUS_REPLY_LIMIT, StatusDecodeError, StatusReply, decode_status_reply};
@@ -21,17 +21,44 @@ pub enum StatusWriteError {
     TransportUnavailable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplyReadError {
+    TransportUnavailable,
+    Decode(StatusDecodeError),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExchangeError {
+    Write(StatusWriteError),
+    Read(ReplyReadError),
+}
+
 /// Write one fixed v4-compatible Status request to an already admitted local
 /// peer. A failure after any write may leave a partial frame; the caller must
 /// close that exchange, not retry or reuse the stream. No flush is performed.
 pub fn write_status_request(secret: &str, writer: &mut impl Write) -> Result<(), StatusWriteError> {
+    write_request(secret, Method::Status, writer)
+}
+
+/// Write one authenticated request frame for an admitted local method to an
+/// already admitted local peer. A failure after any write may leave a partial
+/// frame; the caller must close that exchange, not retry or reuse the stream.
+/// No flush is performed.
+pub fn write_request(
+    secret: &str,
+    method: Method,
+    writer: &mut impl Write,
+) -> Result<(), StatusWriteError> {
     Challenge::from_verified_profile(secret).map_err(|_| StatusWriteError::TokenUnavailable)?;
-    let prefix_end = REQUEST_PREFIX.len();
-    let token_end = prefix_end + TOKEN_LEN;
-    let mut frame = [0_u8; REQUEST_LEN];
-    frame[..prefix_end].copy_from_slice(REQUEST_PREFIX);
-    frame[prefix_end..token_end].copy_from_slice(secret.as_bytes());
-    frame[token_end..].copy_from_slice(REQUEST_SUFFIX);
+    let name = method.wire_name().as_bytes();
+    let mut frame = Vec::with_capacity(
+        REQUEST_PREFIX.len() + TOKEN_LEN + REQUEST_MIDDLE.len() + name.len() + REQUEST_SUFFIX.len(),
+    );
+    frame.extend_from_slice(REQUEST_PREFIX);
+    frame.extend_from_slice(secret.as_bytes());
+    frame.extend_from_slice(REQUEST_MIDDLE);
+    frame.extend_from_slice(name);
+    frame.extend_from_slice(REQUEST_SUFFIX);
     let mut offset = 0;
     while offset < frame.len() {
         let pending = &frame[offset..];
@@ -41,6 +68,47 @@ pub fn write_status_request(secret: &str, writer: &mut impl Write) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Read one bounded reply from an already admitted local stream. The caller
+/// owns the transport deadline; a timeout or unverified EOF is not a health
+/// receipt. Bytes after the first newline in the same read are trailing data.
+pub fn read_reply(reader: &mut impl Read) -> Result<StatusReply, ReplyReadError> {
+    let mut buffer = [0_u8; STATUS_REPLY_LIMIT + 1];
+    let mut filled = 0;
+    loop {
+        if filled == buffer.len() {
+            return Err(ReplyReadError::Decode(StatusDecodeError::TooLarge));
+        }
+        let read = match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ReplyReadError::TransportUnavailable),
+        };
+        filled += read;
+        if let Some(position) = buffer[..filled].iter().position(|byte| *byte == b'\n') {
+            if position + 1 != filled {
+                return Err(ReplyReadError::Decode(StatusDecodeError::TrailingData));
+            }
+            return decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode);
+        }
+    }
+    decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode)
+}
+
+/// Write one authenticated request and read its bounded reply on the same
+/// stream. A failed write is never replayed.
+pub fn exchange(
+    secret: &str,
+    method: Method,
+    stream: &mut (impl Read + Write),
+) -> Result<StatusReply, ExchangeError> {
+    write_request(secret, method, stream).map_err(ExchangeError::Write)?;
+    stream
+        .flush()
+        .map_err(|_| ExchangeError::Write(StatusWriteError::TransportUnavailable))?;
+    read_reply(stream).map_err(ExchangeError::Read)
 }
 
 #[cfg(test)]
@@ -67,6 +135,22 @@ mod tests {
             read_once(&mut Cursor::new(wire), &challenge),
             Ok(Method::Status)
         );
+    }
+
+    #[test]
+    fn every_admitted_method_round_trips_through_the_server_parser() {
+        let challenge = Challenge::from_verified_profile(SYNTHETIC).unwrap();
+        for method in [
+            Method::Status,
+            Method::Connect,
+            Method::Disconnect,
+            Method::Shutdown,
+            Method::Reload,
+        ] {
+            let mut wire = Vec::new();
+            write_request(SYNTHETIC, method, &mut wire).unwrap();
+            assert_eq!(read_once(&mut Cursor::new(wire), &challenge), Ok(method));
+        }
     }
 
     #[test]
@@ -163,6 +247,74 @@ mod tests {
         assert_eq!(
             decode_status_reply(&[b' '; STATUS_REPLY_LIMIT + 1]),
             Err(StatusDecodeError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn bounded_reply_reader_accepts_chunked_health_and_refuses_oversize() {
+        struct Chunked<'a>(&'a [u8], usize);
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = self.0.len().min(self.1).min(buffer.len());
+                buffer[..count].copy_from_slice(&self.0[..count]);
+                self.0 = &self.0[count..];
+                Ok(count)
+            }
+        }
+        assert_eq!(
+            read_reply(&mut Chunked(HEALTH, 1)),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert_eq!(
+            read_reply(&mut Chunked(REFUSAL, 2)),
+            Ok(StatusReply::Refused)
+        );
+        assert_eq!(
+            read_reply(&mut Cursor::new(&HEALTH[..HEALTH.len() - 1])),
+            Err(ReplyReadError::Decode(StatusDecodeError::Truncated))
+        );
+        assert_eq!(
+            read_reply(&mut Cursor::new([HEALTH, REFUSAL].concat())),
+            Err(ReplyReadError::Decode(StatusDecodeError::TrailingData))
+        );
+        assert_eq!(
+            read_reply(&mut Cursor::new(vec![b' '; STATUS_REPLY_LIMIT + 1])),
+            Err(ReplyReadError::Decode(StatusDecodeError::TooLarge))
+        );
+    }
+
+    #[test]
+    fn exchange_writes_one_frame_and_decodes_the_reply() {
+        struct Duplex {
+            incoming: Cursor<Vec<u8>>,
+            outgoing: Vec<u8>,
+        }
+        impl Read for Duplex {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.incoming.read(buffer)
+            }
+        }
+        impl Write for Duplex {
+            fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+                self.outgoing.extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut duplex = Duplex {
+            incoming: Cursor::new(HEALTH.to_vec()),
+            outgoing: Vec::new(),
+        };
+        assert_eq!(
+            exchange(SYNTHETIC, Method::Shutdown, &mut duplex),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        let challenge = Challenge::from_verified_profile(SYNTHETIC).unwrap();
+        assert_eq!(
+            read_once(&mut Cursor::new(duplex.outgoing), &challenge),
+            Ok(Method::Shutdown)
         );
     }
 }

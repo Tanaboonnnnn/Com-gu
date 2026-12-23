@@ -5,14 +5,14 @@ use std::{
 
 const PREVIEW: &[u8] = b"5.0.0-dev.0\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
-const UNAVAILABLE: &[u8] = b"Only version reporting is available in the native CLI foundation.\n";
+const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n";
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"))
         .env_clear()
         .args(args)
         .output()
-        .expect("launch the actual native foundation binary")
+        .expect("launch the actual native CLI binary")
 }
 
 fn expect(output: Output, code: i32, stdout: &[u8], stderr: &[u8]) {
@@ -61,29 +61,32 @@ fn malformed_profile_argument_fails_before_any_partial_version_output() {
 }
 
 #[test]
-fn does_not_dispatch_help_status_or_owner_commands_or_echo_arguments() {
+fn runtime_commands_without_a_profile_fail_closed_without_echoing_arguments() {
+    let groups: &[&[&str]] = &[
+        &["status"],
+        &["status", "PRIVATE-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
+        &["status", "--json"],
+        &["start"],
+        &["stop"],
+    ];
+    for args in groups {
+        expect(run(args), 1, b"", BAD_PROFILE);
+    }
+}
+
+#[test]
+fn help_and_unknown_commands_are_unavailable_and_never_echo_arguments() {
     let groups: &[&[&str]] = &[
         &[],
         &["help"],
         &["--help", "version"],
-        &["status", "PRIVATE-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
-        &["start"],
-        &[
-            "--profile",
-            "PRIVATE-SYNTHETIC-FIRST",
-            "start",
-            "--profile",
-            "PRIVATE-SYNTHETIC-SECOND",
-            "--json",
-            "version",
-        ],
         &["connect", "version"],
         &["--", "version"],
         &["", "-v"],
         &["UNKNOWN-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
     ];
     for args in groups {
-        expect(run(args), 2, b"", UNAVAILABLE);
+        expect(run(args), 2, b"", USAGE);
     }
 }
 
@@ -92,12 +95,7 @@ fn does_not_dispatch_help_status_or_owner_commands_or_echo_arguments() {
 fn non_unicode_positional_is_not_an_alias_and_profile_value_is_opaque() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let opaque = OsString::from_vec(vec![0xff, 0xfe]);
-    expect(
-        run(&[opaque.clone(), "version".into()]),
-        2,
-        b"",
-        UNAVAILABLE,
-    );
+    expect(run(&[opaque.clone(), "version".into()]), 2, b"", USAGE);
     expect(
         run(&["--profile".into(), opaque, "version".into()]),
         0,

@@ -1,10 +1,40 @@
-# Local-control request framing
+# Local-control framing, token and transport
 
-This is a pure Rust intake predicate for one bounded newline-delimited request.
-It has no listener, credential-file reader, process access, authorization to
-perform any action, acknowledgement encoder, or network. Treatment of the 64
-hex characters, case-sensitive exact challenge, and intended method names follows
-the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/runtime/control.ts).
+This crate is the authenticated local control boundary between the native v5
+Core owner and local clients such as the native CLI. It has no profile
+selection, no operation authority and no provider integration. Treatment of the
+64 hex characters, case-sensitive exact challenge, and intended method names
+follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/src/main/runtime/control.ts).
+
+## Modules
+
+- `read_once` / `Challenge` / `Method` / `FRAME_LIMIT`: one bounded
+  newline-delimited request frame authenticated with the exact 64-hex token.
+  Duplicate known fields and non-objects fail closed. Byte limits apply to the
+  first frame including LF, independent of the transport's chunk sizes.
+- `status_client`: writes one authenticated request frame for an admitted
+  method (`write_request`, `write_status_request`), reads one bounded reply
+  (`read_reply`) and performs one request/reply exchange (`exchange`). The
+  reply decoder accepts only the exact current native health reply and the
+  exact refusal; unknown shapes, truncation, trailing data and over-limit
+  replies are invalid, never downgraded to health. A failed write is never
+  replayed.
+- `token`: reads the private `control.token` file (64 ASCII hex characters
+  plus an optional LF). On Unix the file must be a regular, single-link,
+  effective-user-owned file with mode 0600 opened without following symlinks,
+  and the descriptor identity is rechecked after reading. On Windows it must
+  be a regular non-reparse file. `ensure_token` creates a missing token from
+  `/dev/urandom` only on Unix and only after the caller has acquired the
+  profile lease; an existing invalid token is refused, never overwritten.
+- `transport`: carries frames over the local endpoint. Unix uses
+  `<profile>/control.sock` bound at mode 0600 in the private profile directory
+  with socket type, owner, mode and link-count checks; a leftover socket with
+  exactly that identity is replaced only after the owner holds the profile
+  lease, and any other existing path is refused. Accepted peers are checked
+  with `SO_PEERCRED` on Linux. Windows uses a deterministic local named pipe
+  `\\.\pipe\comgu5-<24 hex>` derived from the canonical profile path, with
+  `first_pipe_instance`, remote-client rejection and bounded read/write
+  deadlines. Every exchange is bounded by a two-second I/O deadline.
 
 A future local listener must supply a challenge from a verified private v5
 profile and current owner generation, never a value chosen by the requester.
@@ -14,11 +44,29 @@ read/write absolute deadlines and shutdown drain. Return at most one reply
 and close, even if the buffered input contains another line. Do not handle
 retries of effects with an unknown outcome by replaying the call.
 
-Duplicate known fields and non-objects fail closed. Byte limits apply to the
-first frame including LF, independent of the transport's chunk sizes. Internal
-generic denial is not a promise about the legacy response's error strings or
-envelope; these require separate wire tests. Credential provenance, native
-listener, connection lifetime and provider integration are NOT_RUN.
+Uses patched serde_json and the established constant-time helper subtle. See
+[subtle's third-party notice](../comgu-mcp-admission/THIRD_PARTY_NOTICES.txt).
+Unix builds use rustix; Windows builds use the already pinned tokio named-pipe
+transport. No new third-party package enters the workspace lockfile.
 
-Uses patched serde_json and the established constant-time helper subtle.
-See [subtle's third-party notice](../comgu-mcp-admission/THIRD_PARTY_NOTICES.txt).
+## Verification
+
+Local Windows x64 (Rust 1.97.1 `x86_64-pc-windows-gnu`, `CARGO_TARGET_DIR` and
+`TMP`/`TEMP` on `D:`, every cargo command wrapped with
+`node D:/comgu_v5/.capy-build/build-slot.mjs --`):
+
+```sh
+cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --locked -p comgu-local-control
+cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked -p comgu-local-control --all-targets -- -D warnings
+```
+
+The Windows suite exercises the real named-pipe round trip (status, refusal,
+shutdown), deterministic pipe naming, and token file admission. The Unix suite
+exercises the real private socket round trip, stale-socket replacement,
+non-socket and symlink refusal, and token creation/permission checks; it runs
+in the hosted `v5_native_probe` on Linux x64 and macOS arm64. Non-Linux Unix
+peer credential verification is NOT_RUN (`SO_PEERCRED` is Linux-only in this
+workspace's safe API; the private directory/socket modes and token remain the
+boundary). Windows ACL ownership proof for the token file and an explicit
+private DACL on the named pipe are NOT_RUN (the fixture uses the process
+default DACL; the token still authenticates every frame).

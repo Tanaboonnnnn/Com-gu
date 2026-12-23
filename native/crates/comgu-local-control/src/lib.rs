@@ -1,8 +1,16 @@
 #![forbid(unsafe_code)]
 
-//! Bounded, side-effect-free local control framing (no listener or secret store).
+//! Bounded local control framing, token handling and local transport.
+//!
+//! `read_once` admits one authenticated request frame for a listener that
+//! already owns the verified profile secret. `status_client` writes one
+//! authenticated request and decodes the bounded reply. `token` reads or
+//! creates the private `control.token` file. `transport` carries those frames
+//! over a Unix domain socket or a Windows named pipe.
 
 pub mod status_client;
+pub mod token;
+pub mod transport;
 
 use serde::Deserialize;
 use std::{borrow::Cow, io::BufRead};
@@ -20,6 +28,18 @@ pub enum Method {
     Disconnect,
     Shutdown,
     Reload,
+}
+
+impl Method {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Connect => "connect",
+            Self::Disconnect => "disconnect",
+            Self::Shutdown => "shutdown",
+            Self::Reload => "reload",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

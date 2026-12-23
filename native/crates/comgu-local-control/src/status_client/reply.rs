@@ -13,6 +13,16 @@ pub enum StatusReply {
     Refused,
 }
 
+impl StatusReply {
+    /// The exact wire bytes for this reply, including the trailing LF.
+    pub fn wire_bytes(self) -> &'static [u8] {
+        match self {
+            Self::LeaseHeldStorageNotOpened => HELD,
+            Self::Refused => DENIED,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusDecodeError {
     TooLarge,
