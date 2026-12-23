@@ -22,8 +22,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-    SRCCOPY, SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -42,7 +42,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::Variant::{VARIANT, VT_I4, VariantClear, VariantInit};
 use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_PER_MONITOR_AWARE, DPI_AWARENESS_SYSTEM_AWARE, DPI_AWARENESS_UNAWARE,
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
+    GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
@@ -54,15 +58,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MF_BYPOSITION, MF_DISABLED,
-    MF_GRAYED, OBJID_CLIENT, PW_RENDERFULLCONTENT, PostMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
-    SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_COMMAND,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetClipCursor,
+    GetCursorPos, GetForegroundWindow, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState,
+    GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, OBJID_CLIENT, PW_RENDERFULLCONTENT,
+    PostMessageW, SM_CXDRAG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_COMMAND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOOLWINDOW,
 };
 use windows_sys::core::BOOL;
 use windows_sys::core::{GUID, HRESULT};
@@ -77,6 +82,8 @@ use crate::payload::{
     InvokeMenuRequest, MoveCursorRequest, PressKeyRequest, ScrollRequest, SetWindowFrameRequest,
     Target, TypeTextRequest,
 };
+use crate::scale_rgba;
+use crate::win_plan;
 
 const MAX_CAPTURE_PIXELS: i64 = 64_000_000;
 const MAX_WINDOWS: usize = 512;
@@ -240,6 +247,167 @@ fn scale_factor() -> f64 {
     }
 }
 
+/// Owns the screen DC, compatible memory DC and selected bitmap for one
+/// capture so every early return or error path releases GDI handles in
+/// reverse acquisition order.
+struct CaptureDc {
+    screen_dc: HDC,
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    previous: Option<HGDIOBJ>,
+}
+
+impl CaptureDc {
+    fn new(width: i32, height: i32) -> Result<Self, DriverError> {
+        unsafe {
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err(rejected(
+                    "CAPTURE_FAILED",
+                    "could not open the screen device context",
+                ));
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err(rejected(
+                    "CAPTURE_FAILED",
+                    "could not create a capture device context",
+                ));
+            }
+            let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
+            if bitmap.is_null() {
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err(rejected(
+                    "CAPTURE_FAILED",
+                    "could not allocate a capture bitmap",
+                ));
+            }
+            let previous = SelectObject(mem_dc, bitmap);
+            Ok(Self {
+                screen_dc,
+                mem_dc,
+                bitmap,
+                previous: Some(previous),
+            })
+        }
+    }
+
+    fn deselect(&mut self) {
+        if let Some(previous) = self.previous.take() {
+            unsafe {
+                SelectObject(self.mem_dc, previous);
+            }
+        }
+    }
+
+    fn read_bgra(&mut self, width: i32, height: i32) -> Result<Vec<u8>, DriverError> {
+        self.deselect();
+        unsafe {
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+            let lines = GetDIBits(
+                self.mem_dc,
+                self.bitmap,
+                0,
+                height as u32,
+                bgra.as_mut_ptr().cast::<c_void>(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            if lines == 0 {
+                return Err(rejected("CAPTURE_FAILED", "could not read captured pixels"));
+            }
+            Ok(bgra)
+        }
+    }
+}
+
+impl Drop for CaptureDc {
+    fn drop(&mut self) {
+        self.deselect();
+        unsafe {
+            DeleteObject(self.bitmap);
+            DeleteDC(self.mem_dc);
+            ReleaseDC(std::ptr::null_mut(), self.screen_dc);
+        }
+    }
+}
+
+/// Logical `(width, height)` that `PrintWindow` renders into for a
+/// DPI-virtualized window when called from a per-monitor-aware thread.
+fn print_window_logical_size(hwnd: HWND, width: i32, height: i32) -> Option<(i32, i32)> {
+    unsafe {
+        if GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+            != DPI_AWARENESS_PER_MONITOR_AWARE
+        {
+            return None;
+        }
+        if !matches!(
+            GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)),
+            DPI_AWARENESS_UNAWARE | DPI_AWARENESS_SYSTEM_AWARE
+        ) {
+            return None;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        let monitor = MonitorFromWindow(
+            if root.is_null() { hwnd } else { root },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        if monitor.is_null() {
+            return None;
+        }
+        let (mut monitor_x, mut monitor_y) = (0u32, 0u32);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut monitor_x, &mut monitor_y) < 0 {
+            return None;
+        }
+        win_plan::scale_logical_dims(width, height, GetDpiForWindow(hwnd), (monitor_x, monitor_y))
+    }
+}
+
+fn finish_capture(
+    bgra: Vec<u8>,
+    capture_width: i32,
+    capture_height: i32,
+    target_width: i32,
+    target_height: i32,
+    origin_x: i32,
+    origin_y: i32,
+) -> RawCapture {
+    let mut rgba = vec![0u8; bgra.len()];
+    for (source, target) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+        target[0] = source[2];
+        target[1] = source[1];
+        target[2] = source[0];
+        target[3] = 255;
+    }
+    let rgba = if (capture_width, capture_height) != (target_width, target_height) {
+        scale_rgba(
+            &rgba,
+            capture_width as u32,
+            capture_height as u32,
+            target_width as u32,
+            target_height as u32,
+        )
+    } else {
+        rgba
+    };
+    RawCapture {
+        rgba,
+        width: target_width as u32,
+        height: target_height as u32,
+        origin_x,
+        origin_y,
+    }
+}
+
 fn capture_rect(
     x: i32,
     y: i32,
@@ -257,86 +425,61 @@ fn capture_rect(
             "capture area exceeds the pixel bound",
         ));
     }
-    unsafe {
-        let screen_dc = GetDC(std::ptr::null_mut());
-        if screen_dc.is_null() {
-            return Err(rejected(
-                "CAPTURE_FAILED",
-                "could not open the screen device context",
-            ));
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_null() {
-            ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return Err(rejected(
-                "CAPTURE_FAILED",
-                "could not create a capture device context",
-            ));
-        }
-        let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
-        if bitmap.is_null() {
-            DeleteDC(mem_dc);
-            ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return Err(rejected(
-                "CAPTURE_FAILED",
-                "could not allocate a capture bitmap",
-            ));
-        }
-        let previous = SelectObject(mem_dc, bitmap);
-        let ok = if let Some(hwnd) = window {
-            PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT) != 0
-        } else {
-            BitBlt(mem_dc, 0, 0, width, height, screen_dc, x, y, SRCCOPY) != 0
-        };
-        if !ok {
-            SelectObject(mem_dc, previous);
-            DeleteObject(bitmap);
-            DeleteDC(mem_dc);
-            ReleaseDC(std::ptr::null_mut(), screen_dc);
-            return Err(rejected(
-                "CAPTURE_FAILED",
-                "the platform capture call failed",
-            ));
-        }
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
-        let lines = GetDIBits(
-            mem_dc,
-            bitmap,
-            0,
-            height as u32,
-            bgra.as_mut_ptr().cast::<c_void>(),
-            &mut info,
-            DIB_RGB_COLORS,
-        );
-        SelectObject(mem_dc, previous);
-        DeleteObject(bitmap);
-        DeleteDC(mem_dc);
-        ReleaseDC(std::ptr::null_mut(), screen_dc);
-        if lines == 0 {
-            return Err(rejected("CAPTURE_FAILED", "could not read captured pixels"));
-        }
-        let mut rgba = vec![0u8; bgra.len()];
-        for (source, target) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
-            target[0] = source[2];
-            target[1] = source[1];
-            target[2] = source[0];
-            target[3] = 255;
-        }
-        Ok(RawCapture {
-            rgba,
-            width: width as u32,
-            height: height as u32,
-            origin_x: x,
-            origin_y: y,
-        })
+    if win_plan::checked_bgra_byte_len(width, height).is_none() {
+        return Err(rejected(
+            "CAPTURE_TOO_LARGE",
+            "capture area exceeds the pixel bound",
+        ));
     }
+    let logical = window.and_then(|hwnd| print_window_logical_size(hwnd, width, height));
+    let (capture_width, capture_height) = logical.unwrap_or((width, height));
+    let mut dc = CaptureDc::new(capture_width, capture_height)?;
+    let ok = unsafe {
+        match window {
+            Some(hwnd) => PrintWindow(hwnd, dc.mem_dc, PW_RENDERFULLCONTENT) != 0,
+            None => {
+                BitBlt(
+                    dc.mem_dc,
+                    0,
+                    0,
+                    capture_width,
+                    capture_height,
+                    dc.screen_dc,
+                    x,
+                    y,
+                    SRCCOPY,
+                ) != 0
+            }
+        }
+    };
+    if !ok {
+        if let (Some(hwnd), Some(_)) = (window, logical) {
+            drop(dc);
+            let mut physical = CaptureDc::new(width, height)?;
+            if unsafe { PrintWindow(hwnd, physical.mem_dc, PW_RENDERFULLCONTENT) } == 0 {
+                return Err(rejected(
+                    "CAPTURE_FAILED",
+                    "the platform capture call failed",
+                ));
+            }
+            let bgra = physical.read_bgra(width, height)?;
+            return Ok(finish_capture(bgra, width, height, width, height, x, y));
+        }
+        return Err(rejected(
+            "CAPTURE_FAILED",
+            "the platform capture call failed",
+        ));
+    }
+    let bgra = dc.read_bgra(capture_width, capture_height)?;
+    Ok(finish_capture(
+        bgra,
+        capture_width,
+        capture_height,
+        width,
+        height,
+        x,
+        y,
+    ))
 }
 
 fn mouse_input(flags: u32, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -422,6 +565,30 @@ fn cursor_position() -> Option<(i32, i32)> {
         } else {
             Some((point.x, point.y))
         }
+    }
+}
+
+fn cursor_clip() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut rect = RECT::default();
+        if GetClipCursor(&mut rect) == 0 {
+            None
+        } else {
+            Some((rect.left, rect.top, rect.right, rect.bottom))
+        }
+    }
+}
+
+fn wait_for_cursor_placement(x: i32, y: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        if win_plan::cursor_placement_matches((x, y), cursor_position()) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -1851,7 +2018,21 @@ impl Platform for WindowsPlatform {
         }
         let (desktop_x, desktop_y) = desktop_point_for(&request.target, x, y)?;
         ensure_point_on_desktop(desktop_x, desktop_y)?;
+        let window_click = matches!(request.target, Target::Window { .. });
+        if window_click && win_plan::cursor_clip_excludes_point(cursor_clip(), desktop_x, desktop_y)
+        {
+            return Err(rejected(
+                "CURSOR_PLACEMENT_FAILED",
+                "the cursor clip excludes the requested window click point; no mouse input was sent",
+            ));
+        }
         move_pointer(desktop_x, desktop_y)?;
+        if window_click && !wait_for_cursor_placement(desktop_x, desktop_y) {
+            return Err(rejected(
+                "CURSOR_PLACEMENT_FAILED",
+                "could not verify cursor placement at the requested window click point; no mouse buttons were sent",
+            ));
+        }
         let (down_flag, up_flag) = button_flags(request.button);
         let mut batch = Vec::with_capacity((request.count as usize) * 2);
         for _ in 0..request.count {
@@ -1935,29 +2116,49 @@ impl Platform for WindowsPlatform {
         } else {
             Duration::from_millis(12)
         };
-        let mut cancelled = false;
-        'outer: for segment in 0..segments {
+        let threshold = unsafe {
+            (
+                GetSystemMetrics(SM_CXDRAG).max(1),
+                GetSystemMetrics(SM_CYDRAG).max(1),
+            )
+        };
+        let mut planned: Vec<(i32, i32)> = Vec::new();
+        for segment in 0..segments {
             let (x0, y0) = points[segment];
             let (x1, y1) = points[segment + 1];
-            for step in 1..=steps_per_segment {
-                if cancel.load(Ordering::SeqCst) {
-                    cancelled = true;
-                    break 'outer;
+            if segment == 0 {
+                planned.extend(win_plan::drag_path(
+                    (x0, y0),
+                    (x1, y1),
+                    steps_per_segment,
+                    threshold,
+                ));
+            } else {
+                for step in 1..=steps_per_segment {
+                    let t = step as f64 / steps_per_segment as f64;
+                    planned.push((
+                        x0 + ((x1 - x0) as f64 * t).round() as i32,
+                        y0 + ((y1 - y0) as f64 * t).round() as i32,
+                    ));
                 }
-                let t = step as f64 / steps_per_segment as f64;
-                let x = x0 + ((x1 - x0) as f64 * t).round() as i32;
-                let y = y0 + ((y1 - y0) as f64 * t).round() as i32;
-                if let Err(error) = move_pointer(x, y) {
-                    let _ = send_inputs(&[mouse_input(up_flag, 0, 0, 0)]);
-                    let _ = send_inputs(&modifier_up);
-                    return Err(if error.applied {
-                        error
-                    } else {
-                        DriverError::applied(error.code, error.message)
-                    });
-                }
-                std::thread::sleep(step_delay);
             }
+        }
+        let mut cancelled = false;
+        for (x, y) in planned {
+            if cancel.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
+            if let Err(error) = move_pointer(x, y) {
+                let _ = send_inputs(&[mouse_input(up_flag, 0, 0, 0)]);
+                let _ = send_inputs(&modifier_up);
+                return Err(if error.applied {
+                    error
+                } else {
+                    DriverError::applied(error.code, error.message)
+                });
+            }
+            std::thread::sleep(step_delay);
         }
         let release = send_inputs(&[mouse_input(up_flag, 0, 0, 0)]);
         if !modifier_up.is_empty() {

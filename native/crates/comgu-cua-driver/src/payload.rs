@@ -186,6 +186,14 @@ pub struct Point {
     pub y: f64,
 }
 
+/// Pixel dimensions of a screenshot image the caller read coordinates from,
+/// when a host or model client rescaled the image returned by the driver.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoordinateSpace {
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenshotRequest {
     pub target: Target,
@@ -226,6 +234,7 @@ pub struct MoveCursorRequest {
     pub x: f64,
     pub y: f64,
     pub target: Target,
+    pub coordinate_space: Option<CoordinateSpace>,
     pub session: Option<String>,
 }
 
@@ -262,6 +271,7 @@ pub struct ClickRequest {
     pub delivery_mode: DeliveryMode,
     pub button: Button,
     pub count: u32,
+    pub coordinate_space: Option<CoordinateSpace>,
     pub session: Option<String>,
 }
 
@@ -274,6 +284,7 @@ pub struct DragRequest {
     pub steps: u32,
     pub button: Button,
     pub modifiers: Vec<String>,
+    pub coordinate_space: Option<CoordinateSpace>,
     pub session: Option<String>,
 }
 
@@ -286,6 +297,7 @@ pub struct ScrollRequest {
     pub page: bool,
     pub target: Target,
     pub delivery_mode: DeliveryMode,
+    pub coordinate_space: Option<CoordinateSpace>,
     pub session: Option<String>,
 }
 
@@ -645,11 +657,42 @@ struct SessionOnlyRaw {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CoordinateSpaceRaw {
+    width: f64,
+    height: f64,
+}
+
+fn parse_coordinate_space(
+    raw: Option<CoordinateSpaceRaw>,
+) -> Result<Option<CoordinateSpace>, DriverError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if !raw.width.is_finite() || raw.width <= 0.0 || raw.width > 100_000.0 {
+        return Err(invalid(
+            "coordinate_space.width must be a positive finite number",
+        ));
+    }
+    if !raw.height.is_finite() || raw.height <= 0.0 || raw.height > 100_000.0 {
+        return Err(invalid(
+            "coordinate_space.height must be a positive finite number",
+        ));
+    }
+    Ok(Some(CoordinateSpace {
+        width: raw.width,
+        height: raw.height,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MoveCursorRaw {
     x: f64,
     y: f64,
     #[serde(default)]
     target: Option<Target>,
+    #[serde(default)]
+    coordinate_space: Option<CoordinateSpaceRaw>,
     #[serde(default)]
     session: Option<String>,
 }
@@ -699,6 +742,8 @@ struct ClickRaw {
     #[serde(default)]
     count: Option<u32>,
     #[serde(default)]
+    coordinate_space: Option<CoordinateSpaceRaw>,
+    #[serde(default)]
     session: Option<String>,
 }
 
@@ -727,6 +772,8 @@ struct DragRaw {
     modifier: Option<Vec<String>>,
     #[serde(default)]
     delivery_mode: Option<DeliveryMode>,
+    #[serde(default)]
+    coordinate_space: Option<CoordinateSpaceRaw>,
     #[serde(default)]
     session: Option<String>,
 }
@@ -757,6 +804,8 @@ struct ScrollRaw {
     target: Option<Target>,
     #[serde(default)]
     delivery_mode: Option<DeliveryMode>,
+    #[serde(default)]
+    coordinate_space: Option<CoordinateSpaceRaw>,
     #[serde(default)]
     session: Option<String>,
 }
@@ -930,6 +979,7 @@ fn parse_move_cursor(rest: Value) -> Result<Action, DriverError> {
     let raw: MoveCursorRaw = parse_rest(rest)?;
     validate_coord(raw.x, "x")?;
     validate_coord(raw.y, "y")?;
+    let coordinate_space = parse_coordinate_space(raw.coordinate_space)?;
     validate_session_label(&raw.session)?;
     let target = raw.target.unwrap_or(Target::Desktop);
     validate_target(&target)?;
@@ -937,6 +987,7 @@ fn parse_move_cursor(rest: Value) -> Result<Action, DriverError> {
         x: raw.x,
         y: raw.y,
         target,
+        coordinate_space,
         session: raw.session,
     }))
 }
@@ -1000,6 +1051,7 @@ fn parse_click(rest: Value) -> Result<Action, DriverError> {
     let has_explicit_target = raw.target.is_some();
     let target = raw.target.unwrap_or(Target::Desktop);
     validate_target(&target)?;
+    let coordinate_space = parse_coordinate_space(raw.coordinate_space)?;
     let position = match (raw.x, raw.y, raw.element_token) {
         (Some(x), Some(y), None) => {
             validate_coord(x, "x")?;
@@ -1007,6 +1059,11 @@ fn parse_click(rest: Value) -> Result<Action, DriverError> {
             ClickPosition::Point { x, y }
         }
         (None, None, Some(token)) => {
+            if coordinate_space.is_some() {
+                return Err(invalid(
+                    "coordinate_space requires x and y coordinates, not element_token",
+                ));
+            }
             if token.is_empty() || token.len() > 64 {
                 return Err(invalid("element_token is invalid"));
             }
@@ -1038,6 +1095,7 @@ fn parse_click(rest: Value) -> Result<Action, DriverError> {
         delivery_mode,
         button: raw.button.unwrap_or(Button::Left),
         count,
+        coordinate_space,
         session: raw.session,
     }))
 }
@@ -1047,6 +1105,7 @@ fn parse_drag(rest: Value) -> Result<Action, DriverError> {
     validate_session_label(&raw.session)?;
     let target = raw.target.unwrap_or(Target::Desktop);
     validate_target(&target)?;
+    let coordinate_space = parse_coordinate_space(raw.coordinate_space)?;
     let points = match (raw.path, raw.from_x, raw.from_y, raw.to_x, raw.to_y) {
         (Some(path), None, None, None, None) => {
             if path.len() < 2 || path.len() > MAX_DRAG_PATH_POINTS {
@@ -1106,6 +1165,7 @@ fn parse_drag(rest: Value) -> Result<Action, DriverError> {
         steps: u32::try_from(steps).map_err(|_| invalid("steps is out of range"))?,
         button: raw.button.unwrap_or(Button::Left),
         modifiers,
+        coordinate_space,
         session: raw.session,
     }))
 }
@@ -1117,6 +1177,7 @@ fn parse_scroll(rest: Value) -> Result<Action, DriverError> {
     validate_coord(raw.y, "y")?;
     let target = raw.target.unwrap_or(Target::Desktop);
     validate_target(&target)?;
+    let coordinate_space = parse_coordinate_space(raw.coordinate_space)?;
     let delivery_mode = raw.delivery_mode.unwrap_or(DeliveryMode::Foreground);
     if matches!(target, Target::Desktop) && delivery_mode == DeliveryMode::Background {
         return Err(background_unavailable(
@@ -1164,6 +1225,7 @@ fn parse_scroll(rest: Value) -> Result<Action, DriverError> {
         page,
         target,
         delivery_mode,
+        coordinate_space,
         session: raw.session,
     }))
 }
@@ -1737,6 +1799,54 @@ mod tests {
         }
         for name in ["", "ctrl+s", "f13", "unknown", "ab"] {
             assert!(!is_valid_key_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn coordinate_space_is_strict_and_optional() {
+        let action = parse(
+            "control",
+            json!({
+                "action": "click",
+                "x": 10,
+                "y": 20,
+                "coordinate_space": {"width": 500, "height": 250}
+            }),
+        )
+        .unwrap();
+        match action {
+            Action::Click(request) => {
+                assert_eq!(
+                    request.coordinate_space,
+                    Some(CoordinateSpace {
+                        width: 500.0,
+                        height: 250.0
+                    })
+                );
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        for action in [
+            json!({"action": "click", "x": 1, "y": 2, "coordinate_space": {"width": 0, "height": 10}}),
+            json!({"action": "click", "x": 1, "y": 2, "coordinate_space": {"width": 10, "height": -1}}),
+            json!({"action": "click", "x": 1, "y": 2, "coordinate_space": {"width": 10}}),
+            json!({"action": "click", "x": 1, "y": 2, "coordinate_space": {"width": 10, "height": 10, "extra": 1}}),
+            json!({"action": "click", "x": 1, "y": 2, "coordinate_space": 10}),
+            json!({"action": "click", "element_token": "s00000001:0", "coordinate_space": {"width": 10, "height": 10}}),
+            json!({"action": "move_cursor", "x": 1, "y": 2, "coordinate_space": {"width": 0, "height": 10}}),
+            json!({"action": "scroll", "x": 1, "y": 2, "coordinate_space": {"width": 10, "height": 0}}),
+            json!({"action": "drag", "from_x": 0, "from_y": 0, "to_x": 1, "to_y": 1, "coordinate_space": {"width": 10, "height": 0}}),
+        ] {
+            let error = parse("control", action.clone()).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGUMENT", "{action}");
+            assert!(!error.applied);
+        }
+        for action in [
+            json!({"action": "move_cursor", "x": 1, "y": 2, "coordinate_space": {"width": 10, "height": 10}}),
+            json!({"action": "scroll", "x": 1, "y": 2, "coordinate_space": {"width": 10, "height": 10}}),
+            json!({"action": "drag", "from_x": 0, "from_y": 0, "to_x": 1, "to_y": 1, "coordinate_space": {"width": 10, "height": 10}}),
+        ] {
+            assert!(parse("control", action.clone()).is_ok(), "{action}");
         }
     }
 }

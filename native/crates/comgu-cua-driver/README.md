@@ -28,8 +28,10 @@ secrets or user profiles; the only environment inputs are the standard
 session-discovery variables needed to reach the display server (`DISPLAY`,
 `WAYLAND_DISPLAY`, the D-Bus session bus address via the D-Bus library, and
 `AT_SPI_BUS_ADDRESS` for accessibility). It is spawned with piped stdin/stdout;
-stderr is discarded by the adapter. The only transport is newline-delimited
-JSON over those pipes; there is no listener, socket or public endpoint.
+stderr is discarded by the adapter. On Windows the adapter spawns the driver
+with `CREATE_NO_WINDOW` so a console-less host never flashes a console window
+for the stdio sidecar. The only transport is newline-delimited JSON over those
+pipes; there is no listener, socket or public endpoint.
 
 ## Protocol (version 1)
 
@@ -84,11 +86,11 @@ reuse an active session and never revive an ended one.
 
 | `action` | Payload | Result |
 | --- | --- | --- |
-| `screenshot` | `target?` (`"screen"` default, `{"window":id}`, `{"kind":"window","pid":p,"window_id":id}`, `{"kind":"desktop","display_id":"primary"}`), `max_width?` (1–2560, default 1280), `max_image_dimension?` (0–2560, long-edge cap; 0 = native capped at 2560; cannot combine with `max_width`) | `{image_base64, mime:"image/png", width, height, scale, frame_id, origin:{x,y}, source_width, source_height}` |
+| `screenshot` | `target?` (`"screen"` default, `{"window":id}`, `{"kind":"window","pid":p,"window_id":id}`, `{"kind":"desktop","display_id":"primary"}`), `max_width?` (1–2560, default 1280), `max_image_dimension?` (0–2560, long-edge cap; 0 = native capped at 2560; cannot combine with `max_width`) | `{image_base64, mime:"image/png", width, height, scale, frame_id, origin:{x,y}, source_width, source_height, coordinate_space:{width,height}}` |
 | `list_windows` | `pid?`, `on_screen_only?` | `{windows:[{id, window_id, pid, app_name, title, class, rect:{x,y,width,height}, bounds:{...}, is_on_screen, minimized, foreground, z_index}], truncated}` |
 | `list_apps` | `{}` | `{apps:[{pid, name, running, active, launch_path?}]}` |
 | `get_window_state` | `window_id` (required), `pid?`, `query?` (≤300 chars), `include_accessibility_tree?` (default true), `include_screenshot?` (default true), `max_elements?` (1–1000, default 200), `max_depth?` (1–64, default 12), `timeout_ms?` (100–10000, default 1000), `max_image_dimension?` | `{pid, window_id, app_name, window_title, window_bounds, snapshot_id, elements:[{element_index, role, depth, element_token, label?, value?, enabled?, selected?, is_password?, actions?, parent_index?, frame?}], element_count, returned_element_count, elements_complete, truncated, truncation_reason?, degraded?, degraded_reason?, screenshot?}` |
-| `get_desktop_state` | `max_image_dimension?` (default 1280) | `{platform, display:"primary", screenshot_width, screenshot_height, screen_width, screen_height, scale_factor, screenshot_mime_type:"image/png", image_base64, frame_id, scale, origin, source_width, source_height}` |
+| `get_desktop_state` | `max_image_dimension?` (default 1280) | `{platform, display:"primary", screenshot_width, screenshot_height, screen_width, screen_height, scale_factor, screenshot_mime_type:"image/png", image_base64, frame_id, scale, origin, source_width, source_height, coordinate_space:{width,height}}` |
 | `get_screen_size` | `{}` | `{width, height, scale_factor, virtual:{x,y,width,height}}` |
 | `get_cursor_position` | `{}` | `{x, y, available:true}` |
 | `start_session` / `get_session` / `end_session` | `session?` | session record / `{session, active:false}` |
@@ -118,6 +120,22 @@ Screenshot details:
   source_width`; `origin` is the desktop pixel of the capture's top-left
   corner. To map a screenshot pixel `(sx, sy)` to a desktop pixel:
   `desktop = origin + (sx, sy) / scale`.
+- `coordinate_space` publishes `{width, height}` of the delivered screenshot.
+  Coordinate actions (`click`, `double_click`, `move`/`move_cursor`, `drag`,
+  `scroll`) accept an optional `coordinate_space:{width,height}` naming the
+  image the coordinates were read from (for example after a host rescaled the
+  screenshot). The driver maps each coordinate into its native capture space
+  using the last delivered capture for that session and target:
+  `native = origin + coordinate * source_dimension / coordinate_space_dimension`
+  for desktop targets, and `coordinate * source_dimension /
+  coordinate_space_dimension` for window-local targets. Passing the delivered
+  `width`/`height` therefore accepts screenshot-space coordinates directly.
+  Without a prior capture for that session and target the call is refused with
+  `SCREENSHOT_CONTEXT_MISSING` (`applied:false`). `coordinate_space` cannot be
+  combined with `element_token`.
+- Windows window capture rescales a DPI-virtualized `PrintWindow` frame from
+  its logical dimensions to the physical window rectangle (bounded BGRA
+  buffer, RAII GDI handles) when the driver thread is per-monitor aware.
 - `frame_id` is a monotonically increasing capture id (driver-local).
 
 Accessibility walk (`get_window_state`):
@@ -133,11 +151,13 @@ Accessibility walk (`get_window_state`):
   reasons. Roles are normalized (`AXButton` → `button`, `AXTextField` →
   `edit`, `AXWindow` → `window`, ...), `automation_id` comes from
   `AXIdentifier`, actions come from `AXActions`, and `AXSecureTextField`
-  values are never returned (`is_password:true`). Window listing uses
-  `AXWindows` enriched with `CGWindowListCopyWindowInfo` z-order and
-  on-screen state. If a window capture fails during `get_window_state`, the
-  result is flagged `degraded:true` with `degraded_reason:"capture_unavailable"`
-  (except permission denials and cancellation, which fail the call).
+  values are never returned (`is_password:true`). Non-finite or non-positive
+  `AXPosition`/`AXSize` frames are dropped before serialization. Window
+  listing uses `AXWindows` enriched with `CGWindowListCopyWindowInfo` z-order
+  and on-screen state. If a window capture fails during `get_window_state`,
+  the result is flagged `degraded:true` with
+  `degraded_reason:"capture_unavailable"` (except permission denials and
+  cancellation, which fail the call).
 - `element_token` is `s<snapshot:08x>:<index>` and is valid for the last 16
   snapshots. `click` with `element_token` resolves the stored element frame
   center and clicks there in the foreground; unknown/expired tokens return
@@ -147,11 +167,11 @@ Accessibility walk (`get_window_state`):
 
 | `action` | Payload | Result |
 | --- | --- | --- |
-| `click` | `x`,`y` or `element_token`; `target?`; `delivery_mode?` (`foreground` default, `background`); `button?` (`left` default, `right`, `middle`); `count?` (1–3) | `{effect, route, button, count, cursor?, foreground?}` |
+| `click` | `x`,`y` or `element_token`; `target?`; `delivery_mode?` (`foreground` default, `background`); `button?` (`left` default, `right`, `middle`); `count?` (1–3); `coordinate_space?` | `{effect, route, button, count, cursor?, foreground?}` |
 | `double_click` | same as `click` without `count` (count fixed to 2) | same |
-| `move` / `move_cursor` | `x`, `y`, `target?` | `{effect, route:"sendinput", cursor}` |
-| `drag` | `from_x`,`from_y`,`to_x`,`to_y` or `path:[{x,y}...]` (2–64 points); `duration_ms?` (0–10000); `steps?` (1–200, default 12); `button?`; `modifier?` (≤4 of ctrl/alt/shift/win); `target?`; `delivery_mode?` | `{effect, route, button, cursor?}` |
-| `scroll` | `x`,`y`; `direction?` (`up`/`down`/`left`/`right`) with `amount?` (1–50) and `by?` (`line` default, `page`); or `scroll_x?`/`scroll_y?` (−10000..10000, positive y = scroll down); `target?`; `delivery_mode?` | `{effect, route}` |
+| `move` / `move_cursor` | `x`, `y`, `target?`, `coordinate_space?` | `{effect, route:"sendinput", cursor}` |
+| `drag` | `from_x`,`from_y`,`to_x`,`to_y` or `path:[{x,y}...]` (2–64 points); `duration_ms?` (0–10000); `steps?` (1–200, default 12); `button?`; `modifier?` (≤4 of ctrl/alt/shift/win); `target?`; `delivery_mode?`; `coordinate_space?` | `{effect, route, button, cursor?}` |
+| `scroll` | `x`,`y`; `direction?` (`up`/`down`/`left`/`right`) with `amount?` (1–50) and `by?` (`line` default, `page`); or `scroll_x?`/`scroll_y?` (−10000..10000, positive y = scroll down); `target?`; `delivery_mode?`; `coordinate_space?` | `{effect, route}` |
 | `type` / `type_text` | `text` (≤4000 chars), `target?` | `{effect, route:"sendinput", chars}` |
 | `press_key` | `key` (name or single printable ASCII char), `modifiers?` (≤4), `target?` | `{effect, route:"sendinput", key}` |
 | `hotkey` | `keys` (2–6 key names), `target?` | `{effect, route:"sendinput", keys}` |
@@ -178,13 +198,19 @@ Coordinates and delivery:
 - Foreground input uses `SendInput` with absolute coordinates normalized to
   0..65535 across the virtual desktop (`MOUSEEVENTF_ABSOLUTE |
   MOUSEEVENTF_VIRTUALDESK`), Unicode keyboard events (`KEYEVENTF_UNICODE`),
-  virtual keys and wheel events on Windows. On macOS it uses `CGEvent` via
-  the HID event tap (`route:"cgevent"`): pointer warp + `MouseMoved`, button
-  down/up with click state, `*MouseDragged` steps, pixel-unit scroll wheel
-  events, Unicode keyboard events (`CGEventKeyboardSetUnicodeString`) for
-  `type_text`, and ANSI keycodes with modifier flags for `press_key`/`hotkey`.
-  Chords hold keys for 35 ms before release on both platforms; drags pace
-  steps (12 ms default, or `duration_ms / steps`).
+  virtual keys and wheel events on Windows. A foreground click on a window
+  target checks the cursor clip before moving and verifies `GetCursorPos`
+  reached the requested point before any button or modifier is sent; a
+  clamped or displaced pointer refuses with `CURSOR_PLACEMENT_FAILED`
+  (`applied:false`). Foreground drags plan their first segment so the first
+  move leaves the system drag rectangle (`SM_CXDRAG`/`SM_CYDRAG`). On macOS it
+  uses `CGEvent` via the HID event tap (`route:"cgevent"`): pointer warp +
+  `MouseMoved`, button down/up with click state, `*MouseDragged` steps,
+  pixel-unit scroll wheel events, Unicode keyboard events
+  (`CGEventKeyboardSetUnicodeString`) for `type_text`, and ANSI keycodes with
+  modifier flags for `press_key`/`hotkey`. Chords hold keys for 35 ms before
+  release on both platforms; drags pace steps (12 ms default, or
+  `duration_ms / steps`).
 - Background delivery is available for window targets only on Windows:
   `click`, `scroll` and `drag` post `WM_*` messages to the window without
   moving the pointer or focus. On macOS there is no public per-window
@@ -255,13 +281,34 @@ OS-independent; the platform backends live in `platform/windows.rs`,
   file URI must be a local `file://` path, its PNG is decoded to RGBA (8-bit
   RGB/RGBA/gray) and the temporary file is removed.
 - **Input:** X11 checks XTEST before synthetic input (`XTEST_UNAVAILABLE`
-  otherwise); chords hold modifiers 35 ms; typing remaps one spare keycode per
-  Unicode code point, syncs the server and restores the keymap afterwards.
-  Wayland sends `NotifyPointerMotionAbsolute`/`NotifyPointerButton`/
-  `NotifyPointerAxisDiscrete`/`NotifyKeyboardKeysym` on the granted session.
-  Background delivery is available on X11 for window targets only
-  (`XSendEvent`, route `send_event`); Wayland and desktop targets return
-  `BACKGROUND_UNAVAILABLE`.
+  otherwise); chords hold modifiers 35 ms. Typing uses existing in-map
+  keycodes for ASCII (with Shift when the keysym lives in column 1) and
+  borrows one spare keycode only for keysyms missing from the layout: each
+  remap syncs the server and settles 50 ms before the first key, a 100 ms
+  quiet gap separates ASCII and non-ASCII runs, and the spare keycode stays
+  bound for 150 ms after the last borrowed key before being restored to
+  NoSymbol. Keyboard actions targeting a window settle 50 ms after a fresh
+  focus activation. Wayland sends `NotifyPointerMotionAbsolute`/
+  `NotifyPointerButton`/`NotifyPointerAxisDiscrete`/`NotifyKeyboardKeysym` on
+  the granted session. Background delivery is available on X11 for window
+  targets only (`XSendEvent`, route `send_event`); Wayland and desktop targets
+  return `BACKGROUND_UNAVAILABLE`.
+- **Screen lock and security prompts:** before input, the backend probes the
+  session screensaver services (`org.gnome.ScreenSaver`,
+  `org.freedesktop.ScreenSaver`, `org.cinnamon.ScreenSaver`,
+  `org.mate.ScreenSaver`, `org.xfce.ScreenSaver`) and `systemd-logind`
+  `LockedHint`, matching the owner's UID/display/session so a headless
+  `Xvfb` display does not inherit a locked desktop session. A locked session
+  refuses input and capture with `SCREEN_LOCKED` (`applied:false`); an unknown
+  live lock source refuses input with `FOREGROUND_UNAVAILABLE` while capture
+  stays admitted; an unavailable lock source (headless `Xvfb`, no D-Bus or
+  `logind`) admits input and capture. On X11, input is also refused with
+  `SECURITY_PROMPT_PROTECTED` (`applied:false`) while a recognized polkit
+  authentication agent or keyring/GPG/SSH prompt window is on screen or
+  directly targeted (matched by `/proc/<pid>` `exe`, `argv[0]`, `comm` and
+  window app name); window-enumeration failure fails closed. Wayland window
+  enumeration is unavailable in this build, so Wayland prompt detection is
+  not performed.
 - **Coordinates:** X11 desktop pixels are root coordinates. Wayland coordinates
   are the granted stream's logical coordinate space from the portal's
   `logical_size`/`size` stream property (single stream; multi-monitor
@@ -287,7 +334,7 @@ OS-independent; the platform backends live in `platform/windows.rs`,
   `PORTAL_SESSION_UNAVAILABLE`, `PORTAL_INPUT_FAILED`,
   `WAYLAND_WINDOW_UNAVAILABLE`, `CURSOR_UNAVAILABLE`,
   `SCREEN_SIZE_UNAVAILABLE` (before a capture or input grant),
-  `CLIPBOARD_UNAVAILABLE`.
+  `CLIPBOARD_UNAVAILABLE`, `SCREEN_LOCKED`, `SECURITY_PROMPT_PROTECTED`.
 - **Bounds:** scroll wheel events are clamped to 100 clicks/steps per axis
   (result carries `clamped:true`); captures stay within the 64M pixel and
   5.5 MB base64 bounds; clipboard reads stay within the 64,000 character

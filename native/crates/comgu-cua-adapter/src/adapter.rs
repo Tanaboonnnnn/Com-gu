@@ -671,6 +671,7 @@ impl Owner {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        configure_driver_command(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {
@@ -1312,9 +1313,35 @@ fn truncate(mut text: String, limit: usize) -> String {
     text
 }
 
+/// The driver is a console-subsystem stdio sidecar; a console-less host would
+/// otherwise flash a console window for it. Its stdio are pipes/null, so it
+/// never needs a console of its own.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn configure_driver_command(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn configure_driver_command(_command: &mut Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_command_suppresses_a_console_window() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        let mut command = Command::new("cmd");
+        command.args(["/c", "exit", "0"]);
+        configure_driver_command(&mut command);
+        let status = command.status().expect("spawn with creation flags");
+        assert!(status.success());
+    }
 
     fn authorizer() -> Arc<dyn Authorizer> {
         Arc::new(|_: &GuiRequest| Ok(()))

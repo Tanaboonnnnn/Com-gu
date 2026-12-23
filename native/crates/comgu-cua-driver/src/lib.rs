@@ -14,8 +14,12 @@
 //! PNG/base64 encoding, sessions and snapshot tokens live here. Platform
 //! primitives live behind `platform::Platform` in `cfg(target_os)` modules.
 
+pub mod geometry;
+pub mod linux_guard;
 pub mod payload;
 pub mod platform;
+pub mod win_plan;
+pub mod x11_text_plan;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -24,8 +28,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use geometry::CaptureGeometry;
 use payload::{
-    Action, ClickPosition, DEFAULT_MAX_WIDTH, DeliveryMode, MAX_CLIPBOARD_READ_CHARS, Target,
+    Action, ClickPosition, CoordinateSpace, DEFAULT_MAX_WIDTH, DeliveryMode,
+    MAX_CLIPBOARD_READ_CHARS, Target,
 };
 use platform::{ElementInfo, Platform, RawCapture, WindowStateQuery};
 
@@ -240,7 +246,49 @@ fn capture_json(capture: CaptureResult) -> Value {
         "origin": {"x": capture.origin_x, "y": capture.origin_y},
         "source_width": capture.source_width,
         "source_height": capture.source_height,
+        "coordinate_space": {"width": capture.width, "height": capture.height},
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TargetKey {
+    Desktop,
+    Window(u64),
+}
+
+impl TargetKey {
+    fn for_target(target: &Target) -> Self {
+        match target {
+            Target::Desktop => Self::Desktop,
+            Target::Window { window_id, .. } => Self::Window(*window_id),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CaptureStore {
+    captures: HashMap<(String, TargetKey), CaptureGeometry>,
+}
+
+impl CaptureStore {
+    fn record(&mut self, session: Option<&str>, target: &Target, geometry: CaptureGeometry) {
+        self.captures.insert(
+            (
+                session.unwrap_or("").to_string(),
+                TargetKey::for_target(target),
+            ),
+            geometry,
+        );
+    }
+
+    fn lookup(&self, session: Option<&str>, target: &Target) -> Option<CaptureGeometry> {
+        self.captures
+            .get(&(
+                session.unwrap_or("").to_string(),
+                TargetKey::for_target(target),
+            ))
+            .copied()
+    }
 }
 
 struct SessionRecord {
@@ -448,6 +496,7 @@ pub struct Runtime {
     platform: Box<dyn Platform>,
     sessions: Mutex<SessionStore>,
     snapshots: Mutex<SnapshotStore>,
+    captures: Mutex<CaptureStore>,
     next_frame: AtomicU64,
 }
 
@@ -464,6 +513,7 @@ impl Runtime {
             platform: platform::current(),
             sessions: Mutex::new(SessionStore::default()),
             snapshots: Mutex::new(SnapshotStore::default()),
+            captures: Mutex::new(CaptureStore::default()),
             next_frame: AtomicU64::new(0),
         }
     }
@@ -535,6 +585,50 @@ impl Runtime {
         })
     }
 
+    fn record_capture(
+        &self,
+        session: Option<&str>,
+        target: &Target,
+        capture: &CaptureResult,
+    ) -> Result<(), DriverError> {
+        self.captures
+            .lock()
+            .map_err(|_| DriverError::rejected("INTERNAL", "capture state is unavailable"))?
+            .record(
+                session,
+                target,
+                CaptureGeometry {
+                    origin_x: capture.origin_x,
+                    origin_y: capture.origin_y,
+                    source_width: capture.source_width,
+                    source_height: capture.source_height,
+                },
+            );
+        Ok(())
+    }
+
+    fn map_coordinate_space(
+        &self,
+        session: Option<&str>,
+        target: &Target,
+        space: CoordinateSpace,
+        x: f64,
+        y: f64,
+    ) -> Result<(f64, f64), DriverError> {
+        let geometry = self
+            .captures
+            .lock()
+            .map_err(|_| DriverError::rejected("INTERNAL", "capture state is unavailable"))?
+            .lookup(session, target)
+            .ok_or_else(|| {
+                DriverError::rejected(
+                    "SCREENSHOT_CONTEXT_MISSING",
+                    "coordinate_space requires a prior screenshot of the target in this session",
+                )
+            })?;
+        Ok(geometry.map_point(matches!(target, Target::Desktop), x, y, space))
+    }
+
     fn execute_inner(
         &self,
         op: &str,
@@ -595,6 +689,7 @@ impl Runtime {
                     (Some(DEFAULT_MAX_WIDTH), None)
                 };
                 let capture = self.finalize_capture(raw, max_width, max_dimension)?;
+                self.record_capture(request.session.as_deref(), &request.target, &capture)?;
                 Ok(capture_json(capture))
             }
             Action::ListWindows(request) => {
@@ -725,6 +820,11 @@ impl Runtime {
                 if let Some(raw) = state.screenshot {
                     let dimension = request.max_image_dimension.unwrap_or(DEFAULT_MAX_WIDTH);
                     let capture = self.finalize_capture(raw, None, Some(dimension))?;
+                    let target = Target::Window {
+                        window_id: request.window_id,
+                        pid: request.pid,
+                    };
+                    self.record_capture(request.session.as_deref(), &target, &capture)?;
                     out["screenshot"] = capture_json(capture);
                 }
                 Ok(out)
@@ -735,6 +835,7 @@ impl Runtime {
                     .get_desktop_state(request.max_image_dimension, cancel)?;
                 let dimension = request.max_image_dimension.unwrap_or(DEFAULT_MAX_WIDTH);
                 let capture = self.finalize_capture(state.capture, None, Some(dimension))?;
+                self.record_capture(request.session.as_deref(), &Target::Desktop, &capture)?;
                 Ok(json!({
                     "platform": std::env::consts::OS,
                     "display": "primary",
@@ -750,6 +851,7 @@ impl Runtime {
                     "origin": {"x": capture.origin_x, "y": capture.origin_y},
                     "source_width": capture.source_width,
                     "source_height": capture.source_height,
+                    "coordinate_space": {"width": capture.width, "height": capture.height},
                 }))
             }
             Action::GetScreenSize { .. } => {
@@ -774,10 +876,38 @@ impl Runtime {
                     "available": true,
                 }))
             }
-            Action::MoveCursor(request) => self.platform.move_cursor(&request),
+            Action::MoveCursor(mut request) => {
+                if let Some(space) = request.coordinate_space {
+                    let (x, y) = self.map_coordinate_space(
+                        request.session.as_deref(),
+                        &request.target,
+                        space,
+                        request.x,
+                        request.y,
+                    )?;
+                    request.x = x;
+                    request.y = y;
+                }
+                self.platform.move_cursor(&request)
+            }
             Action::SetWindowFrame(request) => self.platform.set_window_frame(&request),
             Action::InvokeMenu(request) => self.platform.invoke_menu(&request),
             Action::Click(mut request) => {
+                if let Some(space) = request.coordinate_space {
+                    if let ClickPosition::Point { x, y } = request.position {
+                        let (mapped_x, mapped_y) = self.map_coordinate_space(
+                            request.session.as_deref(),
+                            &request.target,
+                            space,
+                            x,
+                            y,
+                        )?;
+                        request.position = ClickPosition::Point {
+                            x: mapped_x,
+                            y: mapped_y,
+                        };
+                    }
+                }
                 if let ClickPosition::ElementToken(token) = &request.position {
                     let (window_id, pid, x, y) = self
                         .snapshots
@@ -792,8 +922,36 @@ impl Runtime {
                 }
                 self.platform.click(&request)
             }
-            Action::Drag(request) => self.platform.drag(&request, cancel),
-            Action::Scroll(request) => self.platform.scroll(&request),
+            Action::Drag(mut request) => {
+                if let Some(space) = request.coordinate_space {
+                    for point in &mut request.points {
+                        let (x, y) = self.map_coordinate_space(
+                            request.session.as_deref(),
+                            &request.target,
+                            space,
+                            point.x,
+                            point.y,
+                        )?;
+                        point.x = x;
+                        point.y = y;
+                    }
+                }
+                self.platform.drag(&request, cancel)
+            }
+            Action::Scroll(mut request) => {
+                if let Some(space) = request.coordinate_space {
+                    let (x, y) = self.map_coordinate_space(
+                        request.session.as_deref(),
+                        &request.target,
+                        space,
+                        request.x,
+                        request.y,
+                    )?;
+                    request.x = x;
+                    request.y = y;
+                }
+                self.platform.scroll(&request)
+            }
             Action::TypeText(request) => self.platform.type_text(&request, cancel),
             Action::PressKey(request) => self.platform.press_key(&request),
             Action::Hotkey(request) => self.platform.hotkey(&request),
@@ -939,6 +1097,71 @@ mod tests {
         );
         assert!(!missing.ok);
         assert_eq!(missing.code.as_deref(), Some("SESSION_NOT_FOUND"));
+    }
+
+    #[test]
+    fn coordinate_space_requires_a_prior_capture_in_the_session() {
+        let runtime = Runtime::new();
+        let cancel = AtomicBool::new(false);
+        let outcome = runtime.execute(
+            "control",
+            json!({
+                "action": "click",
+                "x": 10,
+                "y": 20,
+                "coordinate_space": {"width": 100, "height": 100}
+            }),
+            &cancel,
+        );
+        assert!(!outcome.ok);
+        assert_eq!(outcome.code.as_deref(), Some("SCREENSHOT_CONTEXT_MISSING"));
+        assert_eq!(outcome.applied, Some(false));
+    }
+
+    #[test]
+    fn capture_store_maps_coordinate_space_per_session_and_target() {
+        let mut store = CaptureStore::default();
+        let geometry = CaptureGeometry {
+            origin_x: 100,
+            origin_y: 50,
+            source_width: 800,
+            source_height: 600,
+        };
+        store.record(
+            Some("run-1"),
+            &Target::Window {
+                window_id: 7,
+                pid: None,
+            },
+            geometry,
+        );
+        let space = CoordinateSpace {
+            width: 400.0,
+            height: 300.0,
+        };
+        let found = store
+            .lookup(
+                Some("run-1"),
+                &Target::Window {
+                    window_id: 7,
+                    pid: Some(9),
+                },
+            )
+            .expect("window capture recorded");
+        assert_eq!(found.map_point(false, 100.0, 50.0, space), (200.0, 100.0));
+        assert_eq!(found.map_point(true, 100.0, 50.0, space), (300.0, 150.0));
+        assert!(
+            store
+                .lookup(
+                    None,
+                    &Target::Window {
+                        window_id: 7,
+                        pid: None,
+                    },
+                )
+                .is_none()
+        );
+        assert!(store.lookup(Some("run-1"), &Target::Desktop).is_none());
     }
 
     #[test]

@@ -286,16 +286,7 @@ fn ax_size(element: &AXUIElement) -> Option<CGSize> {
 fn ax_frame(element: &AXUIElement) -> Option<(f64, f64, f64, f64)> {
     let point = ax_point(element)?;
     let size = ax_size(element)?;
-    if !point.x.is_finite()
-        || !point.y.is_finite()
-        || !size.width.is_finite()
-        || !size.height.is_finite()
-        || size.width <= 0.0
-        || size.height <= 0.0
-    {
-        return None;
-    }
-    Some((point.x, point.y, size.width, size.height))
+    crate::geometry::finite_ax_frame(point.x, point.y, size.width, size.height)
 }
 
 fn ax_value_text(element: &AXUIElement) -> Option<String> {
@@ -2527,6 +2518,7 @@ mod tests {
             button: Button::Left,
             count: 1,
             session: None,
+            coordinate_space: None,
         };
         let error = expect_err(platform.click(&click));
         assert_eq!(error.code, "BACKGROUND_UNAVAILABLE");
@@ -2543,6 +2535,7 @@ mod tests {
             button: Button::Left,
             modifiers: Vec::new(),
             session: None,
+            coordinate_space: None,
         };
         let error = expect_err(platform.drag(&drag, &AtomicBool::new(false)));
         assert_eq!(error.code, "BACKGROUND_UNAVAILABLE");
@@ -2555,6 +2548,7 @@ mod tests {
             target: Target::Desktop,
             delivery_mode: DeliveryMode::Background,
             session: None,
+            coordinate_space: None,
         };
         let error = expect_err(platform.scroll(&scroll));
         assert_eq!(error.code, "BACKGROUND_UNAVAILABLE");
@@ -2620,6 +2614,7 @@ mod tests {
             button: Button::Left,
             count: 1,
             session: None,
+            coordinate_space: None,
         };
         let error = expect_err(platform.click(&click));
         assert_eq!(error.code, "ACCESSIBILITY_PERMISSION_DENIED");
@@ -2628,6 +2623,7 @@ mod tests {
             y: 10.0,
             target: Target::Desktop,
             session: None,
+            coordinate_space: None,
         };
         let error = expect_err(platform.move_cursor(&move_cursor));
         assert_eq!(error.code, "ACCESSIBILITY_PERMISSION_DENIED");

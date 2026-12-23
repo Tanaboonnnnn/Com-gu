@@ -200,6 +200,32 @@ fn unknown_op_and_invalid_payload_are_rejected_without_crashing() {
 }
 
 #[test]
+fn coordinate_space_without_a_prior_capture_is_refused() {
+    let mut driver = DriverProcess::spawn();
+    let _ = driver.recv_frame(Duration::from_secs(5));
+    driver.send(&json!({
+        "type": "execute",
+        "id": 30,
+        "op": "control",
+        "payload": {
+            "action": "click",
+            "x": 10,
+            "y": 20,
+            "coordinate_space": {"width": 100, "height": 100}
+        }
+    }));
+    let (id, ok, applied, cancelled, code, payload) = driver.recv_result(Duration::from_secs(5));
+    assert_eq!(id, 30);
+    assert!(!ok);
+    assert_eq!(applied, Some(false));
+    assert!(!cancelled);
+    assert_eq!(code.as_deref(), Some("SCREENSHOT_CONTEXT_MISSING"));
+    assert!(payload.is_none());
+    driver.send(&json!({"type": "shutdown"}));
+    assert_eq!(driver.wait_exit(Duration::from_secs(5)), Some(0));
+}
+
+#[test]
 fn malformed_and_unknown_field_frames_are_ignored() {
     let mut driver = DriverProcess::spawn();
     let _ = driver.recv_frame(Duration::from_secs(5));

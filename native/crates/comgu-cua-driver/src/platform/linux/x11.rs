@@ -29,7 +29,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
     MAX_APPS, MAX_CAPTURE_PIXELS, MAX_LABEL_CHARS, MAX_TITLE_CHARS, MAX_WINDOWS, applied_error,
-    atspi, key_name_to_keysym, modifier_keysym, rejected, truncate_chars, unicode_keysym,
+    atspi, key_name_to_keysym, modifier_keysym, rejected, truncate_chars,
 };
 use crate::DriverError;
 use crate::payload::{
@@ -41,11 +41,13 @@ use crate::platform::{
     AppInfo, CursorPosition, DesktopState, ElementInfo, RawCapture, ScreenSize, WindowInfo,
     WindowState, WindowStateQuery,
 };
+use crate::x11_text_plan;
 
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(1_200);
 const CLIPBOARD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const FOCUS_CONFIRM_MS: u64 = 250;
 const FRAME_CONFIRM_MS: u64 = 320;
+const POST_FOCUS_SETTLE_MS: u64 = 50;
 const MAX_SCROLL_CLICKS: i64 = 100;
 const MAX_CHILDREN_WALK: usize = 512;
 const INCR_THRESHOLD: usize = 65_536;
@@ -2004,39 +2006,6 @@ impl KeyMap {
     }
 }
 
-fn spare_keycode_from_mapping(keymap: &KeyMap, min_keycode: u8, max_keycode: u8) -> Option<u8> {
-    let per = keymap.keysyms_per_keycode;
-    if per == 0 {
-        return None;
-    }
-    let rows = keymap.keysyms.len() / per;
-    for row in (0..rows).rev() {
-        let keycode = u16::from(keymap.first_keycode).checked_add(row as u16)?;
-        if keycode > u16::from(u8::MAX) {
-            continue;
-        }
-        let keycode = keycode as u8;
-        if keycode < min_keycode || keycode > max_keycode {
-            continue;
-        }
-        let base = row * per;
-        if keymap.keysyms[base..base + per].iter().all(|&sym| sym == 0) {
-            return Some(keycode);
-        }
-    }
-    None
-}
-
-fn spare_keycode(conn: &RustConnection) -> XResult<Option<u8>> {
-    let setup = conn.setup();
-    let keymap = KeyMap::load(conn)?;
-    Ok(spare_keycode_from_mapping(
-        &keymap,
-        setup.min_keycode,
-        setup.max_keycode,
-    ))
-}
-
 fn key_press(x11: &X11, keycode: u8, press: bool) -> Result<(), DriverError> {
     xtest_event(x11, if press { 2 } else { 3 }, keycode, 0, 0)
 }
@@ -2044,7 +2013,8 @@ fn key_press(x11: &X11, keycode: u8, press: bool) -> Result<(), DriverError> {
 fn tap_keycode(x11: &X11, keycode: u8) -> Result<(), DriverError> {
     key_press(x11, keycode, true)?;
     thread::sleep(Duration::from_millis(8));
-    key_press(x11, keycode, false)
+    key_press(x11, keycode, false)?;
+    x11.flush().map_err(|_| input_error())
 }
 
 fn require_keycode(keymap: &KeyMap, keysym: Keysym) -> Result<u8, DriverError> {
@@ -2059,6 +2029,21 @@ fn require_keycode(keymap: &KeyMap, keysym: Keysym) -> Result<u8, DriverError> {
         })
 }
 
+fn focus_window_for_keyboard(x11: &X11, atoms: &Atoms, window: Window) -> Result<(), DriverError> {
+    let already_active = active_window_property(x11, atoms) == Some(window)
+        || focused_window_chain(x11).contains(&window);
+    if !focus_window_impl(x11, atoms, window)? {
+        return Err(rejected(
+            "FOCUS_FAILED",
+            "the target window could not be focused",
+        ));
+    }
+    if !already_active {
+        thread::sleep(Duration::from_millis(POST_FOCUS_SETTLE_MS));
+    }
+    Ok(())
+}
+
 pub(crate) fn type_text(
     request: &TypeTextRequest,
     cancel: &AtomicBool,
@@ -2070,80 +2055,95 @@ pub(crate) fn type_text(
             unreachable!("checked above");
         };
         let resolved = resolve_window(&x11, &atoms, *window_id, *pid)?;
-        if !focus_window_impl(&x11, &atoms, resolved.id)? {
-            return Err(rejected(
-                "FOCUS_FAILED",
-                "the target window could not be focused",
-            ));
-        }
+        focus_window_for_keyboard(&x11, &atoms, resolved.id)?;
     }
     xtest_check(&x11)?;
     let keymap = KeyMap::load(&x11.conn).map_err(|_| input_error())?;
-    let spare = spare_keycode(&x11.conn)
-        .map_err(|_| input_error())?
-        .ok_or_else(|| {
+    let per = u8::try_from(keymap.keysyms_per_keycode).unwrap_or(0);
+    let plan = x11_text_plan::plan_text(&request.text, keymap.first_keycode, per, &keymap.keysyms);
+    let spare = if plan.iter().any(|key| key.in_map.is_none()) {
+        let spares =
+            x11_text_plan::available_spare_keycodes(keymap.first_keycode, per, &keymap.keysyms);
+        Some(x11_text_plan::select_spare_keycode(&spares).ok_or_else(|| {
             rejected(
                 "TYPE_FAILED",
                 "no spare keycode is available for Unicode typing",
             )
-        })?;
-    let needs_return = request.text.chars().any(|ch| ch == '\n');
-    let needs_tab = request.text.chars().any(|ch| ch == '\t');
-    let return_keycode = if needs_return {
-        Some(require_keycode(&keymap, super::KS_RETURN)?)
+        })?)
     } else {
         None
     };
-    let tab_keycode = if needs_tab {
-        Some(require_keycode(&keymap, super::KS_TAB)?)
+    let shift_keycode = if plan.iter().any(|key| matches!(key.in_map, Some((_, true)))) {
+        Some(require_keycode(&keymap, 0xffe1)?)
     } else {
         None
     };
     let spare_width = keymap.keysyms_per_keycode;
+    let mapping_per = u8::try_from(spare_width).unwrap_or(1);
     let blank = vec![0u32; spare_width];
     let restore = |x11: &X11| {
-        let _ = x11.conn.change_keyboard_mapping(
-            1,
-            spare,
-            u8::try_from(spare_width).unwrap_or(1),
-            &blank,
-        );
-        let _ = x11.conn.sync();
+        if let Some(spare) = spare {
+            let _ = x11
+                .conn
+                .change_keyboard_mapping(1, spare, mapping_per, &blank);
+            let _ = x11.conn.sync();
+        }
+    };
+    let delay_ms = if plan.iter().any(|key| key.extended) {
+        x11_text_plan::KEY_DELAY_MS
+    } else {
+        TYPE_CHAR_DELAY_MS
     };
     let mut sent_any = false;
+    let mut bound_keysym: Option<u32> = None;
+    let mut last_borrowed_at: Option<Instant> = None;
     let mut result = Ok(());
-    for ch in request.text.chars() {
+    for key in &plan {
         if cancel.load(Ordering::SeqCst) {
             restore(&x11);
             return Err(DriverError::cancelled());
         }
-        if ch == '\r' {
-            continue;
+        if key.boundary_before && sent_any {
+            thread::sleep(Duration::from_millis(
+                x11_text_plan::NON_ASCII_BOUNDARY_SETTLE_MS,
+            ));
         }
-        let delivered: Result<(), DriverError> = if ch == '\n' {
-            return_keycode.map_or(Err(input_error()), |keycode| tap_keycode(&x11, keycode))
-        } else if ch == '\t' {
-            tab_keycode.map_or(Err(input_error()), |keycode| tap_keycode(&x11, keycode))
-        } else {
-            let keysym = unicode_keysym(ch);
-            let mut syms = vec![0u32; spare_width];
-            if spare_width > 0 {
-                syms[0] = keysym;
+        let delivered: Result<(), DriverError> = match key.in_map {
+            Some((keycode, shift)) => {
+                if shift {
+                    let shift_keycode = shift_keycode.ok_or_else(input_error)?;
+                    let ok = key_press(&x11, shift_keycode, true).is_ok()
+                        && tap_keycode(&x11, keycode).is_ok()
+                        && key_press(&x11, shift_keycode, false).is_ok()
+                        && x11.flush().is_ok();
+                    if ok { Ok(()) } else { Err(input_error()) }
+                } else {
+                    tap_keycode(&x11, keycode)
+                }
             }
-            if spare_width > 1 {
-                syms[1] = keysym;
+            None => {
+                let spare = spare.ok_or_else(input_error)?;
+                if bound_keysym != Some(key.keysym) {
+                    let syms = vec![key.keysym; spare_width];
+                    let ok = x11
+                        .conn
+                        .change_keyboard_mapping(1, spare, mapping_per, &syms)
+                        .is_ok()
+                        && x11.conn.sync().is_ok();
+                    if !ok {
+                        Err(input_error())
+                    } else {
+                        bound_keysym = Some(key.keysym);
+                        thread::sleep(Duration::from_millis(x11_text_plan::SPARE_BIND_SETTLE_MS));
+                        tap_keycode(&x11, spare)
+                    }
+                } else {
+                    tap_keycode(&x11, spare)
+                }
             }
-            let ok = x11
-                .conn
-                .change_keyboard_mapping(1, spare, u8::try_from(spare_width).unwrap_or(1), &syms)
-                .is_ok()
-                && x11.conn.sync().is_ok()
-                && key_press(&x11, spare, true).is_ok()
-                && key_press(&x11, spare, false).is_ok()
-                && x11.conn.sync().is_ok();
-            if ok { Ok(()) } else { Err(input_error()) }
         };
         if let Err(error) = delivered {
+            restore(&x11);
             result = Err(if sent_any {
                 applied_error("TYPE_FAILED", "synthetic typing was interrupted")
             } else {
@@ -2151,8 +2151,20 @@ pub(crate) fn type_text(
             });
             break;
         }
+        if key.in_map.is_none() {
+            last_borrowed_at = Some(Instant::now());
+        }
         sent_any = true;
-        thread::sleep(Duration::from_millis(TYPE_CHAR_DELAY_MS));
+        thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if result.is_ok() {
+        if let Some(last) = last_borrowed_at {
+            let idle = Duration::from_millis(x11_text_plan::SPARE_KEYCODE_IDLE_MS);
+            let elapsed = last.elapsed();
+            if elapsed < idle {
+                thread::sleep(idle - elapsed);
+            }
+        }
     }
     restore(&x11);
     result?;
@@ -2166,12 +2178,7 @@ pub(crate) fn type_text(
 fn focus_target_if_window(x11: &X11, atoms: &Atoms, target: &Target) -> Result<(), DriverError> {
     if let Target::Window { window_id, pid } = target {
         let resolved = resolve_window(x11, atoms, *window_id, *pid)?;
-        if !focus_window_impl(x11, atoms, resolved.id)? {
-            return Err(rejected(
-                "FOCUS_FAILED",
-                "the target window could not be focused",
-            ));
-        }
+        focus_window_for_keyboard(x11, atoms, resolved.id)?;
     }
     Ok(())
 }
@@ -3099,19 +3106,12 @@ mod tests {
 
     #[test]
     fn spare_keycode_scan_skips_mapped_keycodes() {
-        let keymap = KeyMap {
-            first_keycode: 8,
-            keysyms_per_keycode: 2,
-            keysyms: vec![b'a' as u32, b'A' as u32, 0, 0, 0xff0d, 0xff0d, 0, 0],
-        };
-        assert_eq!(spare_keycode_from_mapping(&keymap, 8, 11), Some(11));
-        assert_eq!(spare_keycode_from_mapping(&keymap, 8, 10), Some(9));
-        let full = KeyMap {
-            first_keycode: 8,
-            keysyms_per_keycode: 2,
-            keysyms: vec![b'a' as u32, b'A' as u32, b'b' as u32, b'B' as u32],
-        };
-        assert_eq!(spare_keycode_from_mapping(&full, 8, 9), None);
+        let keysyms = vec![b'a' as u32, b'A' as u32, 0, 0, 0xff0d, 0xff0d, 0, 0];
+        let spares = x11_text_plan::available_spare_keycodes(8, 2, &keysyms);
+        assert_eq!(spares, vec![9, 11]);
+        assert_eq!(x11_text_plan::select_spare_keycode(&spares), Some(11));
+        let full = vec![b'a' as u32, b'A' as u32, b'b' as u32, b'B' as u32];
+        assert!(x11_text_plan::available_spare_keycodes(8, 2, &full).is_empty());
     }
 
     #[test]

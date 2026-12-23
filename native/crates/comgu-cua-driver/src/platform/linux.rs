@@ -21,6 +21,7 @@
 //! `DISPLAY_UNAVAILABLE`. No compositor security boundary is bypassed.
 
 mod atspi;
+mod lock;
 mod portal;
 mod x11;
 
@@ -34,6 +35,7 @@ use super::{
     WindowState, WindowStateQuery,
 };
 use crate::DriverError;
+use crate::linux_guard::LockScope;
 use crate::payload::{
     ClickRequest, DragRequest, HotkeyRequest, InvokeMenuRequest, MoveCursorRequest,
     PressKeyRequest, ScrollRequest, SetWindowFrameRequest, Target, TypeTextRequest,
@@ -270,6 +272,11 @@ impl LinuxPlatform {
         }
     }
 
+    fn guard_input(&self, target: Option<&Target>) -> Result<(), DriverError> {
+        lock::check_lock(LockScope::DesktopInput)?;
+        lock::check_input_prompt(target)
+    }
+
     fn with_portal<R>(
         &self,
         operation: impl FnOnce(&portal::PortalClient) -> Result<R, DriverError>,
@@ -315,7 +322,9 @@ impl Platform for LinuxPlatform {
         _max_image_dimension: Option<u32>,
         cancel: &AtomicBool,
     ) -> Result<RawCapture, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        lock::check_lock(LockScope::Capture)?;
+        match backend {
             Backend::X11 => x11::screenshot(target, cancel),
             Backend::Wayland => match target {
                 Target::Desktop => self.with_portal(|client| client.screenshot(cancel)),
@@ -351,7 +360,11 @@ impl Platform for LinuxPlatform {
         query: &WindowStateQuery,
         cancel: &AtomicBool,
     ) -> Result<WindowState, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        if query.include_screenshot {
+            lock::check_lock(LockScope::Capture)?;
+        }
+        match backend {
             Backend::X11 => x11::get_window_state(query, cancel),
             Backend::Wayland => Err(wayland_window_unavailable()),
             Backend::None => unreachable!("backend() rejects none"),
@@ -363,7 +376,9 @@ impl Platform for LinuxPlatform {
         _max_image_dimension: Option<u32>,
         cancel: &AtomicBool,
     ) -> Result<DesktopState, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        lock::check_lock(LockScope::Capture)?;
+        match backend {
             Backend::X11 => x11::get_desktop_state(cancel),
             Backend::Wayland => self.with_portal(|client| client.desktop_state(cancel)),
             Backend::None => unreachable!("backend() rejects none"),
@@ -390,7 +405,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn move_cursor(&self, request: &MoveCursorRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::move_cursor(request),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.move_cursor(request)),
@@ -409,7 +426,13 @@ impl Platform for LinuxPlatform {
     }
 
     fn invoke_menu(&self, request: &InvokeMenuRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        let target = Target::Window {
+            window_id: request.window_id,
+            pid: request.pid,
+        };
+        self.guard_input(Some(&target))?;
+        match backend {
             Backend::X11 => x11::invoke_menu(request),
             Backend::Wayland => Err(wayland_window_unavailable()),
             Backend::None => unreachable!("backend() rejects none"),
@@ -417,7 +440,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn click(&self, request: &ClickRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::click(request),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.click(request)),
@@ -428,7 +453,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn drag(&self, request: &DragRequest, cancel: &AtomicBool) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::drag(request, cancel),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.drag(request, cancel)),
@@ -439,7 +466,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn scroll(&self, request: &ScrollRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::scroll(request),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.scroll(request)),
@@ -454,7 +483,9 @@ impl Platform for LinuxPlatform {
         request: &TypeTextRequest,
         cancel: &AtomicBool,
     ) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::type_text(request, cancel),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.type_text(request, cancel)),
@@ -465,7 +496,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn press_key(&self, request: &PressKeyRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::press_key(request),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.press_key(request)),
@@ -476,7 +509,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn hotkey(&self, request: &HotkeyRequest) -> Result<Value, DriverError> {
-        match self.backend()? {
+        let backend = self.backend()?;
+        self.guard_input(Some(&request.target))?;
+        match backend {
             Backend::X11 => x11::hotkey(request),
             Backend::Wayland => match request.target {
                 Target::Desktop => self.with_portal(|client| client.hotkey(request)),
