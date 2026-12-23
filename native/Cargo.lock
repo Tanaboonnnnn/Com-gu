@@ -163,6 +163,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-terminal"
+version = "0.1.0"
+dependencies = [
+ "comgu-profile",
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "comgu-windows-core-entry"
 version = "0.1.0"
 dependencies = [
