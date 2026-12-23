@@ -1,35 +1,160 @@
-# Ubuntu 24.04 amd64 native .deb role and metadata draft
+# Ubuntu 24.04 amd64 native .deb recipe and scripts
 
-Status: private, provisional source design only. It neither supplies an application nor builds, inspects, installs or retains a package. It adds no validator, workflow, automatic startup or required release gate. Product, package, desktop ID, file and Cargo target names below are proposals, not finalized public contracts.
+Status: private, provisional source recipe. The recipe, build script and
+source-level tests are ready. The actual `.deb` build, `dpkg-deb` readback,
+install, launch and hosted CI run are **NOT_RUN** on this Windows device. No
+package is published, installed or retained. This adds no validator, workflow,
+automatic startup or required release gate.
 
 ## What exists today
 
-- The dev baseline is `b75a45d25da2886d6738a6595a43b5a646783332`. `apps/desktop-linux-home/src/main.rs` keeps `configure_home` as a link witness; `main` returns 78 without invoking it. `apps/desktop-linux-home/tauri.conf.json` disables bundling. Its `Cargo.toml` pins Tauri `2.13.1` and tauri-build `2.8.1` for that diagnostic, not for a newly admitted product.
-- `native/crates/comgu-cli/src/main.rs` reports version but refuses `start`; it is not the product Core. The `comgu-windows-core-entry` target and Windows MSI's two-PE layout are not Ubuntu targets or installation evidence.
-- `docs/rewrite/ARCHITECTURE.md` defines a separate per-profile Core owner and authenticated local IPC. Unix `ProfileLease::try_acquire_from_owned_directory` (`native/crates/comgu-profile/src/lib.rs`) consumes a trusted, already admitted descriptor; it does not select the directory. `StatusHost::start` (`native/crates/comgu-runtime-owner/src/lib.rs`) moves the lease into its scoped worker. Neither primitive supplies a real Ubuntu product entry, permission issuer, client or installed lifecycle by itself.
-- The existing [Linux job](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51235317045/job/158258361880) identifies `ubuntu-24.04` image `20261129.29.1` (Ubuntu 24.04.5) and shows all seven checked GTK/GDK/GLib/Cairo/libsoup/JavaScriptCore/WebKit modules absent from its clean pkg-config view. It did not link Home. The earlier signed Noble build-input witness acquired the original 425 packages but the supplemental bounded witness was refused; this draft neither changes the acquisition policy nor treats an APT plan, file inventory, or a native unit run as a product build.
+- The real Linux product roles are `apps/desktop-linux-v5` (`comgu5-desktop`)
+  and `native/crates/comgu-linux-core-entry` (`comgu5-core`). They were
+  statically qualified in CI run
+  [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112)
+  (job `158436349880`) at head `c0f7bc5b312b745b358ea2027c85dc98d7143ccb`:
+  Desktop 4,494,832 bytes / SHA-256
+  `a7096248cf41d9ceef5014a43680dce2fc90c150bcf5bf4836a879910de2877c`;
+  Core 782,632 bytes / SHA-256
+  `1c418476745679fb57608d24edcc27482ecfbafcea2902f37102708d6af3d3a1`.
+  Those ELF hashes are historical evidence for that build; the build script
+  re-qualifies the actual ELFs it packages.
+- `scripts/rewrite/linux-roles/qualify.py` performs the static qualification:
+  ELF64 little-endian x86-64, PIE/EXEC, distinct payloads, Desktop
+  `DT_NEEDED` includes `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`, Core does
+  not, then stock `dpkg-shlibdeps` against the verified private Noble
+  sysroot/admindir.
+- v5-only data/cache admission exists before Tauri builds the base WebKit
+  context: `native/crates/comgu-linux-location` admits only an explicit
+  `COMGU_V5_DATA_HOME`; `apps/desktop-linux-v5/src/main.rs` calls
+  `admit_from_env()` before `tauri::Builder::default()` and passes the admitted
+  directory via `.data_directory(...)`. Failure exits 78 with no default, XDG
+  or v4 fallback.
+- Recipe files in this directory:
+  - `control.in` — control template with the exact Depends derived from the
+    qualified roles.
+  - `comgu5.desktop.in` — exact plain desktop entry for Desktop only.
+  - `copyright` — provisional legal data derived from the repository MIT
+    `LICENSE`; third-party notices and legal review remain open.
+  - `role_contract.json` — fixed layout contract plus the qualified role
+    evidence and derived Depends.
+  - `build_deb.py` — static re-qualification, Depends derivation/merge,
+    control rendering, staging, `dpkg-deb` build and readback.
+  - `build-deb.sh` — Linux host/CI wrapper (stock tools, no privilege
+    escalation, no network).
+  - `test_build_deb.py` — pure and source-level tests (run on Windows too).
 
-## Admitting real product roles (outside this draft)
+## Fixed install layout
 
-| Role | Proposed installed binary | Contract for a later independent source and build review |
-| --- | --- | --- |
-| Desktop | `/usr/bin/comgu5-desktop` | Real Linux/Tauri GUI target. It can display the result of the fixed authenticated local client, including unavailable, but is not the owner of Core, profile admission or arbitrary commands. No renderer shell, filesystem, provider or tunnel privilege. Merely launching or closing Desktop does not start or stop Core. |
-| Core | `/usr/lib/comgu5/comgu5-core` | Separate executable for an explicit, ordinary-user owner start from a separately approved trusted entry; no start from package installation or Desktop launch. Select only the admitted own-v5 state, obtain its per-profile lease before mutable operations, hold it through cutoff, drain and final state handling, and serve only the authenticated local contract. No alternative root, migrated authority, public listener or provider is granted here. |
+The amd64 package layout is a small fixed allowlist: 0755 root:root
+directories, 0755 executable payloads, 0644 ordinary launcher/legal data.
+`root:root` describes archive metadata, not elevated application execution.
+The build stages in privately owned scratch and uses stock Noble
+`dpkg-deb --root-owner-group`, without sudo or fakeroot.
 
-Admit each role by its independently reviewed actual Linux product target and lifecycle at the same immutable source revision. Later same-job evidence must be tied to that target, a completed frozen trusted build, the actual distinct native amd64 ELF payload (not the diagnostic ELF), and its exact byte extent and SHA-256 through package readback. Generic ELF shape, a filename, a caller's claim, or a successful stdout receipt cannot establish role provenance. No declared roles become available by rendering the templates.
+| Role | Installed path | Mode | Notes |
+| --- | --- | --- | --- |
+| Desktop | `/usr/bin/comgu5-desktop` | 0755 | Real Linux/Tauri GUI target; not the Core owner. |
+| Core | `/usr/lib/comgu5/comgu5-core` | 0755 | Separate executable for an explicit ordinary-user start; never started by package installation or Desktop launch. |
+| Desktop entry | `/usr/share/applications/com.comgu.v5.desktop` | 0644 | Rendered from `comgu5.desktop.in`; `Exec`/`TryExec` are identical absolute paths with no arguments, field codes, shell, handler or D-Bus activation. |
+| Legal data | `/usr/share/doc/comgu5/copyright` | 0644 | Provisional MIT notice from the repository `LICENSE`. |
 
-## Fresh separate package projection
+No maintainer scripts, package-authored triggers, conffiles, host lifecycle
+files, links, setuid/setgid, file capabilities, device nodes, ambient path
+overrides or `Provides`/`Conflicts`/`Replaces` takeover of v4 are authored.
+The package creates no data/cache/config directories and sets no environment
+variables.
 
-The provisional `comgu5` package and `com.comgu.v5.desktop` desktop entry are distinct from the pinned v4 `comgu` package/executable and its `com.comgu.app` app ID. This is side-by-side ownership with fresh application setup, not a migration. This package must not take ownership of old paths, request either version's app or Core to start, import credentials, or read, write or delete any old user profile during installation, removal or upgrade. The approved native app, not the installer, would separately qualify its own dedicated per-user v5 profile at explicit use. Release upgrade/rollback and migration evidence remain separate.
+## Control file and Depends
 
-The proposed amd64 package layout is a small fixed allowlist, with 0755 root:root directories, 0755 executable payloads, and 0644 ordinary launcher/legal data. The absolute locations describe installed paths, not absolute archive member names or permission to create files there. `root:root` here describes archive metadata, not elevated application execution. An authorized later static builder can stage in privately owned scratch and use stock Noble `dpkg-deb`'s `--root-owner-group`, without sudo or fakeroot. A future system installation can still need OS package-manager privilege and can cause distro-managed triggers; this draft has no such action. Preserve existing byte/time/custody limits and no-upload policy when scoping any later proof.
+`control.in` records the exact runtime `Depends` derived from the two qualified
+roles at `c0f7bc5b`:
 
-Render an exact, plain desktop entry for Desktop only. Its absolute `Exec` and `TryExec` are identical, with no arguments, file/URL codes, shell, handler, alternative executable or D-Bus activation. No Core launcher, service/unit, autostart file, setuid/setgid, file capability, links, device nodes, ambient path override, maintainer scripts, package-authored triggers, conffiles, or `Provides`/`Conflicts`/`Replaces` takeover of v4. Do not embed Electron, Node, third-party runtime libraries or a provider in this metadata unit. The package/control version, public maintainer attribution and distribution-appropriate legal content are still open, not supplied by this draft.
+```
+libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)
+```
 
-## Two independent dependency closures
+- `build_deb.py` re-runs `qualify.inspect_elf` and `qualify.derive` on the
+  actual ELFs against the verified Noble sysroot/admindir, merges the two
+  `shlibs:Depends` lists (refusing conflicting constraints), and refuses
+  `DEPENDS_DRIFT` if the freshly derived value differs from `control.in`.
+- The version is derived from `apps/desktop-linux-v5/Cargo.toml` and
+  `tauri.conf.json` and must match the Windows desktop manifests (`5.0.0`).
+- The public maintainer is a required build input:
+  `--maintainer "Name <email>"`; it is not guessed or defaulted.
+- `Installed-Size` is the sum of per-file sizes rounded up to KiB, not disk
+  allocation.
+- No guessed GTK package name, no old Electron dependency array, no
+  `Provides`/`Conflicts`/`Replaces`/`Breaks`/`Pre-Depends`.
 
-1. **Build input closure (not qualified).** A reviewed Noble x64 job needs authorized runner/toolchain, independently verified Ubuntu signed metadata and exact package versions/architectures/archive hashes, an admitted GTK/WebKit development and pkg-config/ABI closure under the existing limits, and the frozen reviewed Cargo source graph. This is evidence for what the compiler sees. Do not amend trust, origin, allowed paths, limits or credentials to make this template usable.
-2. **Target runtime closure (not derived).** For the two real final ELFs, derive dependencies by static inspection using stock `dpkg-shlibdeps` with verified symbol/shlibs metadata from the eligible Noble runtime packages. Separately justify any actual runtime-loaded module not expressed in DT_NEEDED; do not run the ELFs or load their libraries for a static proof. Record exact official runtime package identities and required version relationships before emitting a real `Depends`. Do not copy the 425 build archives, the old Electron dependency array, prospective development packages, or a generic guessed GTK package name into `Depends`. A computed static `Depends` would not prove runtime package installation, application startup, or provider availability.
+## Build on an Ubuntu 24.04 host or CI
+
+Prerequisites: non-root user on Linux x86_64; stock `/usr/bin/dpkg-deb`,
+`/usr/bin/dpkg-shlibdeps`, `/usr/bin/dpkg-query`, `/usr/bin/readelf`,
+`/usr/bin/timeout` and `/usr/bin/python3.12`; a verified private Noble sysroot
+and dpkg admindir from `apps/desktop-linux-home/sysroot_materialize.py`
+(owned, mode 0700, status with at least 425 packages); and the two release
+ELFs built from the same immutable revision (as in the CI role step).
+
+```sh
+native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
+  --desktop "$scratch/target/release/comgu5-desktop" \
+  --core "$scratch/target/release/comgu5-core" \
+  --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
+  --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+  --out "$RUNNER_TEMP/comgu5_5.0.0_amd64.deb" \
+  --maintainer "ComGu 5 Maintainers <noreply@example.invalid>" \
+  --sbom "$RUNNER_TEMP/comgu5_5.0.0_amd64.cdx.json"
+```
+
+The script validates the host and stock tools, validates the role contract and
+templates, re-qualifies both ELFs, derives and merges `Depends`, renders
+`DEBIAN/control`, stages the fixed layout with fixed mtimes
+(`SOURCE_DATE_EPOCH=1704067200`), runs
+`dpkg-deb --root-owner-group --build`, then reads the package back with
+`dpkg-deb --field`, `--ctrl-tarfile` and `--fsys-tarfile` (exact control
+fields, control archive contains only `control`, data members/modes/owners/
+sizes/SHA-256 match). It prints a JSON receipt. With `--sbom`, it runs
+`scripts/rewrite/generate-sbom.mjs --deb-receipt <receipt>` to emit the
+CycloneDX-style SBOM. It never installs, launches, uploads or uses the
+network. Refusals exit 77 with `COMGU5_DEB_REFUSED::<CODE>`; usage errors exit
+2.
+
+## v5-only data/cache admission before Tauri WebKit context
+
+The package does not choose, create or fall back to any data/cache location.
+The user session must pre-admit `COMGU_V5_DATA_HOME` as an explicit absolute,
+owned, non-symlink, mode-0700 directory with a literal `comgu5` component and
+no v4 `comgu` component. If admission fails, Desktop exits 78 before Tauri
+builds the base WebKit context; there is no default, XDG or legacy fallback.
+Core (`comgu5-core --profile <path>`) admits the same v5-only profile
+directory, acquires the per-profile lease and serves only the authenticated
+local socket. Merely installing, launching or closing Desktop does not start
+or stop Core.
+
+## No v4 paths or ownership
+
+The package name is `comgu5` and the desktop ID is `com.comgu.v5.desktop`,
+distinct from the pinned v4 `comgu` package/executable and `com.comgu.app` app
+ID. The recipe refuses `/opt/ComGu`, a `comgu` path component, `comgu.exe`,
+`com.comgu.app`/`com.comgu.app.desktop`, `comgu` in `Depends`, and any
+`Provides`/`Conflicts`/`Replaces`. It is a fresh separate install; install-over
+and v4→v5 migration are cut, and the package never reads, writes or deletes
+v4 data.
+
+## Tests and verification
+
+- `python -B -m unittest -v native/packaging/linux-v5/ubuntu24-amd64/test_build_deb.py`
+  — 16 tests **PASS** on Windows (pure/source-level: control rendering,
+  Depends merge/conflict/drift, desktop entry, v4 path refusal, role contract,
+  Desktop admission-before-Tauri source check, build script stock-tool checks,
+  non-Linux host refusal exit 77, LF-only templates, `bash -n`).
+- `bash -n native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` — **PASS**.
+- `build-deb.sh --help` — **PASS**; non-Linux invocation exits 77 with
+  `COMGU5_DEB_REFUSED::HOST_NOT_LINUX`.
+- **NOT_RUN:** actual `.deb` build and `dpkg-deb` readback on Linux, install on
+  Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers,
+  and a hosted CI run (the Captain dispatches hosted probes).
 
 ## Fixture matrix (documentation only; every row NOT_RUN)
 
@@ -45,7 +170,19 @@ Render an exact, plain desktop entry for Desktop only. Its absolute `Exec` and `
 
 ## References and evidence limits
 
-- The [GitHub runner inventory](https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md) matches the observed image but is not a complete installed dpkg inventory or package trust proof. The separate failed official [Noble witness](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51074785643) observed APT/libapt 2.8.4ubuntu0.1; this is historical run evidence, not a new test or pin.
-- [Ubuntu Noble dpkg-deb documentation](https://manpages.ubuntu.com/manpages/noble/man1/dpkg-deb.1.html), rendered from dpkg `1.22.6ubuntu6.7`, documents the archive ownership option. This says nothing about the actual later runner's tool version. [Debian Policy v4.7.4.1, shared libraries](https://www.debian.org/doc/debian-policy/ch-sharedlibs.html) describes dependency derivation from symbols/shlibs. [Desktop Entry recognized keys](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html) documents `Exec`, `TryExec` and D-Bus activation.
-- Reference identity is the immutable [v4 `package.json`](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/package.json) and [v4 `electron-builder.yml`](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/electron-builder.yml), not its packaging workflow or runtime dependency list.
-- Future work still needs authenticated build input and target runtime closures, real Linux product targets with admitted lifecycle, independently inspected same-job role/build/digest custody, and an approved static assembler/readback scope. Ubuntu packaging, install, AppImage, product run/IPC, real account/provider, and artifact availability remain NOT_RUN. No release policy or consent is changed.
+- Role qualification: CI run
+  [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112),
+  job `158436349880`, head `c0f7bc5b312b745b358ea2027c85dc98d7143ccb`; the
+  earlier signed Noble input run
+  [51074785643](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51074785643)
+  verified 425 package payloads and refused the bounded supplemental download.
+- [Ubuntu Noble dpkg-deb documentation](https://manpages.ubuntu.com/manpages/noble/man1/dpkg-deb.1.html)
+  documents `--root-owner-group`. [Debian Policy v4.7.4.1, shared libraries](https://www.debian.org/doc/debian-policy/ch-sharedlibs.html)
+  describes dependency derivation from symbols/shlibs. [Desktop Entry recognized keys](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html)
+  documents `Exec`, `TryExec` and D-Bus activation.
+- Reference identity is the immutable [v4 `package.json`](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/package.json)
+  and [v4 `electron-builder.yml`](https://github.com/Tanaboonnnnn/Com-gu/blob/11bcbf23d30b2332483e78bbcd29b3be6cebdbb6/electron-builder.yml),
+  not its packaging workflow or runtime dependency list.
+- Ubuntu packaging, install, AppImage, product run/IPC, real account/provider,
+  and artifact availability remain **NOT_RUN**. No release policy or consent is
+  changed.
