@@ -1131,6 +1131,42 @@ function Invoke-Proof {
     } catch {
         $script:Facts.com_probe_token_exit = 'error'
     }
+    $comInitSource = @'
+using System;
+using System.Runtime.InteropServices;
+class ComInitProbe {
+    [DllImport("ole32.dll")]
+    static extern int CoInitializeEx(IntPtr pvReserved, uint dwCoInit);
+    [DllImport("ole32.dll")]
+    static extern void CoUninitialize();
+    static int Main() {
+        int hr = CoInitializeEx(IntPtr.Zero, 2);
+        if (hr >= 0) CoUninitialize();
+        return hr == 0 || hr == 1 ? 0 : 2;
+    }
+}
+'@
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (Test-Path -LiteralPath $csc -PathType Leaf) {
+        try {
+            $comInitCs = Join-Path $script:StagingDirectory 'cominit.cs'
+            $comInitExe = Join-Path $script:StagingDirectory 'cominit.exe'
+            [System.IO.File]::WriteAllText($comInitCs, $comInitSource, [System.Text.Encoding]::ASCII)
+            $compile = Start-Process -FilePath $csc -ArgumentList ('/nologo /out:"' + $comInitExe + '" "' + $comInitCs + '"') -Wait -PassThru -WindowStyle Hidden
+            if ($compile.ExitCode -eq 0 -and (Test-Path -LiteralPath $comInitExe -PathType Leaf)) {
+                $comInitProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $comInitExe, '"' + $comInitExe + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+                $script:Facts.com_init_probe_exit = [ComGu5ProofNative]::WaitProcess($comInitProbe.hProcess, 15000)
+                if ($script:Facts.com_init_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comInitProbe.hProcess, 1) }
+                [void][ComGu5ProofNative]::CloseHandle($comInitProbe.hProcess)
+            } else {
+                $script:Facts.com_init_probe_exit = 'compile_failed'
+            }
+        } catch {
+            $script:Facts.com_init_probe_exit = 'error'
+        }
+    } else {
+        $script:Facts.com_init_probe_exit = 'absent'
+    }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
     $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
@@ -1230,6 +1266,29 @@ function Invoke-Proof {
             } catch { }
             try {
                 if (@(Get-Process -Name consent -ErrorAction SilentlyContinue).Count -gt 0) { $consentSeen = $true }
+            } catch { }
+            try {
+                $rpcSvc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue
+                $dcomSvc = Get-Service -Name DcomLaunch -ErrorAction SilentlyContinue
+                $script:Facts.rpcss_status = if ($null -ne $rpcSvc) { [string]$rpcSvc.Status } else { 'absent' }
+                $script:Facts.dcomlaunch_status = if ($null -ne $dcomSvc) { [string]$dcomSvc.Status } else { 'absent' }
+                $rpcInfo = Get-CimInstance -ClassName Win32_Service -Filter "Name='RpcSs'" -ErrorAction SilentlyContinue
+                if ($null -ne $rpcInfo -and $rpcInfo.ProcessId -gt 0) {
+                    $rpcProc = Get-Process -Id $rpcInfo.ProcessId -ErrorAction SilentlyContinue
+                    if ($null -ne $rpcProc) {
+                        $script:Facts.rpcss_cpu = [math]::Round($rpcProc.CPU, 2)
+                        $rpcStates = @()
+                        foreach ($t in $rpcProc.Threads) {
+                            $state = [string]$t.ThreadState
+                            $reason = ''
+                            if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                            $rpcStates += ($state + ':' + $reason)
+                        }
+                        $rpcSummary = ($rpcStates -join ',')
+                        if ($rpcSummary.Length -gt 120) { $rpcSummary = $rpcSummary.Substring(0, 120) }
+                        $script:Facts.rpcss_threads = (Get-SafeText $rpcSummary $script:Password)
+                    }
+                }
             } catch { }
         }
         Start-Sleep -Milliseconds 1000
