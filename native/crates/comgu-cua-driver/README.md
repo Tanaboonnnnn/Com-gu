@@ -23,10 +23,13 @@ let sidecar = SidecarCommand::new("C:/Program Files/ComGu/comgu-cua-driver.exe")
 let adapter = CuaAdapter::new(config, sidecar, authorizer, grants)?;
 ```
 
-`comgu-cua-driver` takes **no arguments** and reads **no environment
-variables**. It is spawned with piped stdin/stdout; stderr is discarded by the
-adapter. The only transport is newline-delimited JSON over those pipes; there
-is no listener, socket or public endpoint.
+`comgu-cua-driver` takes **no arguments**. It reads no configuration files,
+secrets or user profiles; the only environment inputs are the standard
+session-discovery variables needed to reach the display server (`DISPLAY`,
+`WAYLAND_DISPLAY`, the D-Bus session bus address via the D-Bus library, and
+`AT_SPI_BUS_ADDRESS` for accessibility). It is spawned with piped stdin/stdout;
+stderr is discarded by the adapter. The only transport is newline-delimited
+JSON over those pipes; there is no listener, socket or public endpoint.
 
 ## Protocol (version 1)
 
@@ -229,13 +232,66 @@ Coordinates and delivery:
 | Platform | Status |
 | --- | --- |
 | Windows x64 | Complete: GDI/PrintWindow capture, SendInput, clipboard, EnumWindows, Toolhelp process list, MSAA walk + child-window fallback, Win32 menus, SetWindowPos, sessions, snapshots. |
-| Linux x64 | Split point for a follow-up lane. `platform/unsupported.rs` compiles and returns `UNSUPPORTED_PLATFORM` (`applied:false`) for GUI/clipboard calls; protocol, validation, sessions and `wait` work. Planned: X11 (`XGetImage`, XTest, X selections) and Wayland portal (`org.freedesktop.portal.ScreenCast` + `RemoteDesktop` over the session bus). |
+| Linux x64 | X11 backend complete (`x11rb`, pure safe Rust): root/window `GetImage` capture converted from the server's visual masks, EWMH `_NET_CLIENT_LIST_STACKING`/`_NET_CLIENT_LIST`/`_NET_WM_PID`/`_NET_WM_STATE`/`_NET_ACTIVE_WINDOW` window discovery and geometry, XTEST input with automatic Shift detection and spare-keycode Unicode typing, background `XSendEvent` click/scroll/drag for window targets, EWMH focus (`_NET_ACTIVE_WINDOW` + raise + readback) and `_NET_MOVERESIZE_WINDOW` frame changes with `ConfigureWindow` fallback, owned `CLIPBOARD` selection (`UTF8_STRING`/`STRING`/`TARGETS`, INCR both ways), `/proc` app list, bounded AT-SPI2 accessibility walk with child-window fallback, AT-SPI2 menu-path actions. Wayland portal backend (`zbus`, pure Rust, session D-Bus): capture through `org.freedesktop.portal.Screenshot` (explicit portal consent; PNG file read once and removed), input through a `RemoteDesktop` session combined with a `ScreenCast` source selection (explicit user grant; absolute pointer coordinates in the granted stream's logical size). Wayland window enumeration/targeting, cursor position and clipboard fail closed; ScreenCast PipeWire frame consumption is not included (capture uses the Screenshot portal). |
 | macOS arm64 | Implemented in `platform/macos.rs`: AX window listing (with the `CGWindowID` bridge) and bounded AX tree walk, ScreenCaptureKit display/window capture, CGEvent input, CGDisplay screen geometry, NSPasteboard clipboard, `NSWorkspace` app listing, AX focus/menu/frame control. TCC gates fail closed (`ACCESSIBILITY_PERMISSION_DENIED`, `SCREEN_RECORDING_PERMISSION_DENIED`) without prompting. Compiles with `--locked` and passes the non-GUI tests on the hosted macOS arm64 runner; live GUI/TCC behavior on a signed Mac is NOT_RUN. |
 
 The shared crate (protocol, strict payload parsing, validation, capture
-scaling/PNG/base64, sessions, snapshot tokens, `Platform` trait) is complete
-and OS-independent; a Linux lane only needs to add `platform/linux.rs` and
-wire it in `platform::current()`.
+scaling/PNG/base64, sessions, snapshot tokens, `Platform` trait) is
+OS-independent; the platform backends live in `platform/windows.rs`,
+`platform/linux.rs` (with `platform/linux/`) and `platform/macos.rs`, wired in
+`platform::current()`.
+
+### Linux backend details
+
+- **Backend selection:** `DISPLAY` selects the X11 path (including XWayland);
+  only `WAYLAND_DISPLAY` selects the portal path. Neither set fails closed with
+  `DISPLAY_UNAVAILABLE` (`applied:false`). No compositor security boundary is
+  bypassed: Wayland capture and input require a portal-issued user grant.
+- **Capture:** X11 uses `GetImage(ZPixmap)` on the root window or the exact
+  target window and never falls back to desktop pixels for window targets; a
+  minimized/unviewable/obscured window returns `CAPTURE_FAILED`. Pixel
+  conversion handles 16/24/32 bpp visuals through the server's red/green/blue
+  masks and image byte order. Wayland uses the Screenshot portal; the returned
+  file URI must be a local `file://` path, its PNG is decoded to RGBA (8-bit
+  RGB/RGBA/gray) and the temporary file is removed.
+- **Input:** X11 checks XTEST before synthetic input (`XTEST_UNAVAILABLE`
+  otherwise); chords hold modifiers 35 ms; typing remaps one spare keycode per
+  Unicode code point, syncs the server and restores the keymap afterwards.
+  Wayland sends `NotifyPointerMotionAbsolute`/`NotifyPointerButton`/
+  `NotifyPointerAxisDiscrete`/`NotifyKeyboardKeysym` on the granted session.
+  Background delivery is available on X11 for window targets only
+  (`XSendEvent`, route `send_event`); Wayland and desktop targets return
+  `BACKGROUND_UNAVAILABLE`.
+- **Coordinates:** X11 desktop pixels are root coordinates. Wayland coordinates
+  are the granted stream's logical coordinate space from the portal's
+  `logical_size`/`size` stream property (single stream; multi-monitor
+  Wayland layouts are not composed).
+- **Menus:** `invoke_menu` walks AT-SPI2 menu/menu-item nodes by label and
+  calls `DoAction`; missing/ambiguous/disabled items return
+  `MENU_NOT_FOUND`/`MENU_AMBIGUOUS`/`MENU_DISABLED`, and an unavailable
+  accessibility bus returns `ATSPI_UNAVAILABLE`. `command_id` is `0` on Linux
+  (the result also carries the invoked `action` name).
+- **Clipboard:** X11 owns `CLIPBOARD` from a dedicated connection thread so
+  ownership persists for the driver lifetime; writes serve `TARGETS`,
+  `UTF8_STRING`, `text/plain;charset=utf-8`, `text/plain` and `STRING`, with
+  INCR transfers above 64 KiB served in 32 KiB chunks. Reads request
+  `UTF8_STRING` then `STRING` and handle INCR from other owners. Wayland
+  clipboard returns `CLIPBOARD_UNAVAILABLE`.
+- **Accessibility:** `get_window_state` performs a bounded AT-SPI2 walk
+  (`max_elements`, `max_depth`, visited budget, wall-clock timeout, per-call
+  D-Bus timeout, child-count cap) and falls back to a bounded X11
+  child-window walk flagged `degraded` with `atspi_unavailable`/`atspi_empty`.
+- **Wayland fail-closed codes:** `DISPLAY_UNAVAILABLE`, `PORTAL_UNAVAILABLE`
+  (no session bus/portal), `PORTAL_DENIED` (cancelled/refused consent),
+  `PORTAL_TIMEOUT` (no consent response within 60 s),
+  `PORTAL_SESSION_UNAVAILABLE`, `PORTAL_INPUT_FAILED`,
+  `WAYLAND_WINDOW_UNAVAILABLE`, `CURSOR_UNAVAILABLE`,
+  `SCREEN_SIZE_UNAVAILABLE` (before a capture or input grant),
+  `CLIPBOARD_UNAVAILABLE`.
+- **Bounds:** scroll wheel events are clamped to 100 clicks/steps per axis
+  (result carries `clamped:true`); captures stay within the 64M pixel and
+  5.5 MB base64 bounds; clipboard reads stay within the 64,000 character
+  protocol bound.
 
 ## Privacy and safety
 
@@ -266,7 +322,7 @@ Local Windows x64 (Rust 1.97.1 `x86_64-pc-windows-gnu`, `CARGO_TARGET_DIR` on
 
 ```sh
 export PATH="/c/Users/teant/mingw64/bin:$PATH"
-export CARGO_TARGET_DIR=D:/comgu_v5/.capy-build/COMG-31
+export CARGO_TARGET_DIR=D:/comgu_v5/.capy-build/COMG-30
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu fmt --manifest-path native/Cargo.toml --all -- --check
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --locked --workspace
@@ -295,14 +351,28 @@ Test coverage:
   get_screen_size, get_cursor_position, list_apps, get_desktop_state), control
   (focus, move, click, double_click, scroll, type_text, press_key, hotkey,
   drag, set_window_frame, invoke_menu, wait), clipboard round trip with
-  restore, and sessions. On Linux the adapter+driver handshake and
-  fail-closed `UNSUPPORTED_PLATFORM` path are exercised. On macOS the
+  restore, and sessions. On Linux the adapter+driver handshake accepts either a
+  real `list_windows` result (DISPLAY set) or the fail-closed
+  `DISPLAY_UNAVAILABLE`/`WAYLAND_WINDOW_UNAVAILABLE` rejection. On macOS the
   handshake accepts either a real `list_windows` result (Accessibility
   granted) or the fail-closed `ACCESSIBILITY_PERMISSION_DENIED` rejection,
   and a macOS-only test exercises `wait`, sessions, background-delivery
   refusal, clipboard round trip with restore, and either real
   `get_desktop_state` output (Screen Recording granted) or
   `SCREEN_RECORDING_PERMISSION_DENIED`.
+- Linux X11 tests (`tests/linux_x11.rs`): headless `DISPLAY_UNAVAILABLE` and
+  Wayland `PORTAL_UNAVAILABLE` fail-closed paths always run on Linux.
+  `x11_backend_observe_control_and_clipboard_under_xvfb` self-detects an
+  `Xvfb` binary, starts `Xvfb :<n> -screen 0 1280x800x24` on a free display,
+  creates a 320x200 test window with a known solid color and `_NET_WM_PID`,
+  then drives the real driver over stdio: EWMH window listing, exact window
+  screenshot pixels and root capture pixels (kept in memory), screen size,
+  cursor move/query, focus, XTEST click/double-click/scroll/drag, key press,
+  hotkey, Unicode typing via the spare keycode (including Return), frame
+  readback, stale element token, `get_window_state` degraded fallback,
+  clipboard write/read including a >64 KiB INCR transfer and an external
+  selection owner. When `Xvfb` is absent the test prints a `NOT_RUN` note and
+  returns without failing. It never touches the owner's desktop.
 - `tests/no_network.rs`: scans `src/` for network APIs and PowerShell/Node/HTTP
   strings.
 - macOS unit tests in `src/platform/macos.rs`: pure keycode/role mapping tests,
@@ -311,12 +381,28 @@ Test coverage:
   observe/clipboard tests gated on the grants being present (`NOT_RUN` when
   absent).
 
+For Linux x64 verification from a Windows host or CI:
+
+```sh
+node D:/comgu_v5/.capy-build/build-slot.mjs -- cargo +1.97.1-x86_64-pc-windows-gnu check --manifest-path native/Cargo.toml --locked -p comgu-cua-driver --target x86_64-unknown-linux-gnu --all-targets
+# on Linux x64 (CI probe):
+cargo test --manifest-path native/Cargo.toml --locked -p comgu-cua-driver
+```
+
 ## NOT_RUN
 
 - Real GUI capture/input on macOS and live TCC permission grants on a signed
   Mac: the hosted macOS arm64 runner is headless and has no Accessibility or
-  Screen Recording grant, so those paths record `NOT_RUN` there. Linux GUI
-  remains unimplemented (`platform/unsupported.rs`).
+  Screen Recording grant, so those paths record `NOT_RUN` there.
+- Wayland portal capture/input against a live compositor portal (consent
+  dialogs, RemoteDesktop/ScreenCast session grants); the unavailable-portal
+  fail-closed path is tested headlessly. ScreenCast PipeWire frame consumption
+  is not implemented; Wayland capture uses the Screenshot portal.
+- Live AT-SPI2 walks and menu invocation against a running desktop
+  accessibility bus; traversal logic, role/state parsing and the X11
+  child-window fallback are covered by unit tests and the Xvfb test.
+- Real X11 capture/input against a physical desktop and multi-monitor RandR
+  layouts (Xvfb single-screen only).
 - Real UIA (as opposed to MSAA) tree walking, DPI-scaled multi-monitor
   coordinate edge cases, elevated (UIPI) windows, and OS permission prompts.
 - macOS multi-display capture, native menu invocation against a live app,

@@ -104,11 +104,24 @@ fn adapter_handshake_with_real_driver() {
     }
     #[cfg(target_os = "linux")]
     {
+        let display_set = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+        let wayland_set =
+            std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
         match result {
-            Err(CuaError::DriverRejected { code, .. }) => {
-                assert_eq!(code, "UNSUPPORTED_PLATFORM");
+            Ok(response) => {
+                assert!(display_set, "list_windows succeeded without DISPLAY");
+                assert!(response.payload["windows"].is_array());
             }
-            other => panic!("expected UNSUPPORTED_PLATFORM, got {other:?}"),
+            Err(CuaError::DriverRejected { code, .. }) => {
+                if !display_set && !wayland_set {
+                    assert_eq!(code, "DISPLAY_UNAVAILABLE");
+                } else if !display_set {
+                    assert_eq!(code, "WAYLAND_WINDOW_UNAVAILABLE");
+                } else {
+                    assert_eq!(code, "DISPLAY_UNAVAILABLE");
+                }
+            }
+            other => panic!("expected a list_windows result, got {other:?}"),
         }
     }
     #[cfg(target_os = "macos")]

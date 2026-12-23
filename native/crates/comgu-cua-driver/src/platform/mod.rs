@@ -10,9 +10,10 @@
 //!   ScreenCaptureKit capture, `CGEvent` input, `CGDisplay` geometry,
 //!   `NSPasteboard` clipboard and `NSWorkspace` app listing, with fail-closed
 //!   TCC preflight gates.
-//! - `linux.rs` is the split point for a follow-up lane; until it lands,
-//!   `unsupported.rs` fails closed with `UNSUPPORTED_PLATFORM` instead of
-//!   pretending to capture or synthesize input.
+//! - `linux.rs` (+ `linux/`): X11 capture/input/window/clipboard through
+//!   `x11rb`, bounded AT-SPI2 accessibility and menus, and Wayland portal
+//!   capture/input through `zbus`; `unsupported.rs` fails closed with
+//!   `UNSUPPORTED_PLATFORM` on other targets.
 
 use std::sync::atomic::AtomicBool;
 
@@ -203,7 +204,7 @@ pub fn current() -> Box<dyn Platform> {
     }
     #[cfg(target_os = "linux")]
     {
-        Box::new(linux::LinuxPlatform)
+        Box::new(linux::LinuxPlatform::new())
     }
     #[cfg(target_os = "macos")]
     {
