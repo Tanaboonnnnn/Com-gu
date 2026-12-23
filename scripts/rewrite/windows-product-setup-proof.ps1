@@ -19,6 +19,7 @@ $script:ExitCode = 0
 $script:UserName = 'comgu5proof'
 $script:Password = $null
 $script:UserCreated = $false
+$script:OriginalErrorMode = $null
 $script:CoreProcess = [IntPtr]::Zero
 $script:CorePid = 0
 $script:CoreWindow = [IntPtr]::Zero
@@ -511,11 +512,18 @@ public static class ComGu5ProofNative
                                 IntPtr node = IntPtr.Add(nodes, i * size);
                                 int type = Marshal.ReadInt32(node, 0);
                                 int status = Marshal.ReadInt32(node, 4);
-                                if (type == 8 || type == 4)
+                                if (type == 8)
                                 {
                                     int p = Marshal.ReadInt32(node, 8);
                                     int t = Marshal.ReadInt32(node, 12);
-                                    parts.Add((type == 8 ? "t" : "a") + p + ":" + t + ":" + status);
+                                    parts.Add("t" + p + ":" + t + ":" + status);
+                                }
+                                else if (type == 4)
+                                {
+                                    string name = Marshal.PtrToStringUni(IntPtr.Add(node, 8), 64);
+                                    int zero = name.IndexOf('\0');
+                                    if (zero >= 0) name = name.Substring(0, zero);
+                                    parts.Add("a:" + status + ":" + name);
                                 }
                                 else
                                 {
@@ -581,9 +589,10 @@ public static class ComGu5ProofNative
                     }
                     else if (type == 4)
                     {
-                        int p = Marshal.ReadInt32(node, 8);
-                        int t = Marshal.ReadInt32(node, 12);
-                        parts.Add("alpc:" + p + ":" + t + ":" + status);
+                        string name = Marshal.PtrToStringUni(IntPtr.Add(node, 8), 64);
+                        int zero = name.IndexOf('\0');
+                        if (zero >= 0) name = name.Substring(0, zero);
+                        parts.Add("alpc:" + status + ":" + name);
                     }
                     else
                     {
@@ -625,22 +634,24 @@ public static class ComGu5ProofNative
     {
         IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (process == IntPtr.Zero) return "";
+        try { return GetHandleProfileDirectory(process); }
+        finally { CloseHandle(process); }
+    }
+
+    public static string GetHandleProfileDirectory(IntPtr process)
+    {
+        IntPtr token;
+        if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return "";
         try
         {
-            IntPtr token;
-            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return "";
-            try
-            {
-                uint size = 0;
-                GetUserProfileDirectoryW(token, null, ref size);
-                if (size == 0 || size > 1024) return "";
-                StringBuilder builder = new StringBuilder((int)size);
-                if (!GetUserProfileDirectoryW(token, builder, ref size)) return "";
-                return builder.ToString();
-            }
-            finally { CloseHandle(token); }
+            uint size = 0;
+            GetUserProfileDirectoryW(token, null, ref size);
+            if (size == 0 || size > 1024) return "";
+            StringBuilder builder = new StringBuilder((int)size);
+            if (!GetUserProfileDirectoryW(token, builder, ref size)) return "";
+            return builder.ToString();
         }
-        finally { CloseHandle(process); }
+        finally { CloseHandle(token); }
     }
 
     public static bool TokenHasWellKnownGroup(int pid, string sidString)
@@ -1082,6 +1093,11 @@ function Invoke-Cleanup {
             & $net user $script:UserName /delete 2>&1 | Out-Null
         }
     } catch { }
+    try {
+        if ($null -ne $script:OriginalErrorMode) {
+            Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Windows' -Name ErrorMode -Value $script:OriginalErrorMode -Type DWord -ErrorAction SilentlyContinue
+        }
+    } catch { }
 }
 
 function Invoke-Proof {
@@ -1139,6 +1155,17 @@ function Invoke-Proof {
     }
 
     $script:Facts.debug_privilege = [ComGu5ProofNative]::EnableDebugPrivilege()
+
+    $script:Phase = 'error_mode'
+    try {
+        $errorModeKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Windows'
+        $currentErrorMode = (Get-ItemProperty -LiteralPath $errorModeKey -Name ErrorMode -ErrorAction SilentlyContinue).ErrorMode
+        $script:OriginalErrorMode = $currentErrorMode
+        Set-ItemProperty -LiteralPath $errorModeKey -Name ErrorMode -Value 2 -Type DWord -ErrorAction Stop
+        $script:Facts.error_mode = 'set'
+    } catch {
+        $script:Facts.error_mode = 'failed'
+    }
 
     $script:Phase = 'profile_handler'
     $handlerClsid = 'D63AA156-D534-4BAC-9BF1-55359CF5EC30'
@@ -1256,9 +1283,11 @@ function Invoke-Proof {
     }
 
     $script:Phase = 'msi_install'
-    $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, (Join-Path $env:SystemRoot 'System32\cmd.exe'), '"' + (Join-Path $env:SystemRoot 'System32\cmd.exe') + '" /c exit 0', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
-    $profileDir = [ComGu5ProofNative]::GetProcessProfileDirectory($probe.dwProcessId)
-    [void][ComGu5ProofNative]::WaitProcess($probe.hProcess, 30000)
+    $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, (Join-Path $env:SystemRoot 'System32\cmd.exe'), '"' + (Join-Path $env:SystemRoot 'System32\cmd.exe') + '" /c exit 0', $null, $true, (Join-Path $env:SystemRoot 'System32'))
+    $profileDir = [ComGu5ProofNative]::GetHandleProfileDirectory($probe.hProcess)
+    $cmdProbeExit = [ComGu5ProofNative]::WaitProcess($probe.hProcess, 15000)
+    if ($cmdProbeExit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($probe.hProcess, 1) }
+    $script:Facts.cmd_probe_exit = $cmdProbeExit
     [void][ComGu5ProofNative]::CloseHandle($probe.hProcess)
     if ($profileDir -and $profileDir.Length -gt 3 -and $profileDir.StartsWith('C:\Users\', [StringComparison]::OrdinalIgnoreCase)) {
         $script:ProfileDirectory = $profileDir
@@ -1276,7 +1305,7 @@ function Invoke-Proof {
         [System.IO.File]::WriteAllText($probeJs, 'WScript.Echo("COM_OK");' + "`r`n", [System.Text.Encoding]::ASCII)
     } catch { }
     $cscript = Join-Path $env:SystemRoot 'System32\cscript.exe'
-    $comProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $comProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', $null, $true, (Join-Path $env:SystemRoot 'System32'))
     $comProbePid = $comProbe.dwProcessId
     $script:Facts.com_probe_exit = [ComGu5ProofNative]::WaitProcess($comProbe.hProcess, 15000)
     if ($script:Facts.com_probe_exit -eq -1) {
@@ -1302,7 +1331,7 @@ function Invoke-Proof {
     }
     [void][ComGu5ProofNative]::CloseHandle($comProbe.hProcess)
     try {
-        $comProbe2 = [ComGu5ProofNative]::StartProcessEx($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'), 0)
+        $comProbe2 = [ComGu5ProofNative]::StartProcessEx($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', $null, $true, (Join-Path $env:SystemRoot 'System32'), 0)
         $script:Facts.com_probe_noprofile_exit = [ComGu5ProofNative]::WaitProcess($comProbe2.hProcess, 15000)
         if ($script:Facts.com_probe_noprofile_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe2.hProcess, 1) }
         [void][ComGu5ProofNative]::CloseHandle($comProbe2.hProcess)
@@ -1310,7 +1339,7 @@ function Invoke-Proof {
         $script:Facts.com_probe_noprofile_exit = 'error'
     }
     try {
-        $comProbe3 = [ComGu5ProofNative]::StartProcessWithToken($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+        $comProbe3 = [ComGu5ProofNative]::StartProcessWithToken($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', $null, $true, (Join-Path $env:SystemRoot 'System32'))
         $script:Facts.com_probe_token_exit = [ComGu5ProofNative]::WaitProcess($comProbe3.hProcess, 15000)
         if ($script:Facts.com_probe_token_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe3.hProcess, 1) }
         [void][ComGu5ProofNative]::CloseHandle($comProbe3.hProcess)
@@ -1341,7 +1370,7 @@ class ComInitProbe {
             [System.IO.File]::WriteAllText($comInitCs, $comInitSource, [System.Text.Encoding]::ASCII)
             $compile = Start-Process -FilePath $csc -ArgumentList ('/nologo /out:"' + $comInitExe + '" "' + $comInitCs + '"') -Wait -PassThru -WindowStyle Hidden
             if ($compile.ExitCode -eq 0 -and (Test-Path -LiteralPath $comInitExe -PathType Leaf)) {
-                $comInitProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $comInitExe, '"' + $comInitExe + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+                $comInitProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $comInitExe, '"' + $comInitExe + '"', $null, $true, (Join-Path $env:SystemRoot 'System32'))
                 $script:Facts.com_init_probe_exit = [ComGu5ProofNative]::WaitProcess($comInitProbe.hProcess, 15000)
                 if ($script:Facts.com_init_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comInitProbe.hProcess, 1) }
                 [void][ComGu5ProofNative]::CloseHandle($comInitProbe.hProcess)
@@ -1356,7 +1385,7 @@ class ComInitProbe {
     }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
-    $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, $null, $true, (Join-Path $env:SystemRoot 'System32'))
     $script:Facts.missing_msi_probe_exit = [ComGu5ProofNative]::WaitProcess($missingProbe.hProcess, 15000)
     if ($script:Facts.missing_msi_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($missingProbe.hProcess, 1) }
     [void][ComGu5ProofNative]::CloseHandle($missingProbe.hProcess)
@@ -1379,7 +1408,7 @@ class ComInitProbe {
         $script:Facts.msiserver_state = 'absent'
     }
     $script:Facts.msi_mutex_before = [ComGu5ProofNative]::MutexState('Global\_MSIExecute')
-    $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, $null, $true, (Join-Path $env:SystemRoot 'System32'))
     $installPid = $install.dwProcessId
     $script:Facts.msiexec_token_interactive = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-4')
     $script:Facts.msiexec_token_users = [ComGu5ProofNative]::TokenHasWellKnownGroup($installPid, 'S-1-5-32-545')
@@ -1666,7 +1695,7 @@ class ComInitProbe {
 
     $script:Phase = 'core_launch'
     $coreCommand = '"' + $coreExe + '"'
-    $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, 'winsta0\default', $false, $script:InstallDirectory)
+    $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
     $script:CorePid = $core.dwProcessId
     $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
@@ -1842,7 +1871,7 @@ class ComInitProbe {
     }
 
     $script:Phase = 'restart_launch'
-    $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, 'winsta0\default', $false, $script:InstallDirectory)
+    $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core2.hProcess
     $script:CorePid = $core2.dwProcessId
     $coreHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
