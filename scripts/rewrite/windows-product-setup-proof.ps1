@@ -20,6 +20,8 @@ $script:UserName = 'comgu5proof'
 $script:Password = $null
 $script:UserCreated = $false
 $script:OriginalErrorMode = $null
+$script:OriginalInstallerKey = $null
+$script:OriginalDisableMsi = $null
 $script:CoreProcess = [IntPtr]::Zero
 $script:CorePid = 0
 $script:CoreWindow = [IntPtr]::Zero
@@ -1098,6 +1100,20 @@ function Invoke-Cleanup {
             Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Windows' -Name ErrorMode -Value $script:OriginalErrorMode -Type DWord -ErrorAction SilentlyContinue
         }
     } catch { }
+    try {
+        if ($null -ne $script:OriginalInstallerKey) {
+            $installerKey = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+            if ($script:OriginalInstallerKey) {
+                if ($null -ne $script:OriginalDisableMsi) {
+                    Set-ItemProperty -LiteralPath $installerKey -Name DisableMSI -Value $script:OriginalDisableMsi -Type DWord -ErrorAction SilentlyContinue
+                } else {
+                    Remove-ItemProperty -LiteralPath $installerKey -Name DisableMSI -ErrorAction SilentlyContinue
+                }
+            } else {
+                Remove-Item -LiteralPath $installerKey -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
 }
 
 function Invoke-Proof {
@@ -1165,6 +1181,30 @@ function Invoke-Proof {
         $script:Facts.error_mode = 'set'
     } catch {
         $script:Facts.error_mode = 'failed'
+    }
+
+    $script:Phase = 'installer_policy'
+    try {
+        $installerKey = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+        $hadInstallerKey = Test-Path -LiteralPath $installerKey
+        $beforeDisableMsi = $null
+        if ($hadInstallerKey) {
+            $beforeDisableMsi = (Get-ItemProperty -LiteralPath $installerKey -Name DisableMSI -ErrorAction SilentlyContinue).DisableMSI
+        }
+        $script:OriginalInstallerKey = $hadInstallerKey
+        $script:OriginalDisableMsi = $beforeDisableMsi
+        if (-not $hadInstallerKey) { $null = New-Item -Path $installerKey -Force -ErrorAction Stop }
+        Set-ItemProperty -LiteralPath $installerKey -Name DisableMSI -Value 0 -Type DWord -ErrorAction Stop
+        if ($hadInstallerKey -and $null -ne $beforeDisableMsi) {
+            $script:Facts.installer_policy_before = 'DisableMSI=' + $beforeDisableMsi
+        } elseif ($hadInstallerKey) {
+            $script:Facts.installer_policy_before = 'key_only'
+        } else {
+            $script:Facts.installer_policy_before = 'absent'
+        }
+        $script:Facts.installer_policy = 'DisableMSI=0'
+    } catch {
+        $script:Facts.installer_policy = 'failed'
     }
 
     $script:Phase = 'profile_handler'
