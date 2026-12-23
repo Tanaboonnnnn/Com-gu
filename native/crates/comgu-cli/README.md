@@ -9,31 +9,108 @@ and never discover, create or fall back to a default or legacy v4 location.
 
 ## Invocation contract
 
-- `version`, `--version`, `-v`: writes only the package version and one LF to
-  stdout (currently `5.0.0-dev.0`) and exits 0. Stderr is empty. `--json` and
-  `--profile VALUE` are consumed anywhere in argv but do not change version.
-- `status --profile <path> [--json]`: admits the explicit v5-only profile,
-  reads the private `control.token`, connects to the running Core's local
-  control endpoint (Unix domain socket `control.sock`; Windows named pipe
-  `\\.\pipe\comgu5-<hash>`), sends the authenticated `status` frame and decodes
-  the bounded reply. Plain output is three lines; `--json` prints
-  `{"runtime":"running","lease":"held","storage":"not_opened"}`.
-- `start --profile <path>`: the explicit ordinary-user owner start. It admits
-  the profile, acquires the per-profile lease, requires the existing
-  `native-state-v5` directory, ensures the private `control.token`, starts the
-  status host and serves authenticated `status`/`shutdown` until `stop`. It is
-  never started by install or Desktop launch. On Windows the path-based
-  profile lease is unsupported and `start` fails closed (exit 78); the Windows
-  Core entry remains the Home/Core activation flow.
-- `stop --profile <path>`: sends the authenticated `shutdown` frame and prints
-  `Stop requested.` after the Core accepts it.
-- Like v4, the parser consumes `--json` and `--profile VALUE` anywhere in argv,
-  ignores other arguments after the first positional command, and does not
-  treat `--` as an end-of-options marker. Missing, empty, or `--`-prefixed
-  profile values produce `Usage: --profile <path>` plus LF on stderr, exit 1,
-  and no command output. Runtime commands without `--profile` fail the same
-  way. Help, no-argument behavior and unknown commands are unavailable: a
-  constant usage line on stderr, exit 2, and no argument echo.
+- `version`, `--version`, `-v`: off a terminal stdout is only the package
+  version and one LF (currently `5.0.0-dev.0`); on a terminal it is the short
+  ComGu-CLI banner `ComGu-CLI 5.0.0-dev.0`. Exits 0 and stderr is empty.
+  `--json`, `--no-color` and `--profile VALUE` are consumed anywhere in argv
+  but do not change version.
+- `status --profile <path> [--json] [--no-color]`: admits the explicit
+  v5-only profile, reads the private `control.token`, connects to the running
+  Core's local control endpoint (Unix domain socket `control.sock`; Windows
+  named pipe `\\.\pipe\comgu5-<hash>`), sends the authenticated `status` frame
+  and decodes the bounded reply. Plain (non-TTY) output is three lines:
+  `ComGu Core: running`, `Lease: held`, `Storage: not_opened`. On a terminal it
+  is the ComGu-CLI status card shown under Presentation. `--json` always
+  prints `{"runtime":"running","lease":"held","storage":"not_opened"}` plus LF
+  with no styling.
+- `start --profile <path> [--no-color]`: the explicit ordinary-user owner
+  start. It admits the profile, acquires the per-profile lease, requires the
+  existing `native-state-v5` directory, ensures the private `control.token`,
+  starts the status host and serves authenticated `status`/`shutdown` until
+  `stop`. It is never started by install or Desktop launch. On Windows the
+  path-based profile lease is unsupported and `start` fails closed (exit 78);
+  the Windows Core entry remains the Home/Core activation flow.
+- `stop --profile <path> [--no-color]`: sends the authenticated `shutdown`
+  frame and prints `Stop requested.` (on a terminal `✓ Stop requested.`) after
+  the Core accepts it.
+- `--no-color` is a global flag consumed anywhere in argv like `--json`. It
+  forces the byte-stable plain output even on a terminal and does not change
+  the command, exit code or `--json` bytes.
+- Like v4, the parser consumes `--json`, `--no-color` and `--profile VALUE`
+  anywhere in argv, ignores other arguments after the first positional command,
+  and does not treat `--` as an end-of-options marker. Missing, empty, or
+  `--`-prefixed profile values produce `Usage: --profile <path>` (prefixed
+  with a red `✗` on a terminal) plus LF on stderr, exit 1, and no command
+  output. Runtime commands without `--profile` fail the same way. Help,
+  no-argument behavior and unknown commands are unavailable: the plain usage
+  line on stderr off a terminal, the styled ComGu-CLI help on a terminal, exit
+  2, and no argument echo.
+
+## Presentation (ComGu-CLI)
+
+Human-facing output on a TTY is coloured, textual and compact; script and
+model output stays byte-stable. Styling is used only when all of these hold:
+
+- the output stream (stdout for results, stderr for errors and usage) is a
+  terminal (`std::io::IsTerminal`);
+- `--no-color` is not passed;
+- `NO_COLOR` is absent (any value, including empty, disables colour, matching
+  the existing TypeScript CLI);
+- `TERM` is not `dumb` (case-insensitive).
+
+When styling is active the colour depth follows the environment:
+`COLORTERM=truecolor` or `24bit` selects 24-bit SGR; otherwise a `TERM`
+containing `256color` selects 256-colour SGR; otherwise 16-colour SGR
+(`cyan`/`green`). Only hand-written SGR sequences are emitted, with no
+background fills and no new dependencies.
+
+Theme (dark terminals, foreground-first): accent teal `#1FC8A9`, near-white
+text `#F4F5F5`, dim grey `#8B949E`, error red `#F2555A`; glyphs are limited to
+`●`, `✓`, `✗`, `│` and `·`.
+
+Rendered text on a TTY (ANSI colour omitted here; the real output paints the
+wordmark teal, healthy states teal/green, secondary text dim and errors red):
+
+```text
+$ comgu version
+ComGu-CLI 5.0.0-dev.0
+
+$ comgu status --profile <path>
+ComGu-CLI · Core status
+  ● Core    running
+  ● Lease   held
+  ● Storage not_opened (not opened yet)
+  │ --json for scripts
+
+$ comgu help
+ComGu-CLI · Usage
+  comgu <command> [--profile <path>] [--json] [--no-color]
+
+Commands
+  version  Print the CLI version
+  status   Show Core status for a profile
+  start    Start Core for a profile
+  stop     Ask Core to stop
+
+Flags
+  --profile <path>  Explicit v5 profile path (required for status, start, stop)
+  --json            Machine-readable status output
+  --no-color        Disable colour and symbols
+
+$ comgu stop --profile <path>
+✓ Stop requested.
+
+$ comgu status --profile <path>
+✗ No ComGu Core owns this profile.
+```
+
+Non-TTY output is unchanged from the original plain contract: `5.0.0-dev.0\n`,
+the three status lines, the exact `--json` line, `Stop requested.\n`, plain
+error sentences on stderr and the single-line plain usage. Exit codes are
+unchanged. Pure render functions in `src/style.rs` take the colour depth
+explicitly so unit tests cover plain, 16-colour, 256-colour and 24-bit paths
+without a real terminal; integration tests assert piped stdout/stderr bytes
+and `--no-color` parsing.
 
 ## Exit codes
 
@@ -89,6 +166,9 @@ fail-closed `start`.
 
 ## NOT_RUN
 
+- A real TTY/console integration run of the styled output on Windows and
+  Linux (styled rendering is covered by pure render tests for every colour
+  depth; piped integration tests cover the byte-stable plain contract).
 - Windows path-based owner `start` (unsupported by design; the Windows Core
   entry is the Home/Core activation flow) and Windows ACL ownership proof for
   the CLI profile admission.

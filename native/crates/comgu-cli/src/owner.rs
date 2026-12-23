@@ -4,6 +4,7 @@
 //! serves authenticated status and shutdown on the private local control
 //! endpoint, and releases the lease only after the endpoint is retired.
 
+use crate::style;
 use comgu_profile::{LeaseError, ProfileLease};
 use std::path::Path;
 use std::process::ExitCode;
@@ -28,48 +29,49 @@ mod unix {
     const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
     const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 
-    pub(super) fn start(profile: &Path) -> ExitCode {
+    pub(super) fn start(profile: &Path, no_color: bool) -> ExitCode {
+        let depth = style::stderr_depth(no_color);
         let admitted = match crate::profile::admit(profile) {
             Ok(admitted) => admitted,
-            Err(()) => return refuse("ComGu profile location refused."),
+            Err(()) => return refuse(depth, "ComGu profile location refused."),
         };
         let lease = match ProfileLease::try_acquire(&admitted) {
             Ok(lease) => lease,
-            Err(LeaseError::Busy) => return refuse("ComGu profile already has an owner."),
+            Err(LeaseError::Busy) => return refuse(depth, "ComGu profile already has an owner."),
             Err(LeaseError::UnsafeProfile) => {
-                return refuse("ComGu profile ownership could not be proven.");
+                return refuse(depth, "ComGu profile ownership could not be proven.");
             }
             Err(LeaseError::Unavailable) => {
-                return refuse("ComGu profile ownership is unavailable.");
+                return refuse(depth, "ComGu profile ownership is unavailable.");
             }
             Err(LeaseError::Unsupported) => {
-                return refuse("ComGu profile ownership is unsupported.");
+                return refuse(depth, "ComGu profile ownership is unsupported.");
             }
         };
         if !existing_state_present(&lease, &admitted) {
-            return refuse("ComGu existing native state refused.");
+            return refuse(depth, "ComGu existing native state refused.");
         }
         let token: ControlToken = match ensure_token(&admitted) {
             Ok(token) => token,
-            Err(_) => return refuse("ComGu control token refused."),
+            Err(_) => return refuse(depth, "ComGu control token refused."),
         };
         let challenge = match token.challenge() {
             Ok(challenge) => challenge,
-            Err(_) => return refuse("ComGu control token refused."),
+            Err(_) => return refuse(depth, "ComGu control token refused."),
         };
         let capacity = match MailboxCapacity::new(8) {
             Ok(capacity) => capacity,
-            Err(_) => return refuse("ComGu runtime capacity refused."),
+            Err(_) => return refuse(depth, "ComGu runtime capacity refused."),
         };
         let host = match prepare_host(lease, capacity) {
             Ok(host) => host,
-            Err(()) => return refuse("ComGu existing native state refused."),
+            Err(()) => return refuse(depth, "ComGu existing native state refused."),
         };
         let listener = match transport::unix::bind_private(&admitted) {
             Ok(listener) => listener,
             Err(_) => {
                 let _ = host.shutdown();
-                return refuse("ComGu control socket refused.");
+                return refuse(depth, "ComGu control socket refused.");
             }
         };
         let served =
@@ -91,7 +93,7 @@ mod unix {
         if served && stopped {
             ExitCode::SUCCESS
         } else {
-            refuse("ComGu Core stopped with an error.")
+            refuse(depth, "ComGu Core stopped with an error.")
         }
     }
 
@@ -151,29 +153,34 @@ mod unix {
 }
 
 #[cfg(unix)]
-pub fn start(profile: &Path) -> ExitCode {
-    unix::start(profile)
+pub fn start(profile: &Path, no_color: bool) -> ExitCode {
+    unix::start(profile, no_color)
 }
 
 #[cfg(not(unix))]
-pub fn start(profile: &Path) -> ExitCode {
+pub fn start(profile: &Path, no_color: bool) -> ExitCode {
+    let depth = style::stderr_depth(no_color);
     let admitted = match crate::profile::admit(profile) {
         Ok(admitted) => admitted,
-        Err(()) => return refuse("ComGu profile location refused."),
+        Err(()) => return refuse(depth, "ComGu profile location refused."),
     };
     match ProfileLease::try_acquire(&admitted) {
-        Err(LeaseError::Unsupported) => {
-            refuse("ComGu profile ownership is not available on this platform.")
-        }
-        Err(_) => refuse("ComGu profile ownership could not be proven."),
-        Ok(_lease) => refuse("ComGu profile ownership is not available on this platform."),
+        Err(LeaseError::Unsupported) => refuse(
+            depth,
+            "ComGu profile ownership is not available on this platform.",
+        ),
+        Err(_) => refuse(depth, "ComGu profile ownership could not be proven."),
+        Ok(_lease) => refuse(
+            depth,
+            "ComGu profile ownership is not available on this platform.",
+        ),
     }
 }
 
-fn refuse(message: &str) -> ExitCode {
+fn refuse(depth: style::ColorDepth, message: &str) -> ExitCode {
     use std::io::Write;
+    let rendered = style::error(depth, message);
     let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(message.as_bytes());
-    let _ = stderr.write_all(b"\n");
+    let _ = stderr.write_all(rendered.as_bytes());
     ExitCode::from(REFUSED_EXIT)
 }

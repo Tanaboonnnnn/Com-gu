@@ -15,6 +15,17 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
         .expect("launch the actual native CLI binary")
 }
 
+fn run_env<S: AsRef<OsStr>>(args: &[S], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"));
+    command.env_clear().args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command
+        .output()
+        .expect("launch the actual native CLI binary")
+}
+
 fn expect(output: Output, code: i32, stdout: &[u8], stderr: &[u8]) {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert_eq!(output.stdout, stdout);
@@ -108,5 +119,43 @@ fn non_unicode_positional_is_not_an_alias_and_profile_value_is_opaque() {
         1,
         b"",
         BAD_PROFILE,
+    );
+}
+
+#[test]
+fn no_color_is_consumed_globally_and_keeps_plain_bytes() {
+    for args in [
+        &["--no-color", "version"][..],
+        &["version", "--no-color"],
+        &["-v", "--json", "--no-color"],
+        &["--no-color", "--version"],
+    ] {
+        expect(run(args), 0, PREVIEW, b"");
+    }
+    expect(run(&["--no-color", "help"]), 2, b"", USAGE);
+    expect(run(&["help", "--no-color"]), 2, b"", USAGE);
+    expect(run(&["--no-color"]), 2, b"", USAGE);
+    expect(run(&["--no-color", "status"]), 1, b"", BAD_PROFILE);
+    expect(run(&["status", "--no-color"]), 1, b"", BAD_PROFILE);
+    expect(run(&["--no-color", "--profile"]), 1, b"", BAD_PROFILE);
+    expect(run(&["--profile", "--no-color"]), 1, b"", BAD_PROFILE);
+}
+
+#[test]
+fn colour_capable_environment_does_not_change_piped_output() {
+    let colour = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+    expect(run_env(&["version"], &colour), 0, PREVIEW, b"");
+    expect(run_env(&["help"], &colour), 2, b"", USAGE);
+    expect(run_env(&["status"], &colour), 1, b"", BAD_PROFILE);
+    let no_color = [("NO_COLOR", "1"), ("COLORTERM", "truecolor")];
+    expect(run_env(&["version"], &no_color), 0, PREVIEW, b"");
+    expect(
+        run_env(
+            &["version"],
+            &[("NO_COLOR", ""), ("COLORTERM", "truecolor")],
+        ),
+        0,
+        PREVIEW,
+        b"",
     );
 }

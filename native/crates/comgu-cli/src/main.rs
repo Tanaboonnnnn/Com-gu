@@ -3,6 +3,7 @@
 mod client;
 mod owner;
 mod profile;
+mod style;
 
 use std::{
     env,
@@ -11,10 +12,6 @@ use std::{
     path::Path,
     process::ExitCode,
 };
-
-const VERSION_LINE: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes();
-const PROFILE_USAGE: &[u8] = b"Usage: --profile <path>\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n";
 
 enum PositionalCommand {
     Version,
@@ -34,23 +31,39 @@ enum Invocation {
     Unavailable,
 }
 
-fn classify(mut args: impl Iterator<Item = OsString>) -> Invocation {
+struct Cli {
+    invocation: Invocation,
+    no_color: bool,
+}
+
+fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
     let mut first = None;
     let mut explicit_profile = None;
     let mut json = false;
+    let mut no_color = false;
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
             continue;
         }
+        if arg == "--no-color" {
+            no_color = true;
+            continue;
+        }
         if arg == "--profile" {
             let Some(value) = args.next() else {
-                return Invocation::InvalidProfileOption;
+                return Cli {
+                    invocation: Invocation::InvalidProfileOption,
+                    no_color,
+                };
             };
             // The last valid global override wins. No path is resolved or
             // authorized by parsing it.
             if value.is_empty() || value.as_encoded_bytes().starts_with(b"--") {
-                return Invocation::InvalidProfileOption;
+                return Cli {
+                    invocation: Invocation::InvalidProfileOption,
+                    no_color,
+                };
             }
             explicit_profile = Some(value);
             continue;
@@ -65,7 +78,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Invocation {
             });
         }
     }
-    match first {
+    let invocation = match first {
         Some(PositionalCommand::Version) => Invocation::Version,
         Some(PositionalCommand::Status) => match explicit_profile {
             Some(profile) => Invocation::Status { profile, json },
@@ -80,6 +93,10 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Invocation {
             None => Invocation::MissingProfile,
         },
         Some(PositionalCommand::Other) | None => Invocation::Unavailable,
+    };
+    Cli {
+        invocation,
+        no_color,
     }
 }
 
@@ -96,18 +113,27 @@ fn write_stderr(bytes: &[u8]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match classify(env::args_os().skip(1)) {
-        Invocation::Version => write_stdout(VERSION_LINE),
+    let Cli {
+        invocation,
+        no_color,
+    } = classify(env::args_os().skip(1));
+    match invocation {
+        Invocation::Version => {
+            let rendered = style::version(style::stdout_depth(no_color));
+            write_stdout(rendered.as_bytes())
+        }
         Invocation::InvalidProfileOption | Invocation::MissingProfile => {
-            write_stderr(PROFILE_USAGE)
+            let rendered = style::profile_usage(style::stderr_depth(no_color));
+            write_stderr(rendered.as_bytes())
         }
         Invocation::Unavailable => {
-            let _ = io::stderr().lock().write_all(USAGE);
+            let rendered = style::usage(style::stderr_depth(no_color));
+            let _ = io::stderr().lock().write_all(rendered.as_bytes());
             ExitCode::from(2)
         }
-        Invocation::Status { profile, json } => client::status(Path::new(&profile), json),
-        Invocation::Stop { profile } => client::stop(Path::new(&profile)),
-        Invocation::Start { profile } => owner::start(Path::new(&profile)),
+        Invocation::Status { profile, json } => client::status(Path::new(&profile), json, no_color),
+        Invocation::Stop { profile } => client::stop(Path::new(&profile), no_color),
+        Invocation::Start { profile } => owner::start(Path::new(&profile), no_color),
     }
 }
 
@@ -115,8 +141,12 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Invocation {
+    fn parse_cli(args: &[&str]) -> Cli {
         classify(args.iter().copied().map(OsString::from))
+    }
+
+    fn parse(args: &[&str]) -> Invocation {
+        parse_cli(args).invocation
     }
 
     #[test]
@@ -200,6 +230,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn no_color_is_consumed_globally_without_changing_the_command() {
+        for args in [
+            &["--no-color", "version"][..],
+            &["version", "--no-color"],
+            &["--no-color", "status", "--profile", "synthetic"],
+            &["status", "--profile", "synthetic", "--no-color"],
+            &["stop", "--no-color", "--profile", "synthetic"],
+        ] {
+            assert!(parse_cli(args).no_color, "{args:?}");
+        }
+        assert!(!parse_cli(&["version"]).no_color);
+        assert!(matches!(
+            parse(&["--no-color", "status", "--profile", "synthetic"]),
+            Invocation::Status { profile, json: false } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["status", "--profile", "synthetic", "--no-color"]),
+            Invocation::Status { profile, json: false } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["stop", "--no-color", "--profile", "synthetic"]),
+            Invocation::Stop { profile } if profile == "synthetic"
+        ));
+        assert!(matches!(parse(&["--no-color"]), Invocation::Unavailable));
+        assert!(matches!(
+            parse(&["--no-color", "help"]),
+            Invocation::Unavailable
+        ));
+        assert!(matches!(
+            parse(&["--profile", "--no-color"]),
+            Invocation::InvalidProfileOption
+        ));
+        assert!(!parse_cli(&["--profile", "--no-color"]).no_color);
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_profile_operand_keeps_non_utf8_bytes() {
@@ -208,7 +274,7 @@ mod tests {
         let value = OsString::from_vec(vec![b'x', 0xff]);
         let input = ["start".into(), "--profile".into(), value.clone()];
         assert!(matches!(
-            classify(input.into_iter()),
+            classify(input.into_iter()).invocation,
             Invocation::Start { profile } if profile == value
         ));
     }
@@ -221,7 +287,7 @@ mod tests {
         let value = OsString::from_wide(&[0x78, 0xd800]);
         let input = ["start".into(), "--profile".into(), value.clone()];
         assert!(matches!(
-            classify(input.into_iter()),
+            classify(input.into_iter()).invocation,
             Invocation::Start { profile } if profile == value
         ));
     }
