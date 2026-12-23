@@ -329,7 +329,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state.rs' = @(35952, '5dbaf24550ff93b827f622b827ff8eca5d9690ed4b61eafc83ab1100a855ab43')
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp.rs' = @(15769, '2a806aaed24cad0ce549a20569f530f01f03f31be8769d0e7061650c1100dbc2')
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp/dormant_birth.rs' = @(21917, 'a0e0f841ba6eca8e3dee4a4fdaf65218c7930b52aec5020229fb0af25c86b6e5')
-    'native/crates/comgu-windows-owner-fs/src/windows/workspace_preview.rs' = @(20831, '8cca59a513ecc899ce13972551de925699e74da76c2bba4a84f9756298164166')
+    'native/crates/comgu-windows-owner-fs/src/windows/workspace_preview.rs' = @(20916, '23d272fdb328a69f5528c9b3d10defe2f109f335e112b513095e3c069fa567d3')
 }
 if ($inputFiles.Count -ne 33) { throw 'Unexpected checked-in input list.' }
 
