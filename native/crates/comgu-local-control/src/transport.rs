@@ -6,8 +6,8 @@
 
 use crate::Method;
 use crate::activity::{
-    ACTIVITY_REPLY_LIMIT, ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData,
-    decode_detail_reply, decode_list_reply,
+    ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData, decode_detail_reply,
+    decode_list_reply,
 };
 use crate::status_client::{ExchangeError, StatusReply};
 use std::path::Path;
@@ -92,6 +92,7 @@ fn request_activity_raw(
         .map_err(|_| ActivityClientError::Invalid)?;
     #[cfg(unix)]
     {
+        use crate::activity::ACTIVITY_REPLY_LIMIT;
         use std::io::Write;
         let mut stream = unix::connect(profile).map_err(|_| ActivityClientError::Connect)?;
         stream
