@@ -80,14 +80,15 @@ write to complete response read (plus first-body-byte TTFB), fixture setup
 excluded. The machine is shared with other lanes' cargo builds and disk
 activity, so tail latencies are noisy; medians and observed minima are more
 representative than p95. Baseline is the tree at `44e41f9` before this lane's
-optimization commits; **After** is head `52714d8` rebased on `ed97f18`. Between
+optimization commits; **After** is head `448604c` rebased on `7c629a6`. Between
 those two trees other lanes also landed work: provider mocks and the tunnel
 seam, the CUA driver crate, dropping the v4.1.7 `session` and `agents` feature
-tools from the v5 Core surface (8 tools down to 6), the Gemini combined surface,
-the read-only Activity feed, the CLI TTY presentation, and the `view_image` and
-`apply_patch` engines. `exec_command` and `write_stdin` still have no process
-engine (`TOOL_UNAVAILABLE`). The `engine_*` scenarios were added to the harness
-after the baseline capture and have no baseline column.
+tools from the v5 Core surface (8 tools down to 6), the Gemini combined surface
+and OAuth gateway, the one-table surface policy refactor, the read-only
+Activity feed, the CLI TTY presentation, and the `view_image` and `apply_patch`
+engines. `exec_command` and `write_stdin` still have no process engine
+(`TOOL_UNAVAILABLE`). The `engine_*` scenarios were added to the harness after
+the baseline capture and have no baseline column.
 
 The harness client sends `Connection: keep-alive`; the baseline server always
 closed after one response, while the optimized server reuses the connection.
@@ -97,57 +98,65 @@ server-side hot paths alone.
 
 | Scenario | Baseline median ms | Baseline p95 ms | After (reused) median ms | After (reused) p95 ms | After (reused) min ms | After (fresh) median ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| initialize | 1.348 | 1.803 | 0.087 | 0.120 | 0.078 | 1.311 |
-| tools/list | 2.012 | 2.497 | 0.217 | 0.310 | 0.111 | 1.494 |
-| tools/list (modern) | 2.048 | 2.696 | 0.227 | 0.395 | 0.125 | 1.507 |
-| read 1 KiB | 3.726 | 4.492 | 1.638 | 2.018 | 1.244 | 3.307 |
-| read 64 KiB | 5.939 | 7.237 | 3.127 | 19.421 | 2.379 | 5.194 |
-| find (name) | 5.203 | 7.219 | 3.765 | 19.627 | 2.593 | 4.744 |
-| find (content) | 79.628 | 109.650 | 20.105 | 27.187 | 17.124 | 22.319 |
+| initialize | 1.348 | 1.803 | 0.099 | 0.156 | 0.068 | 0.800 |
+| tools/list | 2.012 | 2.497 | 0.173 | 0.297 | 0.086 | 0.996 |
+| tools/list (modern) | 2.048 | 2.696 | 0.148 | 0.225 | 0.105 | 1.137 |
+| read 1 KiB | 3.726 | 4.492 | 1.899 | 2.770 | 1.278 | 2.270 |
+| read 64 KiB | 5.939 | 7.237 | 3.081 | 9.137 | 2.093 | 3.769 |
+| find (name) | 5.203 | 7.219 | 3.462 | 4.927 | 2.782 | 3.976 |
+| find (content) | 79.628 | 109.650 | 29.205 | 61.363 | 18.543 | 20.188 |
 | exec_command | not_wired | — | not_wired | — | — | not_wired |
-| view_image | not_wired | — | 2.344 | 3.486 | 1.598 | 4.270 |
-| apply_patch | not_wired | — | 128.909 | 285.724 | 73.079 | 250.946 |
-| engine metadata 1 KiB | — | — | 0.698 | 1.141 | 0.571 | 0.939 |
-| engine read 1 KiB | — | — | 1.176 | 2.416 | 0.646 | 0.886 |
-| engine read 64 KiB | — | — | 1.593 | 3.164 | 1.135 | 1.593 |
-| engine find (name) | — | — | 2.403 | 3.817 | 1.855 | 2.799 |
-| engine find (content) | — | — | 22.114 | 32.276 | 16.668 | 22.448 |
-| job_submit | 235.201 | 343.983 | 140.739 | 386.858 | 73.549 | 481.693 |
-| job_status | 0.084 | 0.150 | 0.109 | 0.164 | 0.095 | 0.085 |
-| job_list | 0.422 | 0.524 | 0.389 | 0.478 | 0.346 | 0.333 |
-| cli_version | 36.059 | 92.834 | 34.455 | 116.668 | 22.768 | 26.809 |
-| cli_status | 36.629 | 60.517 | 39.316 | 76.585 | 28.966 | 30.578 |
+| view_image | not_wired | — | 2.401 | 2.969 | 1.492 | 3.602 |
+| apply_patch | not_wired | — | 772.260 | 1410.350 | 271.182 | 612.323 |
+| engine metadata 1 KiB | — | — | 0.641 | 0.829 | 0.537 | 0.864 |
+| engine read 1 KiB | — | — | 1.029 | 1.719 | 0.591 | 1.012 |
+| engine read 64 KiB | — | — | 1.210 | 1.716 | 0.934 | 1.692 |
+| engine find (name) | — | — | 2.140 | 2.952 | 1.672 | 2.762 |
+| engine find (content) | — | — | 20.178 | 23.958 | 17.876 | 20.152 |
+| job_submit | 235.201 | 343.983 | 1450.022 | 2928.131 | 351.296 | 1005.965 |
+| job_status | 0.084 | 0.150 | 0.067 | 0.087 | 0.056 | 0.124 |
+| job_list | 0.422 | 0.524 | 0.248 | 0.587 | 0.202 | 0.699 |
+| cli_version | 36.059 | 92.834 | 25.166 | 30.812 | 20.510 | 47.452 |
+| cli_status | 36.629 | 60.517 | 28.983 | 33.482 | 24.814 | 41.100 |
 
 `exec_command` remains honestly `not_wired`: `NativeCoreBackend` answers
 `TOOL_UNAVAILABLE` because no process engine is wired on this head (`write_stdin`
 likewise has no engine and no bench scenario). So `exec start < 50 ms` is
 NOT_RUN, not met or missed. `view_image` (1x1 PNG) and `apply_patch` now
 complete and are measured; larger images and multi-file patches are not covered
-by this fixture.
+by this fixture. Both `apply_patch` and `job_submit` are HDD-fsync dominated and
+swing with other lanes' disk activity: across runs on the same code
+`apply_patch` medians ranged 129-772 ms (reused) and 251-612 ms (fresh), and
+`job_submit` ranged 141-1450 ms (reused) and 86-1006 ms (fresh). The table shows
+the final run, taken while other lanes were building; the quietest observed
+`apply_patch` median was 128.9 ms and the quietest `job_submit` median was
+86.4 ms.
 
 Against the budgets: `tools/list < 1 ms`, `read < 2 ms` (1 KiB), `find < 25 ms`
-(name and content), and `view_image < 5 ms` are met on a reused MCP connection
-(`read` 64 KiB is 3.13 ms; fresh-connection `tools/list` is 1.49 ms because each
-sample pays TCP connect and accept). Repeated runs on the same machine varied by
-roughly 2-6x on contended runs (for example `read_1k` medians 1.64-5.67 ms and
-`find_content` medians 20-44 ms), consistent with HDD and cargo-build
-interference rather than a code change. `job_submit` is fsync-dominated on HDD:
-a probe measured `DELETE`+`EXTRA` ~360 ms, `DELETE`+`FULL` ~274 ms,
-`DELETE`+`NORMAL` ~193 ms, `WAL`+`FULL` ~69 ms and `WAL`+`NORMAL` ~0.03 ms, but
-the jobs store deliberately keeps its documented `journal_mode=DELETE`,
-`synchronous=EXTRA` rollback-journal durability contract (and `-wal`/`-shm`
-sidecar rejection plus the reader-lock poison test that depends on it). No WAL
-switch was made; remaining `job_submit` cost is the durable fsync.
+(name) and `view_image < 5 ms` are met on a reused MCP connection (`read` 64 KiB
+is 3.08 ms; fresh-connection `tools/list` is 1.00 ms because each sample pays
+TCP connect and accept). `find` content is borderline under contention: 20.1 ms
+on the fresh run and 29.2 ms on the contended reused run, versus 79.6 ms
+baseline. Repeated runs on the same machine varied by roughly 2-6x on contended
+runs (for example `read_1k` medians 1.64-5.67 ms and `find_content` medians
+20-47 ms), consistent with HDD and cargo-build interference rather than a code
+change. `job_submit` is fsync-dominated on HDD: a probe measured `DELETE`+`EXTRA`
+~360 ms, `DELETE`+`FULL` ~274 ms, `DELETE`+`NORMAL` ~193 ms, `WAL`+`FULL` ~69 ms
+and `WAL`+`NORMAL` ~0.03 ms, but the jobs store deliberately keeps its
+documented `journal_mode=DELETE`, `synchronous=EXTRA` rollback-journal
+durability contract (and `-wal`/`-shm` sidecar rejection plus the reader-lock
+poison test that depends on it). No WAL switch was made; remaining `job_submit`
+cost is the durable fsync.
 
-CLI `version`/`status` did not reach the `< 20 ms` target on this machine:
-medians were 27-39 ms and the best observed minimum was 22.8 ms across runs
-while cargo builds were active. A paired process-spawn floor check on the same
-machine measured a minimal Rust no-op binary at 44.68 ms median (35 ms min), a
-14 KB gcc hello binary at 50.63 ms (27.5 ms min), `cmd /c exit` at 71 ms and
-`comgu-v5-cli-foundation version` at 43.26 ms (33.9 ms min): process creation
-alone exceeds 20 ms here, so the CLI is already near the OS floor and a quiet
-reference runner is required to judge the target. No CLI code path was
-responsibly removable to close the gap.
+CLI `version`/`status` did not reach the `< 20 ms` target on this machine: the
+best reused medians were 25.2 ms and 29.0 ms with best observed minima of
+20.5 ms and 24.8 ms across runs while cargo builds were active. A paired
+process-spawn floor check on the same machine measured a minimal Rust no-op
+binary at 44.68 ms median (35 ms min), a 14 KB gcc hello binary at 50.63 ms
+(27.5 ms min), `cmd /c exit` at 71 ms and `comgu-v5-cli-foundation version` at
+43.26 ms (33.9 ms min): process creation alone exceeds 20 ms here, so the CLI is
+already near the OS floor and a quiet reference runner is required to judge the
+target. No CLI code path was responsibly removable to close the gap.
 
 ### What changed
 
@@ -173,32 +182,33 @@ responsibly removable to close the gap.
 ### Binary size and dependency weight
 
 - `comgu-v5-cli-foundation.exe` release binary: 2,070,814 bytes at baseline;
-  2,473,270 bytes on this head. The 402,456-byte (+19.4%) growth comes from
+  2,473,246 bytes on this head. The 402,432-byte (+19.4%) growth comes from
   other lanes' landed CLI work (Activity feed, TTY presentation, runtime owner
   and local-control changes), not from this lane: the bench crate is a separate
   `publish = false` binary that adds no third-party crates, and the workspace
   `[profile.release]` stays unchanged so the Linux Core link-only job's
   `readelf -sW` check for `configure_run`/`configure_home` symbols still passes.
   A stripped trial at the earlier head reached ~1.35 MB but was not adopted.
-- Workspace has 31 members (this lane adds `comgu-bench`); `native/Cargo.lock`
+- Workspace has 32 members (this lane adds `comgu-bench`); `native/Cargo.lock`
   gains only the `comgu-bench` package entry - no new third-party crates. The
   rusqlite `cache` feature was deliberately not enabled (it would add
   `hashlink`/`hashbrown`).
-- `cargo tree -p comgu-cli --locked --edges normal` resolves 9 workspace crates
+- `cargo tree -p comgu-cli --locked --edges normal` resolves 10 workspace crates
   (`comgu-cli`, `comgu-activity`, `comgu-jobs`, `comgu-local-control`,
   `comgu-profile`, `comgu-windows-owner-fs`, `comgu-runtime-owner`,
-  `comgu-core-mcp-envelope`, `comgu-mcp-discovery-cache`) and 26 third-party
-  crate names (27 resolved versions, two `windows-link` versions): `rusqlite`
-  and `libsqlite3-sys` (via `comgu-activity` -> `comgu-jobs`), `tokio`,
-  `serde`/`serde_json`, `windows-sys`, `zeroize`, `subtle` and their small
-  support crates. The bench crate adds only a `serde_json` edge.
+  `comgu-core-mcp-envelope`, `comgu-mcp-discovery-cache`,
+  `comgu-core-mcp-admission`) and 26 third-party crate names (27 resolved
+  versions, two `windows-link` versions): `rusqlite` and `libsqlite3-sys` (via
+  `comgu-activity` -> `comgu-jobs`), `tokio`, `serde`/`serde_json`,
+  `windows-sys`, `zeroize`, `subtle` and their small support crates. The bench
+  crate adds only a `serde_json` edge.
 - Release `.rlib` sizes on this head (`release/deps`, where several hashes are
   feature variants): `comgu-windows-owner-fs` 1.99 MB, `comgu-mcp-server`
   1.57-1.71 MB, `comgu-local-control` 0.40-1.17 MB, `comgu-files` 0.99 MB,
   `comgu-image` 0.87 MB, `comgu-runtime-owner` 0.85 MB, `comgu-jobs` 0.81 MB,
   `comgu-core-backend` 0.41-0.70 MB, `comgu-patch` 0.53 MB,
   `comgu-core-mcp-envelope` 0.11 MB, `comgu-mcp-discovery-cache` 0.07 MB,
-  `comgu-profile` 0.04 MB, `comgu-core-mcp-admission` 0.03 MB,
+  `comgu-profile` 0.04 MB, `comgu-core-mcp-admission` 0.04 MB,
   `comgu-activity` 0.02 MB.
 
 ### Remaining gaps
@@ -208,5 +218,6 @@ responsibly removable to close the gap.
 - Desktop tools `observe`/`computer` still use the `UnavailableDesktopBackend`
   seam in the MCP server even though the `comgu-cua-driver` crate has landed.
 - A clean, quiet reference machine is still needed to confirm the `< 2 ms` read
-  (64 KiB) and `< 20 ms` CLI targets outside build contention; on this machine
-  they are bounded by HDD and OS process creation respectively.
+  (64 KiB), `< 25 ms` find-content and `< 20 ms` CLI targets outside build
+  contention; on this machine they are bounded by HDD and OS process creation
+  respectively.
