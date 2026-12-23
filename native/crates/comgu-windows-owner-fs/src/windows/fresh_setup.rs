@@ -649,8 +649,7 @@ impl HeldWorkspaceDirectory {
 fn workspace_directory_identity(file: &File) -> Result<Identity, FirstRunRefusal> {
     refuse_observed_offline(file)?;
     let tag: FILE_ATTRIBUTE_TAG_INFO = queried(file)?;
-    if tag.FileAttributes
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_OPEN
+    if tag.FileAttributes & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_OPEN
         != 0
     {
         return Err(FirstRunRefusal::Unsafe);

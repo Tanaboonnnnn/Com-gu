@@ -205,7 +205,11 @@ impl HomeUi {
             {
                 self.verify_label.set(label);
             }
-            if self.preview.as_ref().is_some_and(|origin| origin.get().is_some()) {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|origin| origin.get().is_some())
+            {
                 let _ = workspace_ui::offer(window);
             }
             return Ok(());
@@ -265,7 +269,9 @@ impl HomeUi {
         }
         if let Some(origin) = self.preview.as_ref().and_then(|cell| cell.get()) {
             workspace_ui::deliver(window, origin, |permit| {
-                send_intent(OwnerIntent::Workspace(LocalWorkspaceIntent::Inspect(permit)))
+                send_intent(OwnerIntent::Workspace(LocalWorkspaceIntent::Inspect(
+                    permit,
+                )))
             });
         }
     }

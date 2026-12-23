@@ -295,7 +295,8 @@ impl ProfileLease {
     pub fn inspect_local_workspace(
         &self,
         permit: ApprovedWorkspaceInspection,
-    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal> {
+    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal>
+    {
         match &self._windows_guard {
             WindowsGuard::CommittedFresh { _guard } => _guard.inspect_local_workspace(permit),
             WindowsGuard::ExistingDefaults { _guard } => _guard.inspect_local_workspace(permit),

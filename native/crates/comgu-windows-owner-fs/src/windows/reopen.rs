@@ -15,7 +15,9 @@ pub use restart_state::{
     run_own_local_core_with_preview,
 };
 pub use restart_state::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};
-pub(super) use restart_state::{InstalledFreshOrigin, WorkspacePaintAuthority, WorkspaceReadBinding};
+pub(super) use restart_state::{
+    InstalledFreshOrigin, WorkspacePaintAuthority, WorkspaceReadBinding,
+};
 
 use super::{
     AdmittedInternalParent, DIRECTORY_NAME, HeldProductProfile, LOCK_NAME, RetainedProfileAnchor,

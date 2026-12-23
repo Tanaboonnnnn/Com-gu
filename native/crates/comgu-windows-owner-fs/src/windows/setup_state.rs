@@ -154,7 +154,10 @@ impl CommittedFreshLocalDefaults {
         &self,
         permit: crate::ApprovedWorkspaceInspection,
     ) -> Result<
-        (crate::HeldLocalWorkspaceQualification, crate::LocalWorkspacePreviewOffer),
+        (
+            crate::HeldLocalWorkspaceQualification,
+            crate::LocalWorkspacePreviewOffer,
+        ),
         FirstRunRefusal,
     > {
         super::workspace_preview::inspect(&self._fresh._guard, permit)

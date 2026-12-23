@@ -93,7 +93,8 @@ impl HeldExistingLocalDefaults {
     pub fn inspect_local_workspace(
         &self,
         permit: ApprovedWorkspaceInspection,
-    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal> {
+    ) -> Result<(HeldLocalWorkspaceQualification, LocalWorkspacePreviewOffer), FirstRunRefusal>
+    {
         crate::windows::workspace_preview::inspect(&self._guard, permit)
     }
 

@@ -23,8 +23,8 @@ use crate::{
             query_local_volume, same_subject,
         },
         setup_state::{CommittedFreshLocalDefaults, read_defaults_snapshot},
-        workspace_preview::{LocalWorkspacePreview, WorkspaceChoice, WorkspaceRole},
         widen,
+        workspace_preview::{LocalWorkspacePreview, WorkspaceChoice, WorkspaceRole},
     },
 };
 use std::{
@@ -965,7 +965,14 @@ impl LocalCoreHomeOffer {
         verify: impl FnOnce(ApprovedVerifyLocalCoreMcp) -> VerifyCoreMcpNotice,
         preview: impl FnMut(LocalWorkspaceIntent) -> LocalWorkspaceResult,
     ) -> LocalCoreHomeAttempt {
-        self.dispatch_local(stop, observe, save, Some(prepare), Some(verify), Some(preview))
+        self.dispatch_local(
+            stop,
+            observe,
+            save,
+            Some(prepare),
+            Some(verify),
+            Some(preview),
+        )
     }
 
     fn dispatch_local(
@@ -1388,7 +1395,11 @@ impl LocalCoreWindow {
         }
         let title = widen(b"ComGu 5 Native Core - Local settings\0");
         let (size_x, size_y, extra_style) = if with_preview {
-            (720, 460, windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN)
+            (
+                720,
+                460,
+                windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN,
+            )
         } else {
             (420, if with_home { 254 } else { 155 }, 0)
         };
