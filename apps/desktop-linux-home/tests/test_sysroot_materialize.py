@@ -71,11 +71,17 @@ class PureChecks(unittest.TestCase):
                 materialize.parse_control(bad)
 
     def test_member_names_are_relative_canonical_and_bounded(self):
-        self.assertEqual(materialize.raw_member_name("./usr/lib/x", False), "usr/lib/x")
+        self.assertEqual(
+            materialize.raw_member_name("./usr/lib/x86_64-linux-gnu/libx.so", False),
+            "usr/lib/x86_64-linux-gnu/libx.so",
+        )
         self.assertEqual(materialize.raw_member_name("./usr/", True), "usr")
         self.assertIsNone(materialize.raw_member_name(".", True))
-        for bad, directory in (("/usr/lib/x", False), ("../x", False), ("././x", False),
-                               ("usr//x", False), ("", False), ("usr/../x", False)):
+        self.assertIsNone(materialize.raw_member_name("./usr/share/doc/foo", False))
+        self.assertIsNone(materialize.raw_member_name("usr//x", False))
+        self.assertIsNone(materialize.raw_member_name("../x", False))
+        self.assertIsNone(materialize.raw_member_name("usr/../x", False))
+        for bad, directory in (("/usr/lib/x", False), ("././x", False), ("", False)):
             with self.assertRaises(materialize.Refused):
                 materialize.raw_member_name(bad, directory)
 

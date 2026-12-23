@@ -1688,8 +1688,8 @@ jobs:
           ee893bee77ddc7eb3f985bd53f2cdd4cb2f886f52c7b5ac6d1dce179b689e7c1  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
           c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd  apps/desktop-linux-home/sysroot_layout.py
           2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
-          da470e51bf20fd6ff5ca092935935aca27413adc32ce6b6b9778d40c5e080863  apps/desktop-linux-home/sysroot_materialize.py
-          0b069cf18e0f0b405de2d14be48cb1b459d319183431a4535c57b47ae7ecc9d5  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          2adf3245cf169e9fdc88ddfdc8781d1a16d798c4dc27da1b2d93ce4cfee23f98  apps/desktop-linux-home/sysroot_materialize.py
+          93ed25a11e5ce923cc947d4c7f8a676bb602379e9b327f70c004905332125ef4  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           a473dccff67b82f74b5598741be15a42c3d8ebbac118737c747203551eaff704  scripts/rewrite/linux-roles/qualify.py
           0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
           CLOSURE_REVIEWED_SOURCE
@@ -1730,8 +1730,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
           /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
-          da470e51bf20fd6ff5ca092935935aca27413adc32ce6b6b9778d40c5e080863  apps/desktop-linux-home/sysroot_materialize.py
-          0b069cf18e0f0b405de2d14be48cb1b459d319183431a4535c57b47ae7ecc9d5  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          2adf3245cf169e9fdc88ddfdc8781d1a16d798c4dc27da1b2d93ce4cfee23f98  apps/desktop-linux-home/sysroot_materialize.py
+          93ed25a11e5ce923cc947d4c7f8a676bb602379e9b327f70c004905332125ef4  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           a473dccff67b82f74b5598741be15a42c3d8ebbac118737c747203551eaff704  scripts/rewrite/linux-roles/qualify.py
           0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
           d9d53dee574b3999b018b90b7301eab6468b1297c711b10b03c71ca4277eed32  apps/desktop-linux-v5/Cargo.toml

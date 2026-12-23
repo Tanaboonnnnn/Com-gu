@@ -202,6 +202,13 @@ class Stream:
 
 
 def raw_member_name(raw, directory):
+    try:
+        return layout.member_name(raw, directory)
+    except layout.Refused as error:
+        raise Refused(str(error)) from None
+
+
+def control_member_name(raw, directory):
     if directory and raw in (".", "./"):
         return None
     need(bool(raw) and not raw.startswith("/"), "TAR_MEMBER_NAME")
@@ -209,8 +216,6 @@ def raw_member_name(raw, directory):
     if directory:
         name = name.removesuffix("/")
     need(name and not name.startswith(("/", "./")) and len(name) <= 512, "TAR_MEMBER_NAME")
-    parts = name.split("/")
-    need(len(parts) <= 24 and all(layout.safe_part(part) for part in parts), "TAR_MEMBER_NAME")
     return name
 
 
@@ -298,7 +303,10 @@ def parse_control(raw):
 
 
 def materialized_target(sysroot, dst, raw_target):
-    absolute, parts = layout.link_parts(raw_target)
+    try:
+        absolute, parts = layout.link_parts(raw_target)
+    except layout.Refused as error:
+        raise Refused(str(error)) from None
     if not absolute:
         return raw_target
     stack = []
@@ -447,7 +455,7 @@ def read_control(archive_file, scratch):
         found = {}
 
         def on_member(kind, name, link, mode, member_size, stream):
-            clean = raw_member_name(name, kind == tarfile.DIRTYPE)
+            clean = control_member_name(name, kind == tarfile.DIRTYPE)
             if clean is None:
                 stream.skip(member_size)
                 return
@@ -512,31 +520,28 @@ def materialize_archive(entry, archive_file, sysroot, admindir, scratch):
             resolved = layout.candidate_location(clean, layout._BASE_ALIASES)
             dst = sysroot / resolved
             if kind == tarfile.DIRTYPE:
-                if layout.projected(clean):
-                    counts["dirs"] += make_dir(sysroot, dst)
+                counts["dirs"] += make_dir(sysroot, dst)
                 return
             if kind in layout._DATA_TYPES:
-                if layout.projected(clean):
-                    write_member(sysroot, dst, stream, member_size, mode)
-                    counts["files"] += 1
-                    counts["bytes"] += member_size
-                else:
-                    stream.skip(member_size)
+                write_member(sysroot, dst, stream, member_size, mode)
+                counts["files"] += 1
+                counts["bytes"] += member_size
                 list_lines.append(str(dst))
             elif kind == tarfile.SYMTYPE:
-                if layout.projected(clean):
-                    make_symlink(sysroot, dst, link)
-                    counts["links"] += 1
+                make_symlink(sysroot, dst, link)
+                counts["links"] += 1
                 list_lines.append(str(dst))
             elif kind == tarfile.LNKTYPE:
-                if layout.projected(clean):
+                try:
                     target = layout.hard_member(link)
-                    make_hardlink(
-                        sysroot,
-                        dst,
-                        sysroot / layout.candidate_location(target, layout._BASE_ALIASES),
-                    )
-                    counts["links"] += 1
+                except layout.Refused as error:
+                    raise Refused(str(error)) from None
+                make_hardlink(
+                    sysroot,
+                    dst,
+                    sysroot / layout.candidate_location(target, layout._BASE_ALIASES),
+                )
+                counts["links"] += 1
                 list_lines.append(str(dst))
 
         tar_members(Stream(raw, MAX_TAR), MAX_PER_PACKAGE_HEADERS, on_member)
