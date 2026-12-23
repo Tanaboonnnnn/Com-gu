@@ -1770,6 +1770,27 @@ class ComInitProbe {
     if ($coreHwnd -eq [IntPtr]::Zero) {
         $early = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
         if ($early -ge 0) { $script:Facts.core_early_exit = $early }
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        try {
+            $cp = Get-Process -Id $script:CorePid -ErrorAction SilentlyContinue
+            if ($null -ne $cp) {
+                $cpStates = @()
+                foreach ($t in $cp.Threads) {
+                    $state = [string]$t.ThreadState
+                    $reason = ''
+                    if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                    $cpStates += ($state + ':' + $reason)
+                }
+                $script:Facts.core_threads = (Get-SafeText ($cpStates -join ',') $script:Password)
+                $script:Facts.core_waitchain = (Get-SafeText ([ComGu5ProofNative]::WaitChainSummary($script:CorePid)) $script:Password)
+                $cpNames = @($cp.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
+                $cpModText = ($cpNames -join ',')
+                if ($cpModText.Length -gt 260) { $cpModText = $cpModText.Substring(0, 260) }
+                $script:Facts.core_modules = $cpModText
+                $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+                $script:Facts.core_desktop = [ComGu5ProofNative]::GetProcessDesktopName($script:CorePid)
+            }
+        } catch { }
         Set-Outcome 'FAIL' 'core_window_missing' 1
         return
     }
