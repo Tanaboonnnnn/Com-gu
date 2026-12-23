@@ -107,8 +107,8 @@ function Assert-LockedInputs {
     param([string]$Lock, [string]$Manifest)
     $lockItem = Get-RegularFile $Lock
     $xmlItem = Get-RegularFile $Manifest
-    if ($lockItem.Length -ne 24733 -or
-        (Get-Sha256 $Lock) -cne '87859ce61d24de1f65658804c39114e43e860f90b1b4e3e3223fa82facc13ac1' -or
+    if ($lockItem.Length -ne 27804 -or
+        (Get-Sha256 $Lock) -cne 'c95c58138caa9f2545e9487799f331f63a84f34bc6987c43258631f185561aae' -or
         $xmlItem.Length -ne 481 -or
         (Get-Sha256 $Manifest) -cne '3b7ff420cfb1585aebb2a8064c79ac61c0f03103a0a0e0e8247f3494f6d6b74c') {
         throw 'NOT_RUN: reviewed Core lock or manifest differs.'
