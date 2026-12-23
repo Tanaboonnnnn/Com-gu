@@ -28,21 +28,38 @@ fn plain_path(path: PathBuf) -> PathBuf {
 }
 
 fn fixture_path() -> PathBuf {
-    let mut path = plain_path(std::env::current_exe().expect("test executable path"));
-    path.pop();
-    if path.file_name().and_then(|name| name.to_str()) == Some("deps") {
-        path.pop();
+    let exe = plain_path(std::env::current_exe().expect("test executable path"));
+    let name = format!("comgu-terminal-fixture{}", std::env::consts::EXE_SUFFIX);
+    let mut candidates = Vec::new();
+    if let Some(parent) = exe.parent() {
+        candidates.push(parent.join(&name));
     }
-    path.push(format!(
-        "comgu-terminal-fixture{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        path.is_file(),
-        "fixture binary missing at {}",
-        path.display()
+    for ancestor in exe.ancestors() {
+        let Some(directory) = ancestor.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if directory != "debug" && directory != "release" {
+            continue;
+        }
+        candidates.push(ancestor.join(&name));
+        let build = ancestor.join("build").join("comgu-terminal");
+        if let Ok(entries) = fs::read_dir(&build) {
+            for entry in entries.flatten() {
+                candidates.push(entry.path().join("out").join(&name));
+            }
+        }
+        break;
+    }
+    if let Some(path) = candidates.iter().find(|path| path.is_file()) {
+        return path.clone();
+    }
+    panic!(
+        "fixture binary missing; looked in {:?}",
+        candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
     );
-    path
 }
 
 fn scratch_dir(name: &str) -> PathBuf {
