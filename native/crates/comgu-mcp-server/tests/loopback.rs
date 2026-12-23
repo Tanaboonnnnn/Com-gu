@@ -1318,6 +1318,58 @@ fn tools_call_argument_validation_and_structured_results() {
 }
 
 #[test]
+fn keep_alive_connection_serves_multiple_and_pipelined_requests() {
+    use std::io::{Read, Write};
+    let server = TestServer::start(read_ep());
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let body = list_body(false).to_string();
+    let keep_alive = format!(
+        "POST {core} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(keep_alive.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let first = read_one_response(&mut stream);
+    assert_eq!(first.status, 200);
+    assert_eq!(first.header("connection"), Some("keep-alive"));
+    assert_eq!(tool_names(&first), ["read", "view_image", "find"]);
+
+    // Two pipelined requests on the same connection are answered in order.
+    let mut pipelined = keep_alive.clone();
+    pipelined.push_str(&keep_alive);
+    stream.write_all(pipelined.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let second = read_one_response(&mut stream);
+    let third = read_one_response(&mut stream);
+    assert_eq!(second.status, 200);
+    assert_eq!(third.status, 200);
+    assert_eq!(second.header("connection"), Some("keep-alive"));
+    assert_eq!(third.header("connection"), Some("keep-alive"));
+    assert_eq!(tool_names(&second), ["read", "view_image", "find"]);
+    assert_eq!(tool_names(&third), ["read", "view_image", "find"]);
+
+    // A request without keep-alive still closes the connection.
+    let close = format!(
+        "POST {core} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(close.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let last = read_one_response(&mut stream);
+    assert_eq!(last.status, 200);
+    assert_eq!(last.header("connection"), Some("close"));
+    let mut rest = Vec::new();
+    let _ = stream.read_to_end(&mut rest);
+    assert!(rest.is_empty());
+}
+
+#[test]
 fn server_stops_and_releases_the_port() {
     let server = TestServer::start(read_ep());
     let port = server.port();

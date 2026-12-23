@@ -214,12 +214,6 @@ impl JobStore {
                 }
                 return Err(JobError::Conflict);
             }
-            let count: i64 = tx
-                .query_row("SELECT COUNT(*) FROM main.jobs", [], |row| row.get(0))
-                .map_err(|_| JobError::WrongFormat)?;
-            if count < 0 || count as usize >= MAX_JOBS {
-                return Err(JobError::CapacityExceeded);
-            }
             let seq: i64 = tx
                 .query_row(
                     "SELECT value FROM main.job_meta WHERE key = 'next_seq'",
@@ -227,7 +221,7 @@ impl JobStore {
                     |row| row.get(0),
                 )
                 .map_err(|_| JobError::WrongFormat)?;
-            if !(1..i64::MAX).contains(&seq) {
+            if !(1..=MAX_JOBS as i64).contains(&seq) {
                 return Err(JobError::CapacityExceeded);
             }
             let id = format!("job-{seq}");

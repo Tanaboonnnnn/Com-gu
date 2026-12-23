@@ -101,7 +101,19 @@ pub async fn read_head<R: AsyncRead + Unpin>(
     stream: &mut R,
     limit: usize,
 ) -> Result<(Vec<u8>, Vec<u8>), HeadError> {
-    let mut buffer = Vec::with_capacity(1024);
+    read_head_with(stream, Vec::new(), limit).await
+}
+
+/// Same as [`read_head`], starting from bytes already buffered from a
+/// previous keep-alive request.
+pub async fn read_head_with<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    mut buffer: Vec<u8>,
+    limit: usize,
+) -> Result<(Vec<u8>, Vec<u8>), HeadError> {
+    if buffer.capacity() < 1024 {
+        buffer.reserve(1024);
+    }
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(position) = find_head_end(&buffer) {
@@ -144,6 +156,19 @@ pub async fn read_body<R: AsyncRead + Unpin>(
     headers: &Headers,
     limit: usize,
 ) -> Result<Vec<u8>, BodyError> {
+    read_body_with_leftover(stream, leftover, headers, limit)
+        .await
+        .map(|(body, _)| body)
+}
+
+/// Reads one bounded request body and returns any bytes already buffered past
+/// it, so a keep-alive connection can start the next request from them.
+pub async fn read_body_with_leftover<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    leftover: Vec<u8>,
+    headers: &Headers,
+    limit: usize,
+) -> Result<(Vec<u8>, Vec<u8>), BodyError> {
     let content_length = headers.get("content-length");
     let transfer_encoding = headers.get("transfer-encoding");
     if content_length.is_some() && transfer_encoding.is_some() {
@@ -160,6 +185,11 @@ pub async fn read_body<R: AsyncRead + Unpin>(
         let mut body = Vec::with_capacity(length.min(64 * 1024));
         let take = leftover.len().min(length);
         body.extend_from_slice(&leftover[..take]);
+        let remaining_leftover = if leftover.len() > take {
+            leftover[take..].to_vec()
+        } else {
+            Vec::new()
+        };
         let mut remaining = length - take;
         let mut chunk = [0u8; 8192];
         while remaining > 0 {
@@ -174,7 +204,7 @@ pub async fn read_body<R: AsyncRead + Unpin>(
             body.extend_from_slice(&chunk[..read]);
             remaining -= read;
         }
-        return Ok(body);
+        return Ok((body, remaining_leftover));
     }
     if let Some(encoding) = transfer_encoding {
         if !encoding.eq_ignore_ascii_case("chunked") {
@@ -182,7 +212,7 @@ pub async fn read_body<R: AsyncRead + Unpin>(
         }
         return read_chunked(stream, leftover, limit).await;
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), leftover))
 }
 
 struct Buffered<'a, R> {
@@ -287,7 +317,7 @@ async fn read_chunked<R: AsyncRead + Unpin>(
     stream: &mut R,
     leftover: Vec<u8>,
     limit: usize,
-) -> Result<Vec<u8>, BodyError> {
+) -> Result<(Vec<u8>, Vec<u8>), BodyError> {
     let mut reader = Buffered::new(stream, leftover);
     let mut body = Vec::new();
     loop {
@@ -305,7 +335,8 @@ async fn read_chunked<R: AsyncRead + Unpin>(
             loop {
                 let trailer = reader.read_line(CHUNK_LINE_LIMIT).await?;
                 if trailer.is_empty() {
-                    return Ok(body);
+                    let remaining = reader.available().to_vec();
+                    return Ok((body, remaining));
                 }
                 trailer_bytes += trailer.len() + 2;
                 if trailer_bytes > TRAILER_LIMIT {
@@ -330,17 +361,23 @@ pub struct Response {
     pub extra_headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
     pub drain: bool,
+    pub keep_alive: bool,
 }
 
 impl Response {
     pub fn json(status: u16, value: &serde_json::Value) -> Self {
         let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+        Self::json_bytes(status, body)
+    }
+
+    pub fn json_bytes(status: u16, body: Vec<u8>) -> Self {
         Self {
             status,
             content_type: Some("application/json"),
             extra_headers: Vec::new(),
             body,
             drain: false,
+            keep_alive: false,
         }
     }
 
@@ -350,13 +387,25 @@ impl Response {
 
     pub fn sse(status: u16, value: &serde_json::Value) -> Self {
         let json = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
-        let body = format!("event: message\ndata: {json}\n\n").into_bytes();
+        Self::sse_bytes(status, json.as_bytes())
+    }
+
+    pub fn sse_bytes(status: u16, json: &[u8]) -> Self {
+        let mut body = Vec::with_capacity(json.len() + 32);
+        body.extend_from_slice(b"event: message\ndata: ");
+        body.extend_from_slice(json);
+        body.extend_from_slice(b"\n\n");
+        Self::sse_framed(status, body)
+    }
+
+    pub fn sse_framed(status: u16, body: Vec<u8>) -> Self {
         Self {
             status,
             content_type: Some("text/event-stream"),
             extra_headers: Vec::new(),
             body,
             drain: false,
+            keep_alive: false,
         }
     }
 
@@ -367,6 +416,7 @@ impl Response {
             extra_headers: Vec::new(),
             body: Vec::new(),
             drain: false,
+            keep_alive: false,
         }
     }
 
@@ -379,28 +429,50 @@ impl Response {
         self.drain = true;
         self
     }
+
+    pub fn keep_alive(mut self) -> Self {
+        self.keep_alive = true;
+        self
+    }
 }
 
 pub async fn write_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: &Response,
 ) -> io::Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\n",
-        response.status,
-        reason_phrase(response.status)
-    );
+    let mut head = String::with_capacity(128);
+    head.push_str("HTTP/1.1 ");
+    head.push_str(&response.status.to_string());
+    head.push(' ');
+    head.push_str(reason_phrase(response.status));
+    head.push_str("\r\n");
     if let Some(content_type) = response.content_type {
-        head.push_str(&format!("Content-Type: {content_type}\r\n"));
+        head.push_str("Content-Type: ");
+        head.push_str(content_type);
+        head.push_str("\r\n");
     }
-    head.push_str(&format!("Content-Length: {}\r\n", response.body.len()));
-    head.push_str("Connection: close\r\n");
+    head.push_str("Content-Length: ");
+    head.push_str(&response.body.len().to_string());
+    head.push_str("\r\n");
+    head.push_str(if response.keep_alive {
+        "Connection: keep-alive\r\n"
+    } else {
+        "Connection: close\r\n"
+    });
     for (name, value) in &response.extra_headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).await?;
-    if !response.body.is_empty() {
+    if response.body.len() <= 16 * 1024 {
+        let mut buffer = Vec::with_capacity(head.len() + response.body.len());
+        buffer.extend_from_slice(head.as_bytes());
+        buffer.extend_from_slice(&response.body);
+        stream.write_all(&buffer).await?;
+    } else {
+        stream.write_all(head.as_bytes()).await?;
         stream.write_all(&response.body).await?;
     }
     stream.flush().await

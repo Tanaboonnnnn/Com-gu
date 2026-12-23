@@ -393,23 +393,35 @@ fn join_segments(root: &Path, segments: &[String]) -> PathBuf {
 }
 
 pub(crate) fn is_contained(parent: &Path, child: &Path) -> bool {
-    let parent_components: Vec<Component<'_>> = parent.components().collect();
-    let child_components: Vec<Component<'_>> = child.components().collect();
-    child_components.len() >= parent_components.len()
-        && parent_components
-            .iter()
-            .zip(child_components.iter())
-            .all(|(left, right)| component_eq(left, right))
+    let mut parent_components = parent.components();
+    let mut child_components = child.components();
+    loop {
+        match (parent_components.next(), child_components.next()) {
+            (Some(left), Some(right)) => {
+                if !component_eq(&left, &right) {
+                    return false;
+                }
+            }
+            (Some(_), None) => return false,
+            (None, _) => return true,
+        }
+    }
 }
 
 pub(crate) fn path_eq(left: &Path, right: &Path) -> bool {
-    let left_components: Vec<Component<'_>> = left.components().collect();
-    let right_components: Vec<Component<'_>> = right.components().collect();
-    left_components.len() == right_components.len()
-        && left_components
-            .iter()
-            .zip(right_components.iter())
-            .all(|(a, b)| component_eq(a, b))
+    let mut left_components = left.components();
+    let mut right_components = right.components();
+    loop {
+        match (left_components.next(), right_components.next()) {
+            (Some(a), Some(b)) => {
+                if !component_eq(&a, &b) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn component_eq(left: &Component<'_>, right: &Component<'_>) -> bool {

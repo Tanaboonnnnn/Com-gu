@@ -116,71 +116,80 @@ fn unified_exec_output_schema() -> Value {
     })
 }
 
-fn apply_patch_descriptor() -> Value {
-    json!({
-        "name": "apply_patch",
-        "description": format!("{APPLY_PATCH_DESCRIPTION}{APPLY_PATCH_LARK_GRAMMAR}"),
-        "inputSchema": {
-            "type": "object",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "properties": {
-                "patch": { "type": "string", "description": APPLY_PATCH_ARGUMENT_DESCRIPTION }
-            },
-            "required": ["patch"],
-            "additionalProperties": false
-        }
-    })
-}
-
-fn exec_command_descriptor() -> Value {
-    json!({
-        "name": "exec_command",
-        "description": exec_command_description(),
-        "inputSchema": {
-            "type": "object",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "properties": {
-                "cmd": { "type": "string", "description": EXEC_COMMAND_CMD_DESCRIPTION },
-                "cmds": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "minItems": 1,
-                    "maxItems": 20,
-                    "description": EXEC_COMMAND_CMDS_DESCRIPTION
+fn apply_patch_descriptor() -> &'static Value {
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        json!({
+            "name": "apply_patch",
+            "description": format!("{APPLY_PATCH_DESCRIPTION}{APPLY_PATCH_LARK_GRAMMAR}"),
+            "inputSchema": {
+                "type": "object",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "properties": {
+                    "patch": { "type": "string", "description": APPLY_PATCH_ARGUMENT_DESCRIPTION }
                 },
-                "workdir": { "type": "string", "description": EXEC_COMMAND_WORKDIR_DESCRIPTION },
-                "tty": { "type": "boolean", "description": EXEC_COMMAND_TTY_DESCRIPTION },
-                "yield_time_ms": { "type": "number", "description": EXEC_COMMAND_YIELD_TIME_DESCRIPTION },
-                "max_output_tokens": { "type": "number", "description": MAX_OUTPUT_TOKENS_DESCRIPTION },
-                "shell": { "type": "string", "description": EXEC_COMMAND_SHELL_DESCRIPTION },
-                "login": { "type": "boolean", "description": exec_command_login_description() }
-            },
-            "additionalProperties": false
-        },
-        "outputSchema": unified_exec_output_schema()
+                "required": ["patch"],
+                "additionalProperties": false
+            }
+        })
     })
 }
 
-fn write_stdin_descriptor() -> Value {
-    json!({
-        "name": "write_stdin",
-        "description": WRITE_STDIN_DESCRIPTION,
-        "inputSchema": {
-            "type": "object",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "properties": {
-                "session_id": { "type": "number", "description": WRITE_STDIN_SESSION_ID_DESCRIPTION },
-                "mode": { "type": "string", "const": "status", "description": "Omit except for status." },
-                "status_handle": { "type": "string", "format": "uuid", "description": "Required in status mode." },
-                "terminal_handle": { "type": "string", "format": "uuid", "description": "Private; echo for stdin/poll." },
-                "chars": { "type": "string", "description": WRITE_STDIN_CHARS_DESCRIPTION },
-                "yield_time_ms": { "type": "number", "description": WRITE_STDIN_YIELD_TIME_DESCRIPTION },
-                "max_output_tokens": { "type": "number", "description": MAX_OUTPUT_TOKENS_DESCRIPTION }
+fn exec_command_descriptor() -> &'static Value {
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        json!({
+            "name": "exec_command",
+            "description": exec_command_description(),
+            "inputSchema": {
+                "type": "object",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "properties": {
+                    "cmd": { "type": "string", "description": EXEC_COMMAND_CMD_DESCRIPTION },
+                    "cmds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "description": EXEC_COMMAND_CMDS_DESCRIPTION
+                    },
+                    "workdir": { "type": "string", "description": EXEC_COMMAND_WORKDIR_DESCRIPTION },
+                    "tty": { "type": "boolean", "description": EXEC_COMMAND_TTY_DESCRIPTION },
+                    "yield_time_ms": { "type": "number", "description": EXEC_COMMAND_YIELD_TIME_DESCRIPTION },
+                    "max_output_tokens": { "type": "number", "description": MAX_OUTPUT_TOKENS_DESCRIPTION },
+                    "shell": { "type": "string", "description": EXEC_COMMAND_SHELL_DESCRIPTION },
+                    "login": { "type": "boolean", "description": exec_command_login_description() }
+                },
+                "additionalProperties": false
             },
-            "required": ["session_id"],
-            "additionalProperties": false
-        },
-        "outputSchema": unified_exec_output_schema()
+            "outputSchema": unified_exec_output_schema()
+        })
+    })
+}
+
+fn write_stdin_descriptor() -> &'static Value {
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        json!({
+            "name": "write_stdin",
+            "description": WRITE_STDIN_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "properties": {
+                    "session_id": { "type": "number", "description": WRITE_STDIN_SESSION_ID_DESCRIPTION },
+                    "mode": { "type": "string", "const": "status", "description": "Omit except for status." },
+                    "status_handle": { "type": "string", "format": "uuid", "description": "Required in status mode." },
+                    "terminal_handle": { "type": "string", "format": "uuid", "description": "Private; echo for stdin/poll." },
+                    "chars": { "type": "string", "description": WRITE_STDIN_CHARS_DESCRIPTION },
+                    "yield_time_ms": { "type": "number", "description": WRITE_STDIN_YIELD_TIME_DESCRIPTION },
+                    "max_output_tokens": { "type": "number", "description": MAX_OUTPUT_TOKENS_DESCRIPTION }
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            },
+            "outputSchema": unified_exec_output_schema()
+        })
     })
 }
 
@@ -531,9 +540,9 @@ pub fn descriptor(tool: CoreTool) -> Value {
         CoreTool::Read => pinned()["read"].clone(),
         CoreTool::ViewImage => pinned()["view_image"].clone(),
         CoreTool::Find => pinned()["find"].clone(),
-        CoreTool::ApplyPatch => apply_patch_descriptor(),
-        CoreTool::ExecCommand => exec_command_descriptor(),
-        CoreTool::WriteStdin => write_stdin_descriptor(),
+        CoreTool::ApplyPatch => apply_patch_descriptor().clone(),
+        CoreTool::ExecCommand => exec_command_descriptor().clone(),
+        CoreTool::WriteStdin => write_stdin_descriptor().clone(),
     }
 }
 

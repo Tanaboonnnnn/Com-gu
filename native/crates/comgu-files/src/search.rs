@@ -5,10 +5,14 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::authority::RootAuthority;
-use crate::engine::{DEFAULT_EXCLUDES, EntryKind, FileEngine, is_excluded_folder_name};
+use crate::engine::{
+    DEFAULT_EXCLUDES, EntryKind, FileEngine, is_excluded_lower, lowercase_patterns,
+};
 use crate::error::{ErrorKind, FileError};
 use crate::path::{live_root, map_io_error, resolve};
 
@@ -151,6 +155,12 @@ impl<A: RootAuthority> FileEngine<A> {
                 .map(|pattern| (*pattern).to_owned())
                 .collect(),
         };
+        let exclude_lower = lowercase_patterns(&exclude);
+        let query_lower = if request.case_sensitive {
+            String::new()
+        } else {
+            query.to_lowercase()
+        };
         let max_results = request
             .max_results
             .unwrap_or(DEFAULT_RESULTS)
@@ -206,6 +216,7 @@ impl<A: RootAuthority> FileEngine<A> {
 
         let mut used_roots: Vec<String> = Vec::new();
         let mut hits: Vec<SearchHit> = Vec::new();
+        let mut content_files: Vec<(PathBuf, String)> = Vec::new();
         let mut files_scanned = 0usize;
         let mut stopped: Option<SearchStop> = None;
 
@@ -227,7 +238,7 @@ impl<A: RootAuthority> FileEngine<A> {
             match request.mode {
                 SearchMode::Name => {
                     files_scanned = 1;
-                    if name_matches(basename, query, request.case_sensitive) {
+                    if name_matches(basename, query, &query_lower, request.case_sensitive) {
                         hits.push(SearchHit {
                             path: virtual_path,
                             line: None,
@@ -245,6 +256,7 @@ impl<A: RootAuthority> FileEngine<A> {
                         let found = scan_content_file(
                             &physical,
                             query,
+                            &query_lower,
                             request.case_sensitive,
                             max_results,
                         )?;
@@ -264,6 +276,7 @@ impl<A: RootAuthority> FileEngine<A> {
             }
         } else {
             let mut directories_scanned = 0usize;
+            let mut clock_ticks = 0usize;
             for scope in &scopes {
                 if stopped.is_some() {
                     break;
@@ -320,9 +333,13 @@ impl<A: RootAuthority> FileEngine<A> {
                         if stopped.is_some() {
                             break;
                         }
-                        if Instant::now() > deadline {
-                            stopped = Some(SearchStop::Time);
-                            break;
+                        clock_ticks += 1;
+                        if clock_ticks >= 256 {
+                            clock_ticks = 0;
+                            if Instant::now() > deadline {
+                                stopped = Some(SearchStop::Time);
+                                break;
+                            }
                         }
                         let child_rel = if rel_dir.is_empty() {
                             name.clone()
@@ -331,7 +348,7 @@ impl<A: RootAuthority> FileEngine<A> {
                         };
                         let child_virtual = format!("{virtual_dir}/{name}");
                         if kind == EntryKind::Directory {
-                            if !is_excluded_folder_name(&name, &exclude) {
+                            if !is_excluded_lower(&name.to_lowercase(), &exclude_lower) {
                                 queue.push_back((dir.join(&name), child_virtual, child_rel));
                             }
                             continue;
@@ -351,7 +368,7 @@ impl<A: RootAuthority> FileEngine<A> {
                         }
                         match request.mode {
                             SearchMode::Name => {
-                                if name_matches(&name, query, request.case_sensitive) {
+                                if name_matches(&name, query, &query_lower, request.case_sensitive) {
                                     hits.push(SearchHit {
                                         path: child_virtual,
                                         line: None,
@@ -364,37 +381,25 @@ impl<A: RootAuthority> FileEngine<A> {
                                 }
                             }
                             SearchMode::Content => {
-                                let physical = dir.join(&name);
-                                let Ok(meta) = fs::metadata(&physical) else {
-                                    continue;
-                                };
-                                if meta.len() == 0 || meta.len() > MAX_CONTENT_FILE_BYTES as u64 {
-                                    continue;
-                                }
-                                let Ok(found) = scan_content_file(
-                                    &physical,
-                                    query,
-                                    request.case_sensitive,
-                                    max_results - hits.len(),
-                                ) else {
-                                    continue;
-                                };
-                                for (line, text) in found {
-                                    hits.push(SearchHit {
-                                        path: child_virtual.clone(),
-                                        line: Some(line),
-                                        text: Some(text),
-                                    });
-                                    if hits.len() >= max_results {
-                                        stopped = Some(SearchStop::Limit);
-                                        break;
-                                    }
-                                }
+                                content_files.push((dir.join(&name), child_virtual));
                             }
                         }
                     }
                 }
             }
+        }
+
+        if request.mode == SearchMode::Content && !content_files.is_empty() && stopped.is_none() {
+            let (found, content_stop) = scan_content_files(
+                &content_files,
+                query,
+                &query_lower,
+                request.case_sensitive,
+                max_results,
+                deadline,
+            );
+            hits.extend(found);
+            stopped = content_stop;
         }
 
         self.recheck_roots(&snapshot, &used_roots)?;
@@ -408,21 +413,157 @@ impl<A: RootAuthority> FileEngine<A> {
     }
 }
 
+fn scan_content_files(
+    files: &[(PathBuf, String)],
+    query: &str,
+    query_lower: &str,
+    case_sensitive: bool,
+    max_results: usize,
+    deadline: Instant,
+) -> (Vec<SearchHit>, Option<SearchStop>) {
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, 4)
+        .min(files.len());
+    if workers <= 1 || files.len() < 8 {
+        let mut hits = Vec::new();
+        let mut stopped = None;
+        for (physical, virtual_path) in files {
+            if Instant::now() > deadline {
+                stopped = Some(SearchStop::Time);
+                break;
+            }
+            let Ok(found) = scan_content_file(
+                physical,
+                query,
+                query_lower,
+                case_sensitive,
+                max_results - hits.len(),
+            ) else {
+                continue;
+            };
+            for (line, text) in found {
+                hits.push(SearchHit {
+                    path: virtual_path.clone(),
+                    line: Some(line),
+                    text: Some(text),
+                });
+                if hits.len() >= max_results {
+                    stopped = Some(SearchStop::Limit);
+                    break;
+                }
+            }
+            if stopped.is_some() {
+                break;
+            }
+        }
+        return (hits, stopped);
+    }
+    let slots: Vec<Mutex<Option<Vec<(usize, String)>>>> =
+        (0..files.len()).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+    let hit_count = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= files.len() {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    timed_out.store(true, Ordering::Relaxed);
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let (physical, _) = &files[index];
+                let Ok(found) = scan_content_file(
+                    physical,
+                    query,
+                    query_lower,
+                    case_sensitive,
+                    max_results,
+                ) else {
+                    continue;
+                };
+                if !found.is_empty() {
+                    let total = hit_count.fetch_add(found.len(), Ordering::Relaxed) + found.len();
+                    if total >= max_results {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    *slots[index]
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found);
+                }
+            });
+        }
+    });
+    let mut hits = Vec::new();
+    let mut stopped = None;
+    for (index, (_, virtual_path)) in files.iter().enumerate() {
+        let found = slots[index]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some(found) = found else {
+            continue;
+        };
+        for (line, text) in found {
+            hits.push(SearchHit {
+                path: virtual_path.clone(),
+                line: Some(line),
+                text: Some(text),
+            });
+            if hits.len() >= max_results {
+                stopped = Some(SearchStop::Limit);
+                break;
+            }
+        }
+        if stopped.is_some() {
+            break;
+        }
+    }
+    if stopped.is_none() && timed_out.load(Ordering::Relaxed) {
+        stopped = Some(SearchStop::Time);
+    }
+    (hits, stopped)
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn name_matches(name: &str, query: &str, case_sensitive: bool) -> bool {
+fn name_matches(name: &str, query: &str, query_lower: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
-        name.contains(query)
-    } else {
-        name.to_lowercase().contains(&query.to_lowercase())
+        return name.contains(query);
     }
+    if name.is_ascii() && query.is_ascii() {
+        return contains_ignore_ascii_case(name.as_bytes(), query.as_bytes());
+    }
+    name.to_lowercase().contains(query_lower)
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn scan_content_file(
     path: &Path,
     query: &str,
+    query_lower: &str,
     case_sensitive: bool,
     limit: usize,
 ) -> Result<Vec<(usize, String)>, FileError> {
@@ -430,7 +571,13 @@ fn scan_content_file(
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
-    let mut bytes = Vec::new();
+    let meta = file
+        .metadata()
+        .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
+    if meta.len() == 0 || meta.len() > MAX_CONTENT_FILE_BYTES as u64 {
+        return Ok(Vec::new());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_CONTENT_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
@@ -438,20 +585,17 @@ fn scan_content_file(
         return Ok(Vec::new());
     }
     let text = decode_search_text(&bytes);
-    let needle = if case_sensitive {
-        query.to_owned()
-    } else {
-        query.to_lowercase()
-    };
     let mut results = Vec::new();
     for (index, line) in text.split_terminator('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let haystack = if case_sensitive {
-            line.to_owned()
+        let matched = if case_sensitive {
+            line.contains(query)
+        } else if line.is_ascii() && query.is_ascii() {
+            contains_ignore_ascii_case(line.as_bytes(), query.as_bytes())
         } else {
-            line.to_lowercase()
+            line.to_lowercase().contains(query_lower)
         };
-        if !haystack.contains(&needle) {
+        if !matched {
             continue;
         }
         let trimmed = line.trim();
@@ -470,22 +614,28 @@ fn scan_content_file(
     Ok(results)
 }
 
-fn decode_search_text(bytes: &[u8]) -> String {
+fn decode_search_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
     if bytes.starts_with(&[0xff, 0xfe]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
             .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
-        String::from_utf16_lossy(&units)
+        Cow::Owned(String::from_utf16_lossy(&units))
     } else if bytes.starts_with(&[0xfe, 0xff]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
             .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
             .collect();
-        String::from_utf16_lossy(&units)
+        Cow::Owned(String::from_utf16_lossy(&units))
     } else {
-        let text = String::from_utf8_lossy(bytes);
-        text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
+        match String::from_utf8_lossy(bytes) {
+            Cow::Borrowed(text) => Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text)),
+            Cow::Owned(text) => match text.strip_prefix('\u{feff}') {
+                Some(rest) => Cow::Owned(rest.to_owned()),
+                None => Cow::Owned(text),
+            },
+        }
     }
 }
 

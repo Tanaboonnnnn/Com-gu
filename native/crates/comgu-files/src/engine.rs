@@ -335,22 +335,7 @@ impl<A: RootAuthority> FileEngine<A> {
         if text::is_image_extension(&resolved.relative) {
             return Err(unsupported_text());
         }
-        let meta = fs::metadata(&resolved.physical)
-            .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
-        if !meta.is_file() || !is_single_link(&meta) {
-            return Err(FileError::new(
-                ErrorKind::NotRegular,
-                "only single-link regular files are supported",
-            ));
-        }
-        if meta.len() > max as u64 {
-            return Err(FileError::new(
-                ErrorKind::TooLarge,
-                "full text exceeds read budget",
-            ));
-        }
-        let (bytes, meta) =
-            read_bounded_file(&resolved.physical, max, "full text exceeds read budget")?;
+        let (bytes, meta) = read_bounded_file(&resolved.physical, max, "full text exceeds read budget")?;
         let projection = text::project_text(&bytes, start, end, max)?;
         let metadata = metadata_from(&resolved.virtual_path, &meta, bytes.len() as u64)?;
         self.recheck_root(&snapshot, &resolved.root_alias)?;
@@ -960,13 +945,20 @@ fn read_dir_sorted(dir: &Path) -> Result<(Vec<DirItem>, bool), FileError> {
 }
 
 pub(crate) fn is_excluded_folder_name(name: &str, patterns: &[String]) -> bool {
-    let lower = name.to_lowercase();
-    patterns.iter().any(|raw| {
-        let pattern = raw.to_lowercase();
-        match pattern.strip_suffix('*') {
-            Some(prefix) => lower.starts_with(prefix),
-            None => lower == pattern,
-        }
+    is_excluded_lower(&name.to_lowercase(), &lowercase_patterns(patterns))
+}
+
+pub(crate) fn lowercase_patterns(patterns: &[String]) -> Vec<String> {
+    patterns
+        .iter()
+        .map(|pattern| pattern.to_lowercase())
+        .collect()
+}
+
+pub(crate) fn is_excluded_lower(name_lower: &str, patterns_lower: &[String]) -> bool {
+    patterns_lower.iter().any(|pattern| match pattern.strip_suffix('*') {
+        Some(prefix) => name_lower.starts_with(prefix),
+        None => name_lower == pattern,
     })
 }
 
@@ -1016,7 +1008,25 @@ fn read_bounded_file(
     limit: usize,
     too_large: &'static str,
 ) -> Result<(Vec<u8>, fs::Metadata), FileError> {
-    let mut file = File::open(path).map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory
+            ) {
+                if let Ok(meta) = fs::metadata(path) {
+                    if meta.is_dir() {
+                        return Err(FileError::new(
+                            ErrorKind::NotRegular,
+                            "only single-link regular files are supported",
+                        ));
+                    }
+                }
+            }
+            return Err(map_io_error(error, ErrorKind::ReadFailed));
+        }
+    };
     let meta = file
         .metadata()
         .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
@@ -1034,20 +1044,11 @@ fn read_bounded_file(
     bytes
         .try_reserve_exact(initial)
         .map_err(|_| FileError::new(ErrorKind::Unavailable, "file operation is unavailable"))?;
-    let mut buffer = [0u8; 8192];
-    loop {
-        let left = limit - bytes.len();
-        let count = buffer.len().min(left + 1);
-        let read = file
-            .read(&mut buffer[..count])
-            .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
-        if read == 0 {
-            break;
-        }
-        if read > left {
-            return Err(FileError::new(ErrorKind::TooLarge, too_large));
-        }
-        bytes.extend_from_slice(&buffer[..read]);
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
+    if bytes.len() > limit {
+        return Err(FileError::new(ErrorKind::TooLarge, too_large));
     }
     Ok((bytes, meta))
 }

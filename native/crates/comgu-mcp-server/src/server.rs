@@ -18,7 +18,7 @@ use crate::surface::{
     PROFILES, PROTECTED_RESOURCE_PREFIX, ResolvedTool, SurfaceEndpoint, SurfaceProfile,
 };
 use crate::tools::{
-    CoreBackend, DesktopBackend, DesktopToolCall, LiveContext, ToolCall, ToolOutcome,
+    CoreBackend, DesktopBackend, DesktopToolCall, LiveContext, ToolCall, ToolContent, ToolOutcome,
     UnavailableDesktopBackend, assess_desktop_live, assess_live, desktop_disabled_message,
     disabled_message,
 };
@@ -42,6 +42,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const DRAIN_LIMIT: usize = 64 * 1024 * 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(30);
 
 const META_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -256,6 +257,7 @@ impl McpServer {
                         }
                     };
                     let _ = ready_tx.send(Ok(port));
+                    let server_version = self.config.server_version.clone();
                     let context = Arc::new(ConnectionContext {
                         port,
                         config: self.config,
@@ -264,6 +266,10 @@ impl McpServer {
                         desktop_backend: self.desktop_backend,
                         caches: std::array::from_fn(|index| {
                             Mutex::new(ExposureCache::new(PROFILES[index].placement()))
+                        }),
+                        responses: Mutex::new(ResponseCache::default()),
+                        infos: std::array::from_fn(|index| {
+                            PROFILES[index].server_info(&server_version)
                         }),
                     });
                     serve(listener, context, shutdown_rx).await;
@@ -319,6 +325,27 @@ struct ConnectionContext {
     backend: Arc<dyn CoreBackend>,
     desktop_backend: Arc<dyn DesktopBackend>,
     caches: [Mutex<ExposureCache>; 3],
+    responses: Mutex<ResponseCache>,
+    infos: [Value; 3],
+}
+
+#[derive(Default)]
+struct ResponseCache {
+    lists: Vec<ListCacheEntry>,
+    inits: Vec<InitCacheEntry>,
+}
+
+struct ListCacheEntry {
+    surface: Surface,
+    snapshot: ExposureSnapshot,
+    modern: bool,
+    result: Arc<str>,
+}
+
+struct InitCacheEntry {
+    surface: Surface,
+    version: &'static str,
+    result: Arc<str>,
 }
 
 impl ConnectionContext {
@@ -328,6 +355,72 @@ impl ConnectionContext {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .build_for_request(profile.cache_surface(), live.capabilities)
+    }
+
+    fn server_info(&self, surface: Surface) -> &Value {
+        &self.infos[surface.index()]
+    }
+
+    fn list_result_json(
+        &self,
+        surface: Surface,
+        snapshot: ExposureSnapshot,
+        modern: bool,
+    ) -> Arc<str> {
+        let mut cache = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.lists.iter().find(|entry| {
+            entry.surface == surface && entry.snapshot == snapshot && entry.modern == modern
+        }) {
+            return Arc::clone(&entry.result);
+        }
+        let tools = SurfaceProfile::of(surface).descriptors(snapshot);
+        let mut result = json!({ "tools": tools });
+        if modern {
+            result["resultType"] = json!("complete");
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+            result["_meta"] = json!({ SERVER_INFO_META_KEY: self.server_info(surface) });
+        }
+        let serialized: Arc<str> =
+            Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
+        cache.lists.push(ListCacheEntry {
+            surface,
+            snapshot,
+            modern,
+            result: Arc::clone(&serialized),
+        });
+        serialized
+    }
+
+    fn init_result_json(&self, surface: Surface, version: &'static str) -> Arc<str> {
+        let mut cache = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache
+            .inits
+            .iter()
+            .find(|entry| entry.surface == surface && entry.version == version)
+        {
+            return Arc::clone(&entry.result);
+        }
+        let result = json!({
+            "protocolVersion": version,
+            "serverInfo": self.server_info(surface),
+            "capabilities": { "tools": { "listChanged": true } },
+            "instructions": SurfaceProfile::of(surface).instructions(),
+        });
+        let serialized: Arc<str> =
+            Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
+        cache.inits.push(InitCacheEntry {
+            surface,
+            version,
+            result: Arc::clone(&serialized),
+        });
+        serialized
     }
 }
 
@@ -373,43 +466,74 @@ async fn serve(
 
 async fn handle_connection(mut stream: TcpStream, context: Arc<ConnectionContext>) {
     let _ = stream.set_nodelay(true);
-    let head_result = tokio::time::timeout(
-        HEADER_TIMEOUT,
-        http::read_head(&mut stream, http::HEADER_LIMIT),
-    )
-    .await;
-    let (head_bytes, leftover) = match head_result {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(HeadError::TooLarge)) => {
-            let response = Response::json_error(431, "headers_too_large").draining();
-            let _ = write_and_close(&mut stream, &response).await;
-            return;
+    let mut pending: Vec<u8> = Vec::new();
+    let mut first = true;
+    loop {
+        let head_result = if first {
+            tokio::time::timeout(
+                HEADER_TIMEOUT,
+                http::read_head_with(
+                    &mut stream,
+                    std::mem::take(&mut pending),
+                    http::HEADER_LIMIT,
+                ),
+            )
+            .await
+        } else {
+            tokio::time::timeout(
+                KEEP_ALIVE_IDLE,
+                http::read_head_with(
+                    &mut stream,
+                    std::mem::take(&mut pending),
+                    http::HEADER_LIMIT,
+                ),
+            )
+            .await
+        };
+        let (head_bytes, leftover) = match head_result {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(HeadError::TooLarge)) => {
+                let response = Response::json_error(431, "headers_too_large").draining();
+                let _ = write_and_close(&mut stream, &response).await;
+                return;
+            }
+            Ok(Err(_)) => return,
+            Err(_) => {
+                if first {
+                    let response = Response::json_error(408, "timeout").draining();
+                    let _ = write_and_close(&mut stream, &response).await;
+                }
+                return;
+            }
+        };
+        let head = match http::parse_head(&head_bytes) {
+            Ok(head) => head,
+            Err(_) => {
+                let response = Response::json_error(400, "bad_request");
+                let _ = write_and_close(&mut stream, &response).await;
+                return;
+            }
+        };
+        let (response, next_pending) = match tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            handle_request(&context, &mut stream, &head, leftover),
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(_) => (Response::json_error(408, "timeout").draining(), Vec::new()),
+        };
+        if response.keep_alive {
+            if http::write_response(&mut stream, &response).await.is_err() {
+                return;
+            }
+            pending = next_pending;
+            first = false;
+            continue;
         }
-        Ok(Err(_)) => return,
-        Err(_) => {
-            let response = Response::json_error(408, "timeout").draining();
-            let _ = write_and_close(&mut stream, &response).await;
-            return;
-        }
-    };
-    let head = match http::parse_head(&head_bytes) {
-        Ok(head) => head,
-        Err(_) => {
-            let response = Response::json_error(400, "bad_request");
-            let _ = write_and_close(&mut stream, &response).await;
-            return;
-        }
-    };
-    let response = match tokio::time::timeout(
-        REQUEST_TIMEOUT,
-        handle_request(&context, &mut stream, &head, leftover),
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(_) => Response::json_error(408, "timeout").draining(),
-    };
-    let _ = write_and_close(&mut stream, &response).await;
+        let _ = write_and_close(&mut stream, &response).await;
+        return;
+    }
 }
 
 async fn write_and_close(stream: &mut TcpStream, response: &Response) -> std::io::Result<()> {
@@ -426,20 +550,20 @@ async fn handle_request(
     stream: &mut TcpStream,
     head: &RequestHead,
     leftover: Vec<u8>,
-) -> Response {
+) -> (Response, Vec<u8>) {
     let path = match head.target.split_once('?') {
         Some((path, _)) => path,
         None => head.target.as_str(),
     };
     let admitted = match context.config.credentials.admit_path(path.as_bytes()) {
         Ok(admitted) => admitted,
-        Err(_) => return Response::json_error(404, "not_found"),
+        Err(_) => return (Response::json_error(404, "not_found"), Vec::new()),
     };
     if let Some(response) = ambiguous_headers(&head.headers) {
-        return response;
+        return (response, Vec::new());
     }
     if let Err(response) = check_host_origin(context.port, &head.headers) {
-        return response;
+        return (response, Vec::new());
     }
     if admitted.purpose() == Purpose::ProtectedResourceMetadata {
         let base_path = path.strip_prefix(PROTECTED_RESOURCE_PREFIX).unwrap_or(path);
@@ -450,19 +574,30 @@ async fn handle_request(
             "authorization_servers": [],
             "scopes_supported": [],
         });
-        return Response::json(200, &body).with_header("Cache-Control", "no-store");
+        return (
+            Response::json(200, &body).with_header("Cache-Control", "no-store"),
+            Vec::new(),
+        );
     }
     if head.method != "POST" {
-        return Response::json_error(405, "method_not_allowed").with_header("Allow", "POST");
+        return (
+            Response::json_error(405, "method_not_allowed").with_header("Allow", "POST"),
+            Vec::new(),
+        );
     }
     if head.headers.get("transfer-encoding").is_none() {
         if let Some(raw) = head.headers.get("content-length") {
             if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Response::json_error(400, "bad_request");
+                return (Response::json_error(400, "bad_request"), Vec::new());
             }
             match raw.parse::<usize>() {
                 Ok(length) if length <= context.config.body_limit => {}
-                _ => return Response::json_error(413, "payload_too_large").draining(),
+                _ => {
+                    return (
+                        Response::json_error(413, "payload_too_large").draining(),
+                        Vec::new(),
+                    );
+                }
             }
         }
     }
@@ -474,42 +609,69 @@ async fn handle_request(
                 .is_err()
                 || stream.flush().await.is_err()
             {
-                return Response::empty(400);
+                return (Response::empty(400), Vec::new());
             }
         } else {
-            return Response::json_error(417, "expectation_failed");
+            return (Response::json_error(417, "expectation_failed"), Vec::new());
         }
     }
-    let body = match tokio::time::timeout(
+    let wants_keep_alive = request_wants_keep_alive(&head.headers);
+    let (body, remaining) = match tokio::time::timeout(
         REQUEST_TIMEOUT,
-        http::read_body(stream, leftover, &head.headers, context.config.body_limit),
+        http::read_body_with_leftover(stream, leftover, &head.headers, context.config.body_limit),
     )
     .await
     {
-        Ok(Ok(body)) => body,
+        Ok(Ok(pair)) => pair,
         Ok(Err(BodyError::TooLarge)) => {
-            return Response::json_error(413, "payload_too_large").draining();
+            return (
+                Response::json_error(413, "payload_too_large").draining(),
+                Vec::new(),
+            );
         }
-        Ok(Err(_)) => return Response::json_error(400, "bad_request"),
-        Err(_) => return Response::json_error(408, "timeout").draining(),
+        Ok(Err(_)) => return (Response::json_error(400, "bad_request"), Vec::new()),
+        Err(_) => return (Response::json_error(408, "timeout").draining(), Vec::new()),
     };
     let content_type = match single_header(&head.headers, "content-type") {
         Ok(Some(value)) => value,
-        Ok(None) => return Response::json_error(415, "unsupported_media_type"),
-        Err(()) => return Response::json_error(400, "bad_request"),
+        Ok(None) => {
+            return (
+                Response::json_error(415, "unsupported_media_type"),
+                Vec::new(),
+            );
+        }
+        Err(()) => return (Response::json_error(400, "bad_request"), Vec::new()),
     };
     if !is_json_content_type(content_type) {
-        return Response::json_error(415, "unsupported_media_type");
+        return (
+            Response::json_error(415, "unsupported_media_type"),
+            Vec::new(),
+        );
     }
     let accept = match single_header(&head.headers, "accept") {
         Ok(Some(value)) => value,
-        Ok(None) => return Response::json_error(406, "not_acceptable"),
-        Err(()) => return Response::json_error(400, "bad_request"),
+        Ok(None) => return (Response::json_error(406, "not_acceptable"), Vec::new()),
+        Err(()) => return (Response::json_error(400, "bad_request"), Vec::new()),
     };
     if !accepts_mcp(accept) {
-        return Response::json_error(406, "not_acceptable");
+        return (Response::json_error(406, "not_acceptable"), Vec::new());
     }
-    handle_mcp(context, admitted.surface(), &head.headers, &body).await
+    let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body).await;
+    if wants_keep_alive && !response.drain {
+        response.keep_alive = true;
+        (response, remaining)
+    } else {
+        (response, Vec::new())
+    }
+}
+
+fn request_wants_keep_alive(headers: &Headers) -> bool {
+    headers.count("connection") == 1
+        && headers.get("connection").is_some_and(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("keep-alive"))
+        })
 }
 
 fn ambiguous_headers(headers: &Headers) -> Option<Response> {
@@ -655,13 +817,111 @@ fn encode_id(id: Id<'_>) -> Value {
     }
 }
 
-fn rpc_success(id: Id<'_>, result: Value, modern: bool) -> Response {
-    let value = json!({ "jsonrpc": "2.0", "id": encode_id(id), "result": result });
-    if modern {
-        Response::json(200, &value)
-    } else {
-        Response::sse(200, &value)
+fn encode_id_json(id: Id<'_>) -> String {
+    match id {
+        Id::Integer(value) => value.to_string(),
+        Id::String(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned()),
     }
+}
+
+fn rpc_success(id: Id<'_>, result: Value, modern: bool) -> Response {
+    let result_json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned());
+    rpc_success_cached(id, &result_json, modern)
+}
+
+fn rpc_success_cached(id: Id<'_>, result: &str, modern: bool) -> Response {
+    let id_json = encode_id_json(id);
+    let mut body = Vec::with_capacity(result.len() + id_json.len() + 48);
+    if !modern {
+        body.extend_from_slice(b"event: message\ndata: ");
+    }
+    body.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    body.extend_from_slice(id_json.as_bytes());
+    body.extend_from_slice(b",\"result\":");
+    body.extend_from_slice(result.as_bytes());
+    body.push(b'}');
+    if modern {
+        Response::json_bytes(200, body)
+    } else {
+        body.extend_from_slice(b"\n\n");
+        Response::sse_framed(200, body)
+    }
+}
+
+fn rpc_success_outcome(
+    id: Id<'_>,
+    outcome: &ToolOutcome,
+    modern: bool,
+    server_info: &Value,
+) -> Response {
+    let id_json = encode_id_json(id);
+    let content_len: usize = outcome
+        .content
+        .iter()
+        .map(|content| match content {
+            ToolContent::Text(text) => text.len() + 64,
+            ToolContent::Image { data, mime_type } => data.len() + mime_type.len() + 96,
+        })
+        .sum();
+    let mut body = Vec::with_capacity(content_len + id_json.len() + 256);
+    if !modern {
+        body.extend_from_slice(b"event: message\ndata: ");
+    }
+    body.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    body.extend_from_slice(id_json.as_bytes());
+    body.extend_from_slice(b",\"result\":");
+    write_outcome_result(&mut body, outcome, modern, server_info);
+    body.push(b'}');
+    if modern {
+        Response::json_bytes(200, body)
+    } else {
+        body.extend_from_slice(b"\n\n");
+        Response::sse_framed(200, body)
+    }
+}
+
+fn write_outcome_result(
+    body: &mut Vec<u8>,
+    outcome: &ToolOutcome,
+    modern: bool,
+    server_info: &Value,
+) {
+    body.extend_from_slice(b"{\"content\":[");
+    for (index, content) in outcome.content.iter().enumerate() {
+        if index > 0 {
+            body.push(b',');
+        }
+        match content {
+            ToolContent::Text(text) => {
+                body.extend_from_slice(b"{\"type\":\"text\",\"text\":");
+                let _ = serde_json::to_writer(&mut *body, text);
+                body.push(b'}');
+            }
+            ToolContent::Image { data, mime_type } => {
+                body.extend_from_slice(b"{\"type\":\"image\",\"data\":");
+                let _ = serde_json::to_writer(&mut *body, data);
+                body.extend_from_slice(b",\"mimeType\":");
+                let _ = serde_json::to_writer(&mut *body, mime_type);
+                body.push(b'}');
+            }
+        }
+    }
+    body.extend_from_slice(b"]");
+    if outcome.is_error {
+        body.extend_from_slice(b",\"isError\":true");
+    }
+    if let Some(structured) = &outcome.structured_content {
+        body.extend_from_slice(b",\"structuredContent\":");
+        let _ = serde_json::to_writer(&mut *body, structured);
+    }
+    if modern {
+        body.extend_from_slice(
+            b",\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":",
+        );
+        let _ = serde_json::to_writer(&mut *body, server_info);
+        body.push(b'}');
+    }
+    body.push(b'}');
 }
 
 fn rpc_error(id: Id<'_>, code: i32, message: &str, modern: bool) -> Response {
@@ -821,35 +1081,22 @@ async fn handle_mcp(
             let profile = SurfaceProfile::of(surface);
             let live = (context.live)();
             let snapshot = context.snapshot(surface, live);
-            let server_info = profile.server_info(&context.config.server_version);
-            let instructions = profile.instructions();
             match reply {
                 Reply::Initialized { version } => {
-                    let result = json!({
-                        "protocolVersion": version,
-                        "serverInfo": server_info,
-                        "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": instructions,
-                    });
-                    rpc_success(id, result, false)
+                    let result = context.init_result_json(surface, version);
+                    rpc_success_cached(id, &result, false)
                 }
                 Reply::ListTools(era) => {
                     let modern = matches!(era, Era::Modern);
-                    let tools = profile.descriptors(snapshot);
-                    let mut result = json!({ "tools": tools });
-                    if modern {
-                        result["resultType"] = json!("complete");
-                        result["ttlMs"] = json!(0);
-                        result["cacheScope"] = json!("private");
-                        result["_meta"] = json!({ SERVER_INFO_META_KEY: server_info });
-                    }
-                    rpc_success(id, result, modern)
+                    let result = context.list_result_json(surface, snapshot, modern);
+                    rpc_success_cached(id, &result, modern)
                 }
                 Reply::Discover { supported_versions } => {
+                    let server_info = context.server_info(surface);
                     let result = json!({
                         "supportedVersions": supported_versions,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": instructions,
+                        "instructions": profile.instructions(),
                         "resultType": "complete",
                         "ttlMs": 0,
                         "cacheScope": "private",
@@ -950,7 +1197,7 @@ async fn handle_tools_call(
     let Some(resolved) = profile.resolve(name) else {
         return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
     };
-    let server_info = profile.server_info(&context.config.server_version);
+    let server_info = context.server_info(surface);
     match resolved {
         ResolvedTool::Core(tool) => match assess_live(snapshot, tool, live) {
             Prerequisite::NotRegistered => {
@@ -958,10 +1205,10 @@ async fn handle_tools_call(
             }
             Prerequisite::DisabledByLiveCapability => {
                 let outcome = ToolOutcome::error(disabled_message(tool));
-                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+                rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
-                let request_id = normalize_request_id(&headers.all("x-request-id"));
+                let request_id = request_id_header(headers);
                 let outcome = context
                     .backend
                     .call(ToolCall {
@@ -971,7 +1218,7 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
-                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+                rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },
         ResolvedTool::Desktop(tool) => match assess_desktop_live(snapshot, tool, live) {
@@ -980,10 +1227,10 @@ async fn handle_tools_call(
             }
             Prerequisite::DisabledByLiveCapability => {
                 let outcome = ToolOutcome::error(desktop_disabled_message(tool));
-                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+                rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
-                let request_id = normalize_request_id(&headers.all("x-request-id"));
+                let request_id = request_id_header(headers);
                 let outcome = context
                     .desktop_backend
                     .call(DesktopToolCall {
@@ -993,8 +1240,18 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
-                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+                rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },
+    }
+}
+
+fn request_id_header(headers: &Headers) -> Option<String> {
+    if headers.count("x-request-id") == 1 {
+        headers
+            .get("x-request-id")
+            .and_then(|value| normalize_request_id(&[value]))
+    } else {
+        None
     }
 }

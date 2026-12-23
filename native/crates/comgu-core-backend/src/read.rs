@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use comgu_files::{
-    ApprovedRoots, DEFAULT_LIST_ENTRIES, DEFAULT_MAX_BYTES, EntryKind, FileEngine, FileMetadata,
-    ListRequest, MAX_BYTES, ReadRequest,
+    ApprovedRoots, DEFAULT_LIST_ENTRIES, DEFAULT_MAX_BYTES, EntryKind, ErrorKind, FileEngine,
+    FileMetadata, ListRequest, MAX_BYTES, ReadRequest, ReadResult,
 };
 use comgu_mcp_server::{LiveContext, ToolOutcome};
 
@@ -92,6 +92,18 @@ fn read_one(
     max_bytes: usize,
     live: LiveContext,
 ) -> Result<Section, String> {
+    if live.capabilities.read {
+        match engine.read(ReadRequest {
+            path: target.to_owned(),
+            start_line,
+            end_line,
+            max_bytes: Some(max_bytes),
+        }) {
+            Ok(read) => return Ok(render_read(read)),
+            Err(error) if error.kind() == ErrorKind::NotRegular => {}
+            Err(error) => return Err(error.message().to_owned()),
+        }
+    }
     let meta = engine
         .metadata(target)
         .map_err(|error| error.message().to_owned())?;
@@ -197,6 +209,10 @@ fn read_file(
             max_bytes: Some(max_bytes),
         })
         .map_err(|error| error.message().to_owned())?;
+    Ok(render_read(read))
+}
+
+fn render_read(read: ReadResult) -> Section {
     let range = if read.last_line < read.first_line {
         format!("no lines in that range; the file has {}", read.total_lines)
     } else {
@@ -211,11 +227,6 @@ fn read_file(
         format_bytes(read.file_bytes as u64),
         format_iso_ms(read.metadata.modified_ms)
     );
-    let body = if read.numbered_text.is_empty() && read.last_line < read.first_line {
-        String::new()
-    } else {
-        format!("\n{}", read.numbered_text)
-    };
     let note = if read.has_more {
         format!(
             "\n(more lines follow — continue from line {})",
@@ -224,7 +235,18 @@ fn read_file(
     } else {
         String::new()
     };
-    let text = format!("{header}{body}{note}");
+    let body_len = if read.numbered_text.is_empty() && read.last_line < read.first_line {
+        0
+    } else {
+        1 + read.numbered_text.len()
+    };
+    let mut text = String::with_capacity(header.len() + body_len + note.len());
+    text.push_str(&header);
+    if body_len > 0 {
+        text.push('\n');
+        text.push_str(&read.numbered_text);
+    }
+    text.push_str(&note);
     let bytes = text.len();
-    Ok(Section { text, bytes })
+    Section { text, bytes }
 }

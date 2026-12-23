@@ -9,9 +9,7 @@ mod stats;
 use cli_bench::{ControlServer, run_cli};
 use comgu_files::{ReadRequest, SearchMode, SearchRequest};
 use comgu_jobs::{EffectClass, JobStore, Mode, SubmitRequest};
-use comgu_mcp_server::{
-    CoreFeatures, EffectiveCapabilities, LiveContext, McpServer, McpServerConfig,
-};
+use comgu_mcp_server::{EffectiveCapabilities, LiveContext, McpServer, McpServerConfig};
 use fixture::{CORE_TOKEN, Fixture};
 use http_client::{HttpClient, HttpOutcome};
 use serde_json::{Value, json};
@@ -210,7 +208,7 @@ fn mcp_cases() -> Vec<McpCase> {
             headers: Vec::new(),
             expect: Expect::List {
                 modern: false,
-                min_tools: 8,
+                min_tools: 6,
             },
         },
         McpCase {
@@ -227,7 +225,7 @@ fn mcp_cases() -> Vec<McpCase> {
             ],
             expect: Expect::List {
                 modern: true,
-                min_tools: 8,
+                min_tools: 6,
             },
         },
         McpCase {
@@ -324,10 +322,6 @@ fn initial_live() -> LiveContext {
             clipboard_read: true,
             clipboard_write: true,
         },
-        features: CoreFeatures {
-            session: true,
-            agents: true,
-        },
     }
 }
 
@@ -337,7 +331,6 @@ fn all_on_live() -> LiveContext {
             command: true,
             ..initial_live().capabilities
         },
-        features: initial_live().features,
     }
 }
 
@@ -902,6 +895,7 @@ fn main() {
     let config = match McpServerConfig::new(
         CORE_TOKEN,
         fixture::DESKTOP_TOKEN,
+        fixture::GEMINI_TOKEN,
         fixture::SERVER_VERSION,
     ) {
         Ok(config) => config,
