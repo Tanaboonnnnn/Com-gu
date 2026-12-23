@@ -503,7 +503,7 @@ public static class ComGu5ProofNative
                             int cycle;
                             bool ok = GetThreadWaitChain(session, IntPtr.Zero, 1, (uint)thread.Id, ref count, nodes, out cycle);
                             int error = ok ? 0 : Marshal.GetLastWin32Error();
-                            if (!ok && error != 234 && count == 0) { results.Add(thread.Id + ":err" + error); continue; }
+                            if (!ok && error != 234) { results.Add(thread.Id + ":err" + error); continue; }
                             if (count > 16) count = 16;
                             System.Collections.Generic.List<string> parts = new System.Collections.Generic.List<string>();
                             for (int i = 0; i < count; i++)
@@ -1486,6 +1486,19 @@ class ComInitProbe {
                         $script:Facts.csrss_waitchain = $csrChain
                     }
                 }
+            } catch { }
+            try {
+                $sessionNames = @()
+                foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+                    if ($proc.Id -eq $PID) { continue }
+                    if ([ComGu5ProofNative]::GetProcessSession($proc.Id) -eq $sessionId) {
+                        $sessionNames += $proc.ProcessName
+                    }
+                }
+                $sessionNames = @($sessionNames | Sort-Object -Unique)
+                $sessionText = ($sessionNames -join ',')
+                if ($sessionText.Length -gt 240) { $sessionText = $sessionText.Substring(0, 240) }
+                $script:Facts.session_processes = $sessionText
             } catch { }
             try {
                 $rpcSvc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue
