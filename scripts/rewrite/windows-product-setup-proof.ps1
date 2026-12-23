@@ -1023,6 +1023,21 @@ function Invoke-Proof {
     $msiLog = Join-Path $script:ProfileDirectory 'AppData\Local\Temp\comgu5-msi.log'
     $script:Facts.profile_temp_exists = (Test-Path -LiteralPath (Join-Path $script:ProfileDirectory 'AppData\Local\Temp') -PathType Container)
     $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $probeJs = Join-Path $script:StagingDirectory 'comprobe.js'
+    try {
+        [System.IO.File]::WriteAllText($probeJs, 'WScript.Echo("COM_OK");' + "`r`n", [System.Text.Encoding]::ASCII)
+    } catch { }
+    $cscript = Join-Path $env:SystemRoot 'System32\cscript.exe'
+    $comProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $cscript, '"' + $cscript + '" //nologo //E:jscript "' + $probeJs + '"', 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $script:Facts.com_probe_exit = [ComGu5ProofNative]::WaitProcess($comProbe.hProcess, 15000)
+    if ($script:Facts.com_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($comProbe.hProcess, 1) }
+    [void][ComGu5ProofNative]::CloseHandle($comProbe.hProcess)
+    $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
+    $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
+    $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $script:Facts.missing_msi_probe_exit = [ComGu5ProofNative]::WaitProcess($missingProbe.hProcess, 15000)
+    if ($script:Facts.missing_msi_probe_exit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($missingProbe.hProcess, 1) }
+    [void][ComGu5ProofNative]::CloseHandle($missingProbe.hProcess)
     $msiCommand = '"' + $msiexec + '" /i "' + $stageMsi + '" /qn /norestart /l*v "' + $msiLog + '"'
     $msiService = Get-CimInstance -ClassName Win32_Service -Filter "Name='msiserver'" -ErrorAction SilentlyContinue
     if ($null -ne $msiService) {
@@ -1088,8 +1103,11 @@ function Invoke-Proof {
                     $script:Facts.script_desktop = [ComGu5ProofNative]::GetCurrentDesktopName()
                     try {
                         $names = @($client.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
+                        $script:Facts.msi_client_modules = $names.Count
                         $script:Facts.msi_client_msi_dll = ($names -contains 'msi.dll')
                         $script:Facts.msi_client_rpcrt = ($names -contains 'rpcrt4.dll')
+                        $script:Facts.msi_client_ole32 = ($names -contains 'ole32.dll')
+                        $script:Facts.msi_client_combase = ($names -contains 'combase.dll')
                     } catch { }
                 }
             } catch { }
