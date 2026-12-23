@@ -1,0 +1,49 @@
+//! ComGu v5 native Gemini OAuth 2.1 gateway.
+//!
+//! Pure Rust (no Node) loopback gateway for Gemini's custom-app connection
+//! over every route: Tailscale (shared HTTPS `/comgu`, dedicated 8443/10000
+//! and legacy 443), zrok2 reserved `.shares.zrok.io` origins and manual
+//! HTTPS issuers.
+//!
+//! The gateway serves:
+//!
+//! - `GET /.well-known/oauth-protected-resource/mcp` (and the mounted
+//!   variants) with the route resource and authorization server;
+//! - `GET /.well-known/oauth-authorization-server` with the authorize/token
+//!   endpoints, S256 PKCE, `authorization_code` + `refresh_token` grants and
+//!   the `mcp` scope;
+//! - `POST /register` dynamic client registration on public routes;
+//! - `GET`/`POST /authorize` pairing PIN consent with a bound confirmation;
+//! - `POST /token` authorization-code exchange and refresh-token rotation;
+//! - `POST /mcp` bearer validation and a proxy seam to the Core MCP server.
+//!
+//! Pairing state is bound to the exact issuer and route kind, stores only
+//! SHA-256 digests of tokens/secrets/PIN/codes plus expiries, and is written
+//! atomically with owner-only permissions. Every exchange and refresh
+//! persists the complete `tokens` object before returning, so access-token
+//! expiry and process restarts never require re-pairing. Rejections are
+//! recorded in a bounded `handshake-status.ndjson` with fixed reason labels.
+#![forbid(unsafe_code)]
+
+pub mod crypto;
+pub mod gateway;
+pub mod http;
+pub mod issuer;
+pub mod state;
+pub mod status;
+
+pub use gateway::{
+    BoxFuture, GatewayConfig, GatewayError, GatewayStatus, McpProxy, ProxyRequest, ProxyResponse,
+    RestoreOptions, RunningGateway, ZrokProof,
+};
+pub use issuer::{
+    RouteError, RouteInfo, RouteKind, RouteRecord, RouteRecordError, RouteSpec, google_callback,
+    is_manual_issuer, valid_selected_root,
+};
+pub use state::{
+    ACCESS_TTL_MS, Armed, AuthInspection, AuthRequest, CODE_TTL_MS, ClientCredentials, Clock,
+    ExchangeRequest, Failure, PAIR_TTL_MS, PairingStatus, PairingStore, PinStyle, REFRESH_TTL_MS,
+    RefreshRequest, RegisteredClient, Rejection, StateError, TokenResponse, VerifyStatus,
+    system_clock,
+};
+pub use status::HandshakeLog;
