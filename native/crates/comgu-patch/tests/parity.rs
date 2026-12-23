@@ -378,22 +378,29 @@ fn traversal_and_outside_root_paths_are_refused_path_free() {
     );
     assert!(!scratch.path.join("new.txt").exists());
 
-    let unknown_root = apply(
-        &engine,
-        "*** Begin Patch\n*** Update File: /etc/passwd\n@@\n-a\n+b\n*** End Patch",
-    );
-    assert!(unknown_root.is_error);
-    assert!(
-        unknown_root.text.contains("unknown root \"/etc\""),
-        "{}",
-        unknown_root.text
-    );
-    assert_no_leak(&unknown_root.text, &root);
+    // A leading-slash path whose first segment is not an approved alias is a
+    // virtual unknown root on Windows; on Unix the same spelling is a native
+    // absolute path outside every approved root, so the engine refuses it as
+    // native-outside. Both are fail-closed and path-free.
+    let etc_patch = "*** Begin Patch\n*** Update File: /etc/passwd\n@@\n-a\n+b\n*** End Patch";
+    let etc = apply(&engine, etc_patch);
+    assert!(etc.is_error);
+    if cfg!(windows) {
+        assert!(etc.text.contains("unknown root \"/etc\""), "{}", etc.text);
+    } else {
+        assert!(
+            etc.text
+                .contains("native path is not inside an approved folder"),
+            "{}",
+            etc.text
+        );
+    }
+    assert_no_leak(&etc.text, &root);
 
     let native_outside = if cfg!(windows) {
         r"C:\Windows\win.ini"
     } else {
-        "/etc/passwd"
+        "/usr/bin/env"
     };
     let outside = apply(
         &engine,
