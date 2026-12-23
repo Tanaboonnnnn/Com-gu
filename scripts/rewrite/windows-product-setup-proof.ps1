@@ -1,0 +1,1139 @@
+# Ordinary-user hosted proof of fresh v5 Setup and same-account Core/Home startup.
+# Runs only after the opt-in same-job product MSI prototype on a stock windows-2025
+# runner. It creates one disposable standard local user, installs the same-job MSI
+# per-user as that user, drives the native Setup and Open Home actions, verifies the
+# fresh record and the paired Home status title, then restarts Core and verifies the
+# existing defaults reopen without Setup. No artifact is retained or published.
+[CmdletBinding(PositionalBinding = $false)]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+
+$script:Facts = [ordered]@{}
+$script:Phase = 'qualification'
+$script:Outcome = $null
+$script:Reason = $null
+$script:ExitCode = 0
+$script:UserName = 'comgu5proof'
+$script:Password = $null
+$script:UserCreated = $false
+$script:CoreProcess = [IntPtr]::Zero
+$script:CorePid = 0
+$script:CoreWindow = [IntPtr]::Zero
+$script:DesktopPid = 0
+$script:DesktopWindow = [IntPtr]::Zero
+$script:StagingDirectory = 'C:\Users\Public\ComGu5Proof'
+$script:InstallDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeProgram'
+$script:StateDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeState'
+
+$nativeSource = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ComGu5ProofNative
+{
+    public const int SW_SHOWNORMAL = 1;
+    public const uint WM_CLOSE = 0x0010;
+    public const uint WM_COMMAND = 0x0111;
+    public const uint BM_CLICK = 0x00F5;
+    public const uint WM_GETTEXT = 0x000D;
+    public const int IDYES = 6;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const uint PROCESS_TERMINATE = 0x0001;
+    public const uint SYNCHRONIZE = 0x00100000;
+    public const uint TOKEN_QUERY = 0x0008;
+    public const int TokenUser = 1;
+    public const int TokenElevation = 20;
+    public const uint LOGON_WITH_PROFILE = 0x00000001;
+    public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    public const uint CREATE_NO_WINDOW = 0x08000000;
+    public const uint WAIT_OBJECT_0 = 0x00000000;
+    public const uint WAIT_TIMEOUT = 0x00000102;
+    public const int SM_REMOTESESSION = 0x1000;
+    public const int SM_REMOTECONTROL = 0x2001;
+    public const int SE_WINDOW_OBJECT = 7;
+    public const uint DACL_SECURITY_INFORMATION = 0x00000004;
+    public const uint READ_CONTROL = 0x00020000;
+    public const uint WRITE_DAC = 0x00040000;
+    public const uint WINSTA_ALL_ACCESS = 0x0000037F;
+    public const uint DESKTOP_ALL_ACCESS = 0x000001FF;
+    public const int GRANT_ACCESS = 1;
+    public const uint NO_INHERITANCE = 0;
+    public const int TRUSTEE_IS_SID = 0;
+    public const int TRUSTEE_IS_USER = 1;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFOW
+    {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct TRUSTEE_W
+    {
+        public IntPtr pMultipleTrustee;
+        public int MultipleTrusteeOperation;
+        public int TrusteeForm;
+        public int TrusteeType;
+        public IntPtr ptstrName;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct EXPLICIT_ACCESS_W
+    {
+        public uint grfAccessPermissions;
+        public int grfAccessMode;
+        public uint grfInheritance;
+        public TRUSTEE_W Trustee;
+    }
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool CreateProcessWithLogonW(string lpUsername, string lpDomain, string lpPassword,
+        uint dwLogonFlags, string lpApplicationName, StringBuilder lpCommandLine, uint dwCreationFlags,
+        IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOW lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentProcessId();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool ConvertSidToStringSidW(IntPtr Sid, out IntPtr StringSid);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool ConvertStringSidToSidW(string StringSid, out IntPtr Sid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint WTSGetActiveConsoleSessionId();
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool CloseDesktop(IntPtr hDesktop);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr OpenWindowStationW(string lpszWinSta, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool CloseWindowStation(IntPtr hWinSta);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr OpenDesktopW(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern uint GetSecurityInfo(IntPtr handle, int ObjectType, uint SecurityInfo, out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl, out IntPtr ppSacl, out IntPtr ppSecurityDescriptor);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern uint SetSecurityInfo(IntPtr handle, int ObjectType, uint SecurityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint SetEntriesInAclW(uint cCountOfExplicitEntries, ref EXPLICIT_ACCESS_W pListOfExplicitEntries, IntPtr OldAcl, out IntPtr NewAcl);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    public static extern bool SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    public static int GetCurrentSession()
+    {
+        uint session;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out session)) return -1;
+        return (int)session;
+    }
+
+    public static int GetConsoleSessionId()
+    {
+        return unchecked((int)WTSGetActiveConsoleSessionId());
+    }
+
+    public static bool InputDesktopAvailable()
+    {
+        IntPtr desktop = OpenInputDesktop(0, false, 0x0001);
+        if (desktop == IntPtr.Zero) return false;
+        CloseDesktop(desktop);
+        return true;
+    }
+
+    public static bool CurrentTokenElevated()
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (int)GetCurrentProcessId());
+        if (process == IntPtr.Zero) return true;
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return true;
+            try
+            {
+                IntPtr buffer = Marshal.AllocHGlobal(4);
+                try
+                {
+                    int needed;
+                    if (!GetTokenInformation(token, TokenElevation, buffer, 4, out needed)) return true;
+                    return Marshal.ReadInt32(buffer) != 0;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static string GetProcessSid(int pid)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcess");
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken");
+            try
+            {
+                int needed = 0;
+                GetTokenInformation(token, TokenUser, IntPtr.Zero, 0, out needed);
+                if (needed <= 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetTokenInformationSize");
+                IntPtr buffer = Marshal.AllocHGlobal(needed);
+                try
+                {
+                    if (!GetTokenInformation(token, TokenUser, buffer, needed, out needed)) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetTokenInformation");
+                    IntPtr sid = Marshal.ReadIntPtr(buffer);
+                    IntPtr stringSid;
+                    if (!ConvertSidToStringSidW(sid, out stringSid)) throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertSidToStringSid");
+                    try { return Marshal.PtrToStringUni(stringSid); }
+                    finally { LocalFree(stringSid); }
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static bool IsProcessElevated(int pid)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return true;
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return true;
+            try
+            {
+                IntPtr buffer = Marshal.AllocHGlobal(4);
+                try
+                {
+                    int needed;
+                    if (!GetTokenInformation(token, TokenElevation, buffer, 4, out needed)) return true;
+                    return Marshal.ReadInt32(buffer) != 0;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static int GetProcessSession(int pid)
+    {
+        uint session;
+        if (!ProcessIdToSessionId((uint)pid, out session)) return -1;
+        return (int)session;
+    }
+
+    public static string GetProcessImage(int pid)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (process == IntPtr.Zero) return "";
+        try
+        {
+            StringBuilder builder = new StringBuilder(1024);
+            uint size = (uint)builder.Capacity;
+            if (!QueryFullProcessImageNameW(process, 0, builder, ref size)) return "";
+            return builder.ToString();
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static bool IsProcessAlive(int pid)
+    {
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid);
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            return WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static IntPtr OpenProcessForTerminate(int pid)
+    {
+        return OpenProcess(PROCESS_TERMINATE, false, pid);
+    }
+
+    public static PROCESS_INFORMATION StartProcess(string user, string password, string application, string commandLine, string desktop, bool noWindow, string currentDirectory)
+    {
+        STARTUPINFOW info = new STARTUPINFOW();
+        info.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+        info.lpDesktop = desktop;
+        PROCESS_INFORMATION process;
+        StringBuilder command = new StringBuilder(commandLine);
+        uint flags = CREATE_UNICODE_ENVIRONMENT | (noWindow ? CREATE_NO_WINDOW : 0);
+        bool ok = CreateProcessWithLogonW(user, Environment.MachineName, password, LOGON_WITH_PROFILE,
+            application, command, flags, IntPtr.Zero, currentDirectory, ref info, out process);
+        if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessWithLogonW");
+        CloseHandle(process.hThread);
+        process.hThread = IntPtr.Zero;
+        return process;
+    }
+
+    public static int WaitProcess(IntPtr process, uint timeoutMs)
+    {
+        uint wait = WaitForSingleObject(process, timeoutMs);
+        if (wait == WAIT_TIMEOUT) return -1;
+        if (wait != WAIT_OBJECT_0) throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject");
+        uint code;
+        if (!GetExitCodeProcess(process, out code)) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess");
+        return unchecked((int)code);
+    }
+
+    public static void GrantDesktopAccess(string sidString)
+    {
+        IntPtr sid;
+        if (!ConvertStringSidToSidW(sidString, out sid)) throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertStringSidToSid");
+        try
+        {
+            IntPtr station = OpenWindowStationW("WinSta0", false, READ_CONTROL | WRITE_DAC | WINSTA_ALL_ACCESS);
+            if (station == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenWindowStation");
+            try { AddAce(station, sid, WINSTA_ALL_ACCESS); }
+            finally { CloseWindowStation(station); }
+            IntPtr desktop = OpenDesktopW("Default", 0, false, READ_CONTROL | WRITE_DAC | DESKTOP_ALL_ACCESS);
+            if (desktop == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenDesktop");
+            try { AddAce(desktop, sid, DESKTOP_ALL_ACCESS); }
+            finally { CloseDesktop(desktop); }
+        }
+        finally { LocalFree(sid); }
+    }
+
+    private static void AddAce(IntPtr handle, IntPtr sid, uint accessMask)
+    {
+        IntPtr owner;
+        IntPtr group;
+        IntPtr dacl;
+        IntPtr sacl;
+        IntPtr descriptor;
+        uint result = GetSecurityInfo(handle, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, out owner, out group, out dacl, out sacl, out descriptor);
+        if (result != 0) throw new Win32Exception((int)result, "GetSecurityInfo");
+        try
+        {
+            EXPLICIT_ACCESS_W entry = new EXPLICIT_ACCESS_W();
+            entry.grfAccessPermissions = accessMask;
+            entry.grfAccessMode = GRANT_ACCESS;
+            entry.grfInheritance = NO_INHERITANCE;
+            entry.Trustee.pMultipleTrustee = IntPtr.Zero;
+            entry.Trustee.MultipleTrusteeOperation = 0;
+            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            entry.Trustee.TrusteeType = TRUSTEE_IS_USER;
+            entry.Trustee.ptstrName = sid;
+            IntPtr newAcl;
+            uint error = SetEntriesInAclW(1, ref entry, dacl, out newAcl);
+            if (error != 0) throw new Win32Exception((int)error, "SetEntriesInAcl");
+            try
+            {
+                uint set = SetSecurityInfo(handle, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
+                if (set != 0) throw new Win32Exception((int)set, "SetSecurityInfo");
+            }
+            finally { LocalFree(newAcl); }
+        }
+        finally { LocalFree(descriptor); }
+    }
+
+    public static string GetWindowTitle(IntPtr hwnd)
+    {
+        StringBuilder builder = new StringBuilder(512);
+        int length = GetWindowTextW(hwnd, builder, builder.Capacity);
+        if (length <= 0) return "";
+        return builder.ToString();
+    }
+
+    public static string GetClassName(IntPtr hwnd)
+    {
+        StringBuilder builder = new StringBuilder(256);
+        int length = GetClassNameW(hwnd, builder, builder.Capacity);
+        if (length <= 0) return "";
+        return builder.ToString();
+    }
+
+    public static string GetControlText(IntPtr hwnd)
+    {
+        StringBuilder builder = new StringBuilder(512);
+        IntPtr result;
+        IntPtr ok = SendMessageTimeoutW(hwnd, WM_GETTEXT, (IntPtr)builder.Capacity, builder, SMTO_ABORTIFHUNG, 1000, out result);
+        if (ok == IntPtr.Zero) return "";
+        return builder.ToString();
+    }
+
+    public static int GetWindowPid(IntPtr hwnd)
+    {
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        return (int)pid;
+    }
+
+    public static IntPtr FindTopWindow(int pid, string className, string title, bool titlePrefix, bool visibleOnly)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hwnd, IntPtr lparam)
+        {
+            if (visibleOnly && !IsWindowVisible(hwnd)) return true;
+            if (pid > 0)
+            {
+                uint windowPid;
+                GetWindowThreadProcessId(hwnd, out windowPid);
+                if ((int)windowPid != pid) return true;
+            }
+            if (className != null)
+            {
+                if (!string.Equals(GetClassName(hwnd), className, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            if (title != null)
+            {
+                string actual = GetWindowTitle(hwnd);
+                if (titlePrefix)
+                {
+                    if (!actual.StartsWith(title, StringComparison.Ordinal)) return true;
+                }
+                else
+                {
+                    if (!string.Equals(actual, title, StringComparison.Ordinal)) return true;
+                }
+            }
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static IntPtr FindChildWindow(IntPtr parent, string className, string text, bool visibleOnly)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(parent, delegate(IntPtr hwnd, IntPtr lparam)
+        {
+            if (visibleOnly && !IsWindowVisible(hwnd)) return true;
+            if (className != null)
+            {
+                if (!string.Equals(GetClassName(hwnd), className, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            if (text != null)
+            {
+                if (!string.Equals(GetControlText(hwnd), text, StringComparison.Ordinal)) return true;
+            }
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static bool ClickButton(IntPtr button)
+    {
+        return PostMessageW(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    public static bool ClickDialogYes(IntPtr dialog)
+    {
+        IntPtr yes = GetDlgItem(dialog, IDYES);
+        if (yes != IntPtr.Zero)
+        {
+            if (PostMessageW(yes, BM_CLICK, IntPtr.Zero, IntPtr.Zero)) return true;
+        }
+        return PostMessageW(dialog, WM_COMMAND, (IntPtr)IDYES, IntPtr.Zero);
+    }
+
+    public static bool CloseWindow(IntPtr hwnd)
+    {
+        return PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    public static bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
+    {
+        return PostMessageW(hwnd, message, wParam, lParam);
+    }
+
+    public static bool ForceForeground(IntPtr hwnd)
+    {
+        if (GetForegroundWindow() == hwnd) return true;
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        BringWindowToTop(hwnd);
+        if (GetForegroundWindow() == hwnd) return true;
+        SetForegroundWindow(hwnd);
+        if (GetForegroundWindow() == hwnd) return true;
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground != IntPtr.Zero)
+        {
+            uint foregroundPid;
+            uint foregroundThread = GetWindowThreadProcessId(foreground, out foregroundPid);
+            uint currentThread = GetCurrentThreadId();
+            if (foregroundThread != 0 && foregroundThread != currentThread)
+            {
+                AttachThreadInput(currentThread, foregroundThread, true);
+                SetForegroundWindow(hwnd);
+                BringWindowToTop(hwnd);
+                SetFocus(hwnd);
+                AttachThreadInput(currentThread, foregroundThread, false);
+                if (GetForegroundWindow() == hwnd) return true;
+            }
+        }
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(hwnd);
+        if (GetForegroundWindow() == hwnd) return true;
+        SwitchToThisWindow(hwnd, true);
+        return GetForegroundWindow() == hwnd;
+    }
+}
+'@
+
+function Get-FactString {
+    $parts = @()
+    foreach ($key in $script:Facts.Keys) {
+        $value = $script:Facts[$key]
+        if ($null -eq $value) { continue }
+        $text = [string]$value
+        if ($text -match '[\s"]') {
+            $text = '"' + ($text -replace '"', "'") + '"'
+        }
+        $parts += ($key + '=' + $text)
+    }
+    return ($parts -join ' ')
+}
+
+function Set-Outcome {
+    param([string]$Outcome, [string]$Reason, [int]$ExitCode)
+    $script:Outcome = $Outcome
+    $script:Reason = $Reason
+    $script:ExitCode = $ExitCode
+}
+
+function Wait-TopWindow {
+    param([int]$ProcessId, [string]$ClassName, [string]$Title, [bool]$TitlePrefix, [int]$TimeoutSeconds)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $hwnd = [ComGu5ProofNative]::FindTopWindow($ProcessId, $ClassName, $Title, $TitlePrefix, $true)
+        if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
+        Start-Sleep -Milliseconds 200
+    }
+    return [IntPtr]::Zero
+}
+
+function Wait-ChildButton {
+    param([IntPtr]$Parent, [string]$Text, [int]$TimeoutSeconds)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $hwnd = [ComGu5ProofNative]::FindChildWindow($Parent, 'Button', $Text, $true)
+        if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
+        Start-Sleep -Milliseconds 200
+    }
+    return [IntPtr]::Zero
+}
+
+function Wait-WindowTitle {
+    param([IntPtr]$Window, [string]$Expected, [int]$TimeoutSeconds)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ([ComGu5ProofNative]::GetWindowTitle($Window) -ceq $Expected) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+function Wait-ProcessGone {
+    param([int]$ProcessId, [int]$TimeoutSeconds)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not [ComGu5ProofNative]::IsProcessAlive($ProcessId)) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+function Invoke-Cleanup {
+    try {
+        if ($script:DesktopPid -gt 0 -and [ComGu5ProofNative]::IsProcessAlive($script:DesktopPid)) {
+            $handle = [ComGu5ProofNative]::OpenProcessForTerminate($script:DesktopPid)
+            if ($handle -ne [IntPtr]::Zero) {
+                [void][ComGu5ProofNative]::TerminateProcess($handle, 1)
+                [void][ComGu5ProofNative]::CloseHandle($handle)
+            }
+        }
+    } catch { }
+    try {
+        if ($script:CoreProcess -ne [IntPtr]::Zero) {
+            [void][ComGu5ProofNative]::TerminateProcess($script:CoreProcess, 1)
+            [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
+            $script:CoreProcess = [IntPtr]::Zero
+        } elseif ($script:CorePid -gt 0 -and [ComGu5ProofNative]::IsProcessAlive($script:CorePid)) {
+            $handle = [ComGu5ProofNative]::OpenProcessForTerminate($script:CorePid)
+            if ($handle -ne [IntPtr]::Zero) {
+                [void][ComGu5ProofNative]::TerminateProcess($handle, 1)
+                [void][ComGu5ProofNative]::CloseHandle($handle)
+            }
+        }
+    } catch { }
+    try {
+        if ($script:UserCreated) {
+            $net = Join-Path $env:SystemRoot 'System32\net.exe'
+            & $net user $script:UserName /delete 2>&1 | Out-Null
+        }
+    } catch { }
+}
+
+function Invoke-Proof {
+    $script:Phase = 'context'
+    if (-not ($env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64' -and [Environment]::Is64BitProcess -and
+        $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and
+        $env:GITHUB_REPOSITORY -ceq 'Tanaboonnnnn/Com-gu' -and $env:GITHUB_REF -ceq 'refs/heads/rewrite/v5-native' -and
+        $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and
+        $env:GITHUB_JOB -ceq 'v5-windows-core-link-only' -and $env:GITHUB_SHA -cmatch '\A[a-f0-9]{40}\z' -and
+        $env:GITHUB_WORKFLOW_SHA -ceq $env:GITHUB_SHA -and
+        $env:COMGU_WINDOWS_PRODUCT_MSI_SELECTOR -ceq ('product-msi:' + $env:GITHUB_SHA))) {
+        Set-Outcome 'NOT_RUN' 'job_context_not_qualified' 0
+        return
+    }
+
+    $script:Phase = 'msi_stage'
+    $pattern = 'comgu-v5-product-' + $env:GITHUB_RUN_ID + '-a1-*'
+    $stages = @(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -Filter $pattern -Force -ErrorAction SilentlyContinue)
+    if ($stages.Count -ne 1) {
+        Set-Outcome 'NOT_RUN' 'same_job_msi_stage_not_unique' 0
+        return
+    }
+    $msiPath = Join-Path $stages[0].FullName 'msi-work\ComGu5.msi'
+    $msiItem = Get-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $msiItem -or $msiItem.PSIsContainer -or
+        ($msiItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $msiItem.Length -lt 1MB -or $msiItem.Length -gt 16MB) {
+        Set-Outcome 'NOT_RUN' 'same_job_msi_not_qualified' 0
+        return
+    }
+    $msiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath).Hash.ToLowerInvariant()
+    $script:Facts.msi_bytes = $msiItem.Length
+    $script:Facts.msi_sha256 = $msiHash
+
+    $script:Phase = 'host_qualification'
+    $principal = New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())
+    $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    $sessionId = [ComGu5ProofNative]::GetCurrentSession()
+    $consoleId = [ComGu5ProofNative]::GetConsoleSessionId()
+    $remoteSession = [ComGu5ProofNative]::GetSystemMetrics(0x1000)
+    $remoteControl = [ComGu5ProofNative]::GetSystemMetrics(0x2001)
+    $interactive = [Environment]::UserInteractive
+    $inputDesktop = [ComGu5ProofNative]::InputDesktopAvailable()
+    $script:Facts.host_admin = $isAdmin
+    $script:Facts.session_id = $sessionId
+    $script:Facts.console_session_id = $consoleId
+    $script:Facts.remote_session = $remoteSession
+    $script:Facts.remote_control = $remoteControl
+    $script:Facts.user_interactive = $interactive
+    $script:Facts.input_desktop = $inputDesktop
+    if (-not $isAdmin -or $sessionId -le 0 -or $sessionId -ne $consoleId -or $remoteSession -ne 0 -or
+        $remoteControl -ne 0 -or -not $interactive -or -not $inputDesktop) {
+        Set-Outcome 'NOT_RUN' 'hosted_session_not_console_interactive' 0
+        return
+    }
+
+    $script:Phase = 'standard_user'
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    $symbols = '-_.'
+    $bytes = New-Object byte[] 24
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $chars = New-Object System.Collections.Generic.List[char]
+    for ($i = 0; $i -lt 20; $i++) { $chars.Add($alphabet[$bytes[$i] % $alphabet.Length]) }
+    for ($i = 20; $i -lt 24; $i++) { $chars.Add($symbols[$bytes[$i] % $symbols.Length]) }
+    $chars.Add('A')
+    $chars.Add('a')
+    $chars.Add('7')
+    $script:Password = -join $chars
+    $net = Join-Path $env:SystemRoot 'System32\net.exe'
+    & $net user $script:UserName $script:Password /add /passwordchg:no /passwordreq:yes /active:yes 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Set-Outcome 'NOT_RUN' 'standard_user_create_failed' 0
+        return
+    }
+    $script:UserCreated = $true
+    $account = New-Object System.Security.Principal.NTAccount($env:COMPUTERNAME, $script:UserName)
+    $sid = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    $adminMembers = (& $net localgroup Administrators 2>&1) -join "`n"
+    if ($adminMembers -match ('\b' + [regex]::Escape($script:UserName) + '\b')) {
+        Set-Outcome 'FAIL' 'standard_user_is_administrator' 1
+        return
+    }
+    $script:Facts.standard_user = 'created'
+    $script:Facts.standard_user_admin = $false
+
+    $script:Phase = 'desktop_acl'
+    try {
+        [ComGu5ProofNative]::GrantDesktopAccess($sid)
+    } catch {
+        $script:Facts.desktop_acl_error = $_.Exception.GetType().Name
+        Set-Outcome 'NOT_RUN' 'desktop_acl_grant_failed' 0
+        return
+    }
+    $script:Facts.desktop_acl = 'granted'
+
+    $script:Phase = 'msi_stage_copy'
+    if (-not (Test-Path -LiteralPath $script:StagingDirectory)) {
+        $null = New-Item -ItemType Directory -Path $script:StagingDirectory -Force
+    }
+    $stageMsi = Join-Path $script:StagingDirectory 'ComGu5.msi'
+    Copy-Item -LiteralPath $msiPath -Destination $stageMsi -Force
+    $stageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stageMsi).Hash.ToLowerInvariant()
+    if ($stageHash -cne $msiHash) {
+        Set-Outcome 'FAIL' 'staged_msi_hash_changed' 1
+        return
+    }
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    & $icacls $script:StagingDirectory /grant ('*' + $sid + ':(OI)(CI)(RX)') /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Set-Outcome 'NOT_RUN' 'staging_acl_failed' 0
+        return
+    }
+
+    $script:Phase = 'msi_install'
+    $msiLog = 'C:\Users\comgu5proof\AppData\Local\Temp\comgu5-msi.log'
+    $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $msiCommand = '"' + $msiexec + '" /i "' + $stageMsi + '" /qn /norestart /l*v "' + $msiLog + '"'
+    $install = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $msiCommand, 'winsta0\default', $true, (Join-Path $env:SystemRoot 'System32'))
+    $installExit = [ComGu5ProofNative]::WaitProcess($install.hProcess, 180000)
+    [void][ComGu5ProofNative]::CloseHandle($install.hProcess)
+    $script:Facts.msi_exit = $installExit
+    if ($installExit -ne 0) {
+        Set-Outcome 'FAIL' 'msi_install_failed' 1
+        return
+    }
+
+    $script:Phase = 'installed_files'
+    $coreExe = Join-Path $script:InstallDirectory 'ComGu5Core.exe'
+    $desktopExe = Join-Path $script:InstallDirectory 'ComGu5Desktop.exe'
+    foreach ($file in @($coreExe, $desktopExe)) {
+        $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item -or $item.PSIsContainer -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
+            Set-Outcome 'FAIL' 'installed_file_missing' 1
+            return
+        }
+    }
+    $coreItem = Get-Item -LiteralPath $coreExe -Force
+    $desktopItem = Get-Item -LiteralPath $desktopExe -Force
+    $script:Facts.installed_core_bytes = $coreItem.Length
+    $script:Facts.installed_desktop_bytes = $desktopItem.Length
+    $script:Facts.installed_core_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $coreExe).Hash.ToLowerInvariant()
+    $script:Facts.installed_desktop_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktopExe).Hash.ToLowerInvariant()
+    $expectedOwner = $env:COMPUTERNAME + '\' + $script:UserName
+    try {
+        $coreOwner = (Get-Acl -LiteralPath $coreExe).Owner
+        $desktopOwner = (Get-Acl -LiteralPath $desktopExe).Owner
+        $script:Facts.installed_owner_matches = (($coreOwner -ieq $expectedOwner) -and ($desktopOwner -ieq $expectedOwner))
+    } catch {
+        $script:Facts.installed_owner_matches = 'unknown'
+    }
+
+    $script:Phase = 'core_launch'
+    $coreCommand = '"' + $coreExe + '"'
+    $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, 'winsta0\default', $false, $script:InstallDirectory)
+    $script:CoreProcess = $core.hProcess
+    $script:CorePid = $core.dwProcessId
+    $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
+    if ($coreHwnd -eq [IntPtr]::Zero) {
+        $early = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
+        if ($early -ge 0) { $script:Facts.core_early_exit = $early }
+        Set-Outcome 'FAIL' 'core_window_missing' 1
+        return
+    }
+    $script:CoreWindow = $coreHwnd
+    $script:Facts.core_window = 'observed'
+    $coreSid = [ComGu5ProofNative]::GetProcessSid($script:CorePid)
+    $coreElevated = [ComGu5ProofNative]::IsProcessElevated($script:CorePid)
+    $coreSession = [ComGu5ProofNative]::GetProcessSession($script:CorePid)
+    $script:Facts.core_user_matches = ($coreSid -ceq $sid)
+    $script:Facts.core_elevated = $coreElevated
+    $script:Facts.core_session = $coreSession
+    if ($coreSid -cne $sid -or $coreElevated -or $coreSession -ne $sessionId) {
+        Set-Outcome 'FAIL' 'core_process_identity_mismatch' 1
+        return
+    }
+
+    $script:Phase = 'core_foreground'
+    $foreground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    if (-not $foreground) {
+        Start-Sleep -Milliseconds 500
+        $foreground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    }
+    $script:Facts.core_foreground = $foreground
+
+    $script:Phase = 'setup_button'
+    $setupButton = Wait-ChildButton $coreHwnd 'Set up ComGu 5...' 20
+    if ($setupButton -eq [IntPtr]::Zero) {
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        $script:Facts.core_foreground_now = ([ComGu5ProofNative]::GetForegroundWindow() -eq $coreHwnd)
+        if (-not $script:Facts.core_foreground_now) {
+            Set-Outcome 'NOT_RUN' 'core_window_foreground_unavailable' 0
+        } else {
+            Set-Outcome 'FAIL' 'setup_button_missing' 1
+        }
+        return
+    }
+    $script:Facts.setup_button = 'observed'
+
+    $script:Phase = 'setup_confirm'
+    if (-not [ComGu5ProofNative]::ClickButton($setupButton)) {
+        Set-Outcome 'FAIL' 'setup_button_click_failed' 1
+        return
+    }
+    $dialog = Wait-TopWindow $script:CorePid '#32770' 'ComGu 5 setup' $false 10
+    if ($dialog -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'setup_confirm_dialog_missing' 1
+        return
+    }
+    $script:Facts.setup_confirm_dialog = 'observed'
+    [void][ComGu5ProofNative]::ClickDialogYes($dialog)
+    $closed = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not [ComGu5ProofNative]::IsWindow($dialog)) { $closed = $true; break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $closed) {
+        [void][ComGu5ProofNative]::PostMessage($dialog, 0x0111, [IntPtr]6, [IntPtr]::Zero)
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (-not [ComGu5ProofNative]::IsWindow($dialog)) { $closed = $true; break }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    if (-not $closed) {
+        Set-Outcome 'FAIL' 'setup_confirm_dialog_stuck' 1
+        return
+    }
+    $script:Facts.setup_confirm = 'yes'
+
+    $script:Phase = 'setup_commit'
+    $homeButton = Wait-ChildButton $coreHwnd 'Open ComGu 5 Home' 20
+    if ($homeButton -eq [IntPtr]::Zero) {
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        Set-Outcome 'FAIL' 'home_button_missing_after_setup' 1
+        return
+    }
+    $script:Facts.home_button = 'observed'
+
+    $script:Phase = 'fresh_record'
+    $recordPath = Join-Path $script:StateDirectory '.v5-local-setup'
+    $lockPath = Join-Path $script:StateDirectory '.v5-profile.lock'
+    $pendingPath = Join-Path $script:StateDirectory '.v5-local-setup.pending'
+    if (-not (Test-Path -LiteralPath $script:StateDirectory -PathType Container) -or
+        -not (Test-Path -LiteralPath $lockPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $recordPath -PathType Leaf) -or
+        (Test-Path -LiteralPath $pendingPath)) {
+        Set-Outcome 'FAIL' 'fresh_record_missing_or_pending' 1
+        return
+    }
+    $recordBytes = [System.IO.File]::ReadAllBytes($recordPath)
+    $mark = ''
+    if ($recordBytes.Length -ge 16) {
+        $mark = [System.Text.Encoding]::ASCII.GetString($recordBytes, 0, 15)
+    }
+    $defaultsOk = ($recordBytes.Length -eq 96) -and ($mark -ceq 'ComGu5.Local.V1') -and ($recordBytes[15] -eq 0) -and
+        ($recordBytes[88] -eq 1) -and ($recordBytes[89] -eq 0) -and ($recordBytes[90] -eq 0) -and ($recordBytes[91] -eq 0) -and
+        ($recordBytes[92] -eq 0) -and ($recordBytes[93] -eq 0) -and ($recordBytes[94] -eq 0) -and ($recordBytes[95] -eq 0)
+    $recordHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $recordPath).Hash.ToLowerInvariant()
+    $script:Facts.setup_record_bytes = $recordBytes.Length
+    $script:Facts.setup_record_mark = ($mark -ceq 'ComGu5.Local.V1')
+    $script:Facts.setup_record_defaults = $defaultsOk
+    $script:Facts.setup_record_sha256 = $recordHash
+    if (-not $defaultsOk) {
+        Set-Outcome 'FAIL' 'fresh_record_invalid' 1
+        return
+    }
+
+    $script:Phase = 'open_home'
+    if (-not [ComGu5ProofNative]::ClickButton($homeButton)) {
+        Set-Outcome 'FAIL' 'home_button_click_failed' 1
+        return
+    }
+    $coreTitleOk = Wait-WindowTitle $coreHwnd 'ComGu 5 - Home launched; initial status sent' 20
+    $script:Facts.core_home_outcome = $coreTitleOk
+    if (-not $coreTitleOk) {
+        $script:Facts.core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd)
+        Set-Outcome 'FAIL' 'core_home_outcome_missing' 1
+        return
+    }
+    $desktopHwnd = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 25
+    if ($desktopHwnd -eq [IntPtr]::Zero) {
+        $any = [ComGu5ProofNative]::FindTopWindow(0, $null, 'ComGu 5 |', $true, $true)
+        if ($any -ne [IntPtr]::Zero) {
+            $script:Facts.home_title = [ComGu5ProofNative]::GetWindowTitle($any)
+        }
+        Set-Outcome 'FAIL' 'home_window_title_missing' 1
+        return
+    }
+    $script:DesktopWindow = $desktopHwnd
+    $script:DesktopPid = [ComGu5ProofNative]::GetWindowPid($desktopHwnd)
+    $script:Facts.home_title = 'observed'
+    $desktopSid = [ComGu5ProofNative]::GetProcessSid($script:DesktopPid)
+    $desktopElevated = [ComGu5ProofNative]::IsProcessElevated($script:DesktopPid)
+    $desktopSession = [ComGu5ProofNative]::GetProcessSession($script:DesktopPid)
+    $desktopImage = [ComGu5ProofNative]::GetProcessImage($script:DesktopPid)
+    $desktopLeaf = [System.IO.Path]::GetFileName($desktopImage)
+    $script:Facts.desktop_user_matches = ($desktopSid -ceq $sid)
+    $script:Facts.desktop_elevated = $desktopElevated
+    $script:Facts.desktop_session = $desktopSession
+    $script:Facts.desktop_image = $desktopLeaf
+    if ($desktopSid -cne $sid -or $desktopElevated -or $desktopSession -ne $sessionId -or $desktopLeaf -ine 'ComGu5Desktop.exe') {
+        Set-Outcome 'FAIL' 'home_process_identity_mismatch' 1
+        return
+    }
+
+    $script:Phase = 'close_home'
+    [void][ComGu5ProofNative]::CloseWindow($desktopHwnd)
+    $desktopGone = Wait-ProcessGone $script:DesktopPid 15
+    $script:Facts.home_closed = $desktopGone
+    if (-not $desktopGone) {
+        Set-Outcome 'FAIL' 'home_close_unconfirmed' 1
+        return
+    }
+    $script:DesktopPid = 0
+    $script:DesktopWindow = [IntPtr]::Zero
+
+    $script:Phase = 'close_core'
+    [void][ComGu5ProofNative]::CloseWindow($coreHwnd)
+    $coreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
+    [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
+    $script:CoreProcess = [IntPtr]::Zero
+    $script:Facts.core_exit = $coreExit
+    if ($coreExit -ne 0) {
+        Set-Outcome 'FAIL' 'core_close_failed' 1
+        return
+    }
+
+    $script:Phase = 'restart_launch'
+    $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, 'winsta0\default', $false, $script:InstallDirectory)
+    $script:CoreProcess = $core2.hProcess
+    $script:CorePid = $core2.dwProcessId
+    $coreHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
+    if ($coreHwnd2 -eq [IntPtr]::Zero) {
+        $early2 = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
+        if ($early2 -ge 0) { $script:Facts.restart_core_early_exit = $early2 }
+        Set-Outcome 'FAIL' 'restart_core_window_missing' 1
+        return
+    }
+    $script:CoreWindow = $coreHwnd2
+    $fg2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+    if (-not $fg2) {
+        Start-Sleep -Milliseconds 500
+        $fg2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+    }
+    $script:Facts.restart_core_foreground = $fg2
+    $homeButton2 = Wait-ChildButton $coreHwnd2 'Open ComGu 5 Home' 20
+    if ($homeButton2 -eq [IntPtr]::Zero) {
+        $script:Facts.restart_core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        if (-not $fg2) {
+            Set-Outcome 'NOT_RUN' 'restart_core_foreground_unavailable' 0
+        } else {
+            Set-Outcome 'FAIL' 'restart_home_button_missing' 1
+        }
+        return
+    }
+    $setupButton2 = [ComGu5ProofNative]::FindChildWindow($coreHwnd2, 'Button', 'Set up ComGu 5...', $true)
+    $setupOffered2 = ($setupButton2 -ne [IntPtr]::Zero)
+    $script:Facts.restart_setup_offered = $setupOffered2
+    if ($setupOffered2) {
+        Set-Outcome 'FAIL' 'restart_offered_setup_again' 1
+        return
+    }
+    $recordHash2 = (Get-FileHash -Algorithm SHA256 -LiteralPath $recordPath).Hash.ToLowerInvariant()
+    $script:Facts.restart_record_unchanged = ($recordHash2 -ceq $recordHash)
+    if ($recordHash2 -cne $recordHash) {
+        Set-Outcome 'FAIL' 'restart_changed_setup_record' 1
+        return
+    }
+    if (-not [ComGu5ProofNative]::ClickButton($homeButton2)) {
+        Set-Outcome 'FAIL' 'restart_home_button_click_failed' 1
+        return
+    }
+    $coreTitleOk2 = Wait-WindowTitle $coreHwnd2 'ComGu 5 - Home launched; initial status sent' 20
+    $script:Facts.restart_core_home_outcome = $coreTitleOk2
+    if (-not $coreTitleOk2) {
+        $script:Facts.restart_core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd2)
+        Set-Outcome 'FAIL' 'restart_core_home_outcome_missing' 1
+        return
+    }
+    $desktopHwnd2 = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 25
+    if ($desktopHwnd2 -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'restart_home_window_title_missing' 1
+        return
+    }
+    $script:DesktopWindow = $desktopHwnd2
+    $script:DesktopPid = [ComGu5ProofNative]::GetWindowPid($desktopHwnd2)
+    $script:Facts.restart_home_title = 'observed'
+    [void][ComGu5ProofNative]::CloseWindow($desktopHwnd2)
+    $desktopGone2 = Wait-ProcessGone $script:DesktopPid 15
+    $script:Facts.restart_home_closed = $desktopGone2
+    if (-not $desktopGone2) {
+        Set-Outcome 'FAIL' 'restart_home_close_unconfirmed' 1
+        return
+    }
+    $script:DesktopPid = 0
+    $script:DesktopWindow = [IntPtr]::Zero
+    [void][ComGu5ProofNative]::CloseWindow($coreHwnd2)
+    $coreExit2 = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
+    [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
+    $script:CoreProcess = [IntPtr]::Zero
+    $script:Facts.restart_core_exit = $coreExit2
+    if ($coreExit2 -ne 0) {
+        Set-Outcome 'FAIL' 'restart_core_close_failed' 1
+        return
+    }
+    Set-Outcome 'PASS' $null 0
+}
+
+try {
+    Add-Type -TypeDefinition $nativeSource -Language CSharp | Out-Null
+} catch {
+    Write-Output 'WINDOWS_FRESH_SETUP_PROOF FAIL reason=native_helper_compile_failed'
+    exit 1
+}
+
+try {
+    Invoke-Proof
+} catch {
+    if ($null -eq $script:Outcome) {
+        $script:Facts.exception_type = $_.Exception.GetType().Name
+        Set-Outcome 'FAIL' 'unexpected_exception' 1
+    }
+} finally {
+    Invoke-Cleanup
+}
+
+$line = 'WINDOWS_FRESH_SETUP_PROOF ' + $script:Outcome
+if ($script:Reason) { $line += ' reason=' + $script:Reason }
+if ($script:Outcome -eq 'FAIL') { $line += ' phase=' + $script:Phase }
+$facts = Get-FactString
+if ($facts) { $line += ' ' + $facts }
+Write-Output $line
+exit $script:ExitCode
