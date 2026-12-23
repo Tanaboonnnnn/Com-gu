@@ -15,4 +15,4 @@
 //! `UNSUPPORTED_PLATFORM` (`applied:false`); protocol, validation, sessions
 //! and the bounded `wait` action work.
 
-pub type LinuxPlatform = super::unsupported::UnsupportedPlatform;
+pub use super::unsupported::UnsupportedPlatform as LinuxPlatform;
