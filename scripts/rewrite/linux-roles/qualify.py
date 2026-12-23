@@ -178,12 +178,19 @@ def derive(elf, admindir, sysroot, scratch, known_packages):
         timeout=150,
         check=False,
     )
-    need(
-        result.returncode == 0
-        and len(result.stdout) <= MAX_TOOL_OUTPUT
-        and len(result.stderr) <= MAX_TOOL_OUTPUT,
-        "SHLIBDEPS_FAILED",
-    )
+    if (
+        result.returncode != 0
+        or len(result.stdout) > MAX_TOOL_OUTPUT
+        or len(result.stderr) > MAX_TOOL_OUTPUT
+    ):
+        lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        detail = lines[0][:240] if lines else ""
+        print(
+            f"LINUX_ROLE_SHLIBDEPS_DIAGNOSTIC rc={result.returncode} "
+            f"stderr_bytes={len(result.stderr)} line={detail!r}",
+            flush=True,
+        )
+        raise Refused("SHLIBDEPS_FAILED")
     stderr = result.stderr.decode("utf-8", "replace")
     need("no dependency information found" not in stderr, "SHLIBDEPS_MISSING_INFO")
     depends = parse_depends(result.stdout.decode("ascii", "replace"))
