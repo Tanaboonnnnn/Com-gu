@@ -1,19 +1,24 @@
 //! Loopback Core MCP listener.
 //!
-//! One listener bound to `127.0.0.1` on an ephemeral port serves the Core and
-//! Desktop tokenized paths. Every request passes the v4.1.7 admission order:
-//! exact raw path credential, loopback Host, loopback Origin (when present),
-//! bounded body, JSON media checks, then JSON-RPC negotiation. Discovery
-//! exposure is monotonic for the lifetime of this listener and live guards are
-//! evaluated per call.
+//! One listener bound to `127.0.0.1` on an ephemeral port serves the Core,
+//! Desktop and Gemini combined tokenized paths. Every request passes the
+//! v4.1.7 admission order: exact raw path credential, loopback Host, loopback
+//! Origin (when present), bounded body, JSON media checks, then JSON-RPC
+//! negotiation. Discovery exposure is monotonic for the lifetime of this
+//! listener and live guards are evaluated per call.
+//!
+//! ChatGPT keeps the separate Core and Desktop surfaces. The Gemini combined
+//! path registers the Core capability tools plus the Desktop tools on one
+//! server and reports `serverInfo.name` `chat-on-steroids-gemini`.
 
 use crate::descriptors;
 use crate::http::{self, BodyError, DEFAULT_BODY_LIMIT, HeadError, Headers, RequestHead, Response};
 use crate::request_id::normalize_request_id;
 use crate::strict_json;
 use crate::tools::{
-    CoreBackend, CoreTool, LiveContext, ToolCall, ToolOutcome, assess_live, disabled_message,
-    exposed_tools,
+    CoreBackend, CoreTool, DesktopBackend, DesktopTool, DesktopToolCall, LiveContext, ToolCall,
+    ToolOutcome, UnavailableDesktopBackend, assess_desktop_live, assess_live,
+    desktop_disabled_message, disabled_message, exposed_desktop_tools, exposed_tools,
 };
 use comgu_core_mcp_admission::{
     InvalidCredentialSet, Purpose, RouteCredentials, Surface as RouteSurface,
@@ -23,7 +28,7 @@ use comgu_core_mcp_envelope::{
     Method, Rejection, Reply, Request, negotiate,
 };
 use comgu_mcp_discovery_cache::{
-    DesktopPlacement, ExposureCache, Prerequisite, Surface as CacheSurface,
+    DesktopPlacement, ExposureCache, ExposureSnapshot, Prerequisite, Surface as CacheSurface,
 };
 use serde_json::{Value, json};
 use std::fmt;
@@ -45,14 +50,16 @@ const META_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities"
 const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
 const INSTRUCTIONS: &str = "ComGu Core exposes approved files, patches and a terminal on this computer. Read before editing, stay inside the approved workspace roots, and use only the tools and permissions the app currently grants.";
+const GEMINI_INSTRUCTIONS: &str = "ComGu Gemini exposes approved files, patches, a terminal, and desktop observation and control on this computer. Read before editing, stay inside the approved workspace roots, and use only the tools and permissions the app currently grants.";
 
-/// Configuration for one Core MCP listener. The two tokens are the persisted
-/// per-surface route credentials; they are validated by the admission crate
-/// and never logged.
+/// Configuration for one MCP listener. The three tokens are the persisted
+/// per-surface route credentials (Core, Desktop and the Gemini combined
+/// route); they are validated by the admission crate and never logged.
 pub struct McpServerConfig {
     credentials: RouteCredentials,
     core_path: String,
     desktop_path: String,
+    gemini_path: String,
     server_version: String,
     body_limit: usize,
 }
@@ -69,17 +76,23 @@ impl fmt::Debug for McpServerConfig {
 }
 
 impl McpServerConfig {
-    /// Validates the two independent 43-byte base64url route tokens.
+    /// Validates the three independent 43-byte base64url route tokens.
     pub fn new(
         core_token: &str,
         desktop_token: &str,
+        gemini_token: &str,
         server_version: impl Into<String>,
     ) -> Result<Self, InvalidCredentialSet> {
-        let credentials = RouteCredentials::new(core_token.as_bytes(), desktop_token.as_bytes())?;
+        let credentials = RouteCredentials::new(
+            core_token.as_bytes(),
+            desktop_token.as_bytes(),
+            gemini_token.as_bytes(),
+        )?;
         Ok(Self {
             credentials,
             core_path: format!("/mcp/core/{core_token}"),
             desktop_path: format!("/mcp/desktop/{desktop_token}"),
+            gemini_path: format!("/mcp/gemini/{gemini_token}"),
             server_version: server_version.into(),
             body_limit: DEFAULT_BODY_LIMIT,
         })
@@ -117,8 +130,10 @@ pub struct RunningServer {
     port: u16,
     core_url: String,
     desktop_url: String,
+    gemini_url: String,
     core_metadata_url: String,
     desktop_metadata_url: String,
+    gemini_metadata_url: String,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -140,6 +155,11 @@ impl RunningServer {
     }
 
     #[must_use]
+    pub fn gemini_url(&self) -> &str {
+        &self.gemini_url
+    }
+
+    #[must_use]
     pub fn core_metadata_url(&self) -> &str {
         &self.core_metadata_url
     }
@@ -147,6 +167,11 @@ impl RunningServer {
     #[must_use]
     pub fn desktop_metadata_url(&self) -> &str {
         &self.desktop_metadata_url
+    }
+
+    #[must_use]
+    pub fn gemini_metadata_url(&self) -> &str {
+        &self.gemini_metadata_url
     }
 
     pub fn stop(mut self) {
@@ -169,11 +194,13 @@ impl Drop for RunningServer {
     }
 }
 
-/// The Core MCP server: one listener, one exposure cache, one backend.
+/// The MCP server: one listener, per-surface exposure caches, one Core
+/// backend and one Desktop backend seam.
 pub struct McpServer {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    desktop_backend: Arc<dyn DesktopBackend>,
 }
 
 impl McpServer {
@@ -186,7 +213,17 @@ impl McpServer {
             config,
             live: Arc::new(live),
             backend: Arc::new(backend),
+            desktop_backend: Arc::new(UnavailableDesktopBackend),
         }
+    }
+
+    /// Replaces the default `TOOL_UNAVAILABLE` Desktop seam. The CUA adapter
+    /// is not wired here; this exists so a future adapter (and tests) can
+    /// supply the Desktop tool implementation.
+    #[must_use]
+    pub fn with_desktop_backend(mut self, backend: impl DesktopBackend) -> Self {
+        self.desktop_backend = Arc::new(backend);
+        self
     }
 
     /// Starts the listener on `127.0.0.1:0` on a dedicated thread with a
@@ -194,6 +231,7 @@ impl McpServer {
     pub fn start(self) -> Result<RunningServer, ServerError> {
         let core_path = self.config.core_path.clone();
         let desktop_path = self.config.desktop_path.clone();
+        let gemini_path = self.config.gemini_path.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, ServerError>>();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
@@ -231,7 +269,11 @@ impl McpServer {
                         config: self.config,
                         live: self.live,
                         backend: self.backend,
+                        desktop_backend: self.desktop_backend,
                         cache: Mutex::new(ExposureCache::new(DesktopPlacement::Disabled)),
+                        combined_cache: Mutex::new(ExposureCache::new(
+                            DesktopPlacement::SeparateSurface,
+                        )),
                     });
                     serve(listener, context, shutdown_rx).await;
                 });
@@ -253,9 +295,13 @@ impl McpServer {
             port,
             core_url: format!("{base}{core_path}"),
             desktop_url: format!("{base}{desktop_path}"),
+            gemini_url: format!("{base}{gemini_path}"),
             core_metadata_url: format!("{base}/.well-known/oauth-protected-resource{core_path}"),
             desktop_metadata_url: format!(
                 "{base}/.well-known/oauth-protected-resource{desktop_path}"
+            ),
+            gemini_metadata_url: format!(
+                "{base}/.well-known/oauth-protected-resource{gemini_path}"
             ),
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
@@ -287,7 +333,9 @@ struct ConnectionContext {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    desktop_backend: Arc<dyn DesktopBackend>,
     cache: Mutex<ExposureCache>,
+    combined_cache: Mutex<ExposureCache>,
 }
 
 impl ConnectionContext {
@@ -295,8 +343,24 @@ impl ConnectionContext {
         let name = match surface {
             RouteSurface::Core => "chat-on-steroids-core",
             RouteSurface::Desktop => "chat-on-steroids-desktop",
+            RouteSurface::Gemini => "chat-on-steroids-gemini",
         };
         json!({ "name": name, "version": self.config.server_version })
+    }
+
+    fn snapshot(&self, surface: RouteSurface, live: LiveContext) -> ExposureSnapshot {
+        match surface {
+            RouteSurface::Gemini => self
+                .combined_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .build_for_request(CacheSurface::Gemini, live.capabilities),
+            RouteSurface::Core | RouteSurface::Desktop => self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .build_for_request(cache_surface(surface), live.capabilities),
+        }
     }
 }
 
@@ -417,6 +481,7 @@ async fn handle_request(
         let resource_name = match admitted.surface() {
             RouteSurface::Core => "ComGu Core",
             RouteSurface::Desktop => "ComGu Desktop",
+            RouteSurface::Gemini => "ComGu Gemini",
         };
         let body = json!({
             "resource": format!("http://127.0.0.1:{}{}", context.port, base_path),
@@ -626,6 +691,7 @@ fn cache_surface(surface: RouteSurface) -> CacheSurface {
     match surface {
         RouteSurface::Core => CacheSurface::Core,
         RouteSurface::Desktop => CacheSurface::Desktop,
+        RouteSurface::Gemini => CacheSurface::Gemini,
     }
 }
 
@@ -800,32 +866,46 @@ async fn handle_mcp(
     match decision {
         Decision::Reply { id, reply } => {
             let live = (context.live)();
-            let snapshot = context
-                .cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .build_for_request_with_features(
-                    cache_surface(surface),
-                    live.capabilities,
-                    live.features,
-                );
+            let snapshot = context.snapshot(surface, live);
             let server_info = context.server_info(surface);
+            let instructions = match surface {
+                RouteSurface::Gemini => GEMINI_INSTRUCTIONS,
+                RouteSurface::Core | RouteSurface::Desktop => INSTRUCTIONS,
+            };
             match reply {
                 Reply::Initialized { version } => {
                     let result = json!({
                         "protocolVersion": version,
                         "serverInfo": server_info,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": INSTRUCTIONS,
+                        "instructions": instructions,
                     });
                     rpc_success(id, result, false)
                 }
                 Reply::ListTools(era) => {
                     let modern = matches!(era, Era::Modern);
-                    let tools: Vec<Value> = exposed_tools(snapshot)
-                        .into_iter()
-                        .map(descriptors::descriptor)
-                        .collect();
+                    let tools: Vec<Value> = match surface {
+                        RouteSurface::Core => exposed_tools(snapshot)
+                            .into_iter()
+                            .map(descriptors::descriptor)
+                            .collect(),
+                        RouteSurface::Desktop => exposed_desktop_tools(snapshot)
+                            .into_iter()
+                            .map(descriptors::desktop_descriptor)
+                            .collect(),
+                        RouteSurface::Gemini => {
+                            let mut tools: Vec<Value> = exposed_tools(snapshot)
+                                .into_iter()
+                                .map(descriptors::descriptor)
+                                .collect();
+                            tools.extend(
+                                exposed_desktop_tools(snapshot)
+                                    .into_iter()
+                                    .map(descriptors::desktop_descriptor),
+                            );
+                            tools
+                        }
+                    };
                     let mut result = json!({ "tools": tools });
                     if modern {
                         result["resultType"] = json!("complete");
@@ -839,7 +919,7 @@ async fn handle_mcp(
                     let result = json!({
                         "supportedVersions": supported_versions,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": INSTRUCTIONS,
+                        "instructions": instructions,
                         "resultType": "complete",
                         "ttlMs": 0,
                         "cacheScope": "private",
@@ -935,38 +1015,67 @@ async fn handle_tools_call(
         }
     };
     let live = (context.live)();
-    let snapshot = context
-        .cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .build_for_request_with_features(cache_surface(surface), live.capabilities, live.features);
-    let Some(tool) = CoreTool::from_name(name) else {
+    let snapshot = context.snapshot(surface, live);
+    let resolved = match surface {
+        RouteSurface::Core => CoreTool::from_name(name).map(ResolvedTool::Core),
+        RouteSurface::Desktop => DesktopTool::from_name(name).map(ResolvedTool::Desktop),
+        RouteSurface::Gemini => CoreTool::from_name(name)
+            .map(ResolvedTool::Core)
+            .or_else(|| DesktopTool::from_name(name).map(ResolvedTool::Desktop)),
+    };
+    let Some(resolved) = resolved else {
         return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
     };
-    if surface != RouteSurface::Core {
-        return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
+    let server_info = context.server_info(surface);
+    match resolved {
+        ResolvedTool::Core(tool) => match assess_live(snapshot, tool, live) {
+            Prerequisite::NotRegistered => {
+                rpc_error(id, -32602, &format!("Tool {name} not found"), modern)
+            }
+            Prerequisite::DisabledByLiveCapability => {
+                let outcome = ToolOutcome::error(disabled_message(tool));
+                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+            }
+            Prerequisite::NeedsDispatchAuthorization => {
+                let request_id = normalize_request_id(&headers.all("x-request-id"));
+                let outcome = context
+                    .backend
+                    .call(ToolCall {
+                        tool,
+                        arguments,
+                        request_id: request_id.as_deref(),
+                        live,
+                    })
+                    .await;
+                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+            }
+        },
+        ResolvedTool::Desktop(tool) => match assess_desktop_live(snapshot, tool, live) {
+            Prerequisite::NotRegistered => {
+                rpc_error(id, -32602, &format!("Tool {name} not found"), modern)
+            }
+            Prerequisite::DisabledByLiveCapability => {
+                let outcome = ToolOutcome::error(desktop_disabled_message(tool));
+                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+            }
+            Prerequisite::NeedsDispatchAuthorization => {
+                let request_id = normalize_request_id(&headers.all("x-request-id"));
+                let outcome = context
+                    .desktop_backend
+                    .call(DesktopToolCall {
+                        tool,
+                        arguments,
+                        request_id: request_id.as_deref(),
+                        live,
+                    })
+                    .await;
+                rpc_success(id, outcome.to_result(modern, &server_info), modern)
+            }
+        },
     }
-    match assess_live(snapshot, tool, live) {
-        Prerequisite::NotRegistered => {
-            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-        }
-        Prerequisite::DisabledByLiveCapability => {
-            let outcome = ToolOutcome::error(disabled_message(tool));
-            let result = outcome.to_result(modern, &context.server_info(surface));
-            return rpc_success(id, result, modern);
-        }
-        Prerequisite::NeedsDispatchAuthorization => {}
-    }
-    let request_id = normalize_request_id(&headers.all("x-request-id"));
-    let outcome = context
-        .backend
-        .call(ToolCall {
-            tool,
-            arguments,
-            request_id: request_id.as_deref(),
-            live,
-        })
-        .await;
-    let result = outcome.to_result(modern, &context.server_info(surface));
-    rpc_success(id, result, modern)
+}
+
+enum ResolvedTool {
+    Core(CoreTool),
+    Desktop(DesktopTool),
 }

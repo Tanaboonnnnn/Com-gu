@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
 use comgu_mcp_server::{
-    BoxFuture, CoreBackend, CoreTool, LiveContext, McpServer, McpServerConfig, RunningServer,
-    ToolCall, ToolOutcome,
+    BoxFuture, CoreBackend, CoreTool, DesktopBackend, DesktopTool, DesktopToolCall, LiveContext,
+    McpServer, McpServerConfig, RunningServer, ToolCall, ToolOutcome,
 };
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 pub const CORE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 pub const DESKTOP: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+pub const GEMINI: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 pub const VERSION: &str = "2026-07-28";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,9 +79,63 @@ impl CoreBackend for SyntheticBackend {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedDesktopCall {
+    pub tool: DesktopTool,
+    pub arguments: Value,
+    pub request_id: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct SyntheticDesktopBackend {
+    inner: Arc<Mutex<Vec<RecordedDesktopCall>>>,
+}
+
+impl SyntheticDesktopBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn calls(&self) -> Vec<RecordedDesktopCall> {
+        self.inner.lock().unwrap().clone()
+    }
+
+    pub fn call_count(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+}
+
+impl DesktopBackend for SyntheticDesktopBackend {
+    fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+        let recorded = RecordedDesktopCall {
+            tool: call.tool,
+            arguments: call.arguments.clone(),
+            request_id: call.request_id.map(str::to_owned),
+        };
+        self.inner.lock().unwrap().push(recorded);
+        let text = format!(
+            "synthetic:{}:{}",
+            call.tool.name(),
+            call.request_id.unwrap_or("none")
+        );
+        let outcome = if call
+            .arguments
+            .get("fail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            ToolOutcome::error("synthetic desktop failure")
+        } else {
+            ToolOutcome::text(text)
+        };
+        Box::pin(async move { outcome })
+    }
+}
+
 pub struct TestServer {
     pub server: RunningServer,
     pub backend: SyntheticBackend,
+    pub desktop_backend: Option<SyntheticDesktopBackend>,
     pub live: Arc<Mutex<LiveContext>>,
 }
 
@@ -94,23 +149,45 @@ impl TestServer {
         server_version: String,
         body_limit: Option<usize>,
     ) -> Self {
+        Self::build(live, server_version, body_limit, None)
+    }
+
+    pub fn start_with_desktop(live: LiveContext) -> Self {
+        Self::build(
+            live,
+            VERSION.to_owned(),
+            None,
+            Some(SyntheticDesktopBackend::new()),
+        )
+    }
+
+    fn build(
+        live: LiveContext,
+        server_version: String,
+        body_limit: Option<usize>,
+        desktop_backend: Option<SyntheticDesktopBackend>,
+    ) -> Self {
         let live = Arc::new(Mutex::new(live));
         let live_source = Arc::clone(&live);
         let backend = SyntheticBackend::new();
-        let mut config = McpServerConfig::new(CORE, DESKTOP, server_version).expect("tokens");
+        let mut config =
+            McpServerConfig::new(CORE, DESKTOP, GEMINI, server_version).expect("tokens");
         if let Some(limit) = body_limit {
             config = config.with_body_limit(limit);
         }
-        let server = McpServer::new(
+        let mut server = McpServer::new(
             config,
             move || *live_source.lock().unwrap(),
             backend.clone(),
-        )
-        .start()
-        .expect("server starts");
+        );
+        if let Some(desktop) = &desktop_backend {
+            server = server.with_desktop_backend(desktop.clone());
+        }
+        let server = server.start().expect("server starts");
         Self {
             server,
             backend,
+            desktop_backend,
             live,
         }
     }
@@ -129,6 +206,10 @@ impl TestServer {
 
     pub fn desktop_path(&self) -> String {
         format!("/mcp/desktop/{DESKTOP}")
+    }
+
+    pub fn gemini_path(&self) -> String {
+        format!("/mcp/gemini/{GEMINI}")
     }
 
     pub fn host(&self) -> String {
@@ -410,7 +491,6 @@ pub fn read_only_live() -> LiveContext {
             metadata: true,
             ..Default::default()
         },
-        features: comgu_mcp_server::CoreFeatures::default(),
     }
 }
 
@@ -430,10 +510,6 @@ pub fn all_on_live() -> LiveContext {
             control: true,
             clipboard_read: true,
             clipboard_write: true,
-        },
-        features: comgu_mcp_server::CoreFeatures {
-            session: true,
-            agents: true,
         },
     }
 }

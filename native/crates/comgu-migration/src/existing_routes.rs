@@ -57,6 +57,6 @@ pub fn recover_existing_routes(
     let utf8 = std::str::from_utf8(bytes).map_err(|_| RouteRecovery::UnsupportedRecord)?;
     let Object(pair) = serde_json::from_str::<Object<WriterRecord<'_>>>(utf8)
         .map_err(|_| RouteRecovery::UnsupportedRecord)?;
-    RouteCredentials::new(pair.core.as_bytes(), pair.desktop.as_bytes())
+    RouteCredentials::from_pair(pair.core.as_bytes(), pair.desktop.as_bytes())
         .map_err(|_| RouteRecovery::InvalidCredentialPair)
 }

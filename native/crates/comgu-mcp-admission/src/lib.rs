@@ -1,4 +1,5 @@
-//! Pure credential-path selection for ComGu Core and Desktop.
+//! Pure credential-path selection for ComGu Core, Desktop and the Gemini
+//! combined surface.
 //!
 //! Matching this layer is **not** a tool grant, approved Origin/Host, or
 //! authentication for any other subsystem. Transport and live authorization
@@ -12,11 +13,15 @@ const TOKEN_LEN: usize = 43;
 const PROTECTED_RESOURCE_PREFIX: &[u8] = b"/.well-known/oauth-protected-resource";
 const CORE_PREFIX: &[u8] = b"/mcp/core/";
 const DESKTOP_PREFIX: &[u8] = b"/mcp/desktop/";
+const GEMINI_PREFIX: &[u8] = b"/mcp/gemini/";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Surface {
     Core,
     Desktop,
+    /// The Gemini combined surface: Core and Desktop tools on one tokenized
+    /// path. ChatGPT keeps the separate Core and Desktop surfaces.
+    Gemini,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +76,7 @@ pub enum InvalidCredentialSet {
 pub struct RouteCredentials {
     core: [u8; TOKEN_LEN],
     desktop: [u8; TOKEN_LEN],
+    gemini: Option<[u8; TOKEN_LEN]>,
 }
 
 impl fmt::Debug for RouteCredentials {
@@ -91,18 +97,44 @@ fn token_shape(input: &[u8]) -> Option<&[u8; TOKEN_LEN]> {
     }
 }
 
+fn independent(left: &[u8; TOKEN_LEN], right: &[u8; TOKEN_LEN]) -> bool {
+    !bool::from(left.as_slice().ct_eq(right.as_slice()))
+}
+
 impl RouteCredentials {
-    /// Accepts the two preloaded configured values only. Does not open a
-    /// profile, generate secrets, or trim/decode/canonicalize values.
-    pub fn new(core: &[u8], desktop: &[u8]) -> Result<Self, InvalidCredentialSet> {
+    /// Accepts the three preloaded configured values only: Core, Desktop and
+    /// the Gemini combined route. Does not open a profile, generate secrets,
+    /// or trim/decode/canonicalize values.
+    pub fn new(core: &[u8], desktop: &[u8], gemini: &[u8]) -> Result<Self, InvalidCredentialSet> {
         let core = token_shape(core).ok_or(InvalidCredentialSet::InvalidShape)?;
         let desktop = token_shape(desktop).ok_or(InvalidCredentialSet::InvalidShape)?;
-        if bool::from(core.as_slice().ct_eq(desktop.as_slice())) {
+        let gemini = token_shape(gemini).ok_or(InvalidCredentialSet::InvalidShape)?;
+        if !independent(core, desktop)
+            || !independent(core, gemini)
+            || !independent(desktop, gemini)
+        {
             return Err(InvalidCredentialSet::NotIndependent);
         }
         Ok(Self {
             core: *core,
             desktop: *desktop,
+            gemini: Some(*gemini),
+        })
+    }
+
+    /// Two-surface matcher for a recovered v4.1.7 credential record, which
+    /// predates the Gemini combined route. Core and Desktop are admitted; the
+    /// Gemini path is never admitted by this matcher.
+    pub fn from_pair(core: &[u8], desktop: &[u8]) -> Result<Self, InvalidCredentialSet> {
+        let core = token_shape(core).ok_or(InvalidCredentialSet::InvalidShape)?;
+        let desktop = token_shape(desktop).ok_or(InvalidCredentialSet::InvalidShape)?;
+        if !independent(core, desktop) {
+            return Err(InvalidCredentialSet::NotIndependent);
+        }
+        Ok(Self {
+            core: *core,
+            desktop: *desktop,
+            gemini: None,
         })
     }
 
@@ -121,12 +153,15 @@ impl RouteCredentials {
         };
         let (surface, supplied, expected) = if let Some(supplied) = route.strip_prefix(CORE_PREFIX)
         {
-            (Surface::Core, supplied, &self.core)
+            (Surface::Core, supplied, Some(&self.core))
         } else if let Some(supplied) = route.strip_prefix(DESKTOP_PREFIX) {
-            (Surface::Desktop, supplied, &self.desktop)
+            (Surface::Desktop, supplied, Some(&self.desktop))
+        } else if let Some(supplied) = route.strip_prefix(GEMINI_PREFIX) {
+            (Surface::Gemini, supplied, self.gemini.as_ref())
         } else {
             return Err(NotFound);
         };
+        let expected = expected.ok_or(NotFound)?;
         let supplied = token_shape(supplied).ok_or(NotFound)?;
         if !bool::from(supplied.as_slice().ct_eq(expected.as_slice())) {
             return Err(NotFound);

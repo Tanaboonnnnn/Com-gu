@@ -16,7 +16,12 @@ yet.
 | `view_image` | No image decoding engine exists in this native build. Returns `TOOL_UNAVAILABLE: view_image is not available in this native Core build: no image decoding engine is wired.` (`isError: true`). The server's live guard still answers `TOOL_DISABLED` first when Read is off. |
 | `apply_patch` | No patch engine. `TOOL_UNAVAILABLE` (live guard `TOOL_DISABLED` first). |
 | `exec_command`, `write_stdin` | No process/PTY engine. `TOOL_UNAVAILABLE` (live guard `TOOL_DISABLED` first). |
-| `session`, `agents` | No session store or multi-agent runtime. `TOOL_UNAVAILABLE` (live guard `FEATURE_DISABLED` first). |
+
+The v4.1.7 `session` and `agents` feature tools are not part of the v5 Core
+surface: the server never registers them and answers `-32602 Tool <name> not
+found`. Desktop tools (`observe`, `computer`) are not handled by this backend;
+the server's Desktop seam returns `TOOL_UNAVAILABLE` until the CUA adapter is
+wired.
 
 No missing engine is faked: there is no synthetic content, no placeholder
 image, no queued job standing in for a command, and no new MCP tool.
@@ -101,7 +106,7 @@ cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --loc
 cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 ```
 
-`tests/loopback.rs` (8 tests) drives the real loopback socket with the real
+`tests/loopback.rs` (9 tests) drives the real loopback socket with the real
 `NativeCoreBackend`, `ApprovedRoots`/`FileEngine` and a disposable
 `JobRuntime`:
 
@@ -117,8 +122,8 @@ cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --l
    content/name hits, explicit file scope, regex refusal, invalid regex mode,
    path-free missing path.
 4. `unsupported_tools_return_honest_unavailable_refusals` — every tool without
-   an engine returns `TOOL_UNAVAILABLE`; live guard `TOOL_DISABLED` /
-   `FEATURE_DISABLED` still wins when the permission/feature is off.
+   an engine returns `TOOL_UNAVAILABLE`; `session` and `agents` are unknown
+   tools; live guard `TOOL_DISABLED` still wins when the permission is off.
 5. `path_free_errors_never_disclose_physical_roots` — missing path, unknown
    root, traversal, glob, native path outside roots, image and binary refusals;
    raw/canonical physical root never appears.
@@ -132,15 +137,19 @@ cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --l
    status to `SUCCEEDED`, idempotent duplicate, conflict, list, cancel on a
    terminal job, MCP server sharing the backend never invents a job tool, and
    the no-runtime backend fails closed with `JobError::Unavailable`.
+9. `gemini_combined_path_serves_core_tools_and_desktop_seam` — the Gemini
+   combined path lists Core + Desktop tools, `read` reaches the real File
+   engine, `observe`/`computer` return `TOOL_UNAVAILABLE`, `session`/`agents`
+   stay unknown, and the ChatGPT Core/Desktop paths keep their own tool sets.
 
 ## NOT_RUN
 
 - Live Core/profile startup under `ProfileLease`, installed-app restart and
   real connector/provider jobs (the runtime is opened on a disposable profile
   directory with a synthetic handler in tests).
-- Image decoding, patch engine, process/PTY engine, session store and
-  multi-agent runtime: not present in this native build; the backend refuses
-  them explicitly.
+- Image decoding, patch engine and process/PTY engine: not present in this
+  native build; the backend refuses them explicitly. Desktop driver/CUA
+  adapter: not wired; the server's Desktop seam returns `TOOL_UNAVAILABLE`.
 - Real user files, live ChatGPT/Dotmai/Gemini connectors, tunnels, OAuth,
   packaging and release claims.
 - macOS/Linux local runs (the hosted native probe runs the workspace tests on

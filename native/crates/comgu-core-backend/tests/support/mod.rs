@@ -1,8 +1,7 @@
 #![allow(dead_code)]
 
 use comgu_mcp_server::{
-    CoreBackend, CoreFeatures, EffectiveCapabilities, LiveContext, McpServer, McpServerConfig,
-    RunningServer,
+    CoreBackend, EffectiveCapabilities, LiveContext, McpServer, McpServerConfig, RunningServer,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -15,6 +14,7 @@ use std::time::Duration;
 
 pub const CORE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 pub const DESKTOP: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+pub const GEMINI: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 pub const VERSION: &str = "2026-07-28";
 pub const SERVER_VERSION: &str = "5.0.0-dev.0";
 
@@ -134,7 +134,7 @@ impl TestServer {
     pub fn start(backend: impl CoreBackend, live: LiveContext) -> Self {
         let live = Arc::new(Mutex::new(live));
         let live_source = Arc::clone(&live);
-        let config = McpServerConfig::new(CORE, DESKTOP, SERVER_VERSION).expect("tokens");
+        let config = McpServerConfig::new(CORE, DESKTOP, GEMINI, SERVER_VERSION).expect("tokens");
         let server = McpServer::new(config, move || *live_source.lock().unwrap(), backend)
             .start()
             .expect("server starts");
@@ -155,6 +155,10 @@ impl TestServer {
 
     pub fn desktop_path(&self) -> String {
         format!("/mcp/desktop/{DESKTOP}")
+    }
+
+    pub fn gemini_path(&self) -> String {
+        format!("/mcp/gemini/{GEMINI}")
     }
 
     pub fn set_live(&self, live: LiveContext) {
@@ -415,7 +419,6 @@ pub fn read_browse_live() -> LiveContext {
             metadata: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     }
 }
 
@@ -425,7 +428,6 @@ pub fn metadata_only_live() -> LiveContext {
             metadata: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     }
 }
 
@@ -445,10 +447,6 @@ pub fn all_on_live() -> LiveContext {
             control: true,
             clipboard_read: true,
             clipboard_write: true,
-        },
-        features: CoreFeatures {
-            session: true,
-            agents: true,
         },
     }
 }

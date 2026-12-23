@@ -7,6 +7,10 @@
 pub enum Surface {
     Core,
     Desktop,
+    /// The Gemini combined surface: Core capability tools plus Desktop tools
+    /// on one listener path, with its own monotonic memory so it never widens
+    /// or freezes the ChatGPT Core or Desktop surfaces.
+    Gemini,
 }
 
 /// Derived once for a listener by the owning service, never by a caller
@@ -210,6 +214,7 @@ pub struct ExposureCache {
     placement: DesktopPlacement,
     core: SurfaceMemory,
     desktop: SurfaceMemory,
+    gemini: SurfaceMemory,
 }
 
 impl ExposureCache {
@@ -219,6 +224,7 @@ impl ExposureCache {
             placement,
             core: SurfaceMemory::default(),
             desktop: SurfaceMemory::default(),
+            gemini: SurfaceMemory::default(),
         }
     }
 
@@ -237,7 +243,14 @@ impl ExposureCache {
     }
 
     /// Same monotonic construction as `build_for_request`, plus the Core-only
-    /// feature switches. A Desktop request never latches or widens them.
+    /// feature switches. A Desktop or Gemini request never latches or widens
+    /// them.
+    ///
+    /// The Gemini combined surface exposes the Core capability tools under the
+    /// Core rules (including the first-build `find` latch) and the Desktop
+    /// tools under the Desktop placement rules, in its own memory. A
+    /// `DesktopPlacement::Disabled` listener exposes no Desktop tools on any
+    /// surface.
     pub fn build_for_request_with_features(
         &mut self,
         surface: Surface,
@@ -247,14 +260,16 @@ impl ExposureCache {
         let memory = match surface {
             Surface::Core => &mut self.core,
             Surface::Desktop => &mut self.desktop,
+            Surface::Gemini => &mut self.gemini,
         };
+        let core_like = matches!(surface, Surface::Core | Surface::Gemini);
         if !memory.built {
             memory.built = true;
-            if surface == Surface::Core && current.search && !current.command {
+            if core_like && current.search && !current.command {
                 memory.exposed |= Tool::Find.bit();
             }
         }
-        if surface == Surface::Core {
+        if core_like {
             for tool in [
                 Tool::Read,
                 Tool::ViewImage,
@@ -271,6 +286,10 @@ impl ExposureCache {
             (self.placement, surface),
             (DesktopPlacement::SeparateSurface, Surface::Desktop)
                 | (DesktopPlacement::ExplicitPrivateLinuxCore, Surface::Core)
+                | (
+                    DesktopPlacement::SeparateSurface | DesktopPlacement::ExplicitPrivateLinuxCore,
+                    Surface::Gemini
+                )
         ) {
             for tool in [Tool::Observe, Tool::Computer] {
                 if tool.coarse_prerequisite(current) {

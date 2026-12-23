@@ -43,6 +43,10 @@ fn restored_core_and_desktop_credentials_are_not_interchangeable() {
         b"/mcp/desktop/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         b"/.well-known/oauth-protected-resource/mcp/core/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         b"/.well-known/oauth-protected-resource/mcp/desktop/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        // A recovered v4 record predates the Gemini combined route.
+        b"/mcp/gemini/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        b"/mcp/gemini/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        b"/.well-known/oauth-protected-resource/mcp/gemini/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     ] {
         assert!(pair.admit_path(raw).is_err());
     }

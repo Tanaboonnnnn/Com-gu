@@ -6,7 +6,7 @@ use comgu_mcp_discovery_cache::{
     CoreFeatures as CacheFeatures, DesktopPlacement, EffectiveCapabilities as CacheCaps,
     ExposureCache, FeatureTool, Prerequisite, Surface, Tool,
 };
-use comgu_mcp_server::{CoreFeatures, EffectiveCapabilities, LiveContext};
+use comgu_mcp_server::{CoreTool, DesktopTool, EffectiveCapabilities, LiveContext, descriptors};
 use serde_json::{Value, json};
 use support::*;
 
@@ -322,6 +322,8 @@ fn authority_fixture_selected_core_rows_match() {
     assert!(fixture["credentials"]["sameOrigin"].as_bool().unwrap());
     assert!(fixture["credentials"]["bothShapes"].as_bool().unwrap());
     assert_ne!(server.server.core_url(), server.server.desktop_url());
+    assert_ne!(server.server.gemini_url(), server.server.core_url());
+    assert_ne!(server.server.gemini_url(), server.server.desktop_url());
     assert!(
         server
             .server
@@ -334,8 +336,35 @@ fn authority_fixture_selected_core_rows_match() {
             .desktop_url()
             .starts_with(&format!("http://127.0.0.1:{port}/mcp/desktop/"))
     );
+    assert!(
+        server
+            .server
+            .gemini_url()
+            .starts_with(&format!("http://127.0.0.1:{port}/mcp/gemini/"))
+    );
     assert_eq!(CORE.len(), 43);
     assert_eq!(DESKTOP.len(), 43);
+    assert_eq!(GEMINI.len(), 43);
+
+    // The Gemini combined route has its own credential and metadata.
+    let gemini_metadata = get(port, &host, server.server.gemini_metadata_url());
+    assert_eq!(gemini_metadata.status, 200);
+    let value = gemini_metadata.json();
+    assert_eq!(value["resource"], server.server.gemini_url());
+    assert_eq!(value["resource_name"], "ComGu Gemini");
+    assert_eq!(value["authorization_servers"], json!([]));
+    assert_eq!(value["scopes_supported"], json!([]));
+    for path in [
+        format!("/mcp/gemini/{CORE}"),
+        format!("/mcp/gemini/{DESKTOP}"),
+        format!("/mcp/core/{GEMINI}"),
+        format!("/mcp/desktop/{GEMINI}"),
+        format!("/.well-known/oauth-protected-resource/mcp/gemini/{CORE}"),
+    ] {
+        let response = post_json(port, &host, &path, &list_body(false));
+        assert_eq!(response.status, 404, "{path}");
+        assert_eq!(response.json(), json!({ "error": "not_found" }), "{path}");
+    }
 }
 
 #[test]
@@ -417,14 +446,242 @@ fn discovery_cache_feature_extension_keeps_existing_contract() {
 }
 
 #[test]
+fn tools_list_size_and_latency_report() {
+    use std::time::Instant;
+    let core_all: Vec<Value> = CoreTool::ALL
+        .into_iter()
+        .map(descriptors::descriptor)
+        .collect();
+    let desktop_all: Vec<Value> = DesktopTool::ALL
+        .into_iter()
+        .map(descriptors::desktop_descriptor)
+        .collect();
+    let core_bytes: usize = core_all
+        .iter()
+        .map(|tool| serde_json::to_vec(tool).unwrap().len())
+        .sum();
+    let desktop_bytes: usize = desktop_all
+        .iter()
+        .map(|tool| serde_json::to_vec(tool).unwrap().len())
+        .sum();
+    println!(
+        "descriptor bytes: core6={core_bytes} desktop2={desktop_bytes} combined8={}",
+        core_bytes + desktop_bytes
+    );
+    assert!(
+        core_bytes < 18_000,
+        "core6 descriptors are {core_bytes} bytes"
+    );
+    assert!(
+        desktop_bytes < 8_500,
+        "desktop2 descriptors are {desktop_bytes} bytes"
+    );
+    assert!(
+        core_bytes + desktop_bytes < 20_000,
+        "combined8 descriptors are {} bytes",
+        core_bytes + desktop_bytes
+    );
+
+    let live = LiveContext {
+        capabilities: EffectiveCapabilities {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            screen: true,
+            control: true,
+            clipboard_read: true,
+            clipboard_write: true,
+            ..Default::default()
+        },
+    };
+    let server = TestServer::start(live);
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let desktop = server.desktop_path();
+    let gemini = server.gemini_path();
+    // Latch find on both Core and Gemini, then widen to all six Core tools.
+    for path in [&core, &desktop, &gemini] {
+        let _ = post_json(port, &host, path, &list_body(false));
+    }
+    server.set_live(all_on_live());
+    let core_list = post_json(port, &host, &core, &list_body(false));
+    let desktop_list = post_json(port, &host, &desktop, &list_body(false));
+    let gemini_list = post_json(port, &host, &gemini, &list_body(false));
+    assert_eq!(tool_names(&core_list).len(), 6);
+    assert_eq!(tool_names(&desktop_list).len(), 0);
+    assert_eq!(tool_names(&gemini_list).len(), 8);
+    println!(
+        "tools/list body bytes: core6={} desktop0={} gemini8={}",
+        core_list.body.len(),
+        desktop_list.body.len(),
+        gemini_list.body.len()
+    );
+    assert!(core_list.body.len() < 18_000);
+    assert!(desktop_list.body.len() < 200);
+    assert!(gemini_list.body.len() < 20_000);
+
+    let iterations = 50;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let response = post_json(port, &host, &gemini, &list_body(false));
+        assert_eq!(response.status, 200);
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "gemini tools/list latency: avg {:.2} ms over {iterations} requests",
+        elapsed.as_secs_f64() * 1000.0 / f64::from(iterations)
+    );
+}
+
+#[test]
 fn server_live_context_matches_discovery_types() {
     let live = LiveContext {
         capabilities: EffectiveCapabilities {
             read: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     };
     assert!(live.capabilities.read);
-    assert!(!live.features.session);
+    let cache_caps: CacheCaps = live.capabilities;
+    assert_eq!(cache_caps, live.capabilities);
+}
+
+#[test]
+fn core_tool_inventory_is_exactly_six_tools() {
+    let names: Vec<&str> = CoreTool::ALL.into_iter().map(CoreTool::name).collect();
+    assert_eq!(
+        names,
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
+    assert_eq!(CoreTool::ALL.len(), 6);
+    assert_eq!(CoreTool::from_name("session"), None);
+    assert_eq!(CoreTool::from_name("agents"), None);
+    assert_eq!(CoreTool::from_capability(Tool::Observe), None);
+    assert_eq!(CoreTool::from_capability(Tool::Computer), None);
+    let desktop: Vec<&str> = DesktopTool::ALL
+        .into_iter()
+        .map(DesktopTool::name)
+        .collect();
+    assert_eq!(desktop, ["observe", "computer"]);
+}
+
+#[test]
+fn desktop_descriptors_match_the_v4_1_7_projection_and_size_budgets() {
+    let observe = descriptors::desktop_descriptor(DesktopTool::Observe);
+    let computer = descriptors::desktop_descriptor(DesktopTool::Computer);
+
+    assert_eq!(observe["name"], "observe");
+    assert_eq!(observe["title"], "Look at the desktop");
+    assert_eq!(
+        observe["annotations"],
+        json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true
+        })
+    );
+    let observe_props = observe["inputSchema"]["properties"].as_object().unwrap();
+    let observe_fields: Vec<&str> = observe_props.keys().map(String::as_str).collect();
+    assert_eq!(
+        observe_fields,
+        [
+            "match",
+            "max_elements",
+            "max_width",
+            "screenshot",
+            "timeout_ms",
+            "wait_for",
+            "what",
+            "window"
+        ]
+    );
+    assert_eq!(
+        observe["inputSchema"]["properties"]["what"]["enum"],
+        json!(["active", "windows", "window", "ui"])
+    );
+    assert_eq!(
+        observe["inputSchema"]["properties"]["max_width"]["maximum"],
+        2560
+    );
+    assert_eq!(
+        observe["inputSchema"]["properties"]["max_elements"]["maximum"],
+        100
+    );
+    assert_eq!(observe["inputSchema"]["additionalProperties"], false);
+
+    assert_eq!(computer["name"], "computer");
+    assert_eq!(computer["title"], "Control mouse and keyboard");
+    assert_eq!(
+        computer["annotations"],
+        json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        })
+    );
+    assert_eq!(computer["inputSchema"]["required"], json!(["actions"]));
+    let variants = computer["inputSchema"]["properties"]["actions"]["items"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let action_names: Vec<&str> = variants
+        .iter()
+        .map(|variant| {
+            variant["properties"]["type"]["const"]
+                .as_str()
+                .expect("const action name")
+        })
+        .collect();
+    assert_eq!(
+        action_names,
+        [
+            "click_ref",
+            "set_value",
+            "click",
+            "double_click",
+            "move",
+            "drag",
+            "scroll",
+            "type",
+            "keypress",
+            "focus",
+            "wait",
+            "read_clipboard",
+            "write_clipboard"
+        ]
+    );
+    for variant in variants {
+        assert_eq!(variant["additionalProperties"], false);
+        assert_eq!(variant["required"][0], "type");
+    }
+    assert_eq!(
+        computer["inputSchema"]["properties"]["verify"]["required"],
+        json!(["until"])
+    );
+    assert_eq!(
+        computer["inputSchema"]["properties"]["captureCrop"]["required"],
+        json!(["x", "y", "width", "height"])
+    );
+
+    // v4.1.7 budgets: desktop tools/list < 8,500 bytes, computer < 6,000,
+    // observe < 3,000.
+    let observe_bytes = serde_json::to_vec(&observe).unwrap().len();
+    let computer_bytes = serde_json::to_vec(&computer).unwrap().len();
+    let desktop_bytes = observe_bytes + computer_bytes;
+    assert!(observe_bytes < 3_000, "observe is {observe_bytes} bytes");
+    assert!(computer_bytes < 6_000, "computer is {computer_bytes} bytes");
+    assert!(
+        desktop_bytes < 8_500,
+        "desktop tools/list is {desktop_bytes} bytes"
+    );
 }

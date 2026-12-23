@@ -1,13 +1,18 @@
-//! Core surface tool inventory, live guards and the dispatch seam.
+//! Core and Desktop surface tool inventories, live guards and the dispatch
+//! seams.
 //!
 //! Registration and live-capability decisions come from the reviewed
-//! discovery cache; this module only names the Core tools, maps them to the
-//! cache's capability/feature variants, and defines the backend boundary that
-//! performs an authorized call.
+//! discovery cache; this module only names the Core and Desktop tools, maps
+//! them to the cache's capability variants, and defines the backend
+//! boundaries that perform an authorized call.
+//!
+//! The v5 Core surface exposes exactly six capability tools. The v4.1.7
+//! `session` and `agents` feature tools are deliberately not part of it: the
+//! job id system replaces session recording and multi-agent mode is gone.
+//! The discovery cache keeps its feature model for its own contract, but this
+//! server never registers or dispatches feature tools.
 
-use comgu_mcp_discovery_cache::{
-    CoreFeatures, EffectiveCapabilities, ExposureSnapshot, FeatureTool, Prerequisite, Tool,
-};
+use comgu_mcp_discovery_cache::{EffectiveCapabilities, ExposureSnapshot, Prerequisite, Tool};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
@@ -23,20 +28,16 @@ pub enum CoreTool {
     ApplyPatch,
     ExecCommand,
     WriteStdin,
-    Session,
-    Agents,
 }
 
 impl CoreTool {
-    pub const ALL: [CoreTool; 8] = [
+    pub const ALL: [CoreTool; 6] = [
         CoreTool::Read,
         CoreTool::ViewImage,
         CoreTool::Find,
         CoreTool::ApplyPatch,
         CoreTool::ExecCommand,
         CoreTool::WriteStdin,
-        CoreTool::Session,
-        CoreTool::Agents,
     ];
 
     #[must_use]
@@ -48,8 +49,6 @@ impl CoreTool {
             Self::ApplyPatch => "apply_patch",
             Self::ExecCommand => "exec_command",
             Self::WriteStdin => "write_stdin",
-            Self::Session => "session",
-            Self::Agents => "agents",
         }
     }
 
@@ -72,60 +71,88 @@ impl CoreTool {
     }
 
     #[must_use]
-    pub const fn from_feature(tool: FeatureTool) -> Self {
+    pub const fn capability(self) -> Tool {
+        match self {
+            Self::Read => Tool::Read,
+            Self::ViewImage => Tool::ViewImage,
+            Self::Find => Tool::Find,
+            Self::ApplyPatch => Tool::ApplyPatch,
+            Self::ExecCommand => Tool::ExecCommand,
+            Self::WriteStdin => Tool::WriteStdin,
+        }
+    }
+}
+
+/// The Desktop surface's complete tool inventory, in v4.1.7 registration
+/// order. ChatGPT keeps these on the separate Desktop path; the Gemini
+/// combined surface lists them alongside the Core tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DesktopTool {
+    Observe,
+    Computer,
+}
+
+impl DesktopTool {
+    pub const ALL: [DesktopTool; 2] = [DesktopTool::Observe, DesktopTool::Computer];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Computer => "computer",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+
+    #[must_use]
+    pub fn from_capability(tool: Tool) -> Option<Self> {
         match tool {
-            FeatureTool::Session => Self::Session,
-            FeatureTool::Agents => Self::Agents,
-        }
-    }
-
-    #[must_use]
-    pub const fn capability(self) -> Option<Tool> {
-        match self {
-            Self::Read => Some(Tool::Read),
-            Self::ViewImage => Some(Tool::ViewImage),
-            Self::Find => Some(Tool::Find),
-            Self::ApplyPatch => Some(Tool::ApplyPatch),
-            Self::ExecCommand => Some(Tool::ExecCommand),
-            Self::WriteStdin => Some(Tool::WriteStdin),
-            Self::Session | Self::Agents => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn feature(self) -> Option<FeatureTool> {
-        match self {
-            Self::Session => Some(FeatureTool::Session),
-            Self::Agents => Some(FeatureTool::Agents),
+            Tool::Observe => Some(Self::Observe),
+            Tool::Computer => Some(Self::Computer),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn capability(self) -> Tool {
+        match self {
+            Self::Observe => Tool::Observe,
+            Self::Computer => Tool::Computer,
         }
     }
 }
 
 /// Live, trusted inputs for one request. The owning Core supplies the
-/// effective capabilities and feature switches after platform, read-only and
-/// runtime-profile policy; nothing here is derived from request content.
+/// effective capabilities after platform, read-only and runtime-profile
+/// policy; nothing here is derived from request content.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LiveContext {
     pub capabilities: EffectiveCapabilities,
-    pub features: CoreFeatures,
 }
 
-/// Tools exposed for one listener, in registration order. Capability tools
-/// come first, then the Core feature tools; Desktop tools are never part of
-/// the Core surface.
+/// Core tools exposed for one listener, in registration order. Only
+/// capability tools are mapped; the discovery cache's feature tools
+/// (`session`, `agents`) are never registered on the v5 Core surface.
 #[must_use]
 pub fn exposed_tools(snapshot: ExposureSnapshot) -> Vec<CoreTool> {
-    let mut tools = Vec::new();
-    for tool in snapshot.tools() {
-        if let Some(core) = CoreTool::from_capability(tool) {
-            tools.push(core);
-        }
-    }
-    for feature in snapshot.feature_tools() {
-        tools.push(CoreTool::from_feature(feature));
-    }
-    tools
+    snapshot
+        .tools()
+        .filter_map(CoreTool::from_capability)
+        .collect()
+}
+
+/// Desktop tools exposed for one listener, in registration order. The cache
+/// decides placement and coarse capability exposure.
+#[must_use]
+pub fn exposed_desktop_tools(snapshot: ExposureSnapshot) -> Vec<DesktopTool> {
+    snapshot
+        .tools()
+        .filter_map(DesktopTool::from_capability)
+        .collect()
 }
 
 /// Live guard for one exposed Core tool. `NotRegistered` means the tool was
@@ -133,15 +160,23 @@ pub fn exposed_tools(snapshot: ExposureSnapshot) -> Vec<CoreTool> {
 /// listed for a cached client snapshot but the live permission is off.
 #[must_use]
 pub fn assess_live(snapshot: ExposureSnapshot, tool: CoreTool, live: LiveContext) -> Prerequisite {
-    match (tool.capability(), tool.feature()) {
-        (Some(capability), _) => snapshot.assess_live(capability, live.capabilities),
-        (_, Some(feature)) => snapshot.assess_feature_live(feature, live.features),
-        _ => Prerequisite::NotRegistered,
-    }
+    snapshot.assess_live(tool.capability(), live.capabilities)
 }
 
-/// Refusal text for a tool whose live permission or feature was switched off
-/// after it was exposed. Matches the v4.1.7 handler messages.
+/// Live guard for one exposed Desktop tool. Uses the Desktop placement's
+/// coarse prerequisites (`screen` for `observe`; `control` or a clipboard
+/// permission for `computer`) on the same snapshot.
+#[must_use]
+pub fn assess_desktop_live(
+    snapshot: ExposureSnapshot,
+    tool: DesktopTool,
+    live: LiveContext,
+) -> Prerequisite {
+    snapshot.assess_live(tool.capability(), live.capabilities)
+}
+
+/// Refusal text for a Core tool whose live permission was switched off after
+/// it was exposed. Matches the v4.1.7 handler messages.
 #[must_use]
 pub fn disabled_message(tool: CoreTool) -> String {
     match tool {
@@ -161,22 +196,47 @@ pub fn disabled_message(tool: CoreTool) -> String {
             "TOOL_DISABLED: {} is disabled by the current ComGu permissions. Ask the user to enable the permission in the app, then retry. If the tool list in this conversation is stale, start a new chat.",
             tool.name()
         ),
-        CoreTool::Session => {
-            "FEATURE_DISABLED: Session recording is switched off in ComGu. Ask the user to enable \"Record sessions\" in the app, then try again."
-                .to_owned()
-        }
-        CoreTool::Agents => {
-            "FEATURE_DISABLED: Multi-agent mode is switched off in ComGu. Ask the user to enable \"Multi-agent mode (experimental)\" in the app, then try again."
+    }
+}
+
+/// Refusal text for a Desktop tool whose live permission was switched off
+/// after it was exposed. Matches the v4.1.7 handler messages.
+#[must_use]
+pub fn desktop_disabled_message(tool: DesktopTool) -> String {
+    match tool {
+        DesktopTool::Observe => "TOOL_DISABLED: screen observation was turned off.".to_owned(),
+        DesktopTool::Computer => {
+            "TOOL_DISABLED: mouse and keyboard control is disabled and no clipboard permission is active."
                 .to_owned()
         }
     }
 }
 
-/// One authorized tool call handed to the owning backend. The server has
+/// Honest refusal for a Desktop tool until the CUA adapter is wired behind
+/// the Desktop backend seam.
+#[must_use]
+pub fn desktop_unavailable_message(tool: DesktopTool) -> String {
+    format!(
+        "TOOL_UNAVAILABLE: {} is not available in this native build: no desktop driver is wired.",
+        tool.name()
+    )
+}
+
+/// One authorized Core tool call handed to the owning backend. The server has
 /// already checked registration and the live guard; the backend still owns
 /// operation-time authorization, root/path checks and execution.
 pub struct ToolCall<'a> {
     pub tool: CoreTool,
+    pub arguments: &'a Value,
+    pub request_id: Option<&'a str>,
+    pub live: LiveContext,
+}
+
+/// One authorized Desktop tool call handed to the Desktop backend seam. The
+/// server has already checked registration and the live guard; the seam still
+/// owns operation-time authorization and execution.
+pub struct DesktopToolCall<'a> {
+    pub tool: DesktopTool,
     pub arguments: &'a Value,
     pub request_id: Option<&'a str>,
     pub live: LiveContext,
@@ -249,4 +309,22 @@ impl ToolOutcome {
 /// after the tool is registered for the listener and the live guard passes.
 pub trait CoreBackend: Send + Sync + 'static {
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome>;
+}
+
+/// The Desktop tool implementation boundary. Until the CUA adapter is wired,
+/// [`UnavailableDesktopBackend`] answers every authorized call with an
+/// explicit `TOOL_UNAVAILABLE` error.
+pub trait DesktopBackend: Send + Sync + 'static {
+    fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome>;
+}
+
+/// Default Desktop seam: no CUA adapter is wired in this native build.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableDesktopBackend;
+
+impl DesktopBackend for UnavailableDesktopBackend {
+    fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+        let outcome = ToolOutcome::error(desktop_unavailable_message(call.tool));
+        Box::pin(async move { outcome })
+    }
 }

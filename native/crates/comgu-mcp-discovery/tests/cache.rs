@@ -300,3 +300,122 @@ fn no_tools_outside_exact_native_surface_inventory() {
     assert_eq!(Tool::from_name("Read"), None);
     assert_eq!(Tool::from_name("view_image"), Some(Tool::ViewImage));
 }
+
+#[test]
+fn gemini_combined_surface_lists_core_and_desktop_tools_in_its_own_memory() {
+    let mut cache = ExposureCache::new(DesktopPlacement::SeparateSurface);
+    let core = cache.build_for_request(Surface::Core, READ_EP);
+    let desktop = cache.build_for_request(Surface::Desktop, READ_EP);
+    let gemini = cache.build_for_request(Surface::Gemini, READ_EP);
+    assert_eq!(names(core), ["read", "view_image", "find"]);
+    assert_eq!(names(desktop), ["observe"]);
+    assert_eq!(names(gemini), ["read", "view_image", "find", "observe"]);
+
+    // The combined surface widens with its own capabilities and never widens
+    // the ChatGPT Core or Desktop memories.
+    let all = Caps {
+        command: true,
+        create: true,
+        control: true,
+        clipboard_read: true,
+        clipboard_write: true,
+        ..READ_EP
+    };
+    let gemini_wide = cache.build_for_request(Surface::Gemini, all);
+    assert_eq!(
+        names(gemini_wide),
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
+    );
+    assert_eq!(
+        names(cache.build_for_request(Surface::Core, all)),
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
+    assert_eq!(
+        names(cache.build_for_request(Surface::Desktop, all)),
+        ["observe", "computer"]
+    );
+
+    // Revocation keeps the combined names listed and refuses live.
+    let off = Caps::default();
+    let cached = cache.build_for_request(Surface::Gemini, off);
+    assert_eq!(names(cached), names(gemini_wide));
+    assert_eq!(
+        cached.assess_live(Tool::Observe, off),
+        Prerequisite::DisabledByLiveCapability
+    );
+    assert_eq!(
+        cached.assess_live(Tool::Computer, off),
+        Prerequisite::DisabledByLiveCapability
+    );
+    assert_eq!(
+        cached.assess_live(Tool::Read, off),
+        Prerequisite::DisabledByLiveCapability
+    );
+}
+
+#[test]
+fn gemini_find_latch_is_independent_of_chatgpt_core() {
+    let mut cache = ExposureCache::new(DesktopPlacement::SeparateSurface);
+    let search_only = Caps {
+        search: true,
+        ..Caps::default()
+    };
+    let gemini = cache.build_for_request(Surface::Gemini, search_only);
+    assert_eq!(names(gemini), ["find"]);
+    let command = Caps {
+        search: true,
+        command: true,
+        ..Caps::default()
+    };
+    // Gemini latched find first, so enabling command keeps find alongside exec.
+    assert_eq!(
+        names(cache.build_for_request(Surface::Gemini, command)),
+        ["find", "exec_command", "write_stdin"]
+    );
+    // The ChatGPT Core memory was never built, so its first build sees command
+    // enabled and omits find.
+    assert_eq!(
+        names(cache.build_for_request(Surface::Core, command)),
+        ["exec_command", "write_stdin"]
+    );
+}
+
+#[test]
+fn disabled_placement_keeps_desktop_tools_off_the_combined_surface() {
+    let mut cache = ExposureCache::new(DesktopPlacement::Disabled);
+    let gemini = cache.build_for_request(Surface::Gemini, READ_EP);
+    assert_eq!(names(gemini), ["read", "view_image", "find"]);
+    assert_eq!(
+        gemini.assess_live(Tool::Observe, READ_EP),
+        Prerequisite::NotRegistered
+    );
+}
+
+#[test]
+fn gemini_never_latches_core_feature_tools() {
+    let mut cache = ExposureCache::new(DesktopPlacement::SeparateSurface);
+    let features = comgu_mcp_discovery_cache::CoreFeatures {
+        session: true,
+        agents: true,
+    };
+    let gemini = cache.build_for_request_with_features(Surface::Gemini, READ_EP, features);
+    assert_eq!(gemini.feature_tools().count(), 0);
+    let core = cache.build_for_request_with_features(Surface::Core, READ_EP, features);
+    assert_eq!(core.feature_tools().count(), 2);
+}

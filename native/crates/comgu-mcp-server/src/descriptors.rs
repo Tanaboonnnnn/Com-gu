@@ -1,12 +1,16 @@
-//! Core tool descriptors published by `tools/list`.
+//! Core and Desktop tool descriptors published by `tools/list`.
 //!
 //! `read`, `view_image` and `find` are the exact v4.1.7 descriptors pinned in
 //! `fixtures/pinned-core-descriptors.json` (extracted from the readonly wire
 //! capture). The remaining Core tools are ported from the v4.1.7 source
-//! definitions in `src/main/mcp/tools-core.ts`, `src/main/mcp/session-tool.ts`
-//! and `src/main/codex/tool-specs.ts`.
+//! definitions in `src/main/mcp/tools-core.ts` and
+//! `src/main/codex/tool-specs.ts`. The Desktop tools `observe` and `computer`
+//! are ported from the v4.1.7 source definitions in
+//! `src/main/mcp/tools-desktop.ts` (with the shared argument helpers from
+//! `src/main/mcp/kernel.ts` and the screenshot bounds from
+//! `src/main/desktop/driver.ts`).
 
-use crate::tools::CoreTool;
+use crate::tools::{CoreTool, DesktopTool};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
@@ -67,6 +71,14 @@ const WRITE_STDIN_CHARS_DESCRIPTION: &str = "Bytes to send; empty polls.";
 const WRITE_STDIN_YIELD_TIME_DESCRIPTION: &str =
     "Writes: 250-30000 ms. Empty polls: 5000-300000 ms, or until first output.";
 
+const OBSERVE_DESCRIPTION: &str = "Look at the desktop without touching it. By default, returns a screenshot and foreground-window details where supported. what=windows lists windows; what=window inspects one; what=ui returns controls; wait_for waits for a title. Pass refs to computer click_ref/set_value and screenshot frameId with pixel coordinates. Window capture never focuses; a labeled visible-screen fallback may be occluded.";
+const COMPUTER_DESCRIPTION: &str = "Run ordered desktop actions. Prefer refs from observe for app/sidebar navigation; refs do not require frameId. Pixel coordinate actions require frameId and target geometry is rechecked. verify waits for a postcondition. Capture and clipboard steps stay in the batch.";
+
+const DEFAULT_SCREENSHOT_WIDTH: u32 = 1280;
+const MAX_SCREENSHOT_WIDTH: u32 = 2560;
+const DEFAULT_WINDOW_RESULTS: u32 = 60;
+const MAX_WINDOW_RESULTS: u32 = 100;
+
 fn exec_command_description() -> String {
     let base = "Runs a command in a PTY, returning output or a session ID for ongoing interaction.";
     if cfg!(windows) {
@@ -101,18 +113,6 @@ fn unified_exec_output_schema() -> Value {
         },
         "required": ["wall_time_seconds", "output"],
         "additionalProperties": false
-    })
-}
-
-fn workspace_scope_properties() -> Value {
-    json!({
-        "primaryRoot": { "type": "string", "minLength": 1, "description": "Primary approved root name." },
-        "sharedRoots": {
-            "type": "array",
-            "items": { "type": "string", "minLength": 1 },
-            "maxItems": 32,
-            "description": "Additional approved root names."
-        }
     })
 }
 
@@ -184,164 +184,344 @@ fn write_stdin_descriptor() -> Value {
     })
 }
 
-fn session_descriptor() -> Value {
+fn window_id_schema() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": 4294967295u32 })
+}
+
+fn image_coordinate_schema() -> Value {
+    json!({ "type": "integer", "minimum": -100000, "maximum": 100000 })
+}
+
+fn mouse_button_schema() -> Value {
+    json!({ "type": "string", "enum": ["left", "right", "middle"] })
+}
+
+fn point_schema() -> Value {
     json!({
-        "name": "session",
-        "title": "Recorded sessions",
-        "description": "Search and read this app’s local recordings, including other and concurrently running chats. action=search lists the 30 newest sessions when query is omitted, or finds recordings containing a term. action=read requires session_id and returns exact user/assistant text plus compact tool headlines. Save update_cursor and pass it later to receive only activity not already read; pass a short T… reference as tool_call to inspect exact arguments and result.",
+        "type": "object",
+        "properties": {
+            "x": image_coordinate_schema(),
+            "y": image_coordinate_schema()
+        },
+        "required": ["x", "y"],
+        "additionalProperties": false
+    })
+}
+
+fn crop_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "x": { "type": "integer", "minimum": 0, "maximum": 100000 },
+            "y": { "type": "integer", "minimum": 0, "maximum": 100000 },
+            "width": { "type": "integer", "minimum": 1, "maximum": 100000 },
+            "height": { "type": "integer", "minimum": 1, "maximum": 100000 }
+        },
+        "required": ["x", "y", "width", "height"],
+        "additionalProperties": false
+    })
+}
+
+fn computer_action_schema() -> Value {
+    json!({
+        "anyOf": [
+            {
+                "type": "object",
+                "description": "Click a control by ref from observe.",
+                "properties": {
+                    "type": { "type": "string", "const": "click_ref" },
+                    "ref": { "type": "string", "minLength": 1, "maxLength": 64 }
+                },
+                "required": ["type", "ref"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Set a text control’s value directly by ref.",
+                "properties": {
+                    "type": { "type": "string", "const": "set_value" },
+                    "ref": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "text": { "type": "string", "maxLength": 20000 }
+                },
+                "required": ["type", "ref", "text"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Click at image coordinates.",
+                "properties": {
+                    "type": { "type": "string", "const": "click" },
+                    "x": image_coordinate_schema(),
+                    "y": image_coordinate_schema(),
+                    "button": mouse_button_schema()
+                },
+                "required": ["type", "x", "y"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Double-click at image coordinates.",
+                "properties": {
+                    "type": { "type": "string", "const": "double_click" },
+                    "x": image_coordinate_schema(),
+                    "y": image_coordinate_schema(),
+                    "button": mouse_button_schema()
+                },
+                "required": ["type", "x", "y"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Move the pointer.",
+                "properties": {
+                    "type": { "type": "string", "const": "move" },
+                    "x": image_coordinate_schema(),
+                    "y": image_coordinate_schema()
+                },
+                "required": ["type", "x", "y"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Press, follow the path, release.",
+                "properties": {
+                    "type": { "type": "string", "const": "drag" },
+                    "path": {
+                        "type": "array",
+                        "items": point_schema(),
+                        "minItems": 2,
+                        "maxItems": 64
+                    },
+                    "button": mouse_button_schema()
+                },
+                "required": ["type", "path"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Scroll at a point.",
+                "properties": {
+                    "type": { "type": "string", "const": "scroll" },
+                    "x": image_coordinate_schema(),
+                    "y": image_coordinate_schema(),
+                    "scroll_x": { "type": "integer", "minimum": -10000, "maximum": 10000 },
+                    "scroll_y": { "type": "integer", "minimum": -10000, "maximum": 10000 }
+                },
+                "required": ["type", "x", "y"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Type text into whatever has focus.",
+                "properties": {
+                    "type": { "type": "string", "const": "type" },
+                    "text": { "type": "string", "maxLength": 4000 }
+                },
+                "required": ["type", "text"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Press keys together, e.g. [\"ctrl\",\"s\"].",
+                "properties": {
+                    "type": { "type": "string", "const": "keypress" },
+                    "keys": {
+                        "type": "array",
+                        "items": { "type": "string", "maxLength": 20 },
+                        "minItems": 1,
+                        "maxItems": 6
+                    }
+                },
+                "required": ["type", "keys"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Bring a window to the front.",
+                "properties": {
+                    "type": { "type": "string", "const": "focus" },
+                    "window": window_id_schema()
+                },
+                "required": ["type", "window"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Pause.",
+                "properties": {
+                    "type": { "type": "string", "const": "wait" },
+                    "ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                },
+                "required": ["type"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Return the clipboard text.",
+                "properties": {
+                    "type": { "type": "string", "const": "read_clipboard" }
+                },
+                "required": ["type"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "description": "Replace the clipboard text; pair with keypress ctrl+v to paste.",
+                "properties": {
+                    "type": { "type": "string", "const": "write_clipboard" },
+                    "text": { "type": "string", "maxLength": 100000 }
+                },
+                "required": ["type", "text"],
+                "additionalProperties": false
+            }
+        ]
+    })
+}
+
+fn verification_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "until": {
+                "type": "string",
+                "enum": ["foreground", "window_exists", "window_closed", "ui_appears", "ui_disappears"]
+            },
+            "window": window_id_schema(),
+            "match": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "role": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "capture": { "type": "string", "enum": ["on_change", "always", "never"] }
+        },
+        "required": ["until"],
+        "additionalProperties": false
+    })
+}
+
+fn observe_descriptor() -> Value {
+    json!({
+        "name": "observe",
+        "title": "Look at the desktop",
+        "description": OBSERVE_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
-                "action": {
+                "what": {
                     "type": "string",
-                    "enum": ["search", "read"],
-                    "description": "search discovers recordings; read inspects one explicit recording."
+                    "enum": ["active", "windows", "window", "ui"],
+                    "description": "Default active: the foreground window, its screenshot and its controls."
                 },
-                "query": {
+                "window": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295u32,
+                    "description": "Window id for what=window or what=ui."
+                },
+                "match": {
                     "type": "string",
-                    "maxLength": 500,
-                    "description": "search only. Omit to list the 30 newest recordings."
+                    "maxLength": 300,
+                    "description": "Filter: title/process for windows, control name/role for ui."
                 },
-                "session_id": {
-                    "type": "string",
-                    "minLength": 8,
-                    "maxLength": 64,
-                    "description": "read only. Exact id returned by search."
-                },
-                "include": {
-                    "type": "array",
-                    "items": { "type": "string", "enum": ["user", "assistant", "tools", "errors", "agents"] },
-                    "minItems": 1,
-                    "maxItems": 5,
-                    "description": "read only. Defaults to user, assistant, tools, errors and agents."
-                },
-                "tool_call": {
-                    "type": "string",
-                    "pattern": "^T[0-9A-Z]+$",
-                    "maxLength": 16,
-                    "description": "read only. Expand one short session-local tool reference such as T2F."
-                },
-                "cursor": {
+                "wait_for": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 8000,
-                    "description": "Opaque continuation, older-history, search-result or update checkpoint returned by this tool."
+                    "maxLength": 300,
+                    "description": "Wait until a window with this title substring exists."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 60000,
+                    "description": "With wait_for. Default 10000."
+                },
+                "screenshot": {
+                    "type": "boolean",
+                    "description": "Include a picture. Default true for active and window."
+                },
+                "max_width": {
+                    "type": "integer",
+                    "minimum": 320,
+                    "maximum": MAX_SCREENSHOT_WIDTH,
+                    "description": format!("Screenshot width. Default {DEFAULT_SCREENSHOT_WIDTH}.")
+                },
+                "max_elements": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_WINDOW_RESULTS,
+                    "description": format!("Maximum controls or windows returned. Default {DEFAULT_WINDOW_RESULTS}.")
                 }
             },
-            "required": ["action"],
             "additionalProperties": false
         },
         "annotations": {
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
-            "openWorldHint": false
+            "openWorldHint": true
         }
     })
 }
 
-fn agents_descriptor() -> Value {
+fn computer_descriptor() -> Value {
+    let mut crop = crop_schema();
+    crop["description"] = json!("Result crop in the input frame.");
     json!({
-        "name": "agents",
-        "title": "Multi-agent run",
-        "description": "Run ChatGPT workers. spawn always creates fresh worker chats for new parallel work; sleeping/terminal workers stay in this prime conversation’s durable history. message: prime→worker or worker→prime; messaging a sleeping worker revives that exact existing chat when a slot is free. Replies arrive on later tool results, so never poll. status shows this prime’s full worker history, including sleeping/revivable and terminal/non-revivable workers, even while no run is active. finish reports a worker result and normally puts it to sleep.",
+        "name": "computer",
+        "title": "Control mouse and keyboard",
+        "description": COMPUTER_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["spawn", "message", "status", "finish"],
-                    "description": "What to do."
-                },
-                "context": {
-                    "type": "string",
-                    "maxLength": 4000,
-                    "description": "spawn: shared instructions prepended to every task, e.g. repo, conventions, edit limits and validation."
-                },
-                "workspaceScope": {
-                    "type": "object",
-                    "properties": workspace_scope_properties(),
-                    "required": ["primaryRoot", "sharedRoots"],
-                    "additionalProperties": false,
-                    "description": "spawn: immutable Run filesystem scope selected only by approved root names. Omit on a new run for no filesystem authority."
-                },
-                "workers": {
+                "actions": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 8,
-                    "description": "spawn: fresh workers to create. Existing sleeping workers are never silently reused; revive one explicitly with message.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "label": {
-                                "type": "string",
-                                "maxLength": 60,
-                                "description": "Short name shown to the user, e.g. \"Security\"."
-                            },
-                            "task": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 4000,
-                                "description": "This worker's job: objective, relevant files, constraints and expected handoff."
-                            },
-                            "workspaceScope": {
-                                "type": "object",
-                                "properties": workspace_scope_properties(),
-                                "required": ["primaryRoot", "sharedRoots"],
-                                "additionalProperties": false,
-                                "description": "Optional subset of the Prime/Run scope by root name. Omit to inherit the full Run scope."
-                            }
-                        },
-                        "required": ["task"],
-                        "additionalProperties": false
-                    }
+                    "maxItems": 20,
+                    "items": computer_action_schema()
                 },
-                "messages": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "description": "message: atomic batch; prefer this to one call per recipient.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "to": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Recipient." },
-                            "text": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "What to say." }
-                        },
-                        "required": ["to", "text"],
-                        "additionalProperties": false
-                    }
+                "frameId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Required for coordinate actions or captureCrop."
                 },
-                "to": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 40,
-                    "description": "message: one recipient; messaging a sleeping worker wakes it."
+                "verify": verification_schema(),
+                "captureAfter": {
+                    "type": "boolean",
+                    "description": "Return a fresh screenshot after the actions. Default false."
                 },
-                "text": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 4000,
-                    "description": "message: what to say."
+                "captureWindow": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295u32,
+                    "description": "Result capture: this window."
                 },
-                "result": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 4000,
-                    "description": "finish: factual handoff under RESULT / CHANGES / VALIDATION / BLOCKERS."
-                }
+                "captureFull": {
+                    "type": "boolean",
+                    "description": "Result capture: all monitors."
+                },
+                "captureMaxWidth": {
+                    "type": "integer",
+                    "minimum": 320,
+                    "maximum": MAX_SCREENSHOT_WIDTH,
+                    "description": format!("Result capture width. Default {DEFAULT_SCREENSHOT_WIDTH}.")
+                },
+                "captureCrop": crop
             },
-            "required": ["action"],
+            "required": ["actions"],
             "additionalProperties": false
         },
         "annotations": {
             "readOnlyHint": false,
-            "destructiveHint": false,
+            "destructiveHint": true,
             "idempotentHint": false,
             "openWorldHint": true
         }
     })
+}
+
+fn desktop_descriptors() -> &'static (Value, Value) {
+    static DESKTOP: OnceLock<(Value, Value)> = OnceLock::new();
+    DESKTOP.get_or_init(|| (observe_descriptor(), computer_descriptor()))
 }
 
 /// Returns the published descriptor for one Core tool.
@@ -354,7 +534,15 @@ pub fn descriptor(tool: CoreTool) -> Value {
         CoreTool::ApplyPatch => apply_patch_descriptor(),
         CoreTool::ExecCommand => exec_command_descriptor(),
         CoreTool::WriteStdin => write_stdin_descriptor(),
-        CoreTool::Session => session_descriptor(),
-        CoreTool::Agents => agents_descriptor(),
+    }
+}
+
+/// Returns the published descriptor for one Desktop tool.
+#[must_use]
+pub fn desktop_descriptor(tool: DesktopTool) -> Value {
+    let (observe, computer) = desktop_descriptors();
+    match tool {
+        DesktopTool::Observe => observe.clone(),
+        DesktopTool::Computer => computer.clone(),
     }
 }

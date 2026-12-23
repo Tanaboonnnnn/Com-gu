@@ -2,7 +2,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use comgu_mcp_server::{CoreFeatures, CoreTool, EffectiveCapabilities, LiveContext};
+use comgu_mcp_server::{CoreTool, DesktopTool, EffectiveCapabilities, LiveContext};
 use serde_json::json;
 use support::*;
 
@@ -147,12 +147,26 @@ fn modern_envelope_list_call_and_discover() {
             "view_image",
             "apply_patch",
             "exec_command",
-            "write_stdin",
-            "session",
-            "agents"
+            "write_stdin"
         ]
     );
-    assert_eq!(names.len(), 7);
+    assert_eq!(names.len(), 5);
+    for removed in ["session", "agents"] {
+        let unknown = post_json(
+            port,
+            &host,
+            &core,
+            &call_body(json!(removed), removed, json!({})),
+        );
+        assert_eq!(unknown.status, 200, "{removed}");
+        let rpc = unknown.sse_json();
+        assert_eq!(rpc["error"]["code"], -32602, "{removed}");
+        assert_eq!(
+            rpc["error"]["message"],
+            format!("Tool {removed} not found"),
+            "{removed}"
+        );
+    }
 
     let call = post_json_headers(
         port,
@@ -311,15 +325,22 @@ fn tokenized_path_rejection_and_protected_resource_metadata() {
         "/mcp/".to_owned(),
         "/mcp/core".to_owned(),
         "/mcp/core/".to_owned(),
+        "/mcp/gemini".to_owned(),
+        "/mcp/gemini/".to_owned(),
         "/mcp/core/wrong-token".to_owned(),
         format!("/mcp/core/{wrong_token}"),
         format!("/mcp/desktop/{CORE}"),
         format!("/mcp/core/{DESKTOP}"),
+        format!("/mcp/gemini/{CORE}"),
+        format!("/mcp/gemini/{DESKTOP}"),
+        format!("/mcp/core/{GEMINI}"),
+        format!("/mcp/desktop/{GEMINI}"),
         format!("/mcp/core/{CORE}/extra"),
         format!("/mcp/core/%41{}", &CORE[1..]),
         "/.well-known/oauth-protected-resource".to_owned(),
         format!("/.well-known/oauth-protected-resource/mcp/core/{DESKTOP}"),
         format!("/.well-known/oauth-protected-resource/mcp/desktop/{CORE}"),
+        format!("/.well-known/oauth-protected-resource/mcp/gemini/{CORE}"),
     ];
     for path in &paths {
         let response = post_json(port, &host, path, &body);
@@ -327,6 +348,7 @@ fn tokenized_path_rejection_and_protected_resource_metadata() {
         assert_eq!(response.json(), json!({ "error": "not_found" }), "{path}");
         assert!(!response.text().contains(CORE), "{path}");
         assert!(!response.text().contains(DESKTOP), "{path}");
+        assert!(!response.text().contains(GEMINI), "{path}");
     }
 
     let with_query = post_json(
@@ -353,6 +375,16 @@ fn tokenized_path_rejection_and_protected_resource_metadata() {
     let value = desktop_metadata.json();
     assert_eq!(value["resource"], server.server.desktop_url());
     assert_eq!(value["resource_name"], "ComGu Desktop");
+
+    let gemini_metadata = get(port, &host, server.server.gemini_metadata_url());
+    assert_eq!(gemini_metadata.status, 200);
+    assert_eq!(gemini_metadata.media(), Some("application/json"));
+    assert_eq!(gemini_metadata.header("cache-control"), Some("no-store"));
+    let value = gemini_metadata.json();
+    assert_eq!(value["resource"], server.server.gemini_url());
+    assert_eq!(value["resource_name"], "ComGu Gemini");
+    assert_eq!(value["authorization_servers"], json!([]));
+    assert_eq!(value["scopes_supported"], json!([]));
 
     let bad_host_metadata = {
         let target = server.server.core_metadata_url();
@@ -620,7 +652,6 @@ fn exposure_cache_is_monotonic_per_listener() {
             command: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let widened = post_json(port, &host, &core, &list_body(false));
     assert_eq!(
@@ -654,7 +685,6 @@ fn exposure_cache_is_monotonic_per_listener() {
             command: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let fresh_list = post_json(
         fresh.port(),
@@ -680,7 +710,6 @@ fn exposure_cache_is_monotonic_per_listener() {
             search: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let search_list = post_json(
         search_only.port(),
@@ -697,13 +726,229 @@ fn exposure_cache_is_monotonic_per_listener() {
 }
 
 #[test]
-fn feature_tools_are_monotonic_and_guarded_live() {
+fn session_and_agents_are_not_registered_on_core_or_gemini() {
     let server = TestServer::start(all_on());
     let host = server.host();
     let port = server.port();
     let core = server.core_path();
+    let gemini = server.gemini_path();
 
-    let listed = post_json(port, &host, &core, &list_body(false));
+    for path in [&core, &gemini] {
+        let listed = post_json(port, &host, path, &list_body(false));
+        let names = tool_names(&listed);
+        assert!(
+            !names
+                .iter()
+                .any(|name| name == "session" || name == "agents"),
+            "{path}: {names:?}"
+        );
+        for removed in ["session", "agents"] {
+            let unknown = post_json(
+                port,
+                &host,
+                path,
+                &call_body(json!(removed), removed, json!({ "action": "search" })),
+            );
+            assert_eq!(unknown.status, 200, "{path} {removed}");
+            let rpc = unknown.sse_json();
+            assert_eq!(rpc["error"]["code"], -32602, "{path} {removed}");
+            assert_eq!(
+                rpc["error"]["message"],
+                format!("Tool {removed} not found"),
+                "{path} {removed}"
+            );
+        }
+    }
+    assert_eq!(server.backend.call_count(), 0);
+}
+
+fn read_search_desktop_live() -> LiveContext {
+    LiveContext {
+        capabilities: EffectiveCapabilities {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            screen: true,
+            control: true,
+            clipboard_read: true,
+            clipboard_write: true,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn gemini_combined_surface_lists_core_and_desktop_tools() {
+    let server = TestServer::start_with_desktop(read_search_desktop_live());
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let desktop = server.desktop_path();
+    let gemini = server.gemini_path();
+
+    // ChatGPT Core path: Core tools only, no Desktop tools.
+    let core_list = post_json(port, &host, &core, &list_body(false));
+    assert_eq!(tool_names(&core_list), ["read", "view_image", "find"]);
+    // ChatGPT Desktop path unchanged: admitted, lists no tools.
+    let desktop_list = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(desktop_list.status, 200);
+    assert_eq!(tool_names(&desktop_list), Vec::<String>::new());
+    // Gemini combined path: Core + Desktop tools.
+    let gemini_list = post_json(port, &host, &gemini, &list_body(false));
+    assert_eq!(gemini_list.status, 200);
+    assert_eq!(
+        tool_names(&gemini_list),
+        ["read", "view_image", "find", "observe", "computer"]
+    );
+
+    // Initialize reports the Gemini serverInfo name and combined instructions.
+    let init = post_json(port, &host, &gemini, &initialize_body());
+    let rpc = init.sse_json();
+    assert_eq!(
+        rpc["result"]["serverInfo"]["name"],
+        "chat-on-steroids-gemini"
+    );
+    assert_eq!(rpc["result"]["serverInfo"]["version"], VERSION);
+    assert!(
+        rpc["result"]["instructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("desktop"))
+    );
+    let core_init = post_json(port, &host, &core, &initialize_body());
+    assert_eq!(
+        core_init.sse_json()["result"]["serverInfo"]["name"],
+        "chat-on-steroids-core"
+    );
+    let desktop_init = post_json(port, &host, &desktop, &initialize_body());
+    assert_eq!(
+        desktop_init.sse_json()["result"]["serverInfo"]["name"],
+        "chat-on-steroids-desktop"
+    );
+
+    // Modern envelope on the combined path carries the Gemini serverInfo meta.
+    let mirrors = [
+        ("Mcp-Protocol-Version", VERSION),
+        ("Mcp-Method", "tools/list"),
+    ];
+    let modern = post_json_headers(port, &host, &gemini, &list_body(true), &mirrors);
+    assert_eq!(modern.status, 200);
+    assert_eq!(modern.media(), Some("application/json"));
+    assert_eq!(
+        modern.json()["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "chat-on-steroids-gemini"
+    );
+
+    // Widen the live capabilities: Core lists all six Core tools; Gemini lists
+    // all six Core tools plus both Desktop tools; Desktop stays unchanged.
+    let mut live = read_search_desktop_live();
+    live.capabilities.create = true;
+    live.capabilities.edit = true;
+    live.capabilities.command = true;
+    server.set_live(live);
+    let core_wide = post_json(port, &host, &core, &list_body(false));
+    assert_eq!(
+        tool_names(&core_wide),
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
+    let gemini_wide = post_json(port, &host, &gemini, &list_body(false));
+    assert_eq!(
+        tool_names(&gemini_wide),
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
+    );
+    let desktop_wide = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(tool_names(&desktop_wide), Vec::<String>::new());
+
+    // Cross-surface calls stay unknown tools.
+    for (path, tool) in [
+        (&core, "observe"),
+        (&core, "computer"),
+        (&desktop, "read"),
+        (&desktop, "observe"),
+    ] {
+        let response = post_json(port, &host, path, &call_body(json!(1), tool, json!({})));
+        assert_eq!(response.status, 200, "{path} {tool}");
+        let rpc = response.sse_json();
+        assert_eq!(rpc["error"]["code"], -32602, "{path} {tool}");
+        assert_eq!(
+            rpc["error"]["message"],
+            format!("Tool {tool} not found"),
+            "{path} {tool}"
+        );
+    }
+
+    // Gemini dispatches Core tools to the Core backend and Desktop tools to
+    // the Desktop seam.
+    let read = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(2), "read", json!({ "paths": ["/project/a.txt"] })),
+    );
+    assert_eq!(
+        read.sse_json()["result"]["content"][0]["text"],
+        "synthetic:read:none"
+    );
+    let observe = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(3), "observe", json!({ "what": "windows" })),
+    );
+    assert_eq!(
+        observe.sse_json()["result"]["content"][0]["text"],
+        "synthetic:observe:none"
+    );
+    let computer = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(
+            json!(4),
+            "computer",
+            json!({ "actions": [{ "type": "wait", "ms": 0 }] }),
+        ),
+    );
+    assert_eq!(
+        computer.sse_json()["result"]["content"][0]["text"],
+        "synthetic:computer:none"
+    );
+    let calls = server
+        .desktop_backend
+        .as_ref()
+        .expect("desktop backend")
+        .calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tool, DesktopTool::Observe);
+    assert_eq!(calls[0].arguments["what"], "windows");
+    assert_eq!(calls[1].tool, DesktopTool::Computer);
+    assert_eq!(server.backend.call_count(), 1);
+}
+
+#[test]
+fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
+    let server = TestServer::start_with_desktop(all_on());
+    let host = server.host();
+    let port = server.port();
+    let gemini = server.gemini_path();
+
+    let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
         [
@@ -712,37 +957,16 @@ fn feature_tools_are_monotonic_and_guarded_live() {
             "apply_patch",
             "exec_command",
             "write_stdin",
-            "session",
-            "agents"
+            "observe",
+            "computer"
         ]
     );
 
-    let session = post_json(
-        port,
-        &host,
-        &core,
-        &call_body(json!(1), "session", json!({ "action": "search" })),
-    );
-    assert_eq!(
-        session.sse_json()["result"]["content"][0]["text"],
-        "synthetic:session:none"
-    );
-    let agents = post_json(
-        port,
-        &host,
-        &core,
-        &call_body(json!(2), "agents", json!({ "action": "status" })),
-    );
-    assert_eq!(
-        agents.sse_json()["result"]["content"][0]["text"],
-        "synthetic:agents:none"
-    );
-
-    // Switch both features off: names stay listed, handlers refuse.
+    // Revoke screen: observe stays listed, refuses with the v4.1.7 message.
     let mut live = all_on();
-    live.features = CoreFeatures::default();
+    live.capabilities.screen = false;
     server.set_live(live);
-    let cached = post_json(port, &host, &core, &list_body(false));
+    let cached = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&cached),
         [
@@ -751,61 +975,154 @@ fn feature_tools_are_monotonic_and_guarded_live() {
             "apply_patch",
             "exec_command",
             "write_stdin",
-            "session",
-            "agents"
+            "observe",
+            "computer"
         ]
     );
-    let session_off = post_json(
+    let observe = post_json(
         port,
         &host,
-        &core,
-        &call_body(json!(3), "session", json!({ "action": "search" })),
+        &gemini,
+        &call_body(json!(1), "observe", json!({})),
     );
-    let rpc = session_off.sse_json();
+    let rpc = observe.sse_json();
     assert_eq!(rpc["result"]["isError"], true);
-    assert!(
-        rpc["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("FEATURE_DISABLED: Session recording")
+    assert_eq!(
+        rpc["result"]["content"][0]["text"],
+        "TOOL_DISABLED: screen observation was turned off."
     );
-    let agents_off = post_json(
-        port,
-        &host,
-        &core,
-        &call_body(json!(4), "agents", json!({ "action": "status" })),
-    );
-    let rpc = agents_off.sse_json();
-    assert_eq!(rpc["result"]["isError"], true);
-    assert!(
-        rpc["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("FEATURE_DISABLED: Multi-agent mode")
-    );
-    assert_eq!(server.backend.call_count(), 2);
+    assert_eq!(server.desktop_backend.as_ref().unwrap().call_count(), 0);
 
-    // A fresh listener with features off never lists them.
-    let fresh = TestServer::start(LiveContext {
-        capabilities: all_on().capabilities,
-        features: CoreFeatures::default(),
-    });
-    let fresh_list = post_json(
-        fresh.port(),
-        &fresh.host(),
-        &fresh.core_path(),
-        &list_body(false),
+    // Revoke control and both clipboard permissions: computer refuses.
+    let mut live = all_on();
+    live.capabilities.control = false;
+    live.capabilities.clipboard_read = false;
+    live.capabilities.clipboard_write = false;
+    server.set_live(live);
+    let computer = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(
+            json!(2),
+            "computer",
+            json!({ "actions": [{ "type": "wait", "ms": 0 }] }),
+        ),
+    );
+    let rpc = computer.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    assert_eq!(
+        rpc["result"]["content"][0]["text"],
+        "TOOL_DISABLED: mouse and keyboard control is disabled and no clipboard permission is active."
+    );
+    assert_eq!(server.desktop_backend.as_ref().unwrap().call_count(), 0);
+
+    // Clipboard alone keeps computer live (control off, clipboard read on).
+    let mut live = all_on();
+    live.capabilities.control = false;
+    live.capabilities.clipboard_read = true;
+    live.capabilities.clipboard_write = false;
+    server.set_live(live);
+    let clipboard = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(
+            json!(3),
+            "computer",
+            json!({ "actions": [{ "type": "read_clipboard" }] }),
+        ),
     );
     assert_eq!(
-        tool_names(&fresh_list),
+        clipboard.sse_json()["result"]["content"][0]["text"],
+        "synthetic:computer:none"
+    );
+    assert_eq!(server.desktop_backend.as_ref().unwrap().call_count(), 1);
+
+    // Revoke read: a Core tool on Gemini refuses with TOOL_DISABLED.
+    let mut live = all_on();
+    live.capabilities.read = false;
+    live.capabilities.browse = false;
+    live.capabilities.metadata = false;
+    server.set_live(live);
+    let read = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(4), "read", json!({ "paths": ["/project/a.txt"] })),
+    );
+    let rpc = read.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    assert!(
+        rpc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("TOOL_DISABLED: read is disabled")
+    );
+    assert_eq!(server.backend.call_count(), 0);
+
+    // Re-granting lets the same exposed tools run again.
+    server.set_live(all_on());
+    let observe = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(5), "observe", json!({})),
+    );
+    assert_eq!(
+        observe.sse_json()["result"]["content"][0]["text"],
+        "synthetic:observe:none"
+    );
+    let read = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(6), "read", json!({ "paths": ["/project/a.txt"] })),
+    );
+    assert_eq!(
+        read.sse_json()["result"]["content"][0]["text"],
+        "synthetic:read:none"
+    );
+}
+
+#[test]
+fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
+    let server = TestServer::start(all_on());
+    let host = server.host();
+    let port = server.port();
+    let gemini = server.gemini_path();
+
+    let listed = post_json(port, &host, &gemini, &list_body(false));
+    assert_eq!(
+        tool_names(&listed),
         [
             "read",
             "view_image",
             "apply_patch",
             "exec_command",
-            "write_stdin"
+            "write_stdin",
+            "observe",
+            "computer"
         ]
     );
+    for (id, tool, arguments) in [
+        (json!(1), "observe", json!({ "what": "windows" })),
+        (
+            json!(2),
+            "computer",
+            json!({ "actions": [{ "type": "wait", "ms": 0 }] }),
+        ),
+    ] {
+        let response = post_json(port, &host, &gemini, &call_body(id, tool, arguments));
+        let rpc = response.sse_json();
+        assert_eq!(rpc["result"]["isError"], true, "{tool}: {rpc}");
+        assert_eq!(
+            rpc["result"]["content"][0]["text"],
+            format!(
+                "TOOL_UNAVAILABLE: {tool} is not available in this native build: no desktop driver is wired."
+            )
+        );
+    }
 }
 
 #[test]

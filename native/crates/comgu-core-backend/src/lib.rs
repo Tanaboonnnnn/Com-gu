@@ -106,15 +106,13 @@ impl NativeCoreBackend {
 }
 
 /// Honest refusal for a Core tool whose engine is not present in this native
-/// build. The server's live guard still answers `TOOL_DISABLED` /
-/// `FEATURE_DISABLED` first when the permission or feature is off.
+/// build. The server's live guard still answers `TOOL_DISABLED` first when
+/// the permission is off.
 pub fn unavailable_message(tool: CoreTool) -> String {
     let reason = match tool {
         CoreTool::ViewImage => "no image decoding engine is wired",
         CoreTool::ApplyPatch => "no patch engine is wired",
         CoreTool::ExecCommand | CoreTool::WriteStdin => "no process engine is wired",
-        CoreTool::Session => "no session store is wired",
-        CoreTool::Agents => "no multi-agent runtime is wired",
         CoreTool::Read | CoreTool::Find => "no engine is wired",
     };
     format!(

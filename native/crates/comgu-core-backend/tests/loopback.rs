@@ -8,7 +8,7 @@ use comgu_jobs::{
     CancelOutcome, EffectClass, HandlerRegistry, JobCompletion, JobContext, JobError, JobHandler,
     JobRuntime, JobState, Mode, RuntimeConfig, SubmitRequest,
 };
-use comgu_mcp_server::{CoreFeatures, EffectiveCapabilities, LiveContext};
+use comgu_mcp_server::{EffectiveCapabilities, LiveContext};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -221,7 +221,6 @@ fn live_guard_refusal_after_permission_revoke_and_operation_time_checks() {
             metadata: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let dir = server.call(json!(5), "read", json!({ "paths": ["/project"] }));
     let rpc = dir.sse_json();
@@ -239,7 +238,6 @@ fn live_guard_refusal_after_permission_revoke_and_operation_time_checks() {
             search: false,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let find = server.call(json!(6), "find", json!({ "query": "beta" }));
     let rpc = find.sse_json();
@@ -356,9 +354,7 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
             "view_image",
             "apply_patch",
             "exec_command",
-            "write_stdin",
-            "session",
-            "agents"
+            "write_stdin"
         ]
     );
 
@@ -370,8 +366,6 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
         ),
         ("exec_command", json!({ "cmd": "echo hi" })),
         ("write_stdin", json!({ "session_id": 1 })),
-        ("session", json!({ "action": "search" })),
-        ("agents", json!({ "action": "status" })),
     ];
     for (index, (tool, arguments)) in cases.iter().enumerate() {
         let response = server.call(json!(index + 1), tool, arguments.clone());
@@ -387,7 +381,19 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
         assert_no_physical_leak(text, &fixture.root);
     }
 
-    // The live guard still wins when the permission or feature is off.
+    // session and agents are gone from the v5 Core surface: unknown tools.
+    for (index, removed) in ["session", "agents"].iter().enumerate() {
+        let response = server.call(json!(10 + index), removed, json!({ "action": "search" }));
+        let rpc = response.sse_json();
+        assert_eq!(rpc["error"]["code"], -32602, "{removed}: {rpc}");
+        assert_eq!(
+            rpc["error"]["message"],
+            format!("Tool {removed} not found"),
+            "{removed}"
+        );
+    }
+
+    // The live guard still wins when the permission is off.
     server.set_live(LiveContext {
         capabilities: EffectiveCapabilities {
             read: false,
@@ -395,7 +401,6 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
             create: true,
             ..Default::default()
         },
-        features: CoreFeatures::default(),
     });
     let view = server.call(
         json!(20),
@@ -419,15 +424,83 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
             .unwrap()
             .starts_with("TOOL_DISABLED: exec_command is disabled")
     );
-    let session = server.call(json!(22), "session", json!({ "action": "search" }));
-    let rpc = session.sse_json();
-    assert_eq!(rpc["result"]["isError"], true);
-    assert!(
-        rpc["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("FEATURE_DISABLED: Session recording")
+}
+
+#[test]
+fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
+    let fixture = Fixture::new("gemini");
+    let server = TestServer::start(fixture.backend.clone(), all_on_live());
+    let gemini = server.gemini_path();
+
+    let listed = server.post(&gemini, &list_body(false));
+    assert_eq!(
+        tool_names(&listed),
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
+
+    // Core tools on the combined path reach the real File engine.
+    let read = server.post(
+        &gemini,
+        &call_body(json!(1), "read", json!({ "paths": ["/project/a.txt"] })),
+    );
+    let rpc = read.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\n1\talpha"), "{text}");
+    assert_no_physical_leak(text, &fixture.root);
+
+    // Desktop tools are listed but return TOOL_UNAVAILABLE until the CUA
+    // adapter is wired.
+    for (id, tool, arguments) in [
+        (json!(2), "observe", json!({ "what": "windows" })),
+        (
+            json!(3),
+            "computer",
+            json!({ "actions": [{ "type": "wait", "ms": 0 }] }),
+        ),
+    ] {
+        let response = server.post(&gemini, &call_body(id, tool, arguments));
+        let rpc = response.sse_json();
+        assert_eq!(rpc["result"]["isError"], true, "{tool}: {rpc}");
+        assert_eq!(
+            rpc["result"]["content"][0]["text"],
+            format!(
+                "TOOL_UNAVAILABLE: {tool} is not available in this native build: no desktop driver is wired."
+            )
+        );
+    }
+
+    // session and agents stay unknown on the combined path too.
+    for (id, removed) in [(json!(4), "session"), (json!(5), "agents")] {
+        let response = server.post(&gemini, &call_body(id, removed, json!({})));
+        let rpc = response.sse_json();
+        assert_eq!(rpc["error"]["code"], -32602, "{removed}: {rpc}");
+        assert_eq!(rpc["error"]["message"], format!("Tool {removed} not found"));
+    }
+
+    // ChatGPT Core and Desktop paths keep their own tool sets.
+    let core = server.list(false);
+    assert_eq!(
+        tool_names(&core),
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
+    let desktop = server.post(&server.desktop_path(), &list_body(false));
+    assert_eq!(desktop.status, 200);
+    assert_eq!(tool_names(&desktop), Vec::<String>::new());
 }
 
 #[test]
