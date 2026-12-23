@@ -16,6 +16,9 @@ pub mod notified_status;
 #[cfg(target_os = "linux")]
 pub mod prepared_state;
 
+#[cfg(windows)]
+mod connector_owner;
+
 #[cfg(all(test, target_os = "linux"))]
 use comgu_gemini_receipt_rules as receipt;
 use comgu_profile::ProfileLease;
@@ -325,9 +328,7 @@ impl StatusHost {
             .spawn(move || {
                 let owner = lease;
                 #[cfg(windows)]
-                let mut connector_record = None;
-                #[cfg(windows)]
-                let mut prepared_core_record = None;
+                let mut connector = connector_owner::LocalCoreConnectorOwner::new(&owner);
                 #[cfg(target_os = "linux")]
                 let prepared = prepared_state::prepare_mailbox(&owner, preparation);
                 #[cfg(target_os = "linux")]
@@ -356,31 +357,15 @@ impl StatusHost {
                         }
                         #[cfg(windows)]
                         Request::SaveDisabledConnector { permit, reply } => {
-                            let result = owner.save_disabled_connector_defaults(permit);
-                            let outcome = result.map(|record| {
-                                let outcome = record.outcome();
-                                connector_record = Some(record);
-                                outcome
-                            });
-                            reply.finish(outcome);
+                            connector.save_disabled(permit, reply);
                         }
                         #[cfg(windows)]
                         Request::PrepareLocalCoreMcp { permit, reply } => {
-                            let result = if prepared_core_record.is_some() {
-                                Err(PrepareLocalMcpError::Occupied)
-                            } else {
-                                owner.prepare_local_core_mcp(permit).map(|record| {
-                                    prepared_core_record = Some(record);
-                                })
-                            };
-                            reply.finish(result);
+                            connector.prepare(permit, reply);
                         }
                         #[cfg(windows)]
                         Request::VerifyLocalCoreMcp { permit, reply } => {
-                            match owner.verify_local_core_mcp(permit) {
-                                Ok(observed) => reply.finish(observed.completion()),
-                                Err(error) => reply.finish(Err(error)),
-                            }
+                            connector.verify(permit, reply);
                         }
                         #[cfg(windows)]
                         Request::PreviewLocalWorkspace { permit, reply } => {
@@ -428,7 +413,7 @@ impl StatusHost {
                 #[cfg(windows)]
                 drop(workspace_pending);
                 #[cfg(windows)]
-                drop(connector_record);
+                drop(connector);
                 owner
             })
             .map_err(|_| HostError::WorkerUnavailable)?;
