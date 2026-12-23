@@ -25,6 +25,7 @@ impl Mapping {
         match surface {
             Surface::Core => Some(self.core),
             Surface::Desktop => self.desktop,
+            Surface::Gemini => None,
         }
     }
 }
@@ -137,6 +138,7 @@ impl Owner {
         match surface {
             Surface::Core => active.core = true,
             Surface::Desktop => active.desktop = true,
+            Surface::Gemini => return Effect::Ignored,
         }
         Effect::Observed
     }

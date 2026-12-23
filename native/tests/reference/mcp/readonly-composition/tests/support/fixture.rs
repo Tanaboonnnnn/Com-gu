@@ -33,7 +33,7 @@ pub(super) struct Harness {
 impl Harness {
     pub(super) fn new() -> Self {
         Self {
-            gate: RouteCredentials::new(CORE, DESKTOP).expect("fixture credentials"),
+            gate: RouteCredentials::from_pair(CORE, DESKTOP).expect("fixture credentials"),
             cache: ExposureCache::new(DesktopPlacement::Disabled),
             reference: serde_json::from_str(include_str!("../../pinned-wire.json"))
                 .expect("verified fixture"),
@@ -83,6 +83,7 @@ impl Harness {
         let surface = match admitted.surface() {
             RouteSurface::Core => Surface::Core,
             RouteSurface::Desktop => Surface::Desktop,
+            RouteSurface::Gemini => return Err(Reject::NotFound),
         };
         let Object(body): Object<Packet> = read_post_json(input, headers, BODY_LIMIT)?;
         let Params {
@@ -184,6 +185,7 @@ impl Harness {
             (Surface::Core, true) => "coreModernList",
             (Surface::Desktop, false) => "desktopLegacyList",
             (Surface::Desktop, true) => "desktopModernList",
+            (Surface::Gemini, _) => return Err(Reject::Unsupported),
         };
         let v4 = self.reference[key]["projected"]["tools"]
             .as_array()
@@ -207,6 +209,7 @@ fn server_info(surface: Surface) -> Value {
     let name = match surface {
         Surface::Core => "chat-on-steroids-core",
         Surface::Desktop => "chat-on-steroids-desktop",
+        Surface::Gemini => "chat-on-steroids-gemini",
     };
     json!({"name":name,"version":"4.1.7"})
 }

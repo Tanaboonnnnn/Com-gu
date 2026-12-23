@@ -30,6 +30,7 @@ use std::time::Duration;
 const BODY: &[u8] = "\u{feff}start\r\nไทย\r\n\r\nend\r\n".as_bytes();
 const REQUEST_ID: &str = "fixed-owned-read";
 const TEMP_ROOT: &str = "/fixture/owned.txt";
+const GEMINI: &[u8; 43] = &[b'C'; 43];
 
 struct SyntheticOwner {
     active: Mutex<Active>,
@@ -184,12 +185,13 @@ fn binding() -> Binding {
     }
 }
 fn creds() -> RouteCredentials {
-    RouteCredentials::new(CORE, DESKTOP).unwrap()
+    RouteCredentials::from_pair(CORE, DESKTOP).unwrap()
 }
 fn path(lane: Surface) -> Vec<u8> {
     match lane {
         Surface::Core => [b"/mcp/core/".as_slice(), CORE].concat(),
         Surface::Desktop => [b"/mcp/desktop/".as_slice(), DESKTOP].concat(),
+        Surface::Gemini => [b"/mcp/gemini/".as_slice(), GEMINI].concat(),
     }
 }
 
@@ -423,7 +425,7 @@ fn credential_replacement_prevents_pending_delivery_and_slot_is_one_shot() {
     let new = [b"/mcp/core/".as_slice(), next_key].concat();
     // Hold generation constant solely to exercise independent fresh route
     // evaluation. Actual product credential changes must rotate scope too.
-    owner.active.lock().unwrap().routes = RouteCredentials::new(next_key, DESKTOP).unwrap();
+    owner.active.lock().unwrap().routes = RouteCredentials::from_pair(next_key, DESKTOP).unwrap();
     let mut slot = Slot::for_binding(binding());
     assert_eq!(pending.publish(&mut slot), Err(Denial::NotAvailable));
     assert!(slot.take().is_none());
