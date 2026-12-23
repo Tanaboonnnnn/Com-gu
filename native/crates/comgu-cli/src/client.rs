@@ -1,10 +1,15 @@
-//! Authenticated local control client commands (`status`, `stop`).
+//! Authenticated local control client commands (`status`, `stop`) and the
+//! structured result helpers reused by the interactive dashboard.
+//!
+//! The plain commands keep their exact plain/`--json` bytes and exit codes;
+//! the dashboard reads the same results without printing.
 
 use crate::style;
 use comgu_local_control::Method;
+use comgu_local_control::activity::{ActivityError, ActivityJobDetail, ActivityListData};
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::token::read_token;
-use comgu_local_control::transport::{self, RequestError};
+use comgu_local_control::transport::{self, ActivityClientError, RequestError};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -12,17 +17,89 @@ use std::process::ExitCode;
 const STATUS_JSON: &[u8] =
     b"{\"runtime\":\"running\",\"lease\":\"held\",\"storage\":\"not_opened\"}\n";
 
-pub fn status(profile: &Path, json: bool, no_color: bool) -> ExitCode {
-    let admitted = match crate::profile::admit(profile) {
-        Ok(admitted) => admitted,
-        Err(()) => return fail(no_color, "ComGu profile location refused."),
-    };
-    let token = match read_token(&admitted) {
-        Ok(token) => token,
-        Err(_) => return fail(no_color, "ComGu control token refused."),
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlFailure {
+    ProfileRefused,
+    TokenRefused,
+    Refused,
+    NoOwner,
+    Exchange,
+}
+
+impl ControlFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ProfileRefused => "ComGu profile location refused.",
+            Self::TokenRefused => "ComGu control token refused.",
+            Self::Refused => "ComGu Core refused the control request.",
+            Self::NoOwner => "No ComGu Core owns this profile.",
+            Self::Exchange => "ComGu Core control exchange failed.",
+        }
+    }
+}
+
+/// Authenticated `status` request. `Ok` carries the only live reply the
+/// local-control wire defines (lease held, storage not opened).
+pub fn status_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
+    let admitted = crate::profile::admit(profile).map_err(|_| ControlFailure::ProfileRefused)?;
+    let token = read_token(&admitted).map_err(|_| ControlFailure::TokenRefused)?;
     match transport::request(&admitted, token.as_str(), Method::Status) {
-        Ok(StatusReply::LeaseHeldStorageNotOpened) => {
+        Ok(reply @ StatusReply::LeaseHeldStorageNotOpened) => Ok(reply),
+        Ok(StatusReply::Refused) => Err(ControlFailure::Refused),
+        Err(RequestError::Connect) => Err(ControlFailure::NoOwner),
+        Err(RequestError::Exchange(_)) => Err(ControlFailure::Exchange),
+    }
+}
+
+/// Authenticated `shutdown` request.
+pub fn stop_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
+    let admitted = crate::profile::admit(profile).map_err(|_| ControlFailure::ProfileRefused)?;
+    let token = read_token(&admitted).map_err(|_| ControlFailure::TokenRefused)?;
+    match transport::request(&admitted, token.as_str(), Method::Shutdown) {
+        Ok(reply @ StatusReply::LeaseHeldStorageNotOpened) => Ok(reply),
+        Ok(StatusReply::Refused) => Err(ControlFailure::Refused),
+        Err(RequestError::Connect) => Err(ControlFailure::NoOwner),
+        Err(RequestError::Exchange(_)) => Err(ControlFailure::Exchange),
+    }
+}
+
+/// Bounded read-only `activity.list` request for the dashboard.
+pub fn activity_list_result(profile: &Path) -> Result<ActivityListData, String> {
+    let admitted = crate::profile::admit(profile)
+        .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
+    let token = read_token(&admitted)
+        .map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_activity_list(&admitted, token.as_str())
+        .map_err(activity_failure_message)
+}
+
+/// Bounded read-only `activity.detail` request for the dashboard.
+pub fn activity_detail_result(profile: &Path, id: &str) -> Result<ActivityJobDetail, String> {
+    let admitted = crate::profile::admit(profile)
+        .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
+    let token = read_token(&admitted)
+        .map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_activity_detail(&admitted, token.as_str(), id)
+        .map_err(activity_failure_message)
+}
+
+fn activity_failure_message(error: ActivityClientError) -> String {
+    match error {
+        ActivityClientError::Connect => ControlFailure::NoOwner.message().to_owned(),
+        ActivityClientError::Exchange | ActivityClientError::Decode => {
+            ControlFailure::Exchange.message().to_owned()
+        }
+        ActivityClientError::Invalid => "ComGu activity request refused.".to_owned(),
+        ActivityClientError::Refused(ActivityError::Denied) => {
+            ControlFailure::Refused.message().to_owned()
+        }
+        ActivityClientError::Refused(error) => error.message().to_owned(),
+    }
+}
+
+pub fn status(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match status_result(profile) {
+        Ok(_) => {
             if json {
                 write_stdout(STATUS_JSON)
             } else {
@@ -30,29 +107,17 @@ pub fn status(profile: &Path, json: bool, no_color: bool) -> ExitCode {
                 write_stdout(rendered.as_bytes())
             }
         }
-        Ok(StatusReply::Refused) => fail(no_color, "ComGu Core refused the control request."),
-        Err(RequestError::Connect) => fail(no_color, "No ComGu Core owns this profile."),
-        Err(RequestError::Exchange(_)) => fail(no_color, "ComGu Core control exchange failed."),
+        Err(error) => fail(no_color, error.message()),
     }
 }
 
 pub fn stop(profile: &Path, no_color: bool) -> ExitCode {
-    let admitted = match crate::profile::admit(profile) {
-        Ok(admitted) => admitted,
-        Err(()) => return fail(no_color, "ComGu profile location refused."),
-    };
-    let token = match read_token(&admitted) {
-        Ok(token) => token,
-        Err(_) => return fail(no_color, "ComGu control token refused."),
-    };
-    match transport::request(&admitted, token.as_str(), Method::Shutdown) {
-        Ok(StatusReply::LeaseHeldStorageNotOpened) => {
+    match stop_result(profile) {
+        Ok(_) => {
             let rendered = style::stop_requested(style::stdout_depth(no_color));
             write_stdout(rendered.as_bytes())
         }
-        Ok(StatusReply::Refused) => fail(no_color, "ComGu Core refused the control request."),
-        Err(RequestError::Connect) => fail(no_color, "No ComGu Core owns this profile."),
-        Err(RequestError::Exchange(_)) => fail(no_color, "ComGu Core control exchange failed."),
+        Err(error) => fail(no_color, error.message()),
     }
 }
 

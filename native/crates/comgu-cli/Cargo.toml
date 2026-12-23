@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 comgu-activity = { path = "../comgu-activity" }
 comgu-local-control = { path = "../comgu-local-control" }
+crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 comgu-profile = { path = "../comgu-profile" }
 comgu-runtime-owner = { path = "../comgu-runtime-owner" }
 

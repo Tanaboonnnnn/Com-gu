@@ -4,12 +4,13 @@ mod client;
 mod owner;
 mod profile;
 mod style;
+mod tui;
 
 use std::{
     env,
     ffi::OsString,
-    io::{self, Write},
-    path::Path,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -18,7 +19,15 @@ enum PositionalCommand {
     Status,
     Start,
     Stop,
+    Tui,
     Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TuiFlags {
+    profile: Option<OsString>,
+    json: bool,
+    no_tui: bool,
 }
 
 enum Invocation {
@@ -26,6 +35,10 @@ enum Invocation {
     Status { profile: OsString, json: bool },
     Start { profile: OsString },
     Stop { profile: OsString },
+    /// Bare `comgu` with no arguments: the interactive dashboard on an
+    /// interactive colour terminal, today's usage otherwise.
+    Default,
+    Tui(TuiFlags),
     MissingProfile,
     InvalidProfileOption,
     Unavailable,
@@ -34,6 +47,7 @@ enum Invocation {
 struct Cli {
     invocation: Invocation,
     no_color: bool,
+    json: bool,
 }
 
 fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
@@ -41,6 +55,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
     let mut explicit_profile = None;
     let mut json = false;
     let mut no_color = false;
+    let mut no_tui = false;
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
@@ -50,11 +65,16 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
             no_color = true;
             continue;
         }
+        if arg == "--no-tui" {
+            no_tui = true;
+            continue;
+        }
         if arg == "--profile" {
             let Some(value) = args.next() else {
                 return Cli {
                     invocation: Invocation::InvalidProfileOption,
                     no_color,
+                    json,
                 };
             };
             // The last valid global override wins. No path is resolved or
@@ -63,6 +83,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
                 return Cli {
                     invocation: Invocation::InvalidProfileOption,
                     no_color,
+                    json,
                 };
             }
             explicit_profile = Some(value);
@@ -74,6 +95,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
                 Some("status") => PositionalCommand::Status,
                 Some("start") => PositionalCommand::Start,
                 Some("stop") => PositionalCommand::Stop,
+                Some("tui") => PositionalCommand::Tui,
                 _ => PositionalCommand::Other,
             });
         }
@@ -92,12 +114,68 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
             Some(profile) => Invocation::Stop { profile },
             None => Invocation::MissingProfile,
         },
-        Some(PositionalCommand::Other) | None => Invocation::Unavailable,
+        Some(PositionalCommand::Tui) => Invocation::Tui(TuiFlags {
+            profile: explicit_profile,
+            json,
+            no_tui,
+        }),
+        Some(PositionalCommand::Other) => Invocation::Unavailable,
+        // Only a completely bare `comgu` may open the dashboard. Any flag or
+        // `--profile <path>` without a subcommand keeps the usage behaviour
+        // (`--no-tui` reaches the styled usage screen on a colour terminal).
+        None if explicit_profile.is_none() && !json && !no_color && !no_tui => Invocation::Default,
+        None => Invocation::Unavailable,
     };
     Cli {
         invocation,
         no_color,
+        json,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalFacts {
+    stdin_tty: bool,
+    stdout_tty: bool,
+    no_color_env: bool,
+    term_dumb: bool,
+}
+
+fn terminal_facts() -> TerminalFacts {
+    TerminalFacts {
+        stdin_tty: io::stdin().is_terminal(),
+        stdout_tty: io::stdout().is_terminal(),
+        no_color_env: env::var_os("NO_COLOR").is_some(),
+        term_dumb: env::var_os("TERM")
+            .and_then(|term| term.to_str().map(|value| value.eq_ignore_ascii_case("dumb")))
+            .unwrap_or(false),
+    }
+}
+
+/// The bare `comgu` entry opens the interactive dashboard only on an
+/// interactive colour terminal. Non-TTY runs, `NO_COLOR` and `TERM=dumb`
+/// keep the usage behaviour; `--json`, `--no-color` and `--no-tui` never
+/// reach this entry (`--no-tui` is classified as `Unavailable`).
+fn default_opens_dashboard(facts: TerminalFacts) -> bool {
+    facts.stdin_tty && facts.stdout_tty && !facts.no_color_env && !facts.term_dumb
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TuiRefusal {
+    Usage,
+    NotTerminal,
+}
+
+/// Explicit `comgu tui` forces the dashboard, but still requires a terminal
+/// and refuses machine-output or plain-only flag combinations.
+fn tui_runs(flags: &TuiFlags, facts: TerminalFacts) -> Result<(), TuiRefusal> {
+    if flags.json || flags.no_tui {
+        return Err(TuiRefusal::Usage);
+    }
+    if !(facts.stdin_tty && facts.stdout_tty) {
+        return Err(TuiRefusal::NotTerminal);
+    }
+    Ok(())
 }
 
 fn write_stdout(bytes: &[u8]) -> ExitCode {
@@ -112,10 +190,47 @@ fn write_stderr(bytes: &[u8]) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn write_usage(no_color: bool, json: bool) -> ExitCode {
+    let rendered = if json {
+        style::usage(style::ColorDepth::Plain)
+    } else {
+        style::usage(style::stderr_depth(no_color))
+    };
+    let _ = io::stderr().lock().write_all(rendered.as_bytes());
+    ExitCode::from(2)
+}
+
+fn run_default() -> ExitCode {
+    let facts = terminal_facts();
+    if default_opens_dashboard(facts) {
+        return tui::run(None, false);
+    }
+    let rendered = style::usage(style::stderr_depth(false));
+    let _ = io::stderr().lock().write_all(rendered.as_bytes());
+    ExitCode::from(2)
+}
+
+fn run_tui(flags: TuiFlags, no_color: bool) -> ExitCode {
+    let facts = terminal_facts();
+    match tui_runs(&flags, facts) {
+        Ok(()) => tui::run(flags.profile.map(PathBuf::from), no_color),
+        Err(TuiRefusal::Usage) => write_usage(no_color, flags.json),
+        Err(TuiRefusal::NotTerminal) => {
+            let rendered = style::error(
+                style::stderr_depth(no_color),
+                "comgu tui requires an interactive terminal.",
+            );
+            let _ = io::stderr().lock().write_all(rendered.as_bytes());
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let Cli {
         invocation,
         no_color,
+        json,
     } = classify(env::args_os().skip(1));
     match invocation {
         Invocation::Version => {
@@ -126,14 +241,12 @@ fn main() -> ExitCode {
             let rendered = style::profile_usage(style::stderr_depth(no_color));
             write_stderr(rendered.as_bytes())
         }
-        Invocation::Unavailable => {
-            let rendered = style::usage(style::stderr_depth(no_color));
-            let _ = io::stderr().lock().write_all(rendered.as_bytes());
-            ExitCode::from(2)
-        }
+        Invocation::Unavailable => write_usage(no_color, json),
         Invocation::Status { profile, json } => client::status(Path::new(&profile), json, no_color),
         Invocation::Stop { profile } => client::stop(Path::new(&profile), no_color),
         Invocation::Start { profile } => owner::start(Path::new(&profile), no_color),
+        Invocation::Default => run_default(),
+        Invocation::Tui(flags) => run_tui(flags, no_color),
     }
 }
 
@@ -147,6 +260,23 @@ mod tests {
 
     fn parse(args: &[&str]) -> Invocation {
         parse_cli(args).invocation
+    }
+
+    fn tty_facts() -> TerminalFacts {
+        TerminalFacts {
+            stdin_tty: true,
+            stdout_tty: true,
+            no_color_env: false,
+            term_dumb: false,
+        }
+    }
+
+    fn plain_tui_flags() -> TuiFlags {
+        TuiFlags {
+            profile: None,
+            json: false,
+            no_tui: false,
+        }
     }
 
     #[test]
@@ -266,6 +396,150 @@ mod tests {
         assert!(!parse_cli(&["--profile", "--no-color"]).no_color);
     }
 
+    #[test]
+    fn bare_and_tui_invocations_are_classified_without_changing_commands() {
+        assert!(matches!(parse(&[]), Invocation::Default));
+        // Flags without a subcommand keep the usage behaviour.
+        for args in [
+            &["--no-tui"][..],
+            &["--json"],
+            &["--no-color"],
+            &["--profile", "synthetic"],
+            &["--no-tui", "--json"],
+        ] {
+            assert!(matches!(parse(args), Invocation::Unavailable), "{args:?}");
+        }
+        assert!(matches!(
+            parse(&["tui"]),
+            Invocation::Tui(flags) if flags == plain_tui_flags()
+        ));
+        assert!(matches!(
+            parse(&["tui", "--profile", "synthetic"]),
+            Invocation::Tui(flags)
+                if flags.profile == Some(OsString::from("synthetic"))
+                    && !flags.json
+                    && !flags.no_tui
+        ));
+        assert!(matches!(
+            parse(&["tui", "--no-tui"]),
+            Invocation::Tui(flags) if flags.no_tui
+        ));
+        assert!(matches!(
+            parse(&["tui", "--json"]),
+            Invocation::Tui(flags) if flags.json
+        ));
+        let cli = parse_cli(&["tui", "--no-color", "--profile", "synthetic"]);
+        assert!(cli.no_color);
+        assert!(matches!(
+            cli.invocation,
+            Invocation::Tui(flags) if flags.profile.is_some()
+        ));
+        assert!(matches!(parse(&["version", "tui"]), Invocation::Version));
+        assert!(matches!(
+            parse(&["tui", "--profile"]),
+            Invocation::InvalidProfileOption
+        ));
+        assert!(matches!(
+            parse(&["tui", "--profile", "--no-color"]),
+            Invocation::InvalidProfileOption
+        ));
+        // Plain commands still ignore `--no-tui` and `tui` is only the first
+        // non-global positional.
+        assert!(matches!(parse(&["--no-tui", "version"]), Invocation::Version));
+        assert!(matches!(
+            parse(&["--no-tui", "status", "--profile", "synthetic"]),
+            Invocation::Status { profile, json: false } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["--no-tui", "tui"]),
+            Invocation::Tui(flags) if flags.no_tui
+        ));
+    }
+
+    #[test]
+    fn default_entry_opens_the_dashboard_only_on_an_interactive_colour_terminal() {
+        assert!(default_opens_dashboard(tty_facts()));
+        for facts in [
+            TerminalFacts {
+                stdin_tty: false,
+                ..tty_facts()
+            },
+            TerminalFacts {
+                stdout_tty: false,
+                ..tty_facts()
+            },
+            TerminalFacts {
+                no_color_env: true,
+                ..tty_facts()
+            },
+            TerminalFacts {
+                term_dumb: true,
+                ..tty_facts()
+            },
+        ] {
+            assert!(!default_opens_dashboard(facts), "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_tui_requires_a_terminal_and_refuses_conflicting_flags() {
+        let flags = plain_tui_flags();
+        assert_eq!(tui_runs(&flags, tty_facts()), Ok(()));
+        assert_eq!(
+            tui_runs(
+                &flags,
+                TerminalFacts {
+                    stdin_tty: false,
+                    ..tty_facts()
+                }
+            ),
+            Err(TuiRefusal::NotTerminal)
+        );
+        assert_eq!(
+            tui_runs(
+                &flags,
+                TerminalFacts {
+                    stdout_tty: false,
+                    ..tty_facts()
+                }
+            ),
+            Err(TuiRefusal::NotTerminal)
+        );
+        assert_eq!(
+            tui_runs(
+                &TuiFlags {
+                    json: true,
+                    ..plain_tui_flags()
+                },
+                tty_facts()
+            ),
+            Err(TuiRefusal::Usage)
+        );
+        assert_eq!(
+            tui_runs(
+                &TuiFlags {
+                    no_tui: true,
+                    ..plain_tui_flags()
+                },
+                tty_facts()
+            ),
+            Err(TuiRefusal::Usage)
+        );
+        // Explicit `comgu tui` still runs monochrome with NO_COLOR/--no-color
+        // or TERM=dumb on a real terminal.
+        assert_eq!(
+            tui_runs(
+                &flags,
+                TerminalFacts {
+                    term_dumb: true,
+                    no_color_env: true,
+                    ..tty_facts()
+                }
+            ),
+            Ok(())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_profile_operand_keeps_non_utf8_bytes() {
@@ -276,6 +550,11 @@ mod tests {
         assert!(matches!(
             classify(input.into_iter()).invocation,
             Invocation::Start { profile } if profile == value
+        ));
+        let input = ["tui".into(), "--profile".into(), value.clone()];
+        assert!(matches!(
+            classify(input.into_iter()).invocation,
+            Invocation::Tui(flags) if flags.profile == Some(value)
         ));
     }
 
@@ -289,6 +568,11 @@ mod tests {
         assert!(matches!(
             classify(input.into_iter()).invocation,
             Invocation::Start { profile } if profile == value
+        ));
+        let input = ["tui".into(), "--profile".into(), value.clone()];
+        assert!(matches!(
+            classify(input.into_iter()).invocation,
+            Invocation::Tui(flags) if flags.profile == Some(value)
         ));
     }
 }

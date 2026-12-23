@@ -29,6 +29,22 @@ const WORDMARK: [&str; 4] = [
     " ▀▀▀   ▀▀▀  ▀   ▀  ▀▀▀   ▀▀▀     ▀▀▀  ▀▀▀▀▀ ▀▀▀",
 ];
 
+/// Palette shared with the interactive dashboard (COMG-35).
+pub const PALETTE_BRAND: (u8, u8, u8) = (0x1F, 0xC8, 0xA9);
+pub const PALETTE_TITLE: (u8, u8, u8) = (0xF4, 0xF5, 0xF5);
+pub const PALETTE_DIM: (u8, u8, u8) = (0x8B, 0x94, 0x9E);
+pub const PALETTE_WARN: (u8, u8, u8) = (0xF5, 0xA5, 0x24);
+pub const PALETTE_ERROR: (u8, u8, u8) = (0xF2, 0x55, 0x5A);
+
+/// Welcome banner glyphs shared with the interactive dashboard: the rounded
+/// pill (same 26-column layout as the usage banner) and the 4-line blocky
+/// wordmark.
+pub const BANNER_WORDMARK: [&str; 4] = WORDMARK;
+pub const BANNER_PILL_TOP: &str = "╭────────────────────────╮";
+pub const BANNER_PILL_BOTTOM: &str = "╰────────────────────────╯";
+pub const BANNER_PILL_BEFORE_DOT: &str = "│ ";
+pub const BANNER_PILL_AFTER_DOT: &str = " Welcome to ComGu-CLI │";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ColorDepth {
     Plain,
