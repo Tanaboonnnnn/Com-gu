@@ -735,4 +735,19 @@ fn snapshot_constructor_keeps_physical_paths_out_of_debug() {
             .virtual_path,
         "/project/created.txt"
     );
+
+    let link = scratch.path("root-link");
+    assert!(
+        create_dir_link(&root, &link),
+        "test directory link creation failed"
+    );
+    let linked_snapshot = comgu_files::RootSnapshot::new(1, [("linked".to_owned(), link)]);
+    let linked_engine = FileEngine::new(linked_snapshot);
+    assert_eq!(
+        linked_engine
+            .read(ReadRequest::new("/linked/created.txt"))
+            .unwrap()
+            .virtual_path,
+        "/linked/created.txt"
+    );
 }

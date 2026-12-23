@@ -124,14 +124,18 @@ pub struct RootSnapshot {
 }
 
 impl RootSnapshot {
-    /// Build a snapshot from canonical physical directories. Prefer
-    /// [`ApprovedRoots`] so canonicalization and overlap checks are applied.
+    /// Build a snapshot from local physical directories. Paths are canonicalized
+    /// when available so symlinked or short-name spellings still compare equal
+    /// to the live root; prefer [`ApprovedRoots`] for overlap checks.
     pub fn new(generation: u64, roots: impl IntoIterator<Item = (String, PathBuf)>) -> Self {
         Self {
             generation,
             roots: roots
                 .into_iter()
                 .map(|(alias, physical)| {
+                    let physical = fs::canonicalize(&physical)
+                        .map(normalize_verbatim)
+                        .unwrap_or(physical);
                     let identity = fs::metadata(&physical)
                         .ok()
                         .and_then(|meta| root_identity(&meta));
