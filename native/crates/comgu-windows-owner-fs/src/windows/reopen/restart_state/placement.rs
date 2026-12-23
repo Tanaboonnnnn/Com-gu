@@ -343,6 +343,10 @@ fn home_application_name(directory: &File, home: &File) -> Result<Box<[u16]>, Fi
     if actual.strip_prefix(directory.as_slice()) != Some(desktop_leaf.as_slice()) {
         return Err(Unsafe);
     }
+    // CreateProcessW rejects the \\?\Volume{GUID}\ application form with
+    // ERROR_INVALID_PARAMETER; the \\.\Volume{GUID}\ device form names the
+    // same retained volume and is accepted for the image and its directory.
+    actual[2] = u16::from(b'.');
     actual.push(0);
     Ok(actual.into_boxed_slice())
 }
