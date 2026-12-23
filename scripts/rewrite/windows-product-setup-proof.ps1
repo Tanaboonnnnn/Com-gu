@@ -482,6 +482,59 @@ public static class ComGu5ProofNative
         finally { CloseHandle(process); }
     }
 
+    public static string WaitChainAll(int pid)
+    {
+        System.Collections.Generic.List<string> results = new System.Collections.Generic.List<string>();
+        try
+        {
+            using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(pid))
+            {
+                IntPtr session = OpenThreadWaitChainSession(0, IntPtr.Zero);
+                if (session == IntPtr.Zero) return "session_error" + Marshal.GetLastWin32Error();
+                try
+                {
+                    int size = 280;
+                    IntPtr nodes = Marshal.AllocHGlobal(16 * size);
+                    try
+                    {
+                        foreach (System.Diagnostics.ProcessThread thread in process.Threads)
+                        {
+                            uint count = 16;
+                            int cycle;
+                            bool ok = GetThreadWaitChain(session, IntPtr.Zero, 1, (uint)thread.Id, ref count, nodes, out cycle);
+                            int error = ok ? 0 : Marshal.GetLastWin32Error();
+                            if (!ok && error != 234 && count == 0) { results.Add(thread.Id + ":err" + error); continue; }
+                            if (count > 16) count = 16;
+                            System.Collections.Generic.List<string> parts = new System.Collections.Generic.List<string>();
+                            for (int i = 0; i < count; i++)
+                            {
+                                IntPtr node = IntPtr.Add(nodes, i * size);
+                                int type = Marshal.ReadInt32(node, 0);
+                                int status = Marshal.ReadInt32(node, 4);
+                                if (type == 8 || type == 4)
+                                {
+                                    int p = Marshal.ReadInt32(node, 8);
+                                    int t = Marshal.ReadInt32(node, 12);
+                                    parts.Add((type == 8 ? "t" : "a") + p + ":" + t + ":" + status);
+                                }
+                                else
+                                {
+                                    parts.Add("y" + type + ":" + status);
+                                }
+                            }
+                            results.Add(thread.Id + "=" + string.Join(",", parts.ToArray()));
+                            if (results.Count >= 24) break;
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(nodes); }
+                }
+                finally { CloseThreadWaitChainSession(session); }
+            }
+        }
+        catch { }
+        return string.Join(";", results.ToArray());
+    }
+
     public static string WaitChainSummary(int pid)
     {
         uint threadId = 0;
@@ -1412,6 +1465,27 @@ class ComInitProbe {
                     if ($null -ne $info) { $pids += ($svcName + '=' + $info.ProcessId) }
                 }
                 $script:Facts.service_pids = ($pids -join ';')
+            } catch { }
+            try {
+                foreach ($csr in @(Get-Process -Name csrss -ErrorAction SilentlyContinue)) {
+                    if ([ComGu5ProofNative]::GetProcessSession($csr.Id) -eq $sessionId) {
+                        $script:Facts.csrss_pid = $csr.Id
+                        $script:Facts.csrss_cpu = [math]::Round($csr.CPU, 2)
+                        $csrStates = @()
+                        foreach ($t in $csr.Threads) {
+                            $state = [string]$t.ThreadState
+                            $reason = ''
+                            if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                            $csrStates += ($state + ':' + $reason)
+                        }
+                        $csrSummary = ($csrStates -join ',')
+                        if ($csrSummary.Length -gt 120) { $csrSummary = $csrSummary.Substring(0, 120) }
+                        $script:Facts.csrss_threads = (Get-SafeText $csrSummary $script:Password)
+                        $csrChain = [ComGu5ProofNative]::WaitChainAll($csr.Id)
+                        if ($csrChain.Length -gt 240) { $csrChain = $csrChain.Substring(0, 240) }
+                        $script:Facts.csrss_waitchain = $csrChain
+                    }
+                }
             } catch { }
             try {
                 $rpcSvc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue

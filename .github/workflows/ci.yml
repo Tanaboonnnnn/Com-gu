@@ -2443,7 +2443,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'a56d3061be709dcf6ee215bc595c556019fc5ddf2477d91528dd5718c8e5f0e2') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'b9bf7919b8ebd1741180642610feb6ebcdd519283973e45147d2a41632cf73a1') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path
