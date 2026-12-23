@@ -1737,11 +1737,11 @@ jobs:
           d9d53dee574b3999b018b90b7301eab6468b1297c711b10b03c71ca4277eed32  apps/desktop-linux-v5/Cargo.toml
           b55037b2413f090e3f2b15bf74f513a2b5724a6696462ed0b40a8ec5b142de05  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          94718184a31c887a034a5feb5e612477243d7c8bb1651a71893b8b16e8d70b05  apps/desktop-linux-v5/tauri.conf.json
+          4044bca08e6deec420b7c67073a94cfc64939d7b5e0a9d77f0288ea1f79fa562  apps/desktop-linux-v5/tauri.conf.json
           b12c600d5c2c517979d04d19e626518097aee7993e52a51898a5d2f66771af57  apps/desktop-linux-v5/src/main.rs
           ebe59c9223ba4f5402bbce2400aa22488ac333d41ad4ab126ac1ae5b43fa2340  apps/desktop-linux-v5/src/status.rs
           bb318bfbeedba50ced229b9894edf4067cfceb37592c23bd688a3e984faef831  apps/desktop-linux-v5/assets/index.html
-          3d9028032e20336dc770c14e2f50010efd5fe7dfa5766c9db2af516a17995e7c  apps/desktop-linux-v5/tests/test_source.py
+          d2b46ccf1de8d54051e6300af94a6588fa2650e05f6facb5a288a5265c755754  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
           3e4ad33ecd2afc887af4507eb2027f5b1a9a7381ffdb5905dffa5a077de333fa  native/crates/comgu-linux-core-entry/Cargo.toml

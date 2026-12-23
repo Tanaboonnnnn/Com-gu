@@ -18,5 +18,5 @@
       "csp": "default-src 'none'; connect-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src tauri://localhost; img-src tauri://localhost"
     }
   },
-  "bundle": { "active": false, "resources": [], "externalBin": [], "icon": [] }
+  "bundle": { "active": false, "resources": [], "externalBin": [], "icon": ["icons/icon.png"] }
 }

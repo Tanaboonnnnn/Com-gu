@@ -95,8 +95,13 @@ class SourceChecks(unittest.TestCase):
             "style-src tauri://localhost", "img-src tauri://localhost",
         })
         self.assertEqual(c["bundle"], {
-            "active": False, "resources": [], "externalBin": [], "icon": [],
+            "active": False, "resources": [], "externalBin": [], "icon": ["icons/icon.png"],
         })
+        icon = APP / "icons/icon.png"
+        self.assertEqual(
+            hashlib.sha256(icon.read_bytes()).hexdigest(),
+            "f328fce9c5ecaba573a92fd841301ffebaf061656e63c487db7b24c79ed7d6f3",
+        )
         build = (APP / "build.rs").read_text()
         self.assertIn('var_os("TAURI_CONFIG").is_none()', build)
         self.assertIn('"x86_64-unknown-linux-gnu"', build)
