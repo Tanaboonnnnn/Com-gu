@@ -70,6 +70,42 @@ class PureChecks(unittest.TestCase):
             with self.assertRaises(materialize.Refused):
                 materialize.parse_control(bad)
 
+    def test_status_stanza_carries_identity_and_package_metadata(self):
+        entry = {
+            "package": "libgtk-3-0t64",
+            "version": "3.24.41-4ubuntu1",
+            "architecture": "amd64",
+        }
+        fields = {
+            "Multi-Arch": "same",
+            "Maintainer": "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>",
+            "Description": "GTK graphical user interface library",
+        }
+        self.assertEqual(
+            materialize.status_stanza(entry, fields),
+            "Package: libgtk-3-0t64\n"
+            "Status: install ok installed\n"
+            "Architecture: amd64\n"
+            "Version: 3.24.41-4ubuntu1\n"
+            "Multi-Arch: same\n"
+            "Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>\n"
+            "Description: GTK graphical user interface library\n\n",
+        )
+        self.assertEqual(
+            materialize.status_stanza(entry, {"Multi-Arch": "bogus"}),
+            "Package: libgtk-3-0t64\n"
+            "Status: install ok installed\n"
+            "Architecture: amd64\n"
+            "Version: 3.24.41-4ubuntu1\n\n",
+        )
+
+    def test_empty_file_list_is_zero_bytes_not_a_blank_line(self):
+        self.assertEqual(materialize.list_payload([]), b"")
+        self.assertEqual(
+            materialize.list_payload(["/sysroot/usr/lib/x86_64-linux-gnu/libx.so.1"]),
+            b"/sysroot/usr/lib/x86_64-linux-gnu/libx.so.1\n",
+        )
+
     def test_member_names_are_relative_canonical_and_bounded(self):
         self.assertEqual(
             materialize.raw_member_name("./usr/lib/x86_64-linux-gnu/libx.so", False),

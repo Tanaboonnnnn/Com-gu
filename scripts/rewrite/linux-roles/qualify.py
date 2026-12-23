@@ -135,6 +135,38 @@ def inspect_elf(path, scratch):
     }
 
 
+def probe(admindir, sysroot, scratch):
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "HOME": str(scratch),
+        "DPKG_ADMINDIR": str(admindir),
+    }
+    library = sysroot / "usr/lib/x86_64-linux-gnu/libgdk-3.so.0"
+    for label, argv in (
+        ("search", ["/usr/bin/dpkg-query", "--search", "--", str(library)]),
+        ("symbols", ["/usr/bin/dpkg-query", "--control-path", "libgtk-3-0t64", "symbols"]),
+        ("status", ["/usr/bin/dpkg-query", "-W", "-f=${Package} ${Status} ${Architecture}\\n", "libgtk-3-0t64"]),
+    ):
+        result = subprocess.run(
+            ["/usr/bin/timeout", "--kill-after=2s", "20s", *argv],
+            cwd=scratch,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            check=False,
+        )
+        out = result.stdout.decode("utf-8", "replace").strip().splitlines()
+        err = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        print(
+            f"LINUX_ROLE_SHLIBDEPS_PROBE {label} rc={result.returncode} "
+            f"out={out[:2]!r} err={err[:2]!r}",
+            flush=True,
+        )
+
+
 def derive(elf, admindir, sysroot, scratch, known_packages):
     cwd = scratch / "cwd"
     debian = cwd / "debian"
@@ -190,6 +222,7 @@ def derive(elf, admindir, sysroot, scratch, known_packages):
             f"stderr_bytes={len(result.stderr)} line={detail!r}",
             flush=True,
         )
+        probe(admindir, sysroot, scratch)
         raise Refused("SHLIBDEPS_FAILED")
     stderr = result.stderr.decode("utf-8", "replace")
     need("no dependency information found" not in stderr, "SHLIBDEPS_MISSING_INFO")

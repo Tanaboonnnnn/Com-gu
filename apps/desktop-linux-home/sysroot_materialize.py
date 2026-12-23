@@ -404,6 +404,12 @@ def write_info(admindir, entry, kind, data):
             os.close(fd)
 
 
+def list_payload(list_lines):
+    if not list_lines:
+        return b""
+    return ("\n".join(list_lines) + "\n").encode("utf-8")
+
+
 def status_stanza(entry, fields):
     lines = [
         f"Package: {entry['package']}",
@@ -414,6 +420,10 @@ def status_stanza(entry, fields):
     multi = fields.get("Multi-Arch")
     if multi in ("same", "foreign", "allowed", "no"):
         lines.append(f"Multi-Arch: {multi}")
+    for name in ("Maintainer", "Description"):
+        value = fields.get(name)
+        if value:
+            lines.append(f"{name}: {value}")
     return "\n".join(lines) + "\n\n"
 
 
@@ -545,7 +555,7 @@ def materialize_archive(entry, archive_file, sysroot, admindir, scratch):
                 list_lines.append(str(dst))
 
         tar_members(Stream(raw, MAX_TAR), MAX_PER_PACKAGE_HEADERS, on_member)
-    write_info(admindir, entry, "list", ("\n".join(list_lines) + "\n").encode("utf-8"))
+    write_info(admindir, entry, "list", list_payload(list_lines))
     return status_stanza(entry, fields), counts
 
 
