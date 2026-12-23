@@ -956,10 +956,12 @@ pub(crate) fn lowercase_patterns(patterns: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn is_excluded_lower(name_lower: &str, patterns_lower: &[String]) -> bool {
-    patterns_lower.iter().any(|pattern| match pattern.strip_suffix('*') {
-        Some(prefix) => name_lower.starts_with(prefix),
-        None => name_lower == pattern,
-    })
+    patterns_lower
+        .iter()
+        .any(|pattern| match pattern.strip_suffix('*') {
+            Some(prefix) => name_lower.starts_with(prefix),
+            None => name_lower == pattern,
+        })
 }
 
 fn ensure_parent_dirs(existing_ancestor: &Path, missing: &[String]) -> Result<(), FileError> {

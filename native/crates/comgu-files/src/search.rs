@@ -368,7 +368,8 @@ impl<A: RootAuthority> FileEngine<A> {
                         }
                         match request.mode {
                             SearchMode::Name => {
-                                if name_matches(&name, query, &query_lower, request.case_sensitive) {
+                                if name_matches(&name, query, &query_lower, request.case_sensitive)
+                                {
                                     hits.push(SearchHit {
                                         path: child_virtual,
                                         line: None,
@@ -468,37 +469,40 @@ fn scan_content_files(
     let hit_count = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= files.len() {
-                    break;
-                }
-                if Instant::now() > deadline {
-                    timed_out.store(true, Ordering::Relaxed);
-                    stop.store(true, Ordering::Relaxed);
-                    break;
-                }
-                let (physical, _) = &files[index];
-                let Ok(found) = scan_content_file(
-                    physical,
-                    query,
-                    query_lower,
-                    case_sensitive,
-                    max_results,
-                ) else {
-                    continue;
-                };
-                if !found.is_empty() {
-                    let total = hit_count.fetch_add(found.len(), Ordering::Relaxed) + found.len();
-                    if total >= max_results {
-                        stop.store(true, Ordering::Relaxed);
+            scope.spawn(|| {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
                     }
-                    *slots[index]
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found);
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= files.len() {
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        timed_out.store(true, Ordering::Relaxed);
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let (physical, _) = &files[index];
+                    let Ok(found) = scan_content_file(
+                        physical,
+                        query,
+                        query_lower,
+                        case_sensitive,
+                        max_results,
+                    ) else {
+                        continue;
+                    };
+                    if !found.is_empty() {
+                        let total =
+                            hit_count.fetch_add(found.len(), Ordering::Relaxed) + found.len();
+                        if total >= max_results {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        *slots[index]
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found);
+                    }
                 }
             });
         }

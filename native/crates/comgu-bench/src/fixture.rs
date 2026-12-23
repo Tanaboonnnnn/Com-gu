@@ -69,7 +69,10 @@ impl Fixture {
                 } else {
                     format!("line one\nplain text {dir_index:02}-{file_index:02}\nline three\n")
                 };
-                write(&dir.join(format!("file{file_index:02}.txt")), body.as_bytes())?;
+                write(
+                    &dir.join(format!("file{file_index:02}.txt")),
+                    body.as_bytes(),
+                )?;
             }
         }
 

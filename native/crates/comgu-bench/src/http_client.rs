@@ -89,12 +89,9 @@ impl HttpClient {
                 Ok(outcome) => {
                     let keep = !self.force_fresh
                         && self.allow_reuse
-                        && !outcome
-                            .headers
-                            .iter()
-                            .any(|(name, value)| {
-                                name == "connection" && value.eq_ignore_ascii_case("close")
-                            });
+                        && !outcome.headers.iter().any(|(name, value)| {
+                            name == "connection" && value.eq_ignore_ascii_case("close")
+                        });
                     if !keep {
                         self.stream = None;
                         self.pending.clear();
@@ -153,10 +150,7 @@ fn read_response(
     let mut headers = Vec::new();
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            headers.push((
-                name.trim().to_ascii_lowercase(),
-                value.trim().to_owned(),
-            ));
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
         }
     }
     let content_length = headers

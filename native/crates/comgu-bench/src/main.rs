@@ -99,12 +99,7 @@ struct ScenarioResult {
 }
 
 impl ScenarioResult {
-    fn ok(
-        name: &str,
-        totals: &[f64],
-        firsts: &[f64],
-        detail: impl Into<String>,
-    ) -> Self {
+    fn ok(name: &str, totals: &[f64], firsts: &[f64], detail: impl Into<String>) -> Self {
         let summary = summarize(totals);
         let first = summarize(firsts);
         Self {
@@ -152,13 +147,8 @@ enum Check {
 
 enum Expect {
     Initialize,
-    List {
-        modern: bool,
-        min_tools: usize,
-    },
-    ToolCall {
-        check: Check,
-    },
+    List { modern: bool, min_tools: usize },
+    ToolCall { check: Check },
 }
 
 struct McpCase {
@@ -254,11 +244,7 @@ fn mcp_cases() -> Vec<McpCase> {
         },
         McpCase {
             name: "find_name",
-            body: call(
-                13,
-                "find",
-                json!({ "query": "file19", "path": "/project" }),
-            ),
+            body: call(13, "find", json!({ "query": "file19", "path": "/project" })),
             headers: Vec::new(),
             expect: Expect::ToolCall {
                 check: Check::FindMatches(10),
@@ -421,11 +407,7 @@ fn validate(rpc: &Value, expect: &Expect) -> Validation {
             let text = content[0]["text"].as_str().unwrap_or("");
             match check {
                 Check::Any => Validation::Ok,
-                Check::Read {
-                    first,
-                    last,
-                    total,
-                } => {
+                Check::Read { first, last, total } => {
                     let needle = format!("lines {first}-{last} of {total}");
                     if text.contains(&needle) {
                         Validation::Ok
@@ -673,7 +655,12 @@ fn run_engine_cases(fixture: &Fixture, options: &Options) -> Vec<ScenarioResult>
 
     for (name, mode, query, expected) in [
         ("engine_find_name", SearchMode::Name, "file19", 10usize),
-        ("engine_find_content", SearchMode::Content, "needle", 10usize),
+        (
+            "engine_find_content",
+            SearchMode::Content,
+            "needle",
+            10usize,
+        ),
     ] {
         let mut totals = Vec::with_capacity(options.runs);
         let mut failure = None;
@@ -713,11 +700,7 @@ fn run_engine_cases(fixture: &Fixture, options: &Options) -> Vec<ScenarioResult>
     results
 }
 
-fn run_cli_cases(
-    cli: Option<&Path>,
-    fixture: &Fixture,
-    options: &Options,
-) -> Vec<ScenarioResult> {
+fn run_cli_cases(cli: Option<&Path>, fixture: &Fixture, options: &Options) -> Vec<ScenarioResult> {
     let Some(cli) = cli else {
         return vec![
             ScenarioResult::status("cli_version", "not_run", "no CLI binary supplied"),
@@ -745,10 +728,7 @@ fn run_cli_cases(
     for index in 0..(options.warmup + options.runs) {
         match run_cli(cli, &["version"]) {
             Ok(run) => {
-                if run.code != Some(0)
-                    || run.stdout != b"5.0.0-dev.0\n"
-                    || !run.stderr.is_empty()
-                {
+                if run.code != Some(0) || run.stdout != b"5.0.0-dev.0\n" || !run.stderr.is_empty() {
                     failure = Some(format!(
                         "unexpected version output: code={:?} stdout={:?} stderr={:?}",
                         run.code,
@@ -997,13 +977,20 @@ fn main() {
             },
             "results": rows,
         });
-        println!("{}", serde_json::to_string_pretty(&document).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&document).unwrap_or_default()
+        );
     } else {
         println!(
             "comgu-bench os={} arch={} profile={} rustc={:?} runs={} warmup={} connection={} cli_bytes={}",
             std::env::consts::OS,
             std::env::consts::ARCH,
-            if cfg!(debug_assertions) { "debug" } else { "release" },
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
             rustc_version(),
             options.runs,
             options.warmup,
@@ -1012,8 +999,17 @@ fn main() {
         );
         println!(
             "{:<20} {:<10} {:>4} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}  {}",
-            "scenario", "status", "runs", "median_ms", "p95_ms", "min_ms", "mean_ms", "max_ms",
-            "ttfb_med", "ttfb_p95", "detail"
+            "scenario",
+            "status",
+            "runs",
+            "median_ms",
+            "p95_ms",
+            "min_ms",
+            "mean_ms",
+            "max_ms",
+            "ttfb_med",
+            "ttfb_p95",
+            "detail"
         );
         for result in &results {
             println!(
