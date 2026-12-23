@@ -119,7 +119,7 @@ fn revoked_grant_is_rechecked_before_dispatch() {
     let cua = adapter(
         &dir,
         fast_config(),
-        &["--startup-delay-ms", "400"],
+        &["--startup-delay-ms", "1500"],
         allow_all(),
         Arc::clone(&grants),
     );
@@ -127,7 +127,10 @@ fn revoked_grant_is_rechecked_before_dispatch() {
         let cua = cua.clone();
         thread::spawn(move || cua.execute(GuiRequest::new(Operation::Control, json!({"click": 1}))))
     };
-    thread::sleep(Duration::from_millis(100));
+    assert!(
+        wait_until(Duration::from_secs(5), || spawn_count(&dir) == 1),
+        "driver should start for the submitted request"
+    );
     grants.revoke(CapabilitySet::CONTROL);
     let error = submitter.join().unwrap().unwrap_err();
     assert_eq!(

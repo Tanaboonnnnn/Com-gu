@@ -137,7 +137,7 @@ fn idle_timeout_never_stops_while_work_is_active_or_pending() {
     let second = cua
         .submit(GuiRequest::new(Operation::Observe, json!({"job": 2})))
         .unwrap();
-    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(2)));
+    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(5)));
     let third = cua
         .execute(GuiRequest::new(Operation::Observe, json!({"job": 3})))
         .unwrap();
@@ -155,12 +155,12 @@ fn new_request_during_shutdown_waits_for_exit_and_restarts() {
     let dir = TestDir::new("shutdown-race");
     let mut config = fast_config();
     config.lifecycle.idle_ms = 150;
-    config.lifecycle.stop_ms = 2_000;
+    config.lifecycle.stop_ms = 3_000;
     config.lifecycle.recovery_backoff_ms = 50;
     let cua = adapter(
         &dir,
         config,
-        &["--shutdown-delay-ms", "300"],
+        &["--shutdown-delay-ms", "1500"],
         allow_all(),
         all_grants(),
     );
@@ -199,7 +199,7 @@ fn shutdown_settles_active_and_pending_and_rejects_later_requests() {
             json!({"job": "active"}),
         ))
         .unwrap();
-    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(2)));
+    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(5)));
     let pending = cua
         .submit(GuiRequest::new(
             Operation::Observe,

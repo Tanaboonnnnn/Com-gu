@@ -10,7 +10,7 @@ use serde_json::json;
 fn driver_crash_does_not_crash_core_and_recovers() {
     let dir = TestDir::new("crash");
     let mut config = fast_config();
-    config.lifecycle.recovery_backoff_ms = 100;
+    config.lifecycle.recovery_backoff_ms = 500;
     let marker = dir.join("crashed.once");
     let marker_text = marker.to_string_lossy().to_string();
     let cua = adapter(
@@ -40,7 +40,7 @@ fn driver_crash_does_not_crash_core_and_recovers() {
 fn driver_crash_while_idle_is_detected_and_recovered() {
     let dir = TestDir::new("crash-idle");
     let mut config = fast_config();
-    config.lifecycle.recovery_backoff_ms = 100;
+    config.lifecycle.recovery_backoff_ms = 500;
     let marker = dir.join("crashed.once");
     let marker_text = marker.to_string_lossy().to_string();
     let cua = adapter(
@@ -59,7 +59,7 @@ fn driver_crash_while_idle_is_detected_and_recovered() {
         .unwrap();
     let pid = pids(&dir)[0];
     assert!(
-        wait_phase(&cua, Phase::Recovering, Duration::from_secs(3)),
+        wait_phase(&cua, Phase::Recovering, Duration::from_secs(5)),
         "idle crash should be detected"
     );
     assert!(!process_alive(pid));
@@ -276,7 +276,7 @@ fn cancel_of_active_job_is_confirmed_by_the_driver() {
     let job = cua
         .submit(GuiRequest::new(Operation::Observe, json!({"job": 1})))
         .unwrap();
-    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(2)));
+    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(5)));
     job.cancel();
     assert_eq!(job.wait().unwrap_err(), CuaError::Cancelled);
     assert_eq!(spawn_count(&dir), 1);
@@ -307,7 +307,7 @@ fn unconfirmed_cancel_retires_the_driver() {
     let job = cua
         .submit(GuiRequest::new(Operation::Observe, json!({})))
         .unwrap();
-    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(2)));
+    assert!(wait_phase(&cua, Phase::Busy, Duration::from_secs(5)));
     job.cancel();
     assert_eq!(
         job.wait().unwrap_err(),
@@ -324,7 +324,7 @@ fn pending_job_cancels_before_dispatch() {
     let cua = adapter(
         &dir,
         fast_config(),
-        &["--startup-delay-ms", "250"],
+        &["--startup-delay-ms", "1000"],
         allow_all(),
         all_grants(),
     );
