@@ -184,12 +184,14 @@ responsibly removable to close the gap.
   gains only the `comgu-bench` package entry - no new third-party crates. The
   rusqlite `cache` feature was deliberately not enabled (it would add
   `hashlink`/`hashbrown`).
-- `cargo tree -p comgu-cli --locked --edges normal` resolves the workspace
-  crates `comgu-cli`, `comgu-activity`, `comgu-local-control`, `comgu-profile`
-  and `comgu-runtime-owner` plus their transitive workspace crates and the
-  existing third-party closure (`tokio`, `serde`/`serde_json`, `windows-sys`,
-  `zeroize`, `subtle`, and friends); the bench crate adds only a
-  `serde_json` edge.
+- `cargo tree -p comgu-cli --locked --edges normal` resolves 9 workspace crates
+  (`comgu-cli`, `comgu-activity`, `comgu-jobs`, `comgu-local-control`,
+  `comgu-profile`, `comgu-windows-owner-fs`, `comgu-runtime-owner`,
+  `comgu-core-mcp-envelope`, `comgu-mcp-discovery-cache`) and 26 third-party
+  crate names (27 resolved versions, two `windows-link` versions): `rusqlite`
+  and `libsqlite3-sys` (via `comgu-activity` -> `comgu-jobs`), `tokio`,
+  `serde`/`serde_json`, `windows-sys`, `zeroize`, `subtle` and their small
+  support crates. The bench crate adds only a `serde_json` edge.
 - Release `.rlib` sizes on this head (`release/deps`, where several hashes are
   feature variants): `comgu-windows-owner-fs` 1.99 MB, `comgu-mcp-server`
   1.57-1.71 MB, `comgu-local-control` 0.40-1.17 MB, `comgu-files` 0.99 MB,
