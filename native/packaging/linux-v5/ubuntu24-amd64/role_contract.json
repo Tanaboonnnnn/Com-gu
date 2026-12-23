@@ -1,0 +1,101 @@
+{
+  "format": "comgu-provisional-deb-role-metadata-v1",
+  "phase": "SOURCE_DRAFT_NO_CALLER",
+  "referenceCommit": "b75a45d25da2886d6738a6595a43b5a646783332",
+  "package": {
+    "provisionalName": "comgu5",
+    "architecture": "amd64",
+    "legacyPackage": "comgu",
+    "coexistence": "fresh separate setup; no legacy ownership or data changes",
+    "controlVersion": "UNSET",
+    "publicMaintainer": "UNSET",
+    "depends": "UNRESOLVED"
+  },
+  "archive": {
+    "directories": {
+      "mode": "0755",
+      "uid": 0,
+      "gid": 0
+    },
+    "files": [
+      {
+        "role": "desktop",
+        "path": "/usr/bin/comgu5-desktop",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "targetAdmission": "NOT_ADMITTED"
+      },
+      {
+        "role": "core",
+        "path": "/usr/lib/comgu5/comgu5-core",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "targetAdmission": "NOT_ADMITTED"
+      },
+      {
+        "role": "desktop-entry",
+        "path": "/usr/share/applications/com.comgu.v5.desktop",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "template": "comgu5.desktop.in"
+      },
+      {
+        "role": "legal-data",
+        "path": "/usr/share/doc/comgu5/copyright",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "UNSET"
+      }
+    ],
+    "packageAuthoredMaintainerScripts": [],
+    "packageAuthoredTriggers": [],
+    "conffiles": [],
+    "hostLifecycleFiles": [],
+    "links": [],
+    "packageGrantedPrivileges": []
+  },
+  "desktopEntry": {
+    "templateOnly": true,
+    "type": "Application",
+    "absoluteExec": "/usr/bin/comgu5-desktop",
+    "absoluteTryExec": "/usr/bin/comgu5-desktop",
+    "arguments": [],
+    "handlers": [],
+    "dbusActivatable": false,
+    "terminal": false,
+    "mayStartCore": false
+  },
+  "roleEvidence": {
+    "state": "NOT_ADMITTED",
+    "immutableSourceAndSameJobRequired": true,
+    "genuineReviewedLinuxTargetsRequired": true,
+    "distinctAmd64ElfExtentAndSha256Required": true,
+    "diagnosticAndVersionOnlyCliForbidden": true,
+    "staticMetadataCannotGrantRuntimeAuthority": true
+  },
+  "dependencyEvidence": {
+    "buildInput": {
+      "state": "NOT_QUALIFIED",
+      "authority": "existing signed Noble dependency inputs and frozen Rust/Cargo source under existing bounds"
+    },
+    "targetRuntime": {
+      "state": "NOT_DERIVED",
+      "authority": "real role ELFs, authenticated Noble symbol and shlibs metadata, and independently justified runtime-loaded libraries"
+    }
+  },
+  "effects": {
+    "packageBuild": "NOT_RUN",
+    "packageReadback": "NOT_RUN",
+    "install": "NOT_RUN",
+    "applicationRun": "NOT_RUN",
+    "artifactRetention": "NONE"
+  }
+}
