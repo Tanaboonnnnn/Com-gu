@@ -16,6 +16,11 @@ them:
 
 ## Surfaces
 
+One `SurfaceProfile` table (`src/surface.rs`) owns each surface's
+`serverInfo.name`, metadata `resource_name`, instructions, route prefix,
+exposure-cache placement and tool set; the listener looks rows up by the shared
+`Surface` enum instead of matching per call site.
+
 - **Core** (`/mcp/core/<token>`, `serverInfo.name` `chat-on-steroids-core`,
   metadata `resource_name` `ComGu Core`): exactly six capability tools —
   `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin`.

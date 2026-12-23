@@ -2,12 +2,12 @@
 //! the integration test supplies a bounded byte stream or local TCP stream.
 use std::io::{self, BufReader, Read, Write};
 
-use comgu_core_mcp_admission::{NotFound, Purpose, RouteCredentials, Surface as RouteSurface};
+use comgu_core_mcp_admission::{NotFound, Purpose, RouteCredentials, Surface};
 use comgu_core_mcp_envelope::{
     Body, Claim, Decision, Era, Id, InitParams, Method, Reply, Request, negotiate,
 };
 use comgu_mcp_discovery_cache::{
-    DesktopPlacement, EffectiveCapabilities as Caps, ExposureCache, ExposureSnapshot, Surface,
+    DesktopPlacement, EffectiveCapabilities as Caps, ExposureCache, ExposureSnapshot,
 };
 use serde::{
     Deserialize, Deserializer,
@@ -80,11 +80,7 @@ impl Harness {
         if admitted.purpose() != Purpose::Mcp {
             return Err(Reject::NotFound);
         }
-        let surface = match admitted.surface() {
-            RouteSurface::Core => Surface::Core,
-            RouteSurface::Desktop => Surface::Desktop,
-            RouteSurface::Gemini => return Err(Reject::NotFound),
-        };
+        let surface = admitted.surface();
         let Object(body): Object<Packet> = read_post_json(input, headers, BODY_LIMIT)?;
         let Params {
             version,

@@ -244,6 +244,9 @@ dependencies = [
 [[package]]
 name = "comgu-mcp-discovery-cache"
 version = "0.1.0"
+dependencies = [
+ "comgu-core-mcp-admission",
+]
 
 [[package]]
 name = "comgu-mcp-server"

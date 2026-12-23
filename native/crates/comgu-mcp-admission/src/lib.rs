@@ -15,6 +15,8 @@ const CORE_PREFIX: &[u8] = b"/mcp/core/";
 const DESKTOP_PREFIX: &[u8] = b"/mcp/desktop/";
 const GEMINI_PREFIX: &[u8] = b"/mcp/gemini/";
 
+/// The one surface identity shared by route admission and the discovery
+/// exposure cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Surface {
     Core,
@@ -22,6 +24,19 @@ pub enum Surface {
     /// The Gemini combined surface: Core and Desktop tools on one tokenized
     /// path. ChatGPT keeps the separate Core and Desktop surfaces.
     Gemini,
+}
+
+impl Surface {
+    /// Position in the fixed Core, Desktop, Gemini order used by per-surface
+    /// tables.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Core => 0,
+            Self::Desktop => 1,
+            Self::Gemini => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -3,15 +3,9 @@
 //! conveys authorization. No frontend, schema publication, listeners or tools.
 #![forbid(unsafe_code)]
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Surface {
-    Core,
-    Desktop,
-    /// The Gemini combined surface: Core capability tools plus Desktop tools
-    /// on one listener path, with its own monotonic memory so it never widens
-    /// or freezes the ChatGPT Core or Desktop surfaces.
-    Gemini,
-}
+/// Shared surface identity: route admission and the discovery cache name the
+/// same Core, Desktop and Gemini combined surfaces with one enum.
+pub use comgu_core_mcp_admission::Surface;
 
 /// Derived once for a listener by the owning service, never by a caller
 /// presenting a request. Shared private Linux mode requires a verified

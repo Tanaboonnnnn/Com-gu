@@ -5,5 +5,8 @@ edition = "2024"
 rust-version = "1.85"
 publish = false
 
+[dependencies]
+comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
+
 [lints.rust]
 unsafe_code = "forbid"

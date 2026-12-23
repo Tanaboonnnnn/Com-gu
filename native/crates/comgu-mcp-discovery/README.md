@@ -1,6 +1,6 @@
 # ComGu v5 candidate: MCP discovery/exposure cache
 
-Pure Rust, no dependencies. Models the **ordered tool names** and coarse live-capability precondition for Core/Desktop v4.1.7. Does not host MCP, define tool descriptors, grant authorization, execute a tool, connect a provider, or access files/screens/browser at runtime. The names of existing file, command, and GUI tools below are inert strings/enum variants.
+Pure Rust; the only dependency is the shared `Surface` enum from `comgu-core-mcp-admission`. Models the **ordered tool names** and coarse live-capability precondition for Core/Desktop v4.1.7. Does not host MCP, define tool descriptors, grant authorization, execute a tool, connect a provider, or access files/screens/browser at runtime. The names of existing file, command, and GUI tools below are inert strings/enum variants.
 
 ## Verified source and projection
 

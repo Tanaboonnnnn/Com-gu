@@ -21,6 +21,7 @@ pub mod http;
 pub mod request_id;
 pub mod server;
 pub mod strict_json;
+mod surface;
 pub mod tools;
 
 pub use comgu_mcp_discovery_cache::EffectiveCapabilities;
