@@ -23,8 +23,8 @@ use windows_sys::Win32::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Pipes::{
             GetNamedPipeClientProcessId, GetNamedPipeHandleStateW, GetNamedPipeInfo,
-            GetNamedPipeServerProcessId, PIPE_NOWAIT, PIPE_READMODE_MESSAGE, PIPE_SERVER_END,
-            PIPE_TYPE_MESSAGE,
+            GetNamedPipeServerProcessId, PIPE_NOWAIT, PIPE_READMODE_MESSAGE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_SERVER_END, PIPE_TYPE_MESSAGE,
         },
         Threading::{
             CreateEventW, GetCurrentProcessId, GetProcessId, INFINITE, WaitForMultipleObjects,
@@ -161,8 +161,10 @@ fn require_pair_roles(pipe: HANDLE, core: HANDLE) -> Result<(), ()> {
     let mut client = 0;
     // SAFETY: all non-null outputs are bounded live scalars. The username
     // and all optional buffer-size/collection outputs are deliberately omitted.
+    // The Core creates this pipe with PIPE_REJECT_REMOTE_CLIENTS, which
+    // GetNamedPipeInfo reports alongside the server-end and message bits.
     if unsafe { GetNamedPipeInfo(pipe, &mut flags, null_mut(), null_mut(), &mut instances) } == 0
-        || flags != (PIPE_SERVER_END | PIPE_TYPE_MESSAGE)
+        || flags != (PIPE_SERVER_END | PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS)
         || instances != 1
         || unsafe {
             GetNamedPipeHandleStateW(
