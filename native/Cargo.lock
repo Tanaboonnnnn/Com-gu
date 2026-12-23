@@ -171,6 +171,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-provider-mocks"
+version = "0.1.0"
+dependencies = [
+ "comgu-tunnel",
+ "serde_json",
+]
+
+[[package]]
 name = "comgu-runtime-owner"
 version = "0.1.0"
 dependencies = [

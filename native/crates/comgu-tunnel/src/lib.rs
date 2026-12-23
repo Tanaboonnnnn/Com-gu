@@ -28,6 +28,7 @@ pub mod serve;
 mod strict;
 pub mod tailscale;
 pub mod target;
+pub mod transport;
 pub mod zrok;
 
 pub use cloudflared::{
@@ -59,6 +60,11 @@ pub use tailscale::{
     TailscaleRoute, TailscaleRouteError, TailscaleStatus, classify_tailscale,
 };
 pub use target::{LocatedBinary, LoopbackTarget, PublicUrl, TargetError, sibling_public_url};
+pub use transport::{
+    LocalApiClient, LocalApiEndpoint, LocalApiError, LocalApiStatus, LoopbackHttpBase,
+    OpenAiHealthClient, OpenAiProcess, TailscalePrefs, TransportError, ZrokApiClient, ZrokApiError,
+    ZrokProof, ZrokProofError, ZrokReservation, ZrokShare, verify_zrok_proof_loopback,
+};
 pub use zrok::{
     PairObservation, ProofObservation, ZROK_PROOF_PREFIX, ZrokAdmission, ZrokAdmissionError,
     ZrokIntent, ZrokRecordError, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord, ZrokRoute,

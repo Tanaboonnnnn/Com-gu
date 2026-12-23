@@ -334,6 +334,7 @@ pub enum TailscaleRouteError {
 /// a guided route and is refused here.
 pub struct TailscaleRoute {
     selected_root: String,
+    canonical_issuer: String,
     issuer: Issuer,
     port: u16,
 }
@@ -350,6 +351,7 @@ impl TailscaleRoute {
         if !(1024..=65535).contains(&port) {
             return Err(TailscaleRouteError::InvalidPort);
         }
+        let canonical_issuer = issuer.to_owned();
         let issuer = classify_issuer(issuer).ok_or(TailscaleRouteError::InvalidIssuer)?;
         match issuer.kind() {
             IssuerKind::TailscaleDedicated8443
@@ -360,6 +362,7 @@ impl TailscaleRoute {
         }
         Ok(Self {
             selected_root: selected_root.to_owned(),
+            canonical_issuer,
             issuer,
             port,
         })
@@ -368,6 +371,11 @@ impl TailscaleRoute {
     #[must_use]
     pub fn selected_root(&self) -> &str {
         &self.selected_root
+    }
+
+    #[must_use]
+    pub fn canonical_issuer(&self) -> &str {
+        &self.canonical_issuer
     }
 
     #[must_use]

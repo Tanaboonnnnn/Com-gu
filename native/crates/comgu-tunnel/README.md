@@ -74,6 +74,32 @@ OpenAI launch plan exposes secrets only through `env()` for the spawner;
 `args()` never contains the API key or the secret local path. Network error
 descriptions are a fixed vocabulary with no hostnames, addresses or ports.
 
+## Loopback transport seam and mock providers
+
+The adapters remain pure models by default; no production code binds a
+listener, launches a process or contacts a provider. `transport` adds the
+smallest explicit seam needed to exercise the real adapters over real
+sockets, HTTP and a supervised child process:
+
+- `LocalApiEndpoint` / `LocalApiClient`: read-only `/localapi/v0/status`,
+  `/serve-config` and `/prefs` GETs over a Unix domain socket (production
+  default on Unix: `/var/run/tailscale/tailscaled.sock`) or an explicit
+  loopback TCP endpoint for Windows tests. The Windows production named-pipe
+  helper is not implemented in this crate.
+- `LoopbackHttpBase`, `ZrokApiClient`, `ZrokProof` and
+  `verify_zrok_proof_loopback`: loopback-only plain-HTTP zrok2 API and public
+  proof seam. The hosted HTTPS transport is not implemented in this slice.
+- `OpenAiHealthClient` and `OpenAiProcess`: loopback `/readyz`, `/metrics`,
+  `/api/status` reads and a supervisor that spawns only the launch plan's
+  program, argv and environment (`spawn_with_env` is the test-only extra-env
+  seam).
+
+Every TCP endpoint is restricted to numeric loopback addresses; there is no
+DNS resolution, redirect following or TLS in `transport`. The test-only
+`comgu-provider-mocks` workspace crate (`publish = false`, never wired into
+Core) provides loopback Tailscale LocalAPI, zrok2 API and OpenAI control
+mocks plus a `mock-tunnel-client` child binary.
+
 ## Verification
 
 Local Windows x64, Rust 1.97.1 `x86_64-pc-windows-gnu`, mingw64 gcc on PATH,
