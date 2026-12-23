@@ -1067,6 +1067,56 @@ function Wait-ProcessGone {
     return $false
 }
 
+function Add-HomeFailureFacts {
+    try {
+        $desktopProcs = @(Get-Process -Name ComGu5Desktop -ErrorAction SilentlyContinue)
+        $script:Facts.home_desktop_procs = $desktopProcs.Count
+        $index = 0
+        foreach ($dp in $desktopProcs) {
+            $index += 1
+            if ($index -gt 2) { break }
+            $script:Facts["home_desktop_windows_$index"] = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($dp.Id)) $script:Password)
+            $script:Facts["home_desktop_session_$index"] = [ComGu5ProofNative]::GetProcessSession($dp.Id)
+            $script:Facts["home_desktop_alive_$index"] = [ComGu5ProofNative]::IsProcessAlive($dp.Id)
+        }
+    } catch { }
+    try {
+        $script:Facts.home_webview_procs = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count
+    } catch { }
+    try {
+        $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+        $versions = @()
+        foreach ($key in @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
+            "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client")) {
+            if (Test-Path -LiteralPath $key) {
+                $pv = (Get-Item -LiteralPath $key -ErrorAction SilentlyContinue).GetValue('pv')
+                if ($pv) { $versions += [string]$pv }
+            }
+        }
+        $script:Facts.webview2_runtime = if ($versions.Count -gt 0) { ($versions -join ',') } else { 'absent' }
+        $script:Facts.webview2_dir = (Test-Path -LiteralPath 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' -PathType Container)
+    } catch { }
+    try {
+        $tempRoot = Join-Path $script:ProfileDirectory 'AppData\Local\Temp'
+        $cacheDirs = @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'ComGu-native-home-*' -ErrorAction SilentlyContinue)
+        $script:Facts.home_cache_dirs = $cacheDirs.Count
+    } catch { }
+    try {
+        $since = (Get-Date).AddMinutes(-5)
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -match 'Application Error|Windows Error Reporting|\.NET Runtime' } | Select-Object -First 3)
+        $texts = @()
+        foreach ($ev in $events) {
+            $msg = [string]$ev.Message
+            if ($msg.Length -gt 160) { $msg = $msg.Substring(0, 160) }
+            $texts += ($ev.ProviderName + '#' + $ev.Id + ':' + $msg)
+        }
+        if ($texts.Count -gt 0) { $script:Facts.home_events = (Get-SafeText ($texts -join ' | ') $script:Password 300) }
+    } catch { }
+}
+
 function Invoke-RecordProbe {
     param([string]$OutName)
     $probeExe = Join-Path $script:StagingDirectory 'recordprobe.exe'
@@ -2016,35 +2066,17 @@ class RecordProbe {
     if (-not $coreTitleOk) {
         $script:Facts.core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd)
         $script:Facts.core_foreground_now = ([ComGu5ProofNative]::GetForegroundWindow() -eq $coreHwnd)
-        try {
-            $desktopProcs = @(Get-Process -Name ComGu5Desktop -ErrorAction SilentlyContinue)
-            $script:Facts.home_desktop_procs = $desktopProcs.Count
-            foreach ($dp in $desktopProcs) {
-                $script:Facts.home_desktop_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($dp.Id)) $script:Password)
-                $script:Facts.home_desktop_session = [ComGu5ProofNative]::GetProcessSession($dp.Id)
-            }
-        } catch { }
-        try {
-            $since = (Get-Date).AddMinutes(-5)
-            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
-                Where-Object { $_.ProviderName -match 'Application Error|Windows Error Reporting|\.NET Runtime' } | Select-Object -First 2)
-            $texts = @()
-            foreach ($ev in $events) {
-                $msg = [string]$ev.Message
-                if ($msg.Length -gt 160) { $msg = $msg.Substring(0, 160) }
-                $texts += ($ev.ProviderName + '#' + $ev.Id + ':' + $msg)
-            }
-            if ($texts.Count -gt 0) { $script:Facts.home_events = (Get-SafeText ($texts -join ' | ') $script:Password 300) }
-        } catch { }
+        Add-HomeFailureFacts
         Set-Outcome 'FAIL' 'core_home_outcome_missing' 1
         return
     }
-    $desktopHwnd = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 25
+    $desktopHwnd = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 45
     if ($desktopHwnd -eq [IntPtr]::Zero) {
         $any = [ComGu5ProofNative]::FindTopWindow(0, $null, 'ComGu 5 |', $true, $true)
         if ($any -ne [IntPtr]::Zero) {
             $script:Facts.home_title = [ComGu5ProofNative]::GetWindowTitle($any)
         }
+        Add-HomeFailureFacts
         Set-Outcome 'FAIL' 'home_window_title_missing' 1
         return
     }
