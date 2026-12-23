@@ -1,0 +1,1018 @@
+//! Process manager over `comgu-terminal` sessions.
+//!
+//! Each `exec_command` call allocates one numeric session id, starts a
+//! terminal session (or a sequential batch of them for `cmds`) and a drainer
+//! thread that moves output into a bounded head/tail buffer and records the
+//! final exit status. The call waits until the process exits or the yield
+//! deadline passes; a still-running session is returned by numeric id and
+//! continued through `write_stdin`.
+
+use crate::ExecResponse;
+use crate::args::{WriteMode, parse_exec_command_args, parse_write_stdin_args};
+use crate::command::{build_spec, parse_command_line, resolve_workdir};
+use crate::jobs::{EXEC_COMMAND_KIND, ExecJobRecorder};
+use crate::text::{
+    ExecOutput, ExecStatus, HeadTailBuffer, OUTPUT_LIMIT_BYTES, approx_tokens_from_byte_count,
+    status_response,
+};
+use comgu_files::ApprovedRoots;
+use comgu_jobs::model::MAX_TIMEOUT_MS;
+use comgu_jobs::{EffectClass, JobCompletion, JobRuntime, SubmitRequest};
+use comgu_profile::ProfileLease;
+use comgu_terminal::{
+    CancelOutcome, CommandSpec, ExitStatus, Limits, OutputCursor, OwnerProof, SessionId,
+    SessionOwner, SessionStatus, TerminalEngine, TerminalError,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_YIELD_TIME_MS: u64 = 10_000;
+pub const MIN_YIELD_TIME_MS: u64 = 250;
+pub const MAX_YIELD_TIME_MS: u64 = 30_000;
+pub const DEFAULT_WRITE_YIELD_TIME_MS: u64 = 250;
+pub const MIN_EMPTY_YIELD_TIME_MS: u64 = 5_000;
+pub const MAX_EMPTY_YIELD_TIME_MS: u64 = 300_000;
+pub const DEFAULT_MAX_SESSIONS: usize = 64;
+pub const POST_EXIT_GRACE_MS: u64 = 50;
+pub const SESSION_ID_START: u32 = 1000;
+pub const INTERRUPT: &str = "\u{3}";
+const JOB_SUMMARY_BYTES: usize = 2048;
+const JOB_DETAIL_BYTES: usize = 4096;
+const DRAIN_CHUNK_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecConfig {
+    pub max_sessions: usize,
+    pub output_limit: usize,
+    pub post_exit_grace_ms: u64,
+}
+
+impl Default for ExecConfig {
+    fn default() -> Self {
+        Self {
+            max_sessions: DEFAULT_MAX_SESSIONS,
+            output_limit: OUTPUT_LIMIT_BYTES,
+            post_exit_grace_ms: POST_EXIT_GRACE_MS,
+        }
+    }
+}
+
+struct JobRuntimeHandle {
+    runtime: Arc<JobRuntime>,
+    recorder: Arc<ExecJobRecorder>,
+}
+
+struct SessionTable {
+    entries: HashMap<u32, Arc<SessionEntry>>,
+    next_id: u32,
+}
+
+struct SessionEntry {
+    id: u32,
+    status_handle: String,
+    terminal_handle: String,
+    shared: Arc<SessionShared>,
+}
+
+struct SessionShared {
+    state: Mutex<SessionState>,
+    changed: Condvar,
+    output_limit: usize,
+}
+
+struct SessionState {
+    output: HeadTailBuffer,
+    status: ExecStatus,
+    current: Option<SessionId>,
+    cancel_requested: bool,
+    last_used: Instant,
+    job: Option<JobSlot>,
+}
+
+struct JobSlot {
+    job_id: String,
+    summary: HeadTailBuffer,
+}
+
+impl SessionShared {
+    fn push_output(&self, omitted: u64, data: &[u8]) {
+        if omitted == 0 && data.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if omitted > 0 {
+            state.output.push_omitted(omitted);
+        }
+        state.output.push(data);
+        if let Some(job) = state.job.as_mut() {
+            if omitted > 0 {
+                job.summary.push_omitted(omitted);
+            }
+            job.summary.push(data);
+        }
+        self.changed.notify_all();
+    }
+
+    fn push_exit_marker(&self, code: Option<i32>) {
+        let marker = match code {
+            Some(code) => format!("\n--- exit code {code} ---\n"),
+            None => "\n--- exit code unknown ---\n".to_owned(),
+        };
+        self.push_output(0, marker.as_bytes());
+    }
+}
+
+/// Owns native terminal sessions for one live owner proof.
+pub struct ExecManager {
+    engine: Arc<TerminalEngine<'static>>,
+    owner: SessionOwner,
+    roots: Arc<ApprovedRoots>,
+    config: ExecConfig,
+    sessions: Mutex<SessionTable>,
+    jobs: Option<JobRuntimeHandle>,
+    nonce: String,
+}
+
+impl ExecManager {
+    /// Production constructor: binds the manager to a live profile lease.
+    ///
+    /// The lease is retained for the process lifetime because the terminal
+    /// engine borrows it for `'static`; the operating system releases the
+    /// profile lock when the process exits.
+    pub fn from_profile_lease(
+        roots: Arc<ApprovedRoots>,
+        lease: ProfileLease,
+        config: ExecConfig,
+    ) -> Result<Self, String> {
+        let lease: &'static ProfileLease = Box::leak(Box::new(lease));
+        Self::from_owner_proof(roots, OwnerProof::from_profile_lease(lease), config)
+    }
+
+    /// Owner-proof seam: binds the manager to an explicit owner proof.
+    ///
+    /// Production code reaches this through [`ExecManager::from_profile_lease`];
+    /// tests pass a fixture lease proof. There is no constructor without an
+    /// owner proof.
+    pub fn from_owner_proof(
+        roots: Arc<ApprovedRoots>,
+        proof: OwnerProof<'static>,
+        config: ExecConfig,
+    ) -> Result<Self, String> {
+        if config.max_sessions == 0 || config.max_sessions > DEFAULT_MAX_SESSIONS {
+            return Err("invalid exec configuration: max_sessions".to_owned());
+        }
+        if config.output_limit < 4 * 1024 || config.output_limit > 4 * 1024 * 1024 {
+            return Err("invalid exec configuration: output_limit".to_owned());
+        }
+        let engine = TerminalEngine::new(proof, Limits::default()).map_err(|error| {
+            format!(
+                "terminal engine unavailable: {}",
+                describe_terminal_error(error)
+            )
+        })?;
+        let owner = engine.register_owner("core-mcp").map_err(|error| {
+            format!(
+                "terminal owner registration failed: {}",
+                describe_terminal_error(error)
+            )
+        })?;
+        Ok(Self {
+            engine: Arc::new(engine),
+            owner,
+            roots,
+            config,
+            sessions: Mutex::new(SessionTable {
+                entries: HashMap::new(),
+                next_id: SESSION_ID_START,
+            }),
+            jobs: None,
+            nonce: random_hex(8),
+        })
+    }
+
+    /// Records each `exec_command` session in the wired job runtime.
+    pub fn with_jobs(mut self, runtime: Arc<JobRuntime>, recorder: Arc<ExecJobRecorder>) -> Self {
+        self.jobs = Some(JobRuntimeHandle { runtime, recorder });
+        self
+    }
+
+    pub fn exec_command(&self, arguments: &Value) -> Result<ExecResponse, String> {
+        let args = parse_exec_command_args(arguments)?;
+        let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())
+            .map_err(|error| format!("exec_command failed: {error}"))?;
+        let mut specs = Vec::with_capacity(args.commands.len());
+        for (index, raw) in args.commands.iter().enumerate() {
+            let prefix = if args.is_batch {
+                format!(
+                    "Invalid arguments for exec_command: command {}: ",
+                    index + 1
+                )
+            } else {
+                "Invalid arguments for exec_command: ".to_owned()
+            };
+            let parsed = parse_command_line(raw).map_err(|error| format!("{prefix}{error}"))?;
+            let spec = build_spec(&parsed, &workdir).map_err(|error| format!("{prefix}{error}"))?;
+            specs.push(spec);
+        }
+        let yield_ms = clamp_exec_yield(args.yield_time_ms);
+        let display_command = if args.is_batch {
+            args.commands.join(" ; ")
+        } else {
+            args.commands[0].clone()
+        };
+        let start = Instant::now();
+        let entry = self.start_session(specs, display_command, workdir.display)?;
+        let deadline = start + Duration::from_millis(yield_ms);
+        wait_until(entry.shared.as_ref(), deadline, false);
+        let (status, collected) = drain_session(entry.shared.as_ref());
+        let wall_ms = start.elapsed().as_millis() as u64;
+        let running = matches!(status, ExecStatus::Running);
+        let output = ExecOutput {
+            chunk_id: generate_chunk_id(),
+            wall_time_ms: wall_ms,
+            raw_output: collected.to_bytes_with_omission_marker(),
+            max_output_tokens: args.max_output_tokens,
+            process_id: if running { Some(entry.id) } else { None },
+            status_handle: if running {
+                Some(entry.status_handle.clone())
+            } else {
+                None
+            },
+            terminal_handle: if running {
+                Some(entry.terminal_handle.clone())
+            } else {
+                None
+            },
+            exit_code: match status {
+                ExecStatus::Exited(code) => code,
+                _ => None,
+            },
+            original_token_count: approx_tokens_from_byte_count(collected.total_bytes() as usize),
+            output_omitted_bytes: collected.omitted_bytes(),
+        };
+        Ok(ExecResponse {
+            text: output.response_text(),
+            structured: output.structured(),
+        })
+    }
+
+    pub fn write_stdin(&self, arguments: &Value) -> Result<ExecResponse, String> {
+        let args = parse_write_stdin_args(arguments)?;
+        if args.mode == WriteMode::Status {
+            let status = self.status_for(args.session_id, args.status_handle.as_deref());
+            let (text, structured) = status_response(status);
+            return Ok(ExecResponse { text, structured });
+        }
+        let entry = self
+            .lookup(args.session_id)
+            .ok_or_else(|| format!("write_stdin failed: unknown session id {}", args.session_id))?;
+        if let Some(handle) = &args.terminal_handle
+            && handle != &entry.terminal_handle
+        {
+            return Err(format!(
+                "write_stdin failed: terminal_handle does not match session {}",
+                args.session_id
+            ));
+        }
+        let chars = args.chars.as_deref().unwrap_or("");
+        let poll = chars.is_empty();
+        let start = Instant::now();
+        if !poll {
+            let interrupt = chars == INTERRUPT;
+            let action = {
+                let mut state = entry
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.last_used = start;
+                match state.status {
+                    ExecStatus::Running => {
+                        if interrupt {
+                            state.cancel_requested = true;
+                        }
+                        Some((state.current, interrupt))
+                    }
+                    _ => None,
+                }
+            };
+            match action {
+                Some((Some(session), true)) => {
+                    let _ = self.engine.cancel(self.owner, session);
+                }
+                Some((Some(session), false)) => {
+                    match self
+                        .engine
+                        .send_input(self.owner, session, chars.as_bytes())
+                    {
+                        Ok(_) => {}
+                        Err(TerminalError::InputClosed) => {}
+                        Err(error) => {
+                            return Err(format!(
+                                "write_stdin failed: {}",
+                                describe_terminal_error(error)
+                            ));
+                        }
+                    }
+                }
+                Some((None, _)) => {
+                    return Err(format!(
+                        "write_stdin failed: session {} is between commands and cannot accept input",
+                        args.session_id
+                    ));
+                }
+                None => {}
+            }
+        }
+        let yield_ms = if poll {
+            clamp_empty_yield(args.yield_time_ms)
+        } else {
+            clamp_write_yield(args.yield_time_ms)
+        };
+        let deadline = start + Duration::from_millis(yield_ms);
+        wait_until(entry.shared.as_ref(), deadline, poll);
+        let (status, collected) = drain_session(entry.shared.as_ref());
+        let wall_ms = start.elapsed().as_millis() as u64;
+        let running = matches!(status, ExecStatus::Running);
+        let output = ExecOutput {
+            chunk_id: generate_chunk_id(),
+            wall_time_ms: wall_ms,
+            raw_output: collected.to_bytes_with_omission_marker(),
+            max_output_tokens: args.max_output_tokens,
+            process_id: if running { Some(entry.id) } else { None },
+            status_handle: None,
+            terminal_handle: None,
+            exit_code: match status {
+                ExecStatus::Exited(code) => code,
+                _ => None,
+            },
+            original_token_count: approx_tokens_from_byte_count(collected.total_bytes() as usize),
+            output_omitted_bytes: collected.omitted_bytes(),
+        };
+        Ok(ExecResponse {
+            text: output.response_text(),
+            structured: output.structured(),
+        })
+    }
+
+    /// Non-draining status snapshot for one numeric session id.
+    pub fn status(&self, session_id: u32) -> ExecStatus {
+        match self.lookup(i64::from(session_id)) {
+            Some(entry) => {
+                entry
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .status
+            }
+            None => ExecStatus::Unknown,
+        }
+    }
+
+    /// Requests termination of the session's owned process tree.
+    pub fn cancel(&self, session_id: u32) -> Result<CancelOutcome, String> {
+        let entry = self
+            .lookup(i64::from(session_id))
+            .ok_or_else(|| format!("unknown session id {session_id}"))?;
+        let (current, status) = {
+            let mut state = entry
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.cancel_requested = true;
+            (state.current, state.status)
+        };
+        match status {
+            ExecStatus::Running => {
+                let Some(session) = current else {
+                    return Ok(CancelOutcome::Unconfirmed);
+                };
+                self.engine
+                    .cancel(self.owner, session)
+                    .map_err(|error| describe_terminal_error(error).to_owned())
+            }
+            ExecStatus::Exited(Some(code)) => {
+                Ok(CancelOutcome::AlreadyExited(ExitStatus::Exited(code)))
+            }
+            ExecStatus::Exited(None) => Ok(CancelOutcome::AlreadyExited(ExitStatus::Unknown)),
+            ExecStatus::Unknown => Ok(CancelOutcome::Unconfirmed),
+        }
+    }
+
+    /// Terminates and retires one session. Later status queries are unknown.
+    pub fn close(&self, session_id: u32) -> Result<(), String> {
+        let entry = {
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            table.entries.remove(&session_id)
+        };
+        let Some(entry) = entry else {
+            return Err(format!("unknown session id {session_id}"));
+        };
+        let current = {
+            let mut state = entry
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.cancel_requested = true;
+            state.current.take()
+        };
+        if let Some(session) = current {
+            let _ = self.engine.close_session(self.owner, session);
+        }
+        Ok(())
+    }
+
+    /// Terminates every session and retires every numeric id.
+    pub fn shutdown(&self) {
+        let entries: Vec<Arc<SessionEntry>> = {
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            table.entries.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in entries {
+            let current = {
+                let mut state = entry
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.cancel_requested = true;
+                state.current.take()
+            };
+            if let Some(session) = current {
+                let _ = self.engine.cancel(self.owner, session);
+            }
+        }
+        self.engine.shutdown();
+    }
+
+    fn lookup(&self, session_id: i64) -> Option<Arc<SessionEntry>> {
+        let id = u32::try_from(session_id).ok()?;
+        let table = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        table.entries.get(&id).cloned()
+    }
+
+    fn status_for(&self, session_id: i64, status_handle: Option<&str>) -> ExecStatus {
+        let Some(entry) = self.lookup(session_id) else {
+            return ExecStatus::Unknown;
+        };
+        let Some(handle) = status_handle else {
+            return ExecStatus::Unknown;
+        };
+        if handle != entry.status_handle {
+            return ExecStatus::Unknown;
+        }
+        entry
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .status
+    }
+
+    fn start_session(
+        &self,
+        specs: Vec<CommandSpec>,
+        display_command: String,
+        display_cwd: String,
+    ) -> Result<Arc<SessionEntry>, String> {
+        let id = {
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.evict_if_needed(&mut table)?;
+            let id = table.next_id;
+            table.next_id = table.next_id.wrapping_add(1).max(SESSION_ID_START);
+            id
+        };
+        let first = specs[0].clone();
+        let first_session = self
+            .engine
+            .create_session(self.owner, first)
+            .map_err(|error| {
+                format!(
+                    "exec_command failed: could not start process: {}",
+                    describe_terminal_error(error)
+                )
+            })?;
+        let shared = Arc::new(SessionShared {
+            state: Mutex::new(SessionState {
+                output: HeadTailBuffer::new(self.config.output_limit),
+                status: ExecStatus::Running,
+                current: Some(first_session),
+                cancel_requested: false,
+                last_used: Instant::now(),
+                job: None,
+            }),
+            changed: Condvar::new(),
+            output_limit: self.config.output_limit,
+        });
+        let entry = Arc::new(SessionEntry {
+            id,
+            status_handle: generate_uuid(),
+            terminal_handle: generate_uuid(),
+            shared: Arc::clone(&shared),
+        });
+        if let Some(jobs) = &self.jobs {
+            let key = format!("exec-{}-{}", self.nonce, id);
+            let payload = serde_json::json!({
+                "command": display_command,
+                "cwd": display_cwd,
+            })
+            .to_string();
+            let request = SubmitRequest::new(key, EXEC_COMMAND_KIND, EffectClass::SideEffecting)
+                .with_payload(payload.into_bytes())
+                .with_timeout_ms(MAX_TIMEOUT_MS);
+            if let Ok(result) = jobs.runtime.submit(request) {
+                let job_id = result.job.id.clone();
+                {
+                    let mut state = shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    state.job = Some(JobSlot {
+                        job_id: job_id.clone(),
+                        summary: HeadTailBuffer::new(JOB_SUMMARY_BYTES),
+                    });
+                }
+                let engine = Arc::clone(&self.engine);
+                let owner = self.owner;
+                let cancel_shared = Arc::clone(&shared);
+                jobs.recorder.attach(
+                    &job_id,
+                    Box::new(move || {
+                        let current = cancel_shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .current;
+                        if let Some(session) = current {
+                            let _ = engine.cancel(owner, session);
+                        }
+                    }),
+                );
+            }
+        }
+        {
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            table.entries.insert(id, Arc::clone(&entry));
+        }
+        let engine = Arc::clone(&self.engine);
+        let owner = self.owner;
+        let thread_shared = Arc::clone(&shared);
+        let recorder = self.jobs.as_ref().map(|jobs| Arc::clone(&jobs.recorder));
+        let grace = Duration::from_millis(self.config.post_exit_grace_ms);
+        let spawned = thread::Builder::new()
+            .name(format!("comgu-exec-{id}"))
+            .spawn(move || {
+                run_session(
+                    engine,
+                    owner,
+                    thread_shared,
+                    specs,
+                    first_session,
+                    grace,
+                    recorder,
+                );
+            });
+        if spawned.is_err() {
+            let _ = self.engine.close_session(self.owner, first_session);
+            let mut table = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            table.entries.remove(&id);
+            return Err("exec_command failed: could not start the session worker".to_owned());
+        }
+        Ok(entry)
+    }
+
+    fn evict_if_needed(&self, table: &mut SessionTable) -> Result<(), String> {
+        while table.entries.len() >= self.config.max_sessions {
+            let candidate = table
+                .entries
+                .values()
+                .filter_map(|entry| {
+                    let state = entry
+                        .shared
+                        .state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    match state.status {
+                        ExecStatus::Running => None,
+                        _ => Some((entry.id, state.last_used)),
+                    }
+                })
+                .min_by_key(|(_, last_used)| *last_used)
+                .map(|(id, _)| id);
+            match candidate {
+                Some(id) => {
+                    table.entries.remove(&id);
+                }
+                None => {
+                    return Err(format!(
+                        "exec_command failed: too many active terminal sessions (limit {}); close or cancel one before starting another",
+                        self.config.max_sessions
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ExecManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_session(
+    engine: Arc<TerminalEngine<'static>>,
+    owner: SessionOwner,
+    shared: Arc<SessionShared>,
+    specs: Vec<CommandSpec>,
+    first_session: SessionId,
+    grace: Duration,
+    recorder: Option<Arc<ExecJobRecorder>>,
+) {
+    let total = specs.len();
+    let mut overall: Option<i32> = Some(0);
+    let mut session = Some(first_session);
+    for (index, spec) in specs.into_iter().enumerate() {
+        let current = match session.take() {
+            Some(session) => session,
+            None => match engine.create_session(owner, spec) {
+                Ok(session) => session,
+                Err(error) => {
+                    let message = format!(
+                        "exec_command failed: could not start command {}: {}\n",
+                        index + 1,
+                        describe_terminal_error(error)
+                    );
+                    shared.push_output(0, message.as_bytes());
+                    if total > 1 {
+                        shared.push_exit_marker(None);
+                    }
+                    if overall == Some(0) {
+                        overall = Some(127);
+                    }
+                    continue;
+                }
+            },
+        };
+        if total > 1 {
+            shared.push_output(
+                0,
+                format!("--- command {}/{} ---\n", index + 1, total).as_bytes(),
+            );
+        }
+        {
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.current = Some(current);
+        }
+        let exit = drain_terminal(&engine, owner, current, &shared, grace);
+        let _ = engine.close_session(owner, current);
+        {
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.current = None;
+        }
+        let code = match exit {
+            ExitStatus::Exited(code) => Some(code),
+            _ => None,
+        };
+        if total > 1 {
+            shared.push_exit_marker(code);
+        }
+        match code {
+            Some(0) => {}
+            Some(code) => {
+                if overall == Some(0) {
+                    overall = Some(code);
+                }
+            }
+            None => {
+                if overall == Some(0) {
+                    overall = None;
+                }
+            }
+        }
+    }
+    let status = ExecStatus::Exited(overall);
+    let (job, cancel_requested) = {
+        let mut state = shared
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.status = status;
+        state.current = None;
+        state.last_used = Instant::now();
+        (state.job.take(), state.cancel_requested)
+    };
+    shared.changed.notify_all();
+    if let (Some(recorder), Some(job)) = (recorder, job) {
+        let summary =
+            String::from_utf8_lossy(&job.summary.to_bytes_with_omission_marker()).into_owned();
+        let completion = job_completion(status, cancel_requested, &summary);
+        recorder.complete(&job.job_id, completion);
+    }
+}
+
+fn drain_terminal(
+    engine: &TerminalEngine<'static>,
+    owner: SessionOwner,
+    session: SessionId,
+    shared: &SessionShared,
+    grace: Duration,
+) -> ExitStatus {
+    let mut cursor = OutputCursor::start();
+    let mut post_exit: Option<Instant> = None;
+    loop {
+        let wait = match post_exit {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(10)),
+            None => Duration::from_millis(25),
+        };
+        let chunk = match engine.wait_output(owner, session, cursor, DRAIN_CHUNK_BYTES, wait) {
+            Ok(chunk) => chunk,
+            Err(_) => return ExitStatus::Unknown,
+        };
+        cursor = chunk.next;
+        if !chunk.data.is_empty() || chunk.omitted > 0 {
+            shared.push_output(chunk.omitted, &chunk.data);
+        }
+        if chunk.closed {
+            loop {
+                match engine.wait_exit(owner, session, Duration::from_millis(100)) {
+                    Ok(Some(status)) => return status,
+                    Ok(None) => continue,
+                    Err(_) => return ExitStatus::Unknown,
+                }
+            }
+        }
+        if let SessionStatus::Exited(status) = engine.status(owner, session) {
+            let deadline = *post_exit.get_or_insert_with(|| Instant::now() + grace);
+            if Instant::now() >= deadline {
+                return status;
+            }
+        }
+    }
+}
+
+fn wait_until(shared: &SessionShared, deadline: Instant, return_on_output: bool) {
+    let mut state = shared
+        .state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    loop {
+        if !matches!(state.status, ExecStatus::Running) {
+            break;
+        }
+        if return_on_output && state.output.total_bytes() > 0 {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let (next, _) = shared
+            .changed
+            .wait_timeout(state, deadline - now)
+            .unwrap_or_else(|error| error.into_inner());
+        state = next;
+    }
+}
+
+fn drain_session(shared: &SessionShared) -> (ExecStatus, HeadTailBuffer) {
+    let mut state = shared
+        .state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    state.last_used = Instant::now();
+    let status = state.status;
+    let output = std::mem::replace(&mut state.output, HeadTailBuffer::new(shared.output_limit));
+    (status, output)
+}
+
+fn clamp_exec_yield(yield_time_ms: Option<u64>) -> u64 {
+    yield_time_ms
+        .unwrap_or(DEFAULT_YIELD_TIME_MS)
+        .clamp(MIN_YIELD_TIME_MS, MAX_YIELD_TIME_MS)
+}
+
+fn clamp_write_yield(yield_time_ms: Option<u64>) -> u64 {
+    yield_time_ms
+        .unwrap_or(DEFAULT_WRITE_YIELD_TIME_MS)
+        .clamp(MIN_YIELD_TIME_MS, MAX_YIELD_TIME_MS)
+}
+
+fn clamp_empty_yield(yield_time_ms: Option<u64>) -> u64 {
+    let base = yield_time_ms
+        .unwrap_or(DEFAULT_WRITE_YIELD_TIME_MS)
+        .max(MIN_YIELD_TIME_MS);
+    base.clamp(MIN_EMPTY_YIELD_TIME_MS, MAX_EMPTY_YIELD_TIME_MS)
+}
+
+fn job_completion(status: ExecStatus, cancel_requested: bool, summary: &str) -> JobCompletion {
+    let code_text = match status {
+        ExecStatus::Exited(Some(code)) => format!("exit code: {code}"),
+        ExecStatus::Exited(None) | ExecStatus::Unknown => "exit code: unknown".to_owned(),
+        ExecStatus::Running => "exit code: running".to_owned(),
+    };
+    let summary = sanitize_detail(summary);
+    let mut detail = format!("{code_text}; output: {summary}");
+    detail = detail.trim_end().to_owned();
+    if detail.len() > JOB_DETAIL_BYTES {
+        let mut end = JOB_DETAIL_BYTES;
+        while !detail.is_char_boundary(end) {
+            end -= 1;
+        }
+        detail.truncate(end);
+    }
+    if cancel_requested {
+        return JobCompletion::cancelled(detail);
+    }
+    match status {
+        ExecStatus::Exited(Some(0)) => JobCompletion::succeeded(detail),
+        ExecStatus::Exited(Some(code)) => JobCompletion::failed(format!("exit:{code}"), detail),
+        _ => JobCompletion::failed("exit:unknown", detail),
+    }
+}
+
+/// The job store rejects control characters in outcome text, so terminal
+/// output is flattened to single-line text before it becomes a job detail.
+fn sanitize_detail(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        if ch.is_control() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_space = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn describe_terminal_error(error: TerminalError) -> &'static str {
+    match error {
+        TerminalError::InvalidLimits => "invalid terminal limits",
+        TerminalError::InvalidPrincipal => "invalid terminal principal",
+        TerminalError::InvalidCommand => "invalid command",
+        TerminalError::InvalidSize => "invalid terminal size",
+        TerminalError::InvalidReadSize => "invalid read size",
+        TerminalError::InputTooLarge => "input is too large",
+        TerminalError::UnknownOwner => "terminal owner is not registered",
+        TerminalError::UnknownSession => "unknown terminal session",
+        TerminalError::CapacityExhausted => "too many active terminal sessions",
+        TerminalError::SpawnFailed => "the process could not be started",
+        TerminalError::InputClosed => "stdin is closed for this session",
+        TerminalError::Unsupported => "the terminal is not supported on this platform",
+        TerminalError::Unavailable => "the terminal is unavailable",
+    }
+}
+
+fn generate_chunk_id() -> String {
+    let mut bytes = [0u8; 3];
+    random_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn generate_uuid() -> String {
+    let mut bytes = [0u8; 16];
+    random_bytes(&mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    )
+}
+
+fn random_hex(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
+    random_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn random_bytes(out: &mut [u8]) {
+    static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let mut state = COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    state ^= nanos ^ ((std::process::id() as u64) << 32);
+    for chunk in out.chunks_mut(8) {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let bytes = z.to_le_bytes();
+        chunk.copy_from_slice(&bytes[..chunk.len()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yield_clamps_match_the_v4_windows() {
+        assert_eq!(clamp_exec_yield(None), 10_000);
+        assert_eq!(clamp_exec_yield(Some(0)), 250);
+        assert_eq!(clamp_exec_yield(Some(500)), 500);
+        assert_eq!(clamp_exec_yield(Some(60_000)), 30_000);
+        assert_eq!(clamp_write_yield(None), 250);
+        assert_eq!(clamp_write_yield(Some(0)), 250);
+        assert_eq!(clamp_write_yield(Some(500)), 500);
+        assert_eq!(clamp_write_yield(Some(60_000)), 30_000);
+        assert_eq!(clamp_empty_yield(None), 5_000);
+        assert_eq!(clamp_empty_yield(Some(1_000)), 5_000);
+        assert_eq!(clamp_empty_yield(Some(60_000)), 60_000);
+        assert_eq!(clamp_empty_yield(Some(600_000)), 300_000);
+    }
+
+    #[test]
+    fn job_completion_maps_exit_codes_and_cancellation() {
+        let ok = job_completion(ExecStatus::Exited(Some(0)), false, "done");
+        assert_eq!(ok, JobCompletion::succeeded("exit code: 0; output: done"));
+        let failed = job_completion(ExecStatus::Exited(Some(3)), false, "bad");
+        assert_eq!(
+            failed,
+            JobCompletion::failed("exit:3", "exit code: 3; output: bad")
+        );
+        let unknown = job_completion(ExecStatus::Exited(None), false, "");
+        assert_eq!(
+            unknown,
+            JobCompletion::failed("exit:unknown", "exit code: unknown; output:")
+        );
+        let cancelled = job_completion(ExecStatus::Exited(Some(1)), true, "stopped");
+        assert_eq!(
+            cancelled,
+            JobCompletion::cancelled("exit code: 1; output: stopped")
+        );
+        let flattened = job_completion(ExecStatus::Exited(Some(0)), false, "line one\r\nline two");
+        assert_eq!(
+            flattened,
+            JobCompletion::succeeded("exit code: 0; output: line one line two")
+        );
+    }
+
+    #[test]
+    fn generated_handles_have_the_declared_shapes() {
+        let uuid = generate_uuid();
+        assert!(crate::args::is_uuid(&uuid), "{uuid}");
+        assert_eq!(uuid.as_bytes()[14], b'4');
+        let chunk = generate_chunk_id();
+        assert_eq!(chunk.len(), 6);
+        assert!(chunk.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(generate_uuid(), generate_uuid());
+    }
+}

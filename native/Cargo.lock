@@ -272,6 +272,7 @@ version = "0.1.0"
 name = "comgu-core-backend"
 version = "0.1.0"
 dependencies = [
+ "comgu-exec",
  "comgu-files",
  "comgu-image",
  "comgu-jobs",
@@ -326,6 +327,20 @@ dependencies = [
 [[package]]
 name = "comgu-cua-driver-lifecycle"
 version = "0.1.0"
+
+[[package]]
+name = "comgu-exec"
+version = "0.1.0"
+dependencies = [
+ "comgu-core-backend",
+ "comgu-files",
+ "comgu-jobs",
+ "comgu-mcp-server",
+ "comgu-profile",
+ "comgu-terminal",
+ "httparse",
+ "serde_json",
+]
 
 [[package]]
 name = "comgu-files"

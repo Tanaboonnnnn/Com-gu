@@ -157,6 +157,15 @@ impl RootSnapshot {
         self.roots.iter().map(|root| root.alias.clone()).collect()
     }
 
+    /// Physical directory of one enabled root, for host-side adapters that
+    /// need the native path (for example a terminal working directory).
+    pub fn root_path(&self, alias: &str) -> Option<&Path> {
+        self.roots
+            .iter()
+            .find(|root| root.alias.eq_ignore_ascii_case(alias))
+            .map(|root| root.physical.as_path())
+    }
+
     pub(crate) fn roots(&self) -> &[RootView] {
         &self.roots
     }

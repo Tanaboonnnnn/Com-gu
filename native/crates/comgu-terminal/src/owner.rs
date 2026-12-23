@@ -60,6 +60,18 @@ impl<'lease> OwnerProof<'lease> {
             _lease: PhantomData,
         }
     }
+
+    /// Test-only fixture proof for crates that exercise the engine without a
+    /// real profile lease. Enabled only by the `test-fixture` feature, which
+    /// production builds do not turn on.
+    #[cfg(feature = "test-fixture")]
+    #[doc(hidden)]
+    pub fn fixture() -> OwnerProof<'static> {
+        OwnerProof {
+            id: OwnerId::allocate(),
+            _lease: PhantomData,
+        }
+    }
 }
 
 /// Opaque handle for a caller principal registered with one engine.

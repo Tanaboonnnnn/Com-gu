@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+comgu-exec = { path = "../comgu-exec" }
 comgu-files = { path = "../comgu-files" }
 comgu-image = { path = "../comgu-image" }
 comgu-jobs = { path = "../comgu-jobs" }

@@ -11,6 +11,9 @@ path = "src/bin/fixture.rs"
 bench = false
 doc = false
 
+[features]
+test-fixture = []
+
 [dependencies]
 comgu-profile = { path = "../comgu-profile" }
 

@@ -24,6 +24,7 @@ pub use format::{format_bytes, format_file_info, format_iso_ms};
 
 use std::sync::Arc;
 
+use comgu_exec::ExecManager;
 use comgu_files::{ApprovedRoots, FileEngine};
 use comgu_jobs::JobRuntime;
 use comgu_mcp_server::tools::disabled_message;
@@ -32,12 +33,13 @@ use comgu_mcp_server::{
 };
 use serde_json::Value;
 
-/// Core backend wired to the approved-root File engine and, optionally, the
-/// durable job runtime.
+/// Core backend wired to the approved-root File engine, the optional durable
+/// job runtime and the optional terminal process manager.
 #[derive(Clone)]
 pub struct NativeCoreBackend {
     files: Arc<FileEngine<Arc<ApprovedRoots>>>,
     jobs: Option<Arc<JobRuntime>>,
+    exec: Option<Arc<ExecManager>>,
 }
 
 impl NativeCoreBackend {
@@ -45,11 +47,19 @@ impl NativeCoreBackend {
         Self {
             files: Arc::new(FileEngine::new(roots)),
             jobs: None,
+            exec: None,
         }
     }
 
     pub fn with_jobs(mut self, runtime: Arc<JobRuntime>) -> Self {
         self.jobs = Some(runtime);
+        self
+    }
+
+    /// Wires the terminal process manager. Without it `exec_command` and
+    /// `write_stdin` fail closed with `TOOL_UNAVAILABLE`.
+    pub fn with_exec(mut self, exec: Arc<ExecManager>) -> Self {
+        self.exec = Some(exec);
         self
     }
 
@@ -59,6 +69,10 @@ impl NativeCoreBackend {
 
     pub fn job_runtime(&self) -> Result<&Arc<JobRuntime>, comgu_jobs::JobError> {
         self.jobs.as_ref().ok_or(comgu_jobs::JobError::Unavailable)
+    }
+
+    pub fn exec_manager(&self) -> Option<&Arc<ExecManager>> {
+        self.exec.as_ref()
     }
 }
 
@@ -75,7 +89,38 @@ impl NativeCoreBackend {
             CoreTool::ViewImage => self.view_image_tool(call.arguments, call.live).await,
             CoreTool::Find => self.find_tool(call.arguments, call.live).await,
             CoreTool::ApplyPatch => self.apply_patch_tool(call.arguments, call.live).await,
+            CoreTool::ExecCommand | CoreTool::WriteStdin => {
+                self.exec_tool(call.tool, call.arguments, call.live).await
+            }
             other => ToolOutcome::error(unavailable_message(other)),
+        }
+    }
+
+    async fn exec_tool(&self, tool: CoreTool, arguments: &Value, live: LiveContext) -> ToolOutcome {
+        let Some(exec) = self.exec.as_ref() else {
+            return ToolOutcome::error(unavailable_message(tool));
+        };
+        if !live.capabilities.command {
+            return ToolOutcome::error(disabled_message(tool));
+        }
+        let exec = Arc::clone(exec);
+        let arguments = arguments.clone();
+        let result = tokio::task::spawn_blocking(move || match tool {
+            CoreTool::ExecCommand => exec.exec_command(&arguments),
+            _ => exec.write_stdin(&arguments),
+        })
+        .await;
+        match result {
+            Ok(Ok(response)) => ToolOutcome {
+                content: vec![ToolContent::Text(response.text)],
+                is_error: false,
+                structured_content: Some(response.structured),
+            },
+            Ok(Err(message)) => ToolOutcome::error(message),
+            Err(_) => ToolOutcome::error(format!(
+                "{} failed: the process engine task did not complete",
+                tool.name()
+            )),
         }
     }
 
