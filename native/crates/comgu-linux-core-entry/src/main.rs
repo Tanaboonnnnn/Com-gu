@@ -15,7 +15,8 @@ fn main() -> ExitCode {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux {
     use comgu_linux_location::{admit_profile, effective_uid};
-    use comgu_local_control::{Challenge, Method, read_once};
+    use comgu_local_control::status_client::StatusReply;
+    use comgu_local_control::{Challenge, Method, Reply, read_request};
     use comgu_profile::ProfileLease;
     use comgu_runtime_owner::{Health, LeaseState, MailboxCapacity, StatusHost, StorageState};
     use std::ffi::{OsStr, OsString};
@@ -30,9 +31,6 @@ mod linux {
     const TOKEN_NAME: &str = "control.token";
     const SOCKET_NAME: &str = "control.sock";
     const TOKEN_LEN: usize = 64;
-    const HEALTH_REPLY: &[u8] =
-        b"{\"ok\":true,\"data\":{\"lease\":\"held\",\"storage\":\"not_opened\"}}\n";
-    const REFUSAL_REPLY: &[u8] = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
     const IO_TIMEOUT: Duration = Duration::from_secs(2);
     const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
     const HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
@@ -71,7 +69,7 @@ mod linux {
             return ExitCode::from(78);
         };
         announce("COMGU5_CORE_READY profile=admitted state=existing lease=held");
-        let served = serve(&listener, &challenge, &host);
+        let served = serve(&listener, &challenge, &host, admitted.path());
         drop(listener);
         let _ = remove_own_socket(admitted.path());
         let stopped = host.shutdown().is_ok();
@@ -189,14 +187,19 @@ mod linux {
         fs::remove_file(&path).map_err(|_| ())
     }
 
-    fn serve(listener: &UnixListener, challenge: &Challenge, host: &StatusHost) -> bool {
+    fn serve(
+        listener: &UnixListener,
+        challenge: &Challenge,
+        host: &StatusHost,
+        profile: &Path,
+    ) -> bool {
         let Some(owner) = effective_uid() else {
             return false;
         };
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if handle(stream, owner, challenge, host) {
+                    if handle(stream, owner, challenge, host, profile) {
                         return true;
                     }
                 }
@@ -209,7 +212,13 @@ mod linux {
         }
     }
 
-    fn handle(stream: UnixStream, owner: u32, challenge: &Challenge, host: &StatusHost) -> bool {
+    fn handle(
+        stream: UnixStream,
+        owner: u32,
+        challenge: &Challenge,
+        host: &StatusHost,
+        profile: &Path,
+    ) -> bool {
         let Some(peer) = comgu_linux_location::socket_peer_uid(&stream) else {
             return false;
         };
@@ -222,26 +231,32 @@ mod linux {
             return false;
         };
         let mut reader = BufReader::new(stream);
-        let (reply, stop) = match read_once(&mut reader, challenge) {
-            Ok(Method::Status) => (status_reply(host), false),
-            Ok(Method::Shutdown) => (HEALTH_REPLY, true),
-            _ => (REFUSAL_REPLY, false),
+        let (reply, stop) = match read_request(&mut reader, challenge) {
+            Ok(request) => match request.method {
+                Method::Status => (Reply::Status(status_reply(host)), false),
+                Method::Shutdown => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true),
+                Method::ActivityList | Method::ActivityDetail => {
+                    (comgu_activity::handle(profile, &request), false)
+                }
+                _ => (Reply::Status(StatusReply::Refused), false),
+            },
+            Err(_) => (Reply::Status(StatusReply::Refused), false),
         };
-        let _ = writer.write_all(reply);
+        let _ = writer.write_all(&reply.wire_bytes());
         let _ = writer.flush();
         stop
     }
 
-    fn status_reply(host: &StatusHost) -> &'static [u8] {
+    fn status_reply(host: &StatusHost) -> StatusReply {
         let Ok(ticket) = host.try_health() else {
-            return REFUSAL_REPLY;
+            return StatusReply::Refused;
         };
         match ticket.wait(HEALTH_TIMEOUT) {
             Ok(Health {
                 lease: LeaseState::Held,
                 storage: StorageState::NotOpened,
-            }) => HEALTH_REPLY,
-            _ => REFUSAL_REPLY,
+            }) => StatusReply::LeaseHeldStorageNotOpened,
+            _ => StatusReply::Refused,
         }
     }
 
@@ -377,7 +392,8 @@ mod linux {
                 panic!("existing state must activate a host");
             };
             let listener = bind_private_socket(&scratch.0).unwrap();
-            let server = thread::spawn(move || serve(&listener, &challenge, &host));
+            let profile = scratch.0.clone();
+            let server = thread::spawn(move || serve(&listener, &challenge, &host, &profile));
 
             let mut status = Vec::new();
             write_status_request(TOKEN, &mut status).unwrap();

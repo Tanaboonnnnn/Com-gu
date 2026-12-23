@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 comgu-linux-location = { path = "../../native/crates/comgu-linux-location" }
+rustix = { version = "=1.1.6", features = ["fs"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 tauri = { version = "=2.13.1", default-features = false, features = ["wry", "custom-protocol", "x11"] }
 
 [build-dependencies]

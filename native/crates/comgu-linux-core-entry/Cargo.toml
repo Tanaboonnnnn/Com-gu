@@ -10,6 +10,7 @@ name = "comgu5-core"
 path = "src/main.rs"
 
 [dependencies]
+comgu-activity = { path = "../comgu-activity" }
 comgu-linux-location = { path = "../comgu-linux-location" }
 comgu-local-control = { path = "../comgu-local-control" }
 comgu-profile = { path = "../comgu-profile" }

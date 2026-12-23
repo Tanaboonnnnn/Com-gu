@@ -8,6 +8,7 @@
 //! deadlines, heartbeats and crash recovery that reconciles evidence instead
 //! of replaying side-effecting work.
 
+pub mod activity;
 pub mod model;
 pub mod runtime;
 pub mod store;
@@ -15,6 +16,9 @@ pub mod store;
 #[cfg(test)]
 mod test_support;
 
+pub use activity::{
+    ACTIVITY_PAGE_LIMIT, ACTIVITY_PREVIEW_BYTES, ActivityList, ActivityReader, ActivitySummary,
+};
 pub use model::{
     CancelOutcome, EffectClass, Heartbeat, InvalidRequest, JobCompletion, JobError, JobRecord,
     JobState, ReconcileEvidence, RecoveryReport, SubmitRequest, SubmitResult,

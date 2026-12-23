@@ -310,6 +310,76 @@ mod unix {
     }
 
     #[test]
+    fn owner_serves_read_only_activity_from_the_profile_job_store() {
+        use comgu_jobs::{EffectClass, JobCompletion, JobStore, Mode, SubmitRequest};
+        use comgu_local_control::activity::ActivityError;
+        use comgu_local_control::token::read_token;
+        use comgu_local_control::transport::{
+            ActivityClientError, request_activity_detail, request_activity_list,
+        };
+
+        let scratch = Scratch::new();
+        let mut store = JobStore::open(&scratch.profile, Mode::CreateNew).unwrap();
+        let exec: std::collections::BTreeSet<String> = ["exec".to_owned()].into_iter().collect();
+        store
+            .submit(
+                &SubmitRequest::new("key-1", "exec", EffectClass::SideEffecting)
+                    .with_payload(b"echo hello".to_vec()),
+                1_000,
+            )
+            .unwrap();
+        store
+            .submit(
+                &SubmitRequest::new("key-2", "exec", EffectClass::SideEffecting)
+                    .with_payload(b"sleep 1".to_vec()),
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(
+            store.claim_next(1_100, 1_000, &exec).unwrap().unwrap().id,
+            "job-1"
+        );
+        store
+            .settle("job-1", 1, &JobCompletion::succeeded("hello"), 1_200)
+            .unwrap();
+        assert_eq!(
+            store.claim_next(2_100, 1_000, &exec).unwrap().unwrap().id,
+            "job-2"
+        );
+        drop(store);
+
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let token = read_token(&scratch.profile).unwrap();
+        let list = request_activity_list(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(list.running.len(), 1);
+        assert_eq!(list.running[0].id, "job-2");
+        assert_eq!(list.running[0].state, "running");
+        assert_eq!(list.history.len(), 1);
+        assert_eq!(list.history[0].id, "job-1");
+        assert_eq!(list.history[0].outcome_code.as_deref(), Some("succeeded"));
+        let detail = request_activity_detail(&scratch.profile, token.as_str(), "job-1").unwrap();
+        assert_eq!(detail.command, "echo hello");
+        assert_eq!(detail.output, "hello");
+        assert_eq!(
+            request_activity_detail(&scratch.profile, token.as_str(), "job-999"),
+            Err(ActivityClientError::Refused(ActivityError::NotFound))
+        );
+        assert_eq!(
+            request_activity_list(&scratch.profile, OTHER_TOKEN),
+            Err(ActivityClientError::Refused(ActivityError::Denied))
+        );
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn stale_socket_is_replaced_after_owner_loss() {
         let scratch = Scratch::new();
         let mut owner = start_owner(&scratch);

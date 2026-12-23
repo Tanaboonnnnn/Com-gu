@@ -43,6 +43,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "comgu-activity"
+version = "0.1.0"
+dependencies = [
+ "comgu-jobs",
+ "comgu-local-control",
+]
+
+[[package]]
 name = "comgu-approved-read"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +61,8 @@ dependencies = [
 name = "comgu-cli"
 version = "5.0.0-dev.0"
 dependencies = [
+ "comgu-activity",
+ "comgu-jobs",
  "comgu-linux-location",
  "comgu-local-control",
  "comgu-profile",
@@ -149,6 +159,7 @@ dependencies = [
 name = "comgu-linux-core-entry"
 version = "0.1.0"
 dependencies = [
+ "comgu-activity",
  "comgu-linux-location",
  "comgu-local-control",
  "comgu-profile",

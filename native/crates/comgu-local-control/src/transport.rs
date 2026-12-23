@@ -1,10 +1,14 @@
 //! Local control transport: Unix domain socket and Windows named pipe.
 //!
 //! The transport carries the authenticated frames from `status_client` and
-//! `read_once`; it does not select a profile, authorize a method or retry an
-//! exchange whose outcome is unknown.
+//! `read_once`/`read_request`; it does not select a profile, authorize a
+//! method or retry an exchange whose outcome is unknown.
 
 use crate::Method;
+use crate::activity::{
+    ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData, decode_detail_reply,
+    decode_list_reply,
+};
 use crate::status_client::{ExchangeError, StatusReply};
 use std::path::Path;
 use std::time::Duration;
@@ -22,6 +26,15 @@ pub enum TransportError {
     Refused,
     Unavailable,
     Unsupported,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ActivityClientError {
+    Connect,
+    Exchange,
+    Decode,
+    Invalid,
+    Refused(ActivityError),
 }
 
 /// Perform one authenticated request against the local Core that owns `profile`.
@@ -42,11 +55,68 @@ pub fn request(profile: &Path, secret: &str, method: Method) -> Result<StatusRep
     }
 }
 
+/// Read the bounded Activity list over the authenticated local control channel.
+pub fn request_activity_list(
+    profile: &Path,
+    secret: &str,
+) -> Result<ActivityListData, ActivityClientError> {
+    let reply = request_activity_raw(profile, secret, Method::ActivityList, None)?;
+    decode_list_reply(&reply).map_err(map_activity_decode)
+}
+
+/// Read one bounded Activity detail over the authenticated local control channel.
+pub fn request_activity_detail(
+    profile: &Path,
+    secret: &str,
+    id: &str,
+) -> Result<ActivityJobDetail, ActivityClientError> {
+    let reply = request_activity_raw(profile, secret, Method::ActivityDetail, Some(id))?;
+    decode_detail_reply(&reply).map_err(map_activity_decode)
+}
+
+fn map_activity_decode(error: ActivityDecodeError) -> ActivityClientError {
+    match error {
+        ActivityDecodeError::Refused(error) => ActivityClientError::Refused(error),
+        _ => ActivityClientError::Decode,
+    }
+}
+
+fn request_activity_raw(
+    profile: &Path,
+    secret: &str,
+    method: Method,
+    id: Option<&str>,
+) -> Result<Vec<u8>, ActivityClientError> {
+    let mut frame = Vec::new();
+    crate::status_client::write_request_with_id(secret, method, id, &mut frame)
+        .map_err(|_| ActivityClientError::Invalid)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let mut stream = unix::connect(profile).map_err(|_| ActivityClientError::Connect)?;
+        stream
+            .write_all(&frame)
+            .map_err(|_| ActivityClientError::Exchange)?;
+        stream.flush().map_err(|_| ActivityClientError::Exchange)?;
+        crate::status_client::read_line_bounded(&mut stream, ACTIVITY_REPLY_LIMIT)
+            .map_err(|_| ActivityClientError::Decode)
+    }
+    #[cfg(windows)]
+    {
+        windows::request_activity_raw(profile, &frame)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (profile, frame);
+        Err(ActivityClientError::Connect)
+    }
+}
+
 #[cfg(unix)]
 pub mod unix {
     use super::{IO_TIMEOUT, TransportError};
     use crate::status_client::StatusReply;
-    use crate::{Challenge, Method, read_once};
+    use crate::{Challenge, Method, Reply, Request, read_request};
     use std::fs;
     use std::io::{self, BufReader, Write};
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -131,6 +201,22 @@ pub mod unix {
         challenge: &Challenge,
         mut handler: impl FnMut(Method) -> (StatusReply, bool),
     ) -> bool {
+        serve_requests(listener, challenge, |request| {
+            if request.job_id.is_some() {
+                return (Reply::Status(StatusReply::Refused), false);
+            }
+            let (reply, stop) = handler(request.method);
+            (Reply::Status(reply), stop)
+        })
+    }
+
+    /// Serve authenticated requests, including read-only Activity requests,
+    /// until the handler returns `stop`.
+    pub fn serve_requests(
+        listener: &UnixListener,
+        challenge: &Challenge,
+        mut handler: impl FnMut(Request) -> (Reply, bool),
+    ) -> bool {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -150,7 +236,7 @@ pub mod unix {
     fn handle(
         stream: UnixStream,
         challenge: &Challenge,
-        handler: &mut impl FnMut(Method) -> (StatusReply, bool),
+        handler: &mut impl FnMut(Request) -> (Reply, bool),
     ) -> bool {
         if !peer_is_owner(&stream) {
             return false;
@@ -161,11 +247,11 @@ pub mod unix {
             return false;
         };
         let mut reader = BufReader::new(stream);
-        let (reply, stop) = match read_once(&mut reader, challenge) {
-            Ok(method) => handler(method),
-            Err(_) => (StatusReply::Refused, false),
+        let (reply, stop) = match read_request(&mut reader, challenge) {
+            Ok(request) => handler(request),
+            Err(_) => (Reply::Status(StatusReply::Refused), false),
         };
-        let _ = writer.write_all(reply.wire_bytes());
+        let _ = writer.write_all(&reply.wire_bytes());
         let _ = writer.flush();
         stop
     }
@@ -191,12 +277,13 @@ pub mod unix {
 
 #[cfg(windows)]
 pub mod windows {
-    use super::{IO_TIMEOUT, RequestError, TransportError};
+    use super::{ActivityClientError, IO_TIMEOUT, RequestError, TransportError};
+    use crate::activity::ACTIVITY_REPLY_LIMIT;
     use crate::status_client::{
-        ExchangeError, ReplyReadError, STATUS_REPLY_LIMIT, StatusDecodeError, StatusReply,
-        StatusWriteError, decode_status_reply, write_request,
+        ExchangeError, LineReadError, ReplyReadError, STATUS_REPLY_LIMIT, StatusDecodeError,
+        StatusReply, StatusWriteError, decode_status_reply, write_request,
     };
-    use crate::{Challenge, FRAME_LIMIT, Method, read_once};
+    use crate::{Challenge, FRAME_LIMIT, Method, Reply, Request, read_request};
     use std::io::{BufReader, Cursor};
     use std::path::Path;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -206,25 +293,7 @@ pub mod windows {
     /// Deterministic local pipe name for one profile path. The name is not a
     /// credential; the 64-hex token authenticates every frame.
     pub fn pipe_name(profile: &Path) -> String {
-        let canonical = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
-        let text = canonical
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_lowercase();
-        let hash = fnv1a_128(text.as_bytes());
-        let hex = format!("{hash:032x}");
-        format!(r"\\.\pipe\comgu5-{}", &hex[..24])
-    }
-
-    fn fnv1a_128(bytes: &[u8]) -> u128 {
-        const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
-        const PRIME: u128 = 0x0000000001000000000000000000013b;
-        let mut hash = OFFSET;
-        for &byte in bytes {
-            hash ^= u128::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-        hash
+        crate::windows_client::pipe_name(profile)
     }
 
     fn runtime() -> Result<tokio::runtime::Runtime, ()> {
@@ -278,6 +347,22 @@ pub mod windows {
         challenge: &Challenge,
         mut handler: impl FnMut(Method) -> (StatusReply, bool),
     ) -> Result<(), TransportError> {
+        serve_requests(profile, challenge, |request| {
+            if request.job_id.is_some() {
+                return (Reply::Status(StatusReply::Refused), false);
+            }
+            let (reply, stop) = handler(request.method);
+            (Reply::Status(reply), stop)
+        })
+    }
+
+    /// Serve authenticated requests, including read-only Activity requests,
+    /// over one private local pipe until the handler returns `stop`.
+    pub fn serve_requests(
+        profile: &Path,
+        challenge: &Challenge,
+        mut handler: impl FnMut(Request) -> (Reply, bool),
+    ) -> Result<(), TransportError> {
         let name = pipe_name(profile);
         let runtime = runtime().map_err(|_| TransportError::Unavailable)?;
         runtime.block_on(async move {
@@ -303,24 +388,51 @@ pub mod windows {
         })
     }
 
+    pub(crate) fn request_activity_raw(
+        profile: &Path,
+        frame: &[u8],
+    ) -> Result<Vec<u8>, ActivityClientError> {
+        let name = pipe_name(profile);
+        let runtime = runtime().map_err(|_| ActivityClientError::Connect)?;
+        runtime.block_on(async move {
+            let mut client = ClientOptions::new()
+                .open(&name)
+                .map_err(|_| ActivityClientError::Connect)?;
+            timeout(IO_TIMEOUT, async {
+                client.write_all(frame).await?;
+                client.flush().await
+            })
+            .await
+            .map_err(|_| ActivityClientError::Exchange)?
+            .map_err(|_| ActivityClientError::Exchange)?;
+            timeout(
+                IO_TIMEOUT,
+                read_line_bounded_async(&mut client, ACTIVITY_REPLY_LIMIT),
+            )
+            .await
+            .map_err(|_| ActivityClientError::Decode)?
+            .map_err(|_| ActivityClientError::Decode)
+        })
+    }
+
     async fn handle_connection(
         mut pipe: NamedPipeServer,
         challenge: &Challenge,
-        handler: &mut impl FnMut(Method) -> (StatusReply, bool),
+        handler: &mut impl FnMut(Request) -> (Reply, bool),
     ) -> bool {
         let frame = match timeout(IO_TIMEOUT, read_frame(&mut pipe)).await {
             Ok(Ok(frame)) => frame,
             _ => Vec::new(),
         };
-        let (reply, stop) = match read_once(
+        let (reply, stop) = match read_request(
             &mut BufReader::new(Cursor::new(frame.as_slice())),
             challenge,
         ) {
-            Ok(method) => handler(method),
-            Err(_) => (StatusReply::Refused, false),
+            Ok(request) => handler(request),
+            Err(_) => (Reply::Status(StatusReply::Refused), false),
         };
         let _ = timeout(IO_TIMEOUT, async {
-            pipe.write_all(reply.wire_bytes()).await?;
+            pipe.write_all(&reply.wire_bytes()).await?;
             pipe.flush().await
         })
         .await;
@@ -346,29 +458,47 @@ pub mod windows {
         }
     }
 
-    async fn read_reply_async(
+    async fn read_line_bounded_async(
         reader: &mut (impl AsyncRead + Unpin),
-    ) -> Result<StatusReply, ReplyReadError> {
-        let mut buffer = [0_u8; STATUS_REPLY_LIMIT + 1];
+        limit: usize,
+    ) -> Result<Vec<u8>, LineReadError> {
+        let mut buffer = vec![0_u8; limit + 1];
         let mut filled = 0;
         loop {
             if filled == buffer.len() {
-                return Err(ReplyReadError::Decode(StatusDecodeError::TooLarge));
+                return Err(LineReadError::TooLarge);
             }
             let read = match reader.read(&mut buffer[filled..]).await {
                 Ok(0) => break,
                 Ok(read) => read,
-                Err(_) => return Err(ReplyReadError::TransportUnavailable),
+                Err(_) => return Err(LineReadError::TransportUnavailable),
             };
             filled += read;
             if let Some(position) = buffer[..filled].iter().position(|byte| *byte == b'\n') {
                 if position + 1 != filled {
-                    return Err(ReplyReadError::Decode(StatusDecodeError::TrailingData));
+                    return Err(LineReadError::TrailingData);
                 }
-                return decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode);
+                buffer.truncate(filled);
+                return Ok(buffer);
             }
         }
-        decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode)
+        buffer.truncate(filled);
+        Ok(buffer)
+    }
+
+    async fn read_reply_async(
+        reader: &mut (impl AsyncRead + Unpin),
+    ) -> Result<StatusReply, ReplyReadError> {
+        let bytes = read_line_bounded_async(reader, STATUS_REPLY_LIMIT)
+            .await
+            .map_err(|error| match error {
+                LineReadError::TransportUnavailable => ReplyReadError::TransportUnavailable,
+                LineReadError::TooLarge => ReplyReadError::Decode(StatusDecodeError::TooLarge),
+                LineReadError::TrailingData => {
+                    ReplyReadError::Decode(StatusDecodeError::TrailingData)
+                }
+            })?;
+        decode_status_reply(&bytes).map_err(ReplyReadError::Decode)
     }
 }
 

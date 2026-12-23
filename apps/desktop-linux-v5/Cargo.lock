@@ -277,6 +277,9 @@ name = "comgu-v5-desktop"
 version = "5.0.0"
 dependencies = [
  "comgu-linux-location",
+ "rustix",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
 ]

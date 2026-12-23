@@ -4,6 +4,7 @@
 #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
+mod activity;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
 #[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
@@ -19,10 +20,26 @@ fn main() -> std::process::ExitCode {
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
+    let profile = match activity::parse_profile_arg(std::env::args_os()) {
+        Ok(profile) => profile,
+        Err(()) => return ExitCode::FAILURE,
+    };
+    let profile = match profile {
+        Some(path) => match activity::admit_profile(&path) {
+            Ok(admitted) => Some(admitted),
+            Err(()) => return ExitCode::FAILURE,
+        },
+        None => None,
+    };
     let Ok(status) = home_bootstrap::initial_status() else {
         return ExitCode::FAILURE;
     };
     let result = tauri::Builder::default()
+        .manage(activity::ActivityState::new(profile))
+        .invoke_handler(tauri::generate_handler![
+            activity::activity_list,
+            activity::activity_detail
+        ])
         .setup(move |app| {
             let base = app
                 .path()
@@ -40,7 +57,6 @@ fn main() -> std::process::ExitCode {
                 // Do not override managed WebView2 settings.
                 .additional_browser_args("")
                 .browser_extensions_enabled(false)
-                .disable_javascript()
                 .data_directory(path)
                 .incognito(true)
                 .devtools(false)

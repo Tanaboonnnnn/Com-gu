@@ -3,16 +3,26 @@
 //! Bounded local control framing, token handling and local transport.
 //!
 //! `read_once` admits one authenticated request frame for a listener that
-//! already owns the verified profile secret. `status_client` writes one
-//! authenticated request and decodes the bounded reply. `token` reads or
-//! creates the private `control.token` file. `transport` carries those frames
-//! over a Unix domain socket or a Windows named pipe.
+//! already owns the verified profile secret. `read_request` additionally
+//! carries the bounded job id for read-only Activity detail requests.
+//! `status_client` writes one authenticated request and decodes the bounded
+//! reply. `token` reads or creates the private `control.token` file.
+//! `transport` carries those frames over a Unix domain socket or a Windows
+//! named pipe. `activity` holds the bounded read-only Activity wire codec.
 
+pub mod activity;
 pub mod status_client;
 pub mod token;
 pub mod transport;
+#[cfg(windows)]
+pub mod windows_client;
 
+use activity::{
+    ActivityError, ActivityJobDetail, ActivityListData, encode_detail_reply, encode_error_reply,
+    encode_list_reply, valid_job_id,
+};
 use serde::Deserialize;
+use status_client::StatusReply;
 use std::{borrow::Cow, io::BufRead};
 use subtle::ConstantTimeEq;
 
@@ -28,6 +38,8 @@ pub enum Method {
     Disconnect,
     Shutdown,
     Reload,
+    ActivityList,
+    ActivityDetail,
 }
 
 impl Method {
@@ -38,6 +50,70 @@ impl Method {
             Self::Disconnect => "disconnect",
             Self::Shutdown => "shutdown",
             Self::Reload => "reload",
+            Self::ActivityList => "activity.list",
+            Self::ActivityDetail => "activity.detail",
+        }
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "status" => Some(Self::Status),
+            "connect" => Some(Self::Connect),
+            "disconnect" => Some(Self::Disconnect),
+            "shutdown" => Some(Self::Shutdown),
+            "reload" => Some(Self::Reload),
+            "activity.list" => Some(Self::ActivityList),
+            "activity.detail" => Some(Self::ActivityDetail),
+            _ => None,
+        }
+    }
+
+    pub fn is_activity(self) -> bool {
+        matches!(self, Self::ActivityList | Self::ActivityDetail)
+    }
+}
+
+/// One authenticated local control request. Only `activity.detail` carries a
+/// bounded job id; every other method refuses an id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub method: Method,
+    pub job_id: Option<String>,
+}
+
+impl Request {
+    pub fn new(method: Method) -> Self {
+        Self {
+            method,
+            job_id: None,
+        }
+    }
+
+    pub fn activity_detail(id: impl Into<String>) -> Self {
+        Self {
+            method: Method::ActivityDetail,
+            job_id: Some(id.into()),
+        }
+    }
+}
+
+/// One bounded reply on the authenticated local control channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Status(StatusReply),
+    ActivityList(ActivityListData),
+    ActivityDetail(ActivityJobDetail),
+    ActivityError(ActivityError),
+}
+
+impl Reply {
+    /// The exact wire bytes for this reply, including the trailing LF.
+    pub fn wire_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Status(reply) => reply.wire_bytes().to_vec(),
+            Self::ActivityList(data) => encode_list_reply(data),
+            Self::ActivityDetail(data) => encode_detail_reply(data),
+            Self::ActivityError(error) => encode_error_reply(*error),
         }
     }
 }
@@ -59,6 +135,58 @@ impl Challenge {
 /// this and separately enforce local peer/OS/profile policy and any operation
 /// authority. An admitted method does not schedule or execute anything.
 pub fn read_once(reader: &mut impl BufRead, challenge: &Challenge) -> Result<Method, Denied> {
+    let request = read_request(reader, challenge)?;
+    if request.job_id.is_some() {
+        return Err(Denied);
+    }
+    Ok(request.method)
+}
+
+/// Read one authenticated request frame, including the bounded job id for
+/// `activity.detail`. The frame is bounded to `FRAME_LIMIT` bytes and must be
+/// one JSON object with named fields.
+pub fn read_request(reader: &mut impl BufRead, challenge: &Challenge) -> Result<Request, Denied> {
+    let frame = read_frame(reader)?;
+    #[derive(Deserialize)]
+    struct WireRequest<'a> {
+        #[serde(borrow)]
+        token: Cow<'a, str>,
+        #[serde(borrow)]
+        method: Cow<'a, str>,
+        #[serde(default)]
+        id: Option<String>,
+    }
+    let document = &frame[..frame.len() - 1];
+    // A derived Deserialize struct also accepts positional representations.
+    // The local control wire only admits an object with named fields.
+    if document
+        .iter()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        != Some(&b'{')
+    {
+        return Err(Denied);
+    }
+    let parsed: WireRequest<'_> = serde_json::from_slice(document).map_err(|_| Denied)?;
+    let presented: &[u8; 64] = parsed.token.as_bytes().try_into().map_err(|_| Denied)?;
+    if !bool::from(challenge.0.ct_eq(presented)) {
+        return Err(Denied);
+    }
+    let method = Method::from_wire_name(parsed.method.as_ref()).ok_or(Denied)?;
+    match (method, parsed.id) {
+        (Method::ActivityDetail, Some(id)) if valid_job_id(&id) => Ok(Request {
+            method,
+            job_id: Some(id),
+        }),
+        (Method::ActivityDetail, _) => Err(Denied),
+        (_, Some(_)) => Err(Denied),
+        (_, None) => Ok(Request {
+            method,
+            job_id: None,
+        }),
+    }
+}
+
+fn read_frame(reader: &mut impl BufRead) -> Result<Vec<u8>, Denied> {
     // Scan and store at most FRAME_LIMIT bytes, including the delimiter.
     let mut frame = Vec::with_capacity(256);
     loop {
@@ -79,37 +207,7 @@ pub fn read_once(reader: &mut impl BufRead, challenge: &Challenge) -> Result<Met
             break;
         }
     }
-    #[derive(Deserialize)]
-    struct Request<'a> {
-        #[serde(borrow)]
-        token: Cow<'a, str>,
-        #[serde(borrow)]
-        method: Cow<'a, str>,
-    }
-    let document = &frame[..frame.len() - 1];
-    // A derived Deserialize struct also accepts positional representations.
-    // The local control wire only admits an object with named fields.
-    if document
-        .iter()
-        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-        != Some(&b'{')
-    {
-        return Err(Denied);
-    }
-    let parsed: Request<'_> = serde_json::from_slice(document).map_err(|_| Denied)?;
-    let presented: &[u8; 64] = parsed.token.as_bytes().try_into().map_err(|_| Denied)?;
-    if !bool::from(challenge.0.ct_eq(presented)) {
-        return Err(Denied);
-    }
-
-    match parsed.method.as_ref() {
-        "status" => Ok(Method::Status),
-        "connect" => Ok(Method::Connect),
-        "disconnect" => Ok(Method::Disconnect),
-        "shutdown" => Ok(Method::Shutdown),
-        "reload" => Ok(Method::Reload),
-        _ => Err(Denied),
-    }
+    Ok(frame)
 }
 
 #[cfg(test)]
@@ -123,6 +221,12 @@ mod tests {
         let key = Challenge::from_verified_profile(SYNTHETIC).unwrap();
         let mut split = BufReader::with_capacity(3, Cursor::new(line.as_bytes()));
         read_once(&mut split, &key)
+    }
+
+    fn checked_request(line: &str) -> Result<Request, Denied> {
+        let key = Challenge::from_verified_profile(SYNTHETIC).unwrap();
+        let mut split = BufReader::with_capacity(3, Cursor::new(line.as_bytes()));
+        read_request(&mut split, &key)
     }
 
     #[test]
@@ -212,5 +316,48 @@ mod tests {
     fn control_message_must_be_a_json_object() {
         let positional = format!("[\"{SYNTHETIC}\",\"status\"]\n");
         assert_eq!(checked(&positional), Err(Denied));
+    }
+
+    #[test]
+    fn activity_requests_require_the_exact_method_and_bounded_id_shape() {
+        let list = format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.list\"}}\n");
+        assert_eq!(
+            checked_request(&list),
+            Ok(Request::new(Method::ActivityList))
+        );
+        assert_eq!(checked(&list), Ok(Method::ActivityList));
+        let detail = format!(
+            "{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\",\"id\":\"job-12\"}}\n"
+        );
+        assert_eq!(
+            checked_request(&detail),
+            Ok(Request::activity_detail("job-12"))
+        );
+        assert_eq!(checked(&detail), Err(Denied));
+        for bad in [
+            format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\"}}\n"),
+            format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\",\"id\":\"\"}}\n"),
+            format!(
+                "{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\",\"id\":\"job 1\"}}\n"
+            ),
+            format!(
+                "{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\",\"id\":\"{}\"}}\n",
+                "a".repeat(65)
+            ),
+            format!(
+                "{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.list\",\"id\":\"job-1\"}}\n"
+            ),
+            format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"status\",\"id\":\"job-1\"}}\n"),
+            format!(
+                "{{\"token\":\"{SYNTHETIC}\",\"method\":\"activity.detail\",\"id\":\"job-1\",\"id\":\"job-2\"}}\n"
+            ),
+        ] {
+            assert_eq!(checked_request(&bad), Err(Denied), "{bad}");
+        }
+        let wrong = format!(
+            "{{\"token\":\"{}\",\"method\":\"activity.detail\",\"id\":\"job-1\"}}\n",
+            SYNTHETIC.to_uppercase()
+        );
+        assert_eq!(checked_request(&wrong), Err(Denied));
     }
 }

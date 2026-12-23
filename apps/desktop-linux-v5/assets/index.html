@@ -3,28 +3,44 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ComGu 5</title>
+  <title>ComGu 5 — Activity</title>
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./activity.css" />
 </head>
 <body>
   <div class="app">
     <header>
       <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
-      <h1 class="title">ComGu <span>Version 5</span></h1>
-      <span class="state">Local view</span>
+      <h1 class="title">ComGu <span>Version 5 · Activity</span></h1>
+      <span class="state">
+        <span id="connection" class="activity-status" data-state="connecting">Connecting…</span>
+        <button id="refresh" class="btn btn-solid" type="button">Refresh</button>
+      </span>
     </header>
     <main>
-      <div class="panel is-active home-preview">
-        <section class="card" aria-labelledby="core-title">
-          <h2 id="core-title">Core</h2>
-          <div class="scroll"><p class="empty">This window has no live connection to Core. Its title may show a one-time startup observation.</p></div>
+      <div class="panel is-active activity-page" data-panel="activity">
+        <div id="activity-error" class="activity-error" role="alert" hidden></div>
+        <section class="card activity-running" aria-labelledby="running-title">
+          <h2 id="running-title">Running <span id="running-count" class="count">0</span></h2>
+          <div id="running-list" class="scroll job-list" role="list" aria-live="polite">
+            <p class="empty">Loading…</p>
+          </div>
         </section>
-        <section class="card" aria-labelledby="connections-title">
-          <h2 id="connections-title">Connections</h2>
-          <div class="scroll"><p class="empty">This build does not manage connections or settings.</p></div>
+        <section class="card activity-history" aria-labelledby="history-title">
+          <h2 id="history-title">History <span id="history-count" class="count">0</span></h2>
+          <div id="history-list" class="scroll job-list" role="list" aria-live="polite">
+            <p class="empty">Loading…</p>
+          </div>
         </section>
+        <aside id="detail" class="card activity-detail" aria-labelledby="detail-title">
+          <h2 id="detail-title">Job detail</h2>
+          <div id="detail-body" class="scroll" aria-live="polite">
+            <p class="empty">Select a job to see the command the agent sent and its output.</p>
+          </div>
+        </aside>
       </div>
     </main>
   </div>
+  <script src="./activity.js" defer></script>
 </body>
 </html>

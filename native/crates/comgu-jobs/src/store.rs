@@ -24,10 +24,10 @@ use crate::model::{
     bound_detail, sanitize_code, valid_id, valid_outcome_code,
 };
 
-const DB_NAME: &str = "v5-jobs.sqlite3";
-const APP_ID: i64 = 0x4347_4A35;
-const FORMAT: i64 = 1;
-const SQLITE_ROW_BYTES: i32 = 128 * 1024;
+pub(crate) const DB_NAME: &str = "v5-jobs.sqlite3";
+pub(crate) const APP_ID: i64 = 0x4347_4A35;
+pub(crate) const FORMAT: i64 = 1;
+pub(crate) const SQLITE_ROW_BYTES: i32 = 128 * 1024;
 const MAX_RECOVERY_BATCH: usize = 1024;
 
 const CREATE_JOBS: &str = "CREATE TABLE jobs(
@@ -59,7 +59,7 @@ const CREATE_META: &str = "CREATE TABLE job_meta(
 ) STRICT";
 const CREATE_INDEX: &str = "CREATE INDEX jobs_state_created ON jobs(state, created_at, seq)";
 
-const COLUMNS: &str = "id, seq, idempotency_key, kind, payload, effect, state, attempt, \
+pub(crate) const COLUMNS: &str = "id, seq, idempotency_key, kind, payload, effect, state, attempt, \
     max_attempts, timeout_ms, created_at, updated_at, started_at, finished_at, deadline_at, \
     heartbeat_at, lease_expires_at, cancel_requested, outcome_code, outcome_detail, reconciled";
 
@@ -942,7 +942,7 @@ fn timestamp_i64(now: u64) -> Result<i64, JobError> {
     i64::try_from(now).map_err(|_| JobError::InvalidClock)
 }
 
-fn check_schema(connection: &Connection) -> Result<(), JobError> {
+pub(crate) fn check_schema(connection: &Connection) -> Result<(), JobError> {
     let count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM main.sqlite_schema WHERE sql IS NOT NULL",
@@ -998,7 +998,7 @@ fn check_sidecars(profile: &Path, mode: Mode) -> Result<(), JobError> {
     Ok(())
 }
 
-fn decode_job(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
+pub(crate) fn decode_job(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
     let invalid = || rusqlite::Error::InvalidQuery;
     let text = |index: usize, max: usize| -> rusqlite::Result<String> {
         match row.get_ref(index)? {

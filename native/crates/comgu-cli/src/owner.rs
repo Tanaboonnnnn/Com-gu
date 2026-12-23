@@ -13,10 +13,10 @@ const REFUSED_EXIT: u8 = 78;
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use comgu_local_control::Method;
     use comgu_local_control::status_client::StatusReply;
     use comgu_local_control::token::{ControlToken, ensure_token};
     use comgu_local_control::transport;
+    use comgu_local_control::{Method, Reply};
     use comgu_runtime_owner::{Health, LeaseState, MailboxCapacity, StatusHost, StorageState};
     #[cfg(not(target_os = "linux"))]
     use std::fs;
@@ -72,11 +72,19 @@ mod unix {
                 return refuse("ComGu control socket refused.");
             }
         };
-        let served = transport::unix::serve(&listener, &challenge, |method| match method {
-            Method::Status => (status_reply(&host), false),
-            Method::Shutdown => (StatusReply::LeaseHeldStorageNotOpened, true),
-            _ => (StatusReply::Refused, false),
-        });
+        let served =
+            transport::unix::serve_requests(&listener, &challenge, |request| {
+                match request.method {
+                    Method::Status => (Reply::Status(status_reply(&host)), false),
+                    Method::Shutdown => {
+                        (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true)
+                    }
+                    Method::ActivityList | Method::ActivityDetail => {
+                        (comgu_activity::handle(&admitted, &request), false)
+                    }
+                    _ => (Reply::Status(StatusReply::Refused), false),
+                }
+            });
         drop(listener);
         let _ = transport::unix::remove_own(&admitted);
         let stopped = host.shutdown().is_ok();

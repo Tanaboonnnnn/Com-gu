@@ -2,6 +2,7 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
+mod activity;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
@@ -16,14 +17,29 @@ fn main() -> ExitCode {
     let Ok(location) = comgu_linux_location::admit_from_env() else {
         return ExitCode::from(78);
     };
+    let profile = match activity::parse_profile_arg(std::env::args_os()) {
+        Ok(profile) => profile,
+        Err(()) => return ExitCode::from(78),
+    };
+    let profile = match profile {
+        Some(path) => match activity::admit_profile(&path) {
+            Ok(admitted) => Some(admitted),
+            Err(()) => return ExitCode::from(78),
+        },
+        None => None,
+    };
     let display = status::observe();
     let data_directory = location.path().to_path_buf();
     let result = tauri::Builder::default()
+        .manage(activity::ActivityState::new(profile))
+        .invoke_handler(tauri::generate_handler![
+            activity::activity_list,
+            activity::activity_detail
+        ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title(display.title())
                 .data_directory(data_directory.clone())
-                .disable_javascript()
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)

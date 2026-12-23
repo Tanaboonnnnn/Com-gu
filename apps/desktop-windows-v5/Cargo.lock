@@ -272,6 +272,8 @@ dependencies = [
  "base64 0.23.1",
  "comgu-windows-owner-fs",
  "getrandom 0.3.4",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "windows-sys 0.61.2",

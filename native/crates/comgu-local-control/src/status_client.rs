@@ -5,6 +5,7 @@
 //! the current control secret. This codec is not a v4 status response decoder.
 
 use super::{Challenge, Method};
+use crate::activity::valid_job_id;
 use std::io::{Read, Write};
 
 const TOKEN_LEN: usize = 64;
@@ -19,6 +20,14 @@ pub use reply::{STATUS_REPLY_LIMIT, StatusDecodeError, StatusReply, decode_statu
 pub enum StatusWriteError {
     TokenUnavailable,
     TransportUnavailable,
+    InvalidRequest,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineReadError {
+    TransportUnavailable,
+    TooLarge,
+    TrailingData,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,15 +58,43 @@ pub fn write_request(
     method: Method,
     writer: &mut impl Write,
 ) -> Result<(), StatusWriteError> {
+    write_request_with_id(secret, method, None, writer)
+}
+
+/// Write one authenticated request frame, optionally carrying the bounded job
+/// id required by `activity.detail`. Every other method refuses an id.
+pub fn write_request_with_id(
+    secret: &str,
+    method: Method,
+    job_id: Option<&str>,
+    writer: &mut impl Write,
+) -> Result<(), StatusWriteError> {
     Challenge::from_verified_profile(secret).map_err(|_| StatusWriteError::TokenUnavailable)?;
+    match (method, job_id) {
+        (Method::ActivityDetail, Some(id)) if valid_job_id(id) => {}
+        (Method::ActivityDetail, _) | (_, Some(_)) => {
+            return Err(StatusWriteError::InvalidRequest);
+        }
+        (_, None) => {}
+    }
     let name = method.wire_name().as_bytes();
+    let id_len = job_id.map_or(0, |id| id.len() + 10);
     let mut frame = Vec::with_capacity(
-        REQUEST_PREFIX.len() + TOKEN_LEN + REQUEST_MIDDLE.len() + name.len() + REQUEST_SUFFIX.len(),
+        REQUEST_PREFIX.len()
+            + TOKEN_LEN
+            + REQUEST_MIDDLE.len()
+            + name.len()
+            + id_len
+            + REQUEST_SUFFIX.len(),
     );
     frame.extend_from_slice(REQUEST_PREFIX);
     frame.extend_from_slice(secret.as_bytes());
     frame.extend_from_slice(REQUEST_MIDDLE);
     frame.extend_from_slice(name);
+    if let Some(id) = job_id {
+        frame.extend_from_slice(b"\",\"id\":\"");
+        frame.extend_from_slice(id.as_bytes());
+    }
     frame.extend_from_slice(REQUEST_SUFFIX);
     let mut offset = 0;
     while offset < frame.len() {
@@ -70,31 +107,46 @@ pub fn write_request(
     Ok(())
 }
 
-/// Read one bounded reply from an already admitted local stream. The caller
-/// owns the transport deadline; a timeout or unverified EOF is not a health
-/// receipt. Bytes after the first newline in the same read are trailing data.
-pub fn read_reply(reader: &mut impl Read) -> Result<StatusReply, ReplyReadError> {
-    let mut buffer = [0_u8; STATUS_REPLY_LIMIT + 1];
+/// Read one bounded reply line from an already admitted local stream. The
+/// caller owns the transport deadline; a timeout or unverified EOF is not a
+/// health receipt. Bytes after the first newline in the same read are trailing
+/// data.
+pub fn read_line_bounded(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, LineReadError> {
+    let mut buffer = vec![0_u8; limit + 1];
     let mut filled = 0;
     loop {
         if filled == buffer.len() {
-            return Err(ReplyReadError::Decode(StatusDecodeError::TooLarge));
+            return Err(LineReadError::TooLarge);
         }
         let read = match reader.read(&mut buffer[filled..]) {
             Ok(0) => break,
             Ok(n) => n,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(ReplyReadError::TransportUnavailable),
+            Err(_) => return Err(LineReadError::TransportUnavailable),
         };
         filled += read;
         if let Some(position) = buffer[..filled].iter().position(|byte| *byte == b'\n') {
             if position + 1 != filled {
-                return Err(ReplyReadError::Decode(StatusDecodeError::TrailingData));
+                return Err(LineReadError::TrailingData);
             }
-            return decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode);
+            buffer.truncate(filled);
+            return Ok(buffer);
         }
     }
-    decode_status_reply(&buffer[..filled]).map_err(ReplyReadError::Decode)
+    buffer.truncate(filled);
+    Ok(buffer)
+}
+
+/// Read one bounded reply from an already admitted local stream. The caller
+/// owns the transport deadline; a timeout or unverified EOF is not a health
+/// receipt. Bytes after the first newline in the same read are trailing data.
+pub fn read_reply(reader: &mut impl Read) -> Result<StatusReply, ReplyReadError> {
+    let bytes = read_line_bounded(reader, STATUS_REPLY_LIMIT).map_err(|error| match error {
+        LineReadError::TransportUnavailable => ReplyReadError::TransportUnavailable,
+        LineReadError::TooLarge => ReplyReadError::Decode(StatusDecodeError::TooLarge),
+        LineReadError::TrailingData => ReplyReadError::Decode(StatusDecodeError::TrailingData),
+    })?;
+    decode_status_reply(&bytes).map_err(ReplyReadError::Decode)
 }
 
 /// Write one authenticated request and read its bounded reply on the same
@@ -280,6 +332,86 @@ mod tests {
         assert_eq!(
             read_reply(&mut Cursor::new(vec![b' '; STATUS_REPLY_LIMIT + 1])),
             Err(ReplyReadError::Decode(StatusDecodeError::TooLarge))
+        );
+    }
+
+    #[test]
+    fn activity_frames_round_trip_through_the_server_parser() {
+        let challenge = Challenge::from_verified_profile(SYNTHETIC).unwrap();
+        let mut wire = Vec::new();
+        write_request(SYNTHETIC, Method::ActivityList, &mut wire).unwrap();
+        assert_eq!(
+            wire.as_slice(),
+            b"{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"method\":\"activity.list\"}\n"
+        );
+        assert_eq!(
+            crate::read_request(&mut Cursor::new(wire), &challenge),
+            Ok(crate::Request::new(Method::ActivityList))
+        );
+        let mut wire = Vec::new();
+        write_request_with_id(SYNTHETIC, Method::ActivityDetail, Some("job-12"), &mut wire)
+            .unwrap();
+        assert_eq!(
+            wire.as_slice(),
+            b"{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"method\":\"activity.detail\",\"id\":\"job-12\"}\n"
+        );
+        assert_eq!(
+            crate::read_request(&mut Cursor::new(wire), &challenge),
+            Ok(crate::Request::activity_detail("job-12"))
+        );
+    }
+
+    #[test]
+    fn activity_id_is_required_only_for_detail_and_never_partially_written() {
+        let mut output = Vec::new();
+        assert_eq!(
+            write_request(SYNTHETIC, Method::ActivityDetail, &mut output),
+            Err(StatusWriteError::InvalidRequest)
+        );
+        assert_eq!(
+            write_request_with_id(SYNTHETIC, Method::Status, Some("job-1"), &mut output),
+            Err(StatusWriteError::InvalidRequest)
+        );
+        assert_eq!(
+            write_request_with_id(
+                SYNTHETIC,
+                Method::ActivityDetail,
+                Some("job 1"),
+                &mut output
+            ),
+            Err(StatusWriteError::InvalidRequest)
+        );
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn bounded_line_reader_accepts_chunked_lines_and_refuses_oversize_or_trailing() {
+        struct Chunked<'a>(&'a [u8], usize);
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = self.0.len().min(self.1).min(buffer.len());
+                buffer[..count].copy_from_slice(&self.0[..count]);
+                self.0 = &self.0[count..];
+                Ok(count)
+            }
+        }
+        assert_eq!(
+            read_line_bounded(&mut Chunked(HEALTH, 1), STATUS_REPLY_LIMIT),
+            Ok(HEALTH.to_vec())
+        );
+        assert_eq!(
+            read_line_bounded(
+                &mut Cursor::new(vec![b' '; STATUS_REPLY_LIMIT + 1]),
+                STATUS_REPLY_LIMIT
+            ),
+            Err(LineReadError::TooLarge)
+        );
+        assert_eq!(
+            read_line_bounded(
+                &mut Cursor::new([HEALTH, REFUSAL].concat()),
+                STATUS_REPLY_LIMIT
+            ),
+            Err(LineReadError::TrailingData)
         );
     }
 
