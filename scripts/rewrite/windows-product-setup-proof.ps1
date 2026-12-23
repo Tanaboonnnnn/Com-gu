@@ -738,7 +738,7 @@ public static class ComGu5ProofNative
     {
         STARTUPINFOW info = new STARTUPINFOW();
         info.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
-        info.lpDesktop = desktop;
+        info.lpDesktop = string.IsNullOrEmpty(desktop) ? null : desktop;
         PROCESS_INFORMATION process;
         StringBuilder command = new StringBuilder(commandLine);
         uint flags = CREATE_UNICODE_ENVIRONMENT | (noWindow ? CREATE_NO_WINDOW : 0);
@@ -768,7 +768,7 @@ public static class ComGu5ProofNative
                 {
                     STARTUPINFOW info = new STARTUPINFOW();
                     info.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
-                    info.lpDesktop = desktop;
+                    info.lpDesktop = string.IsNullOrEmpty(desktop) ? null : desktop;
                     PROCESS_INFORMATION process;
                     StringBuilder command = new StringBuilder(commandLine);
                     uint flags = CREATE_UNICODE_ENVIRONMENT | (noWindow ? CREATE_NO_WINDOW : 0);
@@ -891,11 +891,11 @@ public static class ComGu5ProofNative
                 GetWindowThreadProcessId(hwnd, out windowPid);
                 if ((int)windowPid != pid) return true;
             }
-            if (className != null)
+            if (!string.IsNullOrEmpty(className))
             {
                 if (!string.Equals(GetClassName(hwnd), className, StringComparison.OrdinalIgnoreCase)) return true;
             }
-            if (title != null)
+            if (!string.IsNullOrEmpty(title))
             {
                 string actual = GetWindowTitle(hwnd);
                 if (titlePrefix)
@@ -919,11 +919,11 @@ public static class ComGu5ProofNative
         EnumChildWindows(parent, delegate(IntPtr hwnd, IntPtr lparam)
         {
             if (visibleOnly && !IsWindowVisible(hwnd)) return true;
-            if (className != null)
+            if (!string.IsNullOrEmpty(className))
             {
                 if (!string.Equals(GetClassName(hwnd), className, StringComparison.OrdinalIgnoreCase)) return true;
             }
-            if (text != null)
+            if (!string.IsNullOrEmpty(text))
             {
                 if (!string.Equals(GetControlText(hwnd), text, StringComparison.Ordinal)) return true;
             }
