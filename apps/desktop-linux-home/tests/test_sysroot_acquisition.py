@@ -59,7 +59,7 @@ class PrivateArchiveTests(unittest.TestCase):
 
 
 class PureWitnessSlotTests(unittest.TestCase):
-    def test_only_the_one_retained_regular_supplement_is_accepted(self):
+    def test_retained_witness_allows_bookkeeping_and_dependency_payloads(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
             path = Path(root)
             name = "base-files_13ubuntu10_amd64.deb"
@@ -70,14 +70,21 @@ class PureWitnessSlotTests(unittest.TestCase):
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 self.assertEqual(verify_archives(path, expected, supplement_fd=fd)[:2], (1, len(fixture)))
-                for name in ("lock", "another_1_amd64.deb"):
-                    extra = path / name
-                    extra.touch(mode=0o600)
-                    with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_ONLY_FILE$"):
-                        verify_archives(path, expected, supplement_fd=fd)
-                    extra.unlink()
+                (path / "lock").touch(mode=0o600)
                 (path / "partial").mkdir(mode=0o700)
-                with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_ONLY_FILE$"):
+                dependency = path / "mawk_1.3.4.20240109-1_amd64.deb"
+                dependency.write_bytes(b"inert dependency")
+                self.assertEqual(verify_archives(path, expected, supplement_fd=fd)[:2], (1, len(fixture)))
+                for extra in (path / "notes.txt", path / "nested"):
+                    if extra.name == "nested":
+                        extra.mkdir(mode=0o700)
+                    else:
+                        extra.write_bytes(b"inert")
+                    with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_FILE_SET$"):
+                        verify_archives(path, expected, supplement_fd=fd)
+                    extra.rmdir() if extra.name == "nested" else extra.unlink()
+                dependency.chmod(0o666)
+                with self.assertRaisesRegex(Refused, "^ROOT_WITNESS_DEPENDENCY_PROFILE$"):
                     verify_archives(path, expected, supplement_fd=fd)
                 with self.assertRaisesRegex(Refused, "^ARCHIVE_DIRECTORY_DRIFT$"):
                     verify_archives(Path(other), expected, supplement_fd=fd)

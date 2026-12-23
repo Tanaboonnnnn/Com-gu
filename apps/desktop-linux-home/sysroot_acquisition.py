@@ -12,7 +12,6 @@ import select
 import signal
 import stat
 import subprocess
-import sys
 
 
 class Refused(ValueError):
@@ -23,6 +22,7 @@ _EXPECTED_PLAN = "c41d33eb4a3ea11d828a3db7c3b9275c25cd6eeaf80af1b5a8b9224e38bbec
 _COUNT = 425
 _TOTAL_BYTES = 180552624
 _PACKAGE_CAP = 128 * 1024 * 1024
+_WITNESS_EXTRA_CAP = 16
 _MIN_SCRATCH_FREE = 1024 * 1024 * 1024
 _APT_BANNER = b"apt 2.8.4 (amd64)"
 _APT_DPKG_VERSION = b"2.8.4ubuntu0.1"
@@ -58,7 +58,7 @@ def read_entries(fd, cap, overflow="ARCHIVE_ENTRY_COUNT"):
 
 
 def verify_archives(path, expected, *, supplement_fd=None):
-    """Verify primary package bookkeeping or an exact single retained witness."""
+    """Verify primary package bookkeeping or the retained base-files witness."""
     supplemental = supplement_fd is not None
     need((len(expected) == 1 if supplemental else 0 < len(expected) <= _COUNT), "EXPECTED_SET")
     before = path.lstat()
@@ -69,8 +69,15 @@ def verify_archives(path, expected, *, supplement_fd=None):
     try:
         need(identity(before) == identity(os.fstat(directory)), "ARCHIVE_DIRECTORY_DRIFT")
         if supplemental:
-            entries = read_entries(directory, 1, "ROOT_WITNESS_ONLY_FILE")
-            need(entries.keys() == expected.keys(), "ROOT_WITNESS_ONLY_FILE")
+            entries = read_entries(directory, len(expected) + _WITNESS_EXTRA_CAP + 2,
+                                   "ROOT_WITNESS_FILE_COUNT")
+            extra = set(entries) - expected.keys() - {"lock", "partial"}
+            need(all(_NAME.fullmatch(name) is not None for name in extra), "ROOT_WITNESS_FILE_SET")
+            for name in extra:
+                entry = entries[name]
+                need(stat.S_ISREG(entry.st_mode) and entry.st_uid == uid and entry.st_nlink == 1 and
+                     not entry.st_mode & 0o022 and 0 < entry.st_size <= _PACKAGE_CAP,
+                     "ROOT_WITNESS_DEPENDENCY_PROFILE")
         else:
             entries = read_entries(directory, len(expected) + 2)
             need(set(entries) - {"lock", "partial"} == expected.keys(), "ARCHIVE_SET")
@@ -221,21 +228,6 @@ def base_files_expected(archive):
     return {name: (archive.size, archive.sha256)}
 
 
-def witness_child_cwd(fd, st, protected):
-    # POSIX Popen changes cwd inside the child before exec. Only the exact
-    # inherited protected destination descriptor can supply this procfs entry.
-    # Not a broader assurance about stock Apt's own subsequent path handling.
-    python = Path("/usr/bin/python3.12")
-    proc = Path("/proc")
-    pst = proc.lstat()
-    link = proc / "self" / "fd" / str(fd)
-    need(sys.platform == "linux" and sys.executable == str(python) and protected(python) == python and
-         stat.S_ISDIR(pst.st_mode) and pst.st_uid == 0 and not pst.st_mode & 0o022 and proc.is_mount() and
-         os.readlink(proc / "self") == str(os.getpid()) and fd >= 3 and stat.S_ISLNK(link.lstat().st_mode) and
-         identity(link.stat()) == identity(os.fstat(fd)) == identity(st), "ROOT_WITNESS_CHILD_CWD")
-    return link
-
-
 def exit_family(code):
     if code in (100, 124, 125, 137):
         return f"EXIT_{code}"
@@ -252,9 +244,9 @@ def stderr_family(data, overflow):
     return "UNCLASSIFIED" if data.strip() else "EMPTY"
 
 
-def run_witness(argv, cwd, fd, env):
+def run_witness(argv, env):
     data, overflow = bytearray(), False
-    with subprocess.Popen(argv, cwd=cwd, pass_fds=(fd,), env=env, stdin=subprocess.DEVNULL,
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
         pipe = child.stderr.fileno()
         os.set_blocking(pipe, False)
@@ -298,12 +290,12 @@ def acquire_base_files(root, env, archive, freeze, signed_receipt, protected):
         need(identity(st) == identity(os.fstat(witness_fd)) and not read_entries(witness_fd, 0) and
              freeze(root) == signed_receipt and apt_file == identity(apt.lstat()),
              "ROOT_WITNESS_BEFORE_DOWNLOAD")
-        child_cwd = witness_child_cwd(witness_fd, st, protected)
-        # Noble stock "download" uses the exact version and binary architecture
-        # and puts package data in cwd, without dependency solving or install.
+        # Same stock download-only transfer as the primary set, redirected to the
+        # private witness directory; dependency payloads stay unused scratch.
         code, family = run_witness(
-            [timeout, "--kill-after=2s", "30s", prlimit, f"--fsize={archive.size}:{archive.size}",
-             "--", apt, "download", "base-files:amd64=13ubuntu10"], child_cwd, witness_fd, env)
+            [timeout, "--kill-after=3s", "120s", prlimit, f"--fsize={_PACKAGE_CAP}:{_PACKAGE_CAP}",
+             "--", apt, "-o", f"Dir::Cache::archives={witness}", "--download-only", "--no-remove",
+             "--no-install-recommends", "--assume-yes", "install", "base-files:amd64=13ubuntu10"], env)
         if code:
             print(f"NOBLE_BASE_FILES_DOWNLOAD_REFUSED {exit_family(code)} {family}", flush=True)
         need(code == 0, "ROOT_WITNESS_STOCK_DOWNLOAD")
