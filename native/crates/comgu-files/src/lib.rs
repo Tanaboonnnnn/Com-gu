@@ -25,8 +25,9 @@ pub use authority::{
 pub use engine::{
     CreateRequest, CreateResult, DEFAULT_EXCLUDES, DEFAULT_LIST_ENTRIES, DeleteRequest,
     DeleteResult, EntryKind, FileEngine, FileMetadata, ListEntry, ListRequest, ListResult,
-    MAX_LIST_ENTRIES, MAX_WRITE_BYTES, MoveRequest, MoveResult, ReadRequest, ReadResult,
-    RenameRequest, RenameResult, WriteRequest, WriteResult,
+    MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_WRITE_BYTES, MoveRequest, MoveResult, ReadBytesRequest,
+    ReadBytesResult, ReadRequest, ReadResult, RenameRequest, RenameResult, ResolvedPath,
+    WriteRequest, WriteResult,
 };
 pub use error::{ErrorKind, FileError};
 pub use search::{

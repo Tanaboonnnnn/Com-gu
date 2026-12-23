@@ -1,0 +1,17 @@
+[package]
+name = "comgu-image"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
+comgu-files = { path = "../comgu-files" }
+gif = { version = "=0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+image-webp = "=0.2.5"
+png = "=0.18.1"
+zune-jpeg = "=0.5.17"
+
+[lints.rust]
+unsafe_code = "forbid"

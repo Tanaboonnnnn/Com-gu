@@ -4,8 +4,9 @@ use std::fs;
 
 use comgu_files::{
     CreateRequest, DeleteRequest, EntryKind, ErrorKind, FileEngine, ListRequest,
-    MAX_CONTENT_FILE_BYTES, MAX_LIST_ENTRIES, MAX_WRITE_BYTES, MoveRequest, ReadRequest,
-    RenameRequest, SearchMode, SearchRequest, SearchStop, WriteRequest,
+    MAX_CONTENT_FILE_BYTES, MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_WRITE_BYTES, MoveRequest,
+    ReadBytesRequest, ReadRequest, RenameRequest, SearchMode, SearchRequest, SearchStop,
+    WriteRequest,
 };
 use common::{Scratch, approved_root, assert_no_physical_leak, create_dir_link, native};
 
@@ -756,4 +757,132 @@ fn bounded_output_limits() {
             .len(),
         1
     );
+}
+
+#[test]
+fn read_bytes_returns_raw_content_under_a_caller_budget() {
+    let scratch = Scratch::new("ops-read-bytes");
+    let root = scratch.dir("root");
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe";
+    scratch.file("root/pic.png", png);
+    scratch.file("root/big.bin", &vec![b'x'; 4096]);
+    scratch.dir("root/dir");
+    let engine = FileEngine::new(approved_root("project", &root));
+
+    let result = engine
+        .read_bytes(ReadBytesRequest::new("/project/pic.png", 1024))
+        .unwrap();
+    assert_eq!(result.virtual_path, "/project/pic.png");
+    assert_eq!(result.bytes, png);
+    assert_eq!(result.metadata.kind, EntryKind::File);
+    assert_eq!(result.metadata.bytes, png.len() as u64);
+    let debug = format!("{result:?}");
+    assert!(!debug.contains("pic.png"));
+
+    let native_result = engine
+        .read_bytes(ReadBytesRequest::new(native(&root.join("pic.png")), 1024))
+        .unwrap();
+    assert_eq!(native_result.virtual_path, "/project/pic.png");
+    assert_eq!(native_result.bytes, png);
+
+    let too_large = engine
+        .read_bytes(ReadBytesRequest::new("/project/big.bin", 1024))
+        .unwrap_err();
+    assert_eq!(too_large.kind(), ErrorKind::TooLarge);
+    assert_eq!(too_large.message(), "file exceeds read budget");
+    assert_no_physical_leak(&too_large, &root);
+
+    let exact = engine
+        .read_bytes(ReadBytesRequest::new("/project/big.bin", 4096))
+        .unwrap();
+    assert_eq!(exact.bytes.len(), 4096);
+
+    assert_eq!(
+        engine
+            .read_bytes(ReadBytesRequest::new("/project/big.bin", 0))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidLimit
+    );
+    assert_eq!(
+        engine
+            .read_bytes(ReadBytesRequest::new(
+                "/project/big.bin",
+                MAX_READ_BYTES + 1
+            ))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidLimit
+    );
+    assert_eq!(
+        engine
+            .read_bytes(ReadBytesRequest::new("/project/missing.png", 1024))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        engine
+            .read_bytes(ReadBytesRequest::new("/project/dir", 1024))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotRegular
+    );
+    let traversal = engine
+        .read_bytes(ReadBytesRequest::new("/project/../secret.png", 1024))
+        .unwrap_err();
+    assert_eq!(traversal.kind(), ErrorKind::PathDenied);
+    assert_no_physical_leak(&traversal, &root);
+}
+
+#[test]
+fn resolve_path_reports_virtual_identity_and_presence() {
+    let scratch = Scratch::new("ops-resolve");
+    let root = scratch.dir("root");
+    scratch.file("root/file.txt", b"hello");
+    scratch.dir("root/dir");
+    let engine = FileEngine::new(approved_root("project", &root));
+
+    let file = engine.resolve_path("/project/file.txt", false).unwrap();
+    assert_eq!(file.virtual_path, "/project/file.txt");
+    assert!(file.exists);
+    assert_eq!(file.kind, Some(EntryKind::File));
+
+    let dir = engine.resolve_path("/project/dir", false).unwrap();
+    assert_eq!(dir.kind, Some(EntryKind::Directory));
+
+    let missing = engine
+        .resolve_path("/project/new/sub/file.txt", true)
+        .unwrap();
+    assert_eq!(missing.virtual_path, "/project/new/sub/file.txt");
+    assert!(!missing.exists);
+    assert_eq!(missing.kind, None);
+
+    assert_eq!(
+        engine
+            .resolve_path("/project/new/sub/file.txt", false)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+
+    let native_file = engine
+        .resolve_path(&native(&root.join("file.txt")), false)
+        .unwrap();
+    assert_eq!(native_file.virtual_path, "/project/file.txt");
+
+    let traversal = engine
+        .resolve_path("/project/../secret.txt", true)
+        .unwrap_err();
+    assert_eq!(traversal.kind(), ErrorKind::PathDenied);
+    assert_no_physical_leak(&traversal, &root);
+
+    let outside = if cfg!(windows) {
+        r"C:\Windows\win.ini"
+    } else {
+        "/etc/passwd"
+    };
+    let outside_error = engine.resolve_path(outside, true).unwrap_err();
+    assert_eq!(outside_error.kind(), ErrorKind::PathDenied);
+    assert_no_physical_leak(&outside_error, &root);
 }

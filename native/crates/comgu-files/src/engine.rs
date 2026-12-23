@@ -12,6 +12,7 @@ use crate::path::{check_segment, is_contained, live_root, map_io_error, path_eq,
 use crate::text;
 
 pub const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_LIST_ENTRIES: usize = 200;
 pub const MAX_LIST_ENTRIES: usize = 1000;
 const MAX_LIST_SCAN: usize = 10_000;
@@ -125,6 +126,40 @@ impl fmt::Debug for ReadResult {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str("ReadResult([redacted])")
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadBytesRequest {
+    pub path: String,
+    pub max_bytes: usize,
+}
+
+impl ReadBytesRequest {
+    pub fn new(path: impl Into<String>, max_bytes: usize) -> Self {
+        Self {
+            path: path.into(),
+            max_bytes,
+        }
+    }
+}
+
+pub struct ReadBytesResult {
+    pub virtual_path: String,
+    pub bytes: Vec<u8>,
+    pub metadata: FileMetadata,
+}
+
+impl fmt::Debug for ReadBytesResult {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ReadBytesResult([redacted])")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPath {
+    pub virtual_path: String,
+    pub exists: bool,
+    pub kind: Option<EntryKind>,
 }
 
 #[derive(Clone, Debug)]
@@ -314,7 +349,8 @@ impl<A: RootAuthority> FileEngine<A> {
                 "full text exceeds read budget",
             ));
         }
-        let (bytes, meta) = read_bounded_file(&resolved.physical, max)?;
+        let (bytes, meta) =
+            read_bounded_file(&resolved.physical, max, "full text exceeds read budget")?;
         let projection = text::project_text(&bytes, start, end, max)?;
         let metadata = metadata_from(&resolved.virtual_path, &meta, bytes.len() as u64)?;
         self.recheck_root(&snapshot, &resolved.root_alias)?;
@@ -328,6 +364,67 @@ impl<A: RootAuthority> FileEngine<A> {
             total_lines: projection.total_lines,
             has_more: projection.has_more,
             metadata,
+        })
+    }
+
+    pub fn read_bytes(&self, request: ReadBytesRequest) -> Result<ReadBytesResult, FileError> {
+        if !(1..=MAX_READ_BYTES).contains(&request.max_bytes) {
+            return Err(FileError::new(
+                ErrorKind::InvalidLimit,
+                "invalid read budget",
+            ));
+        }
+        let snapshot = self.authority.snapshot();
+        let resolved = resolve(&snapshot, &request.path, false)?;
+        let meta = fs::metadata(&resolved.physical)
+            .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
+        if !meta.is_file() || !is_single_link(&meta) {
+            return Err(FileError::new(
+                ErrorKind::NotRegular,
+                "only single-link regular files are supported",
+            ));
+        }
+        if meta.len() > request.max_bytes as u64 {
+            return Err(FileError::new(
+                ErrorKind::TooLarge,
+                "file exceeds read budget",
+            ));
+        }
+        let (bytes, meta) = read_bounded_file(
+            &resolved.physical,
+            request.max_bytes,
+            "file exceeds read budget",
+        )?;
+        let metadata = metadata_from(&resolved.virtual_path, &meta, bytes.len() as u64)?;
+        self.recheck_root(&snapshot, &resolved.root_alias)?;
+        Ok(ReadBytesResult {
+            virtual_path: resolved.virtual_path,
+            bytes,
+            metadata,
+        })
+    }
+
+    pub fn resolve_path(&self, path: &str, allow_missing: bool) -> Result<ResolvedPath, FileError> {
+        let snapshot = self.authority.snapshot();
+        let resolved = resolve(&snapshot, path, allow_missing)?;
+        let kind = if resolved.exists {
+            let meta = fs::symlink_metadata(&resolved.physical)
+                .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
+            Some(if meta.is_file() {
+                EntryKind::File
+            } else if meta.is_dir() {
+                EntryKind::Directory
+            } else {
+                EntryKind::Other
+            })
+        } else {
+            None
+        };
+        self.recheck_root(&snapshot, &resolved.root_alias)?;
+        Ok(ResolvedPath {
+            virtual_path: resolved.virtual_path,
+            exists: resolved.exists,
+            kind,
         })
     }
 
@@ -914,7 +1011,11 @@ fn validate_text_content(content: &str) -> Result<&str, FileError> {
     Ok(content)
 }
 
-fn read_bounded_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata), FileError> {
+fn read_bounded_file(
+    path: &Path,
+    limit: usize,
+    too_large: &'static str,
+) -> Result<(Vec<u8>, fs::Metadata), FileError> {
     let mut file = File::open(path).map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
     let meta = file
         .metadata()
@@ -926,14 +1027,12 @@ fn read_bounded_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata
         ));
     }
     if meta.len() > limit as u64 {
-        return Err(FileError::new(
-            ErrorKind::TooLarge,
-            "full text exceeds read budget",
-        ));
+        return Err(FileError::new(ErrorKind::TooLarge, too_large));
     }
     let mut bytes = Vec::new();
+    let initial = usize::try_from(meta.len()).unwrap_or(limit).min(limit);
     bytes
-        .try_reserve_exact(limit)
+        .try_reserve_exact(initial)
         .map_err(|_| FileError::new(ErrorKind::Unavailable, "file operation is unavailable"))?;
     let mut buffer = [0u8; 8192];
     loop {
@@ -946,10 +1045,7 @@ fn read_bounded_file(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Metadata
             break;
         }
         if read > left {
-            return Err(FileError::new(
-                ErrorKind::TooLarge,
-                "full text exceeds read budget",
-            ));
+            return Err(FileError::new(ErrorKind::TooLarge, too_large));
         }
         bytes.extend_from_slice(&buffer[..read]);
     }

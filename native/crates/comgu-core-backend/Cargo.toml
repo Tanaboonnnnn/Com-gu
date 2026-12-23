@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 comgu-files = { path = "../comgu-files" }
+comgu-image = { path = "../comgu-image" }
 comgu-jobs = { path = "../comgu-jobs" }
 comgu-mcp-server = { path = "../comgu-mcp-server" }
+comgu-patch = { path = "../comgu-patch" }
 serde_json = "=1.0.157"
 tokio = { version = "=1.55.0", features = ["rt"] }
 

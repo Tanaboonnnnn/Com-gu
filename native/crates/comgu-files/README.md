@@ -10,6 +10,14 @@ authority:
 - `read` — bounded UTF-8 text with inclusive 1-based line ranges and metadata
   (`file_bytes`, `charged_text_bytes`, `first_line`, `last_line`, `total_lines`,
   `has_more`, `modified_ms`, `created_ms`).
+- `read_bytes` — bounded raw bytes for one single-link regular file (1..=16 MiB
+  caller budget, enforced on the opened handle), with the same resolution,
+  root recheck and path-free errors as `read`. Used by the image and patch
+  engines, which need the exact bytes rather than the UTF-8 text projection.
+- `resolve_path` — resolve one virtual or native spelling to its virtual path
+  and report presence and kind without reading or mutating, for callers that
+  must validate missing targets (patch add/move destinations) through the same
+  authority and sandbox rules.
 - `metadata` — kind, byte size and timestamps for one path.
 - `list` — one-level or recursive directory listing, directories first then
   names, bounded entries and scan budget.
@@ -72,6 +80,9 @@ globs; callers expand globs before calling it. Relative paths are refused.
   invalid UTF-8, control bytes other than `\n`/`\r`/`\t`, and known image
   extensions are refused. The formatter matches `comgu-approved-read::text`
   exactly (seven full and eleven range fixtures, three legacy-limit refusals).
+- Read bytes: caller budget 1..=16 MiB (`MAX_READ_BYTES`); the file's metadata
+  size and the bytes read from the opened handle are both checked against the
+  budget, and the buffer grows with the file instead of reserving the ceiling.
 - Write/create: 16 MiB content cap; existing file for `write` must be at most
   16 MiB. Content rejects control characters other than `\t`/`\n`/`\r` and
   U+FEFF.
@@ -87,9 +98,11 @@ globs; callers expand globs before calling it. Relative paths are refused.
 
 ## Deliberate differences from v4
 
-- No glob expansion, image/binary read, batch edits, `apply_patch` hunks,
-  streaming beyond the read cap, or regex content search in this slice; each
-  unsupported shape is refused rather than silently broadened.
+- No glob expansion, image/binary decoding, batch edits, `apply_patch` hunks,
+  streaming beyond the read cap, or regex content search in this crate; image
+  decoding and patch hunks live in `comgu-image` and `comgu-patch` over
+  `read_bytes` / `resolve_path`, and each unsupported shape here is refused
+  rather than silently broadened.
 - The read/write text subset is UTF-8 (with one optional UTF-8 BOM). UTF-16
   files are refused for read/write; content search still decodes UTF-16 BOMs.
 - The single-link regular-file check is enforced on Unix. Stable Rust does not

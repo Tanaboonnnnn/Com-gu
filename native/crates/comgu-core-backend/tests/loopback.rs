@@ -29,7 +29,7 @@ impl Fixture {
         scratch.file("project/a.txt", b"alpha\nbeta\ngamma\n");
         scratch.file("project/sub/b.txt", b"nested\n");
         scratch.dir("project/empty");
-        scratch.file("project/pic.png", b"\x89PNG\r\n\x1a\n");
+        scratch.file("project/pic.png", &tiny_png());
         scratch.file("project/bin.dat", b"a\0b");
         let roots = Arc::new(ApprovedRoots::new());
         roots.add_root("project", &root).unwrap();
@@ -137,7 +137,7 @@ fn initialize_list_and_read_real_file_over_tokenized_loopback() {
     assert_eq!(lines[2], "d sub");
     assert_eq!(lines[3], "f a.txt  17 B");
     assert_eq!(lines[4], "f bin.dat  3 B");
-    assert_eq!(lines[5], "f pic.png  8 B");
+    assert_eq!(lines[5], "f pic.png  68 B");
     assert_no_physical_leak(text, &fixture.root);
 
     let empty = server.call(json!(15), "read", json!({ "paths": ["/project/empty"] }));
@@ -359,11 +359,6 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
     );
 
     let cases = [
-        ("view_image", json!({ "path": "/project/pic.png" })),
-        (
-            "apply_patch",
-            json!({ "patch": "*** Begin Patch\n*** End Patch" }),
-        ),
         ("exec_command", json!({ "cmd": "echo hi" })),
         ("write_stdin", json!({ "session_id": 1 })),
     ];
@@ -398,7 +393,6 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
         capabilities: EffectiveCapabilities {
             read: false,
             command: false,
-            create: true,
             ..Default::default()
         },
     });
@@ -415,7 +409,21 @@ fn unsupported_tools_return_honest_unavailable_refusals() {
             .unwrap()
             .starts_with("TOOL_DISABLED: view_image is disabled")
     );
-    let exec = server.call(json!(21), "exec_command", json!({ "cmd": "echo hi" }));
+    let patch = server.call(
+        json!(21),
+        "apply_patch",
+        json!({ "patch": "*** Begin Patch\n*** Add File: /project/blocked.txt\n+no\n*** End Patch" }),
+    );
+    let rpc = patch.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    assert!(
+        rpc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("TOOL_DISABLED: apply_patch is disabled")
+    );
+    assert!(!fixture.root.join("blocked.txt").exists());
+    let exec = server.call(json!(22), "exec_command", json!({ "cmd": "echo hi" }));
     let rpc = exec.sse_json();
     assert_eq!(rpc["result"]["isError"], true);
     assert!(

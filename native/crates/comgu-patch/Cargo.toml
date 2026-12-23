@@ -1,0 +1,12 @@
+[package]
+name = "comgu-patch"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+comgu-files = { path = "../comgu-files" }
+
+[lints.rust]
+unsafe_code = "forbid"

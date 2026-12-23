@@ -23,6 +23,16 @@ pub struct ReadArgs {
     pub max_bytes: Option<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewImageArgs {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyPatchArgs {
+    pub patch: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FindMode {
     Name,
@@ -143,6 +153,30 @@ pub fn parse_read_args(arguments: &Value) -> Result<ReadArgs, String> {
         end_line,
         max_bytes,
     })
+}
+
+pub fn parse_view_image_args(arguments: &Value) -> Result<ViewImageArgs, String> {
+    let tool = "view_image";
+    let Some(map) = object(arguments, tool)? else {
+        return Err("Invalid arguments for view_image: path is required".to_owned());
+    };
+    reject_unknown(map, &["path"], tool)?;
+    let Some(path) = string_arg(map, "path", tool)? else {
+        return Err("Invalid arguments for view_image: path is required".to_owned());
+    };
+    Ok(ViewImageArgs { path })
+}
+
+pub fn parse_apply_patch_args(arguments: &Value) -> Result<ApplyPatchArgs, String> {
+    let tool = "apply_patch";
+    let Some(map) = object(arguments, tool)? else {
+        return Err("Invalid arguments for apply_patch: patch is required".to_owned());
+    };
+    reject_unknown(map, &["patch"], tool)?;
+    let Some(patch) = string_arg(map, "patch", tool)? else {
+        return Err("Invalid arguments for apply_patch: patch is required".to_owned());
+    };
+    Ok(ApplyPatchArgs { patch })
 }
 
 pub fn parse_find_args(arguments: &Value) -> Result<FindArgs, String> {
@@ -288,6 +322,24 @@ mod tests {
         assert!(parse_read_args(&json!({ "paths": ["/a"], "start_line": 0 })).is_err());
         assert!(parse_read_args(&json!({ "paths": ["/a"], "max_bytes": 524_289 })).is_err());
         assert!(parse_read_args(&json!({ "paths": [""] })).is_err());
+    }
+
+    #[test]
+    fn view_image_and_apply_patch_args_validate_strictly() {
+        let view = parse_view_image_args(&json!({ "path": "/project/pic.png" })).unwrap();
+        assert_eq!(view.path, "/project/pic.png");
+        assert!(parse_view_image_args(&Value::Null).is_err());
+        assert!(parse_view_image_args(&json!({})).is_err());
+        assert!(parse_view_image_args(&json!({ "path": 1 })).is_err());
+        assert!(parse_view_image_args(&json!({ "path": "/a", "extra": true })).is_err());
+
+        let patch =
+            parse_apply_patch_args(&json!({ "patch": "*** Begin Patch\n*** End Patch" })).unwrap();
+        assert_eq!(patch.patch, "*** Begin Patch\n*** End Patch");
+        assert!(parse_apply_patch_args(&Value::Null).is_err());
+        assert!(parse_apply_patch_args(&json!({})).is_err());
+        assert!(parse_apply_patch_args(&json!({ "patch": 1 })).is_err());
+        assert!(parse_apply_patch_args(&json!({ "patch": "x", "extra": true })).is_err());
     }
 
     #[test]
