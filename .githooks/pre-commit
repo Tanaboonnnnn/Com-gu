@@ -1,2 +1,3 @@
 #!/bin/sh
+node scripts/rewrite/check-staged-rustfmt.mjs || exit $?
 exec node scripts/verify-public-history.mjs --staged
