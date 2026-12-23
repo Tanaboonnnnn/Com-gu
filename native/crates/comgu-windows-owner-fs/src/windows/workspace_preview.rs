@@ -499,6 +499,9 @@ fn numbered(raw: &[u8], request: &WorkspaceChoice) -> Result<NumberedPreview, Fi
     use FirstRunRefusal::Unsafe;
 
     let text = std::str::from_utf8(raw).map_err(|_| Unsafe)?;
+    // v4.1.7 strips exactly one leading UTF-8 byte-order mark before numbering.
+    // A second one, or any embedded mark, still fails the display check below.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut wide = Box::new(Zeroizing::new([0; DISPLAY]));
     let mut used = 0;
     for (offset, row) in text.lines().enumerate() {
@@ -571,5 +574,41 @@ mod tests {
         );
         assert!(numbered(b"one\nunsafe\0", &request).is_err());
         assert!(numbered(b"one\n\xff", &request).is_err());
+    }
+
+    #[test]
+    fn one_leading_byte_order_mark_is_skipped_before_numbering() {
+        let sample = b"\xef\xbb\xbfone\r\ntwo\r\nthree";
+        let request = parse("Project/notes.txt:1-2").unwrap();
+        let (units, used) = numbered(sample, &request).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&units[..used]),
+            "1: one\r\n2: two\r\n"
+        );
+        let later = parse("Project/notes.txt:2-3").unwrap();
+        let (units, used) = numbered(sample, &later).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&units[..used]),
+            "2: two\r\n3: three\r\n"
+        );
+    }
+
+    #[test]
+    fn a_second_or_embedded_byte_order_mark_is_still_unsafe() {
+        let request = parse("Project/notes.txt:1-2").unwrap();
+        assert!(numbered(b"\xef\xbb\xbf\xef\xbb\xbfone\ntwo", &request).is_err());
+        assert!(numbered(b"one\xef\xbb\xbftwo\nthree", &request).is_err());
+    }
+
+    #[test]
+    fn a_byte_order_mark_only_file_matches_an_empty_one() {
+        let request = parse("Project/notes.txt:1-2").unwrap();
+        let (bom_units, bom_used) = numbered(b"\xef\xbb\xbf", &request).unwrap();
+        let (empty_units, empty_used) = numbered(b"", &request).unwrap();
+        assert_eq!(bom_units[..bom_used], empty_units[..empty_used]);
+        assert_eq!(
+            String::from_utf16_lossy(&bom_units[..bom_used]),
+            "No lines in the requested range."
+        );
     }
 }
