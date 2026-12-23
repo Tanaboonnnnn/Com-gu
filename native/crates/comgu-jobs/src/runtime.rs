@@ -594,6 +594,8 @@ fn worker_loop(inner: Arc<RuntimeInner>) {
                 .unwrap_or_else(|error| error.into_inner());
             match store.claim_next(now, inner.config.lease_ms, &inner.kinds) {
                 Ok(job) => job,
+                // A proven rollback (for example a busy lock) is transient.
+                Err(JobError::NotWritten) => None,
                 Err(_) => return,
             }
         };
@@ -690,20 +692,31 @@ fn run_job(inner: &Arc<RuntimeInner>, job: JobRecord) {
             detail: "no handler registered for job kind".to_owned(),
         }),
     };
-    let settle_now = (inner.config.clock)();
-    {
-        let mut store = inner
-            .store
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let _ = match settlement {
-            Settlement::Completion(completion) => {
-                store.settle(&job.id, job.attempt, &completion, settle_now)
-            }
-            Settlement::Interrupt { code, detail } => {
-                store.interrupt(&job.id, job.attempt, &code, &detail, settle_now)
+    let mut retries = 0;
+    loop {
+        let settle_now = (inner.config.clock)();
+        let result = {
+            let mut store = inner
+                .store
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match &settlement {
+                Settlement::Completion(completion) => {
+                    store.settle(&job.id, job.attempt, completion, settle_now)
+                }
+                Settlement::Interrupt { code, detail } => {
+                    store.interrupt(&job.id, job.attempt, code, detail, settle_now)
+                }
             }
         };
+        // A proven rollback did not publish anything, so retrying the same
+        // settlement is safe. An ambiguous commit poisons the store instead.
+        if result == Err(JobError::NotWritten) && retries < 2 {
+            retries += 1;
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        break;
     }
     {
         let mut running = inner
@@ -732,8 +745,9 @@ fn supervisor_loop(inner: Arc<RuntimeInner>) {
                 return;
             }
         }
-        if maintenance(&inner).is_err() {
-            return;
+        match maintenance(&inner) {
+            Ok(_) | Err(JobError::NotWritten) => {}
+            Err(_) => return,
         }
     }
 }

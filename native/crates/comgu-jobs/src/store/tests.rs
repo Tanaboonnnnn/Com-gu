@@ -15,6 +15,19 @@ fn request(key: &str, kind: &str, effect: EffectClass) -> SubmitRequest {
     SubmitRequest::new(key, kind, effect)
 }
 
+fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).unwrap();
+    file.write_all(bytes).unwrap();
+}
+
 #[test]
 fn lifecycle_queued_running_succeeded_and_failed() {
     let profile = TempProfile::new();
@@ -690,7 +703,7 @@ fn schema_tampering_and_unknown_data_fail_closed() {
     );
     assert!(!db_path.exists());
     let original = b"unknown durable file; do not rewrite";
-    fs::write(&db_path, original).unwrap();
+    write_private(&db_path, original);
     assert_eq!(
         JobStore::open(&profile.0, Mode::CreateNew).err(),
         Some(JobError::Unavailable)
