@@ -2001,6 +2001,12 @@ class RecordProbe {
     }
 
     $script:Phase = 'open_home'
+    $homeForeground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    if (-not $homeForeground) {
+        Start-Sleep -Milliseconds 500
+        $homeForeground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    }
+    $script:Facts.home_foreground = $homeForeground
     if (-not [ComGu5ProofNative]::ClickButton($homeButton)) {
         Set-Outcome 'FAIL' 'home_button_click_failed' 1
         return
@@ -2009,6 +2015,27 @@ class RecordProbe {
     $script:Facts.core_home_outcome = $coreTitleOk
     if (-not $coreTitleOk) {
         $script:Facts.core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd)
+        $script:Facts.core_foreground_now = ([ComGu5ProofNative]::GetForegroundWindow() -eq $coreHwnd)
+        try {
+            $desktopProcs = @(Get-Process -Name ComGu5Desktop -ErrorAction SilentlyContinue)
+            $script:Facts.home_desktop_procs = $desktopProcs.Count
+            foreach ($dp in $desktopProcs) {
+                $script:Facts.home_desktop_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($dp.Id)) $script:Password)
+                $script:Facts.home_desktop_session = [ComGu5ProofNative]::GetProcessSession($dp.Id)
+            }
+        } catch { }
+        try {
+            $since = (Get-Date).AddMinutes(-5)
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $since } -MaxEvents 80 -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProviderName -match 'Application Error|Windows Error Reporting|\.NET Runtime' } | Select-Object -First 2)
+            $texts = @()
+            foreach ($ev in $events) {
+                $msg = [string]$ev.Message
+                if ($msg.Length -gt 160) { $msg = $msg.Substring(0, 160) }
+                $texts += ($ev.ProviderName + '#' + $ev.Id + ':' + $msg)
+            }
+            if ($texts.Count -gt 0) { $script:Facts.home_events = (Get-SafeText ($texts -join ' | ') $script:Password 300) }
+        } catch { }
         Set-Outcome 'FAIL' 'core_home_outcome_missing' 1
         return
     }
@@ -2106,6 +2133,12 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'restart_changed_setup_record' 1
         return
     }
+    $homeForeground2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+    if (-not $homeForeground2) {
+        Start-Sleep -Milliseconds 500
+        $homeForeground2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+    }
+    $script:Facts.restart_home_foreground = $homeForeground2
     if (-not [ComGu5ProofNative]::ClickButton($homeButton2)) {
         Set-Outcome 'FAIL' 'restart_home_button_click_failed' 1
         return
