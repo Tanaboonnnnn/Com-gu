@@ -327,7 +327,7 @@ pub fn inline(text: &str) -> String {
     let mut out = String::new();
     let mut pending_space = false;
     for ch in text.chars() {
-        if ch.is_whitespace() || is_disallowed_control(ch) {
+        if ch.is_whitespace() {
             if !out.is_empty() {
                 pending_space = true;
             }
@@ -337,7 +337,11 @@ pub fn inline(text: &str) -> String {
             out.push(' ');
             pending_space = false;
         }
-        out.push(ch);
+        if is_disallowed_control(ch) {
+            out.push('\u{FFFD}');
+        } else {
+            out.push(ch);
+        }
     }
     out
 }
@@ -345,7 +349,13 @@ pub fn inline(text: &str) -> String {
 /// Single-line path text: keeps spaces, replaces control characters.
 pub fn inline_path(text: &str) -> String {
     text.chars()
-        .map(|ch| if ch.is_whitespace() || is_disallowed_control(ch) { ' ' } else { ch })
+        .map(|ch| {
+            if ch.is_whitespace() || is_disallowed_control(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
         .collect::<String>()
         .trim()
         .to_owned()
@@ -400,26 +410,65 @@ pub fn fit_tail(text: &str, width: usize) -> String {
     out
 }
 
-/// Sanitise and hard-wrap text to `width` cells. Preserves blank lines.
+/// Sanitise and wrap text to `width` cells. Breaks at spaces when possible
+/// and hard-wraps words longer than the width. Preserves blank lines.
 pub fn wrap_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let sanitized = sanitize_text(text);
     let mut out = Vec::new();
     for logical in sanitized.split('\n') {
-        let mut current = String::new();
-        let mut used = 0usize;
-        for ch in logical.chars() {
-            let cw = char_width(ch);
-            if cw > 0 && used + cw > width && !current.is_empty() {
-                out.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            current.push(ch);
-            used += cw;
-        }
-        out.push(current);
+        wrap_logical(logical, width, &mut out);
     }
     out
+}
+
+fn wrap_logical(logical: &str, width: usize, out: &mut Vec<String>) {
+    if logical.is_empty() {
+        out.push(String::new());
+        return;
+    }
+    let mut current: Vec<char> = Vec::new();
+    let mut used = 0usize;
+    let mut last_space: Option<usize> = None;
+    for ch in logical.chars() {
+        let cw = char_width(ch);
+        if ch == ' ' && cw > 0 && used + cw > width && !current.is_empty() {
+            out.push(current.iter().collect());
+            current.clear();
+            used = 0;
+            last_space = None;
+            continue;
+        }
+        while cw > 0 && used + cw > width && !current.is_empty() {
+            match last_space {
+                Some(idx) if idx > 0 => {
+                    let prefix: String = current[..idx].iter().collect();
+                    let remainder: Vec<char> = current[idx + 1..].to_vec();
+                    out.push(prefix);
+                    current = remainder;
+                    used = current.iter().map(|c| char_width(*c)).sum();
+                    last_space = None;
+                    for (i, c) in current.iter().enumerate() {
+                        if *c == ' ' && i > 0 {
+                            last_space = Some(i);
+                        }
+                    }
+                }
+                _ => {
+                    out.push(current.iter().collect());
+                    current.clear();
+                    used = 0;
+                    last_space = None;
+                }
+            }
+        }
+        if ch == ' ' && !current.is_empty() {
+            last_space = Some(current.len());
+        }
+        current.push(ch);
+        used += cw;
+    }
+    out.push(current.iter().collect());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,7 +512,10 @@ pub fn detail_lines(detail: &JobDetail, width: usize) -> Vec<DetailLine> {
             header.push_str(&code);
         }
     }
-    lines.push(DetailLine::new(truncate_to_width(&header, width), DetailKind::Header));
+    lines.push(DetailLine::new(
+        truncate_to_width(&header, width),
+        DetailKind::Header,
+    ));
     lines.push(DetailLine::new(String::new(), DetailKind::Body));
     let command_label = if detail.command_truncated {
         "Command (truncated)"
@@ -475,7 +527,11 @@ pub fn detail_lines(detail: &JobDetail, width: usize) -> Vec<DetailLine> {
     if command.iter().all(|line| line.trim().is_empty()) {
         lines.push(DetailLine::new("(no command)", DetailKind::Placeholder));
     } else {
-        lines.extend(command.into_iter().map(|l| DetailLine::new(l, DetailKind::Body)));
+        lines.extend(
+            command
+                .into_iter()
+                .map(|l| DetailLine::new(l, DetailKind::Body)),
+        );
     }
     lines.push(DetailLine::new(String::new(), DetailKind::Body));
     lines.push(DetailLine::new("Output", DetailKind::Section));
@@ -483,7 +539,11 @@ pub fn detail_lines(detail: &JobDetail, width: usize) -> Vec<DetailLine> {
     if output.iter().all(|line| line.trim().is_empty()) {
         lines.push(DetailLine::new("(no output)", DetailKind::Placeholder));
     } else {
-        lines.extend(output.into_iter().map(|l| DetailLine::new(l, DetailKind::Body)));
+        lines.extend(
+            output
+                .into_iter()
+                .map(|l| DetailLine::new(l, DetailKind::Body)),
+        );
     }
     lines
 }
@@ -521,13 +581,7 @@ impl InfoLine {
     }
 }
 
-fn push_wrapped(
-    out: &mut Vec<InfoLine>,
-    text: &str,
-    width: usize,
-    kind: InfoKind,
-    indent: usize,
-) {
+fn push_wrapped(out: &mut Vec<InfoLine>, text: &str, width: usize, kind: InfoKind, indent: usize) {
     let indent = indent.min(width.saturating_sub(8));
     let body_width = width.saturating_sub(indent).max(8);
     for line in wrap_lines(text, body_width) {
@@ -583,10 +637,19 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("↑ / ↓, k / j", "Move between menu items"),
             ("Home / End", "Jump to the first or last menu item"),
-            ("Enter / Space", "Open the highlighted item or run the action"),
-            ("Left click", "Select and activate an item, job row or button"),
+            (
+                "Enter / Space",
+                "Open the highlighted item or run the action",
+            ),
+            (
+                "Left click",
+                "Select and activate an item, job row or button",
+            ),
             ("Right click", "Go back to the main menu"),
-            ("Mouse wheel", "Scroll the Jobs list, job output or any info screen"),
+            (
+                "Mouse wheel",
+                "Scroll the Jobs list, job output or any info screen",
+            ),
             ("p", "Set or change the v5 profile path"),
             ("r", "Refresh the current view immediately"),
             ("?", "Open or close this help"),
@@ -713,14 +776,12 @@ pub fn help_lines(width: usize) -> Vec<InfoLine> {
 /// the documented surface is labelled as a static reference.
 pub fn tools_lines(width: usize) -> Vec<InfoLine> {
     let width = width.max(16);
-    let mut out = Vec::new();
-    out.push(InfoLine::new("ComGu-CLI · Tools", InfoKind::Title));
-    out.push(InfoLine::new(
-        "MCP tool surface exposed by Core",
-        InfoKind::Subtitle,
-    ));
-    out.push(InfoLine::blank());
-    out.push(InfoLine::new("Live tool surface", InfoKind::Section));
+    let mut out = vec![
+        InfoLine::new("ComGu-CLI · Tools", InfoKind::Title),
+        InfoLine::new("MCP tool surface exposed by Core", InfoKind::Subtitle),
+        InfoLine::blank(),
+        InfoLine::new("Live tool surface", InfoKind::Section),
+    ];
     push_wrapped(
         &mut out,
         "not reported by Core yet",
@@ -827,17 +888,12 @@ pub fn tools_lines(width: usize) -> Vec<InfoLine> {
 /// "not reported by Core yet" state until the wire carries channel state.
 pub fn channels_lines(width: usize, status: &StatusState) -> Vec<InfoLine> {
     let width = width.max(16);
-    let mut out = Vec::new();
-    out.push(InfoLine::new("ComGu-CLI · Channels", InfoKind::Title));
-    out.push(InfoLine::new(
-        "Connections, gateways and tunnels",
-        InfoKind::Subtitle,
-    ));
-    out.push(InfoLine::blank());
-    out.push(InfoLine::new(
-        "Core (live from local control)",
-        InfoKind::Section,
-    ));
+    let mut out = vec![
+        InfoLine::new("ComGu-CLI · Channels", InfoKind::Title),
+        InfoLine::new("Connections, gateways and tunnels", InfoKind::Subtitle),
+        InfoLine::blank(),
+        InfoLine::new("Core (live from local control)", InfoKind::Section),
+    ];
     push_core_reading(&mut out, status, width);
     push_wrapped(
         &mut out,
@@ -893,23 +949,17 @@ pub fn channels_lines(width: usize, status: &StatusState) -> Vec<InfoLine> {
 
 /// Profile and settings. The path and admission reading are local facts;
 /// v5 settings have no local-control endpoint yet, which is stated honestly.
-pub fn profile_lines(
-    width: usize,
-    profile: Option<&Path>,
-    status: &StatusState,
-) -> Vec<InfoLine> {
+pub fn profile_lines(width: usize, profile: Option<&Path>, status: &StatusState) -> Vec<InfoLine> {
     let width = width.max(16);
-    let mut out = Vec::new();
-    out.push(InfoLine::new(
-        "ComGu-CLI · Profile and settings",
-        InfoKind::Title,
-    ));
-    out.push(InfoLine::new(
-        "Explicit v5 profile · plain CLI · local control wire",
-        InfoKind::Subtitle,
-    ));
-    out.push(InfoLine::blank());
-    out.push(InfoLine::new("Profile", InfoKind::Section));
+    let mut out = vec![
+        InfoLine::new("ComGu-CLI · Profile and settings", InfoKind::Title),
+        InfoLine::new(
+            "Explicit v5 profile · plain CLI · local control wire",
+            InfoKind::Subtitle,
+        ),
+        InfoLine::blank(),
+        InfoLine::new("Profile", InfoKind::Section),
+    ];
     push_wrapped(&mut out, "Path", width, InfoKind::Entry, 2);
     match profile {
         Some(path) => push_wrapped(
@@ -942,13 +992,9 @@ pub fn profile_lines(
             InfoKind::Dim,
             4,
         ),
-        StatusState::NoProfile => push_wrapped(
-            &mut out,
-            "No profile set.",
-            width,
-            InfoKind::Warn,
-            4,
-        ),
+        StatusState::NoProfile => {
+            push_wrapped(&mut out, "No profile set.", width, InfoKind::Warn, 4)
+        }
         StatusState::Running => push_wrapped(
             &mut out,
             "Admitted: the Core answered the authenticated status request.",
@@ -1064,12 +1110,18 @@ mod tests {
     fn banner_constants_match_the_agreed_widths() {
         assert_eq!(text_width(BANNER_PILL_TOP), BANNER_PILL_WIDTH);
         assert_eq!(text_width(BANNER_PILL_BOTTOM), BANNER_PILL_WIDTH);
-        let middle = format!(
-            "{BANNER_PILL_BEFORE_DOT}{BANNER_PILL_DOT}{BANNER_PILL_AFTER_DOT}"
-        );
+        let middle = format!("{BANNER_PILL_BEFORE_DOT}{BANNER_PILL_DOT}{BANNER_PILL_AFTER_DOT}");
         assert_eq!(text_width(&middle), BANNER_PILL_WIDTH);
-        assert!(BANNER_WORDMARK.iter().all(|line| text_width(line) <= BANNER_WORDMARK_WIDTH));
-        assert!(BANNER_WORDMARK.iter().any(|line| text_width(line) == BANNER_WORDMARK_WIDTH));
+        assert!(
+            BANNER_WORDMARK
+                .iter()
+                .all(|line| text_width(line) <= BANNER_WORDMARK_WIDTH)
+        );
+        assert!(
+            BANNER_WORDMARK
+                .iter()
+                .any(|line| text_width(line) == BANNER_WORDMARK_WIDTH)
+        );
         assert_eq!(BANNER_WORDMARK.len(), 4);
     }
 
@@ -1077,7 +1129,10 @@ mod tests {
     fn control_characters_tabs_and_crlf_are_sanitised() {
         let raw = "a\r\nb\rc\td\x1b[31mred\x1b[0m\x07\u{202E}";
         let clean = sanitize_text(raw);
-        assert_eq!(clean, "a\nb\nc    d\u{FFFD}[31mred\u{FFFD}[0m\u{FFFD}\u{FFFD}");
+        assert_eq!(
+            clean,
+            "a\nb\nc    d\u{FFFD}[31mred\u{FFFD}[0m\u{FFFD}\u{FFFD}"
+        );
         assert!(!clean.contains('\x1b'));
         assert!(!clean.contains('\x07'));
         assert!(!clean.contains('\t'));
@@ -1088,7 +1143,10 @@ mod tests {
     fn inline_collapses_whitespace_but_paths_keep_spaces() {
         assert_eq!(inline("  echo \n\t hello  "), "echo hello");
         assert_eq!(inline("a\x1b[31mb"), "a\u{FFFD}[31mb");
-        assert_eq!(inline_path("  D:\\comgu5\\my profile\t "), "D:\\comgu5\\my profile");
+        assert_eq!(
+            inline_path("  D:\\comgu5\\my profile\t "),
+            "D:\\comgu5\\my profile"
+        );
     }
 
     #[test]
@@ -1131,15 +1189,12 @@ mod tests {
             wrap_lines("日本語", 2),
             vec!["日".to_owned(), "本".to_owned(), "語".to_owned()]
         );
-        assert_eq!(
-            wrap_lines("a\tb", 10),
-            vec!["a    b".to_owned()]
-        );
+        assert_eq!(wrap_lines("a\tb", 10), vec!["a    b".to_owned()]);
     }
 
     #[test]
     fn detail_lines_show_command_and_output_with_placeholders_and_truncation() {
-        let lines = detail_lines(&detail(), 20);
+        let lines = detail_lines(&detail(), 30);
         let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -1167,7 +1222,10 @@ mod tests {
             state: "failed".to_owned(),
             ..detail()
         };
-        let texts: Vec<String> = detail_lines(&empty, 20).into_iter().map(|l| l.text).collect();
+        let texts: Vec<String> = detail_lines(&empty, 20)
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
         assert!(!texts.contains(&"job-7 · exec · failed · failed".to_owned()));
         assert!(texts.contains(&"Command (truncated)".to_owned()));
         assert!(texts.contains(&"(no command)".to_owned()));
@@ -1199,8 +1257,16 @@ mod tests {
     fn help_lines_cover_keys_mouse_and_profile_within_width() {
         for width in [40usize, 60, 100] {
             let lines = help_lines(width);
-            assert!(lines.iter().all(|line| text_width(&line.text) <= width.max(16)));
-            let joined: String = lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| text_width(&line.text) <= width.max(16))
+            );
+            let joined: String = lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             for needle in [
                 "Keyboard and mouse reference",
                 "Left click",
@@ -1230,7 +1296,11 @@ mod tests {
     fn tools_lines_are_honest_about_live_state_and_list_the_documented_surface() {
         for width in [40usize, 60, 100] {
             let lines = tools_lines(width);
-            assert!(lines.iter().all(|line| text_width(&line.text) <= width.max(16)));
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| text_width(&line.text) <= width.max(16))
+            );
             let content = joined(&lines);
             for needle in [
                 "Live tool surface",
@@ -1246,7 +1316,10 @@ mod tests {
                 "computer",
                 "chat-on-steroids-gemini",
             ] {
-                assert!(content.contains(needle), "missing {needle:?} at width {width}");
+                assert!(
+                    content.contains(needle),
+                    "missing {needle:?} at width {width}"
+                );
             }
             let live_warn = lines
                 .iter()

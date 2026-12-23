@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use super::layout::{hit_test, layout, Target};
+use super::layout::{Target, hit_test, layout};
 use super::model::{
     DetailState, Effect, JobDetail, JobList, JobsFocus, JobsPhase, JobsState, KeyCode, KeyPress,
     ListLine, MenuItem, Message, MessageKind, MouseAction, MouseInput, Screen, StatusOutcome,
@@ -257,12 +257,11 @@ impl App {
         let raw = self.editor.take().unwrap_or_default();
         self.touch();
         let trimmed = raw.trim();
-        let unquoted =
-            if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-                &trimmed[1..trimmed.len() - 1]
-            } else {
-                trimmed
-            };
+        let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
         let new_profile = if unquoted.is_empty() {
             None
         } else {
@@ -621,9 +620,7 @@ impl App {
         let Some(jobs) = layout(self).jobs else {
             return;
         };
-        let max_scroll = jobs
-            .list_total_lines
-            .saturating_sub(jobs.list_visible_rows);
+        let max_scroll = jobs.list_total_lines.saturating_sub(jobs.list_visible_rows);
         let current = self.jobs.list_scroll.min(max_scroll) as i64;
         let next = (current + delta).clamp(0, max_scroll as i64) as usize;
         if next != self.jobs.list_scroll {
@@ -893,7 +890,11 @@ impl App {
         self.touch();
     }
 
-    pub fn on_jobs_list_result(&mut self, result: Result<JobList, String>, now_ms: u64) -> Vec<Effect> {
+    pub fn on_jobs_list_result(
+        &mut self,
+        result: Result<JobList, String>,
+        now_ms: u64,
+    ) -> Vec<Effect> {
         self.now_ms = now_ms;
         match result {
             Ok(list) => {
@@ -1067,14 +1068,8 @@ mod tests {
 
     fn list(running: &[&str], history: &[&str]) -> JobList {
         JobList {
-            running: running
-                .iter()
-                .map(|id| summary(id, "running"))
-                .collect(),
-            history: history
-                .iter()
-                .map(|id| summary(id, "succeeded"))
-                .collect(),
+            running: running.iter().map(|id| summary(id, "running")).collect(),
+            history: history.iter().map(|id| summary(id, "succeeded")).collect(),
             truncated: false,
         }
     }
@@ -1144,7 +1139,14 @@ mod tests {
 
     #[test]
     fn start_and_stop_core_use_the_profile_and_report_missing_profile() {
-        let mut app = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let mut app = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         app.menu_selected = MenuItem::StartCore as usize;
         assert!(key(&mut app, KeyCode::Enter, 0).is_empty());
         assert_eq!(app.screen, Screen::Menu);
@@ -1176,7 +1178,13 @@ mod tests {
         app.screen = Screen::Menu;
         let effects = key(&mut app, KeyCode::Enter, 120);
         assert!(effects.is_empty());
-        assert!(app.message.as_ref().unwrap().text.contains("already running"));
+        assert!(
+            app.message
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("already running")
+        );
 
         app.screen = Screen::Menu;
         app.menu_selected = MenuItem::StopCore as usize;
@@ -1207,10 +1215,7 @@ mod tests {
             app.message.as_ref().map(|m| m.text.as_str()),
             Some("spawn failed")
         );
-        app.on_action_result(
-            Err("No ComGu Core owns this profile.".to_owned()),
-            180,
-        );
+        app.on_action_result(Err("No ComGu Core owns this profile.".to_owned()), 180);
         assert_eq!(
             app.message.as_ref().map(|m| m.kind),
             Some(MessageKind::Error)
@@ -1227,13 +1232,13 @@ mod tests {
         assert_eq!(app.editor.as_deref(), Some("/synthetic/comgu5"));
         key(&mut app, KeyCode::Backspace, 11);
         char_key(&mut app, '6', 12);
-        assert_eq!(app.editor.as_deref(), Some("/synthetic/comgu56"));
+        assert_eq!(app.editor.as_deref(), Some("/synthetic/comgu6"));
         let effects = key(&mut app, KeyCode::Enter, 20);
         assert_eq!(
             effects,
-            vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu56"))]
+            vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu6"))]
         );
-        assert_eq!(app.profile, Some(PathBuf::from("/synthetic/comgu56")));
+        assert_eq!(app.profile, Some(PathBuf::from("/synthetic/comgu6")));
         assert_eq!(app.editor, None);
         // Profile changed on the Status screen: previous reading is cleared.
         assert_eq!(app.status, StatusState::Unknown);
@@ -1271,8 +1276,8 @@ mod tests {
         // Clicking the profile bar opens the editor; right click cancels it.
         let l = layout(&app);
         let profile_row = l.profile_field.unwrap().y;
-        assert!(app
-            .handle_mouse(
+        assert!(
+            app.handle_mouse(
                 MouseInput {
                     action: MouseAction::LeftClick,
                     column: 4,
@@ -1280,10 +1285,11 @@ mod tests {
                 },
                 70,
             )
-            .is_empty());
+            .is_empty()
+        );
         assert_eq!(app.editor.as_deref(), Some(""));
-        assert!(app
-            .handle_mouse(
+        assert!(
+            app.handle_mouse(
                 MouseInput {
                     action: MouseAction::RightClick,
                     column: 4,
@@ -1291,7 +1297,8 @@ mod tests {
                 },
                 71,
             )
-            .is_empty());
+            .is_empty()
+        );
         assert_eq!(app.editor, None);
     }
 
@@ -1309,12 +1316,12 @@ mod tests {
         assert_eq!(app.status, StatusState::Running);
         assert!(app.tick(500).is_empty());
         assert_eq!(
-            app.tick(1_099),
+            app.tick(1_100),
             vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu5"))]
         );
         assert!(app.tick(1_500).is_empty());
         assert_eq!(
-            app.tick(2_099),
+            app.tick(2_100),
             vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu5"))]
         );
         app.screen = Screen::Menu;
@@ -1356,10 +1363,7 @@ mod tests {
     fn jobs_select_first_job_load_detail_and_follow_selection() {
         let mut app = app_at(80, 24);
         app.screen = Screen::Jobs;
-        let effects = app.on_jobs_list_result(
-            Ok(list(&["job-3", "job-2"], &["job-1"])),
-            100,
-        );
+        let effects = app.on_jobs_list_result(Ok(list(&["job-3", "job-2"], &["job-1"])), 100);
         assert_eq!(app.jobs.selected, Some(0));
         assert_eq!(app.jobs.selected_id(), Some("job-3"));
         assert_eq!(
@@ -1415,9 +1419,21 @@ mod tests {
         assert!(key(&mut app, KeyCode::Down, 131).is_empty());
         assert_eq!(app.jobs.selected_id(), Some("job-1"));
         // k/j move too.
-        assert!(char_key(&mut app, 'k', 132).is_empty());
+        assert_eq!(
+            char_key(&mut app, 'k', 132),
+            vec![Effect::FetchDetail(
+                PathBuf::from("/synthetic/comgu5"),
+                "job-2".to_owned()
+            )]
+        );
         assert_eq!(app.jobs.selected_id(), Some("job-2"));
-        assert!(key(&mut app, KeyCode::Home, 133).is_empty());
+        assert_eq!(
+            key(&mut app, KeyCode::Home, 133),
+            vec![Effect::FetchDetail(
+                PathBuf::from("/synthetic/comgu5"),
+                "job-3".to_owned()
+            )]
+        );
         assert_eq!(app.jobs.selected_id(), Some("job-3"));
         // Selecting the already-loaded job does not refetch.
         app.on_detail_result("job-3", Ok(detail("job-3", "hello")), 134);
@@ -1634,10 +1650,7 @@ mod tests {
             effects,
             vec![
                 Effect::FetchJobs(PathBuf::from("/synthetic/comgu5")),
-                Effect::FetchDetail(
-                    PathBuf::from("/synthetic/comgu5"),
-                    "job-2".to_owned()
-                ),
+                Effect::FetchDetail(PathBuf::from("/synthetic/comgu5"), "job-2".to_owned()),
             ]
         );
         assert_eq!(app.jobs.last_list_request_ms, Some(2_700));
@@ -1645,10 +1658,20 @@ mod tests {
         key(&mut app, KeyCode::Esc, 2_800);
         assert!(app.tick(20_000).is_empty());
         // No profile means no fetch requests.
-        let mut bare = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let mut bare = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         bare.screen = Screen::Jobs;
         assert!(bare.tick(5_000).is_empty());
-        assert!(bare.on_jobs_list_result(Ok(list(&["job-1"], &[])), 10).is_empty());
+        assert!(
+            bare.on_jobs_list_result(Ok(list(&["job-1"], &[])), 10)
+                .is_empty()
+        );
         assert_eq!(bare.jobs.selected, Some(0));
         assert_eq!(bare.jobs.detail, DetailState::None);
     }
@@ -1674,8 +1697,8 @@ mod tests {
         );
 
         // Back chip returns to the menu; right click does the same.
-        assert!(app
-            .handle_mouse(
+        assert!(
+            app.handle_mouse(
                 MouseInput {
                     action: MouseAction::LeftClick,
                     column: 2,
@@ -1683,11 +1706,12 @@ mod tests {
                 },
                 20,
             )
-            .is_empty());
+            .is_empty()
+        );
         assert_eq!(app.screen, Screen::Menu);
         app.open_help();
-        assert!(app
-            .handle_mouse(
+        assert!(
+            app.handle_mouse(
                 MouseInput {
                     action: MouseAction::RightClick,
                     column: 50,
@@ -1695,7 +1719,8 @@ mod tests {
                 },
                 30,
             )
-            .is_empty());
+            .is_empty()
+        );
         assert_eq!(app.screen, Screen::Menu);
 
         // Clicking Quit returns Effect::Quit.
@@ -1776,10 +1801,16 @@ mod tests {
     fn resize_updates_viewport_and_marks_dirty() {
         let mut app = app_at(80, 24);
         let _ = app.take_dirty();
-        app.set_viewport(Viewport { width: 100, height: 30 });
+        app.set_viewport(Viewport {
+            width: 100,
+            height: 30,
+        });
         assert!(app.take_dirty());
         assert_eq!(app.viewport.width, 100);
-        app.set_viewport(Viewport { width: 100, height: 30 });
+        app.set_viewport(Viewport {
+            width: 100,
+            height: 30,
+        });
         assert!(!app.take_dirty());
     }
 
@@ -1923,7 +1954,14 @@ mod tests {
         assert_eq!(app.screen, Screen::Menu);
 
         // Without a profile, Channels/Profile do not request status.
-        let mut bare = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let mut bare = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         bare.menu_selected = MenuItem::Channels as usize;
         assert!(key(&mut bare, KeyCode::Enter, 0).is_empty());
         assert_eq!(bare.screen, Screen::Channels);

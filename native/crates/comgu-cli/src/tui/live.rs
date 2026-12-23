@@ -21,9 +21,7 @@ use crossterm::event::{
     Event, KeyCode as CrosstermKeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
     MouseEvent, MouseEventKind,
 };
-use crossterm::style::{
-    Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor,
-};
+use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute, queue};
 
@@ -320,10 +318,7 @@ struct Runner {
 
 impl Runner {
     fn new(depth: ColorDepth) -> Self {
-        Self {
-            depth,
-            owned: None,
-        }
+        Self { depth, owned: None }
     }
 
     fn draw(&self, app: &App) -> io::Result<()> {
@@ -412,7 +407,7 @@ impl Runner {
             Effect::Quit => Vec::new(),
             Effect::FetchStatus(profile) => {
                 let outcome = match crate::client::status_result(&profile) {
-                    Ok(()) => StatusOutcome::Running,
+                    Ok(_) => StatusOutcome::Running,
                     Err(error) if error == crate::client::ControlFailure::NoOwner => {
                         StatusOutcome::NotRunning(error.message().to_owned())
                     }
@@ -423,7 +418,8 @@ impl Runner {
             }
             Effect::StopCore(profile) => {
                 let result = crate::client::stop_result(&profile)
-                    .map(|_| "Stop requested.".to_owned());
+                    .map(|_| "Stop requested.".to_owned())
+                    .map_err(|error| error.message().to_owned());
                 app.on_action_result(result, now);
                 Vec::new()
             }
@@ -549,7 +545,11 @@ mod tests {
         ] {
             assert_eq!(
                 resolve_color(Some(tone), ColorDepth::TrueColor),
-                PaintColor::Rgb(render::tone_rgb(tone).0, render::tone_rgb(tone).1, render::tone_rgb(tone).2)
+                PaintColor::Rgb(
+                    render::tone_rgb(tone).0,
+                    render::tone_rgb(tone).1,
+                    render::tone_rgb(tone).2
+                )
             );
             assert_eq!(
                 resolve_color(Some(tone), ColorDepth::Ansi256),
@@ -566,17 +566,32 @@ mod tests {
         }
         assert_eq!(
             resolve_color(Some(Tone::Brand), ColorDepth::TrueColor),
-            PaintColor::Rgb(style::PALETTE_BRAND.0, style::PALETTE_BRAND.1, style::PALETTE_BRAND.2)
+            PaintColor::Rgb(
+                style::PALETTE_BRAND.0,
+                style::PALETTE_BRAND.1,
+                style::PALETTE_BRAND.2
+            )
         );
         assert_eq!(
             resolve_color(Some(Tone::Error), ColorDepth::TrueColor),
-            PaintColor::Rgb(style::PALETTE_ERROR.0, style::PALETTE_ERROR.1, style::PALETTE_ERROR.2)
+            PaintColor::Rgb(
+                style::PALETTE_ERROR.0,
+                style::PALETTE_ERROR.1,
+                style::PALETTE_ERROR.2
+            )
         );
         assert_eq!(
             resolve_color(Some(Tone::Warn), ColorDepth::TrueColor),
-            PaintColor::Rgb(style::PALETTE_WARN.0, style::PALETTE_WARN.1, style::PALETTE_WARN.2)
+            PaintColor::Rgb(
+                style::PALETTE_WARN.0,
+                style::PALETTE_WARN.1,
+                style::PALETTE_WARN.2
+            )
         );
-        assert_eq!(resolve_color(None, ColorDepth::TrueColor), PaintColor::Default);
+        assert_eq!(
+            resolve_color(None, ColorDepth::TrueColor),
+            PaintColor::Default
+        );
     }
 
     #[test]
@@ -675,6 +690,6 @@ mod tests {
 
     #[test]
     fn text_module_is_reachable_for_live_helpers() {
-        assert_eq!(text::inline(" a\n b "), "a b");
+        assert_eq!(crate::tui::text::inline(" a\n b "), "a b");
     }
 }

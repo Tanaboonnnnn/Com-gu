@@ -32,9 +32,16 @@ struct TuiFlags {
 
 enum Invocation {
     Version,
-    Status { profile: OsString, json: bool },
-    Start { profile: OsString },
-    Stop { profile: OsString },
+    Status {
+        profile: OsString,
+        json: bool,
+    },
+    Start {
+        profile: OsString,
+    },
+    Stop {
+        profile: OsString,
+    },
     /// Bare `comgu` with no arguments: the interactive dashboard on an
     /// interactive colour terminal, today's usage otherwise.
     Default,
@@ -147,7 +154,10 @@ fn terminal_facts() -> TerminalFacts {
         stdout_tty: io::stdout().is_terminal(),
         no_color_env: env::var_os("NO_COLOR").is_some(),
         term_dumb: env::var_os("TERM")
-            .and_then(|term| term.to_str().map(|value| value.eq_ignore_ascii_case("dumb")))
+            .and_then(|term| {
+                term.to_str()
+                    .map(|value| value.eq_ignore_ascii_case("dumb"))
+            })
             .unwrap_or(false),
     }
 }
@@ -445,7 +455,10 @@ mod tests {
         ));
         // Plain commands still ignore `--no-tui` and `tui` is only the first
         // non-global positional.
-        assert!(matches!(parse(&["--no-tui", "version"]), Invocation::Version));
+        assert!(matches!(
+            parse(&["--no-tui", "version"]),
+            Invocation::Version
+        ));
         assert!(matches!(
             parse(&["--no-tui", "status", "--profile", "synthetic"]),
             Invocation::Status { profile, json: false } if profile == "synthetic"

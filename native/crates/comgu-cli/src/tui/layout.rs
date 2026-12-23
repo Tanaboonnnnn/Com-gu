@@ -107,8 +107,8 @@ pub fn layout(app: &App) -> Layout {
     match app.screen {
         Screen::Menu => {
             let available = bottom_start;
-            let full_banner = width >= BANNER_WORDMARK_WIDTH as u16
-                && available >= 8 + MENU_ITEM_COUNT as u16;
+            let full_banner =
+                width >= BANNER_WORDMARK_WIDTH as u16 && available >= 8 + MENU_ITEM_COUNT as u16;
             let pill_banner = !full_banner
                 && width >= BANNER_PILL_WIDTH as u16
                 && available >= 4 + MENU_ITEM_COUNT as u16;
@@ -136,9 +136,7 @@ pub fn layout(app: &App) -> Layout {
                 if row >= available {
                     break;
                 }
-                result
-                    .menu_items
-                    .push((index, Rect::row(0, row, width)));
+                result.menu_items.push((index, Rect::row(0, row, width)));
             }
         }
         Screen::Status
@@ -409,7 +407,15 @@ mod tests {
         app.open_help();
         let l = layout(&app);
         assert_eq!(l.back, Some(Rect::row(0, 0, 8)));
-        assert_eq!(l.content, Some(Rect { x: 0, y: 2, width: 80, height: 20 }));
+        assert_eq!(
+            l.content,
+            Some(Rect {
+                x: 0,
+                y: 2,
+                width: 80,
+                height: 20
+            })
+        );
         assert_eq!(hit_test(&app, 0, 0), Target::Back);
         assert_eq!(hit_test(&app, 7, 0), Target::Back);
         assert_eq!(hit_test(&app, 8, 0), Target::None);
@@ -430,13 +436,35 @@ mod tests {
         let l = layout(&app);
         let jl = l.jobs.as_ref().unwrap();
         assert!(matches!(jl.divider, Divider::Horizontal { .. }));
-        assert_eq!(jl.list_area, Rect { x: 0, y: 2, width: 80, height: 8 });
-        assert_eq!(jl.detail_area, Rect { x: 0, y: 11, width: 80, height: 11 });
-        assert_eq!(jl.list_total_lines, 6);
+        assert_eq!(
+            jl.list_area,
+            Rect {
+                x: 0,
+                y: 2,
+                width: 80,
+                height: 8
+            }
+        );
+        assert_eq!(
+            jl.detail_area,
+            Rect {
+                x: 0,
+                y: 11,
+                width: 80,
+                height: 11
+            }
+        );
+        assert_eq!(jl.list_total_lines, 5);
         assert_eq!(jl.list_visible_rows, 8);
-        assert_eq!(jl.visible_lines.len(), 6);
+        assert_eq!(jl.visible_lines.len(), 5);
         // Line 0 is the Running section header, lines 1.. are jobs.
-        assert_eq!(jl.visible_lines[0].0, ListLine::Section { title: "Running", count: 1 });
+        assert_eq!(
+            jl.visible_lines[0].0,
+            ListLine::Section {
+                title: "Running",
+                count: 1
+            }
+        );
         assert_eq!(jl.visible_lines[1].0, ListLine::Job(0));
         assert_eq!(jl.visible_lines[1].1, Rect::row(0, 3, 80));
         assert_eq!(hit_test(&app, 10, 2), Target::JobsList);
@@ -462,7 +490,14 @@ mod tests {
         let jl = l.jobs.as_ref().unwrap();
         assert!(matches!(jl.divider, Divider::Vertical { .. }));
         assert_eq!(jl.list_area.width, 54);
-        assert_eq!(jl.divider, Divider::Vertical { x: 55, y: 2, height: 26 });
+        assert_eq!(
+            jl.divider,
+            Divider::Vertical {
+                x: 55,
+                y: 2,
+                height: 26
+            }
+        );
         assert_eq!(jl.detail_area.x, 57);
         assert_eq!(jl.detail_area.width, 63);
         assert!(jl.list_inner_width >= 50);

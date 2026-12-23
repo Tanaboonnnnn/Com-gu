@@ -67,18 +67,17 @@ pub fn stop_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
 pub fn activity_list_result(profile: &Path) -> Result<ActivityListData, String> {
     let admitted = crate::profile::admit(profile)
         .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
-    let token = read_token(&admitted)
-        .map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
-    transport::request_activity_list(&admitted, token.as_str())
-        .map_err(activity_failure_message)
+    let token =
+        read_token(&admitted).map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_activity_list(&admitted, token.as_str()).map_err(activity_failure_message)
 }
 
 /// Bounded read-only `activity.detail` request for the dashboard.
 pub fn activity_detail_result(profile: &Path, id: &str) -> Result<ActivityJobDetail, String> {
     let admitted = crate::profile::admit(profile)
         .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
-    let token = read_token(&admitted)
-        .map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    let token =
+        read_token(&admitted).map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
     transport::request_activity_detail(&admitted, token.as_str(), id)
         .map_err(activity_failure_message)
 }

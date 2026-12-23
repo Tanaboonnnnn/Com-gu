@@ -6,23 +6,21 @@
 
 use super::app::App;
 use super::layout::{
-    layout, BannerKind, Divider, Layout, BACK_CHIP, BACK_CHIP_WIDTH, MENU_ITEM_COUNT, MIN_HEIGHT,
-    MIN_WIDTH,
+    BACK_CHIP, BACK_CHIP_WIDTH, BannerKind, Divider, Layout, MENU_ITEM_COUNT, MIN_HEIGHT,
+    MIN_WIDTH, layout,
 };
 use super::model::{
     DetailState, JobsFocus, JobsPhase, ListLine, MenuItem, MessageKind, Screen, StatusState,
     Viewport,
 };
 use super::text::{
-    self, DetailKind, InfoKind, InfoLine, BANNER_PILL_AFTER_DOT, BANNER_PILL_BEFORE_DOT,
-    BANNER_PILL_BOTTOM, BANNER_PILL_DOT, BANNER_PILL_TOP, BANNER_PILL_WIDTH, BANNER_WORDMARK,
-    BANNER_WORDMARK_WIDTH,
+    self, BANNER_PILL_AFTER_DOT, BANNER_PILL_BEFORE_DOT, BANNER_PILL_BOTTOM, BANNER_PILL_DOT,
+    BANNER_PILL_TOP, BANNER_PILL_WIDTH, BANNER_WORDMARK, BANNER_WORDMARK_WIDTH, DetailKind,
+    InfoKind, InfoLine,
 };
 
 /// Palette shared with COMG-34's terminal presentation.
-pub use crate::style::{
-    PALETTE_BRAND, PALETTE_DIM, PALETTE_ERROR, PALETTE_TITLE, PALETTE_WARN,
-};
+pub use crate::style::{PALETTE_BRAND, PALETTE_DIM, PALETTE_ERROR, PALETTE_TITLE, PALETTE_WARN};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -86,7 +84,6 @@ impl Style {
         self.bold = true;
         self
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,10 +132,6 @@ impl Buffer {
 
     pub fn cell(&self, x: u16, y: u16) -> &Cell {
         &self.cells[y as usize * self.width as usize + x as usize]
-    }
-
-    fn cell_mut(&mut self, x: u16, y: u16) -> &mut Cell {
-        &mut self.cells[y as usize * self.width as usize + x as usize]
     }
 
     /// Write one line of text at (x, y), clipping at the right and bottom
@@ -233,7 +226,10 @@ fn draw_segments(
         return;
     }
     let max_width = max_width.min(buf.width() - x);
-    let total: usize = segments.iter().map(|part| text::text_width(&part.text)).sum();
+    let total: usize = segments
+        .iter()
+        .map(|part| text::text_width(&part.text))
+        .sum();
     let mut cursor = x;
     if total <= max_width as usize {
         for part in segments {
@@ -248,7 +244,10 @@ fn draw_segments(
         max_width as usize
     };
     let mut used = 0usize;
-    let mut last_style = segments.last().map(|part| part.style).unwrap_or(Style::PLAIN);
+    let mut last_style = segments
+        .last()
+        .map(|part| part.style)
+        .unwrap_or(Style::PLAIN);
     'outer: for part in segments {
         let mut piece = String::new();
         for ch in part.text.chars() {
@@ -337,14 +336,7 @@ fn render_too_small(buf: &mut Buffer, viewport: Viewport) {
             "Need at least {}x{} (current {}x{}). Resize to continue.",
             MIN_WIDTH, MIN_HEIGHT, viewport.width, viewport.height
         );
-        draw_segments(
-            buf,
-            1,
-            1,
-            max,
-            &[seg(detail, Style::tone(Tone::Dim))],
-            true,
-        );
+        draw_segments(buf, 1, 1, max, &[seg(detail, Style::tone(Tone::Dim))], true);
     }
 }
 
@@ -367,24 +359,14 @@ fn render_banner(buf: &mut Buffer, viewport: Viewport, kind: BannerKind) {
     let pill_x = ((width - BANNER_PILL_WIDTH) / 2) as u16;
     buf.put_str(pill_x, 0, BANNER_PILL_TOP, Style::tone(Tone::Dim));
     let dot_x = pill_x + text::text_width(BANNER_PILL_BEFORE_DOT) as u16;
-    buf.put_str(
-        pill_x,
-        1,
-        BANNER_PILL_BEFORE_DOT,
-        Style::tone(Tone::Dim),
-    );
+    buf.put_str(pill_x, 1, BANNER_PILL_BEFORE_DOT, Style::tone(Tone::Dim));
     buf.put_str(
         dot_x,
         1,
         &BANNER_PILL_DOT.to_string(),
         Style::tone(Tone::Accent),
     );
-    buf.put_str(
-        dot_x + 1,
-        1,
-        BANNER_PILL_AFTER_DOT,
-        Style::tone(Tone::Dim),
-    );
+    buf.put_str(dot_x + 1, 1, BANNER_PILL_AFTER_DOT, Style::tone(Tone::Dim));
     buf.put_str(pill_x, 2, BANNER_PILL_BOTTOM, Style::tone(Tone::Dim));
     if kind == BannerKind::Full {
         let word_x = ((width - BANNER_WORDMARK_WIDTH) / 2) as u16;
@@ -836,7 +818,10 @@ fn render_jobs(app: &App, screen: &Layout, buf: &mut Buffer) {
             list_width,
             &[
                 seg("! ", Style::tone(Tone::Warn).bold()),
-                seg("Profile not set — press p to set one.", Style::tone(Tone::Warn)),
+                seg(
+                    "Profile not set — press p to set one.",
+                    Style::tone(Tone::Warn),
+                ),
             ],
             true,
         );
@@ -853,16 +838,16 @@ fn render_jobs(app: &App, screen: &Layout, buf: &mut Buffer) {
                 );
             }
             JobsPhase::Error(message) => {
-                let mut y = list.y;
-                for wrapped in text::wrap_lines(
-                    &format!("✗ {message}"),
-                    list_width as usize,
-                ) {
+                for (offset, wrapped) in
+                    text::wrap_lines(&format!("✗ {message}"), list_width as usize)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let y = list.y + offset as u16;
                     if y >= list_bottom {
                         break;
                     }
                     buf.put_str(list_x, y, &wrapped, Style::tone(Tone::Error));
-                    y += 1;
                 }
             }
             JobsPhase::Loaded => {
@@ -985,16 +970,16 @@ fn render_jobs(app: &App, screen: &Layout, buf: &mut Buffer) {
             draw_segments(buf, detail_x, content_y, detail_width, &parts, true);
         }
         DetailState::Error { message } => {
-            let mut y = content_y;
-            for wrapped in text::wrap_lines(
-                &format!("✗ {message}"),
-                detail_width as usize,
-            ) {
+            for (offset, wrapped) in
+                text::wrap_lines(&format!("✗ {message}"), detail_width as usize)
+                    .into_iter()
+                    .enumerate()
+            {
+                let y = content_y + offset as u16;
                 if y >= detail_bottom {
                     break;
                 }
                 buf.put_str(detail_x, y, &wrapped, Style::tone(Tone::Error));
-                y += 1;
             }
         }
         DetailState::Loaded {
@@ -1095,10 +1080,7 @@ fn render_bottom(app: &App, screen: &Layout, buf: &mut Buffer) {
                 MessageKind::Error => ("✗ ", Style::tone(Tone::Error).bold()),
                 MessageKind::Info => ("• ", Style::tone(Tone::Brand).bold()),
             };
-            let parts = [
-                seg(icon, style),
-                seg(text::inline(&message.text), style),
-            ];
+            let parts = [seg(icon, style), seg(text::inline(&message.text), style)];
             draw_segments(buf, 2, rect.y, width.saturating_sub(4), &parts, true);
         }
     }
@@ -1110,10 +1092,7 @@ fn render_bottom(app: &App, screen: &Layout, buf: &mut Buffer) {
             Some(path) => {
                 let clean = text::inline_path(&path.to_string_lossy());
                 let room = width.saturating_sub(prefix_width + 2) as usize;
-                parts.push(seg(
-                    text::fit_tail(&clean, room),
-                    Style::tone(Tone::White),
-                ));
+                parts.push(seg(text::fit_tail(&clean, room), Style::tone(Tone::White)));
             }
             None => {
                 parts.push(seg("not set", Style::tone(Tone::Warn)));
@@ -1202,11 +1181,27 @@ fn render_editor(app: &App, buf: &mut Buffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::layout::{hit_test, Target};
+    use crate::tui::layout::{Target, hit_test};
     use crate::tui::model::{
-        JobDetail, JobList, JobSummary, KeyCode, KeyPress, Message, MouseAction, MouseInput,
+        JobDetail, JobList, JobSummary, KeyCode, KeyPress, MouseAction, MouseInput,
     };
     use std::path::PathBuf;
+
+    fn render_all(app: &mut App) -> String {
+        let mut pages = Vec::new();
+        let mut last = String::new();
+        for step in 0..50 {
+            app.info_scroll = step * 10;
+            let page = render(app).to_text();
+            if step > 0 && page == last {
+                break;
+            }
+            pages.push(page.clone());
+            last = page;
+        }
+        app.info_scroll = 0;
+        pages.join("\n")
+    }
 
     fn app_at(width: u16, height: u16) -> App {
         App::new(
@@ -1278,10 +1273,7 @@ mod tests {
                 Target::MenuItem(expected),
                 "row {row} for {item:?}"
             );
-            assert_eq!(
-                hit_test(&app, 79, row as u16),
-                Target::MenuItem(expected)
-            );
+            assert_eq!(hit_test(&app, 79, row as u16), Target::MenuItem(expected));
         }
         app.menu_selected = 1;
         let lines = render(&app).to_lines();
@@ -1304,7 +1296,14 @@ mod tests {
 
     #[test]
     fn profile_not_set_is_shown_as_a_warning() {
-        let app = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let app = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         let lines = render(&app).to_lines();
         let joined = lines.join("\n");
         assert!(joined.contains("Profile  not set"));
@@ -1350,7 +1349,14 @@ mod tests {
         assert!(joined.contains("✗ Core    unavailable"));
         assert!(joined.contains("ComGu control token refused."));
 
-        let unset = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let unset = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         let mut unset = unset;
         unset.open_status();
         let joined = render(&unset).to_text();
@@ -1367,7 +1373,7 @@ mod tests {
             truncated: false,
         };
         let _ = app.on_jobs_list_result(Ok(list), 0);
-        let _ = app.on_detail_result("job-3", Ok(detail("job-3")), 1);
+        app.on_detail_result("job-3", Ok(detail("job-3")), 1);
         app.open_jobs();
         let buffer = render(&app);
         let lines = buffer.to_lines();
@@ -1452,7 +1458,14 @@ mod tests {
         let joined = render(&app).to_text();
         assert!(joined.contains("✗ No ComGu Core owns this profile."));
 
-        let no_profile = App::new(None, Viewport { width: 80, height: 24 }, 0);
+        let no_profile = App::new(
+            None,
+            Viewport {
+                width: 80,
+                height: 24,
+            },
+            0,
+        );
         let mut no_profile = no_profile;
         no_profile.open_jobs();
         let joined = render(&no_profile).to_text();
@@ -1476,7 +1489,7 @@ mod tests {
             output: long_output,
             ..detail("job-9")
         };
-        let _ = app.on_detail_result("job-9", Ok(detail), 1);
+        app.on_detail_result("job-9", Ok(detail), 1);
         app.open_jobs();
         let lines = render(&app).to_lines();
         let job_row = lines
@@ -1528,7 +1541,11 @@ mod tests {
         app.set_message(MessageKind::Ok, "Stop requested.");
         assert!(render(&app).to_text().contains("✓ Stop requested."));
         app.set_message(MessageKind::Error, "No ComGu Core owns this profile.");
-        assert!(render(&app).to_text().contains("✗ No ComGu Core owns this profile."));
+        assert!(
+            render(&app)
+                .to_text()
+                .contains("✗ No ComGu Core owns this profile.")
+        );
         app.message = None;
         let lines = render(&app).to_lines();
         assert!(!lines.iter().any(|line| line.contains("Stop requested.")));
@@ -1549,7 +1566,10 @@ mod tests {
 
     #[test]
     fn buffer_handles_wide_combining_and_clipped_text() {
-        let mut buffer = Buffer::new(Viewport { width: 6, height: 2 });
+        let mut buffer = Buffer::new(Viewport {
+            width: 6,
+            height: 2,
+        });
         buffer.put_str(0, 0, "ab日本c", Style::PLAIN);
         let lines = buffer.to_lines();
         assert_eq!(lines[0], "ab日本");
@@ -1563,7 +1583,10 @@ mod tests {
 
     #[test]
     fn draw_segments_adds_ellipsis_when_clipped() {
-        let mut buffer = Buffer::new(Viewport { width: 6, height: 1 });
+        let mut buffer = Buffer::new(Viewport {
+            width: 6,
+            height: 1,
+        });
         let parts = [
             seg("abc", Style::tone(Tone::White)),
             seg("defgh", Style::tone(Tone::Dim)),
@@ -1578,7 +1601,8 @@ mod tests {
         app.open_tools();
         let buffer = render(&app);
         let lines = buffer.to_lines();
-        let joined = lines.join("\n");
+        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
+        let joined = render_all(&mut app);
         assert!(joined.contains("[← Back]"));
         assert!(joined.contains("ComGu-CLI · Tools"));
         assert!(joined.contains("not reported by Core yet"));
@@ -1595,7 +1619,6 @@ mod tests {
             assert!(joined.contains(tool), "missing tool {tool}");
         }
         assert!(joined.contains("chat-on-steroids-gemini"));
-        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
         app.info_scroll = 10_000;
         let scrolled = render(&app).to_text();
         assert!(scrolled.contains("serverInfo.name chat-on-steroids-gemini"));
@@ -1609,7 +1632,8 @@ mod tests {
         app.on_status_result(crate::tui::model::StatusOutcome::Running, 0);
         let buffer = render(&app);
         let lines = buffer.to_lines();
-        let joined = lines.join("\n");
+        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
+        let joined = render_all(&mut app);
         assert!(joined.contains("ComGu-CLI · Channels"));
         assert!(joined.contains("Core running · Lease held · Storage not_opened"));
         for channel in [
@@ -1623,7 +1647,6 @@ mod tests {
             assert!(joined.contains(channel), "missing {channel}");
         }
         assert!(joined.matches("not reported by Core yet").count() >= 6);
-        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
 
         app.on_status_result(
             crate::tui::model::StatusOutcome::NotRunning(
@@ -1644,14 +1667,14 @@ mod tests {
         app.on_status_result(crate::tui::model::StatusOutcome::Running, 0);
         let buffer = render(&app);
         let lines = buffer.to_lines();
-        let joined = lines.join("\n");
+        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
+        let joined = render_all(&mut app);
         assert!(joined.contains("ComGu-CLI · Profile and settings"));
         assert!(joined.contains("/synthetic/comgu5"));
         assert!(joined.contains("Admitted: the Core answered the authenticated status request."));
         assert!(joined.contains("not reported by Core yet"));
         assert!(joined.contains("status · shutdown · activity.list · activity.detail"));
         assert!(joined.contains("--json"));
-        assert!(lines.iter().all(|line| text::text_width(line) <= 80));
 
         app.info_scroll = 10_000;
         let last = render(&app).to_text();

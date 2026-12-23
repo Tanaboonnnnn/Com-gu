@@ -283,9 +283,16 @@ pub enum JobsPhase {
 pub enum DetailState {
     #[default]
     None,
-    Loading { id: String },
-    Loaded { id: String, detail: JobDetail },
-    Error { message: String },
+    Loading {
+        id: String,
+    },
+    Loaded {
+        id: String,
+        detail: JobDetail,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,10 +405,12 @@ mod tests {
 
     #[test]
     fn list_lines_put_running_before_history_in_feed_order() {
-        let mut jobs = JobsState::default();
-        jobs.running = vec![summary("job-3", "running"), summary("job-2", "queued")];
-        jobs.history = vec![summary("job-4", "succeeded"), summary("job-1", "failed")];
-        jobs.truncated = true;
+        let jobs = JobsState {
+            running: vec![summary("job-3", "running"), summary("job-2", "queued")],
+            history: vec![summary("job-4", "succeeded"), summary("job-1", "failed")],
+            truncated: true,
+            ..JobsState::default()
+        };
         assert_eq!(
             jobs.list_lines(),
             vec![

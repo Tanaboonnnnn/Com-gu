@@ -36,15 +36,26 @@ and never discover, create or fall back to a default or legacy v4 location.
 - `--no-color` is a global flag consumed anywhere in argv like `--json`. It
   forces the byte-stable plain output even on a terminal and does not change
   the command, exit code or `--json` bytes.
-- Like v4, the parser consumes `--json`, `--no-color` and `--profile VALUE`
-  anywhere in argv, ignores other arguments after the first positional command,
-  and does not treat `--` as an end-of-options marker. Missing, empty, or
-  `--`-prefixed profile values produce `Usage: --profile <path>` (prefixed
-  with a red `✗` on a terminal) plus LF on stderr, exit 1, and no command
-  output. Runtime commands without `--profile` fail the same way. Help,
-  no-argument behavior and unknown commands are unavailable: the plain usage
-  line on stderr off a terminal, the styled ComGu-CLI help on a terminal, exit
-  2, and no argument echo.
+- `tui [--profile <path>] [--no-color]`: the explicit interactive terminal
+  dashboard (see Interactive dashboard below). It requires stdin and stdout to
+  be terminals (otherwise a plain `comgu tui requires an interactive terminal.`
+  error on stderr, exit 2) and refuses `--json` and `--no-tui` with the usage
+  screen, exit 2. `--no-color`, `NO_COLOR` or `TERM=dumb` keep the dashboard
+  interactive but render it with attributes and symbols only.
+- Bare `comgu` with no arguments opens the same dashboard when stdin and stdout
+  are terminals and neither `--no-color`, `NO_COLOR` nor `TERM=dumb` is in
+  effect; otherwise it prints the usage screen and exits 2, exactly as before.
+  Any other flag-only form (`--no-tui`, `--no-color`, `--json`, `--profile
+  <path>` without a subcommand) keeps the unavailable/usage behavior.
+- Like v4, the parser consumes `--json`, `--no-color`, `--no-tui` and
+  `--profile VALUE` anywhere in argv, ignores other arguments after the first
+  positional command, and does not treat `--` as an end-of-options marker.
+  Missing, empty, or `--`-prefixed profile values produce `Usage: --profile
+  <path>` (prefixed with a red `✗` on a terminal) plus LF on stderr, exit 1,
+  and no command output. Runtime commands without `--profile` fail the same
+  way. Help, unknown commands and the remaining no-command forms are
+  unavailable: the plain usage line on stderr off a terminal, the styled
+  ComGu-CLI help on a terminal, exit 2, and no argument echo.
 
 ## Presentation (ComGu-CLI)
 
@@ -112,12 +123,84 @@ explicitly so unit tests cover plain, 16-colour, 256-colour and 24-bit paths
 without a real terminal; integration tests assert piped stdout/stderr bytes
 and `--no-color` parsing.
 
+## Interactive dashboard (`comgu` / `comgu tui`)
+
+The dashboard is the terminal front end of the same CLI: it adds no feature
+that is unreachable from the plain commands and it adds no local-control wire
+methods. It is built on `crossterm` (raw mode, alternate screen, mouse
+capture, bracketed paste, cursor hiding) and uses the same palette and colour
+depth decision as Presentation above.
+
+Screens, all reachable from the main menu (keyboard or mouse):
+
+- **Core / Status**: live Core reading from `status` (auto-refreshed every
+  second), with Start Core and Stop Core actions. Start Core re-executes this
+  same binary as `comgu start --profile <path>` (the ordinary owner start path,
+  fail-closed exit 78 on Windows, whose stderr is shown in the message row);
+  Stop Core sends the same `shutdown` request as `comgu stop`. Quitting or
+  changing profile stops only the Core child started by this dashboard.
+- **Jobs**: running and history lists from `activity.list`, a detail pane fed
+  by `activity.detail` for the selected job (list auto-refreshed every 2.5
+  seconds; detail loaded on selection). Two-column layout on wide terminals,
+  stacked list-over-detail otherwise.
+- **Tools**: the Core tool surface (`read`, `view_image`, `find`,
+  `apply_patch`, `exec_command`, `write_stdin`), Desktop (`observe`,
+  `computer`) and the combined Gemini surface, marked "not reported by Core
+  yet" for exposure and liveness because the local-control wire does not carry
+  them.
+- **Channels**: ChatGPT (Core and Desktop), Dotmai, Gemini combined gateway,
+  OpenAI tunnel (OAI), Tailscale and zrok2, each marked "not reported by Core
+  yet", plus the live Core reading where one exists.
+- **Profile**: current profile path, plain command equivalents (`version`,
+  `status --profile <path>`, `start --profile <path>`, `stop --profile <path>`)
+  and flags, admission from the last status reading, and the wire methods the
+  CLI uses today (`status`, `shutdown`, `activity.list`, `activity.detail`).
+  `p` opens an editor to set, change or clear the profile path (Enter saves,
+  Esc cancels, Ctrl+U clears, paste supported); it is passed verbatim to the
+  existing profile admission, never resolved or invented by the dashboard.
+- **Version**: the plain version line.
+- **Help**: the same usage/help content as the plain CLI plus dashboard keys.
+- **Quit**: exit the dashboard (terminal restored first).
+
+Keys: `q` quits (outside the editor); `Esc` goes back, `Ctrl+C` quits from
+anywhere; `p` edits the profile; `?` toggles Help; on the menu Up/Down or
+`j`/`k` move (wrapping, Home/End) and Enter/Space activate; on Status `r`
+refreshes; on Jobs `r` refreshes, Tab/BackTab switch list/detail focus,
+arrows/`j`/`k`/PgUp/PgDn/Home/End move or scroll, Enter/Space/Right/`l` focus
+detail and Left/`h`/Tab return; on Tools/Channels/Profile/Help Up/Down or
+`j`/`k` scroll, PgUp/PgDn page, Home/End jump. Mouse: left-click a menu item,
+the Back link, the profile field or a job row; right-click returns to the
+menu (cancels the editor); the wheel scrolls the info panels, the job list or
+the job detail under the pointer.
+
+Safety and terminal handling:
+
+- Every Core-reported string is sanitized before rendering (control characters
+  stripped, width-aware truncation and wrapping), so wire data cannot inject
+  terminal escapes or break the layout; no Core or connection state is
+  invented — unavailable capabilities read "not reported by Core yet".
+- Raw mode, alternate screen, mouse capture, bracketed paste and cursor state
+  are owned by an RAII guard that restores them on return and on drop; a panic
+  hook also restores the terminal before forwarding to the previous hook.
+- Terminal events run on a 200 ms poll tick; state changes are pure and
+  unit-tested, input/effects live separately from rendering.
+
+`src/tui/model.rs`, `app.rs`, `layout.rs`, `render.rs` and `text.rs` hold the
+pure state machine, geometry/hit-testing, buffer renderer and text utilities;
+`tui/live.rs` is the only module that touches the terminal, clock, sockets or
+child process. Verification: unit tests cover navigation, editor, mouse hit
+targets, scrolling, refresh scheduling, sanitization, layout and rendering at
+sizes from the 40×15 minimum upwards, and `tests/tui_cli.rs` asserts the
+non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
+`--no-tui` refusal, unchanged plain commands).
+
 ## Exit codes
 
 - `0`: success.
 - `1`: malformed or missing profile option, refused profile/token, no owner,
   refused or failed control exchange.
-- `2`: unavailable command (help, unknown, no command).
+- `2`: unavailable command (help, unknown, no command), `comgu tui` off a
+  terminal, or `comgu tui` with `--json`/`--no-tui`.
 - `78`: owner start refused (location, lease, existing state, token, socket).
 
 ## Security posture
@@ -169,6 +252,11 @@ fail-closed `start`.
 - A real TTY/console integration run of the styled output on Windows and
   Linux (styled rendering is covered by pure render tests for every colour
   depth; piped integration tests cover the byte-stable plain contract).
+- A live interactive dashboard session on a real terminal (raw mode, mouse
+  capture, alternate screen switching, resize, Start Core child lifecycle).
+  State transitions, mouse hit-testing, sanitization and rendering are covered
+  by pure tests, and the non-TTY entry/flag contract by integration tests; no
+  PTY/ConPTY harness exists in this environment.
 - Windows path-based owner `start` (unsupported by design; the Windows Core
   entry is the Home/Core activation flow) and Windows ACL ownership proof for
   the CLI profile admission.
