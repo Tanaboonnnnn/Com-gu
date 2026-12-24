@@ -2,7 +2,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use comgu_confinement::ConfinementPolicy;
+use comgu_confinement::{ConfinementError, ConfinementPolicy};
 use comgu_exec::{ExecConfig, ExecManager};
 use comgu_files::ApprovedRoots;
 use serde_json::json;
@@ -213,8 +213,33 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
     roots.add_root("project", &root).unwrap();
     let fixture = fixture_in(&root);
     let confined = manager(Arc::clone(&roots), ExecConfig::default());
-
     let inside_file = root.join("inside.txt");
+    let escape_file = outside.join("escape.txt");
+    let policy =
+        ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &fixture).unwrap();
+    let enforced = match comgu_confinement::PreparedConfinement::prepare(&policy) {
+        Ok(_) => true,
+        Err(ConfinementError::UnsupportedKernel) | Err(ConfinementError::UnsupportedPlatform) => {
+            false
+        }
+        Err(probe_error) => {
+            let error = confined
+                .exec_command(&json!({
+                    "cmd": command(&fixture, &format!("write \"{}\" ok", inside_file.display())),
+                    "workdir": "/project",
+                }))
+                .expect_err("other confinement prepare errors must fail closed");
+            assert!(
+                error.contains("the confinement policy could not be enforced"),
+                "probe error {probe_error:?}: {error}"
+            );
+            assert!(!inside_file.exists());
+            assert!(!escape_file.exists());
+            confined.shutdown();
+            return;
+        }
+    };
+
     let inside_response = confined
         .exec_command(&json!({
             "cmd": command(&fixture, &format!("write \"{}\" ok", inside_file.display())),
@@ -228,26 +253,12 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
     );
     assert_eq!(fs::read_to_string(&inside_file).unwrap(), "ok");
 
-    let escape_file = outside.join("escape.txt");
     let response = confined
         .exec_command(&json!({
             "cmd": command(&fixture, &format!("write \"{}\" no", escape_file.display())),
             "workdir": "/project",
         }))
         .unwrap();
-
-    #[cfg(target_os = "macos")]
-    let enforced = false;
-    #[cfg(any(target_os = "linux", windows))]
-    let enforced = {
-        let policy =
-            ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &fixture).unwrap();
-        !matches!(
-            comgu_confinement::PreparedConfinement::prepare(&policy),
-            Err(comgu_confinement::ConfinementError::UnsupportedKernel)
-                | Err(comgu_confinement::ConfinementError::UnsupportedPlatform)
-        )
-    };
 
     if enforced {
         assert_eq!(inside_response.structured["confinement"], "enforced");

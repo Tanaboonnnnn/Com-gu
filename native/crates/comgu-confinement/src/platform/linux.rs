@@ -242,6 +242,11 @@ impl PreparedConfinement {
 
 fn add_self_proc_rule(ruleset: &OwnedFd, handled: u64) -> Result<(), ConfinementError> {
     let path = b"/proc/self\0";
+    // SAFETY: `path` is a static NUL-terminated byte string, so
+    // `path.as_ptr()` is a valid C string pointer for the duration of the call;
+    // `O_PATH | O_CLOEXEC` are valid flags for `open`. On success the returned
+    // file descriptor is owned by this function and closed exactly once below;
+    // on failure (`fd < 0`) no descriptor is owned and the rule is skipped.
     let fd = unsafe {
         libc::open(
             path.as_ptr() as *const libc::c_char,
@@ -255,6 +260,15 @@ fn add_self_proc_rule(ruleset: &OwnedFd, handled: u64) -> Result<(), Confinement
         allowed_access: LANDLOCK_READ_DIR_ACCESS & handled,
         parent_fd: fd,
     };
+    // SAFETY: `ruleset` is a live Landlock ruleset file descriptor owned by
+    // `PreparedConfinement`; `LANDLOCK_RULE_PATH_BENEATH` is the rule type
+    // expected by `landlock_add_rule`; `attr` is a `#[repr(C, packed)]`
+    // `LandlockPathBeneathAttr` matching the kernel ABI, with `parent_fd` set
+    // to the open `/proc/self` directory descriptor and `allowed_access` a
+    // subset of the handled access mask (`LANDLOCK_READ_DIR_ACCESS & handled`).
+    // The pointer arguments are valid for the duration of the syscall; the
+    // syscall does not retain them. The return value is checked and the
+    // descriptor is closed below.
     let rc = unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,
@@ -264,6 +278,9 @@ fn add_self_proc_rule(ruleset: &OwnedFd, handled: u64) -> Result<(), Confinement
             0 as libc::c_long,
         )
     };
+    // SAFETY: `fd` is the non-negative descriptor returned by `libc::open`
+    // above and has not been closed yet; closing it exactly once here is
+    // required to avoid a descriptor leak and no further use occurs.
     unsafe {
         libc::close(fd);
     }

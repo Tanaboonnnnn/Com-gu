@@ -18,7 +18,13 @@
 //!   Everyone in the restricting list lets the child open objects whose DACL
 //!   grants Everyone (for example CLR shared objects); the logon SID keeps
 //!   per-session objects accessible without adding the user SID, which would
-//!   defeat write-root confinement.
+//!   defeat write-root confinement. Tradeoff: an object outside the approved
+//!   roots whose DACL grants Everyone write (for example a legacy
+//!   `Everyone: Full Control` directory) is writable by the confined child.
+//!   This is accepted because Windows read-root and network confinement are
+//!   not enforced in this slice; the approved write roots are the enforced
+//!   boundary, and removing Everyone from the restricting list breaks
+//!   PowerShell/.NET startup (`0xC0000142` / `0x80070005`).
 //! - Process count, job/process memory, UI restrictions and kill-on-close are
 //!   enforced by the Job Object.
 //!
@@ -281,6 +287,15 @@ fn capability_sid() -> Result<OwnedSid, ConfinementError> {
 
 fn everyone_sid() -> Result<OwnedSid, ConfinementError> {
     let mut sid: PSID = null_mut();
+    // SAFETY: `AllocateAndInitializeSid` requires a valid pointer to a
+    // `SID_IDENTIFIER_AUTHORITY`, a sub-authority count in `0..=8`, and a valid
+    // out-pointer for one `PSID`. `&SECURITY_WORLD_SID_AUTHORITY` is a static
+    // constant of the expected type, the count is 1 (the remaining
+    // sub-authority arguments are ignored by the API for that count), and
+    // `&mut sid` is a valid, aligned out-pointer. On success the API allocates
+    // a SID owned by the caller; it is wrapped in `OwnedSid`, whose `Drop`
+    // calls `FreeSid` exactly once, and the null check below rejects the
+    // failure case before ownership is taken.
     let ok = unsafe {
         AllocateAndInitializeSid(
             &SECURITY_WORLD_SID_AUTHORITY,
@@ -307,6 +322,12 @@ fn create_restricted_token(
     everyone: PSID,
 ) -> Result<(OwnedHandle, Option<Vec<u32>>), ConfinementError> {
     let mut primary: HANDLE = null_mut();
+    // SAFETY: `GetCurrentProcess()` returns the pseudo-handle for the calling
+    // process, which `OpenProcessToken` accepts without ownership; the desired
+    // access mask is a valid combination for a process token, and `&mut
+    // primary` is a valid out-pointer for one `HANDLE`. On success the API
+    // returns an owned token handle, immediately wrapped in `OwnedHandle`
+    // (which closes it on drop) and checked for null/`INVALID_HANDLE_VALUE`.
     let ok = unsafe {
         OpenProcessToken(
             GetCurrentProcess(),
@@ -336,6 +357,17 @@ fn create_restricted_token(
         });
     }
     let mut restricted: HANDLE = null_mut();
+    // SAFETY: `primary.raw()` is a live token handle owned by `primary` with
+    // `TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY |
+    // TOKEN_ADJUST_DEFAULT` access (requested above). `restricting` is a live
+    // `Vec<SID_AND_ATTRIBUTES>` whose `Sid` pointers are valid for the
+    // duration of the call: `sid` and `everyone` are live `OwnedSid`
+    // allocations, and `logon_sid` (when present) is a live `Vec<u32>` holding
+    // the copied SID. The count is `restricting.len()` and the pointer is
+    // `restricting.as_ptr()`; the two optional SID arrays are passed as null
+    // with count 0, which the API accepts. `&mut restricted` is a valid
+    // out-pointer for one `HANDLE`; on success the returned handle is wrapped
+    // in `OwnedHandle` and checked.
     let ok = unsafe {
         CreateRestrictedToken(
             primary.raw(),
@@ -358,13 +390,25 @@ fn create_restricted_token(
 
 fn token_logon_sid(token: HANDLE) -> Result<Option<Vec<u32>>, ConfinementError> {
     let mut needed: u32 = 0;
+    // SAFETY: `token` is a live token handle with `TOKEN_QUERY` access (opened
+    // in `create_restricted_token`). Passing a null buffer with length 0 is the
+    // documented size-query form; `&mut needed` is a valid out-pointer for the
+    // required byte count. The return value is intentionally ignored because
+    // only `needed` is used, and a zero `needed` is handled below.
     unsafe {
         GetTokenInformation(token, TokenGroups, null_mut(), 0, &mut needed);
     }
     if needed == 0 {
         return Ok(None);
     }
-    let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `token` is a live token handle with `TOKEN_QUERY` access.
+    // `buffer` is a `Vec<u64>` of `needed.div_ceil(8)` elements, so its
+    // allocation is 8-byte aligned and at least `needed` bytes long; the API
+    // writes at most `needed` bytes into it. `needed` is the size returned by
+    // the preceding query and is passed as the buffer length; `&mut needed` is
+    // a valid out-pointer. The call is checked for success before the buffer is
+    // read.
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -377,16 +421,44 @@ fn token_logon_sid(token: HANDLE) -> Result<Option<Vec<u32>>, ConfinementError> 
     if ok == 0 {
         return Ok(None);
     }
+    // SAFETY: `buffer` is 8-byte aligned and at least `needed` bytes long, and
+    // `GetTokenInformation` succeeded above, so the first
+    // `size_of::<TOKEN_GROUPS>()` bytes are an initialized `TOKEN_GROUPS`
+    // written by the API. `TOKEN_GROUPS` contains pointers and requires 8-byte
+    // alignment on 64-bit Windows (4 on 32-bit), which `Vec<u64>` satisfies.
+    // The reference borrows `buffer` immutably and is not held beyond the loop;
+    // `buffer` is not mutated or moved while `groups` is alive.
     let groups = unsafe { &*(buffer.as_ptr() as *const TOKEN_GROUPS) };
+    // SAFETY: `groups.Groups` points to the inline first `SID_AND_ATTRIBUTES`
+    // element inside the `TOKEN_GROUPS` buffer written by
+    // `GetTokenInformation`; the API guarantees `GroupCount` contiguous
+    // `SID_AND_ATTRIBUTES` entries starting there, all initialized and within
+    // the `needed`-byte buffer. The pointer is non-null and aligned for
+    // `SID_AND_ATTRIBUTES` (it is a field of the aligned `TOKEN_GROUPS`), the
+    // length is `GroupCount as usize` (a `u32`, so `len * size_of::<T>()`
+    // cannot exceed `isize::MAX`), and the slice borrows `buffer` immutably for
+    // the duration of the loop with no intervening mutation.
     let entries =
         unsafe { std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize) };
     for entry in entries {
         if entry.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID && !entry.Sid.is_null() {
+            // SAFETY: `entry.Sid` is a non-null `PSID` from the initialized
+            // `TOKEN_GROUPS` buffer (checked above); `GetLengthSid` only reads
+            // the SID header and requires a valid SID pointer, which the API
+            // guarantees for entries returned by `GetTokenInformation`.
             let length = unsafe { GetLengthSid(entry.Sid) };
             if length == 0 {
                 continue;
             }
             let mut copy = vec![0u32; (length as usize).div_ceil(4)];
+            // SAFETY: `entry.Sid` is a valid SID pointer from the token groups
+            // buffer and `length` is its byte length returned by `GetLengthSid`
+            // (non-zero). `copy` is a `Vec<u32>` of `length.div_ceil(4)`
+            // elements, so its allocation is 4-byte aligned (the alignment of
+            // a Windows SID) and at least `length` bytes long; `CopySid` writes
+            // exactly `length` bytes into it. The destination pointer is valid
+            // for writes of `length` bytes and does not alias `entry.Sid`
+            // (separate allocation).
             let copied = unsafe { CopySid(length, copy.as_mut_ptr() as PSID, entry.Sid) };
             if copied != 0 {
                 return Ok(Some(copy));
@@ -402,13 +474,23 @@ fn set_default_dacl(
     logon_sid: Option<&[u32]>,
 ) -> Result<(), ConfinementError> {
     let mut needed: u32 = 0;
+    // SAFETY: `token` is a live token handle with `TOKEN_QUERY` access; a null
+    // buffer with length 0 is the documented size-query form, and `&mut needed`
+    // is a valid out-pointer. The return value is ignored; a zero `needed` is
+    // rejected below.
     unsafe {
         GetTokenInformation(token, TokenDefaultDacl, null_mut(), 0, &mut needed);
     }
     if needed == 0 {
         return Err(ConfinementError::TokenUnavailable);
     }
-    let mut buffer = vec![0u8; needed as usize];
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `token` is a live token handle with `TOKEN_QUERY` access.
+    // `buffer` is a `Vec<u64>` of `needed.div_ceil(8)` elements, so its
+    // allocation is 8-byte aligned and at least `needed` bytes long; the API
+    // writes at most `needed` bytes. `needed` is the size returned by the
+    // preceding query and is passed as the buffer length; `&mut needed` is a
+    // valid out-pointer. Success is checked before the buffer is read.
     let ok = unsafe {
         GetTokenInformation(
             token,
@@ -421,6 +503,14 @@ fn set_default_dacl(
     if ok == 0 {
         return Err(ConfinementError::TokenUnavailable);
     }
+    // SAFETY: `buffer` is 8-byte aligned and at least `needed` bytes long, and
+    // `GetTokenInformation` succeeded above, so the first
+    // `size_of::<TOKEN_DEFAULT_DACL>()` bytes are an initialized
+    // `TOKEN_DEFAULT_DACL` written by the API. `TOKEN_DEFAULT_DACL` contains a
+    // pointer and requires 8-byte alignment on 64-bit Windows (4 on 32-bit),
+    // which `Vec<u64>` satisfies. The reference borrows `buffer` immutably and
+    // is used only before `buffer` is dropped; `buffer` is not mutated or moved
+    // while `old` is alive.
     let old = unsafe { &*(buffer.as_ptr() as *const TOKEN_DEFAULT_DACL) };
     let mut entries = vec![explicit_access(sid, GENERIC_ALL, GRANT_ACCESS, 0)];
     if let Some(logon) = logon_sid {
@@ -432,6 +522,16 @@ fn set_default_dacl(
         ));
     }
     let mut new_acl: *mut ACL = null_mut();
+    // SAFETY: `entries` is a live `Vec<EXPLICIT_ACCESS_W>` of `entries.len()`
+    // initialized entries; `entries.as_ptr()` is valid for that count. Each
+    // `Trustee.ptstrName` is a valid SID pointer: `sid` is a live `OwnedSid`,
+    // and `logon` (when present) is a live `&[u32]` SID copy for the duration
+    // of the call. `old.DefaultDacl` is the DACL pointer from the
+    // `TOKEN_DEFAULT_DACL` buffer read above (valid for the duration of the
+    // call; the API accepts a null DACL as "no existing DACL" too).
+    // `&mut new_acl` is a valid out-pointer for one `*mut ACL`; on success the
+    // API allocates the new ACL with `LocalAlloc`, which is freed exactly once
+    // below with `LocalFree` after `SetTokenInformation` copies it.
     let error = unsafe {
         SetEntriesInAclW(
             entries.len() as u32,
@@ -446,6 +546,12 @@ fn set_default_dacl(
     let new_default = TOKEN_DEFAULT_DACL {
         DefaultDacl: new_acl,
     };
+    // SAFETY: `token` is a live token handle with `TOKEN_ADJUST_DEFAULT`
+    // access (requested in `create_restricted_token`). `&new_default` is a
+    // valid, aligned `TOKEN_DEFAULT_DACL` whose `DefaultDacl` is the non-null
+    // ACL allocated by `SetEntriesInAclW` above; the size passed is
+    // `size_of::<TOKEN_DEFAULT_DACL>()`. The API copies the DACL into the token
+    // before returning, so freeing `new_acl` afterwards is sound.
     let ok = unsafe {
         SetTokenInformation(
             token,
@@ -454,6 +560,10 @@ fn set_default_dacl(
             size_of::<TOKEN_DEFAULT_DACL>() as u32,
         )
     };
+    // SAFETY: `new_acl` was allocated by `SetEntriesInAclW` (which uses
+    // `LocalAlloc`) and was checked non-null above; it has not been freed yet
+    // and is not used after this call. `LocalFree` accepts the `HLOCAL` cast of
+    // a `LocalAlloc` pointer.
     unsafe {
         LocalFree(new_acl as HLOCAL);
     }

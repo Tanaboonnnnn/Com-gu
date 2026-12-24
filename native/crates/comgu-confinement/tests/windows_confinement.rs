@@ -339,6 +339,44 @@ fn write_roots_are_enforced_and_reads_follow_the_caller_token() {
 }
 
 #[test]
+fn everyone_writable_directory_outside_roots_is_writable() {
+    let scratch = scratch("everyone");
+    let root = scratch.join("root");
+    let outside = scratch.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let status = std::process::Command::new("icacls")
+        .arg(&outside)
+        .arg("/grant")
+        .arg("*S-1-1-0:(OI)(CI)F")
+        .status()
+        .expect("run icacls");
+    assert!(
+        status.success(),
+        "grant Everyone full control on outside dir"
+    );
+    let policy = ConfinementPolicy::new()
+        .write_root(&root)
+        .unwrap()
+        .with_limits(limits(4, 256 * 1024 * 1024))
+        .unwrap();
+    let prepared = PreparedConfinement::prepare(&policy).expect("prepare confinement");
+    let outside_file = outside.join("everyone.txt");
+    assert_eq!(
+        spawn_confined(
+            &prepared,
+            &["write", outside_file.to_str().unwrap(), "ok"],
+            &root
+        ),
+        0,
+        "Everyone in the restricting list allows writing objects that grant Everyone write"
+    );
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "ok");
+    drop(prepared);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn process_limit_is_enforced_by_the_job_object() {
     let scratch = scratch("process");
     let root = scratch.join("root");
