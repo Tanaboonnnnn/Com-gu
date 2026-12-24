@@ -22,6 +22,7 @@
 
 mod connections;
 mod control;
+mod cua;
 mod gateway;
 mod log;
 mod providers;
@@ -36,6 +37,7 @@ pub use connections::{
 };
 pub use control::RuntimeDispatch;
 use control::RuntimeSettings;
+pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_capabilities};
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
     ApprovedRoot, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE,
