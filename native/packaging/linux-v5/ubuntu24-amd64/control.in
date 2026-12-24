@@ -9,5 +9,6 @@ Priority: optional
 Description: ComGu 5 native desktop and Core
  ComGu 5 is a clean, separate native installation with its own desktop
  application and per-profile Core owner. It does not import, replace or
- modify ComGu v4 or its data. The desktop requires an explicitly
- pre-admitted v5-only data/cache directory before it starts.
+ modify ComGu v4 or its data. On first launch the desktop uses its own
+ v5-only data directory ($XDG_DATA_HOME/comgu5 or ~/.local/share/comgu5)
+ and creates it privately when absent.

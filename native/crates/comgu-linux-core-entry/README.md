@@ -11,14 +11,21 @@ in-process Core runtime (`comgu-core-runtime`) for that profile.
 
 - Exactly one `--profile <path>` argument is accepted; any other argument
   shape exits `2` without touching the filesystem.
-- The profile is admitted with `comgu-linux-location::admit_profile`: an
-  explicit, absolute, canonical, effective-user-owned mode-0700 directory with
-  a literal `comgu5` component and no legacy `comgu` component. There is no
-  default, XDG or legacy fallback.
+- The profile is admitted with
+  `comgu-linux-location::admit_profile_or_create`: an explicit, absolute,
+  canonical, effective-user-owned mode-0700 directory with a literal `comgu5`
+  component and no legacy `comgu` component. A missing profile directory is
+  created privately (0700) for a valid v5-only path; an existing directory
+  must pass the same strict admission. There is no default, XDG or legacy
+  fallback.
 - The entry acquires the per-profile `ProfileLease` (single instance; a busy
-  or unsafe profile exits `78`) and requires the existing `native-state-v5`
-  directory under that lease (missing or unsafe state exits `78` without
-  creating anything).
+  or unsafe profile exits `78`). When `native-state-v5` is absent under that
+  lease, it bootstraps fresh v5 state for a new user: the `native-state-v5`
+  directory (0700) and, when absent, the default `settings.json` (0600:
+  version 1, no approved roots, all connections disabled, read-write). An
+  existing `native-state-v5` directory is admitted as before; unsafe or
+  malformed state (symlink, non-directory, wrong owner or wrong mode) exits
+  `78` without creating or replacing anything.
 - The entry loads and validates the bounded v5 `<profile>/settings.json`
   (approved roots, connection enablement flags and the read-only switch; a
   missing file is an unconfigured profile, an invalid file exits `78` before
@@ -37,7 +44,8 @@ in-process Core runtime (`comgu-core-runtime`) for that profile.
 - The entry binds `<profile>/control.sock` at mode `0600` (refusing any
   existing path and verifying socket type, effective-user ownership, mode and
   single link), announces
-  `COMGU5_CORE_READY profile=admitted state=existing lease=held` and serves
+  `COMGU5_CORE_READY profile=admitted state=existing lease=held` (or
+  `state=fresh` after a fresh bootstrap) and serves
   authenticated local control through `CoreRuntime::serve_control_unix`
   (`RuntimeDispatch`: `status`, `shutdown`, `activity.list`,
   `activity.detail`, and any later runtime methods; every other method is
@@ -57,7 +65,7 @@ in-process Core runtime (`comgu-core-runtime`) for that profile.
 | `0` | Authenticated shutdown stopped the control loop and the runtime shut down in order, releasing the lease. |
 | `1` | The control loop failed or shutdown did not complete in order. |
 | `2` | Invalid arguments. |
-| `78` | Refused: profile admission, lease, existing state, settings validation, runtime start or private socket binding failed. |
+| `78` | Refused: profile admission, lease, state bootstrap, settings validation, runtime start or private socket binding failed. |
 
 ## Behavior changes from the status-only entry
 
@@ -75,16 +83,21 @@ It now runs the real in-process runtime:
   `core.log` under the admitted profile, and starts the loopback MCP listener.
 - `shutdown` performs the runtime's bounded reverse-order shutdown instead of
   only releasing the status host.
-- The existing `native-state-v5` requirement, profile admission, socket
-  identity checks, announcements and exit codes are unchanged.
+- The `native-state-v5` requirement now bootstraps fresh state for a new user
+  (creating the profile directory when missing, the `native-state-v5`
+  directory and the default `settings.json`) instead of refusing with exit
+  `78`; unsafe or malformed existing state still refuses. Profile admission,
+  socket identity checks, announcements and exit codes are unchanged apart
+  from the `state=fresh` announcement on a fresh bootstrap.
 
 ## Verification
 
 - Hosted `v5_native_probe` runs `cargo test --workspace` on Linux x64, which
   executes the Linux-only entry tests in `src/main.rs` (argument parsing,
-  admission refusals, existing-state refusal, socket identity, token
-  creation/refusal, invalid-settings refusal, settings-root reporting, and an
-  end-to-end `run_profile` status/activity/shutdown round trip).
+  admission refusals, fresh-state bootstrap and missing-profile creation,
+  unsafe-state refusal, socket identity, token creation/refusal,
+  invalid-settings refusal, settings-root reporting, and an end-to-end
+  `run_profile` status/activity/shutdown round trip).
 - Cross-target `cargo check --locked --target x86_64-unknown-linux-gnu -p
   comgu-linux-core-entry --all-targets` and `cargo clippy --locked --target
   x86_64-unknown-linux-gnu -p comgu-linux-core-entry --all-targets -- -D

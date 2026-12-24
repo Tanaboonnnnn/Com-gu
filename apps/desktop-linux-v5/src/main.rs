@@ -14,7 +14,7 @@ use tauri::WebviewUrl;
 use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
 
 fn main() -> ExitCode {
-    let Ok(location) = comgu_linux_location::admit_from_env() else {
+    let Ok(location) = comgu_linux_location::admit_data_home() else {
         return ExitCode::from(78);
     };
     let profile = match activity::parse_profile_arg(std::env::args_os()) {
