@@ -3,6 +3,7 @@
 compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
 mod activity;
+mod core_host;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
@@ -28,10 +29,17 @@ fn main() -> ExitCode {
         },
         None => None,
     };
-    let display = status::observe();
+    let hosted = profile.is_none();
+    let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
+    let core_host = core_host::CoreHost::spawn(profile.clone());
+    let display = if hosted {
+        status::hosted()
+    } else {
+        status::observe()
+    };
     let data_directory = location.path().to_path_buf();
     let result = tauri::Builder::default()
-        .manage(activity::ActivityState::new(profile))
+        .manage(activity::ActivityState::new(Some(profile)))
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
@@ -54,6 +62,7 @@ fn main() -> ExitCode {
             Ok(())
         })
         .run(tauri::generate_context!());
+    core_host.shutdown();
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {

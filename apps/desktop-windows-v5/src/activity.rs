@@ -12,6 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::home_status_reply::{
     STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report,
@@ -29,12 +30,28 @@ const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 #[derive(Clone, Default)]
 pub struct ActivityState {
-    profile: Option<PathBuf>,
+    profile: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl ActivityState {
     pub fn new(profile: Option<PathBuf>) -> Self {
-        Self { profile }
+        Self {
+            profile: Arc::new(Mutex::new(profile)),
+        }
+    }
+
+    pub(crate) fn current_profile(&self) -> Option<PathBuf> {
+        self.profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_profile(&self, profile: Option<PathBuf>) {
+        *self
+            .profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = profile;
     }
 }
 
@@ -277,7 +294,7 @@ fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
     status_reply(profile, &status_frame(&token))
 }
 
-fn stop(profile: &Path) -> Result<(), String> {
+pub(crate) fn stop(profile: &Path) -> Result<(), String> {
     let token =
         windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
     match status_reply(profile, &stop_frame(&token)) {
@@ -359,8 +376,7 @@ pub async fn activity_list(
     state: tauri::State<'_, ActivityState>,
 ) -> Result<wire::ActivityListData, String> {
     let profile = state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "Core not connected.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || list(&profile))
         .await
@@ -373,8 +389,7 @@ pub async fn activity_detail(
     id: String,
 ) -> Result<wire::ActivityJobDetail, String> {
     let profile = state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "Core not connected.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || detail(&profile, &id))
         .await
@@ -383,7 +398,7 @@ pub async fn activity_detail(
 
 #[tauri::command]
 pub async fn core_status(state: tauri::State<'_, ActivityState>) -> Result<CoreStatus, String> {
-    let profile = state.profile.clone();
+    let profile = state.current_profile();
     tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
         .await
         .map_err(|_| "Core status request failed.".to_owned())
@@ -392,8 +407,7 @@ pub async fn core_status(state: tauri::State<'_, ActivityState>) -> Result<CoreS
 #[tauri::command]
 pub async fn core_stop(state: tauri::State<'_, ActivityState>) -> Result<(), String> {
     let profile = state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "No profile admitted.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || stop(&profile))
         .await
@@ -405,8 +419,7 @@ pub async fn tools_state(
     app_state: tauri::State<'_, ActivityState>,
 ) -> Result<state::ToolsStateData, String> {
     let profile = app_state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "Core not connected.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || tools_state_for(&profile))
         .await
@@ -418,8 +431,7 @@ pub async fn connections_state(
     app_state: tauri::State<'_, ActivityState>,
 ) -> Result<state::ConnectionsStateData, String> {
     let profile = app_state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "Core not connected.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || connections_state_for(&profile))
         .await
@@ -431,8 +443,7 @@ pub async fn settings_summary(
     app_state: tauri::State<'_, ActivityState>,
 ) -> Result<state::SettingsSummaryData, String> {
     let profile = app_state
-        .profile
-        .clone()
+        .current_profile()
         .ok_or_else(|| "Core not connected.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || settings_summary_for(&profile))
         .await

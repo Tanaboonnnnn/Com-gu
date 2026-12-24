@@ -14,6 +14,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusDisplay {
+    Hosted,
     NotConnected,
     SnapshotHeldStorageNotOpened,
     Unavailable,
@@ -22,11 +23,16 @@ pub enum StatusDisplay {
 impl StatusDisplay {
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Hosted => "ComGu 5",
             Self::NotConnected => "ComGu 5 | Core not connected",
             Self::SnapshotHeldStorageNotOpened => "ComGu 5 | Core observed; storage not opened",
             Self::Unavailable => "ComGu 5 | Core status unavailable",
         }
     }
+}
+
+pub fn hosted() -> StatusDisplay {
+    StatusDisplay::Hosted
 }
 
 pub fn observe() -> StatusDisplay {
@@ -128,6 +134,7 @@ mod tests {
 
     #[test]
     fn display_titles_are_fixed_and_never_report_readiness() {
+        assert_eq!(StatusDisplay::Hosted.title(), "ComGu 5");
         assert_eq!(
             StatusDisplay::NotConnected.title(),
             "ComGu 5 | Core not connected"

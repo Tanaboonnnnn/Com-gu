@@ -5,6 +5,7 @@
 compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
 mod activity;
+mod core_host;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
 #[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
@@ -34,8 +35,24 @@ fn main() -> std::process::ExitCode {
     let Ok(status) = home_bootstrap::initial_status() else {
         return ExitCode::FAILURE;
     };
+    let paired = status != home_bootstrap::StatusDisplay::NotConnected;
+    let hosted = profile.is_none() && !paired;
+    let profile = match profile {
+        Some(admitted) => Some(admitted),
+        None if hosted => comgu_windows_owner_fs::installed_profile_path()
+            .ok()
+            .and_then(|path| activity::admit_profile(&path).ok()),
+        None => None,
+    };
+    let state = activity::ActivityState::new(profile);
+    let core_host = if hosted {
+        Some(core_host::CoreHost::spawn(state.clone()))
+    } else {
+        None
+    };
+    let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
-        .manage(activity::ActivityState::new(profile))
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
@@ -57,7 +74,7 @@ fn main() -> std::process::ExitCode {
             }
 
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
-                .title(status.title())
+                .title(title)
                 .use_https_scheme(true)
                 // Do not override managed WebView2 settings.
                 .additional_browser_args("")
@@ -76,6 +93,9 @@ fn main() -> std::process::ExitCode {
         })
         .run(tauri::generate_context!());
 
+    if let Some(host) = core_host {
+        host.shutdown();
+    }
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {
