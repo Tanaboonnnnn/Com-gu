@@ -22,6 +22,12 @@ const ROLES = [
     guid: "{D1A6E376-2498-4977-99B0-D052B137ED9F}", marker: "V5DesktopMarker",
     value: "DesktopBinary",
   },
+  {
+    file: "comgu-cua-driver.exe", alias: "C5CUA.EXE", key: "V5CuaDriverExe", disk: 2,
+    cabinet: "ComGu5CuaDriver.cab", component: "V5CuaDriverComponent",
+    guid: "{E20518CA-2C00-4378-83D0-1F8FD4ABC27C}", marker: "V5CuaDriverMarker",
+    value: "CuaDriverBinary",
+  },
 ];
 const RESERVED_CODES = [
   UPGRADE_CODE, ...ROLES.map(role => role.guid),

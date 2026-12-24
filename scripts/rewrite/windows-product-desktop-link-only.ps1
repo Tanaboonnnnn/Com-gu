@@ -155,7 +155,7 @@ function Stage-ProductInputs {
 }
 
 function Assert-Amd64Pe {
-    param([System.IO.FileInfo]$File)
+    param([System.IO.FileInfo]$File, [int]$Subsystem = 2)
     if ($File.Length -lt 176 -or $File.Length -gt 128MB) {
         throw 'Product Desktop output is outside the bounded PE envelope.'
     }
@@ -184,8 +184,8 @@ function Assert-Amd64Pe {
                 throw 'Product Desktop output is not a bounded executable PE32+ header.'
             }
             $stream.Position = $offset + 24 + 68
-            if ($reader.ReadUInt16() -ne 2) {
-                throw 'Product Desktop is not a Windows GUI subsystem executable.'
+            if ($reader.ReadUInt16() -ne $Subsystem) {
+                throw 'Product Desktop output is not the expected Windows subsystem executable.'
             }
         } finally {
             $reader.Dispose()
@@ -298,12 +298,12 @@ $checkout = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'NOT_RUN: Product Desktop checkout differs.' }
 $inputFiles = [ordered]@{
     'apps/desktop-windows-v5/Cargo.toml' = @(1365, '51040c5ae8ad486b203830a500a4053aca5a4a80656d8cf2708c9c9b8e3d298b')
-    'apps/desktop-windows-v5/Cargo.lock' = @(99686, 'd3007f806c0085679b90a6dc7fc5f758396900c42c4dcf4272fa9156a1b65d66')
+    'apps/desktop-windows-v5/Cargo.lock' = @(99908, 'a901506ef1ec64734be820c14b666f9740f8f6730937cbe7d4536b07a8054cd4')
     'apps/desktop-windows-v5/build.rs' = @(1412, 'bbfe98b7079afa784e19ed217a5952fdab9046a4eafbf0753b4c92a99cb637d7')
     'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '7dea5fe4d65252ee416dc9b6fa35c0f78463247fb3cbcda83083c6a538687ffe')
     'apps/desktop-windows-v5/tauri.conf.json' = @(785, 'dd158ca311d1112341b25b1eabbd4e9ebdfa0d779d9be4947f50e9f02b75e680')
     'apps/desktop-windows-v5/src/main.rs' = @(3846, '9b821a7393b0f7ead9930617cca473f9fdc91ce70fbb3c10ee3afc48465a3a83')
-    'apps/desktop-windows-v5/src/core_host.rs' = @(14873, '427769184c134f73ab575bf1f73ab26f92dc42dbbbf5d6bc550b939aa80b0b84')
+    'apps/desktop-windows-v5/src/core_host.rs' = @(15125, 'a6f7c96a306e0e45da2695d55576edb15725c401b98a16e6cd714ded6beaf11a')
     'apps/desktop-windows-v5/assets/index.html' = @(13845, '1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08')
     'apps/desktop-windows-home/src/origin.rs' = @(4495, '0873c3c6d804b53beb7db4bbca7e50d841622a58d535f81864b974d9ec308ff4')
     'apps/desktop-windows-home/src/windows_cache.rs' = @(14324, '99e57150f2bb09186b9318fc6910cebbb4bcfe82d337bf6ef389ad028f7c6ed4')
@@ -314,10 +314,64 @@ $inputFiles = [ordered]@{
     'apps/desktop-windows-v5/src/activity.rs' = @(23162, '74a0709192571c905123c1644c369ce2a78117ff2bf4efab0b0fb0beb6eef680')
     'apps/desktop-windows-v5/assets/activity.js' = @(28165, 'dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e')
     'apps/desktop-windows-v5/assets/activity.css' = @(9031, 'c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578')
+    'native/crates/comgu-approved-read/Cargo.toml' = @(261, '814f5789131c2a03ef1f0201c5a30d5154fd855beeaa5d94ddffaa3c719ff5ce')
+    'native/crates/comgu-approved-read/src/lib.rs' = @(8465, '50dbfc865caf827696b165c9b351460fb20b3ffa723d8e3d737ad92b33cfc713')
+    'native/crates/comgu-bench/Cargo.toml' = @(531, '046ae1a7d80ae62e1f5672e89671d37f1f85fc957abd4a167e1e397111c3be78')
+    'native/crates/comgu-bench/src/main.rs' = @(34241, 'cbad121070793982eeff61757c41ecc41f40323704d4ee79b3a643db635a4f60')
+    'native/crates/comgu-cli/Cargo.toml' = @(702, 'f1bf431e93cd115ba9f79eb3e4fae608fcf6c89952b7b2865829ffe87d3dc934')
+    'native/crates/comgu-cli/src/main.rs' = @(18409, '854a698f3f45a571e3ffb70418b3e6f0c5009b5b05231c197485fc93ccf1a9a8')
+    'native/crates/comgu-core-runtime/src/cua.rs' = @(91785, '9b82239411fe9059b587564bb532af0a9f1569dfecfe4cfb3904114bc69d12c8')
+    'native/crates/comgu-core/Cargo.toml' = @(165, 'b3f39373ae60e1ccb80f05a7769446182c2392176779d511d3a46cbd843187e5')
+    'native/crates/comgu-core/src/lib.rs' = @(65, '02ed0de6f467d8dafdb3e7c3cc484de4d12c880bfe565dfc5bd939ff31e44d1b')
+    'native/crates/comgu-cua-adapter/Cargo.toml' = @(400, 'b2f184c0ef41f0cf4c65f01c396389ecf1ecc24e4c6ee022a183974d1dbc2e59')
+    'native/crates/comgu-cua-adapter/src/adapter.rs' = @(46343, '58c3a7e6f671890af6591919cbe31a5eb5f49745ab9b0ebb619ea1d0cd15046b')
+    'native/crates/comgu-cua-adapter/src/capability.rs' = @(9217, '4aa2753bf2d9b96ee21c4a1a4b96a219a33aa27739be8cf3899f3fb713864d3c')
+    'native/crates/comgu-cua-adapter/src/lib.rs' = @(1213, '60f7901242f514a423d05bba520cb30f3bba5385e4f1cbbb9f5806b7ed766413')
+    'native/crates/comgu-cua-adapter/src/protocol.rs' = @(6854, '3232539ee79acfafc4cc36e3ec121955bd06706ebc716c20b2c2d3bb340a2b74')
+    'native/crates/comgu-cua-driver/Cargo.toml' = @(2751, 'b5ea8837aa90152bdf4566eecd301364348a4f91a729f5e96dc240ba770e723a')
+    'native/crates/comgu-cua-driver/src/geometry.rs' = @(3317, '1eb3d533d4feb415e4acd5ba74e2339726a6c0e09f5ee5f6871a9370639a17fb')
+    'native/crates/comgu-cua-driver/src/lib.rs' = @(11827, '9cede49c999ab02a460f5dc1d06469e68573a0875462b1179fc7755aa34e3ffa')
+    'native/crates/comgu-cua-driver/src/linux_guard.rs' = @(28193, 'b360c1b647d3ce4e097a75bb9ace29547ec33892db3f25f34cf6fef1e175e5b3')
+    'native/crates/comgu-cua-driver/src/main.rs' = @(8067, '3004e0578b687a5342eab124c6cbb2ec84025143e8177211e5a75c86115f40b6')
+    'native/crates/comgu-cua-driver/src/ops.rs' = @(54864, '293f8e067dd9ee68100e0a272339fe7784e0d195864344a3795bb51c2d494073')
+    'native/crates/comgu-cua-driver/src/payload.rs' = @(59852, '72c73e137d19b1e219ac3bb6383716d36167af8f31f910634a7a70e66e835e81')
+    'native/crates/comgu-cua-driver/src/platform/linux.rs' = @(25910, '8ae0d8868601bd8ab98e5e557f5069cc639a06658cfcc1590cea7244da897c60')
+    'native/crates/comgu-cua-driver/src/platform/linux/atspi.rs' = @(26219, 'aac2bb659dc65e9d52acfadfb227eab755742ced2b32c0b1d22b883798479d5e')
+    'native/crates/comgu-cua-driver/src/platform/linux/lock.rs' = @(16131, 'b68761d95ad7dd4e6dbcf3d5ec7e4c2ba765eab4e1e2e469645de9576256924d')
+    'native/crates/comgu-cua-driver/src/platform/linux/portal.rs' = @(35181, 'b17f641991d52d416796230cc8df94e748d48ec84614fa174c9bac2cda7b968c')
+    'native/crates/comgu-cua-driver/src/platform/linux/x11.rs' = @(104077, '4995eb3c13ff3239fdb57b9c4b411013f58292a6caf4155afaccf4cbe4752045')
+    'native/crates/comgu-cua-driver/src/platform/macos.rs' = @(95698, '90c143dd97f3bb7e44b7b361b6391837e4b416944688ad1b11faf375e2599acb')
+    'native/crates/comgu-cua-driver/src/platform/mod.rs' = @(6945, '0dd69bb5d6f06d8121ed39a75c8621388ced338b4337ac016d235154b3a1f5e2')
+    'native/crates/comgu-cua-driver/src/platform/unsupported.rs' = @(1587, '3990f28a6115d4bcded6c0e53cf36a04f7044c57af0efbea11a0a2303eb1bc63')
+    'native/crates/comgu-cua-driver/src/platform/windows.rs' = @(88847, '3e7d13d4a71123ec9b4d9e497b89572d5f34946768e542561c3cb71fc767f1cd')
+    'native/crates/comgu-cua-driver/src/win_plan.rs' = @(10181, '04e7844805042726440fd307a0e6aaca7b0549421b9e76b98b5d0ff592c42b41')
+    'native/crates/comgu-cua-driver/src/x11_text_plan.rs' = @(9110, 'de95b9cfbefc7b39f5e7b794c447e7f5e09bddcf1c6e578752b0a3ebf8fc2230')
+    'native/crates/comgu-cua-lifecycle/Cargo.toml' = @(156, '06b635b0c8af1041f24179477971f2e4602ba3e985e80f00dedefded51d1524c')
+    'native/crates/comgu-cua-lifecycle/src/lib.rs' = @(19182, 'a554a93b1e3c21e70f914f98cf1cd1115ab14a4b8492f8c95abf3dfdd0b3accc')
+    'native/crates/comgu-e2e/Cargo.toml' = @(629, '11a008930e98087137b561aaafdc2b79ff78fe36908e73edfb82bdad628756e8')
+    'native/crates/comgu-e2e/src/bin/comgu-e2e-core.rs' = @(4043, '428ea6f9873d7783e9cc2ca8ee28868c5e46a5f088edb22621566a4b70414856')
+    'native/crates/comgu-gemini-receipts/Cargo.toml' = @(144, '1f395a4adf757288f31cfb75841818a8a43cad4f39f7ef028a1c35734e30216b')
+    'native/crates/comgu-gemini-receipts/src/lib.rs' = @(41911, '3f5757fd3f0a7067e95e976c2ed696c876c82828f6dac41f624f9cb605e17161')
+    'native/crates/comgu-install-identity/Cargo.toml' = @(384, 'b96a3b99cbccd5df4238d5c32100220a59f3dde2b391baa1724c565673d53fe0')
+    'native/crates/comgu-install-identity/src/lib.rs' = @(693, '00cdb90ad82dd9f167a491abbe353f213387a6fe3767869c0ae8140cad1e9431')
+    'native/crates/comgu-linux-core-entry/Cargo.toml' = @(467, '5fac7119732ed95a5929258a35efc44d0bae299f8cea5a17b4147676abe8bb6b')
+    'native/crates/comgu-linux-core-entry/src/main.rs' = @(19016, '5b04817e91cebfe6e120c1257354f16a2ef164699b0e9891dc557a21a9661c8d')
+    'native/crates/comgu-linux-location/Cargo.toml' = @(256, 'edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971')
+    'native/crates/comgu-linux-location/src/lib.rs' = @(8261, '86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d')
     'native/crates/comgu-local-control/src/activity.rs' = @(11627, 'baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8')
     'native/crates/comgu-local-control/src/state.rs' = @(23358, 'd60c52410a3d88897b1a62ce7feb1dfcbd31dd8ab02aaa8f5259095efdc8f566')
     'native/crates/comgu-local-control/src/windows_client.rs' = @(7914, 'e2b4ed1ee648e5fee7e82e1fb2a5ab46f56d6619ec6d0066258e7b0387928ca8')
     'native/crates/comgu-local-control/src/status_client/reply.rs' = @(7966, '059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373')
+    'native/crates/comgu-migration/Cargo.toml' = @(467, '6abd3bbce74a02521e308e47ab18a36ad320a57cd6a135dc361198ba3d1c48f9')
+    'native/crates/comgu-migration/src/lib.rs' = @(23070, 'cd75af119b450cff891ad0845125b960f56f8829b6cd50595c4524866ae370d6')
+    'native/crates/comgu-provider-mocks/Cargo.toml' = @(270, '4db1b850933616d28ef5f57a9b2acf1cc19f36951753c34376032afe1bdf4d2b')
+    'native/crates/comgu-provider-mocks/src/lib.rs' = @(1445, '1400a88f3f2115338f050a43bf599d54421656b9d7fff370f1df4b8ffee427ec')
+    'native/crates/comgu-runtime-owner/Cargo.toml' = @(797, '9fbb5d0acc161addffbb37cd50de0d42a91a3c913cf1ad7b6693ee959b34f319')
+    'native/crates/comgu-runtime-owner/src/lib.rs' = @(24225, 'ede96a852dfc4656407ce6bd31275d38b525332288c789b89c1622bbc792fd00')
+    'native/crates/comgu-storage/Cargo.toml' = @(378, '63424a253a88b7111506b860b5808082e216ef2f87072c4135f2b953b37fa4ec')
+    'native/crates/comgu-storage/src/lib.rs' = @(54986, '3f6c5ecd668f328e8cbcf24d3d54170fec57f0e145d4d61e377efb399a972987')
+    'native/crates/comgu-windows-core-entry/Cargo.toml' = @(622, 'f7f150c097c31f7e4f1509a04aec04ba60b4fbe24649fcee0742d8ea2e37c28d')
+    'native/crates/comgu-windows-core-entry/src/main.rs' = @(13007, 'edacc04e2ce5d6850696278525d981602a516f50859068576bd5a170b01b4645')
     'native/crates/comgu-windows-owner-fs/Cargo.toml' = @(806, '18d56563c35a885a86cf3420131f33e091ea0cf236bfdd980a86dc790e77a08e')
     'native/crates/comgu-windows-owner-fs/src/lib.rs' = @(3206, 'e2f99bdb12f138cc5a6387cbf4bc5b1a19bd763f08535daf6023ea9f88d4a721')
     'native/crates/comgu-windows-owner-fs/src/policy.rs' = @(15647, '02d9f858185ee48e50a1de46e121f9ef55135e28e0fae01f60b28782c73c0704')
@@ -356,11 +410,11 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-core-backend/src/jobs.rs' = @(1216, 'a226b83ebf54a4ed4684eb16898151f54be45d545f29dbf4573ec8e6ab40cade')
     'native/crates/comgu-core-backend/src/lib.rs' = @(27361, 'b42b511c512b9b480bd74ed2e4a8a397fe30956d0647ad4695e0d94f65355ee9')
     'native/crates/comgu-core-backend/src/read.rs' = @(8088, 'b99514033f50225d88251f1ecd3ad6569788bcb152878138f38307375b8af10e')
-    'native/crates/comgu-core-runtime/Cargo.toml' = @(1009, '0d179fc14f51d0dca7bf7cead7d3d28ccae51560e42fb1857702367497a67a96')
+    'native/crates/comgu-core-runtime/Cargo.toml' = @(1063, '4a0b8316f45f31e1ec5dd37abc50266308bdd18552919ddaa2f6fadbca8d7e22')
     'native/crates/comgu-core-runtime/src/connections.rs' = @(23370, '16b071e5ea2f06fcef527eef7d4db7b12c9a132be3ec4191a881820fb7733b28')
     'native/crates/comgu-core-runtime/src/control.rs' = @(19005, '71ea429cc4f915ef743492146a3646aed7f79ff5705f4b4437018c9de6722119')
     'native/crates/comgu-core-runtime/src/gateway.rs' = @(15681, 'bab8b1afcc2e5d1dd49e043c84ce410e70b280bc22766d3c47f2bc386dbbd74e')
-    'native/crates/comgu-core-runtime/src/lib.rs' = @(27996, 'f83dcdd309c4cac0c07d28c7b5fccd6634f0725a99671565d9cf30ee8a577b26')
+    'native/crates/comgu-core-runtime/src/lib.rs' = @(28099, '6d3ce5dd6dcdc2656d3afcc2b907067237eebeacc0bcd0559c7e6ed4fcace653')
     'native/crates/comgu-core-runtime/src/log.rs' = @(7217, '69dc29d13e481de88d6dd1e8d67c025896932a6ec8f2003159dd1a0a8e0ae459')
     'native/crates/comgu-core-runtime/src/providers.rs' = @(22861, '83af8fb0385a51aa6967cc45bbf2591536f859331b70df668a0f0404e4e6fd09')
     'native/crates/comgu-core-runtime/src/settings.rs' = @(24086, 'e1bc7c48cac0e2c2ed209fb295c2dc42693b9dee0006339918444f4d497e577c')
@@ -464,7 +518,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-tunnel/src/transport.rs' = @(42557, '502043457c77e4183f1c654b3a837b3725d1614c28e72767eb9a1ab09977ca1f')
     'native/crates/comgu-tunnel/src/zrok.rs' = @(16249, '0ada3e58331aa41e64801a2840b72024044d6682af03fe22376d91f30489338a')
 }
-if ($inputFiles.Count -ne 166) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 220) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'
@@ -579,6 +633,7 @@ if (($freshScratch.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
 $stage = Join-Path $scratch 'source'
 Stage-ProductInputs $env:GITHUB_WORKSPACE $stage $inputFiles
 $cargoManifest = Join-Path $stage 'apps\desktop-windows-v5\Cargo.toml'
+$nativeManifest = Join-Path $stage 'native\Cargo.toml'
 $manifest = Join-Path $stage 'apps\desktop-windows-v5\ComGu5Desktop.exe.manifest'
 Assert-ProductDesktopManifest $manifest
 
@@ -625,6 +680,8 @@ try {
     $env:RUSTC = $rustc
     & $cargo fetch --manifest-path $cargoManifest --locked --target x86_64-pc-windows-msvc *> $null
     if ($LASTEXITCODE -ne 0) { throw 'NOT_RUN: reviewed locked Windows crate bootstrap unavailable.' }
+    & $cargo fetch --manifest-path $nativeManifest --locked --target x86_64-pc-windows-msvc *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'NOT_RUN: reviewed locked Windows native crate bootstrap unavailable.' }
 
     # Cargo offline limits Cargo itself, not OS egress by build hooks.
     Assert-ProductInputs $stage $inputFiles
@@ -656,11 +713,35 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Product Desktop application manifest resource #1 was not extracted.' }
     Assert-ProductDesktopManifest $extracted
     if ((Get-Sha256 $pe.FullName) -cne $peHash) { throw 'Product Desktop PE changed during static inspection.' }
+
+    $driverDiagnostics = [Collections.Generic.HashSet[string]]::new()
+    & $cargo build --manifest-path $nativeManifest --locked --offline --release --target x86_64-pc-windows-msvc -p comgu-cua-driver --bin comgu-cua-driver --jobs 2 2>&1 |
+        ForEach-Object {
+            $line = [string]$_
+            if ($driverDiagnostics.Count -lt 8 -and $line.Length -le 1024 -and
+                $line -cmatch '\berror\[(E[0-9]{4})\]:|\b(LNK[0-9]{4})\b|\b(RC[0-9]{4})\b') {
+                $code = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+                [void]$driverDiagnostics.Add($code)
+            }
+        }
+    if ($LASTEXITCODE -ne 0) {
+        foreach ($code in ($driverDiagnostics | Sort-Object)) {
+            Write-Output "Product CUA driver compiler diagnostic $code"
+        }
+        throw 'Dedicated Windows Product CUA driver link failed.'
+    }
+    Assert-ProductInputs $stage $inputFiles
+    $driverPe = Get-RegularFile (Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\release\comgu-cua-driver.exe')
+    Assert-Amd64Pe $driverPe 3
+    $driverHash = Get-Sha256 $driverPe.FullName
     if ($productMode) {
         $extent = $pe.Length.ToString([Globalization.CultureInfo]::InvariantCulture)
         Write-Output ('PRODUCT_DESKTOP_ROLE|' + $extent + '|' + $peHash)
+        $driverExtent = $driverPe.Length.ToString([Globalization.CultureInfo]::InvariantCulture)
+        Write-Output ('PRODUCT_CUA_DRIVER_ROLE|' + $driverExtent + '|' + $driverHash)
     } else {
         Write-Output "Product Desktop link static PASS: AMD64 GUI PE32+; bytes=$($pe.Length) sha256=$peHash"
+        Write-Output "Product CUA driver link static PASS: AMD64 console PE32+; bytes=$($driverPe.Length) sha256=$driverHash"
         Write-Output "Stock SDK mt version=$mtVersion sha256=$mtHash; RT_MANIFEST #1 matches pinned source policy."
         Write-Output 'Product Desktop WebView launch, Core pairing, setup, profile, installation, package, and release: NOT_RUN.'
     }

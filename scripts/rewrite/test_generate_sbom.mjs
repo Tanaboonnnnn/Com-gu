@@ -207,6 +207,7 @@ try {
       archive: {
         files: [
           { role: 'desktop', path: '/usr/bin/comgu5-desktop' },
+          { role: 'cua-driver', path: '/usr/bin/comgu-cua-driver' },
           { role: 'desktop-entry', path: '/usr/share/applications/com.comgu.v5.desktop' },
         ],
       },
@@ -215,9 +216,19 @@ try {
       packageName: 'comgu5',
       architecture: 'amd64',
       depends: 'libc6 (>= 2.34)',
-      roles: ['desktop'],
+      roles: ['cua-driver', 'desktop'],
       desktopEntry: 'com.comgu.v5.desktop',
     });
+    assert.throws(() => parseRoleContract({
+      format: 'comgu-provisional-deb-role-metadata-v1',
+      package: { provisionalName: 'comgu5', architecture: 'amd64', depends: 'libc6 (>= 2.34)' },
+      archive: {
+        files: [
+          { role: 'desktop', path: '/usr/bin/comgu5-desktop' },
+          { role: 'desktop-entry', path: '/usr/share/applications/com.comgu.v5.desktop' },
+        ],
+      },
+    }));
     assert.throws(() => parseRoleContract({
       format: 'comgu-provisional-deb-role-metadata-v1',
       package: { provisionalName: 'comgu5', architecture: 'amd64', depends: 'libc6 (>= 2.34)' },
@@ -325,12 +336,12 @@ try {
     const properties = new Map(first.metadata.component.properties.map((p) => [p.name, p.value]));
     assert.equal(properties.get('comgu:linux:package'), 'comgu5');
     assert.equal(properties.get('comgu:linux:architecture'), 'amd64');
-    assert.equal(properties.get('comgu:linux:roles'), 'desktop');
+    assert.equal(properties.get('comgu:linux:roles'), 'cua-driver,desktop');
     assert.equal(properties.get('comgu:linux:desktop-entry'), 'com.comgu.v5.desktop');
     assert.match(properties.get('comgu:linux:depends'), /^libc6 \(>= 2\.39\), .*libwebkit2gtk-4\.1-0 \(>= 2\.39\.91\)$/);
     assert.equal(properties.get('comgu:windows:msi:product'), 'ComGu 5');
     assert.equal(properties.get('comgu:windows:msi:upgrade-code'), '{710B4979-2448-49B2-80FB-CC89287DA7C6}');
-    assert.equal(properties.get('comgu:windows:msi:payloads'), 'ComGu5Desktop.exe');
+    assert.equal(properties.get('comgu:windows:msi:payloads'), 'ComGu5Desktop.exe,comgu-cua-driver.exe');
     assert.equal(
       properties.get('comgu:windows:msi:source:native/packaging/windows-v5/ComGu5.wxs'),
       sha256(readFileSync(path.join(repoRoot, 'native/packaging/windows-v5/ComGu5.wxs'))),

@@ -1,10 +1,10 @@
 """Qualify the real Linux desktop product role at one immutable source revision.
 
 Static inspection only: verify the amd64 desktop ELF payload (which hosts the
-Core runtime in-process), then derive runtime Depends with stock
-dpkg-shlibdeps against the private dpkg admindir built from the verified Noble
-runtime packages. Never runs the ELF, never loads its libraries, never
-installs or packages anything.
+Core runtime in-process) and the CUA driver sidecar ELF, then derive runtime
+Depends with stock dpkg-shlibdeps against the private dpkg admindir built from
+the verified Noble runtime packages. Never runs the ELFs, never loads their
+libraries, never installs or packages anything.
 """
 import hashlib
 import os
@@ -235,19 +235,32 @@ def derive(elf, admindir, sysroot, scratch, known_packages):
     return depends, warnings
 
 
-def main():
-    args = sys.argv[1:]
+def parse_args(args):
     need(
-        len(args) == 8
+        len(args) == 10
         and args[0] == "--desktop"
-        and args[2] == "--sysroot"
-        and args[4] == "--admindir"
-        and args[6] == "--scratch",
+        and args[2] == "--cua-driver"
+        and args[4] == "--sysroot"
+        and args[6] == "--admindir"
+        and args[8] == "--scratch",
         "QUALIFY_ARGS",
     )
-    desktop, sysroot, admindir, scratch = map(
-        Path, (args[1], args[3], args[5], args[7])
-    )
+    return {
+        "desktop": Path(args[1]),
+        "cua_driver": Path(args[3]),
+        "sysroot": Path(args[5]),
+        "admindir": Path(args[7]),
+        "scratch": Path(args[9]),
+    }
+
+
+def main():
+    parsed = parse_args(sys.argv[1:])
+    desktop = parsed["desktop"]
+    cua_driver = parsed["cua_driver"]
+    sysroot = parsed["sysroot"]
+    admindir = parsed["admindir"]
+    scratch = parsed["scratch"]
     runner_temp = Path("/home/runner/work/_temp")
     need(
         os.geteuid() != 0
@@ -283,12 +296,21 @@ def main():
         all(library in desktop_elf["needed"] for library in GUI_LIBRARIES),
         "QUALIFY_DESKTOP_GUI",
     )
+    cua_driver_elf = inspect_elf(cua_driver, scratch)
     desktop_depends, desktop_warnings = derive(
         desktop, admindir, sysroot, scratch, known_packages
+    )
+    cua_driver_depends, cua_driver_warnings = derive(
+        cua_driver, admindir, sysroot, scratch, known_packages
     )
     print(
         f"LINUX_ROLE_QUALIFIED role=desktop bytes={desktop_elf['bytes']} "
         f"sha256={desktop_elf['sha256']} warnings={desktop_warnings} depends={desktop_depends}",
+        flush=True,
+    )
+    print(
+        f"LINUX_ROLE_QUALIFIED role=cua-driver bytes={cua_driver_elf['bytes']} "
+        f"sha256={cua_driver_elf['sha256']} warnings={cua_driver_warnings} depends={cua_driver_depends}",
         flush=True,
     )
 

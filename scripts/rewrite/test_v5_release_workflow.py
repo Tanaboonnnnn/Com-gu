@@ -134,6 +134,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn(sha256_file(PROTOTYPE), prototype["run"])
         self.assertIn("windows-product-msi-prototype.ps1", prototype["run"])
         self.assertIn("PRODUCT_MSI_STATIC_PASS", steps[2]["run"])
+        self.assertIn("role_count=2", steps[2]["run"])
         self.assertIn("generate-sbom.mjs", steps[2]["run"])
         self.assertIn("--msi-sha256", steps[2]["run"])
         self.assertIn("--msi-bytes", steps[2]["run"])
@@ -181,6 +182,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for token in (
             "native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh",
             "--desktop \"$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop\"",
+            "--cua-driver \"$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-cua-driver\"",
             "--sysroot \"$RUNNER_TEMP/comgu-noble-sysroot\"",
             "--admindir \"$RUNNER_TEMP/comgu-noble-dpkg\"",
             "--out \"$out/comgu5_5.0.0_amd64.deb\"",
@@ -189,6 +191,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "SHA256SUMS.linux-x64",
         ):
             self.assertIn(token, deb["run"])
+        qualify = self.linux_steps[LINUX_STEPS[2]]["run"]
+        for token in (
+            "-p comgu-cua-driver --bin comgu-cua-driver",
+            "--cua-driver \"$scratch/target/release/comgu-cua-driver\"",
+        ):
+            self.assertIn(token, qualify)
         self.assertNotIn('test -z "$(git status', deb["run"])
         for token in (
             "LINUX_DEB_REFUSED::",

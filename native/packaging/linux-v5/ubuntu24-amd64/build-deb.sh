@@ -6,13 +6,13 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: build-deb.sh --desktop ELF --sysroot DIR --admindir DIR \
+Usage: build-deb.sh --desktop ELF --cua-driver ELF --sysroot DIR --admindir DIR \
                     --out FILE --maintainer "Name <email>" \
                     [--copyright FILE] [--scratch DIR] [--receipt FILE] [--sbom FILE]
 
 Builds the provisional Ubuntu 24.04 amd64 comgu5 package from the statically
-qualified desktop role ELF (which hosts the Core runtime in-process) and the
-verified Noble sysroot/admindir.
+qualified desktop role ELF (which hosts the Core runtime in-process), the CUA
+driver sidecar ELF and the verified Noble sysroot/admindir.
 --sbom requires node and scripts/rewrite/generate-sbom.mjs.
 USAGE
 }
@@ -53,6 +53,7 @@ python_bin=/usr/bin/python3.12
 [[ -f "$python_bin" && -x "$python_bin" && ! -L "$python_bin" ]] || die "STOCK_PYTHON_MISSING:$python_bin"
 
 desktop=
+cua_driver=
 sysroot=
 admindir=
 out=
@@ -64,6 +65,7 @@ sbom=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --desktop) [[ $# -ge 2 ]] || die ARGS; desktop=$2; shift 2 ;;
+    --cua-driver) [[ $# -ge 2 ]] || die ARGS; cua_driver=$2; shift 2 ;;
     --sysroot) [[ $# -ge 2 ]] || die ARGS; sysroot=$2; shift 2 ;;
     --admindir) [[ $# -ge 2 ]] || die ARGS; admindir=$2; shift 2 ;;
     --out) [[ $# -ge 2 ]] || die ARGS; out=$2; shift 2 ;;
@@ -77,7 +79,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$desktop" && -n "$sysroot" && -n "$admindir" && -n "$out" && -n "$maintainer" ]] || die ARGS
+[[ -n "$desktop" && -n "$cua_driver" && -n "$sysroot" && -n "$admindir" && -n "$out" && -n "$maintainer" ]] || die ARGS
 [[ ! -e "$out" && ! -L "$out" ]] || die OUTPUT_EXISTS
 [[ -d "$(dirname -- "$out")" ]] || die OUTPUT_PARENT
 
@@ -100,6 +102,7 @@ trap cleanup EXIT
 receipt_path="${receipt:-$scratch/receipt.json}"
 args=(
   --desktop "$desktop"
+  --cua-driver "$cua_driver"
   --sysroot "$sysroot"
   --admindir "$admindir"
   --out "$out"

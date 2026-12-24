@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build the provisional Ubuntu 24.04 amd64 comgu5 .deb from the qualified desktop ELF.
+"""Build the provisional Ubuntu 24.04 amd64 comgu5 .deb from the qualified desktop ELFs.
 
 Linux x86_64 only, non-root, stock dpkg-deb/dpkg-shlibdeps/readelf. It never
 installs, launches, uploads or retains anything beyond the requested output
 and optional receipt. The desktop ELF (which hosts the Core runtime
-in-process) is statically re-qualified and its derived Depends must match the
-qualified Depends recorded in control.in.
+in-process) and the CUA driver sidecar ELF are statically re-qualified and
+their merged derived Depends must match the qualified Depends recorded in
+control.in.
 """
 import argparse
 import hashlib
@@ -29,10 +30,12 @@ ARCHITECTURE = "amd64"
 LEGACY_PACKAGE = "comgu"
 LEGACY_APP_ID = "com.comgu.app"
 DESKTOP_EXEC = "/usr/bin/comgu5-desktop"
+CUA_DRIVER_EXEC = "/usr/bin/comgu-cua-driver"
 DESKTOP_PATH = "/usr/share/applications/com.comgu.v5.desktop"
 COPYRIGHT_PATH = "/usr/share/doc/comgu5/copyright"
 ROLE_FILES = (
     ("desktop", DESKTOP_EXEC, 0o755),
+    ("cua-driver", CUA_DRIVER_EXEC, 0o755),
     ("desktop-entry", DESKTOP_PATH, 0o644),
     ("legal-data", COPYRIGHT_PATH, 0o644),
 )
@@ -380,6 +383,8 @@ def validate_role_contract(contract):
         need(entry.get("kind") == "ordinary-file", "CONTRACT_KIND")
         need(entry.get("mode") == f"{mode:04o}", "CONTRACT_MODE")
         need(entry.get("uid") == 0 and entry.get("gid") == 0, "CONTRACT_OWNER")
+    need(by_role["desktop"].get("targetAdmission") == "STATIC_QUALIFIED", "CONTRACT_ADMISSION")
+    need(by_role["cua-driver"].get("targetAdmission") == "STATIC_QUALIFIED", "CONTRACT_ADMISSION")
     need(by_role["desktop-entry"].get("template") == "comgu5.desktop.in", "CONTRACT_TEMPLATE")
     need(by_role["legal-data"].get("source") == "copyright", "CONTRACT_COPYRIGHT")
     for key in (
@@ -437,7 +442,7 @@ def validate_private_dir(path, code):
     )
 
 
-def validate_inputs(desktop, sysroot, admindir, scratch, qualify):
+def validate_inputs(desktop, cua_driver, sysroot, admindir, scratch, qualify):
     validate_private_dir(sysroot, "SYSROOT_DIR")
     validate_private_dir(admindir, "ADMINDIR_DIR")
     status_path = admindir / "status"
@@ -456,7 +461,8 @@ def validate_inputs(desktop, sysroot, admindir, scratch, qualify):
         all(library in desktop_elf["needed"] for library in qualify.GUI_LIBRARIES),
         "DESKTOP_GUI",
     )
-    return desktop_elf, known_packages
+    cua_driver_elf = qualify.inspect_elf(cua_driver, scratch)
+    return desktop_elf, cua_driver_elf, known_packages
 
 
 def copy_verified(source, dest, expected_sha256, expected_bytes):
@@ -500,6 +506,8 @@ def stage_package(
     scratch,
     desktop,
     desktop_elf,
+    cua_driver,
+    cua_driver_elf,
     control_text,
     desktop_text,
     copyright_bytes,
@@ -527,6 +535,13 @@ def stage_package(
         desktop_elf["bytes"],
     )
     os.chmod(stage / DESKTOP_EXEC.lstrip("/"), 0o755)
+    copy_verified(
+        cua_driver,
+        stage / CUA_DRIVER_EXEC.lstrip("/"),
+        cua_driver_elf["sha256"],
+        cua_driver_elf["bytes"],
+    )
+    os.chmod(stage / CUA_DRIVER_EXEC.lstrip("/"), 0o755)
     write_staged(stage / DESKTOP_PATH.lstrip("/"), desktop_text.encode("utf-8"), 0o644)
     write_staged(stage / COPYRIGHT_PATH.lstrip("/"), copyright_bytes, 0o644)
     for current, dirs, files in os.walk(stage, topdown=False):
@@ -536,6 +551,7 @@ def stage_package(
     expected = {
         "DEBIAN/control": (0o644, control_text.encode("utf-8")),
         DESKTOP_EXEC.lstrip("/"): (0o755, None),
+        CUA_DRIVER_EXEC.lstrip("/"): (0o755, None),
         DESKTOP_PATH.lstrip("/"): (0o644, desktop_text.encode("utf-8")),
         COPYRIGHT_PATH.lstrip("/"): (0o644, copyright_bytes),
     }
@@ -720,6 +736,7 @@ def build(args):
     need(out.parent.is_dir(), "OUTPUT_PARENT")
     need(not out.exists() and not out.is_symlink(), "OUTPUT_EXISTS")
     desktop = Path(os.path.abspath(args.desktop))
+    cua_driver = Path(os.path.abspath(args.cua_driver))
     sysroot = Path(os.path.abspath(args.sysroot))
     admindir = Path(os.path.abspath(args.admindir))
     if args.scratch:
@@ -732,15 +749,20 @@ def build(args):
         os.chmod(scratch, 0o700)
         owns_scratch = True
     try:
-        desktop_elf, known_packages = validate_inputs(
-            desktop, sysroot, admindir, scratch, qualify
+        desktop_elf, cua_driver_elf, known_packages = validate_inputs(
+            desktop, cua_driver, sysroot, admindir, scratch, qualify
         )
         desktop_depends, desktop_warnings = qualify.derive(
             desktop, admindir, sysroot, scratch, known_packages
         )
+        cua_driver_depends, cua_driver_warnings = qualify.derive(
+            cua_driver, admindir, sysroot, scratch, known_packages
+        )
+        depends = merge_depends(qualify, desktop_depends, cua_driver_depends)
         installed_size = installed_size_kib(
             [
                 desktop_elf["bytes"],
+                cua_driver_elf["bytes"],
                 len(desktop_text.encode("utf-8")),
                 len(copyright_bytes),
             ]
@@ -749,7 +771,7 @@ def build(args):
             control_template,
             version,
             maintainer,
-            desktop_depends,
+            depends,
             installed_size,
             qualify,
         )
@@ -757,6 +779,8 @@ def build(args):
             scratch,
             desktop,
             desktop_elf,
+            cua_driver,
+            cua_driver_elf,
             control_text,
             desktop_text,
             copyright_bytes,
@@ -786,6 +810,11 @@ def build(args):
                 desktop_elf["sha256"],
                 desktop_elf["bytes"],
             ),
+            CUA_DRIVER_EXEC.lstrip("/"): (
+                0o755,
+                cua_driver_elf["sha256"],
+                cua_driver_elf["bytes"],
+            ),
             DESKTOP_PATH.lstrip("/"): (
                 0o644,
                 sha256_bytes(desktop_text.encode("utf-8")),
@@ -805,7 +834,7 @@ def build(args):
             "version": version,
             "architecture": ARCHITECTURE,
             "maintainer": maintainer,
-            "depends": desktop_depends,
+            "depends": depends,
             "installed_size_kib": installed_size,
             "roles": {
                 "desktop": {
@@ -813,6 +842,12 @@ def build(args):
                     "sha256": desktop_elf["sha256"],
                     "depends": desktop_depends,
                     "warnings": desktop_warnings,
+                },
+                "cua-driver": {
+                    "bytes": cua_driver_elf["bytes"],
+                    "sha256": cua_driver_elf["sha256"],
+                    "depends": cua_driver_depends,
+                    "warnings": cua_driver_warnings,
                 },
             },
             "files": [
@@ -851,6 +886,7 @@ def parse_args(argv):
         description="Build the provisional Ubuntu 24.04 amd64 comgu5 .deb."
     )
     parser.add_argument("--desktop", required=True)
+    parser.add_argument("--cua-driver", required=True)
     parser.add_argument("--sysroot", required=True)
     parser.add_argument("--admindir", required=True)
     parser.add_argument("--out", required=True)

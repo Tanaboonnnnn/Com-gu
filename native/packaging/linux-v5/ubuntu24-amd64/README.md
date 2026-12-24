@@ -9,7 +9,9 @@ automatic startup or required release gate.
 ## What exists today
 
 - The real Linux product role is `apps/desktop-linux-v5` (`comgu5-desktop`),
-  the single ComGu 5 app that hosts the Core runtime in-process. The historical
+  the single ComGu 5 app that hosts the Core runtime in-process, plus the CUA
+  driver sidecar `comgu-cua-driver` (built from the native workspace) that the
+  Core starts lazily for Desktop tools. The historical
   two-role build was statically qualified in hosted run
   [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317)
   (job `159411234261`) at head `0dcb3124defc07abbf0618076a5244b75dc2ae9f`:
@@ -22,7 +24,8 @@ automatic startup or required release gate.
 - `scripts/rewrite/linux-roles/qualify.py` performs the static qualification:
   ELF64 little-endian x86-64, PIE/EXEC, Desktop `DT_NEEDED` includes
   `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`, then stock
-  `dpkg-shlibdeps` against the verified private Noble sysroot/admindir.
+  `dpkg-shlibdeps` against the verified private Noble sysroot/admindir for both
+  the desktop ELF and the CUA driver sidecar ELF.
 - v5-only data/cache admission exists before Tauri builds the base WebKit
   context: `native/crates/comgu-linux-location` admits only an explicit
   `COMGU_V5_DATA_HOME`; `apps/desktop-linux-v5/src/main.rs` calls
@@ -31,7 +34,7 @@ automatic startup or required release gate.
   or v4 fallback.
 - Recipe files in this directory:
   - `control.in` — control template with the exact Depends derived from the
-    qualified desktop role.
+    merged qualified desktop and cua-driver roles.
   - `comgu5.desktop.in` — exact plain desktop entry for Desktop only.
   - `copyright` — provisional legal data derived from the repository MIT
     `LICENSE`; third-party notices and legal review remain open.
@@ -54,6 +57,7 @@ The build stages in privately owned scratch and uses stock Noble
 | Role | Installed path | Mode | Notes |
 | --- | --- | --- | --- |
 | Desktop | `/usr/bin/comgu5-desktop` | 0755 | Real Linux/Tauri GUI target; the single app, which hosts the Core runtime in-process when launched without `--profile`. |
+| CUA driver | `/usr/bin/comgu-cua-driver` | 0755 | Console sidecar built from `native/crates/comgu-cua-driver`; the Core starts it lazily from the sibling path for Desktop tools (fail-closed `TOOL_UNAVAILABLE` when absent). |
 | Desktop entry | `/usr/share/applications/com.comgu.v5.desktop` | 0644 | Rendered from `comgu5.desktop.in`; `Exec`/`TryExec` are identical absolute paths with no arguments, field codes, shell, handler or D-Bus activation. |
 | Legal data | `/usr/share/doc/comgu5/copyright` | 0644 | Provisional MIT notice from the repository `LICENSE`. |
 
@@ -72,10 +76,10 @@ desktop role (the historical two-role merge) at `f3055b85`:
 libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)
 ```
 
-- `build_deb.py` re-runs `qualify.inspect_elf` and `qualify.derive` on the
-  actual ELF against the verified Noble sysroot/admindir and refuses
-  `DEPENDS_DRIFT` if the freshly derived `shlibs:Depends` value differs from
-  `control.in`.
+- `build_deb.py` re-runs `qualify.inspect_elf` and `qualify.derive` on both
+  actual ELFs against the verified Noble sysroot/admindir, merges their
+  `shlibs:Depends` values and refuses `DEPENDS_DRIFT` if the freshly derived
+  value differs from `control.in`.
 - The version is derived from `apps/desktop-linux-v5/Cargo.toml` and
   `tauri.conf.json` and must match the Windows desktop manifests (`5.0.0`).
 - The public maintainer is a required build input:
@@ -97,6 +101,7 @@ ELF built from the same immutable revision (as in the CI role step).
 ```sh
 bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
   --desktop "$scratch/target/release/comgu5-desktop" \
+  --cua-driver "$scratch/target/release/comgu-cua-driver" \
   --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
   --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
   --out "$RUNNER_TEMP/comgu5_5.0.0_amd64.deb" \
@@ -105,7 +110,7 @@ bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
 ```
 
 The script validates the host and stock tools, validates the role contract and
-templates, re-qualifies the ELF, derives `Depends`, renders
+templates, re-qualifies both ELFs, derives and merges `Depends`, renders
 `DEBIAN/control`, stages the fixed layout with fixed mtimes
 (`SOURCE_DATE_EPOCH=1704067200`), runs
 `dpkg-deb --root-owner-group --build`, then reads the package back with
@@ -147,7 +152,8 @@ v4 data.
 
 - `python -B -m unittest -v native/packaging/linux-v5/ubuntu24-amd64/test_build_deb.py`
   — 16 tests **PASS** on Windows (pure/source-level: control rendering,
-  Depends merge/conflict/drift, desktop entry, v4 path refusal, role contract,
+  Depends merge/conflict/drift, desktop entry, v4 path refusal, role contract
+  (including the cua-driver sidecar role),
   Desktop admission-before-Tauri source check, build script stock-tool checks,
   non-Linux host refusal exit 77, LF-only templates, `bash -n`).
 - `bash -n native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` — **PASS**.
@@ -161,7 +167,7 @@ v4 data.
 
 | Synthetic evidence | Expected interpretation if a later metadata checker is approved |
 | --- | --- |
-| Same immutable revision and same job, one genuine reviewed desktop role, valid runtime dependency receipt, fixed files and modes | Eligible for metadata projection only, not install, launch, or release proof. |
+| Same immutable revision and same job, genuine reviewed desktop and cua-driver roles, valid runtime dependency receipt, fixed files and modes | Eligible for metadata projection only, not install, launch, or release proof. |
 | Link diagnostic or version-only CLI supplied under a plausible product filename | Refuse role admission. |
 | Role/placement exchanged, duplicate payload, other job/revision, wrong ELF architecture, extent, or hash | Refuse role/byte-equivalence evidence. |
 | Build input closure only, unknown runtime ABI, or copied old Electron dependencies | Runtime `Depends` remains unresolved; no completed package projection. |

@@ -314,6 +314,7 @@ class SourceChecks(unittest.TestCase):
             "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
             "comgu-local-control", "comgu-mcp-discovery-cache", "comgu-mcp-server",
             "comgu-patch", "comgu-terminal", "comgu-tunnel", "comgu-windows-owner-fs",
+            "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
         })
         deps = own["comgu-v5-desktop"]["dependencies"]
         self.assertTrue({
@@ -356,6 +357,16 @@ class SourceChecks(unittest.TestCase):
                      "pub const STATE_REPLY_LIMIT", "pub const SURFACES",
                      "pub const CHANNELS", "pub const CHANNEL_STATES"):
             self.assertIn(item, state_text)
+
+    def test_core_host_wires_the_cua_desktop_backend_when_the_sibling_driver_exists(self):
+        host = (APP / "src/core_host.rs").read_text(encoding="utf-8")
+        for item in (
+            ".with_capabilities(comgu_core_runtime::desktop_capabilities())",
+            "if let Some(backend) = comgu_core_runtime::cua_desktop_backend()",
+            "config = config.with_desktop_backend(backend);",
+            "CoreRuntime::start(config, lease)",
+        ):
+            self.assertIn(item, host)
 
 
 if __name__ == "__main__":

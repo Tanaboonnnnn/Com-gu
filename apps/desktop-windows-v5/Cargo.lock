@@ -318,6 +318,7 @@ version = "5.0.0-dev.0"
 dependencies = [
  "comgu-activity",
  "comgu-core-backend",
+ "comgu-cua-adapter",
  "comgu-exec",
  "comgu-files",
  "comgu-gemini-gateway",
@@ -331,6 +332,19 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "comgu-cua-adapter"
+version = "0.1.0"
+dependencies = [
+ "comgu-cua-driver-lifecycle",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "comgu-cua-driver-lifecycle"
+version = "0.1.0"
 
 [[package]]
 name = "comgu-exec"

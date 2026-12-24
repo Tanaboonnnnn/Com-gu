@@ -5,6 +5,7 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
              InstallPrivileges="limited" Platform="x64"/>
     <Media Id="1" Cabinet="ComGu5Desktop.cab" EmbedCab="yes"/>
+    <Media Id="2" Cabinet="ComGu5CuaDriver.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="V5InstallDir" Name="ComGu5NativeProgram" ShortName="C5NATIVE">
@@ -15,11 +16,18 @@
             <RegistryValue Id="V5DesktopMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
                            Name="DesktopBinary" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
+          <Component Id="V5CuaDriverComponent" Guid="{E20518CA-2C00-4378-83D0-1F8FD4ABC27C}" Win64="yes">
+            <File Id="V5CuaDriverExe" Name="comgu-cua-driver.exe" ShortName="C5CUA.EXE"
+                  Source="comgu-cua-driver.exe" DiskId="2" Compressed="yes" Vital="yes"/>
+            <RegistryValue Id="V5CuaDriverMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                           Name="CuaDriverBinary" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
         </Directory>
       </Directory>
     </Directory>
     <Feature Id="V5Product" Title="ComGu 5" Level="1" AllowAdvertise="no">
       <ComponentRef Id="V5DesktopComponent"/>
+      <ComponentRef Id="V5CuaDriverComponent"/>
     </Feature>
   </Product>
 </Wix>

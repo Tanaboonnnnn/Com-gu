@@ -29,7 +29,7 @@ async function main() {
   verifyStaticPackageEvidence(value.build, value.observed);
   process.stdout.write("PRODUCT_MSI_STATIC_PASS"
     + " msi_bytes=" + value.msi.bytes + " msi_sha256=" + value.msi.sha256
-    + " role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n");
+    + " role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n");
 }
 
 try {

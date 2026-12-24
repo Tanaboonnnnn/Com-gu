@@ -263,7 +263,12 @@ class LayoutChecks(unittest.TestCase):
         self.assertEqual(CONTRACT["qualifiedRoles"]["state"], "STATIC_QUALIFIED")
         self.assertEqual(
             [role for role, _, _ in build_deb.ROLE_FILES],
-            ["desktop", "desktop-entry", "legal-data"],
+            ["desktop", "cua-driver", "desktop-entry", "legal-data"],
+        )
+        self.assertEqual(build_deb.CUA_DRIVER_EXEC, "/usr/bin/comgu-cua-driver")
+        self.assertIn(
+            ("cua-driver", "/usr/bin/comgu-cua-driver", 0o755),
+            build_deb.ROLE_FILES,
         )
         self.assertIs(CONTRACT["desktopEntry"]["mayStartCore"], True)
         self.assertNotIn("core", CONTRACT["qualifiedRoles"])
@@ -283,6 +288,29 @@ class LayoutChecks(unittest.TestCase):
             "libsecret-1-0",
         ):
             self.assertNotIn(old, MERGED)
+
+    def test_role_contract_requires_the_cua_driver_sidecar(self):
+        contract = json.loads(json.dumps(CONTRACT))
+        contract["archive"]["files"] = [
+            entry for entry in contract["archive"]["files"] if entry["role"] != "cua-driver"
+        ]
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_FILES")
+        contract = json.loads(json.dumps(CONTRACT))
+        for entry in contract["archive"]["files"]:
+            if entry["role"] == "cua-driver":
+                entry["path"] = "/usr/bin/comgu-cua-driver-other"
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_PATH")
+        contract = json.loads(json.dumps(CONTRACT))
+        for entry in contract["archive"]["files"]:
+            if entry["role"] == "cua-driver":
+                entry["targetAdmission"] = "UNREVIEWED"
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_ADMISSION")
 
     def test_desktop_source_admits_v5_location_before_tauri(self):
         rust = (REPO / "apps/desktop-linux-v5/src/main.rs").read_text(encoding="utf-8")
@@ -341,6 +369,7 @@ class ScriptChecks(unittest.TestCase):
             "/usr/bin/readlink",
             "generate-sbom.mjs",
             "--deb-receipt",
+            "--cua-driver",
             "mktemp -d",
             "trap cleanup EXIT",
         ):
@@ -390,6 +419,8 @@ class ScriptChecks(unittest.TestCase):
             "qualify.derive",
             "qualify.package_names",
             "qualify.GUI_LIBRARIES",
+            "--cua-driver",
+            "CUA_DRIVER_EXEC",
             "--root-owner-group",
             "--ctrl-tarfile",
             "--fsys-tarfile",
@@ -433,6 +464,8 @@ class ScriptChecks(unittest.TestCase):
                     str(HERE / "build_deb.py"),
                     "--desktop",
                     str(Path(scratch) / "desktop"),
+                    "--cua-driver",
+                    str(Path(scratch) / "comgu-cua-driver"),
                     "--sysroot",
                     str(Path(scratch) / "sysroot"),
                     "--admindir",
