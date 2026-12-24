@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'bf999abeb1e43bca095606aaf0a67807637cf6c1b6b111c658ee852b9a15997c') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8d3a0086a66553b78903f8acdfd370df1dae234a8eef04ddd305efe44f2a1a3f') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -552,13 +552,13 @@ jobs:
           fcb7c8ead86064afd7f38e5ccffb658cb55d00a3a3972f3e280582c834b09b3b  scripts/rewrite/linux-roles/qualify.py
           0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
           7175934068ae9c4b84e005fc713c0695f6a73b51351c242439cdbc8d634e8570  apps/desktop-linux-v5/Cargo.toml
-          4507a241996f9a48e03622cb18210178c9e0de47381e9a383a098f56d7eba38a  apps/desktop-linux-v5/Cargo.lock
+          301e57e63b50b6fd0b567706cd39f16bf709f4e45a92e9258d77195a78c0f2ea  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
           10091652ae6e4dae1a38269476e96b76e3238196b6e50c05c6268be0b7f95146  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
-          6fbeb184457704a1739164c1f7c81f7bf195a398782bacf8ea902bb2b45cc3f5  apps/desktop-linux-v5/src/core_host.rs
+          479486c99af325778e263324424c6952b5e3c863725c84c0e3737176889128f4  apps/desktop-linux-v5/src/core_host.rs
           1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
           dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
           c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
@@ -566,7 +566,7 @@ jobs:
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
           490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
-          15bfd4c327d110a6f542dd8cbcbfdeb95135934a3d940fa3a08ceffdeaddd93c  native/Cargo.lock
+          e4be9c7d437e4f84c650601515f46620f7af7226f3adbcf879fde77467328774  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs

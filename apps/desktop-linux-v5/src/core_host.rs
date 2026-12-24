@@ -70,11 +70,13 @@ fn run_profile(profile: &Path) -> Result<(), ()> {
         return Err(());
     }
     let settings = Settings::load(admitted.path()).map_err(|_| ())?;
-    let runtime = CoreRuntime::start(
-        CoreRuntimeConfig::new(admitted.path()).with_settings(settings),
-        lease,
-    )
-    .map_err(|_| ())?;
+    let mut config = CoreRuntimeConfig::new(admitted.path())
+        .with_settings(settings)
+        .with_capabilities(comgu_core_runtime::desktop_capabilities());
+    if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+        config = config.with_desktop_backend(backend);
+    }
+    let runtime = CoreRuntime::start(config, lease).map_err(|_| ())?;
     let Ok(listener) = bind_private_socket(admitted.path()) else {
         let _ = runtime.shutdown();
         return Err(());
