@@ -138,14 +138,19 @@ impl ConfinementPolicy {
     }
 
     /// Default policy for an exec session: `write_roots` are writable, the
-    /// platform's system read roots and the program's directory are readable,
-    /// network is denied and limits are the defaults.
+    /// platform's system read roots are readable, network is denied and limits
+    /// are the defaults. On Linux the program's directory is readable only
+    /// when the canonical program path is inside an approved root or a system
+    /// read root; a program outside them fails closed under Landlock.
     pub fn for_exec_session(write_roots: &[PathBuf], program: &Path) -> Result<Self, PolicyError> {
         let mut policy = Self::new();
         for root in write_roots {
             policy = policy.write_root(root)?;
         }
-        for root in exec_read_roots(program) {
+        for root in exec_device_write_roots() {
+            policy = policy.write_root(root)?;
+        }
+        for root in exec_read_roots(write_roots, program) {
             policy = policy.read_root(root)?;
         }
         policy.validate()?;
@@ -154,26 +159,71 @@ impl ConfinementPolicy {
 }
 
 #[cfg(target_os = "linux")]
-fn exec_read_roots(program: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
-        let path = PathBuf::from(candidate);
-        if path.exists() {
-            roots.push(path);
-        }
+fn exec_device_write_roots() -> Vec<PathBuf> {
+    let path = PathBuf::from("/dev/null");
+    if path.exists() {
+        vec![path]
+    } else {
+        Vec::new()
     }
-    if let Some(parent) = program.parent() {
-        if parent != Path::new("/") && parent.exists() {
+}
+
+#[cfg(not(target_os = "linux"))]
+fn exec_device_write_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn exec_read_roots(write_roots: &[PathBuf], program: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for candidate in [
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/bin",
+        "/sbin",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+        "/etc/ssl/certs",
+        "/etc/ca-certificates",
+        "/dev/urandom",
+        "/dev/zero",
+    ] {
+        push_read_root(&mut roots, candidate);
+    }
+    if let Ok(canonical) = std::fs::canonicalize(program) {
+        let inside = write_roots
+            .iter()
+            .chain(roots.iter())
+            .any(|root| canonical.starts_with(root));
+        if inside && let Some(parent) = canonical.parent() {
             roots.push(parent.to_path_buf());
-        } else if program.exists() {
-            roots.push(program.to_path_buf());
         }
     }
     roots
 }
 
+#[cfg(target_os = "linux")]
+fn push_read_root(roots: &mut Vec<PathBuf>, candidate: &str) {
+    let path = PathBuf::from(candidate);
+    if !path.exists() {
+        return;
+    }
+    if let Ok(canonical) = std::fs::canonicalize(&path)
+        && roots.iter().any(|root| canonical.starts_with(root))
+    {
+        return;
+    }
+    roots.push(path);
+}
+
 #[cfg(not(target_os = "linux"))]
-fn exec_read_roots(_program: &Path) -> Vec<PathBuf> {
+fn exec_read_roots(_write_roots: &[PathBuf], _program: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -345,17 +395,25 @@ mod tests {
         let root = absolute(&["work"]);
         let program = if cfg!(windows) {
             PathBuf::from(r"C:\tools\bin\prog.exe")
+        } else if cfg!(target_os = "linux") {
+            PathBuf::from("/bin/sh")
         } else {
             PathBuf::from("/usr/bin/prog")
         };
         let policy =
             ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &program).unwrap();
         policy.validate().unwrap();
-        assert_eq!(policy.write_roots(), &[root]);
+        assert!(policy.write_roots().contains(&root));
         assert_eq!(policy.network(), NetworkPolicy::Deny);
         assert_eq!(policy.limits(), ResourceLimits::default());
         #[cfg(target_os = "linux")]
         {
+            assert!(
+                policy
+                    .write_roots()
+                    .iter()
+                    .any(|path| path == Path::new("/dev/null"))
+            );
             assert!(
                 policy
                     .read_roots()
@@ -366,13 +424,57 @@ mod tests {
                 policy
                     .read_roots()
                     .iter()
-                    .any(|path| path == program.parent().unwrap())
+                    .any(|path| path == Path::new("/etc/passwd"))
+            );
+            assert!(
+                !policy
+                    .read_roots()
+                    .iter()
+                    .any(|path| path == Path::new("/etc"))
+            );
+            let canonical = std::fs::canonicalize(&program).unwrap();
+            assert!(
+                policy
+                    .read_roots()
+                    .iter()
+                    .any(|path| path == canonical.parent().unwrap())
             );
         }
         #[cfg(not(target_os = "linux"))]
         {
             assert!(policy.read_roots().is_empty());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exec_session_policy_grants_program_directory_only_inside_approved_roots() {
+        let root = absolute(&["work"]);
+        let outside = PathBuf::from("/tmp/comgu-confinement-outside-prog");
+        let policy =
+            ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &outside).unwrap();
+        assert!(
+            !policy
+                .read_roots()
+                .iter()
+                .any(|path| path == Path::new("/tmp"))
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("comgu-confinement-program-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("prog");
+        std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+        let policy =
+            ConfinementPolicy::for_exec_session(std::slice::from_ref(&dir), &program).unwrap();
+        let canonical = std::fs::canonicalize(&program).unwrap();
+        assert!(
+            policy
+                .read_roots()
+                .iter()
+                .any(|path| path == canonical.parent().unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_os = "linux"))]

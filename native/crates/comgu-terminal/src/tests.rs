@@ -951,7 +951,7 @@ fn confinement_is_opt_in_and_fails_closed_when_unavailable() {
     {
         assert_eq!(
             engine.create_session(owner, confined(&["noop"])).err(),
-            Some(TerminalError::ConfinementUnavailable)
+            Some(TerminalError::ConfinementUnsupported)
         );
     }
     #[cfg(not(target_os = "macos"))]

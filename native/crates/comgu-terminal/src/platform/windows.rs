@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use crate::command::TerminalSize;
-use crate::platform::SpawnRequest;
+use crate::platform::{SpawnRequest, confinement_error};
 use crate::session::{ExitStatus, TerminalError};
 use comgu_confinement::PreparedConfinement;
 use std::ffi::{OsStr, OsString, c_void};
@@ -100,10 +100,7 @@ impl PlatformSession {
         request: SpawnRequest,
     ) -> Result<(Self, Box<dyn Read + Send>), TerminalError> {
         let prepared = match &request.confinement {
-            Some(policy) => Some(
-                PreparedConfinement::prepare(policy)
-                    .map_err(|_| TerminalError::ConfinementUnavailable)?,
-            ),
+            Some(policy) => Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?),
             None => None,
         };
         let (in_read, in_write) = create_pipe()?;

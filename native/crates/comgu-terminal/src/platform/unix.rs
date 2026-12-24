@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use crate::command::TerminalSize;
-use crate::platform::SpawnRequest;
+use crate::platform::{SpawnRequest, confinement_error};
 use crate::session::{ExitStatus, TerminalError};
 use comgu_confinement::PreparedConfinement;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -81,10 +81,7 @@ impl PlatformSession {
             .stderr(Stdio::from(stderr_fd));
 
         let prepared = match &request.confinement {
-            Some(policy) => Some(
-                PreparedConfinement::prepare(policy)
-                    .map_err(|_| TerminalError::ConfinementUnavailable)?,
-            ),
+            Some(policy) => Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?),
             None => None,
         };
 

@@ -155,7 +155,7 @@ fn all_six_core_tools_over_loopback_with_real_files_and_processes() {
     assert!(text.contains("\n1\talpha\n2\tBETA\n3\tgamma"), "{text}");
 
     // 5. exec_command: real process, exit code, PTY session with stdin.
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let args_call = server.call(
         json!(9),
         "exec_command",

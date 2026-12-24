@@ -24,55 +24,39 @@ fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+fn powershell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
 }
 
+/// The PowerShell wrapper stays inside ConstrainedLanguage: a confined
+/// PowerShell cannot create its AppLocker probe files in temp and starts
+/// constrained, where `[Console]`/`[ScriptBlock]`/`[Convert]` method calls are
+/// refused. Cmdlets, operators, `-f` formatting and `Invoke-Expression` work in
+/// both language modes.
 fn powershell_batch(commands: &[String], marker: &str) -> String {
-    let encoded: Vec<String> = commands
+    let quoted: Vec<String> = commands
         .iter()
-        .map(|command| format!("'{}'", base64_encode(command.as_bytes())))
+        .map(|command| powershell_single_quote(command))
         .collect();
     [
-        format!("$__cos_batch_commands = @({})", encoded.join(", ")),
+        format!("$__cos_batch_commands = @({})", quoted.join(", ")),
         "$__cos_batch_exit = 0".to_owned(),
         "for ($__cos_batch_index = 0; $__cos_batch_index -lt $__cos_batch_commands.Count; $__cos_batch_index++) {".to_owned(),
         format!(
-            "  [Console]::Out.WriteLine((\"--- command {{0}}/{{1}} --- [clf-batch:{marker}]\" -f ($__cos_batch_index + 1), $__cos_batch_commands.Count))"
+            "  Write-Output (\"--- command {{0}}/{{1}} --- [clf-batch:{marker}]\" -f ($__cos_batch_index + 1), $__cos_batch_commands.Count)"
         ),
         "  $global:LASTEXITCODE = 0".to_owned(),
         "  try {".to_owned(),
-        "    $__cos_batch_text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__cos_batch_commands[$__cos_batch_index]))".to_owned(),
-        "    . ([ScriptBlock]::Create($__cos_batch_text))".to_owned(),
+        "    Invoke-Expression $__cos_batch_commands[$__cos_batch_index]".to_owned(),
         "    $__cos_batch_succeeded = $?".to_owned(),
         "    $__cos_batch_code = if ($LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } elseif ($__cos_batch_succeeded) { 0 } else { 1 }".to_owned(),
         "  } catch {".to_owned(),
-        "    [Console]::Error.WriteLine($_.ToString())".to_owned(),
+        "    Write-Output \"$_\"".to_owned(),
         "    $__cos_batch_code = 1".to_owned(),
         "  }".to_owned(),
-        "  [Console]::Out.WriteLine()".to_owned(),
+        "  Write-Output \"\"".to_owned(),
         format!(
-            "  [Console]::Out.WriteLine((\"--- exit code {{0}} --- [clf-batch:{marker}]\" -f $__cos_batch_code))"
+            "  Write-Output (\"--- exit code {{0}} --- [clf-batch:{marker}]\" -f $__cos_batch_code)"
         ),
         "  if ($__cos_batch_code -ne 0 -and $__cos_batch_exit -eq 0) { $__cos_batch_exit = $__cos_batch_code }".to_owned(),
         "}".to_owned(),
@@ -250,17 +234,27 @@ mod tests {
     }
 
     #[test]
-    fn powershell_batch_encodes_commands_as_base64() {
-        let script = compose_command_batch(&["Write-Output hi".to_owned()], ShellType::PowerShell);
+    fn powershell_batch_stays_within_constrained_language() {
+        let script = compose_command_batch(
+            &["Write-Output 'it''s'".to_owned(), "echo two".to_owned()],
+            ShellType::PowerShell,
+        );
         assert!(
-            script.contains("$__cos_batch_commands = @('V3JpdGUtT3V0cHV0IGhp')"),
+            script.contains("$__cos_batch_commands = @('Write-Output ''it''''s''', 'echo two')"),
             "{script}"
         );
         assert!(
-            script.contains("[ScriptBlock]::Create($__cos_batch_text)"),
+            script.contains("Invoke-Expression $__cos_batch_commands[$__cos_batch_index]"),
+            "{script}"
+        );
+        assert!(
+            script.contains("Write-Output (\"--- command {0}/{1}"),
             "{script}"
         );
         assert!(script.ends_with("exit $__cos_batch_exit"), "{script}");
+        for forbidden in ["[Console]", "[ScriptBlock]", "[Convert]", "[Text.Encoding]"] {
+            assert!(!script.contains(forbidden), "{forbidden} in {script}");
+        }
     }
 
     #[test]

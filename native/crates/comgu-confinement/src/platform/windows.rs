@@ -5,10 +5,20 @@
 //! Enforced by the OS:
 //!
 //! - Privileges are stripped (`DISABLE_MAX_PRIVILEGE`).
-//! - Writes require a per-instance capability SID in the restricting list
-//!   (`WRITE_RESTRICTED`); the SID is granted an inheritable ACE on each write
-//!   root while the confinement is alive and is added to the token default
-//!   DACL so child-created kernel objects remain writable.
+//! - Writes require a SID from the restricting list (`WRITE_RESTRICTED`). The
+//!   per-instance capability SID is granted an inheritable ACE on each write
+//!   root while the confinement is alive; the restricting list also carries
+//!   Everyone and the logon SID so child-created kernel objects and
+//!   per-session objects remain accessible.
+//! - The token default DACL grants the capability SID and the logon SID. A
+//!   write-restricted token's default DACL must name a SID that is also in
+//!   the restricting list; otherwise child-created kernel objects (image
+//!   sections, events, pipes) fail the restricted access check and .NET /
+//!   PowerShell startup exits with `STATUS_DLL_INIT_FAILED` (0xC0000142).
+//!   Everyone in the restricting list lets the child open objects whose DACL
+//!   grants Everyone (for example CLR shared objects); the logon SID keeps
+//!   per-session objects accessible without adding the user SID, which would
+//!   defeat write-root confinement.
 //! - Process count, job/process memory, UI restrictions and kill-on-close are
 //!   enforced by the Job Object.
 //!
@@ -39,11 +49,12 @@ use windows_sys::Win32::Security::Authorization::{
     TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
-    DISABLE_MAX_PRIVILEGE, FreeSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_NULL_SID_AUTHORITY, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
-    TOKEN_DUPLICATE, TOKEN_QUERY, TokenDefaultDacl, WRITE_RESTRICTED,
+    ACL, AllocateAndInitializeSid, CopySid, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
+    DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_NULL_SID_AUTHORITY, SECURITY_WORLD_SID_AUTHORITY, SID_AND_ATTRIBUTES,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY,
+    TokenDefaultDacl, TokenGroups, WRITE_RESTRICTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -63,6 +74,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 const WRITE_ROOT_ACCESS: u32 =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
+const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
 
 const UI_RESTRICTIONS: u32 = JOB_OBJECT_UILIMIT_HANDLES
     | JOB_OBJECT_UILIMIT_READCLIPBOARD
@@ -152,8 +164,9 @@ impl PreparedConfinement {
             .validate()
             .map_err(|_| ConfinementError::InvalidPolicy)?;
         let sid = capability_sid()?;
-        let token = create_restricted_token(sid.0)?;
-        set_default_dacl(token.raw(), sid.0)?;
+        let everyone = everyone_sid()?;
+        let (token, logon_sid) = create_restricted_token(sid.0, everyone.0)?;
+        set_default_dacl(token.raw(), sid.0, logon_sid.as_deref())?;
         let job = create_job(policy.limits())?;
         let mut grants: Vec<AclGrant> = Vec::new();
         {
@@ -266,7 +279,33 @@ fn capability_sid() -> Result<OwnedSid, ConfinementError> {
     Ok(OwnedSid(sid))
 }
 
-fn create_restricted_token(sid: PSID) -> Result<OwnedHandle, ConfinementError> {
+fn everyone_sid() -> Result<OwnedSid, ConfinementError> {
+    let mut sid: PSID = null_mut();
+    let ok = unsafe {
+        AllocateAndInitializeSid(
+            &SECURITY_WORLD_SID_AUTHORITY,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut sid,
+        )
+    };
+    if ok == 0 || sid.is_null() {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    Ok(OwnedSid(sid))
+}
+
+fn create_restricted_token(
+    sid: PSID,
+    everyone: PSID,
+) -> Result<(OwnedHandle, Option<Vec<u32>>), ConfinementError> {
     let mut primary: HANDLE = null_mut();
     let ok = unsafe {
         OpenProcessToken(
@@ -279,10 +318,23 @@ fn create_restricted_token(sid: PSID) -> Result<OwnedHandle, ConfinementError> {
         return Err(ConfinementError::TokenUnavailable);
     }
     let primary = OwnedHandle::new(primary).ok_or(ConfinementError::TokenUnavailable)?;
-    let restricting = SID_AND_ATTRIBUTES {
-        Sid: sid,
-        Attributes: 0,
-    };
+    let logon_sid = token_logon_sid(primary.raw())?;
+    let mut restricting = vec![
+        SID_AND_ATTRIBUTES {
+            Sid: sid,
+            Attributes: 0,
+        },
+        SID_AND_ATTRIBUTES {
+            Sid: everyone,
+            Attributes: 0,
+        },
+    ];
+    if let Some(logon) = &logon_sid {
+        restricting.push(SID_AND_ATTRIBUTES {
+            Sid: logon.as_ptr() as PSID,
+            Attributes: 0,
+        });
+    }
     let mut restricted: HANDLE = null_mut();
     let ok = unsafe {
         CreateRestrictedToken(
@@ -292,18 +344,63 @@ fn create_restricted_token(sid: PSID) -> Result<OwnedHandle, ConfinementError> {
             null(),
             0,
             null(),
-            1,
-            &restricting,
+            restricting.len() as u32,
+            restricting.as_ptr(),
             &mut restricted,
         )
     };
     if ok == 0 {
         return Err(ConfinementError::TokenUnavailable);
     }
-    OwnedHandle::new(restricted).ok_or(ConfinementError::TokenUnavailable)
+    let token = OwnedHandle::new(restricted).ok_or(ConfinementError::TokenUnavailable)?;
+    Ok((token, logon_sid))
 }
 
-fn set_default_dacl(token: HANDLE, sid: PSID) -> Result<(), ConfinementError> {
+fn token_logon_sid(token: HANDLE) -> Result<Option<Vec<u32>>, ConfinementError> {
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TokenGroups, null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Ok(None);
+    }
+    let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenGroups,
+            buffer.as_mut_ptr() as *mut c_void,
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Ok(None);
+    }
+    let groups = unsafe { &*(buffer.as_ptr() as *const TOKEN_GROUPS) };
+    let entries =
+        unsafe { std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize) };
+    for entry in entries {
+        if entry.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID && !entry.Sid.is_null() {
+            let length = unsafe { GetLengthSid(entry.Sid) };
+            if length == 0 {
+                continue;
+            }
+            let mut copy = vec![0u32; (length as usize).div_ceil(4)];
+            let copied = unsafe { CopySid(length, copy.as_mut_ptr() as PSID, entry.Sid) };
+            if copied != 0 {
+                return Ok(Some(copy));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn set_default_dacl(
+    token: HANDLE,
+    sid: PSID,
+    logon_sid: Option<&[u32]>,
+) -> Result<(), ConfinementError> {
     let mut needed: u32 = 0;
     unsafe {
         GetTokenInformation(token, TokenDefaultDacl, null_mut(), 0, &mut needed);
@@ -325,9 +422,24 @@ fn set_default_dacl(token: HANDLE, sid: PSID) -> Result<(), ConfinementError> {
         return Err(ConfinementError::TokenUnavailable);
     }
     let old = unsafe { &*(buffer.as_ptr() as *const TOKEN_DEFAULT_DACL) };
-    let entry = explicit_access(sid, GENERIC_ALL, GRANT_ACCESS, 0);
+    let mut entries = vec![explicit_access(sid, GENERIC_ALL, GRANT_ACCESS, 0)];
+    if let Some(logon) = logon_sid {
+        entries.push(explicit_access(
+            logon.as_ptr() as PSID,
+            GENERIC_ALL,
+            GRANT_ACCESS,
+            0,
+        ));
+    }
     let mut new_acl: *mut ACL = null_mut();
-    let error = unsafe { SetEntriesInAclW(1, &entry, old.DefaultDacl, &mut new_acl) };
+    let error = unsafe {
+        SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            old.DefaultDacl,
+            &mut new_acl,
+        )
+    };
     if error != ERROR_SUCCESS || new_acl.is_null() {
         return Err(ConfinementError::TokenUnavailable);
     }
