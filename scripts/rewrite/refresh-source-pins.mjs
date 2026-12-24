@@ -267,6 +267,102 @@ function parseStageUpstream(text) {
   });
 }
 
+const HEREDOC_BLOCKS = [
+  {
+    marker: 'CLOSURE_REVIEWED_SOURCE',
+    key: 'closure',
+    files: [
+      'apps/desktop-linux-home/sysroot_manifest.py',
+      'apps/desktop-linux-home/tests/test_sysroot_manifest.py',
+      'apps/desktop-linux-home/sysroot_closure.py',
+      'apps/desktop-linux-home/sysroot_acquisition.py',
+      'apps/desktop-linux-home/tests/test_sysroot_acquisition.py',
+      'apps/desktop-linux-home/sysroot_layout.py',
+      'apps/desktop-linux-home/tests/test_sysroot_layout.py',
+      'apps/desktop-linux-home/sysroot_materialize.py',
+      'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
+      'scripts/rewrite/linux-roles/qualify.py',
+      'scripts/rewrite/linux-roles/test_qualify.py',
+    ],
+  },
+  {
+    marker: 'ROLE_REVIEWED_SOURCE',
+    key: 'role',
+    files: [
+      'apps/desktop-linux-home/sysroot_materialize.py',
+      'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
+      'scripts/rewrite/linux-roles/qualify.py',
+      'scripts/rewrite/linux-roles/test_qualify.py',
+      'apps/desktop-linux-v5/Cargo.toml',
+      'apps/desktop-linux-v5/Cargo.lock',
+      'apps/desktop-linux-v5/build.rs',
+      'apps/desktop-linux-v5/tauri.conf.json',
+      'apps/desktop-linux-v5/src/main.rs',
+      'apps/desktop-linux-v5/src/status.rs',
+      'apps/desktop-linux-v5/src/activity.rs',
+      'apps/desktop-linux-v5/assets/index.html',
+      'apps/desktop-linux-v5/assets/activity.js',
+      'apps/desktop-linux-v5/assets/activity.css',
+      'apps/desktop-linux-v5/tests/test_source.py',
+      'native/crates/comgu-linux-location/Cargo.toml',
+      'native/crates/comgu-linux-location/src/lib.rs',
+      'native/crates/comgu-linux-core-entry/Cargo.toml',
+      'native/crates/comgu-linux-core-entry/src/main.rs',
+      'native/Cargo.toml',
+      'native/Cargo.lock',
+      'apps/desktop-linux-home/src/origin.rs',
+      'native/crates/comgu-local-control/src/status_client/reply.rs',
+      'native/crates/comgu-local-control/src/activity.rs',
+      'apps/desktop-windows-home/assets/styles.css',
+      'artwork/comgu-logo.jpg',
+    ],
+  },
+];
+
+function addHeredocPins(text, siteId, add) {
+  for (const { marker, key, files } of HEREDOC_BLOCKS) {
+    const regex = new RegExp(
+      `sha256sum --check --strict --status <<'${marker}'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_./-]+\\n)+)          ${marker}`,
+      'd',
+    );
+    const block = requireOne(text, regex, siteId, `${marker} heredoc`);
+    const blockStart = block.indices[1][0];
+    const lines = [...block[1].matchAll(/^          ([a-f0-9]{64})  ([A-Za-z0-9_./-]+)\n/gmd)];
+    if (lines.length !== files.length) {
+      refuse(`${siteId}: ${marker} heredoc has ${lines.length} entries, expected ${files.length}`);
+    }
+    const seen = new Set();
+    for (const line of lines) {
+      const file = line[2];
+      if (!files.includes(file) || seen.has(file)) {
+        refuse(`${siteId}: unexpected or duplicate ${marker} entry ${file}`);
+      }
+      seen.add(file);
+      add(
+        `${key}:${file}`,
+        fileTarget(file),
+        line[1],
+        [blockStart + line.indices[1][0], blockStart + line.indices[1][1]],
+      );
+    }
+  }
+}
+
+function parseReleaseYml(text) {
+  const siteId = '.github/workflows/v5-release.yml';
+  const entries = [];
+  const add = (key, target, hash, hashSpan) => entries.push({ key, target, hash, hashSpan });
+  const helper = 'scripts/rewrite/windows-product-msi-prototype.ps1';
+  const regex = new RegExp(
+    `\\$path = Join-Path \\$env:GITHUB_WORKSPACE '${escapeRegExp(helper)}'[\\s\\S]{0,800}?-cne '([a-f0-9]{64})'`,
+    'd',
+  );
+  const match = requireOne(text, regex, siteId, `helper ${helper}`);
+  add(`helper:${helper}`, fileTarget(helper), match[1], match.indices[1]);
+  addHeredocPins(text, siteId, add);
+  return entries;
+}
+
 function parseCiYml(text) {
   const siteId = '.github/workflows/ci.yml';
   const entries = [];
@@ -382,83 +478,7 @@ function parseCiYml(text) {
     }
   }
 
-  const heredocBlocks = [
-    {
-      marker: 'CLOSURE_REVIEWED_SOURCE',
-      key: 'closure',
-      files: [
-        'apps/desktop-linux-home/sysroot_manifest.py',
-        'apps/desktop-linux-home/tests/test_sysroot_manifest.py',
-        'apps/desktop-linux-home/sysroot_closure.py',
-        'apps/desktop-linux-home/sysroot_acquisition.py',
-        'apps/desktop-linux-home/tests/test_sysroot_acquisition.py',
-        'apps/desktop-linux-home/sysroot_layout.py',
-        'apps/desktop-linux-home/tests/test_sysroot_layout.py',
-        'apps/desktop-linux-home/sysroot_materialize.py',
-        'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
-        'scripts/rewrite/linux-roles/qualify.py',
-        'scripts/rewrite/linux-roles/test_qualify.py',
-      ],
-    },
-    {
-      marker: 'ROLE_REVIEWED_SOURCE',
-      key: 'role',
-      files: [
-        'apps/desktop-linux-home/sysroot_materialize.py',
-        'apps/desktop-linux-home/tests/test_sysroot_materialize.py',
-        'scripts/rewrite/linux-roles/qualify.py',
-        'scripts/rewrite/linux-roles/test_qualify.py',
-        'apps/desktop-linux-v5/Cargo.toml',
-        'apps/desktop-linux-v5/Cargo.lock',
-        'apps/desktop-linux-v5/build.rs',
-        'apps/desktop-linux-v5/tauri.conf.json',
-        'apps/desktop-linux-v5/src/main.rs',
-        'apps/desktop-linux-v5/src/status.rs',
-        'apps/desktop-linux-v5/src/activity.rs',
-        'apps/desktop-linux-v5/assets/index.html',
-        'apps/desktop-linux-v5/assets/activity.js',
-        'apps/desktop-linux-v5/assets/activity.css',
-        'apps/desktop-linux-v5/tests/test_source.py',
-        'native/crates/comgu-linux-location/Cargo.toml',
-        'native/crates/comgu-linux-location/src/lib.rs',
-        'native/crates/comgu-linux-core-entry/Cargo.toml',
-        'native/crates/comgu-linux-core-entry/src/main.rs',
-        'native/Cargo.toml',
-        'native/Cargo.lock',
-        'apps/desktop-linux-home/src/origin.rs',
-        'native/crates/comgu-local-control/src/status_client/reply.rs',
-        'native/crates/comgu-local-control/src/activity.rs',
-        'apps/desktop-windows-home/assets/styles.css',
-        'artwork/comgu-logo.jpg',
-      ],
-    },
-  ];
-  for (const { marker, key, files } of heredocBlocks) {
-    const regex = new RegExp(
-      `sha256sum --check --strict --status <<'${marker}'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_./-]+\\n)+)          ${marker}`,
-      'd',
-    );
-    const block = requireOne(text, regex, siteId, `${marker} heredoc`);
-    const blockStart = block.indices[1][0];
-    const lines = [...block[1].matchAll(/^          ([a-f0-9]{64})  ([A-Za-z0-9_./-]+)\n/gmd)];
-    if (lines.length !== files.length) {
-      refuse(`${siteId}: ${marker} heredoc has ${lines.length} entries, expected ${files.length}`);
-    }
-    const seen = new Set();
-    for (const line of lines) {
-      const file = line[2];
-      if (!files.includes(file) || seen.has(file)) {
-        refuse(`${siteId}: unexpected or duplicate ${marker} entry ${file}`);
-      }
-      seen.add(file);
-      add(
-        `${key}:${file}`,
-        fileTarget(file),
-        line[1],
-        [blockStart + line.indices[1][0], blockStart + line.indices[1][1]],
-      );
-    }
-  }
+  addHeredocPins(text, siteId, add);
 
   const derivedLock = requireOne(
     text,
@@ -882,6 +902,10 @@ const SITES = [
   {
     file: '.github/workflows/ci.yml',
     parse: parseCiYml,
+  },
+  {
+    file: '.github/workflows/v5-release.yml',
+    parse: parseReleaseYml,
   },
 ];
 

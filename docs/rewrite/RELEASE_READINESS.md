@@ -54,8 +54,8 @@ automatic v4→v5 migration) are unchanged.
     `return;` is sufficient: the following block is
     `#[cfg(not(target_os = "macos"))]`). Reported in COMG-48; not changed in
     this doc-only lane.
-- `node scripts/rewrite/refresh-source-pins.mjs --check` — **PASS** (157 pins
-  across 22 sites).
+- `node scripts/rewrite/refresh-source-pins.mjs --check` — **PASS** (195 pins
+  across 23 sites, including the `v5-release.yml` helper and heredoc pins).
 - `node scripts/verify-public-history.mjs` — **PASS** (791 commits, 32 tags).
 - `python -I -B apps/desktop-windows-v5/tests/test_source.py` — 7 tests OK;
   `apps/desktop-linux-v5/tests/test_source.py` — 8 tests OK; `node --check` on
@@ -136,7 +136,32 @@ unaffected.
 | --- | --- | --- |
 | Ubuntu 24.04 amd64 `.deb` recipe | `native/packaging/linux-v5/ubuntu24-amd64/{control.in,copyright,role_contract.json,build_deb.py,build-deb.sh,test_build_deb.py}`; fixed four-file layout; Depends derived from the statically qualified Desktop/Core roles (CI run [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112), head `c0f7bc5b`); v5-only `COMGU_V5_DATA_HOME` admission before Tauri WebKit context; no v4 paths or ownership. 16 source-level tests PASS on Windows; `bash -n` PASS; non-Linux invocation refuses with exit 77. | Actual `.deb` build and `dpkg-deb` readback on Linux, install on Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers, hosted CI run. |
 | SBOM generator | `scripts/rewrite/generate-sbom.mjs` emits deterministic CycloneDX-style JSON from `native/Cargo.lock`, the two v5 desktop lockfiles and packaging metadata, with no network; `--check` self-checks or compares with `--out`; `--deb-receipt` and `--msi-sha256`/`--msi-bytes` wiring. 10 test cases PASS (`scripts/rewrite/test_generate_sbom.mjs`); `--check` PASS (475 components / 476 dependencies). | Generated SBOM retention/publication; license audit of third-party crates. |
-| Windows x64 MSI | Final contents, source/tool checksums and SBOM wiring recorded in [WINDOWS_MSI_FINAL.md](WINDOWS_MSI_FINAL.md); nine prototype source pins and CI helper pins match (`refresh-source-pins.mjs --check`, 157 pins / 22 sites); 30 pure static-evidence cases PASS. | Current-head MSI build/readback, default ICE validation, ordinary-user install/uninstall, UAC outcome, first Setup, restart, Core/Home pairing, signing/servicing, Windows ARM64. Windows artifact retention, distribution and publication are on hold pending owner approval. |
+| Windows x64 MSI | Final contents, source/tool checksums and SBOM wiring recorded in [WINDOWS_MSI_FINAL.md](WINDOWS_MSI_FINAL.md); nine prototype source pins and CI helper pins match (`refresh-source-pins.mjs --check`, 195 pins / 23 sites); 30 pure static-evidence cases PASS. | Current-head MSI build/readback, default ICE validation, ordinary-user install/uninstall, UAC outcome, first Setup, restart, Core/Home pairing, signing/servicing, Windows ARM64. Windows artifact retention, distribution and publication are on hold pending owner approval. |
+
+## v5 release pipeline (draft only, 2026-12-24)
+
+`.github/workflows/v5-release.yml` is the manual (`workflow_dispatch` on
+`rewrite/v5-native`) draft release pipeline. It builds on hosted runners and
+attaches artifacts to a **draft** GitHub release; it never publishes, never
+pushes a tag and never touches the stable branch. Publishing stays a manual
+owner-approved step. The release notes draft is
+[RELEASE_NOTES_V5.md](RELEASE_NOTES_V5.md).
+
+| Job | Runner | Output |
+| --- | --- | --- |
+| `v5-windows-core-link-only` | `windows-2025` | Reuses the reviewed same-job product MSI prototype (`product-msi:<sha>`) to build `comgu-v5-core.exe` + `comgu-v5-desktop.exe`, author `ComGu5.msi` with WiX 3.14.1 and statically read it back; the workflow re-hashes the MSI, writes `ComGu5.msi.sha256`, generates the SBOM with `--msi-sha256`/`--msi-bytes` and uploads `comgu5-windows-x64-msi`. |
+| `linux-x64` | `ubuntu-24.04` | Reuses the reviewed private Noble closure and role steps from `ci.yml` to build `comgu5-core` + `comgu5-desktop`, then runs `native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` with `--sbom` and uploads `comgu5_5.0.0_amd64.deb`, its receipt, SBOM and checksums (`comgu5-linux-x64-deb`). |
+| `macos-arm64-not-run` | `macos-15` | Records NOT_RUN only (macOS is Core-only V1; no packaging exists; no macOS artifact). |
+| `draft-release` | `ubuntu-24.04` | `scripts/rewrite/v5-release-bundle.mjs` verifies the downloaded artifacts, writes `SHA256SUMS.txt` and the release body, uploads `comgu5-release-bundle`, then creates or updates the **draft** release with `gh release create --draft` (re-checked with `isDraft`). The default tag `comgu5-5.0.0-draft` does not start with `v` so publishing it later cannot trigger the v4 `publish.yml` `v*` tag workflow. |
+
+The workflow file is not on the default branch, so a `push` filtered to
+`.github/workflows/v5-release.yml` registers it for `workflow_dispatch` with a
+no-op job; the build jobs run only on `workflow_dispatch`. **NOT_RUN:** the
+first hosted run of `v5-release.yml` (Captain dispatches), the draft release
+creation, and every install/launch/pairing check listed in the release notes.
+Local verification: `python scripts/rewrite/test_v5_release_workflow.py` (12
+cases: YAML parse, step parity with `ci.yml`, pins, `bash -n`, no-publish
+boundary) and `node scripts/rewrite/test_v5_release_bundle.mjs` (18 cases).
 
 Static MSI and dormant connector state never establish live MCP or provider
 readiness. No release gate or publication policy is changed by these source
