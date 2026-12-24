@@ -12,90 +12,72 @@ fn main() -> ExitCode {
     linux::run()
 }
 
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), test))]
+fn parse_args(args: &[std::ffi::OsString]) -> Result<std::path::PathBuf, ()> {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+    if args.len() != 2 || args[0] != OsStr::new("--profile") {
+        return Err(());
+    }
+    let path = PathBuf::from(&args[1]);
+    if path.as_os_str().is_empty() {
+        return Err(());
+    }
+    Ok(path)
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux {
+    use super::parse_args;
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig};
     use comgu_linux_location::{admit_profile, effective_uid};
-    use comgu_local_control::host::{ControlHost, Dispatch, HEALTH_TIMEOUT, HostReply};
-    use comgu_local_control::status_client::StatusReply;
-    use comgu_local_control::{Challenge, Method, Request};
     use comgu_profile::ProfileLease;
-    use comgu_runtime_owner::{MailboxCapacity, StatusHost};
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use std::fs;
     use std::io::Write;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::ExitCode;
-    use std::time::Duration;
 
     const SOCKET_NAME: &str = "control.sock";
-    const ADMISSION_TIMEOUT: Duration = Duration::from_secs(5);
-
-    struct HostDispatch<'a> {
-        host: &'a StatusHost,
-        profile: &'a Path,
-    }
-
-    impl Dispatch for HostDispatch<'_> {
-        fn handle(&mut self, request: Request) -> HostReply {
-            match request.method {
-                Method::Status => HostReply::health(self.host.probe_health(HEALTH_TIMEOUT)),
-                Method::Shutdown => {
-                    HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened).stop()
-                }
-                Method::ActivityList | Method::ActivityDetail => {
-                    HostReply::from_reply(comgu_activity::handle(self.profile, &request))
-                }
-                _ => HostReply::from_status(StatusReply::Refused),
-            }
-        }
-    }
 
     pub(super) fn run() -> ExitCode {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-        let Ok(profile) = parse_args(&args) else {
+        run_args(&args)
+    }
+
+    fn run_args(args: &[OsString]) -> ExitCode {
+        let Ok(profile) = parse_args(args) else {
             return ExitCode::from(2);
         };
-        let Ok(admitted) = admit_profile(&profile) else {
-            return ExitCode::from(78);
-        };
-        let Ok(challenge) = read_token(admitted.path()) else {
+        run_profile(&profile)
+    }
+
+    fn run_profile(profile: &Path) -> ExitCode {
+        let Ok(admitted) = admit_profile(profile) else {
             return ExitCode::from(78);
         };
         let Ok(lease) = ProfileLease::try_acquire(admitted.path()) else {
             return ExitCode::from(78);
         };
-        let Ok(capacity) = MailboxCapacity::new(8) else {
+        if !existing_state_admitted(&lease) {
             return ExitCode::from(78);
-        };
-        let Ok(pending) = StatusHost::prepare_existing_state(lease, capacity) else {
-            return ExitCode::from(78);
-        };
-        let host = match pending.wait(ADMISSION_TIMEOUT) {
-            Ok(host) => host,
-            Err(unstarted) => {
-                let (_, draining) = unstarted.into_parts();
-                let _ = draining.join();
-                return ExitCode::from(78);
-            }
+        }
+        let runtime = match CoreRuntime::start(CoreRuntimeConfig::new(admitted.path()), lease) {
+            Ok(runtime) => runtime,
+            Err(_) => return ExitCode::from(78),
         };
         let Ok(listener) = bind_private_socket(admitted.path()) else {
-            let _ = host.shutdown();
+            runtime.shutdown();
             return ExitCode::from(78);
         };
         announce("COMGU5_CORE_READY profile=admitted state=existing lease=held");
-        let served = {
-            let dispatch = HostDispatch {
-                host: &host,
-                profile: admitted.path(),
-            };
-            ControlHost::new(&challenge, dispatch).serve_unix(&listener)
-        };
+        let served = runtime.serve_control_unix(&listener);
         drop(listener);
         let _ = remove_own_socket(admitted.path());
-        let stopped = host.shutdown().is_ok();
-        if served && stopped {
+        let report = runtime.shutdown();
+        if served && report.completed() {
             announce("COMGU5_CORE_STOPPED lease=released");
             ExitCode::SUCCESS
         } else {
@@ -103,26 +85,14 @@ mod linux {
         }
     }
 
+    fn existing_state_admitted(lease: &ProfileLease) -> bool {
+        matches!(lease.open_existing_native_state(), Ok(Some(_)))
+    }
+
     fn announce(line: &str) {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
-    }
-
-    fn parse_args(args: &[OsString]) -> Result<PathBuf, ()> {
-        if args.len() != 2 || args[0] != OsStr::new("--profile") {
-            return Err(());
-        }
-        let path = PathBuf::from(&args[1]);
-        if path.as_os_str().is_empty() {
-            return Err(());
-        }
-        Ok(path)
-    }
-
-    fn read_token(profile: &Path) -> Result<Challenge, ()> {
-        let token = comgu_local_control::token::read_token(profile).map_err(|_| ())?;
-        token.challenge().map_err(|_| ())
     }
 
     fn bind_private_socket(profile: &Path) -> Result<UnixListener, ()> {
@@ -165,17 +135,24 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use comgu_core_runtime::RuntimeError;
         use comgu_local_control::status_client::{
             StatusReply, decode_status_reply, write_status_request,
         };
-        use comgu_runtime_owner::prepared_state::ExistingStateAdmission;
+        use comgu_local_control::transport;
         use std::io::Read;
-        use std::os::unix::fs::{DirBuilderExt, symlink};
+        use std::os::unix::fs::DirBuilderExt;
         use std::os::unix::net::UnixStream;
+        use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::thread;
+        use std::time::{Duration, Instant};
 
         const TOKEN_NAME: &str = "control.token";
+        const ROUTES_NAME: &str = "mcp-routes.json";
+        const JOB_STORE_NAME: &str = "v5-jobs.sqlite3";
+        const LOG_NAME: &str = "core.log";
+        const STATE_NAME: &str = "native-state-v5";
         const IO_TIMEOUT: Duration = Duration::from_secs(2);
         const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const WRONG: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -191,9 +168,19 @@ mod linux {
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
                 fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+                let base = base.canonicalize().unwrap();
                 let profile = base.join("comgu5");
                 fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
                 Self(profile)
+            }
+
+            fn with_existing_state() -> Self {
+                let scratch = Self::new();
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(scratch.0.join(STATE_NAME))
+                    .unwrap();
+                scratch
             }
         }
 
@@ -209,47 +196,35 @@ mod linux {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
-        fn args(items: &[&str]) -> Vec<OsString> {
-            items.iter().map(|item| OsString::from(*item)).collect()
+        fn exchange(profile: &Path, frame: &[u8]) -> Vec<u8> {
+            let mut stream = UnixStream::connect(profile.join(SOCKET_NAME)).unwrap();
+            stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+            stream.write_all(frame).unwrap();
+            let mut reply = Vec::new();
+            stream.take(257).read_to_end(&mut reply).unwrap();
+            reply
         }
 
-        #[test]
-        fn only_one_explicit_profile_argument_is_admitted() {
-            assert_eq!(
-                parse_args(&args(&["--profile", "/home/user/.local/share/comgu5"])),
-                Ok(PathBuf::from("/home/user/.local/share/comgu5"))
-            );
-            for bad in [
-                &[][..],
-                &["--profile"][..],
-                &["--profile", ""][..],
-                &["--profile", "/a/comgu5", "--extra"][..],
-                &["--other", "/a/comgu5"][..],
-            ] {
-                assert_eq!(parse_args(&args(bad)), Err(()), "{bad:?}");
+        fn shutdown_frame() -> Vec<u8> {
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"shutdown\"}}\n").into_bytes()
+        }
+
+        fn wait_for_socket(profile: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !profile.join(SOCKET_NAME).exists() {
+                assert!(Instant::now() < deadline, "control socket did not appear");
+                thread::sleep(Duration::from_millis(10));
             }
         }
 
         #[test]
-        fn token_requires_private_regular_owned_hex_file() {
-            let scratch = Scratch::new();
-            assert!(read_token(&scratch.0).is_err());
-            write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-            assert!(read_token(&scratch.0).is_ok());
-            write_token(&scratch.0, TOKEN, 0o600);
-            assert!(read_token(&scratch.0).is_ok());
-            write_token(&scratch.0, &format!("{TOKEN}\n"), 0o644);
-            assert!(read_token(&scratch.0).is_err());
-            write_token(&scratch.0, &format!("{TOKEN}\n\n"), 0o600);
-            assert!(read_token(&scratch.0).is_err());
-            write_token(&scratch.0, &format!("{}\n", "z".repeat(64)), 0o600);
-            assert!(read_token(&scratch.0).is_err());
-            fs::remove_file(scratch.0.join(TOKEN_NAME)).unwrap();
-            let other = scratch.0.join("other-token");
-            fs::write(&other, format!("{TOKEN}\n")).unwrap();
-            fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
-            symlink(&other, scratch.0.join(TOKEN_NAME)).unwrap();
-            assert!(read_token(&scratch.0).is_err());
+        fn invalid_arguments_exit_with_usage_code() {
+            assert_eq!(run_args(&[]), ExitCode::from(2));
+            assert_eq!(run_args(&[OsString::from("--profile")]), ExitCode::from(2));
+            assert_eq!(
+                run_args(&[OsString::from("--profile"), OsString::from("")]),
+                ExitCode::from(2)
+            );
         }
 
         #[test]
@@ -268,53 +243,93 @@ mod linux {
             assert!(remove_own_socket(&scratch.0).is_err());
         }
 
-        fn exchange(profile: &Path, frame: &[u8]) -> Vec<u8> {
-            let mut stream = UnixStream::connect(profile.join(SOCKET_NAME)).unwrap();
-            stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
-            stream.write_all(frame).unwrap();
-            let mut reply = Vec::new();
-            stream.take(257).read_to_end(&mut reply).unwrap();
-            reply
-        }
-
-        fn shutdown_frame() -> Vec<u8> {
-            format!("{{\"token\":\"{TOKEN}\",\"method\":\"shutdown\"}}\n").into_bytes()
+        #[test]
+        fn missing_existing_state_refuses_without_creating_it() {
+            let scratch = Scratch::new();
+            let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
+            assert!(!existing_state_admitted(&lease));
+            drop(lease);
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert!(!scratch.0.join(STATE_NAME).exists());
+            assert!(!scratch.0.join(TOKEN_NAME).exists());
+            assert!(!scratch.0.join(ROUTES_NAME).exists());
+            assert!(!scratch.0.join(JOB_STORE_NAME).exists());
+            assert!(!scratch.0.join(LOG_NAME).exists());
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
         }
 
         #[test]
-        fn authenticated_status_and_shutdown_hold_then_release_the_existing_state_lease() {
-            let scratch = Scratch::new();
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(scratch.0.join("native-state-v5"))
-                .unwrap();
+        fn profile_admission_refuses_legacy_unsafe_and_relative_locations() {
+            let scratch = Scratch::with_existing_state();
+            let other = scratch.0.parent().unwrap().join("other");
+            fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+            assert_eq!(run_profile(&other), ExitCode::from(78));
+            assert_eq!(
+                run_profile(Path::new("relative/comgu5")),
+                ExitCode::from(78)
+            );
+            fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o750)).unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
+            let legacy = scratch.0.parent().unwrap().join("comgu");
+            fs::DirBuilder::new().mode(0o700).create(&legacy).unwrap();
+            assert_eq!(run_profile(&legacy), ExitCode::from(78));
+        }
+
+        #[test]
+        fn busy_lease_and_existing_socket_path_refuse_without_disturbing_state() {
+            let scratch = Scratch::with_existing_state();
             write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-            let challenge = read_token(&scratch.0).unwrap();
             let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
-            let pending =
-                StatusHost::prepare_existing_state(lease, MailboxCapacity::new(8).unwrap())
-                    .unwrap();
-            let Ok(host) = pending.wait(ADMISSION_TIMEOUT) else {
-                panic!("existing state must activate a host");
-            };
-            let listener = bind_private_socket(&scratch.0).unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            drop(lease);
+
+            fs::write(scratch.0.join(SOCKET_NAME), b"not a socket").unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert_eq!(
+                fs::read(scratch.0.join(SOCKET_NAME)).unwrap(),
+                b"not a socket"
+            );
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+        }
+
+        #[test]
+        fn runtime_creates_a_missing_private_token_and_refuses_an_unsafe_one() {
+            let scratch = Scratch::with_existing_state();
+            let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
+            let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&scratch.0), lease).unwrap();
+            assert!(runtime.control_token_valid());
+            let meta = fs::symlink_metadata(scratch.0.join(TOKEN_NAME)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+            assert!(runtime.shutdown().completed());
+
+            fs::set_permissions(
+                scratch.0.join(TOKEN_NAME),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+            let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
+            assert_eq!(
+                CoreRuntime::start(CoreRuntimeConfig::new(&scratch.0), lease).err(),
+                Some(RuntimeError::ControlToken)
+            );
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+        }
+
+        #[test]
+        fn run_profile_serves_the_real_runtime_and_stops_bounded() {
+            let scratch = Scratch::with_existing_state();
+            write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
             let profile = scratch.0.clone();
-            let server = thread::spawn(move || {
-                let dispatch = HostDispatch {
-                    host: &host,
-                    profile: profile.as_path(),
-                };
-                ControlHost::new(&challenge, dispatch).serve_unix(&listener)
-            });
+            let server = thread::spawn(move || run_profile(&profile));
+            wait_for_socket(&scratch.0);
 
             let mut status = Vec::new();
             write_status_request(TOKEN, &mut status).unwrap();
-            let reply = exchange(&scratch.0, &status);
             assert_eq!(
-                decode_status_reply(&reply),
+                decode_status_reply(&exchange(&scratch.0, &status)),
                 Ok(StatusReply::LeaseHeldStorageNotOpened)
             );
-
             let wrong = format!("{{\"token\":\"{WRONG}\",\"method\":\"status\"}}\n");
             assert_eq!(
                 decode_status_reply(&exchange(&scratch.0, wrong.as_bytes())),
@@ -325,33 +340,66 @@ mod linux {
                 decode_status_reply(&exchange(&scratch.0, connect.as_bytes())),
                 Ok(StatusReply::Refused)
             );
+            let list = transport::request_activity_list(&scratch.0, TOKEN).unwrap();
+            assert!(list.running.is_empty());
+            assert!(list.history.is_empty());
             assert!(ProfileLease::try_acquire(&scratch.0).is_err());
 
             assert_eq!(
                 decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),
                 Ok(StatusReply::LeaseHeldStorageNotOpened)
             );
-            assert!(server.join().unwrap());
-            remove_own_socket(&scratch.0).unwrap();
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
+            assert!(!scratch.0.join(SOCKET_NAME).exists());
             assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
-        }
 
-        #[test]
-        fn missing_existing_state_refuses_without_creating_it() {
-            let scratch = Scratch::new();
-            write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-            let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
-            let pending =
-                StatusHost::prepare_existing_state(lease, MailboxCapacity::new(8).unwrap())
-                    .unwrap();
-            let Err(unstarted) = pending.wait(ADMISSION_TIMEOUT) else {
-                panic!("missing state must not activate a host");
-            };
-            let (admission, draining) = unstarted.into_parts();
-            assert_eq!(admission, Ok(ExistingStateAdmission::Missing));
-            draining.join().unwrap();
-            assert!(!scratch.0.join("native-state-v5").exists());
+            let routes = fs::symlink_metadata(scratch.0.join(ROUTES_NAME)).unwrap();
+            assert_eq!(routes.permissions().mode() & 0o7777, 0o600);
+            let log = fs::read_to_string(scratch.0.join(LOG_NAME)).unwrap();
+            assert!(log.contains("core_started"), "{log}");
+            assert!(log.contains("core_stopped"), "{log}");
+            assert!(!log.contains(TOKEN), "log leaked the control token");
+            assert!(scratch.0.join(JOB_STORE_NAME).exists());
+
+            let profile = scratch.0.clone();
+            let server = thread::spawn(move || run_profile(&profile));
+            wait_for_socket(&scratch.0);
+            assert_eq!(
+                decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
             assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+            let log = fs::read_to_string(scratch.0.join(LOG_NAME)).unwrap();
+            assert_eq!(log.matches("core_started").count(), 2, "{log}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(|item| OsString::from(*item)).collect()
+    }
+
+    #[test]
+    fn only_one_explicit_profile_argument_is_admitted() {
+        assert_eq!(
+            parse_args(&args(&["--profile", "/home/user/.local/share/comgu5"])),
+            Ok(PathBuf::from("/home/user/.local/share/comgu5"))
+        );
+        for bad in [
+            &[][..],
+            &["--profile"][..],
+            &["--profile", ""][..],
+            &["--profile", "/a/comgu5", "--extra"][..],
+            &["--other", "/a/comgu5"][..],
+        ] {
+            assert_eq!(parse_args(&args(bad)), Err(()), "{bad:?}");
         }
     }
 }

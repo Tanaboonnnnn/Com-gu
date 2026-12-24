@@ -10,14 +10,12 @@ name = "comgu5-core"
 path = "src/main.rs"
 
 [dependencies]
-comgu-activity = { path = "../comgu-activity" }
+comgu-core-runtime = { path = "../comgu-core-runtime" }
 comgu-linux-location = { path = "../comgu-linux-location" }
-comgu-local-control = { path = "../comgu-local-control" }
 comgu-profile = { path = "../comgu-profile" }
-comgu-runtime-owner = { path = "../comgu-runtime-owner" }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+[dev-dependencies]
+comgu-local-control = { path = "../comgu-local-control" }
 
 [lints.rust]
 unsafe_code = "forbid"

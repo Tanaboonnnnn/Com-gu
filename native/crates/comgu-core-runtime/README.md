@@ -25,6 +25,14 @@ no new third-party dependencies beyond the workspace lockfile.
 Any startup failure unwinds the already started pieces in reverse order and
 releases the lease.
 
+## Entry points
+
+`comgu-cli` `start --profile <path>` (Unix) and the Linux Core entry
+`comgu5-core --profile <path>` (`comgu-linux-core-entry`) both acquire the
+profile lease, start `CoreRuntime`, bind the private control socket and serve
+through `serve_control_unix` until an authenticated `shutdown`, then call
+`shutdown()` and release the lease.
+
 ## Control dispatch
 
 `CoreRuntime::dispatch()` returns a `comgu_local_control::host::Dispatch` with

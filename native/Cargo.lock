@@ -433,12 +433,10 @@ dependencies = [
 name = "comgu-linux-core-entry"
 version = "0.1.0"
 dependencies = [
- "comgu-activity",
+ "comgu-core-runtime",
  "comgu-linux-location",
  "comgu-local-control",
  "comgu-profile",
- "comgu-runtime-owner",
- "rustix",
 ]
 
 [[package]]

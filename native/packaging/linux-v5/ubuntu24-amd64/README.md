@@ -128,9 +128,12 @@ owned, non-symlink, mode-0700 directory with a literal `comgu5` component and
 no v4 `comgu` component. If admission fails, Desktop exits 78 before Tauri
 builds the base WebKit context; there is no default, XDG or legacy fallback.
 Core (`comgu5-core --profile <path>`) admits the same v5-only profile
-directory, acquires the per-profile lease and serves only the authenticated
-local socket. Merely installing, launching or closing Desktop does not start
-or stop Core.
+directory, acquires the per-profile lease, requires the existing
+`native-state-v5` directory and runs the in-process Core runtime (loopback MCP
+listener with `mcp-routes.json` route tokens, durable `v5-jobs.sqlite3` job
+store, bounded `core.log`, and the authenticated local socket with bounded
+reverse-order shutdown). Merely installing, launching or closing Desktop does
+not start or stop Core.
 
 ## No v4 paths or ownership
 

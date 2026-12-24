@@ -24,10 +24,12 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   invalid frames without dispatching, dispatches one `Request` to a
   host-supplied `Dispatch` and writes the exact reply bytes. `HostReply`
   carries the reply body and whether the loop must stop after writing it;
-  `HEALTH_TIMEOUT` is the bounded status probe deadline. `comgu-cli` owner
-  and `comgu-linux-core-entry` implement only `Dispatch` (status, shutdown,
-  activity) and supply their bound endpoint; the Unix socket accept loop, the
-  Windows named-pipe loop, peer check, timeouts and reply writing live here.
+  `HEALTH_TIMEOUT` is the bounded status probe deadline. `comgu-core-runtime`
+  implements `Dispatch` (`RuntimeDispatch`: status, shutdown, activity and
+  later runtime methods); `comgu-cli` owner start and `comgu-linux-core-entry`
+  supply their bound endpoint and serve through the runtime; the Unix socket
+  accept loop, the Windows named-pipe loop, peer check, timeouts and reply
+  writing live here.
 - `token`: reads the private `control.token` file (64 ASCII hex characters
   plus an optional LF). On Unix the file must be a regular, single-link,
   effective-user-owned file with mode 0600 opened without following symlinks,
