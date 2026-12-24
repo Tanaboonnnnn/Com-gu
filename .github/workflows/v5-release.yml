@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9fea112b3d2f54ccc3e79d7291af71d2c0f2e210402b40e582a5de75c544f1a9') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'eb396eebbbff3b39415d4d425a12e6d8590edd2121611dccbf372747c1cd2503') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -567,7 +567,7 @@ jobs:
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
-          51a62e866e25bd724af96de5572db01cca3002b3cbfd08cc34a87df3f8a69fe9  native/crates/comgu-updater/src/lib.rs
+          2e7136aa95f73de7eb450546f63aed760dd0ecae026bb4fc45c41364d7c1ab86  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
           1773426dbe0832fbeaed7db9988479a4e8be7824adec1ba7f972b1568ad126ce  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs

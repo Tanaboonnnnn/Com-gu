@@ -276,9 +276,7 @@ impl fmt::Display for UpdateError {
             Self::ElevationUnavailable => {
                 formatter.write_str("Administrator approval is required to install the update.")
             }
-            Self::InstallerUnavailable => {
-                formatter.write_str("Could not start the installer.")
-            }
+            Self::InstallerUnavailable => formatter.write_str("Could not start the installer."),
         }
     }
 }
@@ -356,7 +354,8 @@ impl Default for UreqTransport {
 
 impl Transport for UreqTransport {
     fn get_bytes(&self, url: &str, limit: usize) -> Result<Vec<u8>, TransportError> {
-        let mut response = self.request(url, Some("application/vnd.github+json"), METADATA_TIMEOUT)?;
+        let mut response =
+            self.request(url, Some("application/vnd.github+json"), METADATA_TIMEOUT)?;
         if let Some(length) = response.body().content_length() {
             if length > limit as u64 {
                 return Err(TransportError::TooLarge);
@@ -449,10 +448,7 @@ pub fn select_release(
         let Some(version) = Version::parse_tag(&release.tag_name) else {
             continue;
         };
-        if latest
-            .as_ref()
-            .is_none_or(|(best, _)| version > *best)
-        {
+        if latest.as_ref().is_none_or(|(best, _)| version > *best) {
             latest = Some((version, release));
         }
     }
@@ -515,9 +511,7 @@ pub fn checksum_for(text: &str, asset_name: &str) -> Result<String, UpdateError>
             .strip_prefix(' ')
             .or_else(|| rest.strip_prefix('*'))
             .ok_or(UpdateError::InvalidChecksums)?;
-        if hash.len() != 64
-            || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || name.is_empty()
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) || name.is_empty()
         {
             return Err(UpdateError::InvalidChecksums);
         }
@@ -716,7 +710,9 @@ mod tests {
     fn release_json(tag: &str, assets: &[(&str, &str)], draft: bool, prerelease: bool) -> String {
         let assets: Vec<String> = assets
             .iter()
-            .map(|(name, url)| format!("{{\"name\":\"{name}\",\"browser_download_url\":\"{url}\"}}"))
+            .map(|(name, url)| {
+                format!("{{\"name\":\"{name}\",\"browser_download_url\":\"{url}\"}}")
+            })
             .collect();
         format!(
             "{{\"tag_name\":\"{tag}\",\"html_url\":\"https://github.com/Tanaboonnnnn/Com-gu/releases/tag/{tag}\",\"draft\":{draft},\"prerelease\":{prerelease},\"assets\":[{}]}}",
@@ -757,7 +753,18 @@ mod tests {
             })
         );
         assert_eq!(Version::parse_tag("comgu5-5.0.1"), Version::parse("5.0.1"));
-        for bad in ["", "5", "5.0", "5.0.1.2", "v5.0.1", "05.0.1", "5.0.01", "5.0.x", "5.0.1-rc1", " 5.0.1"] {
+        for bad in [
+            "",
+            "5",
+            "5.0",
+            "5.0.1.2",
+            "v5.0.1",
+            "05.0.1",
+            "5.0.01",
+            "5.0.x",
+            "5.0.1-rc1",
+            " 5.0.1",
+        ] {
             assert_eq!(Version::parse(bad), None, "{bad}");
         }
         assert_eq!(Version::parse_tag("v4.1.7"), None);
@@ -772,7 +779,10 @@ mod tests {
     fn platform_asset_names_match_release_assets() {
         let version = Version::parse("5.0.1").unwrap();
         assert_eq!(Platform::Windows.asset_name(version), "ComGu5.msi");
-        assert_eq!(Platform::LinuxDeb.asset_name(version), "comgu5_5.0.1_amd64.deb");
+        assert_eq!(
+            Platform::LinuxDeb.asset_name(version),
+            "comgu5_5.0.1_amd64.deb"
+        );
     }
 
     #[test]
@@ -863,7 +873,11 @@ mod tests {
         );
         let duplicate = release_json(
             tag,
-            &[(WINDOWS_ASSET, &msi), (WINDOWS_ASSET, &msi), (CHECKSUM_ASSET, &sums)],
+            &[
+                (WINDOWS_ASSET, &msi),
+                (WINDOWS_ASSET, &msi),
+                (CHECKSUM_ASSET, &sums),
+            ],
             false,
             false,
         );
@@ -923,7 +937,10 @@ mod tests {
         let other = "0d7d1c2ad131671c85e143bae0e7ca05d51eb6d5ec0535180236a67d535504a2";
         let text = format!("{hash}  ComGu5.msi\n{other}  comgu5_5.0.0_amd64.deb\n");
         assert_eq!(checksum_for(&text, "ComGu5.msi").unwrap(), hash);
-        assert_eq!(checksum_for(&text, "comgu5_5.0.0_amd64.deb").unwrap(), other);
+        assert_eq!(
+            checksum_for(&text, "comgu5_5.0.0_amd64.deb").unwrap(),
+            other
+        );
         assert_eq!(
             checksum_for(&text, "comgu5_5.0.1_amd64.deb"),
             Err(UpdateError::MissingChecksum)
@@ -1034,10 +1051,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "comgu-updater-test-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("comgu-updater-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -1066,7 +1081,10 @@ mod tests {
         assert_eq!(staged.path, root.join("v5.0.1").join("ComGu5.msi"));
         assert_eq!(fs::read(&staged.path).unwrap(), payload);
         assert_eq!(progress.first(), Some(&(0, Some(payload.len() as u64))));
-        assert_eq!(progress.last(), Some(&(payload.len() as u64, Some(payload.len() as u64))));
+        assert_eq!(
+            progress.last(),
+            Some(&(payload.len() as u64, Some(payload.len() as u64)))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1194,7 +1212,12 @@ mod tests {
         let command = install_command(installer);
         #[cfg(windows)]
         {
-            assert!(command.program.to_ascii_lowercase().ends_with("msiexec.exe"));
+            assert!(
+                command
+                    .program
+                    .to_ascii_lowercase()
+                    .ends_with("msiexec.exe")
+            );
             assert_eq!(command.args[0], "/i");
             assert_eq!(command.args[1], installer.to_string_lossy());
             assert_eq!(command.args[2], "/qn");
@@ -1249,7 +1272,10 @@ mod tests {
             UpdateError::HttpStatus(404).to_string(),
             "No accessible ComGu 5 release was found."
         );
-        assert_eq!(UpdateError::HttpStatus(500).to_string(), "GitHub returned HTTP 500.");
+        assert_eq!(
+            UpdateError::HttpStatus(500).to_string(),
+            "GitHub returned HTTP 500."
+        );
         assert_eq!(
             UpdateError::ChecksumMismatch.to_string(),
             "The downloaded update failed SHA-256 verification."
@@ -1258,8 +1284,17 @@ mod tests {
             UpdateError::InstallFailed(1603).to_string(),
             "The installer exited with code 1603."
         );
-        assert_eq!(UpdateError::NotAvailable.to_string(), "Check for an update first.");
-        assert_eq!(UpdateError::Busy.to_string(), "An update is already in progress.");
-        assert_eq!(UpdateError::Cancelled.to_string(), "The installer was cancelled.");
+        assert_eq!(
+            UpdateError::NotAvailable.to_string(),
+            "Check for an update first."
+        );
+        assert_eq!(
+            UpdateError::Busy.to_string(),
+            "An update is already in progress."
+        );
+        assert_eq!(
+            UpdateError::Cancelled.to_string(),
+            "The installer was cancelled."
+        );
     }
 }
