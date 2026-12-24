@@ -3,7 +3,7 @@ use std::{
     process::{Command, Output},
 };
 
-const PREVIEW: &[u8] = b"5.0.0-dev.0\n";
+const PREVIEW: &[u8] = b"5.0.1-dev.0\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
 const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
 

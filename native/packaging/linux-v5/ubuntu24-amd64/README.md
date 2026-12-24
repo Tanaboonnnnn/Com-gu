@@ -85,7 +85,7 @@ libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 
   `shlibs:Depends` values and refuses `DEPENDS_DRIFT` if the freshly derived
   value differs from `control.in`.
 - The version is derived from `apps/desktop-linux-v5/Cargo.toml` and
-  `tauri.conf.json` and must match the Windows desktop manifests (`5.0.0`).
+  `tauri.conf.json` and must match the Windows desktop manifests (`5.0.1`).
 - The public maintainer is a required build input:
   `--maintainer "Name <email>"`; it is not guessed or defaulted.
 - `Installed-Size` is the sum of per-file sizes rounded up to KiB, not disk
@@ -108,9 +108,9 @@ bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
   --cua-driver "$scratch/target/release/comgu-cua-driver" \
   --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
   --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
-  --out "$RUNNER_TEMP/comgu5_5.0.0_amd64.deb" \
+  --out "$RUNNER_TEMP/comgu5_5.0.1_amd64.deb" \
   --maintainer "ComGu 5 Maintainers <noreply@example.invalid>" \
-  --sbom "$RUNNER_TEMP/comgu5_5.0.0_amd64.cdx.json"
+  --sbom "$RUNNER_TEMP/comgu5_5.0.1_amd64.cdx.json"
 ```
 
 The script validates the host and stock tools, validates the role contract and

@@ -104,7 +104,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_main_failed_hash_never_invokes_version_or_setup(self):
         argv = ["bench", "--cli", str((HERE/"fixture_cli.py").resolve()), "--expected-cli-sha256", "0"*64,
-                "--expected-version", "5.0.0", "--scratch", str(HERE)]
+                "--expected-version", "5.0.1", "--scratch", str(HERE)]
         with patch.object(sys, "argv", argv), patch("sys.stdout", new_callable=io.StringIO) as raw, patch(
                 "cli_readiness.unix_preflight", return_value=None), patch(
                 "cli_readiness.os.fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), patch(
@@ -115,7 +115,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_pinned_inputs_ephemeral_ipc_block_never_invokes_product(self):
         argv = ["bench", "--cli", str((HERE/"fixture_cli.py").resolve()), "--expected-cli-sha256", "0"*64,
-                "--expected-version", "5.0.0", "--scratch", str(HERE)]
+                "--expected-version", "5.0.1", "--scratch", str(HERE)]
         with patch.object(sys, "argv", argv), patch("sys.stdout", new_callable=io.StringIO) as raw, patch(
                 "cli_readiness.unix_preflight", return_value="unix_control_probe_EPERM"), patch(
                 "cli_readiness.run_cmd") as product:

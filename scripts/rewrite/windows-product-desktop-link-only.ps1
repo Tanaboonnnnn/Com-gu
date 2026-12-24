@@ -246,7 +246,7 @@ function Assert-ProductDesktopManifest {
     $root = $document.DocumentElement
     Assert-ManifestElement $root $v1 'assembly' @{ manifestVersion = '1.0' } 3
     Assert-ManifestElement ($root.ChildNodes.Item(0)) $v1 'assemblyIdentity' @{
-        type = 'win32'; name = 'ComGu.Native.Desktop'; version = '5.0.0.0'; processorArchitecture = 'amd64'
+        type = 'win32'; name = 'ComGu.Native.Desktop'; version = '5.0.1.0'; processorArchitecture = 'amd64'
     } 0
     $dependency = $root.ChildNodes.Item(1)
     Assert-ManifestElement $dependency $v1 'dependency' @{} 1
