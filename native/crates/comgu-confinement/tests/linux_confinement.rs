@@ -9,7 +9,10 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+static PROCESS_SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 fn probe_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_comgu-confinement-probe"))
@@ -85,6 +88,9 @@ fn run_confined(
 
 #[test]
 fn landlock_and_seccomp_enforce_the_policy() {
+    let _guard = PROCESS_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = scratch("policy");
     let root = scratch.join("root");
     let readonly = scratch.join("readonly");
@@ -208,6 +214,9 @@ fn process_limit_is_enforced_for_non_root() {
         eprintln!("root bypasses RLIMIT_NPROC; process limit is not enforced for root");
         return;
     }
+    let _guard = PROCESS_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = scratch("process");
     let root = scratch.join("root");
     fs::create_dir_all(&root).unwrap();
@@ -222,12 +231,21 @@ fn process_limit_is_enforced_for_non_root() {
         Err(error) => panic!("unexpected prepare error: {error:?}"),
     };
     let output = run_confined(&prepared, &["spawn", "1"], &root);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
+    let prepared = match PreparedConfinement::prepare(&policy) {
+        Ok(prepared) => Arc::new(prepared),
+        Err(error) => panic!("unexpected prepare error: {error:?}"),
+    };
+    let output = run_confined(&prepared, &["spawn", "3"], &root);
+    assert_eq!(output.status.code(), Some(1));
     let _ = fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn memory_limit_is_enforced() {
+    let _guard = PROCESS_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = scratch("memory");
     let root = scratch.join("root");
     fs::create_dir_all(&root).unwrap();

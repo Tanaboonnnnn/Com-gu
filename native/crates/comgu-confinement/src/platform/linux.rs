@@ -125,6 +125,7 @@ pub struct PreparedConfinement {
     handled: u64,
     filter: Vec<libc::sock_filter>,
     limits: ResourceLimits,
+    nproc_limit: u64,
     enforcement: Enforcement,
 }
 
@@ -168,11 +169,18 @@ impl PreparedConfinement {
         }
         let filter = build_filter();
         let process_limit = unsafe { libc::geteuid() } != 0;
+        // RLIMIT_NPROC counts every task of the real UID, including the
+        // confined child forked after prepare, so reserve one slot for it and
+        // keep `max_processes` as the number of new tasks the session may make.
+        let nproc_limit = current_uid_process_count()
+            .saturating_add(u64::from(policy.limits().max_processes))
+            .saturating_add(1);
         Ok(Self {
             ruleset,
             handled,
             filter,
             limits: policy.limits(),
+            nproc_limit,
             enforcement: Enforcement {
                 platform: Platform::Linux,
                 filesystem_read: true,
@@ -220,7 +228,7 @@ impl PreparedConfinement {
             return Err(ConfinementError::ApplyFailed(last_errno()));
         }
         set_limit(libc::RLIMIT_AS, self.limits.max_memory_bytes)?;
-        set_limit(libc::RLIMIT_NPROC, u64::from(self.limits.max_processes))?;
+        set_limit(libc::RLIMIT_NPROC, self.nproc_limit)?;
         let program = libc::sock_fprog {
             len: self.filter.len() as libc::c_ushort,
             filter: self.filter.as_ptr() as *mut libc::sock_filter,
@@ -401,6 +409,51 @@ fn add_rule(
     Ok(())
 }
 
+fn parse_status_uid_threads(status: &str) -> Option<(u32, u64)> {
+    let mut real_uid = None;
+    let mut threads = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            real_uid = rest
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse::<u32>().ok());
+        } else if let Some(rest) = line.strip_prefix("Threads:") {
+            threads = rest.trim().parse::<u64>().ok();
+        }
+    }
+    Some((real_uid?, threads?))
+}
+
+fn uid_process_count(uid: u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+            continue;
+        };
+        if let Some((real_uid, threads)) = parse_status_uid_threads(&status) {
+            if real_uid == uid {
+                total = total.saturating_add(threads);
+            }
+        }
+    }
+    total
+}
+
+fn current_uid_process_count() -> u64 {
+    uid_process_count(unsafe { libc::geteuid() })
+}
+
 fn set_limit(resource: libc::__rlimit_resource_t, requested: u64) -> Result<(), ConfinementError> {
     let mut current: libc::rlimit = unsafe { zeroed() };
     if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
@@ -515,4 +568,31 @@ fn build_filter() -> Vec<libc::sock_filter> {
     filter.push(stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
     filter.push(stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
     filter
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_parser_reads_real_uid_and_threads() {
+        let status =
+            "Name:\tprobe\nState:\tR (running)\nUid:\t1000\t1000\t1000\t1000\nThreads:\t3\n";
+        assert_eq!(parse_status_uid_threads(status), Some((1000, 3)));
+        assert_eq!(
+            parse_status_uid_threads("Name:\tprobe\nThreads:\t1\n"),
+            None
+        );
+        assert_eq!(
+            parse_status_uid_threads("Uid:\t1000\t1000\t1000\t1000\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn current_uid_process_count_includes_this_process() {
+        if Path::new("/proc/self/status").is_file() {
+            assert!(current_uid_process_count() >= 1);
+        }
+    }
 }

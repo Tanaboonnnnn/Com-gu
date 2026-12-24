@@ -17,9 +17,6 @@ fn is_executable_file(candidate: &Path) -> bool {
     let Ok(metadata) = fs::metadata(candidate) else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -27,7 +24,7 @@ fn is_executable_file(candidate: &Path) -> bool {
             return false;
         }
     }
-    true
+    metadata.is_file()
 }
 
 fn path_candidate() -> Option<PathBuf> {
