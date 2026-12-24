@@ -79,8 +79,8 @@ function fixture(label) {
   const linuxSbomBytes = Buffer.from(`${JSON.stringify(linuxSbom, null, 2)}\n`);
   const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
   const log = [
-    `Product role bindings core_bytes=1234 core_sha256=${'a'.repeat(64)} desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
-    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+    `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
     '',
   ].join('\r\n');
   write(windows, 'ComGu5.msi', msi);
@@ -216,15 +216,26 @@ try {
   }, /property comgu:windows:msi:sha256/);
   expectRefusal('prototype log mismatch refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
-    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
+    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
   }, /prototype log/);
-  expectRefusal('prototype log missing role bindings refused', (f) => {
+  expectRefusal('two-role prototype log refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
     writeFileSync(
       logPath,
-      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
+      [
+        `Product role bindings core_bytes=1234 core_sha256=${'a'.repeat(64)} desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+        '',
+      ].join('\n'),
     );
-  }, /role bindings/);
+  }, /PRODUCT_MSI_STATIC_PASS/);
+  expectRefusal('prototype log missing role binding refused', (f) => {
+    const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
+    writeFileSync(
+      logPath,
+      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
+    );
+  }, /role binding/);
   expectRefusal('missing macos record refused', (f) => {
     rmSync(path.join(f.downloaded, 'comgu5-macos-arm64-not-run', 'NOT_RUN-macos-arm64.txt'));
   }, /unexpected member set/);

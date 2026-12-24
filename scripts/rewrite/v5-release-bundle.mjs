@@ -169,23 +169,19 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
   const text = bytes.toString('utf8').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const pass = lines.filter((line) =>
-    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
+    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
       line,
     ),
   );
   if (pass.length !== 1) refuse('prototype log: expected exactly one PRODUCT_MSI_STATIC_PASS line');
-  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
+  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
   if (pass[0] !== expected) refuse('prototype log: readback identity differs from the MSI');
   const bindings = lines.filter((line) =>
-    /^Product role bindings core_bytes=[1-9][0-9]{2,8} core_sha256=[a-f0-9]{64} desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=[a-f0-9]{64}$/.test(
+    /^Product role binding desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=[a-f0-9]{64}$/.test(
       line,
     ),
   );
-  if (bindings.length !== 1) refuse('prototype log: expected exactly one role bindings line');
-  const match = /^Product role bindings core_bytes=[1-9][0-9]{2,8} core_sha256=([a-f0-9]{64}) desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=([a-f0-9]{64})$/.exec(
-    bindings[0],
-  );
-  if (match[1] === match[2]) refuse('prototype log: core and desktop payloads must differ');
+  if (bindings.length !== 1) refuse('prototype log: expected exactly one desktop role binding line');
 }
 
 function renderBody(notesText, record) {

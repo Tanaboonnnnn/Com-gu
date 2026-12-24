@@ -1,9 +1,10 @@
-"""Qualify the two real Linux product roles at one immutable source revision.
+"""Qualify the real Linux desktop product role at one immutable source revision.
 
-Static inspection only: verify the distinct amd64 ELF payloads, then derive
-runtime Depends with stock dpkg-shlibdeps against the private dpkg admindir
-built from the verified Noble runtime packages. Never runs the ELFs, never
-loads their libraries, never installs or packages anything.
+Static inspection only: verify the amd64 desktop ELF payload (which hosts the
+Core runtime in-process), then derive runtime Depends with stock
+dpkg-shlibdeps against the private dpkg admindir built from the verified Noble
+runtime packages. Never runs the ELF, never loads its libraries, never
+installs or packages anything.
 """
 import hashlib
 import os
@@ -237,16 +238,15 @@ def derive(elf, admindir, sysroot, scratch, known_packages):
 def main():
     args = sys.argv[1:]
     need(
-        len(args) == 10
+        len(args) == 8
         and args[0] == "--desktop"
-        and args[2] == "--core"
-        and args[4] == "--sysroot"
-        and args[6] == "--admindir"
-        and args[8] == "--scratch",
+        and args[2] == "--sysroot"
+        and args[4] == "--admindir"
+        and args[6] == "--scratch",
         "QUALIFY_ARGS",
     )
-    desktop, core, sysroot, admindir, scratch = map(
-        Path, (args[1], args[3], args[5], args[7], args[9])
+    desktop, sysroot, admindir, scratch = map(
+        Path, (args[1], args[3], args[5], args[7])
     )
     runner_temp = Path("/home/runner/work/_temp")
     need(
@@ -279,29 +279,16 @@ def main():
     known_packages = package_names(status_path.read_text())
     need(len(known_packages) >= 425, "QUALIFY_STATUS_PACKAGES")
     desktop_elf = inspect_elf(desktop, scratch)
-    core_elf = inspect_elf(core, scratch)
-    need(desktop_elf["identity"] != core_elf["identity"], "QUALIFY_DUPLICATE_PAYLOAD")
-    need(desktop_elf["sha256"] != core_elf["sha256"], "QUALIFY_DUPLICATE_BYTES")
     need(
         all(library in desktop_elf["needed"] for library in GUI_LIBRARIES),
         "QUALIFY_DESKTOP_GUI",
     )
-    need(
-        all(library not in core_elf["needed"] for library in GUI_LIBRARIES),
-        "QUALIFY_CORE_SEPARATE",
-    )
     desktop_depends, desktop_warnings = derive(
         desktop, admindir, sysroot, scratch, known_packages
     )
-    core_depends, core_warnings = derive(core, admindir, sysroot, scratch, known_packages)
     print(
         f"LINUX_ROLE_QUALIFIED role=desktop bytes={desktop_elf['bytes']} "
         f"sha256={desktop_elf['sha256']} warnings={desktop_warnings} depends={desktop_depends}",
-        flush=True,
-    )
-    print(
-        f"LINUX_ROLE_QUALIFIED role=core bytes={core_elf['bytes']} "
-        f"sha256={core_elf['sha256']} warnings={core_warnings} depends={core_depends}",
         flush=True,
     )
 

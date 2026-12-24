@@ -429,7 +429,7 @@ export function parseRoleContract(contract) {
     .filter((entry) => entry.role === 'desktop' || entry.role === 'core')
     .map((entry) => entry.role)
     .sort();
-  if (roles.length !== 2) refuse('role contract roles');
+  if (roles.length !== 1 || roles[0] !== 'desktop') refuse('role contract roles');
   const desktop = files.find((entry) => entry.role === 'desktop-entry');
   if (!desktop || typeof desktop.path !== 'string') refuse('role contract desktop entry');
   const desktopEntry = path.posix.basename(desktop.path);

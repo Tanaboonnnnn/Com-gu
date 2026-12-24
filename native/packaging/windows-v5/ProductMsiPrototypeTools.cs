@@ -101,16 +101,16 @@ public static class ComGuProductMsiPrototypeTools
     // The trusted co-builder verifies full exact paths, stable reads and source hashes before these calls.
     public static string LinkRole(string pwsh, string work, string helper, string nonce, string role)
     {
-        string label = role == "core" ? "PRODUCT_CORE_ROLE" :
-            role == "desktop" ? "PRODUCT_DESKTOP_ROLE" :
+        if (role != "desktop")
             throw new InvalidDataException("Unexpected product role.");
-        string leaf = role == "core" ? "windows-core-link-only.ps1" : "windows-product-desktop-link-only.ps1";
+        const string label = "PRODUCT_DESKTOP_ROLE";
+        const string leaf = "windows-product-desktop-link-only.ps1";
         if (!string.Equals(Path.GetFileName(helper), leaf, StringComparison.Ordinal) ||
             !Regex.IsMatch(nonce, @"\A[a-f0-9]{32}\z", RegexOptions.CultureInvariant))
             throw new InvalidDataException("A fixed isolated product role is required.");
         string output = Run(pwsh, work, new[] {
             "-NoLogo", "-NoProfile", "-NonInteractive", "-File", helper, "-PairedProductNonce", nonce,
-        }, null, null, 1048576, 1048576, true, TimeSpan.FromMinutes(role == "core" ? 12 : 18))
+        }, null, null, 1048576, 1048576, true, TimeSpan.FromMinutes(18))
             .GetAwaiter().GetResult();
         string[] rows = output.Split('\n').Select(row => row.TrimEnd('\r'))
             .Where(row => row.StartsWith(label + "|", StringComparison.Ordinal)).ToArray();
@@ -148,7 +148,7 @@ public static class ComGuProductMsiPrototypeTools
             throw new InvalidDataException("A fixed internal projection module is required.");
         string output = Run(node, work, new[] { script }, input, null, 4096, 4096, true, TimeSpan.FromSeconds(30))
             .GetAwaiter().GetResult();
-        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
+        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
         if (!Regex.IsMatch(output, result, RegexOptions.CultureInvariant))
             throw new InvalidDataException("The fixed product projection refused the observation.");
         return output.TrimEnd('\r', '\n');

@@ -90,9 +90,9 @@ function Require-Hash {
 function Read-Role {
     param([string]$Role, [string]$Owned, [string]$Line, [Collections.Generic.List[IO.FileStream]]$Holds)
     $record = $Line.Split('|')
-    $name = if ($Role -ceq 'core') { 'comgu-v5-core.exe' } else { 'comgu-v5-desktop.exe' }
-    $label = if ($Role -ceq 'core') { 'PRODUCT_CORE_ROLE' } else { 'PRODUCT_DESKTOP_ROLE' }
-    if ($record.Length -ne 3 -or !(Same-Ordinal $record[0] $label) -or
+    $name = 'comgu-v5-desktop.exe'
+    $label = 'PRODUCT_DESKTOP_ROLE'
+    if ($Role -cne 'desktop' -or $record.Length -ne 3 -or !(Same-Ordinal $record[0] $label) -or
         $record[1] -cnotmatch '\A[1-9][0-9]{2,8}\z' -or $record[2] -cnotmatch '\A[a-f0-9]{64}\z') {
         throw 'The known static role report did not match.'
     }
@@ -194,15 +194,14 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-core-link-only.ps1' = '04954e65738cf2d2da549cb565914f381df318842572ade7e7f3b7526a817573'
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'da876a1867b37ca66cc2b1fa7fb51b7f54b347fafe30fbc4a248eaf6cfb3de87'
-        'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
-        'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '06260479bf1aa2e2c866a3fa4e741545475eb8560a2eb99c6d32da6079cc7379'
-        'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
-        'native/packaging/windows-v5/ComGu5.wxs' = 'ffd63fd23bb2f74ac1809d4987c737f74f4b96c8e39eb56625fa14aa59f9fac2'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'dd6712465785c4236eae5652f3dec0064bb3f32465fca33af68bc89cb436b414'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '0dbe6bddb9010af7e20516498b6b85ea1563aeb6cfa6d3a5acd741ad28195adf'
+        'native/packaging/windows-v5/stage_product_payloads.psm1' = '69be219e2a8cf290d292d992e1e8b6dfa4174a6ae8c41564f3c6fd8cf278e935'
+        'native/packaging/windows-v5/ProductCabinetMember.cs' = 'e591afa24b10c4fd7729ab847477ffb30a07d7c1708e47c3ba3bc56fcfb1139d'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7c2fb7c938c177f55feb4f64e08b6ecf667ded1ded29395b19dd2ba8486f20bb'
+        'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '21c765d424921589c9d27856d9fa7f732ab41c0382355ad054c62aeb6d557765'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '4c0ca3d5c4b59c68aa1a35ff255d9243fcbe128ef51d3bfb9732c1fa610454c5'
+        'native/packaging/windows-v5/ComGu5.wxs' = '9a2d3602f22d5e61eeaecc2db1b410860985c4b8d824efc7ef2b9e8755b6e59c'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'f7a634cb907c69d19f457832d036f339ef71badeb0c2aa756a51cd9e8f691dd6'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -222,11 +221,6 @@ try {
         $source['native/packaging/windows-v5/ReadProductMsiEvidence.cs'].Name,
         $source['native/packaging/windows-v5/ProductCabinetMember.cs'].Name) | Out-Null
 
-    $phase = 'core_role'
-    $line = [ComGuProductMsiPrototypeTools]::LinkRole($pwsh.FullName, $owned.FullName,
-        $source['scripts/rewrite/windows-core-link-only.ps1'].Name, $nonce, 'core')
-    $core = Read-Role 'core' $owned.FullName $line $heldInputs
-
     $phase = 'desktop_role'
     $line = [ComGuProductMsiPrototypeTools]::LinkRole($pwsh.FullName, $owned.FullName,
         $source['scripts/rewrite/windows-product-desktop-link-only.ps1'].Name, $nonce, 'desktop')
@@ -234,7 +228,7 @@ try {
 
     $phase = 'held_payload_stage'
     Import-Module -Name ($source['native/packaging/windows-v5/stage_product_payloads.psm1'].Name)
-    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CoreLink = $core }
+    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop }
     $stage = New-ComGu5ProductPayloadStage @stageArgs
     $heldPayloads = $stage.Holds
 
@@ -271,7 +265,7 @@ try {
     $phase = 'fixed_projection'
     $result = [ComGuProductMsiPrototypeTools]::Project($node.FullName, $work.FullName,
         $source['native/packaging/windows-v5/verify_product_msi_readback.mjs'].Name, $wire)
-    Write-Output "Product role bindings core_bytes=$($core.bytes) core_sha256=$($core.sha256) desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
+    Write-Output "Product role binding desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
     Write-Output $result
 } catch {
     if ($phase -ceq 'qualification') {

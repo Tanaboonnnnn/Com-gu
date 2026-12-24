@@ -92,7 +92,7 @@ internal sealed class ComGuProductCabinet
     {
         // Windows LLP64: long and BOOL are 32-bit; INT_PTR and pointers are 64-bit here.
         if (IntPtr.Size != 8 || Marshal.SizeOf<Notification>() != 64 || Marshal.SizeOf<FdiError>() != 12 ||
-            (key != "V5DesktopExe" && key != "V5CoreExe") || expected < 176 || expected > MaxBytes)
+            key != "V5DesktopExe" || expected < 176 || expected > MaxBytes)
             throw new MemberRefusal(Boundary.CabinetMemberInputs);
         CheckSinglePhysicalMember(cabinet, key, expected);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

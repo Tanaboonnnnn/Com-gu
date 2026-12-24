@@ -8,9 +8,9 @@ automatic startup or required release gate.
 
 ## What exists today
 
-- The real Linux product roles are `apps/desktop-linux-v5` (`comgu5-desktop`)
-  and `native/crates/comgu-linux-core-entry` (`comgu5-core`). They were
-  statically qualified in hosted run
+- The real Linux product role is `apps/desktop-linux-v5` (`comgu5-desktop`),
+  the single ComGu 5 app that hosts the Core runtime in-process. The historical
+  two-role build was statically qualified in hosted run
   [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317)
   (job `159411234261`) at head `0dcb3124defc07abbf0618076a5244b75dc2ae9f`:
   Desktop 4,771,960 bytes / SHA-256
@@ -18,12 +18,11 @@ automatic startup or required release gate.
   Core 7,487,480 bytes / SHA-256
   `39c88b3a83d07f9cb9aaf1a3f6a2c813d6bbebe6c9845e6bb6a015697a23354e`.
   Those ELF hashes are historical evidence for that build; the build script
-  re-qualifies the actual ELFs it packages.
+  re-qualifies the actual ELF it packages.
 - `scripts/rewrite/linux-roles/qualify.py` performs the static qualification:
-  ELF64 little-endian x86-64, PIE/EXEC, distinct payloads, Desktop
-  `DT_NEEDED` includes `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`, Core does
-  not, then stock `dpkg-shlibdeps` against the verified private Noble
-  sysroot/admindir.
+  ELF64 little-endian x86-64, PIE/EXEC, Desktop `DT_NEEDED` includes
+  `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`, then stock
+  `dpkg-shlibdeps` against the verified private Noble sysroot/admindir.
 - v5-only data/cache admission exists before Tauri builds the base WebKit
   context: `native/crates/comgu-linux-location` admits only an explicit
   `COMGU_V5_DATA_HOME`; `apps/desktop-linux-v5/src/main.rs` calls
@@ -32,14 +31,14 @@ automatic startup or required release gate.
   or v4 fallback.
 - Recipe files in this directory:
   - `control.in` — control template with the exact Depends derived from the
-    qualified roles.
+    qualified desktop role.
   - `comgu5.desktop.in` — exact plain desktop entry for Desktop only.
   - `copyright` — provisional legal data derived from the repository MIT
     `LICENSE`; third-party notices and legal review remain open.
   - `role_contract.json` — fixed layout contract plus the qualified role
     evidence and derived Depends.
-  - `build_deb.py` — static re-qualification, Depends derivation/merge,
-    control rendering, staging, `dpkg-deb` build and readback.
+  - `build_deb.py` — static re-qualification, Depends derivation, control
+    rendering, staging, `dpkg-deb` build and readback.
   - `build-deb.sh` — Linux host/CI wrapper (stock tools, no privilege
     escalation, no network).
   - `test_build_deb.py` — pure and source-level tests (run on Windows too).
@@ -54,8 +53,7 @@ The build stages in privately owned scratch and uses stock Noble
 
 | Role | Installed path | Mode | Notes |
 | --- | --- | --- | --- |
-| Desktop | `/usr/bin/comgu5-desktop` | 0755 | Real Linux/Tauri GUI target; not the Core owner. |
-| Core | `/usr/lib/comgu5/comgu5-core` | 0755 | Separate executable for an explicit ordinary-user start; never started by package installation or Desktop launch. |
+| Desktop | `/usr/bin/comgu5-desktop` | 0755 | Real Linux/Tauri GUI target; the single app, which hosts the Core runtime in-process when launched without `--profile`. |
 | Desktop entry | `/usr/share/applications/com.comgu.v5.desktop` | 0644 | Rendered from `comgu5.desktop.in`; `Exec`/`TryExec` are identical absolute paths with no arguments, field codes, shell, handler or D-Bus activation. |
 | Legal data | `/usr/share/doc/comgu5/copyright` | 0644 | Provisional MIT notice from the repository `LICENSE`. |
 
@@ -67,18 +65,17 @@ variables.
 
 ## Control file and Depends
 
-`control.in` records the exact runtime `Depends` derived from the two qualified
-roles at `f3055b85`:
+`control.in` records the exact runtime `Depends` derived from the qualified
+desktop role (the historical two-role merge) at `f3055b85`:
 
 ```
 libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)
 ```
 
 - `build_deb.py` re-runs `qualify.inspect_elf` and `qualify.derive` on the
-  actual ELFs against the verified Noble sysroot/admindir, merges the two
-  `shlibs:Depends` lists (keeping the strongest minimum version for the same
-  package and refusing incompatible constraints), and refuses
-  `DEPENDS_DRIFT` if the freshly derived value differs from `control.in`.
+  actual ELF against the verified Noble sysroot/admindir and refuses
+  `DEPENDS_DRIFT` if the freshly derived `shlibs:Depends` value differs from
+  `control.in`.
 - The version is derived from `apps/desktop-linux-v5/Cargo.toml` and
   `tauri.conf.json` and must match the Windows desktop manifests (`5.0.0`).
 - The public maintainer is a required build input:
@@ -94,13 +91,12 @@ Prerequisites: non-root user on Linux x86_64; stock `/usr/bin/dpkg-deb`,
 `/usr/bin/dpkg-shlibdeps`, `/usr/bin/dpkg-query`, `/usr/bin/readelf`,
 `/usr/bin/timeout` and `/usr/bin/python3.12`; a verified private Noble sysroot
 and dpkg admindir from `apps/desktop-linux-home/sysroot_materialize.py`
-(owned, mode 0700, status with at least 425 packages); and the two release
-ELFs built from the same immutable revision (as in the CI role step).
+(owned, mode 0700, status with at least 425 packages); and the release
+ELF built from the same immutable revision (as in the CI role step).
 
 ```sh
 bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
   --desktop "$scratch/target/release/comgu5-desktop" \
-  --core "$scratch/target/release/comgu5-core" \
   --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
   --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
   --out "$RUNNER_TEMP/comgu5_5.0.0_amd64.deb" \
@@ -109,7 +105,7 @@ bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
 ```
 
 The script validates the host and stock tools, validates the role contract and
-templates, re-qualifies both ELFs, derives and merges `Depends`, renders
+templates, re-qualifies the ELF, derives `Depends`, renders
 `DEBIAN/control`, stages the fixed layout with fixed mtimes
 (`SOURCE_DATE_EPOCH=1704067200`), runs
 `dpkg-deb --root-owner-group --build`, then reads the package back with
@@ -128,13 +124,14 @@ The user session must pre-admit `COMGU_V5_DATA_HOME` as an explicit absolute,
 owned, non-symlink, mode-0700 directory with a literal `comgu5` component and
 no v4 `comgu` component. If admission fails, Desktop exits 78 before Tauri
 builds the base WebKit context; there is no default, XDG or legacy fallback.
-Core (`comgu5-core --profile <path>`) admits the same v5-only profile
+Launching `comgu5-desktop` without `--profile` admits the same v5-only profile
 directory, acquires the per-profile lease, requires the existing
 `native-state-v5` directory and runs the in-process Core runtime (loopback MCP
 listener with `mcp-routes.json` route tokens, durable `v5-jobs.sqlite3` job
 store, bounded `core.log`, and the authenticated local socket with bounded
-reverse-order shutdown). Merely installing, launching or closing Desktop does
-not start or stop Core.
+reverse-order shutdown). An explicit `--profile <path>` launch keeps the
+client-only shell and does not start Core. Merely installing the package does
+not start or stop anything.
 
 ## No v4 paths or ownership
 
@@ -157,14 +154,14 @@ v4 data.
 - `build-deb.sh --help` — **PASS**; non-Linux invocation exits 77 with
   `COMGU5_DEB_REFUSED::HOST_NOT_LINUX`.
 - **NOT_RUN:** actual `.deb` build and `dpkg-deb` readback on Linux, install on
-  Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers,
-  and a hosted CI run (the Captain dispatches hosted probes).
+  Ubuntu 24.04, Desktop launch/WebKit context, in-process Core start/IPC, live
+  providers, and a hosted CI run (the Captain dispatches hosted probes).
 
 ## Fixture matrix (documentation only; every row NOT_RUN)
 
 | Synthetic evidence | Expected interpretation if a later metadata checker is approved |
 | --- | --- |
-| Same immutable revision and same job, two genuine distinct reviewed roles, valid runtime dependency receipt, fixed files and modes | Eligible for metadata projection only, not install, launch, or release proof. |
+| Same immutable revision and same job, one genuine reviewed desktop role, valid runtime dependency receipt, fixed files and modes | Eligible for metadata projection only, not install, launch, or release proof. |
 | Link diagnostic or version-only CLI supplied under a plausible product filename | Refuse role admission. |
 | Role/placement exchanged, duplicate payload, other job/revision, wrong ELF architecture, extent, or hash | Refuse role/byte-equivalence evidence. |
 | Build input closure only, unknown runtime ABI, or copied old Electron dependencies | Runtime `Depends` remains unresolved; no completed package projection. |

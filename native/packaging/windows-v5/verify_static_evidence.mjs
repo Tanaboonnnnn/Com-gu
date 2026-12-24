@@ -22,15 +22,10 @@ const ROLES = [
     guid: "{D1A6E376-2498-4977-99B0-D052B137ED9F}", marker: "V5DesktopMarker",
     value: "DesktopBinary",
   },
-  {
-    file: "ComGu5Core.exe", alias: "C5CORE.EXE", key: "V5CoreExe", disk: 2,
-    cabinet: "ComGu5Core.cab", component: "V5CoreComponent",
-    guid: "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", marker: "V5CoreMarker",
-    value: "CoreBinary",
-  },
 ];
 const RESERVED_CODES = [
   UPGRADE_CODE, ...ROLES.map(role => role.guid),
+  "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", // retired ComGu5Core.exe component identity
   "{9015B47F-B2D6-5AD6-97A3-D1B4A5E93850}", // v4 NSIS installer identity
   "{7D043190-01B1-47A7-ABB0-EE1FB9031452}", // Home-only rehearsal MSI ProductCode
   "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}", // Home-only rehearsal MSI UpgradeCode

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build the provisional Ubuntu 24.04 amd64 comgu5 .deb from qualified role ELFs.
+"""Build the provisional Ubuntu 24.04 amd64 comgu5 .deb from the qualified desktop ELF.
 
 Linux x86_64 only, non-root, stock dpkg-deb/dpkg-shlibdeps/readelf. It never
 installs, launches, uploads or retains anything beyond the requested output
-and optional receipt. The two role ELFs are statically re-qualified and their
-derived Depends must match the qualified Depends recorded in control.in.
+and optional receipt. The desktop ELF (which hosts the Core runtime
+in-process) is statically re-qualified and its derived Depends must match the
+qualified Depends recorded in control.in.
 """
 import argparse
 import hashlib
@@ -28,12 +29,10 @@ ARCHITECTURE = "amd64"
 LEGACY_PACKAGE = "comgu"
 LEGACY_APP_ID = "com.comgu.app"
 DESKTOP_EXEC = "/usr/bin/comgu5-desktop"
-CORE_EXEC = "/usr/lib/comgu5/comgu5-core"
 DESKTOP_PATH = "/usr/share/applications/com.comgu.v5.desktop"
 COPYRIGHT_PATH = "/usr/share/doc/comgu5/copyright"
 ROLE_FILES = (
     ("desktop", DESKTOP_EXEC, 0o755),
-    ("core", CORE_EXEC, 0o755),
     ("desktop-entry", DESKTOP_PATH, 0o644),
     ("legal-data", COPYRIGHT_PATH, 0o644),
 )
@@ -399,7 +398,7 @@ def validate_role_contract(contract):
     need(desktop.get("arguments") == [] and desktop.get("handlers") == [], "CONTRACT_DESKTOP")
     need(desktop.get("dbusActivatable") is False, "CONTRACT_DESKTOP")
     need(desktop.get("terminal") is False, "CONTRACT_DESKTOP")
-    need(desktop.get("mayStartCore") is False, "CONTRACT_DESKTOP")
+    need(desktop.get("mayStartCore") is True, "CONTRACT_DESKTOP")
     validate_no_v4_paths([path for _, path, _ in ROLE_FILES])
 
 
@@ -438,7 +437,7 @@ def validate_private_dir(path, code):
     )
 
 
-def validate_inputs(desktop, core, sysroot, admindir, scratch, qualify):
+def validate_inputs(desktop, sysroot, admindir, scratch, qualify):
     validate_private_dir(sysroot, "SYSROOT_DIR")
     validate_private_dir(admindir, "ADMINDIR_DIR")
     status_path = admindir / "status"
@@ -453,18 +452,11 @@ def validate_inputs(desktop, core, sysroot, admindir, scratch, qualify):
     known_packages = qualify.package_names(status_path.read_text(encoding="utf-8"))
     need(len(known_packages) >= 425, "ADMINDIR_STATUS_PACKAGES")
     desktop_elf = qualify.inspect_elf(desktop, scratch)
-    core_elf = qualify.inspect_elf(core, scratch)
-    need(desktop_elf["identity"] != core_elf["identity"], "DUPLICATE_PAYLOAD")
-    need(desktop_elf["sha256"] != core_elf["sha256"], "DUPLICATE_BYTES")
     need(
         all(library in desktop_elf["needed"] for library in qualify.GUI_LIBRARIES),
         "DESKTOP_GUI",
     )
-    need(
-        all(library not in core_elf["needed"] for library in qualify.GUI_LIBRARIES),
-        "CORE_SEPARATE",
-    )
-    return desktop_elf, core_elf, known_packages
+    return desktop_elf, known_packages
 
 
 def copy_verified(source, dest, expected_sha256, expected_bytes):
@@ -507,9 +499,7 @@ def write_staged(path, data, mode):
 def stage_package(
     scratch,
     desktop,
-    core,
     desktop_elf,
-    core_elf,
     control_text,
     desktop_text,
     copyright_bytes,
@@ -521,8 +511,6 @@ def stage_package(
         "DEBIAN",
         "usr",
         "usr/bin",
-        "usr/lib",
-        "usr/lib/comgu5",
         "usr/share",
         "usr/share/applications",
         "usr/share/doc",
@@ -539,13 +527,6 @@ def stage_package(
         desktop_elf["bytes"],
     )
     os.chmod(stage / DESKTOP_EXEC.lstrip("/"), 0o755)
-    copy_verified(
-        core,
-        stage / CORE_EXEC.lstrip("/"),
-        core_elf["sha256"],
-        core_elf["bytes"],
-    )
-    os.chmod(stage / CORE_EXEC.lstrip("/"), 0o755)
     write_staged(stage / DESKTOP_PATH.lstrip("/"), desktop_text.encode("utf-8"), 0o644)
     write_staged(stage / COPYRIGHT_PATH.lstrip("/"), copyright_bytes, 0o644)
     for current, dirs, files in os.walk(stage, topdown=False):
@@ -555,7 +536,6 @@ def stage_package(
     expected = {
         "DEBIAN/control": (0o644, control_text.encode("utf-8")),
         DESKTOP_EXEC.lstrip("/"): (0o755, None),
-        CORE_EXEC.lstrip("/"): (0o755, None),
         DESKTOP_PATH.lstrip("/"): (0o644, desktop_text.encode("utf-8")),
         COPYRIGHT_PATH.lstrip("/"): (0o644, copyright_bytes),
     }
@@ -740,7 +720,6 @@ def build(args):
     need(out.parent.is_dir(), "OUTPUT_PARENT")
     need(not out.exists() and not out.is_symlink(), "OUTPUT_EXISTS")
     desktop = Path(os.path.abspath(args.desktop))
-    core = Path(os.path.abspath(args.core))
     sysroot = Path(os.path.abspath(args.sysroot))
     admindir = Path(os.path.abspath(args.admindir))
     if args.scratch:
@@ -753,20 +732,15 @@ def build(args):
         os.chmod(scratch, 0o700)
         owns_scratch = True
     try:
-        desktop_elf, core_elf, known_packages = validate_inputs(
-            desktop, core, sysroot, admindir, scratch, qualify
+        desktop_elf, known_packages = validate_inputs(
+            desktop, sysroot, admindir, scratch, qualify
         )
         desktop_depends, desktop_warnings = qualify.derive(
             desktop, admindir, sysroot, scratch, known_packages
         )
-        core_depends, core_warnings = qualify.derive(
-            core, admindir, sysroot, scratch, known_packages
-        )
-        merged_depends = merge_depends(qualify, desktop_depends, core_depends)
         installed_size = installed_size_kib(
             [
                 desktop_elf["bytes"],
-                core_elf["bytes"],
                 len(desktop_text.encode("utf-8")),
                 len(copyright_bytes),
             ]
@@ -775,16 +749,14 @@ def build(args):
             control_template,
             version,
             maintainer,
-            merged_depends,
+            desktop_depends,
             installed_size,
             qualify,
         )
         stage = stage_package(
             scratch,
             desktop,
-            core,
             desktop_elf,
-            core_elf,
             control_text,
             desktop_text,
             copyright_bytes,
@@ -814,11 +786,6 @@ def build(args):
                 desktop_elf["sha256"],
                 desktop_elf["bytes"],
             ),
-            CORE_EXEC.lstrip("/"): (
-                0o755,
-                core_elf["sha256"],
-                core_elf["bytes"],
-            ),
             DESKTOP_PATH.lstrip("/"): (
                 0o644,
                 sha256_bytes(desktop_text.encode("utf-8")),
@@ -838,7 +805,7 @@ def build(args):
             "version": version,
             "architecture": ARCHITECTURE,
             "maintainer": maintainer,
-            "depends": merged_depends,
+            "depends": desktop_depends,
             "installed_size_kib": installed_size,
             "roles": {
                 "desktop": {
@@ -846,12 +813,6 @@ def build(args):
                     "sha256": desktop_elf["sha256"],
                     "depends": desktop_depends,
                     "warnings": desktop_warnings,
-                },
-                "core": {
-                    "bytes": core_elf["bytes"],
-                    "sha256": core_elf["sha256"],
-                    "depends": core_depends,
-                    "warnings": core_warnings,
                 },
             },
             "files": [
@@ -890,7 +851,6 @@ def parse_args(argv):
         description="Build the provisional Ubuntu 24.04 amd64 comgu5 .deb."
     )
     parser.add_argument("--desktop", required=True)
-    parser.add_argument("--core", required=True)
     parser.add_argument("--sysroot", required=True)
     parser.add_argument("--admindir", required=True)
     parser.add_argument("--out", required=True)

@@ -21,9 +21,8 @@ import build_deb
 
 QUALIFY = build_deb.load_qualify(REPO)
 CONTRACT = json.loads((HERE / "role_contract.json").read_text(encoding="utf-8"))
-MERGED = CONTRACT["qualifiedRoles"]["mergedDepends"]
+MERGED = CONTRACT["package"]["depends"]
 DESKTOP_DEPENDS = CONTRACT["qualifiedRoles"]["desktop"]["depends"]
-CORE_DEPENDS = CONTRACT["qualifiedRoles"]["core"]["depends"]
 MAINTAINER = "ComGu 5 Maintainers <noreply@example.invalid>"
 CONTROL_TEMPLATE = (HERE / "control.in").read_text(encoding="utf-8")
 DESKTOP_TEMPLATE = (HERE / "comgu5.desktop.in").read_text(encoding="utf-8")
@@ -118,7 +117,7 @@ class ControlChecks(unittest.TestCase):
                 )
 
     def test_merge_depends_dedupes_sorts_and_keeps_strongest_minimum(self):
-        self.assertEqual(build_deb.merge_depends(QUALIFY, DESKTOP_DEPENDS, CORE_DEPENDS), MERGED)
+        self.assertEqual(build_deb.merge_depends(QUALIFY, MERGED), MERGED)
         self.assertEqual(
             build_deb.merge_depends(
                 QUALIFY,
@@ -263,13 +262,15 @@ class LayoutChecks(unittest.TestCase):
         self.assertEqual(CONTRACT["effects"]["install"], "NOT_RUN")
         self.assertEqual(CONTRACT["qualifiedRoles"]["state"], "STATIC_QUALIFIED")
         self.assertEqual(
-            build_deb.merge_depends(QUALIFY, DESKTOP_DEPENDS, CORE_DEPENDS), MERGED
+            [role for role, _, _ in build_deb.ROLE_FILES],
+            ["desktop", "desktop-entry", "legal-data"],
         )
+        self.assertIs(CONTRACT["desktopEntry"]["mayStartCore"], True)
+        self.assertNotIn("core", CONTRACT["qualifiedRoles"])
+        self.assertEqual(build_deb.merge_depends(QUALIFY, DESKTOP_DEPENDS), DESKTOP_DEPENDS)
         self.assertIn("libwebkit2gtk-4.1-0", DESKTOP_DEPENDS)
         self.assertIn("libgtk-3-0t64", DESKTOP_DEPENDS)
         self.assertIn("libjavascriptcoregtk-4.1-0", DESKTOP_DEPENDS)
-        self.assertNotIn("libgtk-3-0t64", CORE_DEPENDS)
-        self.assertNotIn("libwebkit2gtk-4.1-0", CORE_DEPENDS)
         for old in (
             "libgtk-3-0 |",
             "libnotify4",
@@ -432,8 +433,6 @@ class ScriptChecks(unittest.TestCase):
                     str(HERE / "build_deb.py"),
                     "--desktop",
                     str(Path(scratch) / "desktop"),
-                    "--core",
-                    str(Path(scratch) / "core"),
                     "--sysroot",
                     str(Path(scratch) / "sysroot"),
                     "--admindir",

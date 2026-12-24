@@ -18,9 +18,9 @@ public static class ComGuProductMsiReadback
     private const uint VariantString = 30; // VT_LPSTR even when consumed via the W API.
     private const uint VariantInteger = 3;
     private const string Msi = "msi.dll";
-    private static readonly string[] Names = { "ComGu5Desktop.exe", "ComGu5Core.exe" };
-    private static readonly string[] Keys = { "V5DesktopExe", "V5CoreExe" };
-    private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5Core.cab" };
+    private static readonly string[] Names = { "ComGu5Desktop.exe" };
+    private static readonly string[] Keys = { "V5DesktopExe" };
+    private static readonly string[] Cabs = { "ComGu5Desktop.cab" };
     private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
         "Component", "Directory", "Feature", "FeatureComponents", "File", "Media",
@@ -449,8 +449,8 @@ public static class ComGuProductMsiReadback
             Environment.GetEnvironmentVariable("ImageVersion") == "20261213.340.1",
             "stock caller scope");
         RequireLiveInput(database, MaxMsi);
-        Require(holds.Length == 2 && payloads.Length == 2 && productCode.Length == 38 &&
-            version.Length <= 11 && PlainText(productCode) && PlainText(version), "bounded pair/identity");
+        Require(holds.Length == 1 && payloads.Length == 1 && productCode.Length == 38 &&
+            version.Length <= 11 && PlainText(productCode) && PlainText(version), "bounded single payload/identity");
         string? work = Path.GetDirectoryName(database.Name);
         string? scratch = work == null ? null : Path.GetDirectoryName(work);
         Require(scratch != null && Path.GetFileName(work) == "msi-work" &&
@@ -470,10 +470,10 @@ public static class ComGuProductMsiReadback
         Require(leaf.StartsWith(prefix, StringComparison.Ordinal) &&
             Regex.IsMatch(leaf[prefix.Length..], @"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant),
             "job-owned scratch leaf");
-        var expected = new object[2][];
-        var sha = new string[2];
-        var size = new int[2];
-        for (int i = 0; i < 2; i++)
+        var expected = new object[1][];
+        var sha = new string[1];
+        var size = new int[1];
+        for (int i = 0; i < 1; i++)
         {
             RequireLiveInput(holds[i], ComGuProductCabinet.MaxBytes);
             object[] row = payloads[i];
@@ -487,7 +487,6 @@ public static class ComGuProductMsiReadback
             Require(Same(HashHeld(holds[i], size[i]), sha[i]), "held staged SHA-256");
             expected[i] = new object[] { Names[i], size[i], sha[i], "amd64", "pe32+" };
         }
-        Require(!Same(sha[0], sha[1]), "distinct role hashes");
         trace.Boundary = ReadbackBoundary.HeldMsiDigest;
         long msiBytes = database.Length;
         string msiSha = HashHeld(database, msiBytes);
@@ -540,21 +539,21 @@ public static class ComGuProductMsiReadback
         var components = Data(d, "Component", 2, "sssisS",
             "Component", "ComponentId", "Directory_", "Attributes", "KeyPath", "Condition");
         // KeyPath is the fixed HKCU value (secondary exact comparison by projection).
-        Require(components.Length == 2 && components.All(r => r[5] == null), "component condition");
+        Require(components.Length == 1 && components.All(r => r[5] == null), "component condition");
         observed["components"] = TakeColumns(components, 5);
 
         var media = Data(d, "Media", 2, "iisSSS",
             "DiskId", "LastSequence", "Cabinet", "Source", "DiskPrompt", "VolumeLabel");
-        Require(media.Length == 2 && media.All(r => r[3] == null && r[4] == null && r[5] == null),
+        Require(media.Length == 1 && media.All(r => r[3] == null && r[4] == null && r[5] == null),
             "media source/label");
         observed["media"] = TakeColumns(media, 3);
 
         trace.Boundary = ReadbackBoundary.FileMetadata;
         var files = Data(d, "File", 2, "sssiiiSS",
             "File", "Component_", "FileName", "FileSize", "Attributes", "Sequence", "Version", "Language");
-        Require(files.Length == 2, "exact file rows");
+        Require(files.Length == 1, "exact file rows");
         var hashes = new Dictionary<string, int[]>(StringComparer.Ordinal);
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 1; i++)
         {
             object?[][] role = files.Where(r => Equals(r[0], Keys[i])).ToArray();
             Require(role.Length == 1 && Equals(role[0][3], size[i]), "exact file key and length");
@@ -577,7 +576,7 @@ public static class ComGuProductMsiReadback
         observed["files"] = TakeColumns(files, 6);
 
         trace.Boundary = ReadbackBoundary.CabinetInventory;
-        var members = new List<object[]>(2);
+        var members = new List<object[]>(1);
         var remaining = new HashSet<string>(Cabs, StringComparer.Ordinal);
         ReadRows(d, "_Streams", 3, "sb", r =>
         {
@@ -592,7 +591,7 @@ public static class ComGuProductMsiReadback
                 return;
             }
             trace.Boundary = ReadbackBoundary.CabinetInventoryUnexpected;
-            int i = Same(name, Cabs[0]) ? 0 : Same(name, Cabs[1]) ? 1 : -1;
+            int i = Same(name, Cabs[0]) ? 0 : -1;
             Require(i >= 0, "unexpected embedded stream");
             trace.Boundary = ReadbackBoundary.CabinetInventoryDuplicate;
             Require(remaining.Remove(name), "duplicate cabinet stream");

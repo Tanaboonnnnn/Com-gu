@@ -114,7 +114,7 @@ function Open-ProductPayload {
 }
 
 function Get-RoleLinkPath {
-    param([System.IO.DirectoryInfo]$OwnedScratch, [ValidateSet('desktop', 'core')][string]$Role)
+    param([System.IO.DirectoryInfo]$OwnedScratch, [ValidateSet('desktop')][string]$Role)
     $directory = $OwnedScratch
     foreach ($segment in @('targets', $Role, 'x86_64-pc-windows-msvc', 'release')) {
         $directory = Get-OrdinaryDirectory (Join-Path $directory.FullName $segment)
@@ -144,8 +144,7 @@ function New-ComGu5ProductPayloadStage {
     param(
         [Parameter(Mandatory)][string]$ScratchNonce,
         [Parameter(Mandatory)][string]$ReviewedSha,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$DesktopLink,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$CoreLink
+        [Parameter(Mandatory)][System.Collections.IDictionary]$DesktopLink
     )
 
     $ErrorActionPreference = 'Stop'
@@ -168,10 +167,6 @@ function New-ComGu5ProductPayloadStage {
     }
 
     $desktopReceipt = ConvertTo-CheckedLinkObservation $DesktopLink 'desktop' $ReviewedSha
-    $coreReceipt = ConvertTo-CheckedLinkObservation $CoreLink 'core' $ReviewedSha
-    if (Test-Ordinal $desktopReceipt.sha256 $coreReceipt.sha256) {
-        throw 'The two product roles require independent content.'
-    }
 
     $temp = Get-OrdinaryDirectory $env:RUNNER_TEMP
     for ($dir = $temp; $null -ne $dir; $dir = $dir.Parent) {
@@ -190,46 +185,38 @@ function New-ComGu5ProductPayloadStage {
     }
 
     $desktop = $null
-    $core = $null
     $desktopStaged = $null
-    $coreStaged = $null
     try {
         $desktop = Open-ProductPayload (Get-RoleLinkPath $owned 'desktop') $desktopReceipt
-        $core = Open-ProductPayload (Get-RoleLinkPath $owned 'core') $coreReceipt
 
         # No Force: occupied paths refuse. A partially written scratch stage is
         # not cleaned, adopted or reused; the whole owning job is disposable.
         $stage = New-Item -Path $owned.FullName -Name 'msi-input' -ItemType Directory -ErrorAction Stop
         $stage = Get-OrdinaryDirectory $stage.FullName
         $desktopStaged = Copy-ProductStageFile $desktop (Join-Path $stage.FullName 'ComGu5Desktop.exe') $desktopReceipt
-        $coreStaged = Copy-ProductStageFile $core (Join-Path $stage.FullName 'ComGu5Core.exe') $coreReceipt
 
         $files = [Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($name in [IO.Directory]::EnumerateFileSystemEntries($stage.FullName)) {
-            if ($files.Count -ge 2 -or !$files.Add([IO.Path]::GetFileName($name))) {
+            if ($files.Count -ge 1 -or !$files.Add([IO.Path]::GetFileName($name))) {
                 throw 'Unexpected product payload stage member.'
             }
         }
-        if ($files.Count -ne 2 -or !$files.Contains('ComGu5Desktop.exe') -or !$files.Contains('ComGu5Core.exe')) {
-            throw 'The exact pair was not staged.'
+        if ($files.Count -ne 1 -or !$files.Contains('ComGu5Desktop.exe')) {
+            throw 'The exact single payload was not staged.'
         }
 
-        $payloads = [object[][]]::new(2)
+        $payloads = [object[][]]::new(1)
         $payloads[0] = [object[]]@('ComGu5Desktop.exe', [long]$desktopReceipt.bytes, $desktopReceipt.sha256, 'amd64', 'pe32+')
-        $payloads[1] = [object[]]@('ComGu5Core.exe', [long]$coreReceipt.bytes, $coreReceipt.sha256, 'amd64', 'pe32+')
-        $holds = [IO.FileStream[]]@($desktopStaged, $coreStaged)
+        $holds = [IO.FileStream[]]@($desktopStaged)
         $result = [pscustomobject]@{
             StageRoot = $stage.FullName
             Payloads = $payloads
             Holds = $holds
         }
         $desktopStaged = $null
-        $coreStaged = $null
         return $result
     } finally {
-        if ($null -ne $coreStaged) { $coreStaged.Dispose() }
         if ($null -ne $desktopStaged) { $desktopStaged.Dispose() }
-        if ($null -ne $core) { $core.Dispose() }
         if ($null -ne $desktop) { $desktop.Dispose() }
     }
 }
