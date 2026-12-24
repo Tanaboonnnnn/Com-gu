@@ -13,8 +13,8 @@ use comgu_core_runtime::{
 use comgu_jobs::RuntimeConfig;
 use comgu_profile::ProfileLease;
 use comgu_provider_mocks::{
-    DUMMY_OPENAI_API_KEY, DUMMY_TUNNEL_ID, DUMMY_ZROK_TOKEN, OpenAiControlMock, PROOF_PREFIX,
-    RESERVED_NAME, TailscaleMock, ZrokMock, shared_serve_config,
+    DUMMY_OPENAI_API_KEY, DUMMY_TUNNEL_ID, DUMMY_ZROK_TOKEN, OpenAiControlMock, RESERVED_NAME,
+    TailscaleMock, ZrokMock, shared_serve_config,
 };
 use comgu_tunnel::{
     LocalApiEndpoint, LocalListener, LocatedBinary, OpenAiApiKey, TailscaleRoute, TunnelId,
