@@ -118,9 +118,11 @@ fn spawn_confined(prepared: &PreparedConfinement, args: &[&str], cwd: &Path) -> 
     );
     let process = info.hProcess;
     let thread = info.hThread;
-    prepared
-        .assign_process(process)
-        .expect("assign process to confinement job");
+    unsafe {
+        prepared
+            .assign_process(process)
+            .expect("assign process to confinement job");
+    }
     unsafe {
         CloseHandle(thread);
     }

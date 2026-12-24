@@ -231,7 +231,7 @@ impl PlatformSession {
         let process = OwnedHandle(process_info.hProcess);
         let thread = OwnedHandle(process_info.hThread);
         let assigned = match (&prepared, &job) {
-            (Some(prepared), _) => prepared.assign_process(process.raw()).is_ok(),
+            (Some(prepared), _) => unsafe { prepared.assign_process(process.raw()).is_ok() },
             (None, Some(job)) => unsafe { AssignProcessToJobObject(job.raw(), process.raw()) != 0 },
             (None, None) => false,
         };

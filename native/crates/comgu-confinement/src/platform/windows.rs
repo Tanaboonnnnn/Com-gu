@@ -205,7 +205,13 @@ impl PreparedConfinement {
     }
 
     /// Assigns a suspended child process to the confinement Job Object.
-    pub fn assign_process(&self, process: HANDLE) -> Result<(), ConfinementError> {
+    ///
+    /// # Safety
+    ///
+    /// `process` must be a valid process handle with the access rights
+    /// required by `AssignProcessToJobObject` (for example a handle returned
+    /// by `CreateProcessAsUserW`).
+    pub unsafe fn assign_process(&self, process: HANDLE) -> Result<(), ConfinementError> {
         let ok = unsafe { AssignProcessToJobObject(self.job.raw(), process) };
         if ok == 0 {
             Err(ConfinementError::JobUnavailable)
