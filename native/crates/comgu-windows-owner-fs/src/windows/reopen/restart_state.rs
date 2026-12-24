@@ -14,7 +14,7 @@ pub use local_activation::{
 };
 pub use local_activation::{
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
-    LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation,
+    LocalCoreHomeOffer, LocalCoreStop, run_own_local_core_activation, run_own_local_core_hosted,
     run_own_local_core_start_or_setup, run_own_local_core_with_home,
     run_own_local_core_with_preview,
 };

@@ -53,7 +53,7 @@ function ConvertTo-CheckedLinkObservation {
 }
 
 function Confirm-ProductPe {
-    param([IO.FileStream]$File, [long]$ExpectedBytes, [string]$ExpectedDigest)
+    param([IO.FileStream]$File, [long]$ExpectedBytes, [string]$ExpectedDigest, [int]$Subsystem)
     if ($File.Length -ne $ExpectedBytes -or $File.Length -lt 176 -or $File.Length -gt 128MB) {
         throw 'Product PE extent differs.'
     }
@@ -80,9 +80,9 @@ function Confirm-ProductPe {
             $reader.ReadUInt16() -ne 0x20b) {
             throw 'Product payload is not a bounded executable PE32+ header.'
         }
-        # Both reviewed bin entry sources explicitly request the Windows GUI subsystem.
+        # The reviewed desktop bin requests the Windows GUI subsystem; the CUA driver bin is a console sidecar.
         $File.Position = $offset + 24 + 68
-        if ($reader.ReadUInt16() -ne 2) { throw 'Product payload is not a Windows GUI executable.' }
+        if ($reader.ReadUInt16() -ne $Subsystem) { throw 'Product payload subsystem differs.' }
     } finally {
         $reader.Dispose()
     }
@@ -96,7 +96,7 @@ function Confirm-ProductPe {
 }
 
 function Open-ProductPayload {
-    param([string]$Path, [System.Collections.IDictionary]$Receipt)
+    param([string]$Path, [System.Collections.IDictionary]$Receipt, [int]$Subsystem)
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     $unsupported = [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Offline
     if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band $unsupported)) {
@@ -104,7 +104,7 @@ function Open-ProductPayload {
     }
     $file = [IO.File]::Open($item.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
-        Confirm-ProductPe $file $Receipt.bytes $Receipt.sha256
+        Confirm-ProductPe $file $Receipt.bytes $Receipt.sha256 $Subsystem
         $held = $file
         $file = $null
         return $held
@@ -114,16 +114,20 @@ function Open-ProductPayload {
 }
 
 function Get-RoleLinkPath {
-    param([System.IO.DirectoryInfo]$OwnedScratch, [ValidateSet('desktop', 'core')][string]$Role)
+    param(
+        [System.IO.DirectoryInfo]$OwnedScratch,
+        [ValidateSet('desktop')][string]$Role,
+        [ValidateSet('comgu-v5-desktop.exe', 'comgu-cua-driver.exe')][string]$Name
+    )
     $directory = $OwnedScratch
     foreach ($segment in @('targets', $Role, 'x86_64-pc-windows-msvc', 'release')) {
         $directory = Get-OrdinaryDirectory (Join-Path $directory.FullName $segment)
     }
-    return (Join-Path $directory.FullName ('comgu-v5-' + $Role + '.exe'))
+    return (Join-Path $directory.FullName $Name)
 }
 
 function Copy-ProductStageFile {
-    param([IO.FileStream]$From, [string]$To, [System.Collections.IDictionary]$Receipt)
+    param([IO.FileStream]$From, [string]$To, [System.Collections.IDictionary]$Receipt, [int]$Subsystem)
     $writer = [IO.File]::Open($To, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $From.CopyTo($writer, 64KB)
@@ -136,7 +140,7 @@ function Copy-ProductStageFile {
     }
     # Only the caller-owned disposable job can write in this scratch root.
     # Verify the exact new leaf after reopening it, then keep its read handle.
-    return (Open-ProductPayload $To $Receipt)
+    return (Open-ProductPayload $To $Receipt $Subsystem)
 }
 
 function New-ComGu5ProductPayloadStage {
@@ -145,7 +149,7 @@ function New-ComGu5ProductPayloadStage {
         [Parameter(Mandatory)][string]$ScratchNonce,
         [Parameter(Mandatory)][string]$ReviewedSha,
         [Parameter(Mandatory)][System.Collections.IDictionary]$DesktopLink,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$CoreLink
+        [Parameter(Mandatory)][System.Collections.IDictionary]$CuaDriverLink
     )
 
     $ErrorActionPreference = 'Stop'
@@ -168,10 +172,7 @@ function New-ComGu5ProductPayloadStage {
     }
 
     $desktopReceipt = ConvertTo-CheckedLinkObservation $DesktopLink 'desktop' $ReviewedSha
-    $coreReceipt = ConvertTo-CheckedLinkObservation $CoreLink 'core' $ReviewedSha
-    if (Test-Ordinal $desktopReceipt.sha256 $coreReceipt.sha256) {
-        throw 'The two product roles require independent content.'
-    }
+    $cuaDriverReceipt = ConvertTo-CheckedLinkObservation $CuaDriverLink 'cua-driver' $ReviewedSha
 
     $temp = Get-OrdinaryDirectory $env:RUNNER_TEMP
     for ($dir = $temp; $null -ne $dir; $dir = $dir.Parent) {
@@ -190,19 +191,19 @@ function New-ComGu5ProductPayloadStage {
     }
 
     $desktop = $null
-    $core = $null
     $desktopStaged = $null
-    $coreStaged = $null
+    $cuaDriver = $null
+    $cuaDriverStaged = $null
     try {
-        $desktop = Open-ProductPayload (Get-RoleLinkPath $owned 'desktop') $desktopReceipt
-        $core = Open-ProductPayload (Get-RoleLinkPath $owned 'core') $coreReceipt
+        $desktop = Open-ProductPayload (Get-RoleLinkPath $owned 'desktop' 'comgu-v5-desktop.exe') $desktopReceipt 2
+        $cuaDriver = Open-ProductPayload (Get-RoleLinkPath $owned 'desktop' 'comgu-cua-driver.exe') $cuaDriverReceipt 3
 
         # No Force: occupied paths refuse. A partially written scratch stage is
         # not cleaned, adopted or reused; the whole owning job is disposable.
         $stage = New-Item -Path $owned.FullName -Name 'msi-input' -ItemType Directory -ErrorAction Stop
         $stage = Get-OrdinaryDirectory $stage.FullName
-        $desktopStaged = Copy-ProductStageFile $desktop (Join-Path $stage.FullName 'ComGu5Desktop.exe') $desktopReceipt
-        $coreStaged = Copy-ProductStageFile $core (Join-Path $stage.FullName 'ComGu5Core.exe') $coreReceipt
+        $desktopStaged = Copy-ProductStageFile $desktop (Join-Path $stage.FullName 'ComGu5Desktop.exe') $desktopReceipt 2
+        $cuaDriverStaged = Copy-ProductStageFile $cuaDriver (Join-Path $stage.FullName 'comgu-cua-driver.exe') $cuaDriverReceipt 3
 
         $files = [Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($name in [IO.Directory]::EnumerateFileSystemEntries($stage.FullName)) {
@@ -210,27 +211,27 @@ function New-ComGu5ProductPayloadStage {
                 throw 'Unexpected product payload stage member.'
             }
         }
-        if ($files.Count -ne 2 -or !$files.Contains('ComGu5Desktop.exe') -or !$files.Contains('ComGu5Core.exe')) {
-            throw 'The exact pair was not staged.'
+        if ($files.Count -ne 2 -or !$files.Contains('ComGu5Desktop.exe') -or !$files.Contains('comgu-cua-driver.exe')) {
+            throw 'The exact product payloads were not staged.'
         }
 
         $payloads = [object[][]]::new(2)
         $payloads[0] = [object[]]@('ComGu5Desktop.exe', [long]$desktopReceipt.bytes, $desktopReceipt.sha256, 'amd64', 'pe32+')
-        $payloads[1] = [object[]]@('ComGu5Core.exe', [long]$coreReceipt.bytes, $coreReceipt.sha256, 'amd64', 'pe32+')
-        $holds = [IO.FileStream[]]@($desktopStaged, $coreStaged)
+        $payloads[1] = [object[]]@('comgu-cua-driver.exe', [long]$cuaDriverReceipt.bytes, $cuaDriverReceipt.sha256, 'amd64', 'pe32+')
+        $holds = [IO.FileStream[]]@($desktopStaged, $cuaDriverStaged)
         $result = [pscustomobject]@{
             StageRoot = $stage.FullName
             Payloads = $payloads
             Holds = $holds
         }
         $desktopStaged = $null
-        $coreStaged = $null
+        $cuaDriverStaged = $null
         return $result
     } finally {
-        if ($null -ne $coreStaged) { $coreStaged.Dispose() }
         if ($null -ne $desktopStaged) { $desktopStaged.Dispose() }
-        if ($null -ne $core) { $core.Dispose() }
+        if ($null -ne $cuaDriverStaged) { $cuaDriverStaged.Dispose() }
         if ($null -ne $desktop) { $desktop.Dispose() }
+        if ($null -ne $cuaDriver) { $cuaDriver.Dispose() }
     }
 }
 

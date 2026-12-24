@@ -18,13 +18,13 @@ public static class ComGuProductMsiReadback
     private const uint VariantString = 30; // VT_LPSTR even when consumed via the W API.
     private const uint VariantInteger = 3;
     private const string Msi = "msi.dll";
-    private static readonly string[] Names = { "ComGu5Desktop.exe", "ComGu5Core.exe" };
-    private static readonly string[] Keys = { "V5DesktopExe", "V5CoreExe" };
-    private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5Core.cab" };
+    private static readonly string[] Names = { "ComGu5Desktop.exe", "comgu-cua-driver.exe" };
+    private static readonly string[] Keys = { "V5DesktopExe", "V5CuaDriverExe" };
+    private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5CuaDriver.cab" };
     private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
-        "Component", "Directory", "Feature", "FeatureComponents", "File", "Media",
-        "Property", "Registry", "RemoveFile",
+        "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition",
+        "Media", "Property", "Registry", "RemoveFile", "Upgrade",
     };
     private static readonly string[] NonActionMetadata = {
         "ActionText", "Error", "MsiFileHash", "UIText", "_Validation",
@@ -59,11 +59,15 @@ public static class ComGuProductMsiReadback
             ("InstallFinalize", 6600),
         }),
         ("InstallExecuteSequence", new (string, int)[] {
+            ("FindRelatedProducts", 25),
+            ("LaunchConditions", 100),
             ("ValidateProductID", 700),
             ("CostInitialize", 800),
             ("FileCost", 900),
             ("CostFinalize", 1000),
+            ("MigrateFeatureStates", 1200),
             ("InstallValidate", 1400),
+            ("RemoveExistingProducts", 1401),
             ("InstallInitialize", 1500),
             ("ProcessComponents", 1600),
             ("UnpublishFeatures", 1800),
@@ -78,10 +82,13 @@ public static class ComGuProductMsiReadback
             ("InstallFinalize", 6600),
         }),
         ("InstallUISequence", new (string, int)[] {
+            ("FindRelatedProducts", 25),
+            ("LaunchConditions", 100),
             ("ValidateProductID", 700),
             ("CostInitialize", 800),
             ("FileCost", 900),
             ("CostFinalize", 1000),
+            ("MigrateFeatureStates", 1200),
             ("ExecuteAction", 1300),
         }),
     };
@@ -450,7 +457,7 @@ public static class ComGuProductMsiReadback
             "stock caller scope");
         RequireLiveInput(database, MaxMsi);
         Require(holds.Length == 2 && payloads.Length == 2 && productCode.Length == 38 &&
-            version.Length <= 11 && PlainText(productCode) && PlainText(version), "bounded pair/identity");
+            version.Length <= 11 && PlainText(productCode) && PlainText(version), "bounded payload/identity");
         string? work = Path.GetDirectoryName(database.Name);
         string? scratch = work == null ? null : Path.GetDirectoryName(work);
         Require(scratch != null && Path.GetFileName(work) == "msi-work" &&
@@ -487,7 +494,6 @@ public static class ComGuProductMsiReadback
             Require(Same(HashHeld(holds[i], size[i]), sha[i]), "held staged SHA-256");
             expected[i] = new object[] { Names[i], size[i], sha[i], "amd64", "pe32+" };
         }
-        Require(!Same(sha[0], sha[1]), "distinct role hashes");
         trace.Boundary = ReadbackBoundary.HeldMsiDigest;
         long msiBytes = database.Length;
         string msiSha = HashHeld(database, msiBytes);
@@ -520,6 +526,9 @@ public static class ComGuProductMsiReadback
             ["summary"] = summary,
             ["tables"] = tables.OrderBy(s => s, StringComparer.Ordinal).ToArray(),
             ["properties"] = Data(d, "Property", 7, "ss", "Property", "Value"),
+            ["upgrade"] = Data(d, "Upgrade", 2, "sSSSiSs",
+                "UpgradeCode", "VersionMin", "VersionMax", "Language", "Attributes", "Remove", "ActionProperty"),
+            ["launchConditions"] = Data(d, "LaunchCondition", 1, "ss", "Condition", "Description"),
             ["directories"] = Data(d, "Directory", 3, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
             ["featureComponents"] = Data(d, "FeatureComponents", 2, "ss", "Feature_", "Component_"),
             ["registry"] = Data(d, "Registry", 2, "sissss",

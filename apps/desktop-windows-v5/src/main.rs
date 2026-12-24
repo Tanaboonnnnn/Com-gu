@@ -5,18 +5,24 @@
 compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
 mod activity;
+mod core_host;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
 #[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
 mod home_status_reply;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
+mod updater;
 #[allow(unsafe_code)] // reuse the existing Win32 WebView cache checks
 #[path = "../../desktop-windows-home/src/windows_cache.rs"]
 mod windows_cache;
 
 fn main() -> std::process::ExitCode {
-    use std::{io, process::ExitCode};
+    use std::{
+        io,
+        process::ExitCode,
+        sync::{Arc, Mutex},
+    };
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
@@ -34,8 +40,23 @@ fn main() -> std::process::ExitCode {
     let Ok(status) = home_bootstrap::initial_status() else {
         return ExitCode::FAILURE;
     };
+    let paired = status != home_bootstrap::StatusDisplay::NotConnected;
+    let hosted = profile.is_none() && !paired;
+    let profile = match profile {
+        Some(admitted) => Some(admitted),
+        None if hosted => comgu_windows_owner_fs::installed_profile_path()
+            .ok()
+            .and_then(|path| activity::admit_profile(&path).ok()),
+        None => None,
+    };
+    let state = activity::ActivityState::new(profile);
+    let core_host: Arc<Mutex<Option<core_host::CoreHost>>> = Arc::new(Mutex::new(None));
+    let setup_core_host = Arc::clone(&core_host);
+    let setup_state = state.clone();
+    let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
-        .manage(activity::ActivityState::new(profile))
+        .manage(state)
+        .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
@@ -43,7 +64,10 @@ fn main() -> std::process::ExitCode {
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
-            activity::settings_summary
+            activity::settings_summary,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install
         ])
         .setup(move |app| {
             let base = app
@@ -57,7 +81,7 @@ fn main() -> std::process::ExitCode {
             }
 
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
-                .title(status.title())
+                .title(title)
                 .use_https_scheme(true)
                 // Do not override managed WebView2 settings.
                 .additional_browser_args("")
@@ -72,10 +96,24 @@ fn main() -> std::process::ExitCode {
                 .build()
                 .map_err(|_| io::Error::other("Local Home window unavailable"))?;
 
+            if hosted {
+                let host = core_host::CoreHost::spawn(setup_state.clone());
+                *setup_core_host
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!());
 
+    if let Some(host) = core_host
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        host.shutdown();
+    }
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {

@@ -5,11 +5,15 @@ const INSTALL_DIR = "V5InstallDir";
 const MARKER_KEY = "Software\\ComGu5Native\\Installer";
 const FEATURE = "V5Product";
 const REQUIRED_TABLES = [
-  "Component", "Directory", "Feature", "FeatureComponents", "File", "Media", "Property", "Registry", "RemoveFile",
+  "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition", "Media", "Property",
+  "Registry", "RemoveFile", "Upgrade",
 ];
 const PRODUCT_PROPERTIES = [
-  "ALLUSERS", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion", "UpgradeCode",
+  "ALLUSERS", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion",
+  "SecureCustomProperties", "UpgradeCode",
 ];
+const UPGRADE_PROPERTIES = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED";
+const DOWNGRADE_MESSAGE = "A newer version of [ProductName] is already installed.";
 const FILE_COMPRESSED_VITAL = 0x4000 | 0x0200;
 const OPTIONAL_TABLES = [
   "ActionText", "AdminExecuteSequence", "AdminUISequence", "AdvtExecuteSequence", "Error",
@@ -23,14 +27,15 @@ const ROLES = [
     value: "DesktopBinary",
   },
   {
-    file: "ComGu5Core.exe", alias: "C5CORE.EXE", key: "V5CoreExe", disk: 2,
-    cabinet: "ComGu5Core.cab", component: "V5CoreComponent",
-    guid: "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", marker: "V5CoreMarker",
-    value: "CoreBinary",
+    file: "comgu-cua-driver.exe", alias: "C5CUA.EXE", key: "V5CuaDriverExe", disk: 2,
+    cabinet: "ComGu5CuaDriver.cab", component: "V5CuaDriverComponent",
+    guid: "{E20518CA-2C00-4378-83D0-1F8FD4ABC27C}", marker: "V5CuaDriverMarker",
+    value: "CuaDriverBinary",
   },
 ];
 const RESERVED_CODES = [
   UPGRADE_CODE, ...ROLES.map(role => role.guid),
+  "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", // retired ComGu5Core.exe component identity
   "{9015B47F-B2D6-5AD6-97A3-D1B4A5E93850}", // v4 NSIS installer identity
   "{7D043190-01B1-47A7-ABB0-EE1FB9031452}", // Home-only rehearsal MSI ProductCode
   "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}", // Home-only rehearsal MSI UpgradeCode
@@ -92,8 +97,8 @@ function productProperties(rows) {
 
 export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(keys(build, ["productCode", "version", "payloads"]) && keys(msi, [
-    "summary", "tables", "properties", "directories", "features", "featureComponents",
-    "components", "files", "registry", "media", "removeFiles", "members",
+    "summary", "tables", "properties", "upgrade", "launchConditions", "directories", "features",
+    "featureComponents", "components", "files", "registry", "media", "removeFiles", "members",
   ]), "shape");
   const version = typeof build.version === "string" && build.version.length <= 11
     ? IDENTITY.exec(build.version) : null;
@@ -112,7 +117,17 @@ export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(props.get("ProductCode") === build.productCode
     && props.get("ProductVersion") === build.version && props.get("ProductName") === "ComGu 5"
     && props.get("ProductLanguage") === "1033" && props.get("Manufacturer") === "ComGu"
-    && props.get("UpgradeCode") === UPGRADE_CODE && (props.get("ALLUSERS") ?? "") === "", "product");
+    && props.get("UpgradeCode") === UPGRADE_CODE && (props.get("ALLUSERS") ?? "") === ""
+    && props.get("SecureCustomProperties") === UPGRADE_PROPERTIES, "product");
+  // Major upgrade: every older ComGu 5 (same UpgradeCode) is removed and replaced; the same or a
+  // newer version is only detected and blocked by the launch condition. No downgrade is allowed.
+  exactRows(msi.upgrade, [
+    [UPGRADE_CODE, null, build.version, null, 1, null, "WIX_UPGRADE_DETECTED"],
+    [UPGRADE_CODE, build.version, null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
+  ], "major upgrade");
+  exactRows(msi.launchConditions, [
+    ["NOT WIX_DOWNGRADE_DETECTED", DOWNGRADE_MESSAGE],
+  ], "major upgrade");
   exactRows(msi.directories, [
     ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
     [INSTALL_DIR, "LocalAppDataFolder", "C5NATIVE|ComGu5NativeProgram"],

@@ -41,6 +41,59 @@ class PureChecks(unittest.TestCase):
             with self.assertRaises(qualify.Refused):
                 qualify.parse_depends(bad)
 
+    def test_qualify_args_require_desktop_cua_driver_sysroot_admindir_scratch(self):
+        parsed = qualify.parse_args(
+            [
+                "--desktop",
+                "/d",
+                "--cua-driver",
+                "/c",
+                "--sysroot",
+                "/s",
+                "--admindir",
+                "/a",
+                "--scratch",
+                "/x",
+            ]
+        )
+        self.assertEqual(parsed["desktop"], Path("/d"))
+        self.assertEqual(parsed["cua_driver"], Path("/c"))
+        self.assertEqual(parsed["sysroot"], Path("/s"))
+        self.assertEqual(parsed["admindir"], Path("/a"))
+        self.assertEqual(parsed["scratch"], Path("/x"))
+        for bad in (
+            [],
+            ["--desktop", "/d", "--sysroot", "/s", "--admindir", "/a", "--scratch", "/x"],
+            ["--desktop", "/d", "--cua-driver", "/c", "--sysroot", "/s", "--admindir", "/a"],
+            [
+                "--cua-driver",
+                "/c",
+                "--desktop",
+                "/d",
+                "--sysroot",
+                "/s",
+                "--admindir",
+                "/a",
+                "--scratch",
+                "/x",
+            ],
+            [
+                "--desktop",
+                "/d",
+                "--cua-driver",
+                "/c",
+                "--sysroot",
+                "/s",
+                "--admindir",
+                "/a",
+                "--scratch",
+                "/x",
+                "extra",
+            ],
+        ):
+            with self.assertRaises(qualify.Refused):
+                qualify.parse_args(bad)
+
     def test_status_package_names_are_extracted_without_other_fields(self):
         status = (
             "Package: libc6\nStatus: install ok installed\nVersion: 2.39-0ubuntu8\n\n"

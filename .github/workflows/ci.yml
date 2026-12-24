@@ -1691,8 +1691,8 @@ jobs:
           2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
           51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
-          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
-          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
+          d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
@@ -1715,7 +1715,7 @@ jobs:
               RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
               /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
           fi
-      - name: Build and qualify the real Linux Desktop and Core roles against the verified private sysroot
+      - name: Build and qualify the real Linux Desktop role against the verified private sysroot
         if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only && inputs.v5_ubuntu_home_private_layout_only && inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha) }}
         shell: bash
         run: |
@@ -1733,25 +1733,27 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
           51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
-          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
-          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
-          be8b5f4617354231b7e885373abe39ed0d8dc0e05f78c5564b8d1bcc10ed0b28  apps/desktop-linux-v5/Cargo.toml
-          612ef7f45e2aa03d23db678cf93fd1fae304300ab345143b03c1dfda431ac811  apps/desktop-linux-v5/Cargo.lock
+          fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
+          d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
+          f700d2cc97d5bcae074eff5738a390406838f3e0e5c41adce93df40c4788eaea  apps/desktop-linux-v5/Cargo.toml
+          1c25c178eeaa439e3e59319a2fad075e7d323da994705dab4a67c182e75c008a  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
-          262eda6587fc9f373f69a68334e765f775e353512ab0843e0856f2e7b6e32a36  apps/desktop-linux-v5/src/main.rs
-          ebe59c9223ba4f5402bbce2400aa22488ac333d41ad4ab126ac1ae5b43fa2340  apps/desktop-linux-v5/src/status.rs
-          14e3cbe1a50f216502003e696b9acd2ac51bfb9c801eda4b5c0f02c15c8186f1  apps/desktop-linux-v5/src/activity.rs
+          863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
+          2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
+          998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
+          a98b567abc67cb66213f72289dc44fba4660cc4b5424afe13d1f565163ff0058  apps/desktop-linux-v5/src/core_host.rs
+          b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
           1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
           dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
           c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
-          3e2f5f73db65352f75b3837dd7b8ef5b2e909554907da06eca1ba7347d37d118  apps/desktop-linux-v5/tests/test_source.py
+          dfe2967487612ad1619c9900bf57cf9f53506c38b1e0d5bd764fe26de269e510  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
-          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
-          5fac7119732ed95a5929258a35efc44d0bae299f8cea5a17b4147676abe8bb6b  native/crates/comgu-linux-core-entry/Cargo.toml
-          be260d4926e1f89cc8202fda7e283f93e74db1394e3750784ab3291f3a60a486  native/crates/comgu-linux-core-entry/src/main.rs
-          490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
-          15bfd4c327d110a6f542dd8cbcbfdeb95135934a3d940fa3a08ceffdeaddd93c  native/Cargo.lock
+          c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596  native/crates/comgu-linux-location/src/lib.rs
+          ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
+          51a62e866e25bd724af96de5572db01cca3002b3cbfd08cc34a87df3f8a69fe9  native/crates/comgu-updater/src/lib.rs
+          da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
+          a8b186acb2b2a2e54d1a40ad46675072f706c27847112cfa1777712a242f7210  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
@@ -1789,8 +1791,6 @@ jobs:
                     CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
                     LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
           "${buildenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path native/Cargo.toml
-          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
-            --manifest-path native/Cargo.toml -p comgu-linux-core-entry --bin comgu5-core
           sysroot="$RUNNER_TEMP/comgu-noble-sysroot"
           desktopenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
                       CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
@@ -1807,11 +1807,13 @@ jobs:
             --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
           "${desktopenv[@]}" "$rustbin/cargo" test --release --locked --offline \
             --manifest-path apps/desktop-linux-v5/Cargo.toml
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
           /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
             --desktop "$scratch/target/release/comgu5-desktop" \
-            --core "$scratch/target/release/comgu5-core" \
+            --cua-driver "$scratch/target/release/comgu-cua-driver" \
             --sysroot "$sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
             --scratch "$RUNNER_TEMP/comgu-linux-roles-qualify"
@@ -2402,7 +2404,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '04954e65738cf2d2da549cb565914f381df318842572ade7e7f3b7526a817573') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '65826e99b72cbf3a3dbfa1942e70531d1dcad6b7781307e3d4210ec9392b44e4') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2417,7 +2419,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'da876a1867b37ca66cc2b1fa7fb51b7f54b347fafe30fbc4a248eaf6cfb3de87') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'e1048d802d53b97624f197a93bd7bc94f928a8dfc51cc3e0d6ed3b4d8cb6bb45') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2432,7 +2434,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '0ca49ad761fc65c6cfd4c1739c689d3cb7ba6e1939f02a0b0d0599809ffd4f09') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '7ee6ea8663d62de10084c7467928ee8d9b6c216a7ac6b23c38574c9417690187') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2448,7 +2450,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '7de9e483cd77009013cbb276bbe69cd0f469ed86e724230e71a54d4fce3ed0be') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5b1890cce8de713d3fc253f0276c39d3c47847d708fcd7cbe229f4f9957c97fd') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path

@@ -99,26 +99,35 @@ public static class ComGuProductMsiPrototypeTools
     }
 
     // The trusted co-builder verifies full exact paths, stable reads and source hashes before these calls.
-    public static string LinkRole(string pwsh, string work, string helper, string nonce, string role)
+    public static string[] LinkRole(string pwsh, string work, string helper, string nonce, string role)
     {
-        string label = role == "core" ? "PRODUCT_CORE_ROLE" :
-            role == "desktop" ? "PRODUCT_DESKTOP_ROLE" :
+        if (role != "desktop")
             throw new InvalidDataException("Unexpected product role.");
-        string leaf = role == "core" ? "windows-core-link-only.ps1" : "windows-product-desktop-link-only.ps1";
+        string[] labels = { "PRODUCT_DESKTOP_ROLE", "PRODUCT_CUA_DRIVER_ROLE" };
+        const string leaf = "windows-product-desktop-link-only.ps1";
         if (!string.Equals(Path.GetFileName(helper), leaf, StringComparison.Ordinal) ||
             !Regex.IsMatch(nonce, @"\A[a-f0-9]{32}\z", RegexOptions.CultureInvariant))
             throw new InvalidDataException("A fixed isolated product role is required.");
         string output = Run(pwsh, work, new[] {
             "-NoLogo", "-NoProfile", "-NonInteractive", "-File", helper, "-PairedProductNonce", nonce,
-        }, null, null, 1048576, 1048576, true, TimeSpan.FromMinutes(role == "core" ? 12 : 18))
+        }, null, null, 1048576, 1048576, true, TimeSpan.FromMinutes(18))
             .GetAwaiter().GetResult();
         string[] rows = output.Split('\n').Select(row => row.TrimEnd('\r'))
-            .Where(row => row.StartsWith(label + "|", StringComparison.Ordinal)).ToArray();
-        if (rows.Length != 1 ||
-            !Regex.IsMatch(rows[0], @"\A" + label + @"\|[1-9][0-9]{2,8}\|[a-f0-9]{64}\z",
-                RegexOptions.CultureInvariant))
+            .Where(row => labels.Any(label => row.StartsWith(label + "|", StringComparison.Ordinal))).ToArray();
+        if (rows.Length != labels.Length)
             throw new InvalidDataException("The linked role lacks the exact static observation.");
-        return rows[0];
+        var result = new string[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            string label = labels[i];
+            string[] matches = rows.Where(row => row.StartsWith(label + "|", StringComparison.Ordinal)).ToArray();
+            if (matches.Length != 1 ||
+                !Regex.IsMatch(matches[0], @"\A" + label + @"\|[1-9][0-9]{2,8}\|[a-f0-9]{64}\z",
+                    RegexOptions.CultureInvariant))
+                throw new InvalidDataException("The linked role lacks the exact static observation.");
+            result[i] = matches[0];
+        }
+        return result;
     }
 
     public static void Compile(string candle, string work, string wixTemp, string code)

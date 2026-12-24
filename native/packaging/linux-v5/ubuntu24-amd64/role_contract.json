@@ -28,8 +28,8 @@
         "targetAdmission": "STATIC_QUALIFIED"
       },
       {
-        "role": "core",
-        "path": "/usr/lib/comgu5/comgu5-core",
+        "role": "cua-driver",
+        "path": "/usr/bin/comgu-cua-driver",
         "kind": "ordinary-file",
         "mode": "0755",
         "uid": 0,
@@ -71,13 +71,13 @@
     "handlers": [],
     "dbusActivatable": false,
     "terminal": false,
-    "mayStartCore": false
+    "mayStartCore": true
   },
   "roleEvidence": {
     "state": "STATIC_QUALIFIED",
     "immutableSourceAndSameJobRequired": true,
     "genuineReviewedLinuxTargetsRequired": true,
-    "distinctAmd64ElfExtentAndSha256Required": true,
+    "amd64ElfExtentAndSha256Required": true,
     "diagnosticAndVersionOnlyCliForbidden": true,
     "staticMetadataCannotGrantRuntimeAuthority": true
   },
@@ -91,13 +91,7 @@
       "sha256": "46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee",
       "depends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
     },
-    "core": {
-      "bytes": 7487480,
-      "sha256": "39c88b3a83d07f9cb9aaf1a3f6a2c813d6bbebe6c9845e6bb6a015697a23354e",
-      "depends": "libc6 (>= 2.39), libgcc-s1 (>= 4.2)"
-    },
-    "mergedDepends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)",
-    "note": "ELF hashes are historical evidence for that build; build_deb.py re-qualifies the actual ELFs and refuses Depends drift against control.in."
+    "note": "ELF hashes are historical evidence for that two-role build; the single desktop role now hosts the Core runtime in-process, and build_deb.py re-qualifies the actual ELF and refuses Depends drift against control.in."
   },
   "dependencyEvidence": {
     "buildInput": {

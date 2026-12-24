@@ -73,13 +73,24 @@ function fixture(label) {
     package: 'comgu5',
     version: '5.0.0',
     architecture: 'amd64',
+    roles: {
+      desktop: { bytes: 111, sha256: '1'.repeat(64) },
+      'cua-driver': { bytes: 222, sha256: '2'.repeat(64) },
+    },
+    files: [
+      { path: '/usr/bin/comgu5-desktop' },
+      { path: '/usr/bin/comgu-cua-driver' },
+      { path: '/usr/share/applications/com.comgu.v5.desktop' },
+      { path: '/usr/share/doc/comgu5/copyright' },
+    ],
     deb: { sha256: debSha, bytes: deb.length },
   };
   const windowsSbomBytes = Buffer.from(`${JSON.stringify(windowsSbom, null, 2)}\n`);
   const linuxSbomBytes = Buffer.from(`${JSON.stringify(linuxSbom, null, 2)}\n`);
   const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
   const log = [
-    `Product role bindings core_bytes=1234 core_sha256=${'a'.repeat(64)} desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+    `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+    `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
     `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
     '',
   ].join('\r\n');
@@ -218,13 +229,49 @@ try {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
     writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
   }, /prototype log/);
-  expectRefusal('prototype log missing role bindings refused', (f) => {
+  expectRefusal('three-role prototype log refused', (f) => {
+    const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
+    writeFileSync(
+      logPath,
+      [
+        `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+        `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
+        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=3 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+        '',
+      ].join('\n'),
+    );
+  }, /PRODUCT_MSI_STATIC_PASS/);
+  expectRefusal('prototype log missing role binding refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
     writeFileSync(
       logPath,
       `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
     );
-  }, /role bindings/);
+  }, /role binding/);
+  expectRefusal('prototype log missing cua_driver binding refused', (f) => {
+    const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
+    writeFileSync(
+      logPath,
+      [
+        `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
+        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+        '',
+      ].join('\n'),
+    );
+  }, /cua_driver role binding/);
+  expectRefusal('deb receipt missing cua-driver role refused', (f) => {
+    const dir = path.join(f.downloaded, 'comgu5-linux-x64-deb');
+    const receiptPath = path.join(dir, 'comgu5_5.0.0_amd64.receipt.json');
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    delete receipt.roles['cua-driver'];
+    const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
+    writeFileSync(receiptPath, receiptBytes);
+    const sbomBytes = readFileSync(path.join(dir, 'comgu5-linux-x64.cdx.json'));
+    writeFileSync(
+      path.join(dir, 'SHA256SUMS.linux-x64'),
+      `${f.debSha}  comgu5_5.0.0_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(receiptBytes)}  comgu5_5.0.0_amd64.receipt.json\n`,
+    );
+  }, /desktop and cua-driver roles/);
   expectRefusal('missing macos record refused', (f) => {
     rmSync(path.join(f.downloaded, 'comgu5-macos-arm64-not-run', 'NOT_RUN-macos-arm64.txt'));
   }, /unexpected member set/);

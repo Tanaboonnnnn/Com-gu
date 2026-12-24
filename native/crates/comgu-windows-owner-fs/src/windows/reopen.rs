@@ -11,7 +11,7 @@ pub use restart_state::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, read_existing_local_defaults, run_own_local_core_activation,
-    run_own_local_core_start_or_setup, run_own_local_core_with_home,
+    run_own_local_core_hosted, run_own_local_core_start_or_setup, run_own_local_core_with_home,
     run_own_local_core_with_preview,
 };
 pub use restart_state::{HeldLocalHomeCorePeer, qualify_local_home_core_peer};

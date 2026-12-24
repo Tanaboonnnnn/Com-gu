@@ -78,7 +78,12 @@ mod windows_entry {
             };
             let lease = Arc::new(lease);
             let lease_weak = Arc::downgrade(&lease);
-            let runtime = match CoreRuntime::start_shared(CoreRuntimeConfig::new(&profile), lease) {
+            let mut config = CoreRuntimeConfig::new(&profile)
+                .with_capabilities(comgu_core_runtime::desktop_capabilities());
+            if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+                config = config.with_desktop_backend(backend);
+            }
+            let runtime = match CoreRuntime::start_shared(config, lease) {
                 Ok(runtime) => runtime,
                 Err(_) => return ExitCode::FAILURE,
             };

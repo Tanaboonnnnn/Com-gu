@@ -353,7 +353,7 @@ fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
     status_reply(profile, &status_frame(&token))
 }
 
-fn stop(profile: &Path) -> Result<(), String> {
+pub(crate) fn stop(profile: &Path) -> Result<(), String> {
     let token = read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
     match status_reply(profile, &stop_frame(&token)) {
         Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(()),

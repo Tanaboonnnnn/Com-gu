@@ -56,8 +56,10 @@ pub(super) struct SetupWorker {
     decision: Receiver<Decision>,
 }
 
-pub(super) fn handoff(window: &LocalCoreWindow) -> Result<(SetupUi, SetupWorker), FirstRunRefusal> {
-    if !is_open(window.window) {
+pub(super) fn handoff(
+    window: Option<&LocalCoreWindow>,
+) -> Result<(SetupUi, SetupWorker), FirstRunRefusal> {
+    if window.is_some_and(|window| !is_open(window.window)) {
         return Err(FirstRunRefusal::Unavailable);
     }
     // SAFETY: an unnamed auto-reset event with null security attributes is
@@ -142,7 +144,10 @@ pub(super) fn show_button(window: &LocalCoreWindow) -> Result<(), FirstRunRefusa
     Ok(())
 }
 
-pub(super) fn deliver_if_requested(window: &LocalCoreWindow) -> Result<(), FirstRunRefusal> {
+pub(super) fn deliver_if_requested(
+    window: &LocalCoreWindow,
+    hide_window: bool,
+) -> Result<(), FirstRunRefusal> {
     let button = BUTTON.with(|slot| match slot.get() {
         ButtonState::Requested(button) => {
             slot.set(ButtonState::Spent);
@@ -169,9 +174,15 @@ pub(super) fn deliver_if_requested(window: &LocalCoreWindow) -> Result<(), First
     // A Close dispatched by the modal can drop the sole sender now.
     // Only take it after the native call returns with the owner still open.
     let sender = take_decision().ok_or(FirstRunRefusal::Unavailable)?;
-    sender
+    let sent = sender
         .try_send(decision)
-        .map_err(|_| FirstRunRefusal::Unavailable)
+        .map_err(|_| FirstRunRefusal::Unavailable);
+    if hide_window && is_open(window.window) {
+        // SAFETY: this is our live window on the same native thread; hiding
+        // the consent window leaves the single-app Tauri window visible.
+        let _ = unsafe { ShowWindow(window.window, SW_HIDE) };
+    }
+    sent
 }
 
 fn has_decision() -> bool {
@@ -223,4 +234,17 @@ pub(super) fn observe_command(wparam: WPARAM, lparam: LPARAM) -> bool {
 
 pub(super) fn reset_button() {
     BUTTON.with(|slot| slot.set(ButtonState::Absent));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_without_a_window_creates_a_private_event_and_decision() {
+        let (ui, worker) = handoff(None).expect("hosted handoff");
+        assert!(!ui.event().is_null());
+        disconnect();
+        drop(worker);
+    }
 }

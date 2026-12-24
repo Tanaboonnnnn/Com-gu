@@ -426,10 +426,12 @@ export function parseRoleContract(contract) {
   const files = contract.archive?.files;
   if (!Array.isArray(files)) refuse('role contract files');
   const roles = files
-    .filter((entry) => entry.role === 'desktop' || entry.role === 'core')
+    .filter((entry) => entry.role === 'desktop' || entry.role === 'cua-driver' || entry.role === 'core')
     .map((entry) => entry.role)
     .sort();
-  if (roles.length !== 2) refuse('role contract roles');
+  if (roles.length !== 2 || roles[0] !== 'cua-driver' || roles[1] !== 'desktop') {
+    refuse('role contract roles');
+  }
   const desktop = files.find((entry) => entry.role === 'desktop-entry');
   if (!desktop || typeof desktop.path !== 'string') refuse('role contract desktop entry');
   const desktopEntry = path.posix.basename(desktop.path);

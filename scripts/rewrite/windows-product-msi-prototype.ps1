@@ -88,22 +88,21 @@ function Require-Hash {
 }
 
 function Read-Role {
-    param([string]$Role, [string]$Owned, [string]$Line, [Collections.Generic.List[IO.FileStream]]$Holds)
+    param([string]$Role, [string]$ReceiptRole, [string]$Owned, [string]$Line, [Collections.Generic.List[IO.FileStream]]$Holds,
+        [string]$Name, [string]$Label)
     $record = $Line.Split('|')
-    $name = if ($Role -ceq 'core') { 'comgu-v5-core.exe' } else { 'comgu-v5-desktop.exe' }
-    $label = if ($Role -ceq 'core') { 'PRODUCT_CORE_ROLE' } else { 'PRODUCT_DESKTOP_ROLE' }
-    if ($record.Length -ne 3 -or !(Same-Ordinal $record[0] $label) -or
+    if ($Role -cne 'desktop' -or $record.Length -ne 3 -or !(Same-Ordinal $record[0] $Label) -or
         $record[1] -cnotmatch '\A[1-9][0-9]{2,8}\z' -or $record[2] -cnotmatch '\A[a-f0-9]{64}\z') {
         throw 'The known static role report did not match.'
     }
-    $file = Inspect-Plain (Join-Path $Owned "targets\$Role\x86_64-pc-windows-msvc\release\$name") $false
+    $file = Inspect-Plain (Join-Path $Owned "targets\$Role\x86_64-pc-windows-msvc\release\$Name") $false
     $held = Hold-Read $file 32MB $Holds
     if ($held.Length -ne [long]::Parse($record[1], [Globalization.CultureInfo]::InvariantCulture)) {
         throw 'Fresh held PE size differed from its actual child report.'
     }
     Require-Hash $held $record[2]
     return @{
-        role = $Role; commit = [string]$env:GITHUB_SHA; run = [string]$env:GITHUB_RUN_ID
+        role = $ReceiptRole; commit = [string]$env:GITHUB_SHA; run = [string]$env:GITHUB_RUN_ID
         attempt = [string]$env:GITHUB_RUN_ATTEMPT; job = [string]$env:GITHUB_JOB
         bytes = [long]$held.Length; sha256 = [string]$record[2]
     }
@@ -194,15 +193,14 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-core-link-only.ps1' = '04954e65738cf2d2da549cb565914f381df318842572ade7e7f3b7526a817573'
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'da876a1867b37ca66cc2b1fa7fb51b7f54b347fafe30fbc4a248eaf6cfb3de87'
-        'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
-        'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '06260479bf1aa2e2c866a3fa4e741545475eb8560a2eb99c6d32da6079cc7379'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'e1048d802d53b97624f197a93bd7bc94f928a8dfc51cc3e0d6ed3b4d8cb6bb45'
+        'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
+        'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '0cb28e17945f3c709b4bd8eb117a2da9005144476358e1854dfcf17a846137c9'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
-        'native/packaging/windows-v5/ComGu5.wxs' = 'ffd63fd23bb2f74ac1809d4987c737f74f4b96c8e39eb56625fa14aa59f9fac2'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'dd6712465785c4236eae5652f3dec0064bb3f32465fca33af68bc89cb436b414'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'e05f84d56717f048471ba8806d58e394dd7a3a37757ae18136161b0aacf4a682'
+        'native/packaging/windows-v5/ComGu5.wxs' = '54e022ab9f154d1ae9bb0624a412465e5901641b1fb283c49f5206a5dab4cbd9'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = '1690b16f5e5853ef4fbaf6a4e9d8ab7bf36060539087bc1738b547d124a0979b'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -222,19 +220,15 @@ try {
         $source['native/packaging/windows-v5/ReadProductMsiEvidence.cs'].Name,
         $source['native/packaging/windows-v5/ProductCabinetMember.cs'].Name) | Out-Null
 
-    $phase = 'core_role'
-    $line = [ComGuProductMsiPrototypeTools]::LinkRole($pwsh.FullName, $owned.FullName,
-        $source['scripts/rewrite/windows-core-link-only.ps1'].Name, $nonce, 'core')
-    $core = Read-Role 'core' $owned.FullName $line $heldInputs
-
     $phase = 'desktop_role'
-    $line = [ComGuProductMsiPrototypeTools]::LinkRole($pwsh.FullName, $owned.FullName,
+    $lines = [ComGuProductMsiPrototypeTools]::LinkRole($pwsh.FullName, $owned.FullName,
         $source['scripts/rewrite/windows-product-desktop-link-only.ps1'].Name, $nonce, 'desktop')
-    $desktop = Read-Role 'desktop' $owned.FullName $line $heldInputs
+    $desktop = Read-Role 'desktop' 'desktop' $owned.FullName $lines[0] $heldInputs 'comgu-v5-desktop.exe' 'PRODUCT_DESKTOP_ROLE'
+    $cuaDriver = Read-Role 'desktop' 'cua-driver' $owned.FullName $lines[1] $heldInputs 'comgu-cua-driver.exe' 'PRODUCT_CUA_DRIVER_ROLE'
 
     $phase = 'held_payload_stage'
     Import-Module -Name ($source['native/packaging/windows-v5/stage_product_payloads.psm1'].Name)
-    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CoreLink = $core }
+    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CuaDriverLink = $cuaDriver }
     $stage = New-ComGu5ProductPayloadStage @stageArgs
     $heldPayloads = $stage.Holds
 
@@ -271,7 +265,8 @@ try {
     $phase = 'fixed_projection'
     $result = [ComGuProductMsiPrototypeTools]::Project($node.FullName, $work.FullName,
         $source['native/packaging/windows-v5/verify_product_msi_readback.mjs'].Name, $wire)
-    Write-Output "Product role bindings core_bytes=$($core.bytes) core_sha256=$($core.sha256) desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
+    Write-Output "Product role binding desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
+    Write-Output "Product role binding cua_driver_bytes=$($cuaDriver.bytes) cua_driver_sha256=$($cuaDriver.sha256)"
     Write-Output $result
 } catch {
     if ($phase -ceq 'qualification') {

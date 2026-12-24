@@ -6,12 +6,16 @@ rust-version = "1.92"
 publish = false
 
 [dependencies]
+comgu-updater = { path = "../../native/crates/comgu-updater" }
 # The reviewed full lock retains conditional X11 metadata; it is not built on Windows.
 tauri = { version = "=2.13.1", default-features = false, features = ["wry", "custom-protocol", "x11"] }
-serde = { version = "=1.0.230", features = ["derive"] }
+serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.157"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+comgu-core-runtime = { path = "../../native/crates/comgu-core-runtime" }
+comgu-local-control = { path = "../../native/crates/comgu-local-control" }
+comgu-profile = { path = "../../native/crates/comgu-profile" }
 comgu-windows-owner-fs = { path = "../../native/crates/comgu-windows-owner-fs" }
 getrandom = "=0.3.4"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Registry"] }
