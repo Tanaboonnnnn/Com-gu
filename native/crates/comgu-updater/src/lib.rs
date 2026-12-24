@@ -981,8 +981,10 @@ mod tests {
         );
     }
 
+    type MockResponses = RefCell<Vec<(String, Result<Vec<u8>, TransportError>)>>;
+
     struct MockTransport {
-        responses: RefCell<Vec<(String, Result<Vec<u8>, TransportError>)>>,
+        responses: MockResponses,
         downloads: RefCell<Vec<(String, Vec<u8>)>>,
     }
 
