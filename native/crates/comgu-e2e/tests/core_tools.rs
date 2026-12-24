@@ -70,7 +70,11 @@ fn all_six_core_tools_over_loopback_with_real_files_and_processes() {
     assert_no_physical_leak(text, &fixture.root);
 
     // 3. view_image: real PNG returned as an image block.
-    let image = server.call(json!(3), "view_image", json!({ "path": "/project/pic.png" }));
+    let image = server.call(
+        json!(3),
+        "view_image",
+        json!({ "path": "/project/pic.png" }),
+    );
     let rpc = image.sse_json();
     assert!(rpc["result"].get("isError").is_none(), "{rpc}");
     let content = rpc["result"]["content"].as_array().unwrap();
@@ -90,7 +94,10 @@ fn all_six_core_tools_over_loopback_with_real_files_and_processes() {
     );
     let rpc = add.sse_json();
     assert!(rpc["result"].get("isError").is_none(), "{rpc}");
-    assert!(result_text(&rpc).contains("A /project/created.txt"), "{rpc}");
+    assert!(
+        result_text(&rpc).contains("A /project/created.txt"),
+        "{rpc}"
+    );
     assert_eq!(
         std::fs::read_to_string(fixture.root.join("created.txt")).unwrap(),
         "hello\nworld\n"
@@ -136,7 +143,10 @@ fn all_six_core_tools_over_loopback_with_real_files_and_processes() {
     );
     let rpc = delete.sse_json();
     assert!(rpc["result"].get("isError").is_none(), "{rpc}");
-    assert!(result_text(&rpc).contains("D /project/created.txt"), "{rpc}");
+    assert!(
+        result_text(&rpc).contains("D /project/created.txt"),
+        "{rpc}"
+    );
     assert!(!fixture.root.join("created.txt").exists());
 
     // read sees the patched file through the same engine.
@@ -244,7 +254,10 @@ fn all_six_core_tools_over_loopback_with_real_files_and_processes() {
     );
     let rpc = quit.sse_json();
     assert!(rpc["result"].get("isError").is_none(), "{rpc}");
-    let exited = if rpc["result"]["structuredContent"].get("session_id").is_none() {
+    let exited = if rpc["result"]["structuredContent"]
+        .get("session_id")
+        .is_none()
+    {
         rpc
     } else {
         wait_for_session_exit(&server, session_id)

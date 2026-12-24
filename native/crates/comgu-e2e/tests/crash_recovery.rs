@@ -59,7 +59,11 @@ fn killed_exec_child_settles_job_failed_and_reopen_keeps_state() {
     );
 
     let job = wait_for_exec_job(&fixture.backend, "hold crash-child", JobState::Failed);
-    let expected_code = if cfg!(windows) { "exit:1" } else { "exit:unknown" };
+    let expected_code = if cfg!(windows) {
+        "exit:1"
+    } else {
+        "exit:unknown"
+    };
     assert_eq!(job.outcome_code.as_deref(), Some(expected_code), "{job:?}");
     let detail = job.outcome_detail.as_deref().unwrap();
     if cfg!(windows) {

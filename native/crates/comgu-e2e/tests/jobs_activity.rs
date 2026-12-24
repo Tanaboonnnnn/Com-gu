@@ -125,7 +125,11 @@ fn exec_sessions_are_recorded_and_served_over_the_authenticated_control_channel(
     let server_thread = {
         let server_profile = profile.clone();
         thread::spawn(move || {
-            transport::windows::serve_requests(&server_profile, &challenge, handler(&server_profile))
+            transport::windows::serve_requests(
+                &server_profile,
+                &challenge,
+                handler(&server_profile),
+            )
         })
     };
 

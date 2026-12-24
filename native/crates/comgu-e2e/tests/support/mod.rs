@@ -361,8 +361,11 @@ pub fn process_alive(pid: u32) -> bool {
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let needle = format!("\"{pid}\"");
-    text.lines()
-        .any(|line| line.split(',').nth(1).is_some_and(|field| field.trim() == needle))
+    text.lines().any(|line| {
+        line.split(',')
+            .nth(1)
+            .is_some_and(|field| field.trim() == needle)
+    })
 }
 
 #[cfg(unix)]
@@ -786,9 +789,13 @@ pub fn poll_output_until(
 }
 
 pub fn poll_output(server: &TestServer, session_id: i64, initial: &str, needle: &str) -> String {
-    poll_output_until(server, session_id, initial, Duration::from_secs(20), |text| {
-        text.contains(needle)
-    })
+    poll_output_until(
+        server,
+        session_id,
+        initial,
+        Duration::from_secs(20),
+        |text| text.contains(needle),
+    )
 }
 
 pub fn wait_for_session_exit(server: &TestServer, session_id: i64) -> Value {
@@ -801,7 +808,10 @@ pub fn wait_for_session_exit(server: &TestServer, session_id: i64) -> Value {
         );
         let rpc = poll.sse_json();
         assert!(rpc["result"].get("isError").is_none(), "{rpc}");
-        if rpc["result"]["structuredContent"].get("session_id").is_none() {
+        if rpc["result"]["structuredContent"]
+            .get("session_id")
+            .is_none()
+        {
             return rpc;
         }
         assert!(Instant::now() < deadline, "session did not exit: {rpc}");

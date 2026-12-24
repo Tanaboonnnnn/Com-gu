@@ -43,9 +43,7 @@ fn start_tree_session(server: &TestServer, fixture_bin: &Path, heartbeat: &Path)
         session_id,
         &initial,
         Duration::from_secs(20),
-        |text| {
-            parse_marker(text, "PID:").is_some() && parse_marker(text, "DESCENDANT:").is_some()
-        },
+        |text| parse_marker(text, "PID:").is_some() && parse_marker(text, "DESCENDANT:").is_some(),
     );
     let child_pid = parse_marker(&output, "PID:").expect("child pid");
     let descendant_pid = parse_marker(&output, "DESCENDANT:").expect("descendant pid");
@@ -127,7 +125,11 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
         "{rpc}"
     );
     assert_tree_dead(&tree);
-    let job = wait_for_exec_job(&fixture.backend, "heartbeat-cancel.txt", JobState::Cancelled);
+    let job = wait_for_exec_job(
+        &fixture.backend,
+        "heartbeat-cancel.txt",
+        JobState::Cancelled,
+    );
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     // Close via the manager.
@@ -143,7 +145,11 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     fixture.exec.shutdown();
     assert_tree_dead(&tree);
-    let job = wait_for_exec_job(&fixture.backend, "heartbeat-shutdown.txt", JobState::Cancelled);
+    let job = wait_for_exec_job(
+        &fixture.backend,
+        "heartbeat-shutdown.txt",
+        JobState::Cancelled,
+    );
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     drop(server);
@@ -182,7 +188,9 @@ fn run_flood(
     assert!(rpc["result"].get("isError").is_none(), "{rpc}");
     let structured = rpc["result"]["structuredContent"].clone();
     let mut total = structured["original_token_count"].as_u64().unwrap_or(0);
-    let Some(session_id) = structured.get("session_id").and_then(serde_json::Value::as_u64)
+    let Some(session_id) = structured
+        .get("session_id")
+        .and_then(serde_json::Value::as_u64)
     else {
         return FloodResult {
             structured,
@@ -230,17 +238,9 @@ fn large_output_is_bounded_by_the_ring_and_token_truncation() {
     let structured = &result.structured;
     assert_eq!(structured["exit_code"], 0);
     let output = structured["output"].as_str().expect("output");
-    assert!(
-        output.len() <= 48 * 1024,
-        "output {} bytes",
-        output.len()
-    );
+    assert!(output.len() <= 48 * 1024, "output {} bytes", output.len());
     if result.single_response {
-        assert!(
-            output.len() >= 32 * 1024,
-            "output {} bytes",
-            output.len()
-        );
+        assert!(output.len() >= 32 * 1024, "output {} bytes", output.len());
     }
     assert!(
         output.starts_with("Warning: truncated output (original token count:"),
@@ -277,11 +277,7 @@ fn large_output_is_bounded_by_the_ring_and_token_truncation() {
         output.len()
     );
     if result.single_response {
-        assert!(
-            output.len() >= 60 * 1024,
-            "output {} bytes",
-            output.len()
-        );
+        assert!(output.len() >= 60 * 1024, "output {} bytes", output.len());
     }
     assert!(output.contains("bytes omitted"), "missing omission marker");
     assert!(
@@ -373,7 +369,11 @@ fn no_temp_files_leak_after_tools_jobs_and_activity() {
         json!({ "query": "beta", "mode": "content" }),
     );
     assert!(find.sse_json()["result"].get("isError").is_none());
-    let image = server.call(json!(3), "view_image", json!({ "path": "/project/pic.png" }));
+    let image = server.call(
+        json!(3),
+        "view_image",
+        json!({ "path": "/project/pic.png" }),
+    );
     assert!(image.sse_json()["result"].get("isError").is_none());
     let patch = server.call(
         json!(4),
@@ -412,7 +412,11 @@ fn no_temp_files_leak_after_tools_jobs_and_activity() {
         failed.sse_json()["result"]["structuredContent"]["exit_code"],
         3
     );
-    wait_for_exec_job(&stack.backend, "write exec-created.txt", JobState::Succeeded);
+    wait_for_exec_job(
+        &stack.backend,
+        "write exec-created.txt",
+        JobState::Succeeded,
+    );
     wait_for_exec_job(&stack.backend, "exit 3", JobState::Failed);
 
     // Activity over the authenticated local control channel.
@@ -422,7 +426,11 @@ fn no_temp_files_leak_after_tools_jobs_and_activity() {
         let listener = transport::unix::bind_private(&profile).expect("bind private socket");
         let server_profile = profile.clone();
         thread::spawn(move || {
-            transport::unix::serve_requests(&listener, &challenge, activity_handler(&server_profile))
+            transport::unix::serve_requests(
+                &listener,
+                &challenge,
+                activity_handler(&server_profile),
+            )
         })
     };
     #[cfg(windows)]
