@@ -16,6 +16,12 @@ child process. Every backend fails closed when it cannot enforce the policy.
   limits (`1..=1024` processes, `16 MiB..=64 GiB` memory).
 - `validate()` requires at least one root and re-checks every field.
 - `network()` is always `NetworkPolicy::Deny`.
+- `for_exec_session(write_roots, program)` builds the default exec-session
+  policy: the approved write roots are writable, the Linux system read roots
+  (`/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/etc` that exist) and the
+  program's directory are readable, network is denied and limits are the
+  defaults. On Windows and macOS read roots are not added (Windows reads follow
+  the caller token; macOS fails closed).
 
 ## Platform backends
 

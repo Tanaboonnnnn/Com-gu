@@ -136,6 +136,45 @@ impl ConfinementPolicy {
     pub fn limits(&self) -> ResourceLimits {
         self.limits
     }
+
+    /// Default policy for an exec session: `write_roots` are writable, the
+    /// platform's system read roots and the program's directory are readable,
+    /// network is denied and limits are the defaults.
+    pub fn for_exec_session(write_roots: &[PathBuf], program: &Path) -> Result<Self, PolicyError> {
+        let mut policy = Self::new();
+        for root in write_roots {
+            policy = policy.write_root(root)?;
+        }
+        for root in exec_read_roots(program) {
+            policy = policy.read_root(root)?;
+        }
+        policy.validate()?;
+        Ok(policy)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn exec_read_roots(program: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
+        let path = PathBuf::from(candidate);
+        if path.exists() {
+            roots.push(path);
+        }
+    }
+    if let Some(parent) = program.parent() {
+        if parent != Path::new("/") && parent.exists() {
+            roots.push(parent.to_path_buf());
+        } else if program.exists() {
+            roots.push(program.to_path_buf());
+        }
+    }
+    roots
+}
+
+#[cfg(not(target_os = "linux"))]
+fn exec_read_roots(_program: &Path) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn validate_limits(limits: &ResourceLimits) -> Result<(), PolicyError> {
@@ -299,6 +338,55 @@ mod tests {
         policy.validate().unwrap();
         assert_eq!(policy.limits(), ResourceLimits::default());
         assert_eq!(policy.network(), NetworkPolicy::Deny);
+    }
+
+    #[test]
+    fn exec_session_policy_confines_writes_and_denies_network() {
+        let root = absolute(&["work"]);
+        let program = if cfg!(windows) {
+            PathBuf::from(r"C:\tools\bin\prog.exe")
+        } else {
+            PathBuf::from("/usr/bin/prog")
+        };
+        let policy =
+            ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &program).unwrap();
+        policy.validate().unwrap();
+        assert_eq!(policy.write_roots(), &[root]);
+        assert_eq!(policy.network(), NetworkPolicy::Deny);
+        assert_eq!(policy.limits(), ResourceLimits::default());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                policy
+                    .read_roots()
+                    .iter()
+                    .any(|path| path == Path::new("/usr"))
+            );
+            assert!(
+                policy
+                    .read_roots()
+                    .iter()
+                    .any(|path| path == program.parent().unwrap())
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(policy.read_roots().is_empty());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn exec_session_policy_requires_a_write_root() {
+        let program = if cfg!(windows) {
+            PathBuf::from(r"C:\tools\prog.exe")
+        } else {
+            PathBuf::from("/usr/bin/prog")
+        };
+        assert_eq!(
+            ConfinementPolicy::for_exec_session(&[], &program).unwrap_err(),
+            PolicyError::EmptyRoots
+        );
     }
 
     #[test]

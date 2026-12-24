@@ -105,7 +105,7 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     let fixture_bin = fixture_binary();
 
     // Cancel via Ctrl-C.
-    let heartbeat = fixture.scratch.path("heartbeat-cancel.txt");
+    let heartbeat = fixture.root.join("heartbeat-cancel.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     let cancelled = server.call(
         json!(2),
@@ -133,7 +133,7 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     // Close via the manager.
-    let heartbeat = fixture.scratch.path("heartbeat-close.txt");
+    let heartbeat = fixture.root.join("heartbeat-close.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     fixture.exec.close(tree.session_id as u32).expect("close");
     assert_tree_dead(&tree);
@@ -141,7 +141,7 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     // Shutdown via the manager.
-    let heartbeat = fixture.scratch.path("heartbeat-shutdown.txt");
+    let heartbeat = fixture.root.join("heartbeat-shutdown.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     fixture.exec.shutdown();
     assert_tree_dead(&tree);

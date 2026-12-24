@@ -3,11 +3,14 @@
 //! OS-enforced confinement policy and per-platform apply step.
 //!
 //! [`ConfinementPolicy`] is a validated value describing filesystem read and
-//! write roots, network denial and process/memory limits. [`PreparedConfinement`]
-//! prepares the platform mechanism in the parent and applies it to a child at
-//! spawn time. Every backend fails closed: when the platform cannot enforce
-//! the policy, preparation returns an error and the caller must not spawn an
-//! unconfined child.
+//! write roots, network denial and process/memory limits.
+//! [`ConfinementPolicy::for_exec_session`] builds the default exec-session
+//! policy: the approved write roots, the platform's system read roots and the
+//! program's directory, network denial and the default limits.
+//! [`PreparedConfinement`] prepares the platform mechanism in the parent and
+//! applies it to a child at spawn time. Every backend fails closed: when the
+//! platform cannot enforce the policy, preparation returns an error and the
+//! caller must not spawn an unconfined child.
 //!
 //! Platform backends:
 //!
