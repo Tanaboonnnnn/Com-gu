@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,213 +8,153 @@
   <link rel="stylesheet" href="./activity.css" />
 </head>
 <body>
+  <svg class="sprite" aria-hidden="true">
+    <defs>
+      <g id="i-home"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1Z" /></g>
+      <g id="i-out"><path d="M13 5h6v6" /><path d="M19 5 11 13" /><path d="M18 14.5V19H5V6h4.5" /></g>
+      <g id="i-pulse"><path d="M3 12h4l3 8 4-16 3 8h4" /></g>
+      <g id="i-terminal"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9l3 3-3 3M13 15h4" /></g>
+      <g id="i-bolt"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></g>
+      <g id="i-power"><path d="M12 4v8" /><path d="M7.5 7a7 7 0 1 0 9 0" /></g>
+      <g id="i-sun"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" /></g>
+      <g id="i-moon"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></g>
+    </defs>
+  </svg>
+
   <div class="app">
     <header>
       <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
-      <h1 class="title">ComGu <span>Version 5 · Desktop</span></h1>
+      <h1 class="title">ComGu <span id="subtitle">Desktop</span></h1>
       <span class="state">
-        <span id="connection" class="activity-status" data-state="connecting">Connecting…</span>
-        <button id="refresh" class="btn btn-solid" type="button">Refresh</button>
+        <span class="version-btn" id="version">v5</span>
+        <label class="locale-picker">
+          <select id="locale-select" aria-label="Language">
+            <option value="en">EN</option>
+            <option value="th">ไทย</option>
+          </select>
+        </label>
+        <button class="btn btn-icon" id="theme-toggle" type="button" title="Switch to light mode" aria-label="Switch theme">
+          <svg class="ico" viewBox="0 0 24 24"><use id="theme-icon" href="#i-moon" /></svg>
+        </button>
+        <span class="live" id="live"><span class="dot"></span><span id="live-state">Checking…</span><em id="live-note"></em></span>
+        <button class="power" id="power" type="button" disabled>
+          <svg class="ico" viewBox="0 0 24 24"><use href="#i-power" /></svg><span id="power-label">Stop Core</span>
+        </button>
       </span>
     </header>
+
     <main>
-      <div class="panel is-active activity-page" data-panel="activity">
+      <section class="panel" data-panel="home" aria-label="Home">
+        <div id="home-error" class="activity-error" role="alert" hidden></div>
+        <div class="panel-grid">
+          <section class="card perms">
+            <h2><span data-i18n="home.perms">Permissions</span><span class="acts"><span id="read-only-tag" class="tag">not reported</span></span></h2>
+            <div class="scroll" id="perms-body"></div>
+          </section>
+          <section class="card folders">
+            <h2><span data-i18n="home.folders">Folders</span><span class="acts"><span id="folders-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="folders-body"></div>
+          </section>
+          <section class="card health">
+            <h2><span data-i18n="home.health">Health</span></h2>
+            <div class="scroll" id="health-body"></div>
+          </section>
+          <section class="card activity">
+            <h2><span data-i18n="home.activity">Activity</span></h2>
+            <div class="scroll feed" id="feed-body"></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="panel is-active" data-panel="connections" aria-label="Connections">
+        <div id="connections-error" class="activity-error" role="alert" hidden></div>
+        <div class="panel-grid">
+          <section class="card setup">
+            <h2><span data-i18n="cn.setup">Set up</span><span class="acts"><span id="setup-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="setup-body"></div>
+          </section>
+          <section class="card channels">
+            <h2><span data-i18n="cn.channels">Channels</span><span class="acts"><span id="channels-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="channels-body" role="list"></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="panel" data-panel="activity" aria-label="Activity">
         <div id="activity-error" class="activity-error" role="alert" hidden></div>
-        <section class="card activity-running" aria-labelledby="running-title">
-          <h2 id="running-title">Running <span id="running-count" class="count">0</span></h2>
-          <div id="running-list" class="scroll job-list" role="list" aria-live="polite">
-            <p class="empty">Loading…</p>
-          </div>
-        </section>
-        <section class="card activity-history" aria-labelledby="history-title">
-          <h2 id="history-title">History <span id="history-count" class="count">0</span></h2>
-          <div id="history-list" class="scroll job-list" role="list" aria-live="polite">
-            <p class="empty">Loading…</p>
-          </div>
-        </section>
-        <aside id="detail" class="card activity-detail" aria-labelledby="detail-title">
-          <h2 id="detail-title">Job detail</h2>
-          <div id="detail-body" class="scroll" aria-live="polite">
-            <p class="empty">Select a job to see the command the agent sent and its output.</p>
-          </div>
-        </aside>
-      </div>
+        <div class="panel-grid">
+          <section class="card running">
+            <h2><span data-i18n="act.running">Running</span><span class="acts"><span id="running-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="running-list" role="list"></div>
+          </section>
+          <section class="card history">
+            <h2><span data-i18n="act.history">History</span><span class="acts">
+              <span class="seg" id="filter-seg" role="group" aria-label="Filter">
+                <button type="button" data-filter="all" class="is-sel" data-i18n="act.all">All</button>
+                <button type="button" data-filter="problems" data-i18n="act.problems">Problems</button>
+              </span>
+            </span></h2>
+            <div class="scroll" id="history-list" role="list"></div>
+          </section>
+          <section class="card detail" id="detail-card">
+            <h2><span data-i18n="act.detail">Job detail</span><span class="acts"><span id="detail-tag" class="tag is-mono"></span></span></h2>
+            <div class="detail-body" id="detail-body"></div>
+          </section>
+        </div>
+      </section>
 
-      <div class="panel info-page" data-panel="status">
-        <div id="status-error" class="activity-error info-error" role="alert" hidden></div>
-        <section class="card" aria-labelledby="status-core-title">
-          <h2 id="status-core-title">Core state</h2>
-          <div class="info-body">
-            <p class="info-line"><span id="status-core" class="info-state" data-state="checking">Checking…</span></p>
-            <p id="status-message" class="info-note">Reading the local control status…</p>
-            <div class="info-grid">
-              <div class="info-field">
-                <span class="info-label">Profile admission</span>
-                <span id="status-admission" class="info-value">—</span>
-              </div>
-              <div class="info-field">
-                <span class="info-label">Lease</span>
-                <span id="status-lease" class="info-value">—</span>
-              </div>
-              <div class="info-field">
-                <span class="info-label">Storage</span>
-                <span id="status-storage" class="info-value">—</span>
-              </div>
-              <div class="info-field">
-                <span class="info-label">Desktop version</span>
-                <span id="status-version" class="info-value">—</span>
-              </div>
-              <div class="info-field">
-                <span class="info-label">Core version</span>
-                <span id="status-core-version" class="info-value" data-state="unreported">not reported by Core yet</span>
-              </div>
-            </div>
-            <div class="info-actions">
-              <button id="start-core" class="btn btn-solid" type="button" disabled>Start Core</button>
-              <button id="stop-core" class="btn btn-solid" type="button" disabled>Stop Core</button>
-            </div>
-            <div id="status-action-result" class="info-note" aria-live="polite"></div>
-            <p class="info-note"><span id="status-start-note">Start Core is not available from this desktop shell.</span> Stop Core sends the authenticated <code>shutdown</code> request.</p>
+      <section class="panel" data-panel="tools" aria-label="Tools">
+        <div id="tools-error" class="activity-error" role="alert" hidden></div>
+        <div class="panel-grid">
+          <div class="toolbar">
+            <span class="seg" id="surface-seg" role="group" aria-label="Surface">
+              <button type="button" data-surface="core" class="is-sel" data-i18n="surface.core">Core</button>
+              <button type="button" data-surface="desktop" data-i18n="surface.desktop">Desktop</button>
+              <button type="button" data-surface="gemini" data-i18n="surface.gemini">Gemini</button>
+            </span>
+            <span class="spacer"></span>
+            <span class="tag is-mono" id="server-name">not reported</span>
           </div>
-        </section>
-      </div>
+          <section class="card tools-card">
+            <h2><span data-i18n="tl.title">Tools</span><span class="acts"><span id="tools-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="tools-list" role="list"></div>
+          </section>
+          <section class="card caps-card">
+            <h2><span data-i18n="tl.capabilities">Capabilities</span><span class="acts"><span id="caps-count" class="tag">—</span></span></h2>
+            <div class="scroll" id="caps-list"></div>
+          </section>
+        </div>
+      </section>
 
-      <div class="panel info-page" data-panel="tools">
-        <div id="tools-error" class="activity-error info-error" role="alert" hidden></div>
-        <section class="card" aria-labelledby="tools-live-title">
-          <h2 id="tools-live-title">Live tool surface</h2>
-          <div class="info-body">
-            <p class="info-line"><span id="tools-live-state" class="info-state" data-state="checking">Checking…</span></p>
-            <p id="tools-live-message" class="info-note">Reading tools.state from the local control channel…</p>
-            <div id="tools-surfaces" class="surface-list"></div>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="tools-core-title">
-          <h2 id="tools-core-title">Core surface · 6 capability tools (documented reference)</h2>
-          <div class="info-body">
-            <div class="code-list">
-              <code>read</code>
-              <code>view_image</code>
-              <code>find</code>
-              <code>apply_patch</code>
-              <code>exec_command</code>
-              <code>write_stdin</code>
-            </div>
-            <p class="info-note">find is the search fallback frozen when command execution is unavailable at first discovery; discovery exposure is monotonic for the lifetime of one listener.</p>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="tools-desktop-title">
-          <h2 id="tools-desktop-title">Desktop surface · observe, computer (when present)</h2>
-          <div class="info-body">
-            <div class="code-list">
-              <code>observe</code>
-              <code>computer</code>
-            </div>
-            <p class="info-note">ChatGPT keeps the Desktop path separate; the listener's Desktop path lists no tools until a Desktop driver is wired.</p>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="tools-gemini-title">
-          <h2 id="tools-gemini-title">Gemini · combined surface</h2>
-          <div class="info-body">
-            <p class="info-note">Core capability tools + observe + computer on one tokenized server. serverInfo.name chat-on-steroids-gemini. The combined surface follows each tool's Core or Desktop placement and never widens the separate ChatGPT surfaces.</p>
-          </div>
-        </section>
-      </div>
-
-      <div class="panel info-page" data-panel="connections">
-        <div id="connections-error" class="activity-error info-error" role="alert" hidden></div>
-        <section class="card" aria-labelledby="connections-core-title">
-          <h2 id="connections-core-title">Core (live from local control)</h2>
-          <div class="info-body">
-            <p class="info-line"><span id="connections-core" class="info-state" data-state="checking">Checking…</span></p>
-            <p id="connections-core-message" class="info-note">Reading the local control status…</p>
-            <p class="info-note">The Core reading comes from the authenticated status request; channel state below comes from connections.state. Nothing is inferred or invented.</p>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="connections-channels-title">
-          <h2 id="connections-channels-title">Channels</h2>
-          <div class="info-body">
-            <p class="info-line"><span id="connections-channels-state" class="info-state" data-state="checking">Checking…</span></p>
-            <p id="connections-channels-message" class="info-note">Reading connections.state from the local control channel…</p>
-            <div class="channel-row">
-              <div class="channel-head"><strong>ChatGPT · Core surface</strong><span id="channel-chatgpt-core-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-chatgpt-core-detail" class="info-note">Separate Core MCP surface (chat-on-steroids-core).</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>ChatGPT · Desktop surface</strong><span id="channel-chatgpt-desktop-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-chatgpt-desktop-detail" class="info-note">Separate Desktop MCP surface (chat-on-steroids-desktop).</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>Dotmai · client compatibility</strong><span id="channel-dotmai-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-dotmai-detail" class="info-note">Separate client compatibility row; no distinct shipped transport verified.</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>Gemini · combined gateway</strong><span id="channel-gemini-gateway-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-gemini-gateway-detail" class="info-note">Combined Core + Desktop MCP surface (chat-on-steroids-gemini).</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>OpenAI tunnel (OAI)</strong><span id="channel-oai-tunnel-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-oai-tunnel-detail" class="info-note">OpenAI tunnel provider routing for the existing Core/Desktop URLs.</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>Tailscale</strong><span id="channel-tailscale-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-tailscale-detail" class="info-note">Gemini setup and private or approved published routing.</p>
-            </div>
-            <div class="channel-row">
-              <div class="channel-head"><strong>zrok2</strong><span id="channel-zrok2-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p id="channel-zrok2-detail" class="info-note">Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.</p>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <div class="panel info-page" data-panel="profile">
-        <div id="profile-error" class="activity-error info-error" role="alert" hidden></div>
-        <section class="card" aria-labelledby="profile-title">
-          <h2 id="profile-title">Profile</h2>
-          <div class="info-body">
-            <div class="info-grid">
-              <div class="info-field"><span class="info-label">Path</span><span id="profile-path" class="info-value">—</span></div>
-              <div class="info-field"><span class="info-label">Admission (last status reading)</span><span id="profile-admission" class="info-value">Not checked yet.</span></div>
-              <div class="info-field"><span class="info-label">Settings</span><span id="profile-settings" class="info-value" data-state="unreported">not reported by Core yet</span></div>
-            </div>
-            <p id="profile-settings-message" class="info-note">Reading settings.summary from the local control channel…</p>
-            <div id="profile-settings-body" class="info-grid"></div>
-            <p class="info-note">settings.summary is a bounded read-only reply; this desktop shell neither changes v5 settings nor reads credentials.</p>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="profile-cli-title">
-          <h2 id="profile-cli-title">Plain CLI (static reference)</h2>
-          <div class="info-body">
-            <p class="info-note">The ComGu-CLI is a separate binary; this desktop shell does not bundle or launch it.</p>
-            <div class="info-field">
-              <span class="info-label">Commands</span>
-              <div class="code-list"><code>version</code><code>status --profile &lt;path&gt;</code><code>start --profile &lt;path&gt;</code><code>stop --profile &lt;path&gt;</code></div>
-            </div>
-            <div class="info-field">
-              <span class="info-label">Flags</span>
-              <div class="code-list"><code>--profile &lt;path&gt;</code><code>--json</code><code>--no-color</code><code>--no-tui</code></div>
-            </div>
-            <p class="info-note">--json prints the machine-readable status line and never opens the dashboard; non-TTY bytes and exit codes are unchanged.</p>
-          </div>
-        </section>
-        <section class="card" aria-labelledby="profile-wire-title">
-          <h2 id="profile-wire-title">Local control wire (current)</h2>
-          <div class="info-body">
-            <div class="code-list"><code>status</code><code>shutdown</code><code>activity.list</code><code>activity.detail</code><code>tools.state</code><code>connections.state</code><code>settings.summary</code></div>
-            <p class="info-note">Authenticated single-frame requests over the profile's private local endpoint (Unix control.sock; Windows named pipe). This desktop shell adds no new wire methods.</p>
-          </div>
-        </section>
-      </div>
+      <section class="panel" data-panel="status" aria-label="Status">
+        <div id="status-error" class="activity-error" role="alert" hidden></div>
+        <div class="panel-grid">
+          <section class="card core">
+            <h2><span data-i18n="st.core">Core</span><span class="acts"><span id="core-tag" class="tag">—</span></span></h2>
+            <div class="scroll" id="core-body"></div>
+          </section>
+          <section class="card settings">
+            <h2><span data-i18n="st.settings">Settings</span><span class="acts"><span id="settings-tag" class="tag">—</span></span></h2>
+            <div class="scroll" id="settings-body"></div>
+          </section>
+          <section class="card updates">
+            <h2><span data-i18n="up.title">Updates</span><span class="acts"><span id="update-tag" class="tag">—</span></span></h2>
+            <div class="scroll" id="update-body"></div>
+          </section>
+        </div>
+      </section>
     </main>
+
     <nav>
-      <button class="nav-btn is-sel" type="button" data-page="activity" aria-current="page">Activity</button>
-      <button class="nav-btn" type="button" data-page="status">Status</button>
-      <button class="nav-btn" type="button" data-page="tools">Tools</button>
-      <button class="nav-btn" type="button" data-page="connections">Connections</button>
-      <button class="nav-btn" type="button" data-page="profile">Profile</button>
+      <button class="nav-btn" type="button" data-page="home"><svg class="ico" viewBox="0 0 24 24"><use href="#i-home" /></svg><span data-i18n="nav.home">Home</span></button>
+      <button class="nav-btn is-sel" type="button" data-page="connections" aria-current="page"><svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="nav.connections">Connections</span></button>
+      <button class="nav-btn" type="button" data-page="activity"><svg class="ico" viewBox="0 0 24 24"><use href="#i-pulse" /></svg><span data-i18n="nav.activity">Activity</span></button>
+      <button class="nav-btn" type="button" data-page="tools"><svg class="ico" viewBox="0 0 24 24"><use href="#i-terminal" /></svg><span data-i18n="nav.tools">Tools</span></button>
+      <button class="nav-btn" type="button" data-page="status"><svg class="ico" viewBox="0 0 24 24"><use href="#i-bolt" /></svg><span data-i18n="nav.status">Status</span></button>
     </nav>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="./activity.js" defer></script>
 </body>
 </html>

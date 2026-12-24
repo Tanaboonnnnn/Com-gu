@@ -18,31 +18,66 @@ class ActivityPage(HTMLParser):
         self.scripts = []
         self.pages = []
         self.panels = []
+        self.active_panels = []
+        self.current_pages = []
+        self.filters = []
+        self.surfaces = []
+        self.i18n_keys = []
         self.in_script = False
         self.inline_script_text = ""
 
     def handle_starttag(self, tag, attrs):
         allowed = {
-            "html": {"lang"}, "head": set(), "meta": {"name", "content", "charset"},
-            "title": set(), "link": {"rel", "href"}, "body": set(),
-            "div": {"class", "id", "role", "hidden", "aria-live", "data-panel"},
-            "header": set(), "span": {"class", "id", "data-state", "aria-hidden"},
-            "img": {"src", "alt"}, "h1": {"class"}, "h2": {"id"},
-            "main": set(), "section": {"class", "aria-labelledby"},
-            "aside": {"id", "class", "aria-labelledby"}, "p": {"class", "id"},
-            "button": {"id", "class", "type", "data-page", "aria-current", "disabled"},
-            "script": {"src", "defer"}, "nav": set(), "code": {"class"},
-            "strong": set(),
+            "html": {"lang", "data-theme"}, "head": set(),
+            "meta": {"name", "content", "charset"}, "title": set(),
+            "link": {"rel", "href"}, "body": set(),
+            "svg": {"class", "aria-hidden", "viewbox"}, "defs": set(),
+            "g": {"id"}, "path": {"d"},
+            "rect": {"x", "y", "width", "height", "rx"},
+            "circle": {"cx", "cy", "r"}, "use": {"href", "id"},
+            "div": {"class", "id", "role", "hidden", "aria-live"},
+            "header": set(),
+            "span": {"class", "id", "aria-hidden", "data-i18n", "role", "aria-label"},
+            "img": {"src", "alt"}, "h1": {"class"}, "h2": set(),
+            "label": {"class"}, "select": {"id", "aria-label"},
+            "option": {"value"},
+            "button": {"class", "id", "type", "title", "aria-label", "data-page",
+                       "aria-current", "disabled", "data-filter", "data-surface",
+                       "data-i18n"},
+            "script": {"src", "defer"}, "main": set(),
+            "section": {"class", "data-panel", "aria-label", "id"},
+            "nav": set(), "em": {"id"},
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
             raise ValueError("unexpected element or attribute")
         attr = dict(attrs)
         if len(attr) != len(attrs):
             raise ValueError("duplicate attribute")
-        if tag == "button" and "data-page" in attr:
-            self.pages.append(attr["data-page"])
-        if tag == "div" and "data-panel" in attr:
+        if tag == "html":
+            if attr.get("lang") != "en" or attr.get("data-theme") != "dark":
+                raise ValueError("unexpected document defaults")
+        if tag == "g" and not attr.get("id", "").startswith("i-"):
+            raise ValueError("unexpected sprite group")
+        if tag == "use":
+            if not attr.get("href", "").startswith("#i-"):
+                raise ValueError("unexpected sprite reference")
+            if "id" in attr and attr["id"] != "theme-icon" and not attr["id"].startswith("i-"):
+                raise ValueError("unexpected sprite id")
+        if tag == "button":
+            if "data-page" in attr:
+                self.pages.append(attr["data-page"])
+                if attr.get("aria-current") == "page":
+                    self.current_pages.append(attr["data-page"])
+            if "data-filter" in attr:
+                self.filters.append(attr["data-filter"])
+            if "data-surface" in attr:
+                self.surfaces.append(attr["data-surface"])
+        if "data-i18n" in attr:
+            self.i18n_keys.append(attr["data-i18n"])
+        if tag == "section" and "data-panel" in attr:
             self.panels.append(attr["data-panel"])
+            if "is-active" in attr.get("class", "").split():
+                self.active_panels.append(attr["data-panel"])
         if tag == "link":
             if attr.get("rel") != "stylesheet" or attr.get("href") not in (
                 "./styles.css", "./activity.css",
@@ -191,7 +226,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('var_os("TAURI_CONFIG").is_none()', build)
         self.assertIn('"x86_64-unknown-linux-gnu"', build)
 
-    def test_packaged_page_has_running_history_and_detail_with_local_assets(self):
+    def test_packaged_page_has_five_tabs_landing_on_connections_with_local_assets(self):
         html = (APP / "assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
@@ -200,39 +235,44 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
-        self.assertEqual(page.pages, ["activity", "status", "tools", "connections", "profile"])
-        self.assertEqual(page.panels, ["activity", "status", "tools", "connections", "profile"])
-        for item in ("Running", "History", "Job detail", "running-list", "history-list",
-                     "detail-body", "activity-error", "Select a job",
-                     "Status", "Tools", "Connections", "Profile", "Core state",
-                     "Start Core", "Stop Core", "not reported by Core yet",
-                     "read", "view_image", "find", "apply_patch", "exec_command",
-                     "write_stdin", "observe", "computer", "chat-on-steroids-gemini",
-                     "ChatGPT · Core surface", "ChatGPT · Desktop surface", "Dotmai",
-                     "Gemini · combined gateway", "OpenAI tunnel (OAI)", "Tailscale",
-                     "zrok2", "status --profile", "shutdown", "activity.list",
-                     "activity.detail", "tools.state", "connections.state",
-                     "settings.summary", "documented reference",
-                     "tools-live-state", "tools-live-message", "tools-surfaces",
-                     "tools-error", "connections-channels-state",
-                     "connections-channels-message", "connections-error",
-                     "channel-chatgpt-core-state", "channel-chatgpt-core-detail",
-                     "channel-chatgpt-desktop-state", "channel-chatgpt-desktop-detail",
-                     "channel-dotmai-state", "channel-dotmai-detail",
-                     "channel-gemini-gateway-state", "channel-gemini-gateway-detail",
-                     "channel-oai-tunnel-state", "channel-oai-tunnel-detail",
-                     "channel-tailscale-state", "channel-tailscale-detail",
-                     "channel-zrok2-state", "channel-zrok2-detail",
-                     "profile-settings", "profile-settings-message",
-                     "profile-settings-body", "profile-error",
-                     "profile-path", "status-core",
-                     "connections-core", "status-admission", "profile-admission",
-                     "status-start-note", "status-action-result"):
+        self.assertEqual(page.pages, ["home", "connections", "activity", "tools", "status"])
+        self.assertEqual(page.panels, ["home", "connections", "activity", "tools", "status"])
+        self.assertEqual(page.active_panels, ["connections"])
+        self.assertEqual(page.current_pages, ["connections"])
+        self.assertEqual(page.filters, ["all", "problems"])
+        self.assertEqual(page.surfaces, ["core", "desktop", "gemini"])
+        for key in ("nav.home", "nav.connections", "nav.activity", "nav.tools", "nav.status",
+                    "home.perms", "home.folders", "home.health", "home.activity",
+                    "cn.setup", "cn.channels", "act.running", "act.history", "act.detail",
+                    "act.all", "act.problems", "tl.title", "tl.capabilities",
+                    "st.core", "st.settings", "up.title", "surface.core",
+                    "surface.desktop", "surface.gemini"):
+            self.assertIn(key, page.i18n_keys)
+        for item in ("Home", "Connections", "Activity", "Tools", "Status",
+                     "Permissions", "Folders", "Health", "Set up", "Channels",
+                     "Running", "History", "Job detail", "All", "Problems",
+                     "Capabilities", "Core", "Settings", "Updates", "EN", "ไทย",
+                     "not reported",
+                     'data-theme="dark"', "comgu-logo.jpg",
+                     "subtitle", "version", "locale-select", "theme-toggle", "theme-icon",
+                     "live", "live-state", "live-note", "power", "power-label",
+                     "home-error", "read-only-tag", "perms-body", "folders-count",
+                     "folders-body", "health-body", "feed-body",
+                     "connections-error", "setup-count", "setup-body",
+                     "channels-count", "channels-body",
+                     "activity-error", "running-count", "running-list", "history-list",
+                     "detail-card", "detail-tag", "detail-body",
+                     "tools-error", "server-name", "tools-count", "tools-list",
+                     "caps-count", "caps-list",
+                     "status-error", "core-tag", "core-body", "settings-tag",
+                     "settings-body", "update-tag", "update-body",
+                     "toast", "filter-seg", "surface-seg"):
             self.assertIn(item, html)
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
         self.assertNotIn("onclick", html.lower())
         self.assertNotIn("<iframe", html.lower())
+        self.assertNotIn("style=", html.lower())
         css = CHECKOUT / "apps/desktop-windows-home/assets/styles.css"
         logo = CHECKOUT / "artwork/comgu-logo.jpg"
         self.assertEqual(
@@ -245,57 +285,89 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css.read_text(encoding="utf-8")))
         for bad in ("<script></script>", '<a href="https://example.invalid">x</a>',
-                    '<img src="./other" alt="" />', '<div onclick="f()"></div>'):
+                    '<img src="./other" alt="" />', '<div onclick="f()"></div>',
+                    '<div style="color:red"></div>',
+                    '<svg><use href="https://example.invalid/x" /></svg>',
+                    '<g id="evil"></g>'):
             with self.assertRaises(ValueError):
                 ActivityPage().feed(bad)
 
     def test_activity_assets_are_vanilla_local_and_escape_job_text(self):
         js = (APP / "assets/activity.js").read_text(encoding="utf-8")
-        for item in ("window.__TAURI_INTERNALS__", "invoke('activity_list')",
-                     "invoke('activity_detail', { id })", "textContent", "createElement",
-                     "replaceChildren", "stateLabels", "command", "output",
-                     "invoke('core_status')", "invoke('core_stop')", "coreStateLabels",
-                     "not reported by Core yet", "showPage", "dataset.page",
-                     "dataset.panel", "classList.toggle", "aria-current",
-                     "status-core", "connections-core", "profile-path",
-                     "status-start-note", "status-action-result", "stopCore",
-                     "refreshStatus", "renderStatus", "admissionText",
-                     "refreshActivity", "refreshActive",
-                     "invoke('tools_state')", "invoke('connections_state')",
-                     "invoke('settings_summary')", "renderTools",
-                     "renderToolsUnavailable", "renderConnections",
-                     "renderConnectionsUnavailable", "renderSettings",
-                     "renderSettingsUnavailable", "refreshTools",
-                     "refreshConnections", "refreshSettings", "tools-live-state",
-                     "tools-surfaces", "tools-error", "connections-channels-state",
-                     "connections-channels-message", "connections-error",
-                     "channel-chatgpt-core-state", "profile-settings",
-                     "profile-settings-body", "profile-error", "core_version",
-                     "server_name", "capabilities", "approved_roots",
-                     "desktop_backend", "max_concurrent_jobs", "exec_max_sessions",
-                     "exec_output_limit", "log_limit_bytes", "surfaceLabels",
-                     "channelNotes", "channelStateLabels", "grantNames"):
+        for item in (
+            "window.__TAURI_INTERNALS__", "invoke('activity_list')",
+            "invoke('activity_detail', { id })", "textContent", "createElement",
+            "createTextNode", "replaceChildren", "stateLabels", "command", "output",
+            "invoke('core_status')", "invoke('core_stop')", "coreStateLabels",
+            "not reported by Core yet", "showPage", "dataset.page",
+            "dataset.panel", "classList.toggle", "aria-current",
+            "status-start-note", "status-action-result", "stopCore",
+            "refreshCore", "refreshTools", "refreshConnections", "refreshSettings",
+            "refreshActivity", "refreshActive", "loadDetail", "selectJob",
+            "renderHeader", "renderHome", "renderHomePerms", "renderHomeFolders",
+            "renderHomeHealth", "renderHomeFeed", "renderConnections",
+            "renderConnectionsSetup", "renderConnectionsChannels",
+            "renderActivity", "renderActivityLists", "renderActivityDetail",
+            "renderTools", "renderToolsView", "renderStatus", "renderStatusView",
+            "invoke('tools_state')", "invoke('connections_state')",
+            "invoke('settings_summary')",
+            "core_version", "server_name", "capabilities", "approved_roots",
+            "desktop_backend", "max_concurrent_jobs", "exec_max_sessions",
+            "exec_output_limit", "log_limit_bytes", "read_only",
+            "outcome_code", "command_truncated", "preview", "started_at",
+            "finished_at", "created_at", "grantNames", "grantGroups",
+            "channelStateLabels", "CHANNELS", "CHANNEL_NAMES", "SURFACES",
+            "data-i18n", "data-theme", "locale-select", "theme-toggle",
+            "theme-icon", "power-label", "live-state", "live-note",
+            "not reported",
+            "invoke('update_status')", "invoke('update_check')",
+            "invoke('update_install')", "renderUpdate", "renderUpdateView",
+            "refreshUpdateStatus", "updateCheck", "updateInstall",
+            "scheduleUpdatePoll", "update-tag", "update-body",
+            "current_version", "latest_version", "downloaded_bytes",
+            "total_bytes", "restart_required", "asset_name",
+            "up.state.", "up.title", "up.note", "up.restart",
+        ):
             self.assertIn(item, js)
         for item in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
                      "fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "document.write",
-                     "http://", "https://", "localStorage", "sessionStorage", "onclick="):
+                     "http://", "https://", "localStorage", "sessionStorage", "onclick=",
+                     "document.cookie", "window.open", "location.href", "location.assign",
+                     "location.replace", "navigator.clipboard"):
             self.assertNotIn(item, js)
         css = (APP / "assets/activity.css").read_text(encoding="utf-8")
-        for item in (".activity-page", ".job-row", ".detail-pre", ".state-running",
-                     ".info-page", ".info-state", ".info-grid", ".info-field",
-                     ".info-note", ".info-actions", ".code-list", ".channel-row",
-                     ".surface-list", ".surface-block", ".surface-head",
-                     ".tool-list", ".tool-row",
-                     '.info-state[data-state="reported"]',
-                     '.info-state[data-state="listening"]',
-                     '.info-state[data-state="stopped"]',
-                     '.info-state[data-state="not_configured"]',
-                     '.info-state[data-state="live"]',
-                     '.info-state[data-state="disabled"]'):
+        for item in (".panel-grid", ".panel.is-active", ".card", ".card > h2", ".acts",
+                     ".scroll", ".empty", ".pad", ".mark", ".title", ".state",
+                     ".locale-picker select", ".version-btn", ".live",
+                     ".live.is-connected", ".live.is-offline", ".power",
+                     ".power.is-running", ".btn", ".btn-solid", ".btn-icon", ".seg",
+                     ".seg button.is-sel", ".perm", ".perm-main", ".perm-name",
+                     ".perm-sub", ".switch", ".switch.is-on", ".folder",
+                     ".folder-head", ".folder-path", ".feed", ".feed-row",
+                     ".feed time", ".feed .what", ".feed .rest", ".job", ".job.is-sel",
+                     ".job-dot", ".job-dot.is-running", ".job-dot.is-bad", ".job-main",
+                     ".job-cmd", ".job-meta", ".job-side", ".job-side.is-bad",
+                     ".detail-body", ".detail-head", ".detail-meta", ".detail-out",
+                     ".detail-label", ".detail-note", ".state-line",
+                     ".state-line .dot.is-on", ".state-line .dot.is-off", ".kv",
+                     ".kv .row", ".row-actions", ".facts", ".fact", ".toolbar",
+                     ".tool-row", ".tool-name", ".tool-side", ".chips", ".wizard",
+                     ".step", ".step-mark", ".step.is-done", ".step.is-current",
+                     ".step-body", ".step-actions", ".connector", ".connector-head",
+                     ".field", ".field-label", ".field-row", ".hint", ".routes",
+                     ".route-row", ".route-head", ".chan", ".chan-head", ".chan-name",
+                     ".chan-detail", ".conn-dot", ".conn-dot.is-on", ".conn-dot.is-bad",
+                     ".conn-reason", ".conn-reason.is-bad", ".tag", ".tag.is-live",
+                     ".tag.is-bad", ".tag.is-mono", ".toast", ".activity-error",
+                     ".info-note", ".info-note.is-bad", ".nav-btn", "nav .nav-btn.is-sel",
+                     ".card.updates",
+                     "[data-theme='dark']", "@media (max-width: 900px)",
+                     "@media (max-width: 640px)"):
             self.assertIn(item, css)
         self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css))
         self.assertNotIn("http://", css)
         self.assertNotIn("https://", css)
+        self.assertNotIn("javascript:", css)
 
     def test_cargo_target_and_lock_pin_the_reviewed_tauri_versions(self):
         manifest = tomllib.loads((APP / "Cargo.toml").read_text(encoding="utf-8"))
