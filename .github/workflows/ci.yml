@@ -1739,16 +1739,16 @@ jobs:
           301e57e63b50b6fd0b567706cd39f16bf709f4e45a92e9258d77195a78c0f2ea  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
-          10091652ae6e4dae1a38269476e96b76e3238196b6e50c05c6268be0b7f95146  apps/desktop-linux-v5/src/main.rs
+          151b69180b7256a257bb67ecddbddce5d6eaeb0a241a79a06ac0171b0f66a209  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
-          479486c99af325778e263324424c6952b5e3c863725c84c0e3737176889128f4  apps/desktop-linux-v5/src/core_host.rs
+          e9916c54b0e8ec827506ed3191eff03d77d4dca19bad03cbd1bf1e25fa6ee183  apps/desktop-linux-v5/src/core_host.rs
           1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
           dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
           c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
-          db3fee0f4a6f3b57afbaeada97487871e3c4c809abd6bdfebc39fe3249731cd5  apps/desktop-linux-v5/tests/test_source.py
+          33501a2a09679bff7d407a43924f1c64d4e1c2e13335eee681721cd12351b080  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
-          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
+          c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596  native/crates/comgu-linux-location/src/lib.rs
           490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
           e4be9c7d437e4f84c650601515f46620f7af7226f3adbcf879fde77467328774  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
