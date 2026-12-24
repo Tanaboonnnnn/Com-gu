@@ -1,4 +1,5 @@
 name: CI
+run-name: "${{ inputs.v5_native_probe && 'v5 native probe' || 'ci' }} · ${{ github.head_ref || github.ref_name }} · ${{ github.sha }}"
 
 on:
   push:
@@ -207,7 +208,7 @@ jobs:
         run: node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/gemini-project-runner.test.ts test/gemini-flow.test.ts test/gemini-upgrade-compat.test.ts test/gemini-unified-tools.test.ts test/device-activity.test.ts
 
   v5-native-probe:
-    name: Verify v5 native prototype (${{ matrix.platform }})
+    name: v5 native probe — ${{ matrix.platform }}
     if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     timeout-minutes: 20
     runs-on: ${{ matrix.runner }}
@@ -226,7 +227,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Verify allowed ref and exact checkout
+      - name: Verify allowed branch, event and exact checkout
         id: v5_native_exact_checkout
         shell: bash
         run: |
@@ -235,7 +236,7 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
           test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Observe stock Linux Tauri shell prerequisites (informational only)
+      - name: Observe preinstalled Linux Tauri shell prerequisites (informational only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         continue-on-error: true
         shell: bash
@@ -283,16 +284,16 @@ jobs:
               "$module" "${floor:-presence}" "$observed" "$status"
           done
           printf '%s\n' 'Linux Tauri shell build, GUI and production packaging: NOT_RUN (metadata observation only).'
-      - name: Install pinned Rust diagnostics
+      - name: Install pinned Rust toolchain with rustfmt and Clippy
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - name: Format
+      - name: Check Rust formatting
         run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
-      - name: Native tests
+      - name: Run native workspace tests
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
-      - name: Linux owned local status fixture
+      - name: Test Linux owned local status fixture
         if: runner.os == 'Linux'
         run: cargo +1.100.1 test --manifest-path native/tests/reference/local-control/async-exchange/Cargo.toml --locked --test linux_owned_socket -- --ignored --test-threads=2
-      - name: Linux status worker and authenticated private socket composition
+      - name: Test Linux status worker and authenticated private socket composition
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -303,7 +304,7 @@ jobs:
           cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status
           cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status -- --ignored --test-threads=1
           test "$(find "$fixture/fixture-cases" -mindepth 1 | wc -l)" -eq 1
-      - name: Linux disposable developer owner and inert child evidence
+      - name: Test Linux disposable developer owner and inert child evidence
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -318,9 +319,9 @@ jobs:
           timeout --kill-after=10s 120s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle
           timeout --kill-after=10s 60s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle separate_named_status_process_then_owned_pipe_stop -- --ignored --exact --test-threads=1
           timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
-      - name: Lint
+      - name: Run Clippy lint (warnings as errors)
         run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
-      - name: Exercise Linux owned job metadata fixture (synthetic only)
+      - name: Test Linux owned job metadata fixture (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
         run: |
@@ -341,7 +342,7 @@ jobs:
           if [ "$cargo_rc" -ne 0 ]; then exit "$cargo_rc"; fi
           grep -Fxq 'test tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data ... ok' <<<"$output"
           grep -Fxq 'test tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release ... ok' <<<"$output"
-      - name: Exercise Linux approved-read text and metadata fixtures (synthetic only)
+      - name: Test Linux approved-read text and metadata fixtures (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
         run: |
@@ -543,7 +544,7 @@ jobs:
 
 
   v5-windows-desktop-graph:
-    name: ${{ inputs.v5_windows_desktop_package_rehearsal && 'Windows x64 Native Home side-by-side packaging-only' || inputs.v5_windows_desktop_link && 'Windows x64 v5 Native Home compile/link only' || 'Windows x64 v5 Native Home dependency graph only' }}
+    name: ${{ inputs.v5_windows_desktop_package_rehearsal && 'Windows x64 Home — side-by-side packaging only' || inputs.v5_windows_desktop_link && 'Windows x64 Home — compile and link only' || 'Windows x64 Home — dependency graph only' }}
     if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
     runs-on: windows-2025
     timeout-minutes: 35
@@ -822,7 +823,7 @@ jobs:
 
 
   v5-ubuntu-home-link:
-    name: ${{ inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha) && 'Linux x64 private Noble Desktop/Core build and role qualification' || inputs.v5_ubuntu_home_private_layout_only && 'Linux x64 private Noble build-input layout only' || inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 signed Noble base packages (acquisition only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 stock APT binding (static only)' || 'Linux x64 Native Home compile/link only' }}
+    name: ${{ inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha) && 'Linux x64 Home — private Noble Desktop/Core build and roles' || inputs.v5_ubuntu_home_private_layout_only && 'Linux x64 Home — private Noble build-input layout only' || inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 Home — signed Noble base packages (acquire only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 Home — signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 Home — signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 Home — stock APT binding (static only)' || 'Linux x64 Home — compile and link only' }}
     if: >-
       ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -2345,7 +2346,7 @@ jobs:
           printf 'NATIVE_HOME_LINK_ONLY source=%s staged=%s elf_bytes=%s elf_sha256=%s\n' "$GITHUB_SHA" "$expected" "$bytes" "$(sha256sum "$elf" | cut -d' ' -f1)"
 
   v5-windows-core-link-only:
-    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 same-job product MSI static prototype and ordinary-user Setup proof' || 'Windows x64 dedicated Core link and static manifest only' }}
+    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 — Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 — same-job product MSI prototype and ordinary-user Setup proof' || 'Windows x64 — dedicated Core link and static manifest only' }}
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
