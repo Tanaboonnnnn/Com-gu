@@ -76,7 +76,8 @@ Enforced by the OS:
   parameters, display settings, global atoms, desktop, exit windows) and
   kill-on-close. Breakaway is not enabled.
 
-Not enforced on Windows in this slice (documented, not silently assumed):
+Best-effort / not enforced on Windows in this slice (documented, not silently
+assumed):
 
 - Read roots: reads follow the caller's own token, so a child can read any file
   the caller can read.

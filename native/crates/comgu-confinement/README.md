@@ -19,7 +19,7 @@ child process. Every backend fails closed when it cannot enforce the policy.
 
 ## Platform backends
 
-| Platform | Mechanism | Enforced | Not enforced |
+| Platform | Mechanism | Enforced | Best-effort / not enforced |
 | --- | --- | --- | --- |
 | Windows | `CreateRestrictedToken` (`DISABLE_MAX_PRIVILEGE \| WRITE_RESTRICTED`, per-instance capability SID) + Job Object + inheritable write-root ACEs | write roots, process count, job/process memory, privilege stripping, UI restrictions, kill-on-close | read roots (reads follow the caller token), network denial |
 | Linux | Landlock filesystem rules + seccomp-BPF + `RLIMIT_AS` / `RLIMIT_NPROC` + `PR_SET_NO_NEW_PRIVS` | read roots, write roots, network socket families and dangerous syscalls, memory, process count (per-UID, not root), no-new-privs | device `ioctl` (`IOCTL_DEV` not handled) |
