@@ -312,6 +312,23 @@ impl TestWindow {
         events
     }
 
+    fn wait_for_input_focus(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(cookie) = self.conn.get_input_focus() {
+                if let Ok(reply) = cookie.reply() {
+                    if reply.focus == self.window {
+                        return true;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn keysym_keycode(&self, keysym: u32) -> Option<u8> {
         let setup = self.conn.setup();
         let first = setup.min_keycode;
@@ -858,6 +875,12 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
             && events
                 .iter()
                 .any(|event| matches!(event, Event::KeyPress(press) if press.detail == expected_a))
+            && events.iter().any(
+                |event| matches!(event, Event::KeyRelease(press) if press.detail == expected_a),
+            )
+            && events.iter().any(
+                |event| matches!(event, Event::KeyRelease(press) if press.detail == control_key),
+            )
     });
     let pressed_keys: Vec<u8> = events
         .iter()
@@ -870,6 +893,10 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
     assert!(pressed_keys.contains(&expected_a));
 
     let _ = test_window.drain_events();
+    assert!(
+        test_window.wait_for_input_focus(Duration::from_secs(2)),
+        "test window did not hold the input focus before typing"
+    );
     let typed = driver.ok(
         "control",
         json!({"action": "type_text", "text": "ab\n", "target": {"window": window_id}}),
@@ -896,10 +923,14 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
             _ => None,
         })
         .collect();
-    assert_eq!(typed_keys.len(), 3);
-    assert_eq!(typed_keys[0], expected_a);
-    assert_eq!(typed_keys[1], expected_b);
-    assert_eq!(typed_keys[2], return_key);
+    assert_eq!(
+        typed_keys.len(),
+        3,
+        "typed keycodes: {typed_keys:?} (expected [{expected_a}, {expected_b}, {return_key}])"
+    );
+    assert_eq!(typed_keys[0], expected_a, "typed keycodes: {typed_keys:?}");
+    assert_eq!(typed_keys[1], expected_b, "typed keycodes: {typed_keys:?}");
+    assert_eq!(typed_keys[2], return_key, "typed keycodes: {typed_keys:?}");
 
     let _ = test_window.drain_events();
     let unicode = driver.ok(
