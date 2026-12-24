@@ -2,10 +2,11 @@
 """Static checks for .github/workflows/v5-release.yml and its release notes.
 
 Pure source-level checks: YAML parse, step parity with the reviewed ci.yml
-Linux steps, source pins, bash syntax and the no-publish boundary. No network,
-no hosted run and no artifact build.
+Linux steps, source pins, bash syntax, the generated-path worktree filter and
+the no-publish boundary. No network, no hosted run and no artifact build.
 """
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -186,9 +187,129 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "SHA256SUMS.linux-x64",
         ):
             self.assertIn(token, deb["run"])
+        self.assertNotIn('test -z "$(git status', deb["run"])
+        for token in (
+            "LINUX_DEB_REFUSED::",
+            "LINUX_DEB_GENERATED_IGNORED",
+            "apps/desktop-linux-v5/gen",
+            "WORKTREE_DIRTY",
+            "BUILD_DEB_FAILED",
+        ):
+            self.assertIn(token, deb["run"])
         upload = self.linux["steps"][-1]
         self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual(upload["with"]["name"], "comgu5-linux-x64-deb")
+
+    def test_linux_deb_worktree_filter_ignores_only_generated_schemas(self):
+        deb = self.linux_steps["Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM"]["run"]
+        match = re.search(r"grep -v -E '([^']+)'", deb)
+        self.assertIsNotNone(match, "missing generated-path filter in the .deb step")
+        pattern = re.compile(match.group(1))
+        for ignored in (
+            "?? apps/desktop-linux-v5/gen/",
+            "?? apps/desktop-linux-v5/gen",
+            "?? apps/desktop-linux-v5/gen/schemas/acl-manifests.json",
+            "?? apps/desktop-linux-v5/gen/schemas/capabilities.json",
+            "?? apps/desktop-linux-v5/gen/schemas/desktop-schema.json",
+        ):
+            self.assertTrue(pattern.search(ignored), ignored)
+        for refused in (
+            " M apps/desktop-linux-v5/src/main.rs",
+            " M apps/desktop-linux-v5/gen/schemas/acl-manifests.json",
+            "?? apps/desktop-linux-v5/gen-other/file",
+            "?? apps/desktop-linux-v5/genx",
+            "?? apps/desktop-linux-v5/src/other.rs",
+        ):
+            self.assertFalse(pattern.search(refused), refused)
+
+    def test_linux_deb_worktree_check_behavior(self):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is not available on this host")
+        deb = self.linux_steps["Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM"]["run"]
+        match = re.search(
+            r'status="\$\(git status --porcelain --untracked-files=all\)".*?\nfi\n',
+            deb,
+            re.S,
+        )
+        self.assertIsNotNone(match, "missing worktree check in the .deb step")
+        script = (
+            "set -euo pipefail\n"
+            "fail() { printf 'LINUX_DEB_REFUSED::%s\\n' \"$1\" >&2; exit 1; }\n"
+            "git() { printf '%s\\n' \"$FAKE_GIT_STATUS\"; }\n"
+            + match.group(0)
+        )
+        cases = (
+            ("", 0, "", ""),
+            (
+                "?? apps/desktop-linux-v5/gen/schemas/acl-manifests.json\n"
+                "?? apps/desktop-linux-v5/gen/schemas/capabilities.json",
+                0,
+                "LINUX_DEB_GENERATED_IGNORED",
+                "",
+            ),
+            (
+                " M apps/desktop-linux-v5/src/main.rs",
+                1,
+                "",
+                "LINUX_DEB_REFUSED::WORKTREE_DIRTY",
+            ),
+            (
+                "?? apps/desktop-linux-v5/gen-other/file",
+                1,
+                "",
+                "LINUX_DEB_REFUSED::WORKTREE_DIRTY",
+            ),
+            (
+                "?? apps/desktop-linux-v5/gen/schemas/acl-manifests.json\n"
+                " M apps/desktop-linux-v5/src/main.rs",
+                1,
+                "",
+                "LINUX_DEB_REFUSED::WORKTREE_DIRTY",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "worktree-check.sh"
+            path.write_text(script, encoding="utf-8", newline="\n")
+            for status, code, stdout_token, stderr_token in cases:
+                env = dict(os.environ, FAKE_GIT_STATUS=status)
+                result = subprocess.run(
+                    [bash, str(path)],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, code, (status, result.stderr))
+                if stdout_token:
+                    self.assertIn(stdout_token, result.stdout, status)
+                if stderr_token:
+                    self.assertIn(stderr_token, result.stderr, status)
+                    self.assertIn(status, result.stderr, status)
+                if code == 0:
+                    self.assertEqual(result.stderr, "", status)
+                else:
+                    self.assertEqual(result.stdout, "", status)
+
+    def test_linux_deb_failure_markers_are_self_describing(self):
+        deb = self.linux_steps["Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM"]["run"]
+        for marker in (
+            "RUNNER_ENVIRONMENT",
+            "RUNNER_OS_ARCH",
+            "RUNNER_IMAGE:",
+            "RUNNER_ROOT",
+            "CHECKOUT_SHA:",
+            "GIT_STATUS_FAILED",
+            "WORKTREE_DIRTY",
+            "OUTPUT_EXISTS",
+            "SCRATCH_EXISTS",
+            "BUILD_DEB_FAILED",
+        ):
+            self.assertIn(marker, deb)
+        self.assertIn(
+            "printf 'LINUX_DEB_REFUSED::WORKTREE_DIRTY\\n%s\\n' \"$status\" >&2", deb
+        )
+        self.assertIn("printf 'LINUX_DEB_GENERATED_IGNORED\\n%s\\n' \"$status\"", deb)
 
     def test_linux_heredoc_pins_match_files(self):
         for marker, expected_count in (("CLOSURE_REVIEWED_SOURCE", 11), ("ROLE_REVIEWED_SOURCE", 26)):
@@ -252,6 +373,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("DRAFT_RELEASE_NOT_CREATED", scripts)
         self.assertIn("DRAFT_RELEASE_SKIPPED", scripts)
         self.assertIn("DRAFT_RELEASE_READY", scripts)
+        self.assertNotIn('test -z "$(git status', scripts)
+        self.assertIn("DRAFT_RELEASE_REFUSED::WORKTREE_DIRTY", scripts)
+        self.assertIn("DRAFT_RELEASE_REFUSED::NOT_DRAFT", scripts)
+        self.assertIn(
+            "printf 'DRAFT_RELEASE_REFUSED::WORKTREE_DIRTY\\n%s\\n' \"$status\" >&2",
+            scripts,
+        )
         draft_step = next(
             step for step in self.draft["steps"] if step.get("name", "").startswith("Create or update")
         )

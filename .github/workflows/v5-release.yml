@@ -637,18 +637,27 @@ jobs:
           DEB_MAINTAINER: ${{ inputs.deb_maintainer }}
         run: |
           set -euo pipefail
-          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
-          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
-          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
-          test "$(/usr/bin/id -u)" -ne 0
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain --untracked-files=all)"
+          fail() { printf 'LINUX_DEB_REFUSED::%s\n' "$1" >&2; exit 1; }
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail RUNNER_ENVIRONMENT
+          [ "${RUNNER_OS:-}" = Linux ] && [ "${RUNNER_ARCH:-}" = X64 ] || fail RUNNER_OS_ARCH
+          [ "${ImageOS:-}" = ubuntu24 ] && [ "${ImageVersion:-}" = 20261129.29.1 ] || fail "RUNNER_IMAGE:${ImageOS:-}:${ImageVersion:-}"
+          [ "$(/usr/bin/id -u)" -ne 0 ] || fail RUNNER_ROOT
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || fail "CHECKOUT_SHA:$(git rev-parse HEAD)"
+          status="$(git status --porcelain --untracked-files=all)" || fail GIT_STATUS_FAILED
+          if [ -n "$status" ]; then
+            unexpected="$(printf '%s\n' "$status" | grep -v -E '^\?\? apps/desktop-linux-v5/gen(/|$)' || true)"
+            if [ -n "$unexpected" ]; then
+              printf 'LINUX_DEB_REFUSED::WORKTREE_DIRTY\n%s\n' "$status" >&2
+              exit 1
+            fi
+            printf 'LINUX_DEB_GENERATED_IGNORED\n%s\n' "$status"
+          fi
           out="$RUNNER_TEMP/comgu5-release/linux-x64"
-          test ! -e "$out" && test ! -L "$out"
+          [ ! -e "$out" ] && [ ! -L "$out" ] || fail OUTPUT_EXISTS
           /usr/bin/install -d -m 0700 -- "$out"
           scratch="$RUNNER_TEMP/comgu5-deb-build"
-          test ! -e "$scratch" && test ! -L "$scratch"
-          bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
+          [ ! -e "$scratch" ] && [ ! -L "$scratch" ] || fail SCRATCH_EXISTS
+          if ! bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
             --desktop "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop" \
             --core "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-core" \
             --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
@@ -657,7 +666,9 @@ jobs:
             --maintainer "$DEB_MAINTAINER" \
             --scratch "$scratch" \
             --receipt "$out/comgu5_5.0.0_amd64.receipt.json" \
-            --sbom "$out/comgu5-linux-x64.cdx.json"
+            --sbom "$out/comgu5-linux-x64.cdx.json"; then
+            fail BUILD_DEB_FAILED
+          fi
           /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.0_amd64.receipt.json" "$out/comgu5_5.0.0_amd64.deb" <<'DEB_RECEIPT_CHECK'
           import hashlib, json, sys
           receipt = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -742,8 +753,13 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain --untracked-files=all)"
+          fail() { printf 'DRAFT_RELEASE_REFUSED::%s\n' "$1" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || fail "CHECKOUT_SHA:$(git rev-parse HEAD)"
+          status="$(git status --porcelain --untracked-files=all)" || fail GIT_STATUS_FAILED
+          if [ -n "$status" ]; then
+            printf 'DRAFT_RELEASE_REFUSED::WORKTREE_DIRTY\n%s\n' "$status" >&2
+            exit 1
+          fi
           node scripts/rewrite/v5-release-bundle.mjs \
             --downloaded "$RUNNER_TEMP/downloaded" \
             --notes docs/rewrite/RELEASE_NOTES_V5.md \
@@ -787,7 +803,10 @@ jobs:
               exit 1
             fi
           fi
-          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" = "true"
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
+            printf 'DRAFT_RELEASE_REFUSED::NOT_DRAFT tag=%s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
           echo "DRAFT_RELEASE_READY tag=$RELEASE_TAG url=$(gh release view "$RELEASE_TAG" --json url --jq '.url')"
       - name: Print the manual draft step when draft creation is disabled
         if: ${{ !inputs.create_draft_release }}
