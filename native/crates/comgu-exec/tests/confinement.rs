@@ -15,14 +15,27 @@ fn policy_for(root: &Path) -> ConfinementPolicy {
     #[cfg(target_os = "linux")]
     let policy = {
         let mut policy = ConfinementPolicy::new();
-        for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
+        for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin"] {
             let path = std::path::PathBuf::from(candidate);
             if path.exists() {
                 policy = policy.read_root(path).unwrap();
             }
         }
-        if let Some(parent) = fixture_binary().parent() {
-            policy = policy.read_root(parent).unwrap();
+        for candidate in [
+            "/etc/ld.so.cache",
+            "/etc/ld.so.conf",
+            "/etc/nsswitch.conf",
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            "/etc/ssl/certs",
+            "/etc/ca-certificates",
+        ] {
+            let path = std::path::PathBuf::from(candidate);
+            if path.exists() {
+                policy = policy.read_root(path).unwrap();
+            }
         }
         policy
     };
@@ -120,7 +133,7 @@ fn explicit_confinement_policy_is_enforced_and_fails_closed() {
     let root = scratch.dir("project");
     let roots = Arc::new(ApprovedRoots::new());
     roots.add_root("project", &root).unwrap();
-    let fixture = fixture_binary();
+    let fixture = fixture_in(&root);
 
     let policy = policy_for(&root);
     let confined = manager(
@@ -137,7 +150,7 @@ fn explicit_confinement_policy_is_enforced_and_fails_closed() {
             }))
             .expect_err("macOS confinement must fail closed");
         assert!(
-            error.contains("confinement policy could not be enforced"),
+            error.contains("the OS confinement mechanism is not supported on this platform"),
             "{error}"
         );
         assert!(!inside_file.exists());
@@ -198,7 +211,7 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
     let outside = scratch.dir("outside");
     let roots = Arc::new(ApprovedRoots::new());
     roots.add_root("project", &root).unwrap();
-    let fixture = fixture_binary();
+    let fixture = fixture_in(&root);
     let confined = manager(Arc::clone(&roots), ExecConfig::default());
 
     let inside_file = root.join("inside.txt");
@@ -225,17 +238,16 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
 
     #[cfg(target_os = "macos")]
     let enforced = false;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let enforced = {
         let policy =
             ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &fixture).unwrap();
         !matches!(
             comgu_confinement::PreparedConfinement::prepare(&policy),
             Err(comgu_confinement::ConfinementError::UnsupportedKernel)
+                | Err(comgu_confinement::ConfinementError::UnsupportedPlatform)
         )
     };
-    #[cfg(windows)]
-    let enforced = true;
 
     if enforced {
         assert_eq!(inside_response.structured["confinement"], "enforced");
@@ -298,7 +310,7 @@ fn write_stdin_reports_the_session_confinement() {
     let root = scratch.dir("project");
     let roots = Arc::new(ApprovedRoots::new());
     roots.add_root("project", &root).unwrap();
-    let fixture = fixture_binary();
+    let fixture = fixture_in(&root);
     let confined = manager(Arc::clone(&roots), ExecConfig::default());
     let started = confined
         .exec_command(&json!({
@@ -334,5 +346,34 @@ fn write_stdin_reports_the_session_confinement() {
         "{}",
         status.text
     );
+    confined.shutdown();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn default_confinement_runs_common_shell_commands() {
+    let scratch = Scratch::new("confinement-shell");
+    let root = scratch.dir("project");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    let confined = manager(Arc::clone(&roots), ExecConfig::default());
+    for cmd in [
+        "/bin/sh -c 'echo x >/dev/null'",
+        "/bin/sh -c 'head -c 4 /dev/urandom >/dev/null'",
+        "/bin/cat /proc/self/status",
+    ] {
+        let response = confined
+            .exec_command(&json!({
+                "cmd": cmd,
+                "workdir": "/project",
+            }))
+            .unwrap();
+        assert_eq!(
+            response.structured["exit_code"], 0,
+            "{cmd}: {}",
+            response.text
+        );
+        assert_eq!(response.structured["confinement"], "enforced");
+    }
     confined.shutdown();
 }

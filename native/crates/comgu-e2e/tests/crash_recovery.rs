@@ -16,7 +16,7 @@ use support::*;
 fn killed_exec_child_settles_job_failed_and_reopen_keeps_state() {
     let fixture = E2eFixture::new("crash-child");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
 
     let started = server.call(
         json!(1),
@@ -116,7 +116,7 @@ fn killed_core_process_mid_exec_recovers_job_interrupted_on_reopen() {
     let root = scratch.dir("project");
     let profile = TempProfile::new("crash-core");
     let info = scratch.path("core-info.txt");
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture_in(&root);
     let command_line = command(&fixture_bin, "hold crash-core");
 
     let mut helper = Command::new(core_helper_binary())

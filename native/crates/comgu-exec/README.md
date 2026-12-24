@@ -89,13 +89,19 @@ When `ExecManager::with_jobs(runtime, recorder)` is wired:
 
 ## NOT_RUN
 
-- OS-enforced confinement is opt-in through `ExecConfig::with_confinement`
-  (`comgu-confinement`): Windows enforces write roots and process/memory/UI
-  limits via a write-restricted token and Job Object (read roots and network
-  denial are not enforced); Linux enforces Landlock + seccomp + rlimits;
-  macOS fails closed. Without a policy the manager keeps its existing
-  lifecycle-only behavior (`CommandScope` is lexical cwd containment, not a
-  sandbox).
+- OS-enforced confinement is the default (`ExecConfig::confinement` is
+  `ConfinementMode::Default`): each command gets a policy from
+  `ConfinementPolicy::for_exec_session` (write roots from the approved scope,
+  platform system read roots, network denied, default limits). Windows
+  enforces write roots and process/memory/UI limits via a write-restricted
+  token and Job Object (read roots and network denial are not enforced);
+  Linux enforces Landlock + seccomp + rlimits; macOS fails closed. When the OS
+  mechanism is unsupported the command runs unconfined, the response carries
+  `structured.confinement = "unavailable"` with a warning, and Core logs a
+  `confinement_unavailable` event. Other preparation or enforcement errors
+  fail closed. `ExecConfig::with_confinement(policy)` pins an explicit policy
+  and always fails closed; `ExecConfig::without_confinement()` disables
+  confinement explicitly and reports `confinement = "disabled"`.
 - Live Core/profile startup under a real `ProfileLease` (Windows path-based
   lease acquisition is unsupported by design; tests use the fixture proof).
 - Real installed-app checks, v4 data, credentials or providers.

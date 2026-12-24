@@ -408,7 +408,15 @@ impl CoreRuntime {
             Arc::clone(&lease),
             config.exec.clone(),
         ) {
-            Ok(exec) => Arc::new(exec.with_jobs(Arc::clone(&jobs), Arc::clone(&recorder))),
+            Ok(exec) => {
+                let log_sink = log.clone();
+                Arc::new(
+                    exec.with_jobs(Arc::clone(&jobs), Arc::clone(&recorder))
+                        .with_event_log(Arc::new(move |event, detail| {
+                            log_sink.event(event, detail);
+                        })),
+                )
+            }
             Err(_) => {
                 jobs.shutdown_with_grace(Duration::from_millis(config.runtime.shutdown_grace_ms));
                 return Err(RuntimeError::Exec);

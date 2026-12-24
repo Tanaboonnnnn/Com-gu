@@ -27,7 +27,7 @@ fn handler(profile: &std::path::Path) -> impl FnMut(Request) -> (Reply, bool) + 
 fn exec_sessions_are_recorded_and_served_over_the_authenticated_control_channel() {
     let fixture = E2eFixture::new("jobs-activity");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
 
     // 1. Successful exec session.
     let ok = server.call(

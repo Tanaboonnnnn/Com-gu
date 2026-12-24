@@ -211,7 +211,16 @@ pub struct ExecManager {
     config: ExecConfig,
     sessions: Mutex<SessionTable>,
     jobs: Option<JobRuntimeHandle>,
+    event_log: Option<EventLog>,
     nonce: String,
+}
+
+pub type EventLog = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+struct WorkerOptions {
+    grace: Duration,
+    recorder: Option<Arc<ExecJobRecorder>>,
+    event_log: Option<EventLog>,
 }
 
 impl ExecManager {
@@ -282,6 +291,7 @@ impl ExecManager {
                 next_id: SESSION_ID_START,
             }),
             jobs: None,
+            event_log: None,
             nonce: random_hex(8),
         })
     }
@@ -289,6 +299,13 @@ impl ExecManager {
     /// Records each `exec_command` session in the wired job runtime.
     pub fn with_jobs(mut self, runtime: Arc<JobRuntime>, recorder: Arc<ExecJobRecorder>) -> Self {
         self.jobs = Some(JobRuntimeHandle { runtime, recorder });
+        self
+    }
+
+    /// Records lifecycle events (for example `confinement_unavailable`) in the
+    /// supplied sink, such as the Core's bounded lifecycle log.
+    pub fn with_event_log(mut self, log: EventLog) -> Self {
+        self.event_log = Some(log);
         self
     }
 
@@ -308,12 +325,14 @@ impl ExecManager {
             };
             let parsed = parse_command_line(raw).map_err(|error| format!("{prefix}{error}"))?;
             let spec = build_spec(&parsed, &workdir).map_err(|error| format!("{prefix}{error}"))?;
-            plans.push(plan_command(
+            let plan = plan_command(
                 spec,
                 &self.config.confinement,
                 &workdir.roots,
                 &parsed.program,
-            ));
+            )
+            .map_err(|error| format!("exec_command failed: {error}"))?;
+            plans.push(plan);
         }
         let yield_ms = clamp_exec_yield(args.yield_time_ms);
         let display_command = if args.is_batch {
@@ -627,6 +646,9 @@ impl ExecManager {
                 describe_terminal_error(error)
             )
         })?;
+        if first_status == ConfinementStatus::Unavailable {
+            log_confinement_unavailable(self.event_log.as_ref());
+        }
         let shared = Arc::new(SessionShared {
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
@@ -696,20 +718,15 @@ impl ExecManager {
         let engine = Arc::clone(&self.engine);
         let owner = self.owner;
         let thread_shared = Arc::clone(&shared);
-        let recorder = self.jobs.as_ref().map(|jobs| Arc::clone(&jobs.recorder));
-        let grace = Duration::from_millis(self.config.post_exit_grace_ms);
+        let options = WorkerOptions {
+            grace: Duration::from_millis(self.config.post_exit_grace_ms),
+            recorder: self.jobs.as_ref().map(|jobs| Arc::clone(&jobs.recorder)),
+            event_log: self.event_log.clone(),
+        };
         let spawned = thread::Builder::new()
             .name(format!("comgu-exec-{id}"))
             .spawn(move || {
-                run_session(
-                    engine,
-                    owner,
-                    thread_shared,
-                    plans,
-                    first_session,
-                    grace,
-                    recorder,
-                );
+                run_session(engine, owner, thread_shared, plans, first_session, options);
             });
         if spawned.is_err() {
             let _ = self.engine.close_session(self.owner, first_session);
@@ -769,8 +786,7 @@ fn run_session(
     shared: Arc<SessionShared>,
     plans: Vec<CommandPlan>,
     first_session: SessionId,
-    grace: Duration,
-    recorder: Option<Arc<ExecJobRecorder>>,
+    options: WorkerOptions,
 ) {
     let total = plans.len();
     let mut overall: Option<i32> = Some(0);
@@ -785,7 +801,11 @@ fn run_session(
                             .state
                             .lock()
                             .unwrap_or_else(|error| error.into_inner());
-                        state.confinement = ConfinementStatus::Unavailable;
+                        if state.confinement != ConfinementStatus::Unavailable {
+                            state.confinement = ConfinementStatus::Unavailable;
+                            drop(state);
+                            log_confinement_unavailable(options.event_log.as_ref());
+                        }
                     }
                     session
                 }
@@ -819,7 +839,7 @@ fn run_session(
                 .unwrap_or_else(|error| error.into_inner());
             state.current = Some(current);
         }
-        let exit = drain_terminal(&engine, owner, current, &shared, grace);
+        let exit = drain_terminal(&engine, owner, current, &shared, options.grace);
         let _ = engine.close_session(owner, current);
         {
             let mut state = shared
@@ -861,7 +881,7 @@ fn run_session(
         (state.job.take(), state.cancel_requested)
     };
     shared.changed.notify_all();
-    if let (Some(recorder), Some(job)) = (recorder, job) {
+    if let (Some(recorder), Some(job)) = (options.recorder, job) {
         let summary =
             String::from_utf8_lossy(&job.summary.to_bytes_with_omission_marker()).into_owned();
         let completion = job_completion(status, cancel_requested, &summary);
@@ -952,40 +972,34 @@ fn plan_command(
     mode: &ConfinementMode,
     roots: &[PathBuf],
     program: &Path,
-) -> CommandPlan {
+) -> Result<CommandPlan, String> {
     match mode {
-        ConfinementMode::Disabled => CommandPlan {
+        ConfinementMode::Disabled => Ok(CommandPlan {
             spec: base.clone(),
             unconfined: base,
             fallback: false,
             status: ConfinementStatus::Disabled,
-        },
+        }),
         ConfinementMode::Policy(policy) => {
             let unconfined = base.clone();
-            CommandPlan {
+            Ok(CommandPlan {
                 spec: base.with_confinement(policy.clone()),
                 unconfined,
                 fallback: false,
                 status: ConfinementStatus::Enforced,
-            }
+            })
         }
-        ConfinementMode::Default => match ConfinementPolicy::for_exec_session(roots, program) {
-            Ok(policy) => {
-                let unconfined = base.clone();
-                CommandPlan {
-                    spec: base.with_confinement(policy),
-                    unconfined,
-                    fallback: true,
-                    status: ConfinementStatus::Enforced,
-                }
-            }
-            Err(_) => CommandPlan {
-                spec: base.clone(),
-                unconfined: base,
-                fallback: false,
-                status: ConfinementStatus::Unavailable,
-            },
-        },
+        ConfinementMode::Default => {
+            let policy = ConfinementPolicy::for_exec_session(roots, program)
+                .map_err(|_| "the confinement policy could not be prepared".to_owned())?;
+            let unconfined = base.clone();
+            Ok(CommandPlan {
+                spec: base.with_confinement(policy),
+                unconfined,
+                fallback: true,
+                status: ConfinementStatus::Enforced,
+            })
+        }
     }
 }
 
@@ -995,11 +1009,20 @@ fn create_with_fallback<T>(
 ) -> Result<(T, ConfinementStatus), TerminalError> {
     match create(plan.spec.clone()) {
         Ok(session) => Ok((session, plan.status)),
-        Err(TerminalError::ConfinementUnavailable) if plan.fallback => {
+        Err(TerminalError::ConfinementUnsupported) if plan.fallback => {
             let session = create(plan.unconfined.clone())?;
             Ok((session, ConfinementStatus::Unavailable))
         }
         Err(error) => Err(error),
+    }
+}
+
+fn log_confinement_unavailable(log: Option<&EventLog>) {
+    if let Some(log) = log {
+        log(
+            "confinement_unavailable",
+            &format!("platform={} fallback=unconfined", std::env::consts::OS),
+        );
     }
 }
 
@@ -1096,6 +1119,9 @@ fn describe_terminal_error(error: TerminalError) -> &'static str {
         TerminalError::Unsupported => "the terminal is not supported on this platform",
         TerminalError::Unavailable => "the terminal is unavailable",
         TerminalError::ConfinementUnavailable => "the confinement policy could not be enforced",
+        TerminalError::ConfinementUnsupported => {
+            "the OS confinement mechanism is not supported on this platform"
+        }
     }
 }
 
@@ -1256,13 +1282,13 @@ mod tests {
     }
 
     #[test]
-    fn default_confinement_falls_back_when_unavailable() {
+    fn default_confinement_falls_back_when_unsupported() {
         let plan = test_plan(true, ConfinementStatus::Enforced);
         let mut calls = 0;
         let result = create_with_fallback(&plan, |spec| {
             calls += 1;
             if spec.confinement().is_some() {
-                Err(TerminalError::ConfinementUnavailable)
+                Err(TerminalError::ConfinementUnsupported)
             } else {
                 Ok(7u32)
             }
@@ -1272,8 +1298,8 @@ mod tests {
     }
 
     #[test]
-    fn explicit_policy_fails_closed_when_unavailable() {
-        let plan = test_plan(false, ConfinementStatus::Enforced);
+    fn default_confinement_fails_closed_on_other_prepare_errors() {
+        let plan = test_plan(true, ConfinementStatus::Enforced);
         let mut calls = 0;
         let result = create_with_fallback(&plan, |_| {
             calls += 1;
@@ -1281,6 +1307,49 @@ mod tests {
         });
         assert_eq!(result, Err(TerminalError::ConfinementUnavailable));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn explicit_policy_fails_closed_when_unavailable() {
+        let plan = test_plan(false, ConfinementStatus::Enforced);
+        let mut calls = 0;
+        let result = create_with_fallback(&plan, |_| {
+            calls += 1;
+            Err::<u32, _>(TerminalError::ConfinementUnsupported)
+        });
+        assert_eq!(result, Err(TerminalError::ConfinementUnsupported));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn plan_command_refuses_when_the_default_policy_cannot_be_prepared() {
+        let result = plan_command(
+            test_spec(false),
+            &ConfinementMode::Default,
+            &[PathBuf::from("relative-root")],
+            Path::new("relative-program"),
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some("the confinement policy could not be prepared")
+        );
+    }
+
+    #[test]
+    fn confinement_unavailable_event_is_logged() {
+        let events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let log: EventLog = Arc::new(move |event, detail| {
+            sink.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((event.to_owned(), detail.to_owned()));
+        });
+        log_confinement_unavailable(Some(&log));
+        log_confinement_unavailable(None);
+        let events = events.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "confinement_unavailable");
+        assert!(events[0].1.contains("fallback=unconfined"), "{events:?}");
     }
 
     #[test]

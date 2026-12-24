@@ -28,6 +28,15 @@ pub fn fixture_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_comgu-e2e-fixture"))
 }
 
+pub fn fixture_in(root: &Path) -> PathBuf {
+    let source = fixture_binary();
+    let target = root.join(source.file_name().expect("fixture binary name"));
+    if !target.exists() {
+        fs::copy(&source, &target).expect("copy fixture binary into approved root");
+    }
+    target
+}
+
 pub fn core_helper_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_comgu-e2e-core"))
 }
@@ -195,6 +204,7 @@ pub fn build_stack(roots: Arc<ApprovedRoots>, profile: &Path, exec_config: ExecC
 pub struct E2eFixture {
     pub scratch: Scratch,
     pub root: PathBuf,
+    pub fixture_bin: PathBuf,
     pub profile: TempProfile,
     pub roots: Arc<ApprovedRoots>,
     pub runtime: Arc<JobRuntime>,
@@ -216,10 +226,12 @@ impl E2eFixture {
         let profile = TempProfile::new(label);
         let roots = Arc::new(ApprovedRoots::new());
         roots.add_root("project", &root).unwrap();
+        let fixture_bin = fixture_in(&root);
         let stack = build_stack(Arc::clone(&roots), &profile.0, ExecConfig::default());
         Self {
             scratch,
             root,
+            fixture_bin,
             profile,
             roots,
             runtime: stack.runtime,

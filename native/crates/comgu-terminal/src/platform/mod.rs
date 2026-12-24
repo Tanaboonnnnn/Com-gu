@@ -1,5 +1,6 @@
 use crate::command::TerminalSize;
-use comgu_confinement::ConfinementPolicy;
+use crate::session::TerminalError;
+use comgu_confinement::{ConfinementError, ConfinementPolicy};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -10,6 +11,15 @@ pub(crate) struct SpawnRequest {
     pub env: Vec<(OsString, OsString)>,
     pub size: TerminalSize,
     pub confinement: Option<ConfinementPolicy>,
+}
+
+pub(crate) fn confinement_error(error: ConfinementError) -> TerminalError {
+    match error {
+        ConfinementError::UnsupportedKernel | ConfinementError::UnsupportedPlatform => {
+            TerminalError::ConfinementUnsupported
+        }
+        _ => TerminalError::ConfinementUnavailable,
+    }
 }
 
 #[cfg(windows)]

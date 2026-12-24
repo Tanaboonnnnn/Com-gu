@@ -17,6 +17,7 @@ use support::*;
 struct Fixture {
     scratch: Scratch,
     root: PathBuf,
+    fixture_bin: PathBuf,
     roots: Arc<ApprovedRoots>,
     exec: Arc<ExecManager>,
     backend: NativeCoreBackend,
@@ -29,6 +30,7 @@ impl Fixture {
         scratch.dir("project/sub");
         let roots = Arc::new(ApprovedRoots::new());
         roots.add_root("project", &root).unwrap();
+        let fixture_bin = fixture_in(&root);
         let exec = Arc::new(
             ExecManager::from_owner_proof(
                 Arc::clone(&roots),
@@ -41,6 +43,7 @@ impl Fixture {
         Self {
             scratch,
             root,
+            fixture_bin,
             roots,
             exec,
             backend,
@@ -102,7 +105,7 @@ fn initialize_list_and_exec_command_echo_returns_output_and_exit_code() {
     assert!(names.contains(&"exec_command".to_owned()), "{names:?}");
     assert!(names.contains(&"write_stdin".to_owned()), "{names:?}");
 
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let call = server.call(
         json!(1),
         "exec_command",
@@ -251,7 +254,7 @@ fn wait_for_exit(server: &TestServer, session_id: i64) -> Value {
 fn long_running_session_write_stdin_round_trip_and_status() {
     let fixture = Fixture::new("session");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let started = server.call(
         json!(1),
         "exec_command",
@@ -387,7 +390,7 @@ fn long_running_session_write_stdin_round_trip_and_status() {
 fn mode_status_reports_running_exited_and_unknown() {
     let fixture = Fixture::new("status");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let started = server.call(
         json!(1),
         "exec_command",
@@ -506,7 +509,7 @@ fn mode_status_reports_running_exited_and_unknown() {
 fn cancel_terminates_running_session() {
     let fixture = Fixture::new("cancel");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let started = server.call(
         json!(1),
         "exec_command",
@@ -573,7 +576,7 @@ fn cancel_terminates_running_session() {
 fn cmds_run_sequentially_with_labels_and_first_nonzero_exit() {
     let fixture = Fixture::new("cmds");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let call = server.call(
         json!(1),
         "exec_command",
@@ -659,7 +662,7 @@ fn cmds_run_sequentially_with_labels_and_first_nonzero_exit() {
 fn cwd_outside_root_and_non_absolute_program_are_refused() {
     let fixture = Fixture::new("refuse");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let outside = fixture.scratch.dir("outside");
 
     // On Windows every `/...` path is virtual, so an unknown alias is outside
@@ -832,7 +835,7 @@ fn exec_command_sessions_are_recorded_as_jobs_when_runtime_is_wired() {
         .with_jobs(Arc::clone(&runtime))
         .with_exec(Arc::clone(&exec));
     let server = TestServer::start(backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
 
     let call = server.call(
         json!(1),
@@ -930,7 +933,7 @@ fn exec_command_sessions_are_recorded_as_jobs_when_runtime_is_wired() {
 fn live_guard_and_unavailable_without_exec() {
     let fixture = Fixture::new("guard");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let listed = server.list(false);
     assert!(tool_names(&listed).contains(&"exec_command".to_owned()));
     server.set_live(LiveContext {
@@ -981,7 +984,7 @@ fn live_guard_and_unavailable_without_exec() {
 #[test]
 fn manager_status_cancel_close_and_echo_latency() {
     let fixture = Fixture::new("manager");
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
     let mut samples = Vec::new();
     for _ in 0..5 {
         let start = Instant::now();

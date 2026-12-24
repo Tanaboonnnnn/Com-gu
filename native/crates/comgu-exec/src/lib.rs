@@ -38,7 +38,7 @@ pub use command::{
 pub use jobs::{EXEC_COMMAND_KIND, ExecJobHandler, ExecJobRecorder};
 pub use manager::{
     ConfinementMode, DEFAULT_MAX_SESSIONS, DEFAULT_WRITE_YIELD_TIME_MS, DEFAULT_YIELD_TIME_MS,
-    ExecConfig, ExecManager, INTERRUPT, MAX_EMPTY_YIELD_TIME_MS, MAX_YIELD_TIME_MS,
+    EventLog, ExecConfig, ExecManager, INTERRUPT, MAX_EMPTY_YIELD_TIME_MS, MAX_YIELD_TIME_MS,
     MIN_EMPTY_YIELD_TIME_MS, MIN_YIELD_TIME_MS, POST_EXIT_GRACE_MS, SESSION_ID_START,
 };
 pub use text::{
