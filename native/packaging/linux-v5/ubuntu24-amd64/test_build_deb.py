@@ -285,7 +285,7 @@ class LayoutChecks(unittest.TestCase):
 
     def test_desktop_source_admits_v5_location_before_tauri(self):
         rust = (REPO / "apps/desktop-linux-v5/src/main.rs").read_text(encoding="utf-8")
-        self.assertLess(rust.index("admit_from_env()"), rust.index("tauri::Builder::default()"))
+        self.assertLess(rust.index("admit_data_home()"), rust.index("tauri::Builder::default()"))
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
         for item in (
@@ -302,6 +302,15 @@ class LayoutChecks(unittest.TestCase):
         for item in (
             'DATA_HOME_ENV: &str = "COMGU_V5_DATA_HOME"',
             "std::env::var_os(DATA_HOME_ENV).ok_or(LocationError::Missing)?",
+            'XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME"',
+            'HOME_ENV: &str = "HOME"',
+            'V5_DIR_NAME: &str = "comgu5"',
+            'NATIVE_STATE_DIR: &str = "native-state-v5"',
+            'SETTINGS_FILE: &str = "settings.json"',
+            "pub fn admit_data_home",
+            "pub fn default_data_home",
+            "pub fn admit_profile_or_create",
+            "pub fn create_fresh_profile_state",
             "LegacyV4",
             "NotV5",
             "WrongMode",
@@ -309,7 +318,8 @@ class LayoutChecks(unittest.TestCase):
             "NonCanonical",
         ):
             self.assertIn(item, production)
-        for item in ("XDG_", "dirs::", ".local/share", ".config", "std::env::var(\"HOME\")"):
+        self.assertIn('join_component(&join_component(&home, ".local"), "share")', production)
+        for item in ("dirs::", ".config", "std::env::var(\"HOME\")"):
             self.assertNotIn(item, production)
         for _, path, _ in build_deb.ROLE_FILES:
             for forbidden in ("/home/", "/.local/", "/.cache/", "/.config/", "/var/", "/etc/", "/tmp/"):
@@ -318,6 +328,45 @@ class LayoutChecks(unittest.TestCase):
         self.assertNotIn("Env=", DESKTOP_TEMPLATE)
         self.assertNotIn("Actions=", DESKTOP_TEMPLATE)
         self.assertNotIn("%", DESKTOP_TEMPLATE)
+
+    def test_core_entry_bootstraps_fresh_state_and_keeps_strict_refusals(self):
+        rust = (REPO / "native/crates/comgu-linux-core-entry/src/main.rs").read_text(encoding="utf-8")
+        for item in (
+            "admit_profile_or_create(profile)",
+            "create_fresh_profile_state(profile)",
+            "open_existing_native_state",
+            "Settings::load(admitted.path())",
+            "ExitCode::from(78)",
+        ):
+            self.assertIn(item, rust)
+        self.assertLess(
+            rust.index("admit_profile_or_create(profile)"),
+            rust.index("ProfileLease::try_acquire(admitted.path())"),
+        )
+        self.assertLess(
+            rust.index("Settings::load(admitted.path())"),
+            rust.index("state_admitted(&lease, admitted.path())"),
+        )
+        self.assertLess(
+            rust.index("state_admitted(&lease, admitted.path())"),
+            rust.index("CoreRuntime::start("),
+        )
+
+    def test_package_documents_default_v5_location_and_authors_no_maintainer_scripts(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for item in (
+            "$XDG_DATA_HOME/comgu5",
+            "$HOME/.local/share/comgu5",
+            "COMGU_V5_DATA_HOME",
+            "native-state-v5",
+            "settings.json",
+        ):
+            self.assertIn(item, readme)
+        self.assertIn("$XDG_DATA_HOME/comgu5", CONTROL_TEMPLATE)
+        self.assertIn("~/.local/share/comgu5", CONTROL_TEMPLATE)
+        self.assertEqual(CONTRACT["archive"]["packageAuthoredMaintainerScripts"], [])
+        self.assertEqual(CONTRACT["archive"]["packageAuthoredTriggers"], [])
+        self.assertFalse((HERE / "postinst").exists())
 
 
 class ScriptChecks(unittest.TestCase):
