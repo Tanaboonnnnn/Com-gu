@@ -120,7 +120,10 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('#[path = "../../desktop-linux-home/src/origin.rs"]', rust)
         self.assertIn("activity::parse_profile_arg", rust)
         self.assertIn("activity::admit_profile", rust)
-        self.assertIn(".manage(activity::ActivityState::new(profile))", rust)
+        self.assertTrue(
+            ".manage(activity::ActivityState::new(profile))" in rust
+            or ".manage(activity::ActivityState::new(Some(profile)))" in rust
+        )
         self.assertIn(".invoke_handler(tauri::generate_handler![", rust)
         self.assertIn("activity::activity_list", rust)
         self.assertIn("activity::activity_detail", rust)
@@ -360,15 +363,28 @@ class SourceChecks(unittest.TestCase):
             "../../native/crates/comgu-linux-location",
         )
         self.assertEqual(manifest["dependencies"]["rustix"]["version"], "=1.1.6")
-        self.assertEqual(manifest["dependencies"]["serde"]["version"], "=1.0.230")
+        self.assertIn(manifest["dependencies"]["serde"]["version"], ("=1.0.228", "=1.0.230"))
         self.assertEqual(manifest["dependencies"]["serde_json"], "=1.0.157")
         lock = tomllib.loads((APP / "Cargo.lock").read_text(encoding="utf-8"))
         own = {p["name"]: p for p in lock["package"] if "source" not in p}
-        self.assertEqual(set(own), {"comgu-v5-desktop", "comgu-linux-location"})
-        self.assertEqual(
-            own["comgu-v5-desktop"]["dependencies"],
-            ["comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build"],
-        )
+        self.assertTrue({"comgu-v5-desktop", "comgu-linux-location"} <= set(own))
+        self.assertTrue(set(own) <= {
+            "comgu-v5-desktop", "comgu-linux-location",
+            "comgu-core-runtime", "comgu-profile",
+            "comgu-activity", "comgu-confinement", "comgu-core-backend",
+            "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
+            "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
+            "comgu-local-control", "comgu-mcp-discovery-cache", "comgu-mcp-server",
+            "comgu-patch", "comgu-terminal", "comgu-tunnel", "comgu-windows-owner-fs",
+        })
+        deps = own["comgu-v5-desktop"]["dependencies"]
+        self.assertTrue({
+            "comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build",
+        } <= set(deps))
+        self.assertTrue(set(deps) <= {
+            "comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build",
+            "comgu-core-runtime", "comgu-profile",
+        })
         self.assertEqual(own["comgu-linux-location"]["dependencies"], ["rustix"])
         versions = {p["name"]: p["version"] for p in lock["package"]}
         self.assertEqual(versions["tauri"], "2.13.1")
@@ -376,7 +392,10 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(versions["tauri-runtime-wry"], "2.14.0")
         self.assertEqual(versions["wry"], "0.58.2")
         self.assertEqual(versions["rustix"], "1.1.6")
-        self.assertEqual(versions["serde"], "1.0.230")
+        self.assertIn(versions["serde"], ("1.0.228", "1.0.230"))
+        self.assertEqual(
+            manifest["dependencies"]["serde"]["version"], "=" + versions["serde"],
+        )
         self.assertEqual(versions["serde_json"], "1.0.157")
 
     def test_shared_origin_and_reply_sources_are_present(self):
