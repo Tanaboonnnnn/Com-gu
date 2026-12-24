@@ -2,9 +2,10 @@
 # Runs only after the opt-in same-job product MSI prototype on a stock windows-2025
 # runner. It creates one disposable standard local user, installs the same-job MSI
 # per-user as that user, launches the single ComGu5Desktop.exe app (which hosts the
-# Core runtime in-process), drives the native Setup and Open Home actions, verifies
-# the fresh record and the paired Home status title, then restarts the app and
-# verifies the existing defaults reopen without Setup. No artifact is retained or
+# Core runtime in-process), drives the native first-root Setup consent, verifies the
+# fresh record and the hosted Home window, closes the hosted Home window for a clean
+# authenticated shutdown, then restarts the app and verifies the existing defaults
+# reopen with only the hosted Home window and no Setup. No artifact is retained or
 # published.
 [CmdletBinding(PositionalBinding = $false)]
 param()
@@ -1049,24 +1050,28 @@ function Wait-ChildButton {
     return [IntPtr]::Zero
 }
 
-function Wait-WindowTitle {
-    param([IntPtr]$Window, [string]$Expected, [int]$TimeoutSeconds)
+function Wait-WindowHidden {
+    param([IntPtr]$Window, [int]$TimeoutSeconds)
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
-        if ([ComGu5ProofNative]::GetWindowTitle($Window) -ceq $Expected) { return $true }
+        if (-not [ComGu5ProofNative]::IsWindowVisible($Window)) { return $true }
         Start-Sleep -Milliseconds 200
     }
     return $false
 }
 
-function Wait-ProcessGone {
-    param([int]$ProcessId, [int]$TimeoutSeconds)
+function Wait-HostedPipe {
+    param([int]$TimeoutSeconds)
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $deadline) {
-        if (-not [ComGu5ProofNative]::IsProcessAlive($ProcessId)) { return $true }
+        try {
+            $pipes = @([System.IO.Directory]::GetFiles('\\.\pipe\') |
+                Where-Object { [System.IO.Path]::GetFileName($_) -match '^comgu5-[0-9a-f]{24}$' })
+            if ($pipes.Count -gt 0) { return [string]$pipes[0] }
+        } catch { }
         Start-Sleep -Milliseconds 200
     }
-    return $false
+    return ''
 }
 
 function Add-HomeFailureFacts {
@@ -1116,6 +1121,34 @@ function Add-HomeFailureFacts {
             $texts += ($ev.ProviderName + '#' + $ev.Id + ':' + $msg)
         }
         if ($texts.Count -gt 0) { $script:Facts.home_events = (Get-SafeText ($texts -join ' | ') $script:Password 300) }
+    } catch { }
+}
+
+function Add-CoreFailureFacts {
+    try {
+        if ($script:CoreProcess -ne [IntPtr]::Zero) {
+            $early = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
+            if ($early -ge 0) { $script:Facts.core_early_exit = $early }
+        }
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        $cp = Get-Process -Id $script:CorePid -ErrorAction SilentlyContinue
+        if ($null -ne $cp) {
+            $cpStates = @()
+            foreach ($t in $cp.Threads) {
+                $state = [string]$t.ThreadState
+                $reason = ''
+                if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
+                $cpStates += ($state + ':' + $reason)
+            }
+            $script:Facts.core_threads = (Get-SafeText ($cpStates -join ',') $script:Password)
+            $script:Facts.core_waitchain = (Get-SafeText ([ComGu5ProofNative]::WaitChainSummary($script:CorePid)) $script:Password)
+            $cpNames = @($cp.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
+            $cpModText = ($cpNames -join ',')
+            if ($cpModText.Length -gt 260) { $cpModText = $cpModText.Substring(0, 260) }
+            $script:Facts.core_modules = $cpModText
+            $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+            $script:Facts.core_desktop = [ComGu5ProofNative]::GetProcessDesktopName($script:CorePid)
+        }
     } catch { }
 }
 
@@ -1931,36 +1964,20 @@ class RecordProbe {
     $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
     $script:CorePid = $core.dwProcessId
-    $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
-    if ($coreHwnd -eq [IntPtr]::Zero) {
-        $early = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
-        if ($early -ge 0) { $script:Facts.core_early_exit = $early }
-        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
-        try {
-            $cp = Get-Process -Id $script:CorePid -ErrorAction SilentlyContinue
-            if ($null -ne $cp) {
-                $cpStates = @()
-                foreach ($t in $cp.Threads) {
-                    $state = [string]$t.ThreadState
-                    $reason = ''
-                    if ($state -eq 'Wait') { try { $reason = [string]$t.WaitReason } catch { $reason = 'unknown' } }
-                    $cpStates += ($state + ':' + $reason)
-                }
-                $script:Facts.core_threads = (Get-SafeText ($cpStates -join ',') $script:Password)
-                $script:Facts.core_waitchain = (Get-SafeText ([ComGu5ProofNative]::WaitChainSummary($script:CorePid)) $script:Password)
-                $cpNames = @($cp.Modules | ForEach-Object { $_.ModuleName.ToLowerInvariant() })
-                $cpModText = ($cpNames -join ',')
-                if ($cpModText.Length -gt 260) { $cpModText = $cpModText.Substring(0, 260) }
-                $script:Facts.core_modules = $cpModText
-                $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
-                $script:Facts.core_desktop = [ComGu5ProofNative]::GetProcessDesktopName($script:CorePid)
-            }
-        } catch { }
-        Set-Outcome 'FAIL' 'core_window_missing' 1
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd -eq [IntPtr]::Zero) {
+        Add-CoreFailureFacts
+        Add-HomeFailureFacts
+        Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
         return
     }
-    $script:CoreWindow = $coreHwnd
-    $script:Facts.core_window = 'observed'
+    $script:Facts.hosted_home_window = 'observed'
+    $hostedForeground = [ComGu5ProofNative]::ForceForeground($hostedHwnd)
+    if (-not $hostedForeground) {
+        Start-Sleep -Milliseconds 500
+        $hostedForeground = [ComGu5ProofNative]::ForceForeground($hostedHwnd)
+    }
+    $script:Facts.hosted_home_foreground = $hostedForeground
     $coreSid = [ComGu5ProofNative]::GetProcessSid($script:CorePid)
     $coreElevated = [ComGu5ProofNative]::IsProcessElevated($script:CorePid)
     $coreSession = [ComGu5ProofNative]::GetProcessSession($script:CorePid)
@@ -1971,13 +1988,14 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'core_process_identity_mismatch' 1
         return
     }
-    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
-    if ($hostedHwnd -eq [IntPtr]::Zero) {
-        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
-        Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
+    $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
+    if ($coreHwnd -eq [IntPtr]::Zero) {
+        Add-CoreFailureFacts
+        Set-Outcome 'FAIL' 'core_window_missing' 1
         return
     }
-    $script:Facts.hosted_home_window = 'observed'
+    $script:CoreWindow = $coreHwnd
+    $script:Facts.core_window = 'observed'
 
     $script:Phase = 'core_foreground'
     $foreground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
@@ -2034,13 +2052,46 @@ class RecordProbe {
     $script:Facts.setup_confirm = 'yes'
 
     $script:Phase = 'setup_commit'
-    $homeButton = Wait-ChildButton $coreHwnd 'Open ComGu 5 Home' 20
-    if ($homeButton -eq [IntPtr]::Zero) {
-        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
-        Set-Outcome 'FAIL' 'home_button_missing_after_setup' 1
+    $setupHidden = Wait-WindowHidden $coreHwnd 10
+    $script:Facts.setup_window_hidden = $setupHidden
+    if (-not $setupHidden) {
+        Set-Outcome 'FAIL' 'setup_window_still_visible' 1
         return
     }
-    $script:Facts.home_button = 'observed'
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd -eq [IntPtr]::Zero) {
+        Add-CoreFailureFacts
+        Add-HomeFailureFacts
+        Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
+        return
+    }
+    $hostedVisible = [ComGu5ProofNative]::IsWindowVisible($hostedHwnd)
+    $script:Facts.hosted_home_visible = $hostedVisible
+    if (-not $hostedVisible) {
+        Set-Outcome 'FAIL' 'hosted_home_window_hidden' 1
+        return
+    }
+    $hostedForeground = [ComGu5ProofNative]::ForceForeground($hostedHwnd)
+    if (-not $hostedForeground) {
+        Start-Sleep -Milliseconds 500
+        $hostedForeground = [ComGu5ProofNative]::ForceForeground($hostedHwnd)
+    }
+    $script:Facts.hosted_home_foreground_after_setup = $hostedForeground
+    $nativeVisibleAfterSetup = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $true)
+    $script:Facts.setup_native_window_visible = ($nativeVisibleAfterSetup -ne [IntPtr]::Zero)
+    if ($nativeVisibleAfterSetup -ne [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'setup_native_window_still_visible' 1
+        return
+    }
+
+    $script:Phase = 'hosted_pipe'
+    $hostedPipe = Wait-HostedPipe 20
+    $script:Facts.hosted_pipe = if ($hostedPipe) { 'observed' } else { 'missing' }
+    if (-not $hostedPipe) {
+        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+        Set-Outcome 'FAIL' 'hosted_pipe_missing' 1
+        return
+    }
 
     $script:Phase = 'fresh_record'
     $recordProbeText = Invoke-RecordProbe 'record-fresh.txt'
@@ -2059,74 +2110,23 @@ class RecordProbe {
         return
     }
 
-    $script:Phase = 'open_home'
-    $homeForeground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
-    if (-not $homeForeground) {
-        Start-Sleep -Milliseconds 500
-        $homeForeground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
-    }
-    $script:Facts.home_foreground = $homeForeground
-    if (-not [ComGu5ProofNative]::ClickButton($homeButton)) {
-        Set-Outcome 'FAIL' 'home_button_click_failed' 1
-        return
-    }
-    $coreTitleOk = Wait-WindowTitle $coreHwnd 'ComGu 5 - Home launched; initial status sent' 20
-    $script:Facts.core_home_outcome = $coreTitleOk
-    if (-not $coreTitleOk) {
-        $script:Facts.core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd)
-        $script:Facts.core_foreground_now = ([ComGu5ProofNative]::GetForegroundWindow() -eq $coreHwnd)
-        Add-HomeFailureFacts
-        Set-Outcome 'FAIL' 'core_home_outcome_missing' 1
-        return
-    }
-    $desktopHwnd = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 45
-    if ($desktopHwnd -eq [IntPtr]::Zero) {
-        $any = [ComGu5ProofNative]::FindTopWindow(0, $null, 'ComGu 5 |', $true, $true)
-        if ($any -ne [IntPtr]::Zero) {
-            $script:Facts.home_title = [ComGu5ProofNative]::GetWindowTitle($any)
-        }
-        Add-HomeFailureFacts
-        Set-Outcome 'FAIL' 'home_window_title_missing' 1
-        return
-    }
-    $script:DesktopWindow = $desktopHwnd
-    $script:DesktopPid = [ComGu5ProofNative]::GetWindowPid($desktopHwnd)
-    $script:Facts.home_title = 'observed'
-    $desktopSid = [ComGu5ProofNative]::GetProcessSid($script:DesktopPid)
-    $desktopElevated = [ComGu5ProofNative]::IsProcessElevated($script:DesktopPid)
-    $desktopSession = [ComGu5ProofNative]::GetProcessSession($script:DesktopPid)
-    $desktopImage = [ComGu5ProofNative]::GetProcessImage($script:DesktopPid)
-    $desktopLeaf = [System.IO.Path]::GetFileName($desktopImage)
-    $script:Facts.desktop_user_matches = ($desktopSid -ceq $sid)
-    $script:Facts.desktop_elevated = $desktopElevated
-    $script:Facts.desktop_session = $desktopSession
-    $script:Facts.desktop_image = $desktopLeaf
-    if ($desktopSid -cne $sid -or $desktopElevated -or $desktopSession -ne $sessionId -or $desktopLeaf -ine 'ComGu5Desktop.exe') {
-        Set-Outcome 'FAIL' 'home_process_identity_mismatch' 1
-        return
-    }
-
-    $script:Phase = 'close_home'
-    [void][ComGu5ProofNative]::CloseWindow($desktopHwnd)
-    $desktopGone = Wait-ProcessGone $script:DesktopPid 15
-    $script:Facts.home_closed = $desktopGone
-    if (-not $desktopGone) {
-        Set-Outcome 'FAIL' 'home_close_unconfirmed' 1
-        return
-    }
-    $script:DesktopPid = 0
-    $script:DesktopWindow = [IntPtr]::Zero
-
-    $script:Phase = 'close_core'
+    $script:Phase = 'close_hosted'
     $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
     if ($hostedHwnd -eq [IntPtr]::Zero) {
         Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
+        return
+    }
+    $nativeVisibleBeforeClose = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $true)
+    $script:Facts.close_native_window_visible = ($nativeVisibleBeforeClose -ne [IntPtr]::Zero)
+    if ($nativeVisibleBeforeClose -ne [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'setup_native_window_still_visible' 1
         return
     }
     [void][ComGu5ProofNative]::CloseWindow($hostedHwnd)
     $coreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
     [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
     $script:CoreProcess = [IntPtr]::Zero
+    $script:CoreWindow = [IntPtr]::Zero
     $script:Facts.core_exit = $coreExit
     if ($coreExit -ne 0) {
         Set-Outcome 'FAIL' 'core_close_failed' 1
@@ -2137,32 +2137,39 @@ class RecordProbe {
     $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core2.hProcess
     $script:CorePid = $core2.dwProcessId
-    $coreHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
-    if ($coreHwnd2 -eq [IntPtr]::Zero) {
-        $early2 = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 0)
-        if ($early2 -ge 0) { $script:Facts.restart_core_early_exit = $early2 }
-        Set-Outcome 'FAIL' 'restart_core_window_missing' 1
+    $hostedHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd2 -eq [IntPtr]::Zero) {
+        Add-CoreFailureFacts
+        Add-HomeFailureFacts
+        Set-Outcome 'FAIL' 'restart_hosted_home_window_missing' 1
         return
     }
-    $script:CoreWindow = $coreHwnd2
-    $fg2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+    $script:Facts.restart_hosted_home_window = 'observed'
+    $fg2 = [ComGu5ProofNative]::ForceForeground($hostedHwnd2)
     if (-not $fg2) {
         Start-Sleep -Milliseconds 500
-        $fg2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
+        $fg2 = [ComGu5ProofNative]::ForceForeground($hostedHwnd2)
     }
-    $script:Facts.restart_core_foreground = $fg2
-    $homeButton2 = Wait-ChildButton $coreHwnd2 'Open ComGu 5 Home' 20
-    if ($homeButton2 -eq [IntPtr]::Zero) {
-        $script:Facts.restart_core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
-        if (-not $fg2) {
-            Set-Outcome 'NOT_RUN' 'restart_core_foreground_unavailable' 0
-        } else {
-            Set-Outcome 'FAIL' 'restart_home_button_missing' 1
-        }
+    $script:Facts.restart_hosted_home_foreground = $fg2
+    $restartPipe = Wait-HostedPipe 20
+    $script:Facts.restart_hosted_pipe = if ($restartPipe) { 'observed' } else { 'missing' }
+    if (-not $restartPipe) {
+        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+        Set-Outcome 'FAIL' 'restart_hosted_pipe_missing' 1
         return
     }
-    $setupButton2 = [ComGu5ProofNative]::FindChildWindow($coreHwnd2, 'Button', 'Set up ComGu 5...', $true)
-    $setupOffered2 = ($setupButton2 -ne [IntPtr]::Zero)
+    $nativeVisible2 = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $true)
+    $script:Facts.restart_native_window_visible = ($nativeVisible2 -ne [IntPtr]::Zero)
+    if ($nativeVisible2 -ne [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'restart_native_window_visible' 1
+        return
+    }
+    $setupOffered2 = $false
+    $nativeAny2 = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $false)
+    if ($nativeAny2 -ne [IntPtr]::Zero) {
+        $setupButton2 = [ComGu5ProofNative]::FindChildWindow($nativeAny2, 'Button', 'Set up ComGu 5...', $true)
+        $setupOffered2 = ($setupButton2 -ne [IntPtr]::Zero)
+    }
     $script:Facts.restart_setup_offered = $setupOffered2
     if ($setupOffered2) {
         Set-Outcome 'FAIL' 'restart_offered_setup_again' 1
@@ -2179,43 +2186,10 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'restart_changed_setup_record' 1
         return
     }
-    $homeForeground2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
-    if (-not $homeForeground2) {
-        Start-Sleep -Milliseconds 500
-        $homeForeground2 = [ComGu5ProofNative]::ForceForeground($coreHwnd2)
-    }
-    $script:Facts.restart_home_foreground = $homeForeground2
-    if (-not [ComGu5ProofNative]::ClickButton($homeButton2)) {
-        Set-Outcome 'FAIL' 'restart_home_button_click_failed' 1
-        return
-    }
-    $coreTitleOk2 = Wait-WindowTitle $coreHwnd2 'ComGu 5 - Home launched; initial status sent' 20
-    $script:Facts.restart_core_home_outcome = $coreTitleOk2
-    if (-not $coreTitleOk2) {
-        $script:Facts.restart_core_title = [ComGu5ProofNative]::GetWindowTitle($coreHwnd2)
-        Set-Outcome 'FAIL' 'restart_core_home_outcome_missing' 1
-        return
-    }
-    $desktopHwnd2 = Wait-TopWindow 0 $null 'ComGu 5 | Core observed; storage not opened' $false 25
-    if ($desktopHwnd2 -eq [IntPtr]::Zero) {
-        Set-Outcome 'FAIL' 'restart_home_window_title_missing' 1
-        return
-    }
-    $script:DesktopWindow = $desktopHwnd2
-    $script:DesktopPid = [ComGu5ProofNative]::GetWindowPid($desktopHwnd2)
-    $script:Facts.restart_home_title = 'observed'
-    [void][ComGu5ProofNative]::CloseWindow($desktopHwnd2)
-    $desktopGone2 = Wait-ProcessGone $script:DesktopPid 15
-    $script:Facts.restart_home_closed = $desktopGone2
-    if (-not $desktopGone2) {
-        Set-Outcome 'FAIL' 'restart_home_close_unconfirmed' 1
-        return
-    }
-    $script:DesktopPid = 0
-    $script:DesktopWindow = [IntPtr]::Zero
-    $hostedHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
-    if ($hostedHwnd2 -eq [IntPtr]::Zero) {
-        Set-Outcome 'FAIL' 'restart_hosted_home_window_missing' 1
+    $hostedVisible2 = [ComGu5ProofNative]::IsWindowVisible($hostedHwnd2)
+    $script:Facts.restart_hosted_home_visible = $hostedVisible2
+    if (-not $hostedVisible2) {
+        Set-Outcome 'FAIL' 'restart_hosted_home_window_hidden' 1
         return
     }
     [void][ComGu5ProofNative]::CloseWindow($hostedHwnd2)
