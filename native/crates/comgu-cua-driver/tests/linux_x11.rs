@@ -798,9 +798,13 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
     let events = test_window.wait_events(Duration::from_secs(2), |events| {
         events
             .iter()
-            .filter(|event| matches!(event, Event::MotionNotify(_)))
-            .count()
-            >= 1
+            .any(|event| matches!(event, Event::MotionNotify(_)))
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::ButtonPress(press) if press.detail == 1))
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::ButtonRelease(release) if release.detail == 1))
     });
     assert!(
         events
@@ -824,7 +828,15 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
         events
             .iter()
             .any(|event| matches!(event, Event::KeyPress(press) if press.detail == expected_a))
+            && events.iter().any(
+                |event| matches!(event, Event::KeyRelease(press) if press.detail == expected_a),
+            )
     });
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::KeyPress(press) if press.detail == expected_a))
+    );
     assert!(
         events
             .iter()
@@ -843,9 +855,10 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
     let events = test_window.wait_events(Duration::from_secs(2), |events| {
         events
             .iter()
-            .filter(|event| matches!(event, Event::KeyPress(_)))
-            .count()
-            >= 2
+            .any(|event| matches!(event, Event::KeyPress(press) if press.detail == control_key))
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::KeyPress(press) if press.detail == expected_a))
     });
     let pressed_keys: Vec<u8> = events
         .iter()
