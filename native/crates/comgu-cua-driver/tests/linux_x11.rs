@@ -891,6 +891,18 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
         .collect();
     assert!(pressed_keys.contains(&control_key));
     assert!(pressed_keys.contains(&expected_a));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::KeyRelease(press) if press.detail == expected_a)),
+        "hotkey did not release the a key"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::KeyRelease(press) if press.detail == control_key)),
+        "hotkey did not release the control key"
+    );
 
     let _ = test_window.drain_events();
     assert!(
@@ -1076,7 +1088,6 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
                     conn.send_event(false, request.requestor, EventMask::NO_EVENT, notify)
                         .unwrap();
                     conn.flush().unwrap();
-                    break;
                 }
                 Ok(Some(_)) | Ok(None) => thread::sleep(Duration::from_millis(2)),
                 Err(_) => break,

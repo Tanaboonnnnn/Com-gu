@@ -2086,8 +2086,8 @@ pub(crate) fn type_text(
             let _ = x11
                 .conn
                 .change_keyboard_mapping(1, spare, mapping_per, &blank);
-            let _ = x11.conn.sync();
         }
+        let _ = x11.conn.sync();
     };
     let delay_ms = if plan.iter().any(|key| key.extended) {
         x11_text_plan::KEY_DELAY_MS
@@ -2190,6 +2190,7 @@ fn press_keycodes(x11: &X11, keycodes: &[u8]) -> Result<(), DriverError> {
                 let _ = key_press(x11, held, false);
             }
             let _ = x11.flush();
+            let _ = x11.sync();
             return Err(if pressed > 0 {
                 applied_error("INPUT_FAILED", "synthetic key input was interrupted")
             } else {
@@ -2206,7 +2207,7 @@ fn press_keycodes(x11: &X11, keycodes: &[u8]) -> Result<(), DriverError> {
         }
     }
     let _ = x11.flush();
-    if release_failed {
+    if release_failed || x11.sync().is_err() {
         return Err(applied_error(
             "INPUT_FAILED",
             "synthetic key release was interrupted",
