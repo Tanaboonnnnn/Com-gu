@@ -1,21 +1,38 @@
 # Rewrite task state
 
-## Current handoff, 2026-12-24 21:15 ICT (UTC+7)
+## Current handoff, 2026-12-25 01:25 ICT (UTC+7)
 
-**PUBLISHED: ComGu 5.0.0.** Branch `rewrite/v5-native` at [e8fd9b15](https://github.com/Tanaboonnnnn/Com-gu/commit/e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521).
-[ComGu 5.0.0](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.0) is the published v5 release (Latest): Windows x64 per-user MSI (`ComGu5.msi`, 4,845,568 bytes) and Ubuntu 24.04 amd64 `.deb` (`comgu5_5.0.0_amd64.deb`, 3,833,438 bytes), with `SHA256SUMS.txt`, the `.deb` build receipt, both SBOMs and `NOT_RUN-macos-arm64.txt`. macOS is Core-only in V1 (no installer). Artifacts are unsigned; there is no install-over, no v4→v5 migration and no auto-update. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains available as the previous stable release.
+**PUBLISHED: ComGu 5.0.0; ComGu 5.0.1 in progress.** [ComGu 5.0.0](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.0) is the published v5 release (Latest) at [e8fd9b15](https://github.com/Tanaboonnnnn/Com-gu/commit/e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521): Windows x64 per-user MSI (`ComGu5.msi`, 4,845,568 bytes) and Ubuntu 24.04 amd64 `.deb` (`comgu5_5.0.0_amd64.deb`, 3,833,438 bytes), with `SHA256SUMS.txt`, the `.deb` build receipt, both SBOMs and `NOT_RUN-macos-arm64.txt`. macOS is Core-only in V1 (no installer). Artifacts are unsigned; there is no v4→v5 install-over, no v4→v5 migration and no auto-update in 5.0.0. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains available as the previous stable release.
+
+### ComGu 5.0.1 (in progress)
+
+5.0.1 adds the v4-style desktop UI (five tabs: Home, Connections, Activity, Tools, Status; the app opens on Connections, which leads through setup; dark theme by default with a light toggle; English/Thai; responsive; Updates card in Status), merges Core and Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core in-process; the Windows hosted Core runs headless so only the Tauri window is shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` / `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default for `exec_command` (unconfined fallback only when the OS mechanism is unsupported, with a warning, `confinement: "unavailable"` and a `confinement_unavailable` log event; other preparation errors fail closed), wires the CUA desktop backend (`observe`/`computer` live when the sidecar is present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and secrets in `settings.json` (owner-only on Unix when channel configuration is stored; redacted from Debug and never in `core.log`/`settings.summary`), adds v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified, `msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup (default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when `COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json` bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`. The release tag will be `comgu5-5.0.1`.
+
+Work on `main` (`a9488d45`):
+- `v5/desktop-ui` — desktop UI assets and source tests.
+- `v5/single-app` — desktop hosts Core in-process; single-app MSI/deb; Linux first setup.
+- `v5/single-app-window` — Windows hosted Core runs headless (one Tauri window).
+- `v5/cua-wired` — wire the CUA desktop backend into the shipped Core.
+- `v5/cua-packaging` — package the CUA driver sidecar with the app; two-payload MSI/deb.
+- `v5/tunnels-wired` — channel configuration and secrets in `settings.json`.
+- `v5/exec-confinement` — OS confinement default-on.
+- `v5/updater` — v5→v5 auto-update and MSI major upgrade.
+- `v5/version-5.0.1` — version 5.0.0 → 5.0.1 in code, config, packaging, tests and scripts.
+- `v5/docs-5.0.1` — README, CHANGELOG, RELEASE_NOTES_V5, RELEASE_READINESS, WINDOWS_MSI_FINAL, SECURITY_MODEL and this handoff.
+
+Branch heads at this handoff: `v5/desktop-ui` `6d509eeb`, `v5/single-app` `f5db4d8c`, `v5/single-app-window` `f173eadd`, `v5/cua-wired` `40bb3fc3`, `v5/cua-packaging` `217651e4`, `v5/tunnels-wired` `db248fd3`, `v5/exec-confinement` `32fc561f`, `v5/updater` `0411d2b1`, `v5/version-5.0.1` `32aa9a71`, `v5/cli-parity` `471cef8e`, `v5/linux-first-setup` `c0d3c400`, `v5/read-find-parity` `97928b68`.
 
 ### Verified checkpoints
 
 - **PASS, hosted v5 native probe:** [51599286443](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51599286443) at `e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521` — Windows x64, Linux x64 and macOS arm64 all green (format, locked workspace tests, Clippy, Linux Xvfb X11 CUA tests, fixture crates `--locked`).
 - **PASS, v5 release build:** [51600369939](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51600369939) at `e8fd9b15` — Windows MSI, Ubuntu 24.04 amd64 `.deb` (receipt + SBOM), macOS NOT_RUN record and the draft bundle all succeeded; release `comgu5-5.0.0` was then published manually with the owner's approval.
-- **NOT_RUN:** macOS packaging (Core-only V1), live providers/tunnels with real accounts, install-over/migration, code signing, auto-update, real GUI capture/input on hosted runners.
+- **NOT_RUN (5.0.1):** hosted probe at the 5.0.1 head, release build at tag `comgu5-5.0.1`, install/launch checks, macOS packaging (Core-only V1), live providers/tunnels with real accounts, live GUI sessions, code signing, real installed-app checks.
 
 ### Resume here
 
-1. Any post-release fix lands on `rewrite/v5-native`, re-runs the hosted probe and, if artifacts change, has to produce a new release tag — never reuse `comgu5-5.0.0`.
-2. Keep docs/rewrite/RELEASE_NOTES_V5.md and README.md in sync with the shipped artifacts.
-3. macOS desktop/packaging remains out of V1 scope unless the owner asks for it.
+1. Merge the 5.0.1 branches into `main` (resolve version/packaging conflicts), run the hosted v5 native probe, then dispatch `.github/workflows/v5-release.yml` with tag `comgu5-5.0.1`; publishing stays a manual owner step.
+2. Keep `docs/rewrite/RELEASE_NOTES_V5.md`, `README.md`, `RELEASE_READINESS.md`, `WINDOWS_MSI_FINAL.md` and `SECURITY_MODEL.md` in sync with the shipped 5.0.1 artifacts.
+3. Never reuse `comgu5-5.0.0`; macOS desktop/packaging remains out of V1 scope unless the owner asks for it.
 
 ## Historical checkpoints
 
