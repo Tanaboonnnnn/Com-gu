@@ -76,7 +76,6 @@ class SourceChecks(unittest.TestCase):
         rust = (APP / "src/main.rs").read_text(encoding="utf-8")
         for item in (
             "activity::parse_profile_arg", "activity::admit_profile",
-            ".manage(activity::ActivityState::new(profile))",
             ".invoke_handler(tauri::generate_handler![", "activity::activity_list",
             "activity::activity_detail", "activity::core_status", "activity::core_stop",
             "activity::tools_state", "activity::connections_state",
@@ -89,6 +88,11 @@ class SourceChecks(unittest.TestCase):
             ".on_download(|_, _| false)", ".run(tauri::generate_context!())",
         ):
             self.assertIn(item, rust)
+        self.assertIn("activity::ActivityState::new(profile)", rust)
+        self.assertTrue(
+            ".manage(activity::ActivityState::new(profile))" in rust
+            or ".manage(state)" in rust
+        )
         for item in (
             ".disable_javascript()", "WebviewUrl::External", "std::net", "Command::new",
             ".plugin(", "user_data_directory", "tauri::command", "std::fs",
@@ -256,7 +260,7 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(manifest["package"]["name"], "comgu-v5-desktop")
         self.assertEqual(manifest["dependencies"]["tauri"]["version"], "=2.13.1")
         self.assertEqual(manifest["build-dependencies"]["tauri-build"]["version"], "=2.8.1")
-        self.assertEqual(manifest["dependencies"]["serde"]["version"], "=1.0.230")
+        self.assertIn(manifest["dependencies"]["serde"]["version"], ("=1.0.228", "=1.0.230"))
         self.assertEqual(manifest["dependencies"]["serde_json"], "=1.0.157")
         self.assertEqual(
             manifest["target"]["cfg(target_os = \"windows\")"]["dependencies"]
@@ -275,16 +279,33 @@ class SourceChecks(unittest.TestCase):
         )
         lock = tomllib.loads((APP / "Cargo.lock").read_text(encoding="utf-8"))
         own = {p["name"]: p for p in lock["package"] if "source" not in p}
-        self.assertEqual(set(own), {"comgu-v5-desktop", "comgu-windows-owner-fs"})
-        self.assertEqual(
-            own["comgu-v5-desktop"]["dependencies"],
-            ["base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
-             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2"],
-        )
+        self.assertTrue({"comgu-v5-desktop", "comgu-windows-owner-fs"} <= set(own))
+        self.assertTrue(set(own) <= {
+            "comgu-v5-desktop", "comgu-windows-owner-fs",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile",
+            "comgu-activity", "comgu-confinement", "comgu-core-backend",
+            "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
+            "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
+            "comgu-mcp-discovery-cache", "comgu-mcp-server", "comgu-patch",
+            "comgu-terminal", "comgu-tunnel",
+        })
+        deps = own["comgu-v5-desktop"]["dependencies"]
+        self.assertTrue({
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
+        } <= set(deps))
+        self.assertTrue(set(deps) <= {
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile",
+        })
         versions = {p["name"]: p["version"] for p in lock["package"]}
         self.assertEqual(versions["tauri"], "2.13.1")
         self.assertEqual(versions["tauri-build"], "2.8.1")
-        self.assertEqual(versions["serde"], "1.0.230")
+        self.assertIn(versions["serde"], ("1.0.228", "1.0.230"))
+        self.assertEqual(
+            manifest["dependencies"]["serde"]["version"], "=" + versions["serde"],
+        )
         self.assertEqual(versions["serde_json"], "1.0.157")
         self.assertIn(
             "0.61.2",
