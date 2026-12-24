@@ -1,6 +1,6 @@
 name: v5 release (draft)
 
-run-name: "v5 release draft · ${{ github.ref_name }} · ${{ github.sha }}"
+run-name: "v5 release · ${{ github.ref_name }} · ${{ github.sha }}"
 
 # Builds downloadable ComGu 5 artifacts on hosted runners and attaches them to a
 # DRAFT GitHub release. This workflow never publishes a release, never pushes a
@@ -11,7 +11,7 @@ on:
       release_tag:
         description: 'Draft release tag (must not start with v: v* tags trigger the v4 publish workflow)'
         required: false
-        default: 'comgu5-5.0.0-draft'
+        default: 'comgu5-5.0.0'
         type: string
       create_draft_release:
         description: 'Create or update the DRAFT GitHub release with the built artifacts; never publishes'
@@ -50,10 +50,10 @@ jobs:
           set -euo pipefail
           echo "v5-release.yml is registered from this push (workflow_dispatch requires a prior run when the file is not on the default branch)."
           echo "Dispatch the draft build with:"
-          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.0-draft"
+          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.0"
 
   v5-windows-core-link-only:
-    name: Windows x64 — ComGu 5 MSI (draft artifact)
+    name: Windows x64 — ComGu 5 MSI
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -137,7 +137,7 @@ jobs:
           retention-days: 14
 
   linux-x64:
-    name: Linux x64 — Ubuntu 24.04 amd64 .deb (draft artifact)
+    name: Linux x64 — Ubuntu 24.04 amd64 .deb
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -787,7 +787,7 @@ jobs:
         run: |
           set -euo pipefail
           assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.0_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.0_amd64.receipt.json" "$RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt")
-          title='ComGu 5.0.0 (draft — Windows x64 MSI, Ubuntu 24.04 amd64 .deb)'
+          title='ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Refusing: tag $RELEASE_TAG already exists on origin; draft releases must not reuse a published tag." >&2
             exit 1
@@ -820,4 +820,4 @@ jobs:
           set -euo pipefail
           echo "DRAFT_RELEASE_SKIPPED: create_draft_release=false; artifacts are in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
           echo "Manual draft step (never publish):"
-          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.0 (draft — Windows x64 MSI, Ubuntu 24.04 amd64 .deb)' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.receipt.json $RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt"
+          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.receipt.json $RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt"

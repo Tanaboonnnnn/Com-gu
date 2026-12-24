@@ -2,11 +2,10 @@
   <img src="artwork/comgu-logo.jpg" width="96" alt="ComGu logo" />
   <h1>ComGu</h1>
   <p><strong>ให้ ChatGPT ทำงานกับเครื่องของเราได้จริง โดยยังคุมสิทธิ์และขอบเขตไว้ที่เครื่องเรา</strong></p>
-  <p>Files · Terminal · Multi-machine CLI · Desktop control</p>
+  <p>Files · Terminal · Native Core · Desktop control</p>
   <p>
-    <a href="../../releases/latest"><strong>Download</strong></a>
+    <a href="../../releases/tag/comgu5-5.0.0"><strong>Download</strong></a>
     · <a href="#quick-start">Quick start</a>
-    · <a href="#gemini-windows">Gemini (Windows)</a>
     · <a href="#security-model">Security</a>
     · <a href="#build-from-source">Build</a>
   </p>
@@ -14,163 +13,156 @@
 
 ## ComGu คืออะไร
 
-ComGu คือ desktop bridge ที่เราใช้ให้ ChatGPT เชื่อมกับเครื่องพัฒนาแบบควบคุมได้ผ่าน MCP โดยตัวแอปเป็นคนถือสิทธิ์จริงทั้งหมด ไม่ใช่เว็บ ChatGPT เอง
+ComGu 5.0.0 คือ native rewrite ของ ComGu: Core เขียนด้วย Rust/Tokio, CLI เป็น native (Rust) และ desktop เป็น Tauri 2 บาง ๆ ที่ใช้ system WebView — ไม่มี Electron หรือ Node.js ใน production Core
 
-ตัวแอปจัดการโฟลเดอร์ที่อนุญาต สิทธิ์ การเชื่อมต่อ และ terminal โดยตรงผ่าน MCP ไม่ต้องเปิด Chrome หรือจับคู่ส่วนขยาย
+ComGu เป็น desktop bridge ที่ออกแบบให้ ChatGPT และ Gemini (ผ่าน gateway) เชื่อมกับเครื่องพัฒนาแบบควบคุมได้ผ่าน MCP โดย Core เป็นคนถือสิทธิ์จริงทั้งหมด ไม่ใช่เว็บ ChatGPT เอง: approved roots, read-only mode, local control channel และ OS confinement ถูกบังคับที่ฝั่ง Core
 
-โปรเจกต์นี้ทำไว้เพื่อใช้งานจริงในกลุ่มของเราเองก่อน จึงเน้นความสามารถ ความโปร่งใสของ permission และการ recover งานยาว มากกว่าความเป็นผลิตภัณฑ์ commercial ที่ polish ทุกจุด
+v5 เป็น clean install แยกจาก v4.1.7 — ไม่มี install-over และไม่มี v4→v5 migration; artifacts ยัง unsigned และไม่มี auto-update; macOS เป็น Core-only ใน V1 (ไม่มี macOS installer)
 
 ## Download
 
-หน้านี้ลิงก์ไปยัง ComGu รุ่นล่าสุดที่เผยแพร่แล้ว โดย GitHub release workflow จะสร้าง native packages บน runner ของแต่ละ OS/CPU ก่อนเผยแพร่
+ComGu 5.0.0 เผยแพร่ที่ release tag [`comgu5-5.0.0`](../../releases/tag/comgu5-5.0.0) โดยมี artifact สำหรับ Windows x64 และ Ubuntu 24.04 amd64:
 
-| Platform | x64 | ARM64 |
+| Platform | Asset | Notes |
 | --- | --- | --- |
-| **Windows** | [EXE](../../releases/latest/download/ComGu-Setup-x64.exe) | [EXE](../../releases/latest/download/ComGu-Setup-arm64.exe) |
-| **macOS** | — | [DMG](../../releases/latest/download/ComGu-macOS-arm64.dmg) · [ZIP](../../releases/latest/download/ComGu-macOS-arm64.zip) |
-| **Linux** | [AppImage](../../releases/latest/download/ComGu-Linux-x64.AppImage) · [DEB](../../releases/latest/download/ComGu-Linux-x64.deb) | [AppImage](../../releases/latest/download/ComGu-Linux-arm64.AppImage) · [DEB](../../releases/latest/download/ComGu-Linux-arm64.deb) |
+| **Windows x64** | [ComGu5.msi](../../releases/download/comgu5-5.0.0/ComGu5.msi) | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Core.exe` และ `ComGu5Desktop.exe` ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram` ไม่มี shortcut, service, elevation หรือ auto-upgrade |
+| **Ubuntu 24.04 amd64** | [comgu5_5.0.0_amd64.deb](../../releases/download/comgu5-5.0.0/comgu5_5.0.0_amd64.deb) | Package `comgu5` 5.0.0: `/usr/bin/comgu5-desktop`, `/usr/lib/comgu5/comgu5-core`, desktop entry และ copyright; `Depends` derive จาก qualified role ELFs กับ verified Noble sysroot |
+| **Checksums** | [SHA256SUMS.txt](../../releases/download/comgu5-5.0.0/SHA256SUMS.txt) | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
+| **SBOM (Windows)** | [comgu5-windows-x64.cdx.json](../../releases/download/comgu5-5.0.0/comgu5-windows-x64.cdx.json) | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
+| **SBOM (Linux)** | [comgu5-linux-x64.cdx.json](../../releases/download/comgu5-5.0.0/comgu5-linux-x64.cdx.json) | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
+| **`.deb` receipt** | [comgu5_5.0.0_amd64.receipt.json](../../releases/download/comgu5-5.0.0/comgu5_5.0.0_amd64.receipt.json) | Build/readback receipt ของ `.deb` (control fields, derived `Depends`, role ELF hashes, archive members) |
+| **macOS arm64** | [NOT_RUN-macos-arm64.txt](../../releases/download/comgu5-5.0.0/NOT_RUN-macos-arm64.txt) | macOS เป็น Core-only V1 — ไม่มี macOS packaging หรือ installer ในรุ่นนี้ |
 
-### ComGu CLI
+### วิธีติดตั้งและตรวจสอบ
 
-CLI เป็น standalone runtime/admin client สำหรับ Windows และ Linux เหมาะกับเครื่อง server/VM ที่ไม่ต้องการเปิด Desktop UI และใช้ profile ownership/control channel ชุดเดียวกับ Desktop เพื่อป้องกันการมี runtime สองตัวเขียน profile เดียวกันพร้อมกัน
+1. ดาวน์โหลด asset ที่ต้องการกับ `SHA256SUMS.txt` ไว้ในโฟลเดอร์เดียวกัน
+2. ตรวจ checksum ก่อน: `sha256sum -c SHA256SUMS.txt` บน Linux หรือเทียบ `Get-FileHash -Algorithm SHA256` บน Windows
+3. **Windows x64**: รัน `ComGu5.msi` ด้วยบัญชีผู้ใช้ปกติ (per-user ไม่ต้อง elevate) แล้วเริ่ม `ComGu5Core.exe` ก่อน (ห้าม **Run as administrator**) จากนั้นจึงเปิด `ComGu5Desktop.exe`
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.0_amd64.deb` (หรือ `sudo dpkg -i` แล้ว `sudo apt-get -f install`) ก่อนเปิด `comgu5-desktop` ต้อง pre-admit `COMGU_V5_DATA_HOME` เป็น absolute, owned, non-symlink, mode-0700 directory ที่มี literal `comgu5` component (ไม่มี default, XDG หรือ v4 fallback) และเริ่ม `comgu5-core --profile <path>` แยกต่างหาก — การติดตั้งหรือเปิด Desktop ไม่ได้เริ่ม Core
+5. ถ้ายังต้องใช้ v4.1.7 ให้เก็บไว้ได้เลย v5 ใช้ชื่อ package, executable และ data แยกจาก v4
 
-สำหรับรุ่น 4.0.0 ให้ดาวน์โหลดไฟล์ CLI จาก GitHub Release ตามระบบและสถาปัตยกรรมด้านล่าง แล้วตรวจ SHA-256 ก่อนใช้ ส่วนคำสั่งนี้จะติดตั้งรุ่นล่าสุดที่เผยแพร่ผ่าน npm ซึ่งอาจยังเป็นรุ่นก่อนหน้า:
+> Artifacts ของ v5 ยัง **unsigned** (ไม่มี code signing/notarization) ดังนั้น Windows SmartScreen หรือ package tool อาจเตือน และ **ไม่มี auto-update** — ต้องอัปเดตเอง
 
-```sh
-npm install -g comgu-cli
-```
+### ComGu-CLI
 
-Linux แบบไม่ต้องใช้ npm package installer:
-
-```sh
-curl -fsSL https://github.com/Tanaboonnnnn/Com-gu/releases/latest/download/install.sh | sh
-```
-
-Headless Linux setup is self-contained in v3.3.1: run `comgu setup --name <machine-name>` and then `comgu doctor`. When no stronger credential source is available, setup creates a validated user-private `0600` profile key automatically; no manual `COMGU_CREDENTIAL_KEY` export is required.
-
-
-Windows PowerShell:
-
-```powershell
-irm https://github.com/Tanaboonnnnn/Com-gu/releases/latest/download/install.ps1 | iex
-```
-
-ทั้ง npm, shell และ PowerShell ใช้ CLI artifact ชุดเดียวกับที่ GitHub Release workflow build/smoke และตรวจ SHA-256 แล้ว ไม่ได้มี CLI implementation แยกกัน. ใช้ `comgu update` เพื่ออัปเดตตาม channel ที่ติดตั้ง และ `comgu uninstall` สำหรับ one-line installs; npm-managed install ใช้ `npm uninstall -g comgu-cli`.
-
-| CLI | x64 | ARM64 |
-| --- | --- | --- |
-| **Windows** | [ZIP](../../releases/latest/download/ComGu-CLI-windows-x64.zip) | [ZIP](../../releases/latest/download/ComGu-CLI-windows-arm64.zip) |
-| **Linux** | [TAR.GZ](../../releases/latest/download/ComGu-CLI-linux-x64.tar.gz) | [TAR.GZ](../../releases/latest/download/ComGu-CLI-linux-arm64.tar.gz) |
-
-CLI ต้องใช้ **Node.js 22+**. ใช้ `comgu --version` ตรวจรุ่น, `comgu setup` สำหรับตั้งค่า profile ครั้งแรก และ `comgu status` เพื่อตรวจ runtime ที่กำลังถือ profile อยู่. หากเครื่องดับระหว่าง stale-owner recovery จน `.comgu-control.recovery` ค้าง ให้ใช้ `comgu doctor --repair-ownership` ซึ่งจะลบ marker เฉพาะเมื่อยืนยันแล้วว่า endpoint, owner และ recovery contender ไม่ได้มีชีวิตอยู่. Direct ZIP/TAR.GZ ด้านล่างยังคงไว้เป็น manual fallback.
-
-ตรวจ hash ของไฟล์ที่ดาวน์โหลดได้จาก `SHA256SUMS.txt` ใน release เดียวกัน
-
-> Release binaries ตอนนี้ยัง **unsigned** และ macOS ยัง **unnotarized** ดังนั้น Windows SmartScreen / macOS Gatekeeper อาจเตือน นี่เป็น build สำหรับใช้งานในกลุ่ม ไม่ใช่ signed commercial distribution
-
-macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหรับ Linux, AppImage ใช้ static launcher ของ electron-builder; ถ้าเครื่องปิด **unprivileged user namespaces** launcher อาจ fallback ไปเปิด Chromium ด้วย `--no-sandbox` ดังนั้นบน Debian/Ubuntu ที่จำกัด sandbox แนะนำใช้ DEB แทน
+v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `status`, `start`, `stop`, `tui`) ซึ่ง build จาก native workspace และไม่ได้รวมอยู่ใน MSI/.deb ของ release นี้ — v5 ไม่มี npm package หรือ `install.sh`/`install.ps1` แบบ v4
 
 ## จุดเด่นของเวอร์ชันนี้
 
-- **English / ไทย** สลับภาษาได้ในตัวแอป
-- **Core tools** อ่าน ค้นหา และแก้ไฟล์ในโฟลเดอร์ที่อนุญาต ใช้ terminal ต่อเนื่องผ่าน `exec_command` และ `write_stdin`
-- **Standalone multi-machine CLI** สำหรับ Windows/Linux พร้อม profile ownership ร่วมกับ Desktop, machine identity ที่เสถียร และ admin control channel
-- **Enabled folder allowlist** ใช้สวิตช์ ON/OFF ที่หน้า Home กำหนดสิทธิ์ file tools โดยตรง ไม่ต้องผูก workspace กับแต่ละแชต
-- **Windows Run command sandbox** ใช้ MXC ProcessContainer จำกัด process tree ให้อยู่ใน WorkspaceScope; ถ้ายืนยัน confinement ไม่ได้ ระบบจะปิด Run-scoped commands แบบ fail closed แทนการรัน unrestricted
-- **System Health** แยกสถานะ Desktop, MCP Core และ Tunnel
-- **Desktop automation แบบ capability-gated** — Windows รองรับ screen/windows/input/clipboard เต็มชุด; Linux มี X11 และ Wayland adapter ที่ fail closed เมื่อยังพิสูจน์ capture/coordinate authority ไม่ได้
+- **Native rewrite** — Rust/Tokio Core (`native/`), native ComGu-CLI และ thin Tauri 2 desktop ที่ใช้ system WebView (WebView2 บน Windows, WebKitGTK บน Linux); ไม่มี Electron หรือ bundled Node.js ใน production Core
+- **Core tools** — `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` สำหรับอ่าน ค้นหา แก้ไฟล์ และ terminal ใน approved roots
+- **Approved roots + read-only** — `<profile>/settings.json` เป็นแหล่งตั้งค่าเดียวของ v5 (bounded 256 KiB, strict JSON, สูงสุด 32 canonical non-overlapping roots, 4 connection flags และ `read_only`); `read_only: true` ปิด mutating capabilities (`create`, `edit`, `move_file`, `delete_file`, `command`, `control`, `clipboard_write`) โดยยังอ่าน/ค้นหา/metadata/screen observation ได้
+- **Authenticated local control** — per-profile lease, private Unix socket (`0600`) หรือ Windows named pipe, token 64-hex ต่อ frame และ bounded methods: `status`, `shutdown`, `activity.list`, `activity.detail`, `tools.state`, `connections.state`, `settings.summary`
+- **OS-enforced confinement (opt-in)** — `comgu-confinement` มี policy validation และ fail-closed enforcement: Linux Landlock+seccomp+rlimits, Windows restricted token + Job Object + write-root ACL, macOS `UnsupportedPlatform`; ในรุ่นนี้ `ExecManager` เปิด confinement ผ่าน `ExecConfig::with_confinement` (ไม่ใช่ค่าเริ่มต้น)
+- **Desktop shell** — หน้า Activity, Status, Tools, Connections และ Profile; webview ไม่แตะ local control pipe/token, CSP เป็น `default-src 'self'`, ไม่มี remote content
+- **Durable jobs + Activity** — job store `v5-jobs.sqlite3` (SQLite) พร้อม startup recovery, Activity feed และ CLI TUI Jobs screen
+- **Connection layer** — Gemini OAuth 2.1 loopback gateway, read-only Tailscale observer, zrok2 reserved-route adapter และ OpenAI tunnel-client supervisor เปิด/ปิดผ่าน `settings.json`; live provider accounts ยังเป็น NOT_RUN ในรุ่นนี้
 
 ## Quick start
 
-ถ้าจะเชื่อม **Gemini** ให้เริ่มที่ [Gemini (Windows)](#gemini-windows) ได้เลย ไม่ต้องสร้าง OpenAI Tunnel หรือกรอกคีย์ของ ChatGPT ก่อน
+### Windows x64
 
-### ChatGPT
+1. ติดตั้ง `ComGu5.msi` แล้วเปิด `ComGu5Core.exe` จาก `%LOCALAPPDATA%\ComGu5NativeProgram` ด้วยบัญชีผู้ใช้ปกติ (ห้าม Run as administrator) — installer ไม่ได้เริ่ม Core และไม่มี shortcut
+2. ถ้าเป็นครั้งแรก Core จะใช้ profile ที่ `%LOCALAPPDATA%\ComGu5NativeState` และอาจถาม **Set up ComGu 5...** ให้ยืนยันเฉพาะเมื่อต้องการค่าเริ่มต้น v5 ใหม่; Core จะเปิด local-control named pipe และ loopback MCP listener
+3. เปิด `ComGu5Desktop.exe` — shell จะแสดง Activity, Status, Tools, Connections และ Profile; ถ้า Core ไม่ได้รันอยู่ หน้า Status จะแสดงสถานะ unavailable และไม่สร้างหรือแก้ไขอะไร
+4. แก้ `<profile>/settings.json` เพื่อกำหนด `approved_roots`, connection flags และ `read_only` (ดูรูปแบบด้านล่าง)
 
-1. ดาวน์โหลด build ให้ตรง OS/CPU แล้วเปิด **ComGu**
-2. ตรวจ permission ในหน้า Home, เพิ่ม project folders ที่ต้องการ แล้วเปิด/ปิดสิทธิ์แต่ละโฟลเดอร์ด้วยสวิตช์ ON/OFF; แชทไม่ต้องเลือก workspace ซ้ำ
-3. ตั้งค่า OpenAI Secure MCP Tunnel หรือ HTTPS tunnel ที่ต้องการ
-4. ใน ChatGPT เปิด Developer mode แล้วเพิ่ม **ComGu Core**; เพิ่ม **ComGu Desktop** เมื่อ host/runtime รายงาน Desktop capability ที่ใช้งานได้
-5. ลองอ่านไฟล์ในโฟลเดอร์ที่เปิดสิทธิ์ไว้ แล้วตรวจในหน้า Setup ว่า connector ได้รับคำขอแล้ว
+### Ubuntu 24.04 amd64
 
-### Gemini (Windows)
+1. `sudo apt install ./comgu5_5.0.0_amd64.deb`
+2. เตรียม profile directory แบบ explicit: absolute, owned, non-symlink, mode `0700`, มี literal `comgu5` component และไม่มี legacy `comgu` component; ตั้ง `COMGU_V5_DATA_HOME` ให้ชี้ไปที่ directory นั้นก่อนเปิด Desktop
+3. เริ่ม Core แยกต่างหาก: `comgu5-core --profile <path>` (ต้องมี `native-state-v5` directory อยู่ใน profile) หรือใช้ `comgu start --profile <path>` จาก native CLI
+4. เปิด `comgu5-desktop --profile <path>` — Desktop ไม่ได้ spawn หรือถือ lease ของ Core เอง (Start Core ไม่มีใน shell นี้); ปุ่ม Stop Core ส่ง authenticated `shutdown` ไปที่ Core
 
-เริ่มที่ **หน้าหลัก → โฟลเดอร์** แล้วไปที่ **ตั้งค่า → เชื่อม Gemini** ใน ComGu บน Windows ถ้ารุ่นที่ติดตั้งไม่มีแบบฟอร์มตรวจ Tailscale ให้ดู[คู่มือโปรไฟล์เก่าและวิธีเชื่อม](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ไม่ต้องคัดลอกข้อมูลจากเครื่องอื่น
+### `settings.json`
 
-1. สร้างโฟลเดอร์ทดลองเล็ก ๆ ใส่ไฟล์ `hello.txt` หนึ่งบรรทัดที่ไม่เป็นความลับ กด **+ Gemini** เพื่อเพิ่มโฟลเดอร์นี้แบบอ่าน/ค้น หรือกด **ใช้ทั้งคู่** ในแถวโฟลเดอร์ GPT ที่มีอยู่แล้ว อย่าเพิ่งเปิด **ให้ Gemini แก้ไฟล์** การเปิด Shell ของ GPT ไม่ได้ให้ Shell กับ Gemini
-2. **ถ้าเคยใช้ :8443 หรือ :10000** และต้องการ URL มาตรฐาน ให้กด **ใช้ URL มาตรฐาน (443)** ใน Setup ถ้าเชื่อมอยู่ให้เลือก Quit จากไอคอน ComGu แล้วเปิดใหม่ ไม่ต้องกด Disconnect หรือยกเลิกคู่เดิม ถ้าเพิ่งติดตั้ง ให้เลือกโฟลเดอร์ เว้นช่อง HTTPS ว่าง กด **ตรวจ Tailscale** แล้ว **บันทึกในเครื่อง** การบันทึกยังไม่เปิดเส้นทางสาธารณะ
-   - หาก 443 มีแอปสาธารณะที่ `/` อยู่แล้วและตรวจผ่าน ให้กด **เชื่อม Gemini** เพื่อพิจารณาสงวนพาธแทนการบันทึกก่อน ยืนยันเฉพาะเมื่อคุณดูแลและเชื่อถือทุกแอปบน HTTPS เดียวกัน และพาธใหม่ยังไม่ถูกใช้งาน เมื่อยกเลิก ค่าที่บันทึกไว้และคู่เดิมไม่เปลี่ยน
-3. กด **เชื่อม Gemini** ตรวจโฟลเดอร์ สิทธิ์ และปลายทางใน Windows ถ้ายินยอมให้เปิด [Funnel สาธารณะ](https://tailscale.com/docs/features/tailscale-funnel) จึงกด **Allow Gemini** URL มาตรฐานลงท้ายด้วย `/comgu/mcp` ไม่มีเลขพอร์ต ไม่ต้องเปิดเทอร์มินัล ไม่ทับเส้นทางของแอปอื่น เปิด ComGu ไว้ตลอดการใช้งาน เมื่อเปลี่ยนจาก URL เดิม ให้ใช้ข้อมูลจับคู่ชุดใหม่ทั้งชุด
-4. ใน [Gemini บนเว็บ](https://gemini.google.com/apps) เลือก **Connected Apps → Custom apps** ใส่ **MCP URL** ของ ComGu แล้วเปิด **Advanced features → Show more** เพื่อใส่ **Client ID** กับ **Client Secret** ส่วน **Pairing code** ใช้ครั้งเดียวภายใน 5 นาทีที่หน้าอนุญาตของ ComGu เท่านั้น ห้ามใส่ค่าเหล่านี้ในแชต ถ้าใช้คู่เดิมได้ ไม่ต้องลงทะเบียนใหม่
-5. พิมพ์ `@` เลือกแอป ComGu แล้วขอให้อ่าน `hello.txt` โดยไม่เฉลยเนื้อหา เทียบคำตอบกับไฟล์จริงและดู **Activity** ว่าคำขอ `read` สำเร็จ การมี URL หรือเห็นแค่รายการเครื่องมือยังไม่พอ
-6. เมื่ออ่านไฟล์แรกผ่านแล้ว ค่อยเปิดโฟลเดอร์เพิ่มเติมทีละอันและยืนยันขอบเขตใหม่ ระบุชื่อโฟลเดอร์ทุกครั้งเมื่อมีหลายโฟลเดอร์ การแก้ไฟล์ต้องอนุญาตเพิ่ม หยุดใช้ด้วย **Disconnect Gemini** และยกเลิกการเชื่อมใน Gemini ด้วย ไม่ใช่แค่ซ่อนข้อมูลจับคู่
+```json
+{
+  "version": 1,
+  "approved_roots": [
+    { "alias": "project", "path": "/home/user/project" }
+  ],
+  "connections": {
+    "gemini_gateway": false,
+    "tailscale": false,
+    "zrok2": false,
+    "openai_tunnel": false
+  },
+  "read_only": false
+}
+```
 
-หากไม่พบ Custom apps ให้ตรวจ[เงื่อนไขของ Google](https://support.google.com/gemini/answer/17209137?hl=en) ก่อนเปลี่ยนการตั้งค่าเครื่อง ดู[วิธีแยกปัญหาที่ HTTPS, OAuth และการอ่านไฟล์](extras/gemini-preview/README.md#check-which-step-was-reached) และ[เกณฑ์ทดสอบรุ่นรวม](docs/gemini-windows-acceptance.md)
+ไฟล์นี้ต้องเป็น regular non-symlink file ที่เจ้าของบัญชีถืออยู่, ไม่เกิน 256 KiB, strict JSON (ไม่มี unknown/duplicate field) และไม่มี secret ใด ๆ; ถ้าไม่มีไฟล์ถือเป็น unconfigured profile (ไม่มี approved roots, ไม่มี connections, read-write) และ v4 settings จะไม่ถูกอ่านหรือ import ในรุ่นนี้มีเพียง `gemini_gateway` ที่ restore saved pairing state จาก `<profile>/gemini/` ได้; `tailscale`, `zrok2` และ `openai_tunnel` ที่เปิดไว้จะรายงาน `refused` จนกว่าจะมี credential configuration
 
 ## MCP surfaces
 
+Core เปิด MCP listener บน loopback (`127.0.0.1:0`, ephemeral port) โดยมี route token แยกต่อ surface ใน `mcp-routes.json`:
+
 | Connector | ใช้ทำอะไร | Tools |
 | --- | --- | --- |
-| **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
-| **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
-| **Gemini (Windows)** | MCP เดียวสำหรับไฟล์ งานโปรเจกต์ใน sandbox และหน้าต่างที่อนุมัติแยกบนเครื่อง ไม่มี shell แบบอิสระ | `read`, `find`, `files_patch_v1`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
+| **ComGu Core** (`/mcp/core/<token>`) | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
+| **ComGu Desktop** (`/mcp/desktop/<token>`) | desktop observation/control | `observe`, `computer` — ในรุ่นนี้ Core ใช้ `UnavailableDesktopBackend` จึงยังไม่ list tools และคืน `TOOL_UNAVAILABLE` จนกว่าจะ wire driver |
+| **ComGu Gemini** (`/mcp/gemini/<token>`) | combined surface สำหรับ Gemini gateway | Core tools + Desktop tools (`observe`, `computer`) ตาม capability ที่เปิดอยู่ (การเรียก Desktop tools ยังคืน `TOOL_UNAVAILABLE` จนกว่าจะ wire driver) |
 
-`ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
-
-## อัปเกรดจากรุ่นที่มีส่วนขยาย
-
-รุ่นนี้ไม่มี Chrome companion, ประวัติแชตใหม่, worker tabs, Compact & Resume หรือ Goal loop และไม่ส่งคำขอไปยัง OpenRouter หากเคยติดตั้งส่วนขยายแบบ Load unpacked ให้ปิดหรือลบส่วนขยายเดิมจากหน้า Extensions ของเบราว์เซอร์เอง แอปจะไม่แก้โปรไฟล์เบราว์เซอร์ ไม่ลบไฟล์ประวัติ และไม่ลบคีย์เดิมอัตโนมัติ
-
-รีเฟรชรายการเครื่องมือของ ComGu ใน ChatGPT แล้วเปิดแชตใหม่ หากยังเห็น `session` หรือ `agents` ให้ตรวจว่าเชื่อมกับเวอร์ชันที่ถูกต้อง ไม่ต้องสร้าง API key หรือ tunnel ใหม่เพียงเพราะปิดส่วนขยาย
+`session` และ `agents` ไม่ได้ลงทะเบียนบน v5 Core surface — `tools/list` ไม่แสดงและ `tools/call` ตอบ `-32602 Tool <name> not found`; Dotmai ไม่มี transport แยกใน v5 และ `connections.state` รายงานเป็น `not_configured`
 
 ## Security model
 
-ComGu ไม่ใช่ VM เต็มรูปแบบ สิทธิ์พื้นฐานยังเป็นสิทธิ์ของ user account ที่รันโปรแกรม แต่ใน active Run ระบบใช้ WorkspaceScope เป็น authority ของ file tools และใช้ OS process sandbox สำหรับ Run-scoped commands บน Windows
+ComGu ไม่ใช่ VM เต็มรูปแบบ สิทธิ์พื้นฐานยังเป็นสิทธิ์ของ user account ที่รันโปรแกรม แต่ v5 บังคับขอบเขตที่ Core:
 
-- File tools เข้าถึงได้เฉพาะโฟลเดอร์ที่อนุญาตให้ connector นั้นและผ่านการตรวจ canonical path การปิดโฟลเดอร์ของ GPT ไม่ได้ปิดสิทธิ์ Gemini ที่อนุญาตแยกไว้ (และกลับกัน)
-- ใน active Run บน Windows, terminal process และ descendants ถูกจำกัดด้วย MXC ProcessContainer ให้อยู่ใน effective WorkspaceScope ถ้า backend/host preparation ยังยืนยันไม่ได้ Run-scoped command จะ fail closed
-- **คำสั่ง shell ปกติของ ChatGPT ใช้สิทธิ์บัญชีที่รัน ComGu** จึงเข้าถึงไฟล์นอกโฟลเดอร์ที่อนุญาตได้ แม้หน้า Setup จะแสดงว่า Sandbox พร้อมใช้งาน ระบบปฏิบัติการจำกัดขอบเขต WorkspaceScope เฉพาะคำสั่งที่ผูกกับ Run เท่านั้น
-- Desktop control เป็นสิทธิ์ระดับ desktop/session และไม่ได้ถูกจำกัดด้วย project folder; capability ที่ expose ขึ้นกับ host adapter และ permission ปัจจุบัน
-- MCP server รับการเชื่อมต่อบน loopback ส่วนการเข้าถึงจากภายนอกผ่าน tunnel ที่ตั้งค่าไว้เท่านั้น
-- ข้อมูลลับที่จัดเก็บด้วย Electron ใช้ `safeStorage` / OS credential backend ส่วนข้อมูลจับคู่ Gemini เก็บแยกจากไฟล์ตั้งค่าในโปรไฟล์ของเครื่อง อย่าแชร์โฟลเดอร์โปรไฟล์
-- Read-only mode เป็น kill switch สำหรับ mutation หลัก เช่น file write, command execution และ desktop input
+- **Approved roots**: File tools เข้าถึงได้เฉพาะโฟลเดอร์ที่ประกาศใน `<profile>/settings.json` (alias + absolute canonical path, สูงสุด 32 รายการ, ไม่ทับซ้อนกัน) และผ่านการตรวจ canonical path/operation-time authorization ทุกครั้ง; `read_only: true` ปิด mutating capabilities (`create`, `edit`, `move_file`, `delete_file`, `command`, `control`, `clipboard_write`) โดยยังอ่าน/ค้นหา/metadata/screen observation ได้
+- **MCP listener**: bind เฉพาะ loopback `127.0.0.1:0` พร้อม tokenized path แยกต่อ surface (`/mcp/core/<token>`, `/mcp/desktop/<token>`, `/mcp/gemini/<token>`), ตรวจ Host/Origin, จำกัด body (8 MiB default), strict JSON-RPC, exposure cache แบบ monotonic และ live guard ที่ตรวจสิทธิ์ปัจจุบันทุกครั้ง; การเข้าถึงจากภายนอกต้องผ่าน tunnel ที่ตั้งค่าไว้เอง
+- **Local control**: Unix socket `control.sock` mode `0600` ใน profile directory mode `0700` หรือ Windows named pipe `\\.\pipe\comgu5-<hash>`; ทุก frame ต้องมี token 64-hex จาก `control.token`, reply ถูกจำกัดขนาด (state replies 16 KiB) และไม่มี secret/token/internal address/credential; method ที่ไม่รู้จักถูกปฏิเสธ
+- **OS confinement (opt-in)**: เมื่อตั้ง `ConfinementPolicy` แล้ว การ prepare ต้องสำเร็จก่อน spawn child เสมอ — ถ้าไม่สำเร็จจะ refuse แบบ fail-closed ไม่มี fallback ไปเป็น unconfined child; Linux ใช้ Landlock + seccomp + rlimits, Windows ใช้ restricted token + Job Object + write-root ACL (read roots ยังตาม token ของ caller และ network denial ยังไม่ถูกบังคับบน Windows — เป็น best-effort ที่ระบุไว้), macOS คืน `UnsupportedPlatform`; PTY หรือ Job Object อย่างเดียวไม่ถือเป็น confinement
+- **Desktop shell**: webview ไม่มีสิทธิ์เข้าถึง local control pipe/token; เปิด JavaScript เฉพาะ packaged document ภายใต้ CSP `default-src 'self'`; navigation จำกัดที่ packaged document, ปฏิเสธ new window/permission/download, ปิด devtools และ global Tauri API; ไม่มี remote content
+- **Credentials และ settings**: `settings.json` ไม่เก็บ credential/token/key/route/endpoint และไม่ import v4 settings; credential เป็นของ approved profile และ OS account; GUI adapter ไม่มี automatic provider, telemetry, browser หรือ update egress
+- **Durable jobs**: job store `v5-jobs.sqlite3` อยู่ใน profile ที่ได้รับอนุญาต; startup recovery ไม่ replay mutation ที่ไม่รู้ผล และ `core.log` ไม่มี secret/token/credential
 
 อย่า approve ทั้ง drive หรือ home/profile ทั้งก้อนถ้าไม่จำเป็น และควรใช้กับงานที่มี backup หรือ version control
 
-Windows บางเครื่องที่ MXC ใช้ AppContainer+DACL fallback ต้องทำ one-time **Prepare Windows host** ผ่านปุ่มใน ComGu และ UAC ก่อนเปิด Run-scoped commands การกดปุ่มนี้ไม่ได้จำกัดสิทธิ์ของ shell ปกติ ขั้นตอนนี้ต้องให้ผู้ใช้อนุมัติเอง การ build, test และเปิดแอปจะไม่ยกระดับสิทธิ์หรือเตรียม host ให้อัตโนมัติ
-
-รายละเอียดเพิ่มอยู่ใน [`SECURITY.md`](SECURITY.md)
+รายละเอียดเพิ่มอยู่ใน [`docs/rewrite/SECURITY_MODEL.md`](docs/rewrite/SECURITY_MODEL.md) และนโยบายรายงานช่องโหว่อยู่ใน [`SECURITY.md`](SECURITY.md)
 
 ## Development
 
+Native workspace อยู่ที่ `native/` (Rust/Tokio) และ desktop shells อยู่ที่ `apps/desktop-windows-v5` (Tauri 2, MSVC) กับ `apps/desktop-linux-v5` (Tauri 2, GTK/WebKit):
+
 ```sh
-npm ci
-npm run dev
-npm run typecheck
-npm test
+cargo fmt --manifest-path native/Cargo.toml --all -- --check
+cargo clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+cargo test --manifest-path native/Cargo.toml --locked --workspace
 ```
+
+Workflow และข้อจำกัดของ dev loop อยู่ใน [`docs/rewrite/DEV_WORKFLOW.md`](docs/rewrite/DEV_WORKFLOW.md); v4.1.7 reference app (`src/`, `package.json`, `electron-builder.yml`) ยังคงอยู่ใน repo แต่ไม่ใช่ production Core ของ v5
 
 ## Build from source
 
-Packaging ควรรันบน OS เป้าหมายจริง โดย release workflow ของ repo จะแยก native runners ต่อ platform/architecture
+Packaging ควรรันบน OS เป้าหมายจริง — `.github/workflows/v5-release.yml` ใช้ hosted runners แยกต่อ platform:
 
 ```sh
-# Windows
-npm run dist:x64
-npm run dist:arm64
+# Windows x64 Core (MSVC, feature internal-core-entry)
+cargo build --release --locked --manifest-path native/Cargo.toml \
+  -p comgu-windows-core-entry --features internal-core-entry --bin comgu-v5-core
 
-# macOS (Apple silicon; Intel is not included in official release CI)
-npm run dist:mac:arm64
+# Windows x64 Desktop (Tauri 2, MSVC)
+cargo build --release --locked --manifest-path apps/desktop-windows-v5/Cargo.toml --bin comgu-v5-desktop
 
-# Linux
-npm run dist:linux:x64
-npm run dist:linux:arm64
+# Linux x64 Core
+cargo build --release --locked --manifest-path native/Cargo.toml \
+  -p comgu-linux-core-entry --bin comgu5-core
+
+# Linux x64 Desktop (Tauri 2, GTK/WebKit)
+cargo build --release --locked --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
 ```
 
-Outputs อยู่ใน `release/`
+MSI authoring อยู่ใน `native/packaging/windows-v5/` (WiX 3.14.1 `candle.exe`/`light.exe`) และ `.deb` recipe อยู่ใน `native/packaging/linux-v5/ubuntu24-amd64/` (`build-deb.sh` ใช้ `dpkg-deb`/`dpkg-shlibdeps`/`readelf` และ verified Noble sysroot) — ดูรายละเอียดใน [`native/packaging/windows-v5/README.md`](native/packaging/windows-v5/README.md) และ [`native/packaging/linux-v5/ubuntu24-amd64/README.md`](native/packaging/linux-v5/ubuntu24-amd64/README.md)
 
 ## Project status
 
-ComGu ยังเป็น beta สำหรับใช้งานในกลุ่ม ลิงก์ดาวน์โหลดข้างต้นชี้ไปยังรุ่นที่เผยแพร่ล่าสุด ซึ่งอาจต่างจากซอร์สในสาขานี้
+ComGu 5.0.0 เป็น release ปัจจุบันของ v5 (tag `comgu5-5.0.0`) — Windows x64 MSI และ Ubuntu 24.04 amd64 `.deb` ถูก build และ verify โดย `.github/workflows/v5-release.yml`; artifacts ยัง unsigned และไม่มี auto-update
+
+v5 เป็น clean install แยกจาก v4.1.7 (ไม่มี install-over / v4→v5 migration) และ macOS เป็น Core-only V1 (ไม่มี macOS installer) — รายละเอียดและรายการ NOT_RUN อยู่ใน [`docs/rewrite/RELEASE_NOTES_V5.md`](docs/rewrite/RELEASE_NOTES_V5.md) และ [`docs/rewrite/RELEASE_READINESS.md`](docs/rewrite/RELEASE_READINESS.md)
+
+การติดตั้ง/เปิดแอป/เชื่อมต่อ provider จริง (ChatGPT, Gemini, Tailscale, zrok2, OpenAI tunnel) และ Desktop automation ยังเป็น NOT_RUN ในรุ่นนี้; static MSI และ dormant connector state ไม่ได้แปลว่า MCP หรือ provider พร้อมใช้งานจริง
 
 ถ้า permission หรือ connector schema เปลี่ยน ให้ refresh/recreate custom app ใน ChatGPT และเริ่ม conversation ใหม่เพื่อให้ schema ที่เห็นตรงกับ runtime ปัจจุบัน
 

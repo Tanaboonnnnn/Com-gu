@@ -79,12 +79,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_yaml_and_triggers(self):
         self.assertEqual(self.doc["name"], "v5 release (draft)")
-        self.assertIn("v5 release draft", self.doc["run-name"])
+        self.assertIn("v5 release ·", self.doc["run-name"])
+        self.assertNotIn("draft", self.doc["run-name"])
         on = triggers(self.doc)
         self.assertIn("workflow_dispatch", on)
         inputs = on["workflow_dispatch"]["inputs"]
         self.assertEqual(set(inputs), {"release_tag", "create_draft_release", "deb_maintainer"})
-        self.assertEqual(inputs["release_tag"]["default"], "comgu5-5.0.0-draft")
+        self.assertEqual(inputs["release_tag"]["default"], "comgu5-5.0.0")
         self.assertFalse(inputs["release_tag"]["default"].startswith("v"))
         self.assertIs(inputs["create_draft_release"]["default"], True)
         self.assertEqual(
@@ -112,6 +113,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(job.get("permissions"), {"contents": "read"}, name)
 
     def test_windows_job_envelope(self):
+        self.assertEqual(self.windows["name"], "Windows x64 — ComGu 5 MSI")
         self.assertEqual(self.windows["runs-on"], "windows-2025")
         condition = self.windows["if"]
         for token in (
@@ -141,6 +143,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
 
     def test_linux_job_envelope_and_step_parity(self):
+        self.assertEqual(self.linux["name"], "Linux x64 — Ubuntu 24.04 amd64 .deb")
         self.assertEqual(self.linux["runs-on"], "ubuntu-24.04")
         condition = self.linux["if"]
         for token in (
@@ -387,6 +390,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("DRAFT_RELEASE_NOT_CREATED", scripts)
         self.assertIn("DRAFT_RELEASE_SKIPPED", scripts)
         self.assertIn("DRAFT_RELEASE_READY", scripts)
+        self.assertIn(
+            "title='ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'",
+            scripts,
+        )
+        self.assertNotIn("(draft —", scripts)
         self.assertNotIn('test -z "$(git status', scripts)
         self.assertIn("DRAFT_RELEASE_REFUSED::WORKTREE_DIRTY", scripts)
         self.assertIn("DRAFT_RELEASE_REFUSED::NOT_DRAFT", scripts)
@@ -445,23 +453,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     checked += 1
         self.assertGreaterEqual(checked, 8)
 
-    def test_release_notes_draft(self):
+    def test_release_notes_public(self):
         self.assertTrue(NOTES.is_file())
         raw = NOTES.read_bytes()
         self.assertNotIn(b"\r", raw)
         self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
         text = raw.decode("utf-8")
         for token in (
-            "DRAFT",
+            "# ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb",
             "ComGu5.msi",
             "comgu5_5.0.0_amd64.deb",
             "SHA256SUMS.txt",
             "NOT_RUN",
             "macOS",
-            "never publishes",
+            "unsigned",
             "v4.1.7",
+            "sudo apt install ./comgu5_5.0.0_amd64.deb",
         ):
             self.assertIn(token, text)
+        self.assertNotIn("draft", text.lower())
         self.assertTrue(BUNDLE.is_file())
 
 

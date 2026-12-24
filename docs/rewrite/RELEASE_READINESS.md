@@ -1,7 +1,17 @@
 # Release readiness
 
-There are no v5 Release Candidate artifacts or Stable release. Stable v4.1.7
-is unaffected. No v5 package is built, retained, published or distributed.
+ComGu 5.0.0 is publish-ready as a separate release with tag `comgu5-5.0.0`
+(Windows x64 per-user MSI and Ubuntu 24.04 amd64 `.deb`). The artifacts were
+built and verified by `.github/workflows/v5-release.yml` run
+[51581521023](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51581521023)
+at `98a7b9a4` and attached to the draft release `comgu5-5.0.0-draft`
+(`isDraft=true`): `ComGu5.msi` (4,845,568 B), `comgu5_5.0.0_amd64.deb`
+(3,833,234 B), `SHA256SUMS.txt`, `comgu5_5.0.0_amd64.receipt.json`,
+`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json` and
+`NOT_RUN-macos-arm64.txt`. Publishing the release and tag `comgu5-5.0.0` is a
+manual owner step; the workflow never publishes. macOS is Core-only V1 (no
+macOS artifact; `NOT_RUN-macos-arm64.txt`). The artifacts are unsigned and
+there is no auto-update. Stable v4.1.7 is unaffected.
 
 ## Independent release-candidate review, 2026-12-24
 
@@ -129,22 +139,24 @@ hosted-probe PASS.
 
 ## Packaging readiness (2026-12-24)
 
-No v5 package is built, retained, published or distributed. Stable v4.1.7 is
-unaffected.
+The v5 release build (run 51581521023 at `98a7b9a4`) produced and verified the
+Windows x64 MSI and Ubuntu 24.04 amd64 `.deb`; the artifacts are attached to
+the draft release `comgu5-5.0.0-draft` and are publish-ready under tag
+`comgu5-5.0.0`. Stable v4.1.7 is unaffected.
 
 | Area | Ready (source/static) | NOT_RUN |
 | --- | --- | --- |
-| Ubuntu 24.04 amd64 `.deb` recipe | `native/packaging/linux-v5/ubuntu24-amd64/{control.in,copyright,role_contract.json,build_deb.py,build-deb.sh,test_build_deb.py}`; fixed four-file layout; Depends derived from the statically qualified Desktop/Core roles (hosted run [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317), head `0dcb312`); v5-only `COMGU_V5_DATA_HOME` admission before Tauri WebKit context; no v4 paths or ownership. 21 source-level tests PASS on Windows; `bash -n` PASS; non-Linux invocation refuses with exit 77. | Actual `.deb` build and `dpkg-deb` readback on Linux, install on Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers, hosted CI run. |
-| SBOM generator | `scripts/rewrite/generate-sbom.mjs` emits deterministic CycloneDX-style JSON from `native/Cargo.lock`, the two v5 desktop lockfiles and packaging metadata, with no network; `--check` self-checks or compares with `--out`; `--deb-receipt` and `--msi-sha256`/`--msi-bytes` wiring. 10 test cases PASS (`scripts/rewrite/test_generate_sbom.mjs`); `--check` PASS (475 components / 476 dependencies). | Generated SBOM retention/publication; license audit of third-party crates. |
-| Windows x64 MSI | Final contents, source/tool checksums and SBOM wiring recorded in [WINDOWS_MSI_FINAL.md](WINDOWS_MSI_FINAL.md); nine prototype source pins and CI helper pins match (`refresh-source-pins.mjs --check`, 195 pins / 23 sites); 30 pure static-evidence cases PASS. | Current-head MSI build/readback, default ICE validation, ordinary-user install/uninstall, UAC outcome, first Setup, restart, Core/Home pairing, signing/servicing, Windows ARM64. Windows artifact retention, distribution and publication are on hold pending owner approval. |
+| Ubuntu 24.04 amd64 `.deb` recipe | `native/packaging/linux-v5/ubuntu24-amd64/{control.in,copyright,role_contract.json,build_deb.py,build-deb.sh,test_build_deb.py}`; fixed four-file layout; Depends derived from the statically qualified Desktop/Core roles (hosted run [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317), head `0dcb312`); v5-only `COMGU_V5_DATA_HOME` admission before Tauri WebKit context; no v4 paths or ownership. 21 source-level tests PASS on Windows; `bash -n` PASS; non-Linux invocation refuses with exit 77. Built and read back by run 51581521023 (`comgu5_5.0.0_amd64.deb`, 3,833,234 B) with its receipt and SBOM. | Install on Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers, Linux ARM64. |
+| SBOM generator | `scripts/rewrite/generate-sbom.mjs` emits deterministic CycloneDX-style JSON from `native/Cargo.lock`, the two v5 desktop lockfiles and packaging metadata, with no network; `--check` self-checks or compares with `--out`; `--deb-receipt` and `--msi-sha256`/`--msi-bytes` wiring. 10 test cases PASS (`scripts/rewrite/test_generate_sbom.mjs`); `--check` PASS (475 components / 476 dependencies). Generated `comgu5-windows-x64.cdx.json` and `comgu5-linux-x64.cdx.json` in run 51581521023. | License audit of third-party crates. |
+| Windows x64 MSI | Final contents, source/tool checksums and SBOM wiring recorded in [WINDOWS_MSI_FINAL.md](WINDOWS_MSI_FINAL.md); nine prototype source pins and CI helper pins match (`refresh-source-pins.mjs --check`, 195 pins / 23 sites); 30 pure static-evidence cases PASS. Built and statically read back by run 51581521023 (`ComGu5.msi`, 4,845,568 B) with its SBOM. | Default ICE validation, ordinary-user install/uninstall, UAC outcome, first Setup, restart, Core/Home pairing, signing/servicing, Windows ARM64. |
 
-## v5 release pipeline (draft only, 2026-12-24)
+## v5 release pipeline (publish-ready, 2026-12-24)
 
 `.github/workflows/v5-release.yml` is the manual (`workflow_dispatch` on
-`rewrite/v5-native`) draft release pipeline. It builds on hosted runners and
-attaches artifacts to a **draft** GitHub release; it never publishes, never
-pushes a tag and never touches the stable branch. Publishing stays a manual
-owner-approved step. The release notes draft is
+`rewrite/v5-native`) release pipeline. It builds on hosted runners and
+attaches artifacts to a GitHub release; it never publishes, never pushes a
+tag and never touches the stable branch. Publishing the release and tag
+`comgu5-5.0.0` stays a manual owner step. The release notes are
 [RELEASE_NOTES_V5.md](RELEASE_NOTES_V5.md).
 
 | Job | Runner | Output |
@@ -152,21 +164,23 @@ owner-approved step. The release notes draft is
 | `v5-windows-core-link-only` | `windows-2025` | Reuses the reviewed same-job product MSI prototype (`product-msi:<sha>`) to build `comgu-v5-core.exe` + `comgu-v5-desktop.exe`, author `ComGu5.msi` with WiX 3.14.1 and statically read it back; the workflow re-hashes the MSI, writes `ComGu5.msi.sha256`, generates the SBOM with `--msi-sha256`/`--msi-bytes` and uploads `comgu5-windows-x64-msi`. |
 | `linux-x64` | `ubuntu-24.04` | Reuses the reviewed private Noble closure and role steps from `ci.yml` to build `comgu5-core` + `comgu5-desktop`, then runs `native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` with `--sbom` and uploads `comgu5_5.0.0_amd64.deb`, its receipt, SBOM and checksums (`comgu5-linux-x64-deb`). |
 | `macos-arm64-not-run` | `macos-15` | Records NOT_RUN only (macOS is Core-only V1; no packaging exists; no macOS artifact). |
-| `draft-release` | `ubuntu-24.04` | `scripts/rewrite/v5-release-bundle.mjs` verifies the downloaded artifacts, writes `SHA256SUMS.txt` and the release body, uploads `comgu5-release-bundle`, then creates or updates the **draft** release with `gh release create --draft` (re-checked with `isDraft`). The default tag `comgu5-5.0.0-draft` does not start with `v` so publishing it later cannot trigger the v4 `publish.yml` `v*` tag workflow. |
+| `draft-release` | `ubuntu-24.04` | `scripts/rewrite/v5-release-bundle.mjs` verifies the downloaded artifacts, writes `SHA256SUMS.txt` and the release body, uploads `comgu5-release-bundle`, then creates or updates the unpublished release with `gh release create --draft` (re-checked with `isDraft`). The default tag `comgu5-5.0.0` does not start with `v` so publishing it cannot trigger the v4 `publish.yml` `v*` tag workflow; the release title is `ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb`. |
 
 The workflow file is not on the default branch, so a `push` filtered to
 `.github/workflows/v5-release.yml` registers it for `workflow_dispatch` with a
-no-op job; the build jobs run only on `workflow_dispatch`. **NOT_RUN:** the
-first hosted run of `v5-release.yml` (Captain dispatches), the draft release
-creation, and every install/launch/pairing check listed in the release notes.
-Local verification: `python scripts/rewrite/test_v5_release_workflow.py` (16
-cases: YAML parse, step parity with `ci.yml`, pins, `bash -n`, generated-path
-worktree filter, stock-tool diagnostics, no-publish boundary) and
-`node scripts/rewrite/test_v5_release_bundle.mjs` (18 cases).
+no-op job; the build jobs run only on `workflow_dispatch`. Hosted run
+[51581521023](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51581521023)
+at `98a7b9a4` completed and attached the seven assets to the draft release
+`comgu5-5.0.0-draft` (`isDraft=true`). **NOT_RUN:** publishing the release and
+tag `comgu5-5.0.0` (manual owner step), and every install/launch/pairing check
+listed in the release notes. Local verification: `python
+scripts/rewrite/test_v5_release_workflow.py` (16 cases: YAML parse, step parity
+with `ci.yml`, pins, `bash -n`, generated-path worktree filter, stock-tool
+diagnostics, no-publish boundary) and `node
+scripts/rewrite/test_v5_release_bundle.mjs` (18 cases).
 
 Static MSI and dormant connector state never establish live MCP or provider
-readiness. No release gate or publication policy is changed by these source
-records.
+readiness.
 
 The qualified role Depends recorded in
 `native/packaging/linux-v5/ubuntu24-amd64/control.in` are:
