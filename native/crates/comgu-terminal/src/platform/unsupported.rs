@@ -33,4 +33,6 @@ impl PlatformSession {
     pub(crate) fn reap(&self) {}
 
     pub(crate) fn close(&self) {}
+
+    pub(crate) fn stop_reader(&self) {}
 }

@@ -337,6 +337,10 @@ impl PlatformSession {
 
     pub(crate) fn reap(&self) {}
 
+    pub(crate) fn stop_reader(&self) {
+        self.close_pseudo_console();
+    }
+
     pub(crate) fn close(&self) {
         self.close_input();
         let confinement = self

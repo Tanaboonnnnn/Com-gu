@@ -4,21 +4,27 @@ use crate::command::TerminalSize;
 use crate::platform::SpawnRequest;
 use crate::session::{ExitStatus, TerminalError};
 use comgu_confinement::PreparedConfinement;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::pipe::pipe;
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, WaitOptions, ioctl_tiocsctty, kill_process_group, setsid,
     waitid, waitpid,
 };
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
+use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_DRAIN_AFTER_EXIT: usize = 64 * 1024;
 
 pub(crate) struct PlatformSession {
     pid: Pid,
@@ -26,6 +32,9 @@ pub(crate) struct PlatformSession {
     writer: Mutex<Option<File>>,
     resize: File,
     reaped: AtomicBool,
+    child_exited: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    wake_write: OwnedFd,
 }
 
 impl PlatformSession {
@@ -94,15 +103,31 @@ impl PlatformSession {
         }
 
         let child = command.spawn().map_err(|_| TerminalError::SpawnFailed)?;
-        drop(slave);
         let pid = Pid::from_raw(child.id() as i32).ok_or(TerminalError::SpawnFailed)?;
         drop(child);
+
+        let (wake_read, wake_write) = pipe().map_err(|_| TerminalError::Unavailable)?;
+        fcntl_setfd(&wake_read, FdFlags::CLOEXEC).map_err(|_| TerminalError::Unavailable)?;
+        fcntl_setfd(&wake_write, FdFlags::CLOEXEC).map_err(|_| TerminalError::Unavailable)?;
 
         let reader_file = File::from(master.try_clone().map_err(|_| TerminalError::Unavailable)?);
         let writer_file = File::from(master);
         let resize_file = writer_file
             .try_clone()
             .map_err(|_| TerminalError::Unavailable)?;
+        let child_exited = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader = PtyReader {
+            master: reader_file,
+            wake_read,
+            slave: Arc::new(Mutex::new(Some(slave))),
+            child_exited: Arc::clone(&child_exited),
+            stop: Arc::clone(&stop),
+            pending: VecDeque::new(),
+            slave_closed: false,
+            wake_closed: false,
+            eof: false,
+        };
         Ok((
             Self {
                 pid,
@@ -110,8 +135,11 @@ impl PlatformSession {
                 writer: Mutex::new(Some(writer_file)),
                 resize: resize_file,
                 reaped: AtomicBool::new(false),
+                child_exited,
+                stop,
+                wake_write,
             },
-            Box::new(reader_file),
+            Box::new(reader),
         ))
     }
 
@@ -146,25 +174,28 @@ impl PlatformSession {
     }
 
     pub(crate) fn wait_for_exit(&self) -> ExitStatus {
-        loop {
+        let status = loop {
             match waitid(
                 WaitId::Pid(self.pid),
                 WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
             ) {
                 Ok(Some(status)) => {
                     if let Some(code) = status.exit_status() {
-                        return ExitStatus::Exited(code);
+                        break ExitStatus::Exited(code);
                     }
                     if let Some(signal) = status.terminating_signal() {
-                        return ExitStatus::Signaled(signal);
+                        break ExitStatus::Signaled(signal);
                     }
-                    return ExitStatus::Unknown;
+                    break ExitStatus::Unknown;
                 }
                 Ok(None) => continue,
                 Err(Errno::INTR) => continue,
-                Err(_) => return ExitStatus::Unknown,
+                Err(_) => break ExitStatus::Unknown,
             }
-        }
+        };
+        self.child_exited.store(true, Ordering::Release);
+        let _ = rustix::io::write(&self.wake_write, b"x");
+        status
     }
 
     pub(crate) fn reap(&self) {
@@ -175,6 +206,163 @@ impl PlatformSession {
 
     pub(crate) fn close(&self) {
         self.close_input();
+    }
+
+    pub(crate) fn stop_reader(&self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = rustix::io::write(&self.wake_write, b"x");
+    }
+}
+
+/// Reads the PTY master while the parent keeps its slave descriptor open.
+///
+/// On XNU, closing the last slave descriptor flushes the PTY output queue, so
+/// a fast-exiting child's output can be discarded before the reader observes
+/// it. The parent therefore retains its slave descriptor until the child has
+/// exited and all currently buffered output has been drained into `pending`.
+struct PtyReader {
+    master: File,
+    wake_read: OwnedFd,
+    slave: Arc<Mutex<Option<OwnedFd>>>,
+    child_exited: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    pending: VecDeque<u8>,
+    slave_closed: bool,
+    wake_closed: bool,
+    eof: bool,
+}
+
+impl PtyReader {
+    fn close_slave(&mut self) {
+        if !self.slave_closed {
+            self.slave_closed = true;
+            let _ = self
+                .slave
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+        }
+    }
+
+    fn drain_after_exit(&mut self) -> io::Result<()> {
+        let mut buffer = [0u8; 4096];
+        let mut drained = 0usize;
+        while drained < MAX_DRAIN_AFTER_EXIT {
+            let mut fds = [PollFd::from_borrowed_fd(self.master.as_fd(), PollFlags::IN)];
+            let ready = match poll(&mut fds, Some(&Timespec::default())) {
+                Ok(ready) => ready,
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(errno_to_io(error)),
+            };
+            if ready == 0 {
+                break;
+            }
+            let revents = fds[0].revents();
+            if !revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
+                break;
+            }
+            match self.master.read(&mut buffer) {
+                Ok(0) => {
+                    self.eof = true;
+                    break;
+                }
+                Ok(count) => {
+                    self.pending.extend(buffer[..count].iter().copied());
+                    drained += count;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
+                    self.eof = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Read for PtyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if !self.pending.is_empty() {
+                let count = buf.len().min(self.pending.len());
+                for slot in &mut buf[..count] {
+                    *slot = self.pending.pop_front().expect("pending length checked");
+                }
+                return Ok(count);
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            if self.stop.load(Ordering::Acquire) {
+                self.close_slave();
+                self.eof = true;
+                return Ok(0);
+            }
+            if self.child_exited.load(Ordering::Acquire) && !self.slave_closed {
+                let drained = self.drain_after_exit();
+                self.close_slave();
+                drained?;
+                continue;
+            }
+            let mut fds = [
+                PollFd::from_borrowed_fd(self.master.as_fd(), PollFlags::IN),
+                PollFd::from_borrowed_fd(self.wake_read.as_fd(), PollFlags::IN),
+            ];
+            let count = if self.wake_closed { 1 } else { 2 };
+            let ready = match poll(&mut fds[..count], None) {
+                Ok(ready) => ready,
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(errno_to_io(error)),
+            };
+            if ready == 0 {
+                continue;
+            }
+            if count == 2 {
+                let wake = fds[1].revents();
+                if wake.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
+                    let mut scratch = [0u8; 64];
+                    match rustix::io::read(&self.wake_read, &mut scratch) {
+                        Ok(0) => {
+                            self.wake_closed = true;
+                            if !self.child_exited.load(Ordering::Acquire) {
+                                self.stop.store(true, Ordering::Release);
+                            }
+                        }
+                        Ok(_) | Err(Errno::INTR) => {}
+                        Err(_) => {
+                            self.wake_closed = true;
+                            if !self.child_exited.load(Ordering::Acquire) {
+                                self.stop.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            let master = fds[0].revents();
+            if master.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
+                match self.master.read(buf) {
+                    Ok(0) => {
+                        self.eof = true;
+                        return Ok(0);
+                    }
+                    Ok(count) => return Ok(count),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
+                        self.eof = true;
+                        return Ok(0);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
     }
 }
 
@@ -188,5 +376,41 @@ fn winsize(size: TerminalSize) -> Winsize {
         ws_col: size.cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn fast_exiting_child_output_survives_until_reader_drains() {
+        let request = SpawnRequest {
+            program: PathBuf::from("/bin/echo"),
+            args: vec![OsString::from("hello world")],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            size: TerminalSize::default(),
+            confinement: None,
+        };
+        let (platform, mut reader) = PlatformSession::spawn(request).expect("spawn");
+        assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => output.extend_from_slice(&buffer[..count]),
+                Err(error) => panic!("read failed: {error}"),
+            }
+        }
+        platform.reap();
+        assert!(
+            String::from_utf8_lossy(&output).contains("hello world"),
+            "output lost: {:?}",
+            String::from_utf8_lossy(&output)
+        );
     }
 }

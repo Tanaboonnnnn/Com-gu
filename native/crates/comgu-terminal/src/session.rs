@@ -381,6 +381,7 @@ impl<'lease> TerminalEngine<'lease> {
             Ok(handle) => handle,
             Err(_) => {
                 platform.close();
+                platform.stop_reader();
                 let _ = reader_handle.join();
                 return Err(TerminalError::Unavailable);
             }

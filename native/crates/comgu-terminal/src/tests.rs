@@ -211,6 +211,35 @@ fn create_session_runs_command_and_reports_exit_code() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn fast_exiting_commands_keep_output() {
+    let dir = scratch_dir("fast-exit");
+    let engine = make_engine(Limits::default());
+    let owner = engine.register_owner("conversation:fast-exit").unwrap();
+    for iteration in 0..32 {
+        let spec = CommandSpec::new(
+            PathBuf::from("/bin/echo"),
+            vec![OsString::from("hello world")],
+            scope(&dir),
+        )
+        .expect("command spec");
+        let id = engine.create_session(owner, spec).unwrap();
+        assert_eq!(
+            engine.wait_exit(owner, id, EXIT_WAIT).unwrap(),
+            Some(ExitStatus::Exited(0))
+        );
+        let mut cursor = OutputCursor::start();
+        let output = read_until_closed(&engine, owner, id, &mut cursor);
+        assert!(
+            contains(&output, "hello world"),
+            "iteration {iteration}: output lost: {:?}",
+            String::from_utf8_lossy(&output)
+        );
+        engine.close_session(owner, id).unwrap();
+    }
+}
+
 #[test]
 fn streams_output_and_accepts_input() {
     let dir = scratch_dir("echo");
