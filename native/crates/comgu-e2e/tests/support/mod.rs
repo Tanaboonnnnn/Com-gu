@@ -42,7 +42,16 @@ pub fn now_ms() -> u64 {
 fn test_tmp_base() -> PathBuf {
     match std::env::var_os("COMGU_TEST_TMP") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => std::env::temp_dir(),
+        _ => {
+            #[cfg(target_os = "macos")]
+            {
+                PathBuf::from("/tmp")
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                std::env::temp_dir()
+            }
+        }
     }
 }
 
@@ -62,7 +71,15 @@ impl Scratch {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&path).unwrap();
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        builder.create(&path).unwrap();
         Self { path }
     }
 
