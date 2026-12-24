@@ -292,7 +292,7 @@ and input primitives, and `applied` semantics (validation and dispatch
 refusals are always `applied:false`; only an OS primitive can report
 `applied:true` when a side effect may have happened). `Runtime` delegates
 `execute` to `Ops::execute`; `Ops::execute_action` is the parsed-action entry
-point used by tests.
+point for callers that already hold an `Action`.
 
 Backend signature notes:
 
