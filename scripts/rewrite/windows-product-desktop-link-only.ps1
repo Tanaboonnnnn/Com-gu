@@ -302,18 +302,19 @@ $inputFiles = [ordered]@{
     'apps/desktop-windows-v5/build.rs' = @(1412, 'bbfe98b7079afa784e19ed217a5952fdab9046a4eafbf0753b4c92a99cb637d7')
     'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '7dea5fe4d65252ee416dc9b6fa35c0f78463247fb3cbcda83083c6a538687ffe')
     'apps/desktop-windows-v5/tauri.conf.json' = @(785, 'dd158ca311d1112341b25b1eabbd4e9ebdfa0d779d9be4947f50e9f02b75e680')
-    'apps/desktop-windows-v5/src/main.rs' = @(3064, 'f81e75c045d2ab0a77c39ca4b66ba787361a4482a97ab1f745fe3f61b94fa12b')
-    'apps/desktop-windows-v5/assets/index.html' = @(13772, '5e59e8e86530b53b942c36adf08ba0d485ebf91117b20140e384245b54736ddf')
+    'apps/desktop-windows-v5/src/main.rs' = @(3180, '06327724375a860abbd72186ba20de41b4d98a58f5a1b8dcc38732b031bf0b34')
+    'apps/desktop-windows-v5/assets/index.html' = @(13845, '1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08')
     'apps/desktop-windows-home/src/origin.rs' = @(4495, '0873c3c6d804b53beb7db4bbca7e50d841622a58d535f81864b974d9ec308ff4')
     'apps/desktop-windows-home/src/windows_cache.rs' = @(14324, '99e57150f2bb09186b9318fc6910cebbb4bcfe82d337bf6ef389ad028f7c6ed4')
     'apps/desktop-windows-home/assets/styles.css' = @(33635, '4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d')
     'apps/desktop-windows-home/icons/icon.ico.b64' = @(1537, '981224db332430a4cd19a243b8f9709c313342abb883c3b2ae36a00bac1ac6bd')
     'artwork/comgu-logo.jpg' = @(4666, 'f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5')
     'apps/desktop-windows-v5/src/home_bootstrap.rs' = @(13748, '48ce70f56581b16a2e200fcf9766d5a7a0a30c68f56e49136413797615b0c828')
-    'apps/desktop-windows-v5/src/activity.rs' = @(14938, 'e15ff484fd651e8eadc71b8f624aadf9203699af4604459ee3cae7059df41375')
-    'apps/desktop-windows-v5/assets/activity.js' = @(16806, '25c12228f1e583e00ba0072e568d48f8b0fdbc225a61d05956e3cfba1b5662a6')
-    'apps/desktop-windows-v5/assets/activity.css' = @(7705, '2fa6b053a09d1b2caac9a3067dbc0f383c91f73e01936f71869d7d98f3692328')
+    'apps/desktop-windows-v5/src/activity.rs' = @(22705, '9598b3d312e51469e54ae3b1a2b2638b9976a96295c773f14aa26236c1b678b2')
+    'apps/desktop-windows-v5/assets/activity.js' = @(28165, 'dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e')
+    'apps/desktop-windows-v5/assets/activity.css' = @(9031, 'c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578')
     'native/crates/comgu-local-control/src/activity.rs' = @(11627, 'baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8')
+    'native/crates/comgu-local-control/src/state.rs' = @(21451, '117ec501696f22c8dff8310c8da210db9e630525b798d423cb334e09cd4128bf')
     'native/crates/comgu-local-control/src/windows_client.rs' = @(7431, '06db0c9db9bf847057eb70db7a5f65a3c055ca3048ef17e32a564d0130c6ad90')
     'native/crates/comgu-local-control/src/status_client/reply.rs' = @(7966, '059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373')
     'native/crates/comgu-windows-owner-fs/Cargo.toml' = @(806, '18d56563c35a885a86cf3420131f33e091ea0cf236bfdd980a86dc790e77a08e')
@@ -336,7 +337,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp/dormant_birth.rs' = @(21917, 'a0e0f841ba6eca8e3dee4a4fdaf65218c7930b52aec5020229fb0af25c86b6e5')
     'native/crates/comgu-windows-owner-fs/src/windows/workspace_preview.rs' = @(20916, '23d272fdb328a69f5528c9b3d10defe2f109f335e112b513095e3c069fa567d3')
 }
-if ($inputFiles.Count -ne 38) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 39) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'
