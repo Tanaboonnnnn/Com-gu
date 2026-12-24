@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '2003d5c649867164bfd1bfe6a2d8237b0ba6cd771624a14a1e42a1d400f3708a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '1b44bf0286b245c19aeb582dbf5e8e58acf6f43b4fa8171713ebebb96e4b683e') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -508,8 +508,8 @@ jobs:
           2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
           51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
-          fcb7c8ead86064afd7f38e5ccffb658cb55d00a3a3972f3e280582c834b09b3b  scripts/rewrite/linux-roles/qualify.py
-          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
+          d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
           CLOSURE_REVIEWED_SOURCE
           /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
@@ -549,24 +549,27 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
           51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
-          fcb7c8ead86064afd7f38e5ccffb658cb55d00a3a3972f3e280582c834b09b3b  scripts/rewrite/linux-roles/qualify.py
-          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
-          7175934068ae9c4b84e005fc713c0695f6a73b51351c242439cdbc8d634e8570  apps/desktop-linux-v5/Cargo.toml
-          4507a241996f9a48e03622cb18210178c9e0de47381e9a383a098f56d7eba38a  apps/desktop-linux-v5/Cargo.lock
+          fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
+          d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
+          f700d2cc97d5bcae074eff5738a390406838f3e0e5c41adce93df40c4788eaea  apps/desktop-linux-v5/Cargo.toml
+          1c25c178eeaa439e3e59319a2fad075e7d323da994705dab4a67c182e75c008a  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
-          10091652ae6e4dae1a38269476e96b76e3238196b6e50c05c6268be0b7f95146  apps/desktop-linux-v5/src/main.rs
+          863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
-          6fbeb184457704a1739164c1f7c81f7bf195a398782bacf8ea902bb2b45cc3f5  apps/desktop-linux-v5/src/core_host.rs
+          8be443d6d878e66236f61147a28fc6ad30bbdc1d31cad8161ede42f3453d75a2  apps/desktop-linux-v5/src/core_host.rs
+          b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
           1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
           dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
           c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
-          d7a4c8cfc147a9c81cc4252c6dfdb6916dc274ecd0e22ad35fc4c21f6ac05a5a  apps/desktop-linux-v5/tests/test_source.py
+          dfe2967487612ad1619c9900bf57cf9f53506c38b1e0d5bd764fe26de269e510  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
-          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
-          490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
-          15bfd4c327d110a6f542dd8cbcbfdeb95135934a3d940fa3a08ceffdeaddd93c  native/Cargo.lock
+          c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596  native/crates/comgu-linux-location/src/lib.rs
+          ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
+          51a62e866e25bd724af96de5572db01cca3002b3cbfd08cc34a87df3f8a69fe9  native/crates/comgu-updater/src/lib.rs
+          da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
+          a8b186acb2b2a2e54d1a40ad46675072f706c27847112cfa1777712a242f7210  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
@@ -620,10 +623,13 @@ jobs:
             --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
           "${desktopenv[@]}" "$rustbin/cargo" test --release --locked --offline \
             --manifest-path apps/desktop-linux-v5/Cargo.toml
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
           /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
             --desktop "$scratch/target/release/comgu5-desktop" \
+            --cua-driver "$scratch/target/release/comgu-cua-driver" \
             --sysroot "$sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
             --scratch "$RUNNER_TEMP/comgu-linux-roles-qualify"
@@ -659,6 +665,7 @@ jobs:
           done
           if ! bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
             --desktop "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop" \
+            --cua-driver "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-cua-driver" \
             --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
             --out "$out/comgu5_5.0.0_amd64.deb" \
@@ -675,6 +682,9 @@ jobs:
           assert receipt["format"] == "comgu5-deb-build-receipt-v1"
           assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.0"
           assert receipt["architecture"] == "amd64"
+          assert "desktop" in receipt["roles"] and "cua-driver" in receipt["roles"]
+          paths = [entry["path"] for entry in receipt["files"]]
+          assert "/usr/bin/comgu5-desktop" in paths and "/usr/bin/comgu-cua-driver" in paths
           assert receipt["deb"]["bytes"] == len(data)
           assert receipt["deb"]["sha256"] == hashlib.sha256(data).hexdigest()
           print("DEB_RECEIPT_MATCH bytes=%d sha256=%s" % (len(data), receipt["deb"]["sha256"]))

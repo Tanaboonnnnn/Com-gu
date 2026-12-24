@@ -6,6 +6,7 @@ rust-version = "1.92"
 publish = false
 
 [dependencies]
+comgu-updater = { path = "../../native/crates/comgu-updater" }
 # The reviewed full lock retains conditional X11 metadata; it is not built on Windows.
 tauri = { version = "=2.13.1", default-features = false, features = ["wry", "custom-protocol", "x11"] }
 serde = { version = "=1.0.228", features = ["derive"] }

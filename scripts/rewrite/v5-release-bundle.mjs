@@ -169,12 +169,12 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
   const text = bytes.toString('utf8').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const pass = lines.filter((line) =>
-    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
+    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
       line,
     ),
   );
   if (pass.length !== 1) refuse('prototype log: expected exactly one PRODUCT_MSI_STATIC_PASS line');
-  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
+  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
   if (pass[0] !== expected) refuse('prototype log: readback identity differs from the MSI');
   const bindings = lines.filter((line) =>
     /^Product role binding desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=[a-f0-9]{64}$/.test(
@@ -182,6 +182,12 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
     ),
   );
   if (bindings.length !== 1) refuse('prototype log: expected exactly one desktop role binding line');
+  const cuaBindings = lines.filter((line) =>
+    /^Product role binding cua_driver_bytes=[1-9][0-9]{2,8} cua_driver_sha256=[a-f0-9]{64}$/.test(
+      line,
+    ),
+  );
+  if (cuaBindings.length !== 1) refuse('prototype log: expected exactly one cua_driver role binding line');
 }
 
 function renderBody(notesText, record) {
@@ -265,6 +271,19 @@ export function assembleBundle(options) {
     receipt?.deb?.bytes !== deb.length
   ) {
     refuse('deb receipt does not match the .deb');
+  }
+  const receiptPaths = new Set(
+    Array.isArray(receipt?.files) ? receipt.files.map((entry) => entry?.path) : [],
+  );
+  if (
+    !receipt?.roles ||
+    typeof receipt.roles !== 'object' ||
+    !Object.hasOwn(receipt.roles, 'desktop') ||
+    !Object.hasOwn(receipt.roles, 'cua-driver') ||
+    !receiptPaths.has('/usr/bin/comgu5-desktop') ||
+    !receiptPaths.has('/usr/bin/comgu-cua-driver')
+  ) {
+    refuse('deb receipt does not list the desktop and cua-driver roles');
   }
   verifySbom(readRegular(linux, 'comgu5-linux-x64.cdx.json', MAX_TEXT), 'linux SBOM', {
     'comgu:linux:deb:sha256': debSha256,

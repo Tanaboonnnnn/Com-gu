@@ -99,11 +99,11 @@ public static class ComGuProductMsiPrototypeTools
     }
 
     // The trusted co-builder verifies full exact paths, stable reads and source hashes before these calls.
-    public static string LinkRole(string pwsh, string work, string helper, string nonce, string role)
+    public static string[] LinkRole(string pwsh, string work, string helper, string nonce, string role)
     {
         if (role != "desktop")
             throw new InvalidDataException("Unexpected product role.");
-        const string label = "PRODUCT_DESKTOP_ROLE";
+        string[] labels = { "PRODUCT_DESKTOP_ROLE", "PRODUCT_CUA_DRIVER_ROLE" };
         const string leaf = "windows-product-desktop-link-only.ps1";
         if (!string.Equals(Path.GetFileName(helper), leaf, StringComparison.Ordinal) ||
             !Regex.IsMatch(nonce, @"\A[a-f0-9]{32}\z", RegexOptions.CultureInvariant))
@@ -113,12 +113,21 @@ public static class ComGuProductMsiPrototypeTools
         }, null, null, 1048576, 1048576, true, TimeSpan.FromMinutes(18))
             .GetAwaiter().GetResult();
         string[] rows = output.Split('\n').Select(row => row.TrimEnd('\r'))
-            .Where(row => row.StartsWith(label + "|", StringComparison.Ordinal)).ToArray();
-        if (rows.Length != 1 ||
-            !Regex.IsMatch(rows[0], @"\A" + label + @"\|[1-9][0-9]{2,8}\|[a-f0-9]{64}\z",
-                RegexOptions.CultureInvariant))
+            .Where(row => labels.Any(label => row.StartsWith(label + "|", StringComparison.Ordinal))).ToArray();
+        if (rows.Length != labels.Length)
             throw new InvalidDataException("The linked role lacks the exact static observation.");
-        return rows[0];
+        var result = new string[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            string label = labels[i];
+            string[] matches = rows.Where(row => row.StartsWith(label + "|", StringComparison.Ordinal)).ToArray();
+            if (matches.Length != 1 ||
+                !Regex.IsMatch(matches[0], @"\A" + label + @"\|[1-9][0-9]{2,8}\|[a-f0-9]{64}\z",
+                    RegexOptions.CultureInvariant))
+                throw new InvalidDataException("The linked role lacks the exact static observation.");
+            result[i] = matches[0];
+        }
+        return result;
     }
 
     public static void Compile(string candle, string work, string wixTemp, string code)
@@ -148,7 +157,7 @@ public static class ComGuProductMsiPrototypeTools
             throw new InvalidDataException("A fixed internal projection module is required.");
         string output = Run(node, work, new[] { script }, input, null, 4096, 4096, true, TimeSpan.FromSeconds(30))
             .GetAwaiter().GetResult();
-        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
+        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
         if (!Regex.IsMatch(output, result, RegexOptions.CultureInvariant))
             throw new InvalidDataException("The fixed product projection refused the observation.");
         return output.TrimEnd('\r', '\n');

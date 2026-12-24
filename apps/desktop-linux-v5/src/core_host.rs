@@ -2,19 +2,22 @@
 //!
 //! Runs the same lifecycle as the `comgu5-core` entry on a background thread:
 //! admit the explicit v5-only profile, acquire the single-instance profile
-//! lease, require the existing `native-state-v5` directory, load the bounded
-//! settings, start the in-process Core runtime, bind the private mode-0600
+//! lease, load the bounded settings, admit existing `native-state-v5` state or
+//! bootstrap fresh state for a new user, start the in-process Core runtime,
+//! bind the private mode-0600
 //! control socket and serve the authenticated local-control loop until an
 //! authenticated `shutdown` stops it. The Tauri commands keep talking to the
 //! same socket and wire contract.
 
 use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings};
-use comgu_linux_location::{admit_profile, effective_uid};
+use comgu_linux_location::{admit_profile, create_fresh_profile_state, effective_uid};
 use comgu_profile::ProfileLease;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -25,6 +28,7 @@ const UNSERVED_WAIT: Duration = Duration::from_millis(500);
 
 pub(crate) struct CoreHost {
     profile: PathBuf,
+    acquired: Arc<AtomicBool>,
     finished: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
@@ -32,24 +36,30 @@ pub(crate) struct CoreHost {
 impl CoreHost {
     pub(crate) fn spawn(profile: PathBuf) -> Self {
         let (sender, finished) = mpsc::channel();
+        let acquired = Arc::new(AtomicBool::new(false));
         let thread_profile = profile.clone();
+        let thread_acquired = Arc::clone(&acquired);
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let _ = run_profile(&thread_profile);
+                let _ = run_profile(&thread_profile, &thread_acquired);
                 let _ = sender.send(());
             });
         Self {
             profile,
+            acquired,
             finished,
             thread: thread.ok(),
         }
     }
 
     /// Ask the in-process Core to stop over the authenticated local-control
-    /// socket and wait a bounded time for its reverse-order shutdown.
+    /// socket and wait a bounded time for its reverse-order shutdown. Only a
+    /// host that acquired the profile lease sends the authenticated stop, so a
+    /// host that failed to start never stops an externally owned Core.
     pub(crate) fn shutdown(mut self) {
-        let requested = crate::activity::stop(&self.profile).is_ok();
+        let requested =
+            self.acquired.load(Ordering::Acquire) && crate::activity::stop(&self.profile).is_ok();
         let wait = if requested {
             SHUTDOWN_WAIT
         } else {
@@ -63,18 +73,19 @@ impl CoreHost {
     }
 }
 
-fn run_profile(profile: &Path) -> Result<(), ()> {
+fn run_profile(profile: &Path, acquired: &AtomicBool) -> Result<(), ()> {
     let admitted = admit_profile(profile).map_err(|_| ())?;
     let lease = ProfileLease::try_acquire(admitted.path()).map_err(|_| ())?;
-    if !existing_state_admitted(&lease) {
-        return Err(());
-    }
+    acquired.store(true, Ordering::Release);
     let settings = Settings::load(admitted.path()).map_err(|_| ())?;
-    let runtime = CoreRuntime::start(
-        CoreRuntimeConfig::new(admitted.path()).with_settings(settings),
-        lease,
-    )
-    .map_err(|_| ())?;
+    state_admitted(&lease, admitted.path())?;
+    let mut config = CoreRuntimeConfig::new(admitted.path())
+        .with_settings(settings)
+        .with_capabilities(comgu_core_runtime::desktop_capabilities());
+    if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+        config = config.with_desktop_backend(backend);
+    }
+    let runtime = CoreRuntime::start(config, lease).map_err(|_| ())?;
     let Ok(listener) = bind_private_socket(admitted.path()) else {
         let _ = runtime.shutdown();
         return Err(());
@@ -90,8 +101,18 @@ fn run_profile(profile: &Path) -> Result<(), ()> {
     }
 }
 
-fn existing_state_admitted(lease: &ProfileLease) -> bool {
-    matches!(lease.open_existing_native_state(), Ok(Some(_)))
+fn state_admitted(lease: &ProfileLease, profile: &Path) -> Result<(), ()> {
+    match lease.open_existing_native_state() {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => {
+            create_fresh_profile_state(profile).map_err(|_| ())?;
+            match lease.open_existing_native_state() {
+                Ok(Some(_)) => Ok(()),
+                _ => Err(()),
+            }
+        }
+        Err(_) => Err(()),
+    }
 }
 
 fn bind_private_socket(profile: &Path) -> Result<UnixListener, ()> {
@@ -231,14 +252,87 @@ mod tests {
     }
 
     #[test]
-    fn missing_existing_state_refuses_without_creating_it() {
+    fn missing_state_bootstraps_fresh_profile_state_and_serves() {
         let scratch = Scratch::new();
-        assert!(run_profile(&scratch.0).is_err());
+        let profile = scratch.0.clone();
+        let host = CoreHost::spawn(profile);
+        wait_for_socket(&scratch.0);
+        let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
+        let shutdown = format!(
+            "{{\"token\":\"{}\",\"method\":\"shutdown\"}}\n",
+            token.trim()
+        );
+        assert_eq!(
+            decode_status_reply(&exchange(&scratch.0, shutdown.as_bytes())),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        host.shutdown();
+        let state = fs::symlink_metadata(scratch.0.join(STATE_NAME)).unwrap();
+        assert!(state.is_dir());
+        assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let settings = fs::symlink_metadata(scratch.0.join("settings.json")).unwrap();
+        assert!(settings.is_file());
+        assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(Settings::load(&scratch.0), Ok(Settings::default()));
+        assert!(scratch.0.join(TOKEN_NAME).exists());
+        assert!(scratch.0.join(ROUTES_NAME).exists());
+        assert!(scratch.0.join(JOB_STORE_NAME).exists());
+        assert!(scratch.0.join(LOG_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
+    fn unsafe_existing_state_refuses_without_creating_or_replacing() {
+        let scratch = Scratch::new();
+        let other = scratch.0.parent().unwrap().join("other");
+        fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+        std::os::unix::fs::symlink(&other, scratch.0.join(STATE_NAME)).unwrap();
+        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
+        assert!(
+            fs::symlink_metadata(scratch.0.join(STATE_NAME))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!scratch.0.join(TOKEN_NAME).exists());
+        assert!(!scratch.0.join(ROUTES_NAME).exists());
+        assert!(!scratch.0.join(JOB_STORE_NAME).exists());
+        assert!(!scratch.0.join(LOG_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
+    fn invalid_settings_on_fresh_profile_refuse_without_creating_state() {
+        let scratch = Scratch::new();
+        fs::write(
+            scratch.0.join("settings.json"),
+            b"{\"version\":1,\"extra\":true}",
+        )
+        .unwrap();
+        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
         assert!(!scratch.0.join(STATE_NAME).exists());
         assert!(!scratch.0.join(TOKEN_NAME).exists());
         assert!(!scratch.0.join(ROUTES_NAME).exists());
         assert!(!scratch.0.join(JOB_STORE_NAME).exists());
         assert!(!scratch.0.join(LOG_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
+    fn shutdown_does_not_stop_an_externally_owned_core() {
+        let scratch = Scratch::with_existing_state();
+        write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+        let host = CoreHost::spawn(scratch.0.clone());
+        wait_for_socket(&scratch.0);
+        let second = CoreHost::spawn(scratch.0.clone());
+        second.shutdown();
+        let mut status = Vec::new();
+        write_status_request(TOKEN, &mut status).unwrap();
+        assert_eq!(
+            decode_status_reply(&exchange(&scratch.0, &status)),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        host.shutdown();
         assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }

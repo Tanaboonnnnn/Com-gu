@@ -87,10 +87,11 @@ recorded in the generated build record section of the release body.
 - **Linux**: installation on Ubuntu 24.04, Desktop launch/WebKit context,
   in-process Core runtime start/IPC, live providers and real accounts, Linux
   ARM64.
-- **Desktop automation (CUA)**: the driver/adapter source exists in the native
-  workspace, but the shipped Core keeps the default `UnavailableDesktopBackend`;
-  Desktop tool calls return `TOOL_UNAVAILABLE` until a driver is wired, and
-  live GUI sessions are NOT_RUN.
+- **Desktop automation (CUA)**: the Core wires the CUA desktop backend when
+  the sibling `comgu-cua-driver.exe` (Windows) / `comgu-cua-driver` (Linux)
+  sidecar is present beside the app; the MSI and .deb ship that sidecar.
+  Live GUI sessions remain NOT_RUN; without the sidecar, Desktop tool calls
+  fail closed with `TOOL_UNAVAILABLE`.
 - **Scope cut**: install-over and v4→v5 migration are cut; v5 is a clean
   separate install with fresh setup.
 - **Publishing**: manual owner step; the workflow never publishes.

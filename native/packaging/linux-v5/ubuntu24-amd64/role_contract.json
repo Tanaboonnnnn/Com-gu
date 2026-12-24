@@ -28,6 +28,15 @@
         "targetAdmission": "STATIC_QUALIFIED"
       },
       {
+        "role": "cua-driver",
+        "path": "/usr/bin/comgu-cua-driver",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "targetAdmission": "STATIC_QUALIFIED"
+      },
+      {
         "role": "desktop-entry",
         "path": "/usr/share/applications/com.comgu.v5.desktop",
         "kind": "ordinary-file",

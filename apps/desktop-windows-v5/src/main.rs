@@ -12,6 +12,7 @@ mod home_bootstrap;
 mod home_status_reply;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
+mod updater;
 #[allow(unsafe_code)] // reuse the existing Win32 WebView cache checks
 #[path = "../../desktop-windows-home/src/windows_cache.rs"]
 mod windows_cache;
@@ -55,6 +56,7 @@ fn main() -> std::process::ExitCode {
     let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
         .manage(state)
+        .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
@@ -62,7 +64,10 @@ fn main() -> std::process::ExitCode {
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
-            activity::settings_summary
+            activity::settings_summary,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install
         ])
         .setup(move |app| {
             let base = app

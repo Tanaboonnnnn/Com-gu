@@ -22,6 +22,8 @@ CI = ROOT / ".github/workflows/ci.yml"
 NOTES = ROOT / "docs/rewrite/RELEASE_NOTES_V5.md"
 PROTOTYPE = ROOT / "scripts/rewrite/windows-product-msi-prototype.ps1"
 BUNDLE = ROOT / "scripts/rewrite/v5-release-bundle.mjs"
+MSI_READBACK = ROOT / "native/packaging/windows-v5/verify_product_msi_readback.mjs"
+MSI_PROTOTYPE_TOOLS = ROOT / "native/packaging/windows-v5/ProductMsiPrototypeTools.cs"
 
 LINUX_STEPS = (
     "Authenticate and freeze Noble base main and universe metadata; no package payload",
@@ -134,6 +136,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn(sha256_file(PROTOTYPE), prototype["run"])
         self.assertIn("windows-product-msi-prototype.ps1", prototype["run"])
         self.assertIn("PRODUCT_MSI_STATIC_PASS", steps[2]["run"])
+        self.assertIn("role_count=2", steps[2]["run"])
         self.assertIn("generate-sbom.mjs", steps[2]["run"])
         self.assertIn("--msi-sha256", steps[2]["run"])
         self.assertIn("--msi-bytes", steps[2]["run"])
@@ -141,6 +144,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual(upload["with"]["name"], "comgu5-windows-x64-msi")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
+    def test_windows_msi_role_count_matches_the_emitter(self):
+        def role_counts(text):
+            return set(re.findall(r"role_count=(\d+)", text))
+
+        emitted = role_counts(MSI_READBACK.read_text(encoding="utf-8"))
+        self.assertEqual(len(emitted), 1, "verify_product_msi_readback.mjs role_count")
+        self.assertEqual(
+            role_counts(MSI_PROTOTYPE_TOOLS.read_text(encoding="utf-8")),
+            emitted,
+            "ProductMsiPrototypeTools.cs role_count",
+        )
+        self.assertEqual(
+            role_counts(BUNDLE.read_text(encoding="utf-8")),
+            emitted,
+            "v5-release-bundle.mjs role_count",
+        )
+        steps = self.windows["steps"]
+        self.assertEqual(
+            role_counts(steps[2]["run"]),
+            emitted,
+            "v5-release.yml collect step role_count must match the MSI prototype emitter",
+        )
 
     def test_linux_job_envelope_and_step_parity(self):
         self.assertEqual(self.linux["name"], "Linux x64 — Ubuntu 24.04 amd64 .deb")
@@ -181,6 +207,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for token in (
             "native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh",
             "--desktop \"$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop\"",
+            "--cua-driver \"$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-cua-driver\"",
             "--sysroot \"$RUNNER_TEMP/comgu-noble-sysroot\"",
             "--admindir \"$RUNNER_TEMP/comgu-noble-dpkg\"",
             "--out \"$out/comgu5_5.0.0_amd64.deb\"",
@@ -189,6 +216,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "SHA256SUMS.linux-x64",
         ):
             self.assertIn(token, deb["run"])
+        qualify = self.linux_steps[LINUX_STEPS[2]]["run"]
+        for token in (
+            "-p comgu-cua-driver --bin comgu-cua-driver",
+            "--cua-driver \"$scratch/target/release/comgu-cua-driver\"",
+        ):
+            self.assertIn(token, qualify)
         self.assertNotIn('test -z "$(git status', deb["run"])
         for token in (
             "LINUX_DEB_REFUSED::",
@@ -328,7 +361,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("printf 'LINUX_DEB_GENERATED_IGNORED\\n%s\\n' \"$status\"", deb)
 
     def test_linux_heredoc_pins_match_files(self):
-        for marker, expected_count in (("CLOSURE_REVIEWED_SOURCE", 11), ("ROLE_REVIEWED_SOURCE", 25)):
+        for marker, expected_count in (("CLOSURE_REVIEWED_SOURCE", 11), ("ROLE_REVIEWED_SOURCE", 28)):
             script = "\n".join(step["run"] for step in self.linux["steps"] if "run" in step)
             pins = heredoc_pins(script, marker)
             self.assertEqual(len(pins), expected_count, marker)

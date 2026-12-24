@@ -263,7 +263,12 @@ class LayoutChecks(unittest.TestCase):
         self.assertEqual(CONTRACT["qualifiedRoles"]["state"], "STATIC_QUALIFIED")
         self.assertEqual(
             [role for role, _, _ in build_deb.ROLE_FILES],
-            ["desktop", "desktop-entry", "legal-data"],
+            ["desktop", "cua-driver", "desktop-entry", "legal-data"],
+        )
+        self.assertEqual(build_deb.CUA_DRIVER_EXEC, "/usr/bin/comgu-cua-driver")
+        self.assertIn(
+            ("cua-driver", "/usr/bin/comgu-cua-driver", 0o755),
+            build_deb.ROLE_FILES,
         )
         self.assertIs(CONTRACT["desktopEntry"]["mayStartCore"], True)
         self.assertNotIn("core", CONTRACT["qualifiedRoles"])
@@ -284,9 +289,32 @@ class LayoutChecks(unittest.TestCase):
         ):
             self.assertNotIn(old, MERGED)
 
+    def test_role_contract_requires_the_cua_driver_sidecar(self):
+        contract = json.loads(json.dumps(CONTRACT))
+        contract["archive"]["files"] = [
+            entry for entry in contract["archive"]["files"] if entry["role"] != "cua-driver"
+        ]
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_FILES")
+        contract = json.loads(json.dumps(CONTRACT))
+        for entry in contract["archive"]["files"]:
+            if entry["role"] == "cua-driver":
+                entry["path"] = "/usr/bin/comgu-cua-driver-other"
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_PATH")
+        contract = json.loads(json.dumps(CONTRACT))
+        for entry in contract["archive"]["files"]:
+            if entry["role"] == "cua-driver":
+                entry["targetAdmission"] = "UNREVIEWED"
+        with self.assertRaises(build_deb.Refused) as caught:
+            build_deb.validate_role_contract(contract)
+        self.assertEqual(str(caught.exception), "CONTRACT_ADMISSION")
+
     def test_desktop_source_admits_v5_location_before_tauri(self):
         rust = (REPO / "apps/desktop-linux-v5/src/main.rs").read_text(encoding="utf-8")
-        self.assertLess(rust.index("admit_from_env()"), rust.index("tauri::Builder::default()"))
+        self.assertLess(rust.index("admit_data_home()"), rust.index("tauri::Builder::default()"))
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
         for item in (
@@ -303,6 +331,15 @@ class LayoutChecks(unittest.TestCase):
         for item in (
             'DATA_HOME_ENV: &str = "COMGU_V5_DATA_HOME"',
             "std::env::var_os(DATA_HOME_ENV).ok_or(LocationError::Missing)?",
+            'XDG_DATA_HOME_ENV: &str = "XDG_DATA_HOME"',
+            'HOME_ENV: &str = "HOME"',
+            'V5_DIR_NAME: &str = "comgu5"',
+            'NATIVE_STATE_DIR: &str = "native-state-v5"',
+            'SETTINGS_FILE: &str = "settings.json"',
+            "pub fn admit_data_home",
+            "pub fn default_data_home",
+            "pub fn admit_profile_or_create",
+            "pub fn create_fresh_profile_state",
             "LegacyV4",
             "NotV5",
             "WrongMode",
@@ -310,7 +347,8 @@ class LayoutChecks(unittest.TestCase):
             "NonCanonical",
         ):
             self.assertIn(item, production)
-        for item in ("XDG_", "dirs::", ".local/share", ".config", "std::env::var(\"HOME\")"):
+        self.assertIn('join_component(&join_component(&home, ".local"), "share")', production)
+        for item in ("dirs::", ".config", "std::env::var(\"HOME\")"):
             self.assertNotIn(item, production)
         for _, path, _ in build_deb.ROLE_FILES:
             for forbidden in ("/home/", "/.local/", "/.cache/", "/.config/", "/var/", "/etc/", "/tmp/"):
@@ -319,6 +357,45 @@ class LayoutChecks(unittest.TestCase):
         self.assertNotIn("Env=", DESKTOP_TEMPLATE)
         self.assertNotIn("Actions=", DESKTOP_TEMPLATE)
         self.assertNotIn("%", DESKTOP_TEMPLATE)
+
+    def test_core_entry_bootstraps_fresh_state_and_keeps_strict_refusals(self):
+        rust = (REPO / "native/crates/comgu-linux-core-entry/src/main.rs").read_text(encoding="utf-8")
+        for item in (
+            "admit_profile_or_create(profile)",
+            "create_fresh_profile_state(profile)",
+            "open_existing_native_state",
+            "Settings::load(admitted.path())",
+            "ExitCode::from(78)",
+        ):
+            self.assertIn(item, rust)
+        self.assertLess(
+            rust.index("admit_profile_or_create(profile)"),
+            rust.index("ProfileLease::try_acquire(admitted.path())"),
+        )
+        self.assertLess(
+            rust.index("Settings::load(admitted.path())"),
+            rust.index("state_admitted(&lease, admitted.path())"),
+        )
+        self.assertLess(
+            rust.index("state_admitted(&lease, admitted.path())"),
+            rust.index("CoreRuntime::start("),
+        )
+
+    def test_package_documents_default_v5_location_and_authors_no_maintainer_scripts(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        for item in (
+            "$XDG_DATA_HOME/comgu5",
+            "$HOME/.local/share/comgu5",
+            "COMGU_V5_DATA_HOME",
+            "native-state-v5",
+            "settings.json",
+        ):
+            self.assertIn(item, readme)
+        self.assertIn("$XDG_DATA_HOME/comgu5", CONTROL_TEMPLATE)
+        self.assertIn("~/.local/share/comgu5", CONTROL_TEMPLATE)
+        self.assertEqual(CONTRACT["archive"]["packageAuthoredMaintainerScripts"], [])
+        self.assertEqual(CONTRACT["archive"]["packageAuthoredTriggers"], [])
+        self.assertFalse((HERE / "postinst").exists())
 
 
 class ScriptChecks(unittest.TestCase):
@@ -341,6 +418,7 @@ class ScriptChecks(unittest.TestCase):
             "/usr/bin/readlink",
             "generate-sbom.mjs",
             "--deb-receipt",
+            "--cua-driver",
             "mktemp -d",
             "trap cleanup EXIT",
         ):
@@ -390,6 +468,8 @@ class ScriptChecks(unittest.TestCase):
             "qualify.derive",
             "qualify.package_names",
             "qualify.GUI_LIBRARIES",
+            "--cua-driver",
+            "CUA_DRIVER_EXEC",
             "--root-owner-group",
             "--ctrl-tarfile",
             "--fsys-tarfile",
@@ -433,6 +513,8 @@ class ScriptChecks(unittest.TestCase):
                     str(HERE / "build_deb.py"),
                     "--desktop",
                     str(Path(scratch) / "desktop"),
+                    "--cua-driver",
+                    str(Path(scratch) / "comgu-cua-driver"),
                     "--sysroot",
                     str(Path(scratch) / "sysroot"),
                     "--admindir",
@@ -579,6 +661,25 @@ class ReadbackChecks(unittest.TestCase):
             with self.assertRaises(build_deb.Refused) as caught:
                 build_deb.verify_data_tar(tar_bytes(entries + extra), files)
             self.assertEqual(str(caught.exception), code, extra)
+
+
+class UpgradeChecks(unittest.TestCase):
+    def test_upgrade_over_previous_comgu5_is_same_package_newer_version(self):
+        # dpkg replaces an installed comgu5 in place when the package name is unchanged and the
+        # candidate version is newer; no Replaces/Breaks/Conflicts or postinst is needed.
+        self.assertEqual(build_deb.PACKAGE, "comgu5")
+        self.assertEqual(build_deb.ARCHITECTURE, "amd64")
+        self.assertGreater(build_deb.compare_versions("5.0.1", "5.0.0"), 0)
+        self.assertEqual(build_deb.compare_versions("5.0.0", "5.0.1"), -1)
+        for field in ("Replaces", "Breaks", "Conflicts", "Provides", "Pre-Depends"):
+            self.assertNotIn(field + ":", CONTROL_TEMPLATE)
+        paths = [path for _, path, _ in build_deb.ROLE_FILES]
+        self.assertIn("/usr/bin/comgu5-desktop", paths)
+        self.assertIn("/usr/share/applications/com.comgu.v5.desktop", paths)
+        self.assertIn("/usr/share/doc/comgu5/copyright", paths)
+        self.assertNotIn("/usr/lib/comgu5/comgu5-core", paths)
+        self.assertFalse((HERE / "postinst").exists())
+        self.assertFalse((HERE / "prerm").exists())
 
 
 if __name__ == "__main__":

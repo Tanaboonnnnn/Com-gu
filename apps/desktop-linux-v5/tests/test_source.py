@@ -75,7 +75,9 @@ class ActivityPage(HTMLParser):
 class SourceChecks(unittest.TestCase):
     def test_main_admits_v5_location_before_tauri_and_passes_data_directory(self):
         rust = (APP / "src/main.rs").read_text(encoding="utf-8")
-        self.assertLess(rust.index("admit_from_env()"), rust.index("tauri::Builder::default()"))
+        admit = "admit_from_env()" if "admit_from_env()" in rust else "admit_data_home()"
+        self.assertIn(admit, rust)
+        self.assertLess(rust.index(admit), rust.index("tauri::Builder::default()"))
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
         self.assertIn(
@@ -97,6 +99,11 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("activity::tools_state", rust)
         self.assertIn("activity::connections_state", rust)
         self.assertIn("activity::settings_summary", rust)
+        for item in (
+            "mod updater;", ".manage(updater::UpdateState::default())",
+            "updater::update_status", "updater::update_check", "updater::update_install",
+        ):
+            self.assertIn(item, rust)
         for item in (".devtools(false)", "NewWindowResponse::Deny",
                      "PermissionResponse::Deny", ".on_download(|_, _| false)",
                      ".on_navigation(", ".run(tauri::generate_context!())"):
@@ -300,6 +307,10 @@ class SourceChecks(unittest.TestCase):
             manifest["dependencies"]["comgu-linux-location"]["path"],
             "../../native/crates/comgu-linux-location",
         )
+        self.assertEqual(
+            manifest["dependencies"]["comgu-updater"]["path"],
+            "../../native/crates/comgu-updater",
+        )
         self.assertEqual(manifest["dependencies"]["rustix"]["version"], "=1.1.6")
         self.assertIn(manifest["dependencies"]["serde"]["version"], ("=1.0.228", "=1.0.230"))
         self.assertEqual(manifest["dependencies"]["serde_json"], "=1.0.157")
@@ -308,7 +319,8 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue({"comgu-v5-desktop", "comgu-linux-location"} <= set(own))
         self.assertTrue(set(own) <= {
             "comgu-v5-desktop", "comgu-linux-location",
-            "comgu-core-runtime", "comgu-profile",
+            "comgu-core-runtime", "comgu-profile", "comgu-updater",
+            "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
             "comgu-activity", "comgu-confinement", "comgu-core-backend",
             "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
             "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
@@ -321,8 +333,11 @@ class SourceChecks(unittest.TestCase):
         } <= set(deps))
         self.assertTrue(set(deps) <= {
             "comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build",
-            "comgu-core-runtime", "comgu-profile",
+            "comgu-core-runtime", "comgu-profile", "comgu-updater",
         })
+        self.assertEqual(own["comgu-updater"]["dependencies"], [
+            "rustls", "serde", "serde_json", "sha2", "ureq",
+        ])
         self.assertEqual(own["comgu-linux-location"]["dependencies"], ["rustix"])
         versions = {p["name"]: p["version"] for p in lock["package"]}
         self.assertEqual(versions["tauri"], "2.13.1")
@@ -335,6 +350,39 @@ class SourceChecks(unittest.TestCase):
             manifest["dependencies"]["serde"]["version"], "=" + versions["serde"],
         )
         self.assertEqual(versions["serde_json"], "1.0.157")
+
+    def test_updater_verifies_checksums_and_installs_only_on_explicit_command(self):
+        rust = (APP / "src/updater.rs").read_text(encoding="utf-8")
+        for item in (
+            "comgu_updater::", "UpdateState", "UpdateStatus", "UreqTransport",
+            "RELEASES_URL", "MAX_RELEASE_BYTES", "Platform::current", "select_release",
+            "download_and_verify", "install_command", "interpret_exit", "spawn_failure",
+            "UpdateError::NotAvailable", "UpdateStatus::installed", "UpdateStatus::error",
+            "spawn_blocking", "update_status", "update_check", "update_install",
+            "tauri::command", "std::process::Command",
+        ):
+            self.assertIn(item, rust)
+        for item in ("unsafe", "reqwest", "tokio", "std::net", "http://", "ensure_token"):
+            self.assertNotIn(item, rust)
+        check = rust[rust.index("fn check(&self)"):rust.index("fn install(&self)")]
+        for item in ("download_and_verify", "install_command", "Command::new", "remove_file"):
+            self.assertNotIn(item, check)
+        install = rust[rust.index("fn install(&self)"):rust.index("fn staging_root")]
+        for item in ("download_and_verify", "install_command", "Command::new"):
+            self.assertIn(item, install)
+        commands = rust[rust.index("pub async fn update_install"):rust.index("#[cfg(test)]")]
+        self.assertIn("state.install()", commands)
+        crate = (CHECKOUT / "native/crates/comgu-updater/src/lib.rs").read_text(encoding="utf-8")
+        for item in (
+            "https://api.github.com/repos/Tanaboonnnnn/Com-gu/releases?per_page=100",
+            "https://github.com/Tanaboonnnnn/Com-gu/releases/download/",
+            "SHA256SUMS.txt", "ComGu5.msi", "comgu5_{version}_amd64.deb",
+            "msiexec.exe", "/qn", "/norestart", "pkexec", "dpkg", "-i",
+            "ChecksumMismatch", "https_only(true)", "max_redirects(5)",
+        ):
+            self.assertIn(item, crate)
+        for item in ("unsafe", "http://", "reqwest", "tokio", "std::net"):
+            self.assertNotIn(item, crate)
 
     def test_shared_origin_and_reply_sources_are_present(self):
         origin = CHECKOUT / "apps/desktop-linux-home/src/origin.rs"
@@ -356,6 +404,16 @@ class SourceChecks(unittest.TestCase):
                      "pub const STATE_REPLY_LIMIT", "pub const SURFACES",
                      "pub const CHANNELS", "pub const CHANNEL_STATES"):
             self.assertIn(item, state_text)
+
+    def test_core_host_wires_the_cua_desktop_backend_when_the_sibling_driver_exists(self):
+        host = (APP / "src/core_host.rs").read_text(encoding="utf-8")
+        for item in (
+            ".with_capabilities(comgu_core_runtime::desktop_capabilities())",
+            "if let Some(backend) = comgu_core_runtime::cua_desktop_backend()",
+            "config = config.with_desktop_backend(backend);",
+            "CoreRuntime::start(config, lease)",
+        ):
+            self.assertIn(item, host)
 
 
 if __name__ == "__main__":
