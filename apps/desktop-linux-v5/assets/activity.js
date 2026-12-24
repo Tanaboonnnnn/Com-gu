@@ -9,29 +9,397 @@
     return internals.invoke(command, args);
   };
 
+  const STR = {
+    en: {
+      'nav.home': 'Home',
+      'nav.connections': 'Connections',
+      'nav.activity': 'Activity',
+      'nav.tools': 'Tools',
+      'nav.status': 'Status',
+      'sub.checking': 'Checking Core…',
+      'sub.connected': 'Connected',
+      'sub.connectedFolders': 'Connected · {n} folders',
+      'sub.notConnected': 'Not connected',
+      'live.checking': 'Checking…',
+      'live.up': 'Live',
+      'live.off': 'Offline',
+      'live.updated': 'updated {time}',
+      'header.stop': 'Stop Core',
+      'header.start': 'Start Core',
+      'theme.toLight': 'Switch to light mode',
+      'theme.toDark': 'Switch to dark mode',
+      'theme.label': 'Switch theme',
+      'lang.label': 'Language',
+      'home.perms': 'Permissions',
+      'home.folders': 'Folders',
+      'home.health': 'Health',
+      'home.activity': 'Activity',
+      'home.readOnly': 'Read-only',
+      'home.readWrite': 'Read & write',
+      'home.notReported': 'not reported',
+      'perm.look': 'Look at files',
+      'perm.change': 'Change files',
+      'perm.desktop': 'See and use the desktop',
+      'perm.programs': 'Run programs',
+      'perm.enabled': '{on} of {total} permissions enabled',
+      'perm.none': 'No capability data reported yet.',
+      'folders.waiting': 'Waiting for settings.summary…',
+      'folders.notReported': 'not reported by Core yet',
+      'folders.empty': 'No folders approved yet.',
+      'health.core': 'Core',
+      'health.coreVersion': 'Core version',
+      'health.desktopVersion': 'Desktop version',
+      'health.lease': 'Lease',
+      'health.storage': 'Storage',
+      'health.admission': 'Admission',
+      'health.channels': 'Channels',
+      'health.profile': 'Profile',
+      'health.admitted': 'admitted',
+      'health.notAdmitted': 'not admitted',
+      'health.channelsSummary': '{active} active · {refused} refused · {off} off',
+      'feed.empty': 'No activity yet. Commands the agent runs appear here.',
+      'cn.setup': 'Set up',
+      'cn.channels': 'Channels',
+      'cn.required': 'Required',
+      'cn.optional': 'Optional',
+      'cn.combined': 'Combined',
+      'cn.serverName': 'Server name',
+      'cn.channel': 'Channel',
+      'cn.state': 'State',
+      'cn.notReported': 'not reported by Core yet',
+      'step.folder': 'Pick a folder to share',
+      'step.folderDesc': 'Nothing outside the folders you approve is reachable.',
+      'step.folderDescCount': '{n} folders shared. Nothing outside the folders you approve is reachable.',
+      'step.folderWaiting': 'Waiting for settings.summary…',
+      'step.core': 'Start Core',
+      'step.coreWaiting': 'Waiting for core_status…',
+      'step.chatgpt': 'Add it in ChatGPT',
+      'step.chatgptDesc': 'Add the Core connector in ChatGPT; the Desktop connector is optional.',
+      'step.gemini': 'Connect Gemini',
+      'step.geminiDesc': 'One combined Core + Desktop MCP surface for Gemini.',
+      'step.routing': 'Route through a tunnel (optional)',
+      'step.routingDesc': 'OpenAI tunnel, Tailscale, or zrok2 routing reported by Core.',
+      'ch.chatgpt_core': 'ChatGPT · Core connector',
+      'ch.chatgpt_desktop': 'ChatGPT · Desktop connector',
+      'ch.dotmai': 'Dotmai',
+      'ch.gemini_gateway': 'Gemini · combined gateway',
+      'ch.oai_tunnel': 'OpenAI tunnel (OAI)',
+      'ch.tailscale': 'Tailscale',
+      'ch.zrok2': 'zrok2',
+      'chstate.listening': 'listening',
+      'chstate.running': 'running',
+      'chstate.stopped': 'stopped',
+      'chstate.refused': 'refused',
+      'chstate.not_configured': 'not configured',
+      'job.queued': 'Queued',
+      'job.running': 'Running',
+      'job.succeeded': 'Succeeded',
+      'job.failed': 'Failed',
+      'job.cancelled': 'Cancelled',
+      'job.timed_out': 'Timed out',
+      'job.interrupted': 'Interrupted',
+      'core.running': 'Core running',
+      'core.not_connected': 'Core not connected',
+      'core.token_unavailable': 'Control token unavailable',
+      'core.refused': 'Core refused the status request',
+      'core.unavailable': 'Core status unavailable',
+      'core.no_profile': 'No profile admitted',
+      'act.running': 'Running',
+      'act.history': 'History',
+      'act.detail': 'Job detail',
+      'act.all': 'All',
+      'act.problems': 'Problems',
+      'act.emptyRunning': 'No running jobs.',
+      'act.emptyHistory': 'No jobs yet. Commands the agent runs appear here.',
+      'act.emptyProblems': 'No problems in this view.',
+      'act.clear': 'Show all',
+      'act.select': 'Select a job to see the command the agent sent and its output.',
+      'act.loading': 'Loading job detail…',
+      'act.loadingList': 'Loading…',
+      'act.unavailable': 'Activity unavailable.',
+      'act.detailUnavailable': 'Job detail unavailable.',
+      'act.state': 'State',
+      'act.kind': 'Kind',
+      'act.outcome': 'Outcome',
+      'act.created': 'Created',
+      'act.started': 'Started',
+      'act.finished': 'Finished',
+      'act.duration': 'Duration',
+      'act.output': 'Output',
+      'act.commandTruncated': 'Command truncated for display.',
+      'act.noOutput': '(no output recorded)',
+      'act.noCommand': '(no command)',
+      'act.queued': 'queued',
+      'act.filter': 'Filter',
+      'tl.title': 'Tools',
+      'tl.capabilities': 'Capabilities',
+      'tl.live': 'live',
+      'tl.disabled': 'disabled',
+      'tl.empty': 'No tools exposed yet — exposure is built by the first admitted MCP request.',
+      'tl.count': '{live} live · {disabled} disabled',
+      'tl.capsCount': '{on} of {total} granted',
+      'tl.surface': 'Surface',
+      'tl.notReported': 'not reported by Core yet',
+      'tl.granted': 'granted',
+      'tl.notGranted': 'not granted',
+      'surface.core': 'Core',
+      'surface.desktop': 'Desktop',
+      'surface.gemini': 'Gemini',
+      'st.core': 'Core',
+      'st.settings': 'Settings',
+      'st.stop': 'Stop Core',
+      'st.start': 'Start Core',
+      'st.stopping': 'Stopping…',
+      'st.checking': 'Checking…',
+      'st.coreVersion': 'Core version',
+      'st.desktopVersion': 'Desktop version',
+      'st.lease': 'Lease',
+      'st.storage': 'Storage',
+      'st.admission': 'Profile admission',
+      'st.profile': 'Profile path',
+      'st.platform': 'Platform',
+      'st.readOnly': 'read-only',
+      'st.desktopBackend': 'desktop backend',
+      'st.maxJobs': 'max concurrent jobs',
+      'st.execSessions': 'exec max sessions',
+      'st.execOutput': 'exec output limit',
+      'st.logLimit': 'log limit',
+      'st.connections': 'channel flags',
+      'st.wired': 'wired',
+      'st.notWired': 'not wired',
+      'st.on': 'on',
+      'st.off': 'off',
+      'st.none': 'none',
+      'st.bytes': '{n} B',
+      'st.notReported': 'not reported',
+      'st.notReportedYet': 'not reported by Core yet',
+      'st.notSet': 'not set — launch with --profile <path>',
+      'st.admitted': 'Admitted (v5-only profile)',
+      'st.notAdmitted': 'Not admitted — no profile supplied',
+      'st.startNote': 'Start Core is not available from this desktop shell. Stop Core sends the authenticated shutdown request.',
+      'st.stopRequesting': 'Requesting stop…',
+      'st.stopRequested': 'Stop requested.',
+      'st.stopFailed': 'Stop request failed.',
+      'st.settingsReported': 'Reported by Core',
+      'st.settingsWaiting': 'Waiting for the Core to answer settings.summary.',
+      'st.coreUnavailable': 'Core status unavailable.',
+      'st.stateUnavailable': 'Core state unavailable.',
+      'st.settingsUnavailable': 'Settings summary unavailable.',
+    },
+    th: {
+      'nav.home': 'หน้าแรก',
+      'nav.connections': 'การเชื่อมต่อ',
+      'nav.activity': 'กิจกรรม',
+      'nav.tools': 'เครื่องมือ',
+      'nav.status': 'สถานะ',
+      'sub.checking': 'กำลังตรวจสอบ Core…',
+      'sub.connected': 'เชื่อมต่อแล้ว',
+      'sub.connectedFolders': 'เชื่อมต่อแล้ว · {n} โฟลเดอร์',
+      'sub.notConnected': 'ยังไม่เชื่อมต่อ',
+      'live.checking': 'กำลังตรวจสอบ…',
+      'live.up': 'ออนไลน์',
+      'live.off': 'ออฟไลน์',
+      'live.updated': 'อัปเดต {time}',
+      'header.stop': 'หยุด Core',
+      'header.start': 'เริ่ม Core',
+      'theme.toLight': 'เปลี่ยนเป็นโหมดสว่าง',
+      'theme.toDark': 'เปลี่ยนเป็นโหมดมืด',
+      'theme.label': 'เปลี่ยนธีม',
+      'lang.label': 'ภาษา',
+      'home.perms': 'สิทธิ์การใช้งาน',
+      'home.folders': 'โฟลเดอร์',
+      'home.health': 'สุขภาพ',
+      'home.activity': 'กิจกรรม',
+      'home.readOnly': 'อ่านอย่างเดียว',
+      'home.readWrite': 'อ่านและเขียน',
+      'home.notReported': 'ไม่รายงาน',
+      'perm.look': 'ดูไฟล์',
+      'perm.change': 'แก้ไขไฟล์',
+      'perm.desktop': 'ดูและควบคุมเดสก์ท็อป',
+      'perm.programs': 'รันโปรแกรม',
+      'perm.enabled': 'เปิดแล้ว {on} จาก {total} สิทธิ์',
+      'perm.none': 'ยังไม่มีการรายงานข้อมูลสิทธิ์',
+      'folders.waiting': 'รอ settings.summary…',
+      'folders.notReported': 'Core ยังไม่รายงาน',
+      'folders.empty': 'ยังไม่มีโฟลเดอร์ที่อนุมัติ',
+      'health.core': 'Core',
+      'health.coreVersion': 'เวอร์ชัน Core',
+      'health.desktopVersion': 'เวอร์ชันเดสก์ท็อป',
+      'health.lease': 'สัญญาเช่า',
+      'health.storage': 'ที่เก็บข้อมูล',
+      'health.admission': 'การรับโปรไฟล์',
+      'health.channels': 'ช่องทาง',
+      'health.profile': 'โปรไฟล์',
+      'health.admitted': 'รับแล้ว',
+      'health.notAdmitted': 'ยังไม่รับ',
+      'health.channelsSummary': 'ใช้งาน {active} · ปฏิเสธ {refused} · ปิด {off}',
+      'feed.empty': 'ยังไม่มีกิจกรรม คำสั่งที่เอเจนต์รันจะแสดงที่นี่',
+      'cn.setup': 'ตั้งค่า',
+      'cn.channels': 'ช่องทาง',
+      'cn.required': 'จำเป็น',
+      'cn.optional': 'ไม่บังคับ',
+      'cn.combined': 'รวม',
+      'cn.serverName': 'ชื่อเซิร์ฟเวอร์',
+      'cn.channel': 'ช่องทาง',
+      'cn.state': 'สถานะ',
+      'cn.notReported': 'Core ยังไม่รายงาน',
+      'step.folder': 'เลือกโฟลเดอร์ที่จะแชร์',
+      'step.folderDesc': 'ไม่มีอะไรนอกโฟลเดอร์ที่คุณอนุมัติถูกเข้าถึงได้',
+      'step.folderDescCount': 'แชร์แล้ว {n} โฟลเดอร์ · ไม่มีอะไรนอกโฟลเดอร์ที่คุณอนุมัติถูกเข้าถึงได้',
+      'step.folderWaiting': 'รอ settings.summary…',
+      'step.core': 'เริ่ม Core',
+      'step.coreWaiting': 'รอ core_status…',
+      'step.chatgpt': 'เพิ่มใน ChatGPT',
+      'step.chatgptDesc': 'เพิ่มคอนเนกเตอร์ Core ใน ChatGPT · คอนเนกเตอร์ Desktop เป็นตัวเลือก',
+      'step.gemini': 'เชื่อมต่อ Gemini',
+      'step.geminiDesc': 'พื้นผิว MCP รวม Core + Desktop สำหรับ Gemini',
+      'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
+      'step.routingDesc': 'เส้นทางผ่านทันเนล OpenAI, Tailscale หรือ zrok2 ตามที่ Core รายงาน',
+      'ch.chatgpt_core': 'ChatGPT · คอนเนกเตอร์ Core',
+      'ch.chatgpt_desktop': 'ChatGPT · คอนเนกเตอร์ Desktop',
+      'ch.dotmai': 'Dotmai',
+      'ch.gemini_gateway': 'Gemini · เกตเวย์รวม',
+      'ch.oai_tunnel': 'ทันเนล OpenAI (OAI)',
+      'ch.tailscale': 'Tailscale',
+      'ch.zrok2': 'zrok2',
+      'chstate.listening': 'กำลังฟัง',
+      'chstate.running': 'ทำงาน',
+      'chstate.stopped': 'หยุดแล้ว',
+      'chstate.refused': 'ถูกปฏิเสธ',
+      'chstate.not_configured': 'ยังไม่ตั้งค่า',
+      'job.queued': 'ในคิว',
+      'job.running': 'กำลังทำงาน',
+      'job.succeeded': 'สำเร็จ',
+      'job.failed': 'ล้มเหลว',
+      'job.cancelled': 'ยกเลิกแล้ว',
+      'job.timed_out': 'หมดเวลา',
+      'job.interrupted': 'ถูกขัดจังหวะ',
+      'core.running': 'Core กำลังทำงาน',
+      'core.not_connected': 'Core ไม่ได้เชื่อมต่อ',
+      'core.token_unavailable': 'โทเคนควบคุมไม่พร้อม',
+      'core.refused': 'Core ปฏิเสธคำขอสถานะ',
+      'core.unavailable': 'สถานะ Core ไม่พร้อม',
+      'core.no_profile': 'ยังไม่รับโปรไฟล์',
+      'act.running': 'กำลังทำงาน',
+      'act.history': 'ประวัติ',
+      'act.detail': 'รายละเอียดงาน',
+      'act.all': 'ทั้งหมด',
+      'act.problems': 'ปัญหา',
+      'act.emptyRunning': 'ไม่มีงานที่กำลังทำงาน',
+      'act.emptyHistory': 'ยังไม่มีงาน คำสั่งที่เอเจนต์รันจะแสดงที่นี่',
+      'act.emptyProblems': 'ไม่มีปัญหาในมุมมองนี้',
+      'act.clear': 'แสดงทั้งหมด',
+      'act.select': 'เลือกงานเพื่อดูคำสั่งที่เอเจนต์ส่งมาและผลลัพธ์',
+      'act.loading': 'กำลังโหลดรายละเอียดงาน…',
+      'act.loadingList': 'กำลังโหลด…',
+      'act.unavailable': 'กิจกรรมไม่พร้อมใช้งาน',
+      'act.detailUnavailable': 'รายละเอียดงานไม่พร้อมใช้งาน',
+      'act.state': 'สถานะ',
+      'act.kind': 'ประเภท',
+      'act.outcome': 'ผลลัพธ์',
+      'act.created': 'สร้าง',
+      'act.started': 'เริ่ม',
+      'act.finished': 'เสร็จ',
+      'act.duration': 'ระยะเวลา',
+      'act.output': 'ผลลัพธ์',
+      'act.commandTruncated': 'คำสั่งถูกตัดเพื่อแสดงผล',
+      'act.noOutput': '(ไม่มีการบันทึกผลลัพธ์)',
+      'act.noCommand': '(ไม่มีคำสั่ง)',
+      'act.queued': 'ในคิว',
+      'act.filter': 'ตัวกรอง',
+      'tl.title': 'เครื่องมือ',
+      'tl.capabilities': 'ความสามารถ',
+      'tl.live': 'ใช้งาน',
+      'tl.disabled': 'ปิด',
+      'tl.empty': 'ยังไม่มีเครื่องมือที่เปิดเผย — จะถูกสร้างเมื่อมีคำขอ MCP แรกที่ได้รับอนุญาต',
+      'tl.count': 'ใช้งาน {live} · ปิด {disabled}',
+      'tl.capsCount': 'อนุญาต {on} จาก {total}',
+      'tl.surface': 'พื้นผิว',
+      'tl.notReported': 'Core ยังไม่รายงาน',
+      'tl.granted': 'อนุญาต',
+      'tl.notGranted': 'ไม่อนุญาต',
+      'surface.core': 'Core',
+      'surface.desktop': 'Desktop',
+      'surface.gemini': 'Gemini',
+      'st.core': 'Core',
+      'st.settings': 'การตั้งค่า',
+      'st.stop': 'หยุด Core',
+      'st.start': 'เริ่ม Core',
+      'st.stopping': 'กำลังหยุด…',
+      'st.checking': 'กำลังตรวจสอบ…',
+      'st.coreVersion': 'เวอร์ชัน Core',
+      'st.desktopVersion': 'เวอร์ชันเดสก์ท็อป',
+      'st.lease': 'สัญญาเช่า',
+      'st.storage': 'ที่เก็บข้อมูล',
+      'st.admission': 'การรับโปรไฟล์',
+      'st.profile': 'พาธโปรไฟล์',
+      'st.platform': 'แพลตฟอร์ม',
+      'st.readOnly': 'อ่านอย่างเดียว',
+      'st.desktopBackend': 'ดีสก์ท็อปแบ็กเอนด์',
+      'st.maxJobs': 'งานพร้อมกันสูงสุด',
+      'st.execSessions': 'เซสชัน exec สูงสุด',
+      'st.execOutput': 'ขีดจำกัดผลลัพธ์ exec',
+      'st.logLimit': 'ขีดจำกัดบันทึก',
+      'st.connections': 'แฟล็กช่องทาง',
+      'st.wired': 'เชื่อมแล้ว',
+      'st.notWired': 'ยังไม่เชื่อม',
+      'st.on': 'เปิด',
+      'st.off': 'ปิด',
+      'st.none': 'ไม่มี',
+      'st.bytes': '{n} B',
+      'st.notReported': 'ไม่รายงาน',
+      'st.notReportedYet': 'Core ยังไม่รายงาน',
+      'st.notSet': 'ยังไม่ตั้งค่า — เปิดด้วย --profile <path>',
+      'st.admitted': 'รับโปรไฟล์แล้ว (โปรไฟล์ v5)',
+      'st.notAdmitted': 'ยังไม่รับโปรไฟล์ — ไม่ได้ระบุโปรไฟล์',
+      'st.startNote': 'เริ่ม Core ไม่ได้จากเดสก์ท็อปนี้ · หยุด Core ส่งคำขอ shutdown ที่ผ่านการยืนยันตัวตน',
+      'st.stopRequesting': 'กำลังขอหยุด…',
+      'st.stopRequested': 'ส่งคำขอหยุดแล้ว',
+      'st.stopFailed': 'คำขอหยุดล้มเหลว',
+      'st.settingsReported': 'Core รายงาน',
+      'st.settingsWaiting': 'รอ Core ตอบ settings.summary',
+      'st.coreUnavailable': 'สถานะ Core ไม่พร้อม',
+      'st.stateUnavailable': 'สถานะ Core ไม่พร้อม',
+      'st.settingsUnavailable': 'สรุปการตั้งค่าไม่พร้อม',
+    },
+  };
+
+  let lang = 'en';
+  function t(key, vars) {
+    let text = (STR[lang] && STR[lang][key]) || STR.en[key] || key;
+    if (vars) {
+      for (const name of Object.keys(vars)) {
+        text = text.split('{' + name + '}').join(String(vars[name]));
+      }
+    }
+    return text;
+  }
+
   const stateLabels = {
-    queued: 'Queued',
-    running: 'Running',
-    succeeded: 'Succeeded',
-    failed: 'Failed',
-    cancelled: 'Cancelled',
-    timed_out: 'Timed out',
-    interrupted: 'Interrupted',
+    queued: 'job.queued',
+    running: 'job.running',
+    succeeded: 'job.succeeded',
+    failed: 'job.failed',
+    cancelled: 'job.cancelled',
+    timed_out: 'job.timed_out',
+    interrupted: 'job.interrupted',
   };
 
   const coreStateLabels = {
-    running: 'Core running',
-    not_connected: 'Core not connected',
-    token_unavailable: 'Control token unavailable',
-    refused: 'Core refused the status request',
-    unavailable: 'Core status unavailable',
-    no_profile: 'No profile admitted',
+    running: 'core.running',
+    not_connected: 'core.not_connected',
+    token_unavailable: 'core.token_unavailable',
+    refused: 'core.refused',
+    unavailable: 'core.unavailable',
+    no_profile: 'core.no_profile',
   };
 
-  const surfaceLabels = {
-    core: 'Core surface',
-    desktop: 'Desktop surface',
-    gemini: 'Gemini combined surface',
+  const channelStateLabels = {
+    listening: 'chstate.listening',
+    running: 'chstate.running',
+    stopped: 'chstate.stopped',
+    refused: 'chstate.refused',
+    not_configured: 'chstate.not_configured',
   };
 
   const grantNames = [
@@ -50,146 +418,174 @@
     'clipboard_write',
   ];
 
-  const channelNotes = {
-    chatgpt_core: 'Separate Core MCP surface (chat-on-steroids-core).',
-    chatgpt_desktop: 'Separate Desktop MCP surface (chat-on-steroids-desktop).',
-    dotmai: 'Separate client compatibility row; no distinct shipped transport verified.',
-    gemini_gateway: 'Combined Core + Desktop MCP surface (chat-on-steroids-gemini).',
-    oai_tunnel: 'OpenAI tunnel provider routing for the existing Core/Desktop URLs.',
-    tailscale: 'Gemini setup and private or approved published routing.',
-    zrok2: 'Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.',
+  const grantGroups = [
+    { id: 'look', nameKey: 'perm.look', grants: ['browse', 'search', 'read', 'metadata'] },
+    { id: 'change', nameKey: 'perm.change', grants: ['create', 'edit', 'move_file', 'delete_file'] },
+    { id: 'desktop', nameKey: 'perm.desktop', grants: ['screen', 'control', 'clipboard_read', 'clipboard_write'] },
+    { id: 'programs', nameKey: 'perm.programs', grants: ['command'] },
+  ];
+
+  const CHANNELS = [
+    'chatgpt_core',
+    'chatgpt_desktop',
+    'dotmai',
+    'gemini_gateway',
+    'oai_tunnel',
+    'tailscale',
+    'zrok2',
+  ];
+
+  const CHANNEL_NAMES = {
+    chatgpt_core: 'ch.chatgpt_core',
+    chatgpt_desktop: 'ch.chatgpt_desktop',
+    dotmai: 'ch.dotmai',
+    gemini_gateway: 'ch.gemini_gateway',
+    oai_tunnel: 'ch.oai_tunnel',
+    tailscale: 'ch.tailscale',
+    zrok2: 'ch.zrok2',
   };
 
-  const channelStateLabels = {
-    listening: 'listening',
-    running: 'running',
-    stopped: 'stopped',
-    refused: 'refused',
-    not_configured: 'not_configured',
-  };
+  const SURFACES = ['core', 'desktop', 'gemini'];
 
   const elements = {
-    connection: document.getElementById('connection'),
-    refresh: document.getElementById('refresh'),
-    error: document.getElementById('activity-error'),
-    runningList: document.getElementById('running-list'),
+    subtitle: document.getElementById('subtitle'),
+    version: document.getElementById('version'),
+    localeSelect: document.getElementById('locale-select'),
+    themeToggle: document.getElementById('theme-toggle'),
+    themeIcon: document.getElementById('theme-icon'),
+    live: document.getElementById('live'),
+    liveState: document.getElementById('live-state'),
+    liveNote: document.getElementById('live-note'),
+    power: document.getElementById('power'),
+    powerLabel: document.getElementById('power-label'),
+    homeError: document.getElementById('home-error'),
+    readOnlyTag: document.getElementById('read-only-tag'),
+    permsBody: document.getElementById('perms-body'),
+    foldersCount: document.getElementById('folders-count'),
+    foldersBody: document.getElementById('folders-body'),
+    healthBody: document.getElementById('health-body'),
+    feedBody: document.getElementById('feed-body'),
+    connectionsError: document.getElementById('connections-error'),
+    setupCount: document.getElementById('setup-count'),
+    setupBody: document.getElementById('setup-body'),
+    channelsCount: document.getElementById('channels-count'),
+    channelsBody: document.getElementById('channels-body'),
+    activityError: document.getElementById('activity-error'),
     runningCount: document.getElementById('running-count'),
+    runningList: document.getElementById('running-list'),
     historyList: document.getElementById('history-list'),
-    historyCount: document.getElementById('history-count'),
-    detail: document.getElementById('detail'),
-    detailTitle: document.getElementById('detail-title'),
+    detailCard: document.getElementById('detail-card'),
+    detailTag: document.getElementById('detail-tag'),
     detailBody: document.getElementById('detail-body'),
+    toolsError: document.getElementById('tools-error'),
+    serverName: document.getElementById('server-name'),
+    toolsCount: document.getElementById('tools-count'),
+    toolsList: document.getElementById('tools-list'),
+    capsCount: document.getElementById('caps-count'),
+    capsList: document.getElementById('caps-list'),
+    statusError: document.getElementById('status-error'),
+    coreTag: document.getElementById('core-tag'),
+    coreBody: document.getElementById('core-body'),
+    settingsTag: document.getElementById('settings-tag'),
+    settingsBody: document.getElementById('settings-body'),
+    toast: document.getElementById('toast'),
+    filterSeg: document.getElementById('filter-seg'),
+    surfaceSeg: document.getElementById('surface-seg'),
     navButtons: [...document.querySelectorAll('.nav-btn')],
     panels: [...document.querySelectorAll('.panel')],
-    statusError: document.getElementById('status-error'),
-    statusCore: document.getElementById('status-core'),
-    statusMessage: document.getElementById('status-message'),
-    statusAdmission: document.getElementById('status-admission'),
-    statusLease: document.getElementById('status-lease'),
-    statusStorage: document.getElementById('status-storage'),
-    statusVersion: document.getElementById('status-version'),
-    statusCoreVersion: document.getElementById('status-core-version'),
-    startCore: document.getElementById('start-core'),
-    stopCore: document.getElementById('stop-core'),
-    statusActionResult: document.getElementById('status-action-result'),
-    statusStartNote: document.getElementById('status-start-note'),
-    toolsError: document.getElementById('tools-error'),
-    toolsLiveState: document.getElementById('tools-live-state'),
-    toolsLiveMessage: document.getElementById('tools-live-message'),
-    toolsSurfaces: document.getElementById('tools-surfaces'),
-    connectionsError: document.getElementById('connections-error'),
-    connectionsCore: document.getElementById('connections-core'),
-    connectionsCoreMessage: document.getElementById('connections-core-message'),
-    connectionsChannelsState: document.getElementById('connections-channels-state'),
-    connectionsChannelsMessage: document.getElementById('connections-channels-message'),
-    channelElements: {
-      chatgpt_core: {
-        state: document.getElementById('channel-chatgpt-core-state'),
-        detail: document.getElementById('channel-chatgpt-core-detail'),
-      },
-      chatgpt_desktop: {
-        state: document.getElementById('channel-chatgpt-desktop-state'),
-        detail: document.getElementById('channel-chatgpt-desktop-detail'),
-      },
-      dotmai: {
-        state: document.getElementById('channel-dotmai-state'),
-        detail: document.getElementById('channel-dotmai-detail'),
-      },
-      gemini_gateway: {
-        state: document.getElementById('channel-gemini-gateway-state'),
-        detail: document.getElementById('channel-gemini-gateway-detail'),
-      },
-      oai_tunnel: {
-        state: document.getElementById('channel-oai-tunnel-state'),
-        detail: document.getElementById('channel-oai-tunnel-detail'),
-      },
-      tailscale: {
-        state: document.getElementById('channel-tailscale-state'),
-        detail: document.getElementById('channel-tailscale-detail'),
-      },
-      zrok2: {
-        state: document.getElementById('channel-zrok2-state'),
-        detail: document.getElementById('channel-zrok2-detail'),
-      },
-    },
-    profileError: document.getElementById('profile-error'),
-    profilePath: document.getElementById('profile-path'),
-    profileAdmission: document.getElementById('profile-admission'),
-    profileSettings: document.getElementById('profile-settings'),
-    profileSettingsMessage: document.getElementById('profile-settings-message'),
-    profileSettingsBody: document.getElementById('profile-settings-body'),
+    filterButtons: [...document.querySelectorAll('[data-filter]')],
+    surfaceButtons: [...document.querySelectorAll('[data-surface]')],
   };
 
-  let currentPage = 'activity';
-  let selectedId = null;
-  let selectedState = null;
-  let refreshing = false;
-  let hasLoaded = false;
+  const state = {
+    page: 'connections',
+    core: null,
+    coreError: null,
+    tools: null,
+    toolsError: null,
+    connections: null,
+    connectionsError: null,
+    settings: null,
+    settingsError: null,
+    activity: null,
+    activityError: null,
+    selectedId: null,
+    detail: null,
+    detailError: null,
+    detailLoading: false,
+    detailState: null,
+    detailAt: 0,
+    filter: 'all',
+    surface: 'core',
+    stopping: false,
+    actionMessage: '',
+    actionError: null,
+    lastStatusAt: null,
+  };
+
+  const busy = { core: false, tools: false, connections: false, settings: false, activity: false };
   let detailRequest = 0;
-  let statusRequest = 0;
-  let toolsRequest = 0;
-  let connectionsRequest = 0;
-  let settingsRequest = 0;
-  let stopping = false;
+  const rendered = {};
+  let toastTimer = null;
 
-  function setConnection(kind, text) {
-    elements.connection.dataset.state = kind;
-    elements.connection.textContent = text;
+  function changed(name, key) {
+    if (rendered[name] === key) return false;
+    rendered[name] = key;
+    return true;
   }
 
-  function showError(message) {
-    if (!message) {
-      elements.error.hidden = true;
-      elements.error.textContent = '';
-      return;
-    }
-    elements.error.hidden = false;
-    elements.error.textContent = message;
+  function clearRendered() {
+    for (const name of Object.keys(rendered)) delete rendered[name];
   }
 
-  function showStatusError(message) {
-    if (!message) {
-      elements.statusError.hidden = true;
-      elements.statusError.textContent = '';
-      return;
-    }
-    elements.statusError.hidden = false;
-    elements.statusError.textContent = message;
+  function setText(element, text) {
+    if (element && element.textContent !== text) element.textContent = text;
   }
 
-  function showPanelError(element, message) {
-    if (!element) return;
-    if (!message) {
-      element.hidden = true;
-      element.textContent = '';
-      return;
-    }
-    element.hidden = false;
-    element.textContent = message;
+  function toast(message) {
+    elements.toast.textContent = message;
+    elements.toast.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      elements.toast.hidden = true;
+    }, 2200);
+  }
+
+  function empty(text) {
+    const paragraph = document.createElement('p');
+    paragraph.className = 'empty';
+    paragraph.textContent = text;
+    return paragraph;
+  }
+
+  function hint(text) {
+    const paragraph = document.createElement('p');
+    paragraph.className = 'hint';
+    paragraph.textContent = text;
+    return paragraph;
+  }
+
+  function tag(text, extraClass) {
+    const element = document.createElement('span');
+    element.className = 'tag' + (extraClass ? ' ' + extraClass : '');
+    element.textContent = text;
+    return element;
+  }
+
+  function kvRow(label, value) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const code = document.createElement('code');
+    code.textContent = value;
+    code.title = value;
+    row.append(name, code);
+    return row;
   }
 
   function formatTime(ms) {
-    if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—';
     const date = new Date(ms);
     const now = new Date();
     const time = date.toLocaleTimeString([], {
@@ -199,561 +595,1231 @@
     });
     return date.toDateString() === now.toDateString()
       ? time
-      : `${date.toLocaleDateString()} ${time}`;
+      : date.toLocaleDateString() + ' ' + time;
   }
 
-  function formatElapsed(startedAt) {
-    if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return '';
-    const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-    if (seconds < 60) return `${seconds}s`;
+  function formatClock(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+    return new Date(ms).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
+  function formatDuration(startedAt, finishedAt) {
+    if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return '—';
+    const end = typeof finishedAt === 'number' && Number.isFinite(finishedAt)
+      ? finishedAt
+      : Date.now();
+    const seconds = Math.max(0, Math.floor((end - startedAt) / 1000));
+    if (seconds < 60) return seconds + 's';
     const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+    if (minutes < 60) return minutes + 'm ' + (seconds % 60) + 's';
     const hours = Math.floor(minutes / 60);
-    return `${hours}h ${minutes % 60}m`;
+    return hours + 'h ' + (minutes % 60) + 'm';
   }
 
-  function stateBadge(state) {
-    const badge = document.createElement('span');
-    badge.className = `job-state state-${state}`;
-    const dot = document.createElement('span');
-    dot.className = 'job-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    badge.append(dot, document.createTextNode(stateLabels[state] || state));
-    return badge;
+  function jobStateLabel(value) {
+    return t(stateLabels[value] || value);
   }
 
-  function jobRow(job, section) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'job-row';
-    row.dataset.jobId = job.id;
-    row.setAttribute('role', 'listitem');
-    row.setAttribute('aria-pressed', job.id === selectedId ? 'true' : 'false');
-    if (job.id === selectedId) row.classList.add('is-selected');
+  function coreStateLabel(value) {
+    return t(coreStateLabels[value] || 'core.unavailable');
+  }
 
-    const top = document.createElement('span');
-    top.className = 'job-row-top';
-    top.append(stateBadge(job.state));
+  function channelStateLabel(value) {
+    return t(channelStateLabels[value] || 'chstate.not_configured');
+  }
 
-    const id = document.createElement('span');
-    id.className = 'job-id';
-    id.textContent = job.id;
-    top.append(id);
+  function isActiveState(value) {
+    return value === 'listening' || value === 'running';
+  }
 
-    const kind = document.createElement('span');
-    kind.className = 'job-kind';
-    kind.textContent = job.kind;
-    top.append(kind);
+  function channelDotClass(value) {
+    if (isActiveState(value)) return 'is-on';
+    if (value === 'refused') return 'is-bad';
+    return '';
+  }
 
-    const when = document.createElement('span');
-    when.className = 'job-when';
-    if (section === 'running') {
-      when.textContent = job.started_at
-        ? `started ${formatTime(job.started_at)} · ${formatElapsed(job.started_at)}`
-        : `queued ${formatTime(job.created_at)}`;
+  function channelTagClass(value) {
+    if (isActiveState(value)) return 'is-live';
+    if (value === 'refused') return 'is-bad';
+    return '';
+  }
+
+  function isProblem(job) {
+    if (job.state === 'failed' || job.state === 'cancelled'
+      || job.state === 'timed_out' || job.state === 'interrupted') {
+      return true;
+    }
+    return typeof job.outcome_code === 'string'
+      && job.outcome_code !== ''
+      && job.outcome_code !== 'succeeded';
+  }
+
+  function coreRunning() {
+    return !!(state.core && state.core.core === 'running');
+  }
+
+  function pickSurface(data, id) {
+    if (!data || !Array.isArray(data.surfaces)) return null;
+    for (const surface of data.surfaces) {
+      if (surface.surface === id) return surface;
+    }
+    return null;
+  }
+
+  function surfaceServer(id) {
+    const surface = pickSurface(state.tools, id);
+    return surface && surface.server_name ? surface.server_name : '';
+  }
+
+  function channelLookup() {
+    const map = {};
+    if (state.connections && Array.isArray(state.connections.channels)) {
+      for (const channel of state.connections.channels) map[channel.channel] = channel;
+    }
+    return map;
+  }
+
+  function channelSummary() {
+    if (!state.connections || !Array.isArray(state.connections.channels)) {
+      return t('st.notReported');
+    }
+    let active = 0;
+    let refused = 0;
+    let off = 0;
+    for (const channel of state.connections.channels) {
+      if (isActiveState(channel.state)) active += 1;
+      else if (channel.state === 'refused') refused += 1;
+      else off += 1;
+    }
+    return t('health.channelsSummary', { active, refused, off });
+  }
+
+  function connectionFlagsText(flags) {
+    if (!flags) return t('st.notReported');
+    const names = [];
+    if (flags.gemini_gateway) names.push('gemini_gateway');
+    if (flags.tailscale) names.push('tailscale');
+    if (flags.zrok2) names.push('zrok2');
+    if (flags.openai_tunnel) names.push('openai_tunnel');
+    return names.length ? names.join(' · ') : t('st.none');
+  }
+
+  function setBanner(element, messages) {
+    const list = [];
+    for (const message of messages) {
+      if (message && list.indexOf(message) < 0) list.push(message);
+    }
+    const text = list.join(' · ');
+    if (!text) {
+      if (!element.hidden) element.hidden = true;
+      if (element.textContent) element.textContent = '';
+      return;
+    }
+    if (element.textContent !== text) element.textContent = text;
+    if (element.hidden) element.hidden = false;
+  }
+
+  function applyLocale() {
+    document.documentElement.setAttribute('lang', lang);
+    for (const node of document.querySelectorAll('[data-i18n]')) {
+      node.textContent = t(node.getAttribute('data-i18n'));
+    }
+    for (const panel of elements.panels) {
+      panel.setAttribute('aria-label', t('nav.' + panel.dataset.panel));
+    }
+    if (elements.filterSeg) elements.filterSeg.setAttribute('aria-label', t('act.filter'));
+    if (elements.surfaceSeg) elements.surfaceSeg.setAttribute('aria-label', t('tl.surface'));
+  }
+
+  function renderHeader() {
+    const running = coreRunning();
+    const hasCore = !!state.core;
+    const offline = !running && (hasCore || !!state.coreError);
+
+    let subtitle;
+    if (!hasCore && !state.coreError) {
+      subtitle = t('sub.checking');
+    } else if (running) {
+      const roots = state.settings && Array.isArray(state.settings.approved_roots)
+        ? state.settings.approved_roots.length
+        : null;
+      subtitle = roots === null ? t('sub.connected') : t('sub.connectedFolders', { n: roots });
     } else {
-      when.textContent = job.finished_at
-        ? `finished ${formatTime(job.finished_at)}`
-        : formatTime(job.created_at);
+      subtitle = t('sub.notConnected');
     }
-    top.append(when);
-    row.append(top);
+    setText(elements.subtitle, subtitle);
+    setText(elements.version, hasCore && state.core.version ? 'v' + state.core.version : 'v5');
 
-    const preview = document.createElement('span');
-    preview.className = 'job-preview';
-    preview.textContent = job.preview || '(no command)';
-    row.append(preview);
+    elements.live.classList.toggle('is-connected', running);
+    elements.live.classList.toggle('is-offline', offline);
+    setText(elements.liveState, running ? t('live.up') : (offline ? t('live.off') : t('live.checking')));
+    setText(
+      elements.liveNote,
+      running && state.lastStatusAt ? t('live.updated', { time: formatClock(state.lastStatusAt) }) : '',
+    );
 
-    if (section === 'history' && job.outcome_code) {
-      const outcome = document.createElement('span');
-      outcome.className = 'job-outcome';
-      outcome.textContent = job.outcome_code;
-      row.append(outcome);
+    elements.power.classList.toggle('is-running', running);
+    elements.power.disabled = !running || state.stopping;
+    setText(
+      elements.powerLabel,
+      state.stopping ? t('st.stopping') : (running ? t('header.stop') : t('header.start')),
+    );
+    elements.power.title = running ? t('header.stop') : t('st.startNote');
+
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    elements.themeIcon.setAttribute('href', dark ? '#i-moon' : '#i-sun');
+    elements.themeToggle.title = dark ? t('theme.toLight') : t('theme.toDark');
+    elements.themeToggle.setAttribute('aria-label', t('theme.label'));
+    elements.localeSelect.setAttribute('aria-label', t('lang.label'));
+    if (elements.localeSelect.value !== lang) elements.localeSelect.value = lang;
+  }
+
+  function renderHomePerms() {
+    elements.permsBody.replaceChildren();
+    const surface = pickSurface(state.tools, 'core')
+      || (state.tools && Array.isArray(state.tools.surfaces) ? state.tools.surfaces[0] : null);
+    const caps = surface && surface.capabilities ? surface.capabilities : null;
+    if (!caps) {
+      elements.permsBody.append(empty(t('perm.none')));
+      return;
     }
+    for (const group of grantGroups) {
+      const total = group.grants.length;
+      let on = 0;
+      for (const grant of group.grants) {
+        if (caps[grant] === true) on += 1;
+      }
+      const row = document.createElement('div');
+      row.className = 'perm';
+      const main = document.createElement('span');
+      main.className = 'perm-main';
+      const name = document.createElement('span');
+      name.className = 'perm-name';
+      name.textContent = t(group.nameKey);
+      const sub = document.createElement('span');
+      sub.className = 'perm-sub';
+      sub.textContent = t('perm.enabled', { on, total });
+      main.append(name, sub);
+      const toggle = document.createElement('span');
+      toggle.className = 'switch' + (on > 0 ? ' is-on' : '');
+      toggle.setAttribute('aria-hidden', 'true');
+      row.append(main, toggle);
+      elements.permsBody.append(row);
+    }
+  }
 
-    row.addEventListener('click', () => selectJob(job.id, job.state));
+  function renderHomeFolders() {
+    elements.foldersBody.replaceChildren();
+    const roots = state.settings && Array.isArray(state.settings.approved_roots)
+      ? state.settings.approved_roots
+      : null;
+    setText(elements.foldersCount, roots ? String(roots.length) : '—');
+    if (!roots) {
+      elements.foldersBody.append(
+        empty(state.settingsError ? t('folders.notReported') : t('folders.waiting')),
+      );
+      return;
+    }
+    if (!roots.length) {
+      elements.foldersBody.append(empty(t('folders.empty')));
+      return;
+    }
+    for (const root of roots) {
+      const row = document.createElement('div');
+      row.className = 'folder';
+      const head = document.createElement('div');
+      head.className = 'folder-head';
+      const alias = document.createElement('code');
+      alias.textContent = '/' + root.alias;
+      const path = document.createElement('span');
+      path.className = 'folder-path';
+      path.textContent = root.path;
+      path.title = root.path;
+      head.append(alias, path);
+      row.append(head);
+      elements.foldersBody.append(row);
+    }
+  }
+
+  function renderHomeHealth() {
+    elements.healthBody.replaceChildren();
+    const facts = document.createElement('div');
+    facts.className = 'facts';
+    const addFact = (label, value, bad) => {
+      const fact = document.createElement('div');
+      fact.className = 'fact';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const code = document.createElement('code');
+      code.textContent = value;
+      code.title = value;
+      if (bad) code.classList.add('is-bad');
+      fact.append(name, code);
+      facts.append(fact);
+    };
+    const core = state.core;
+    addFact(
+      t('health.core'),
+      core ? coreStateLabel(core.core) : t('st.notReported'),
+      core ? core.core !== 'running' : false,
+    );
+    addFact(t('health.coreVersion'), core && core.core_version ? core.core_version : t('st.notReported'));
+    addFact(t('health.desktopVersion'), core && core.version ? core.version : t('st.notReported'));
+    addFact(t('health.lease'), core && core.lease ? core.lease : t('st.notReported'));
+    addFact(t('health.storage'), core && core.storage ? core.storage : t('st.notReported'));
+    addFact(
+      t('health.admission'),
+      core ? (core.admitted ? t('health.admitted') : t('health.notAdmitted')) : t('st.notReported'),
+    );
+    addFact(t('health.channels'), channelSummary());
+    addFact(t('health.profile'), core && core.profile ? core.profile : t('st.notSet'));
+    elements.healthBody.append(facts);
+  }
+
+  function renderHomeFeed() {
+    elements.feedBody.replaceChildren();
+    const data = state.activity;
+    if (!data) {
+      elements.feedBody.append(
+        empty(state.activityError ? t('act.unavailable') : t('act.loadingList')),
+      );
+      return;
+    }
+    const jobs = (data.running || []).concat(data.history || []);
+    jobs.sort((a, b) => {
+      const left = a.started_at || a.created_at || 0;
+      const right = b.started_at || b.created_at || 0;
+      return right - left;
+    });
+    const recent = jobs.slice(0, 8);
+    if (!recent.length) {
+      elements.feedBody.append(empty(t('feed.empty')));
+      return;
+    }
+    for (const job of recent) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'feed-row';
+      const time = document.createElement('time');
+      time.textContent = formatTime(job.started_at || job.created_at);
+      const what = document.createElement('span');
+      what.className = 'what';
+      what.textContent = job.kind || job.state;
+      const rest = document.createElement('span');
+      rest.className = 'rest';
+      rest.textContent = job.preview || t('act.noCommand');
+      row.append(time, what, rest);
+      row.addEventListener('click', () => {
+        showPage('activity');
+        selectJob(job.id);
+      });
+      elements.feedBody.append(row);
+    }
+  }
+
+  function renderHome() {
+    const key = lang + '|' + JSON.stringify([
+      state.tools, state.toolsError,
+      state.settings, state.settingsError,
+      state.core, state.coreError,
+      state.connections, state.connectionsError,
+      state.activity, state.activityError,
+    ]);
+    if (!changed('home', key)) return;
+    renderHomePerms();
+    renderHomeFolders();
+    renderHomeHealth();
+    renderHomeFeed();
+    if (state.settings) {
+      elements.readOnlyTag.textContent = state.settings.read_only
+        ? t('home.readOnly')
+        : t('home.readWrite');
+    } else {
+      elements.readOnlyTag.textContent = t('home.notReported');
+    }
+  }
+
+  function connectorCard(name, tagText, serverName, channel) {
+    const card = document.createElement('div');
+    card.className = 'connector';
+    const head = document.createElement('div');
+    head.className = 'connector-head';
+    const title = document.createElement('b');
+    title.textContent = name;
+    head.append(title, tag(tagText));
+    if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+    else head.append(tag(t('cn.notReported')));
+    card.append(head);
+
+    const field = document.createElement('div');
+    field.className = 'field';
+    const label = document.createElement('span');
+    label.className = 'field-label';
+    label.textContent = t('cn.serverName');
+    const row = document.createElement('div');
+    row.className = 'field-row';
+    const code = document.createElement('code');
+    code.textContent = serverName || t('cn.notReported');
+    code.title = code.textContent;
+    row.append(code);
+    field.append(label, row);
+    card.append(field);
+
+    const detail = document.createElement('p');
+    detail.className = 'hint';
+    detail.textContent = channel ? channel.detail : t('cn.notReported');
+    card.append(detail);
+    return card;
+  }
+
+  function routeRow(id, channel) {
+    const row = document.createElement('div');
+    row.className = 'route-row';
+    const head = document.createElement('div');
+    head.className = 'route-head';
+    const dot = document.createElement('span');
+    dot.className = 'conn-dot' + (channel ? ' ' + channelDotClass(channel.state) : '');
+    const name = document.createElement('b');
+    name.textContent = t(CHANNEL_NAMES[id]);
+    head.append(dot, name);
+    if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+    else head.append(tag(t('cn.notReported')));
+    const detail = document.createElement('p');
+    detail.className = 'conn-reason' + (channel && channel.state === 'refused' ? ' is-bad' : '');
+    detail.textContent = channel ? channel.detail : t('cn.notReported');
+    row.append(head, detail);
     return row;
   }
 
-  function renderList(container, jobs, section, emptyText) {
+  function renderConnectionsSetup() {
+    elements.setupBody.replaceChildren();
+    const roots = state.settings && Array.isArray(state.settings.approved_roots)
+      ? state.settings.approved_roots
+      : null;
+    const core = state.core;
+    const running = coreRunning();
+    const channels = channelLookup();
+    const coreChannel = channels.chatgpt_core || null;
+    const desktopChannel = channels.chatgpt_desktop || null;
+    const geminiChannel = channels.gemini_gateway || null;
+    const routing = ['oai_tunnel', 'tailscale', 'zrok2'].map((id) => ({
+      id,
+      channel: channels[id] || null,
+    }));
+    const routingActive = routing.some((item) => item.channel && isActiveState(item.channel.state));
+
+    const steps = [
+      {
+        id: 'folder',
+        title: t('step.folder'),
+        desc: roots === null
+          ? t('step.folderWaiting')
+          : (roots.length ? t('step.folderDescCount', { n: roots.length }) : t('step.folderDesc')),
+        done: roots !== null && roots.length > 0,
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'step-actions';
+          if (roots && roots.length) {
+            for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
+          } else if (roots === null) {
+            wrap.append(hint(t('folders.notReported')));
+          } else {
+            wrap.append(hint(t('folders.empty')));
+          }
+          return wrap;
+        },
+      },
+      {
+        id: 'core',
+        title: t('step.core'),
+        desc: core
+          ? (core.message || coreStateLabel(core.core))
+          : (state.coreError || t('step.coreWaiting')),
+        done: running,
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'step-actions';
+          if (running) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-solid';
+            button.disabled = state.stopping;
+            button.textContent = state.stopping ? t('st.stopping') : t('st.stop');
+            button.addEventListener('click', () => { stopCore(); });
+            wrap.append(button);
+          } else {
+            wrap.append(hint(t('st.startNote')));
+          }
+          return wrap;
+        },
+      },
+      {
+        id: 'chatgpt',
+        title: t('step.chatgpt'),
+        desc: t('step.chatgptDesc'),
+        done: !!(coreChannel && isActiveState(coreChannel.state)),
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'connectors';
+          wrap.append(connectorCard('ComGu Core', t('cn.required'), surfaceServer('core'), coreChannel));
+          wrap.append(connectorCard('ComGu Desktop', t('cn.optional'), surfaceServer('desktop'), desktopChannel));
+          return wrap;
+        },
+      },
+      {
+        id: 'gemini',
+        title: t('step.gemini'),
+        desc: t('step.geminiDesc'),
+        done: !!(geminiChannel && isActiveState(geminiChannel.state)),
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'connectors';
+          wrap.append(connectorCard('ComGu Gemini', t('cn.combined'), surfaceServer('gemini'), geminiChannel));
+          return wrap;
+        },
+      },
+      {
+        id: 'routing',
+        title: t('step.routing'),
+        desc: t('step.routingDesc'),
+        done: routingActive,
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'routes';
+          for (const item of routing) wrap.append(routeRow(item.id, item.channel));
+          return wrap;
+        },
+      },
+    ];
+
+    let firstOpen = null;
+    let doneCount = 0;
+    for (const step of steps) {
+      if (step.done) doneCount += 1;
+      else if (!firstOpen) firstOpen = step;
+    }
+    setText(elements.setupCount, doneCount + ' / ' + steps.length);
+
+    const list = document.createElement('ol');
+    list.className = 'wizard';
+    for (const step of steps) {
+      const item = document.createElement('li');
+      const current = !!(firstOpen && firstOpen.id === step.id);
+      item.className = 'step' + (step.done ? ' is-done' : '') + (current ? ' is-current' : '');
+      const mark = document.createElement('span');
+      mark.className = 'step-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      const body = document.createElement('div');
+      body.className = 'step-body';
+      const heading = document.createElement('h3');
+      heading.textContent = step.title;
+      const paragraph = document.createElement('p');
+      paragraph.textContent = step.desc;
+      body.append(heading, paragraph, step.body());
+      item.append(mark, body);
+      list.append(item);
+    }
+    elements.setupBody.append(list);
+  }
+
+  function renderConnectionsChannels() {
+    elements.channelsBody.replaceChildren();
+    const channels = channelLookup();
+    let active = 0;
+    for (const id of CHANNELS) {
+      const channel = channels[id] || null;
+      if (channel && isActiveState(channel.state)) active += 1;
+      const row = document.createElement('div');
+      row.className = 'chan';
+      row.setAttribute('role', 'listitem');
+
+      const head = document.createElement('div');
+      head.className = 'chan-head';
+      const dot = document.createElement('span');
+      dot.className = 'conn-dot' + (channel ? ' ' + channelDotClass(channel.state) : '');
+      const name = document.createElement('span');
+      name.className = 'chan-name';
+      name.textContent = t(CHANNEL_NAMES[id]);
+      head.append(dot, name);
+      if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+      else head.append(tag(t('cn.notReported')));
+      row.append(head);
+
+      const kv = document.createElement('div');
+      kv.className = 'kv';
+      kv.append(
+        kvRow(t('cn.channel'), id),
+        kvRow(t('cn.state'), channel ? channel.state : t('cn.notReported')),
+      );
+      row.append(kv);
+
+      const detail = document.createElement('p');
+      detail.className = 'chan-detail' + (channel && channel.state === 'refused' ? ' is-bad' : '');
+      detail.textContent = channel ? channel.detail : t('cn.notReported');
+      row.append(detail);
+      elements.channelsBody.append(row);
+    }
+    setText(
+      elements.channelsCount,
+      state.connections ? active + ' / ' + CHANNELS.length : '—',
+    );
+  }
+
+  function renderConnections() {
+    const key = lang + '|' + JSON.stringify([
+      state.core, state.coreError,
+      state.settings, state.settingsError,
+      state.connections, state.connectionsError,
+      state.tools, state.toolsError,
+      state.stopping,
+    ]);
+    if (!changed('connections', key)) return;
+    renderConnectionsSetup();
+    renderConnectionsChannels();
+  }
+
+  function jobMeta(job, section) {
+    const label = jobStateLabel(job.state);
+    if (section === 'running') {
+      if (job.started_at) {
+        return label + ' · ' + t('act.started') + ' ' + formatTime(job.started_at);
+      }
+      return label + ' · ' + t('act.queued') + ' ' + formatTime(job.created_at);
+    }
+    const parts = [label];
+    if (job.outcome_code && job.outcome_code !== job.state) parts.push(job.outcome_code);
+    if (job.finished_at) parts.push(t('act.finished') + ' ' + formatTime(job.finished_at));
+    else parts.push(formatTime(job.created_at));
+    return parts.join(' · ');
+  }
+
+  function jobSide(job, section) {
+    if (section === 'running') {
+      return job.started_at ? formatDuration(job.started_at, null) : jobStateLabel(job.state);
+    }
+    return job.outcome_code || jobStateLabel(job.state);
+  }
+
+  function jobRow(job, section) {
+    const problem = isProblem(job);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'job' + (job.id === state.selectedId ? ' is-sel' : '');
+    row.dataset.jobId = job.id;
+    row.setAttribute('role', 'listitem');
+    row.setAttribute('aria-pressed', job.id === state.selectedId ? 'true' : 'false');
+
+    const dot = document.createElement('span');
+    dot.className = 'job-dot'
+      + (job.state === 'running' ? ' is-running' : (problem ? ' is-bad' : ''));
+    dot.setAttribute('aria-hidden', 'true');
+
+    const main = document.createElement('span');
+    main.className = 'job-main';
+    const command = document.createElement('span');
+    command.className = 'job-cmd';
+    command.textContent = job.preview || t('act.noCommand');
+    const meta = document.createElement('span');
+    meta.className = 'job-meta';
+    meta.textContent = jobMeta(job, section);
+    main.append(command, meta);
+
+    const side = document.createElement('span');
+    side.className = 'job-side' + (problem ? ' is-bad' : '');
+    side.textContent = jobSide(job, section);
+
+    row.append(dot, main, side);
+    row.addEventListener('click', () => { selectJob(job.id); });
+    return row;
+  }
+
+  function renderJobList(container, jobs, section, emptyText) {
+    const previousScroll = container.scrollTop;
     container.replaceChildren();
     if (!jobs.length) {
-      const empty = document.createElement('p');
-      empty.className = 'empty';
-      empty.textContent = emptyText;
-      container.append(empty);
+      container.append(empty(emptyText));
+      container.scrollTop = 0;
       return;
     }
     for (const job of jobs) container.append(jobRow(job, section));
+    container.scrollTop = previousScroll;
   }
 
-  function renderListData(data) {
-    hasLoaded = true;
-    elements.runningCount.textContent = String(data.running.length);
-    elements.historyCount.textContent = String(data.history.length);
-    renderList(elements.runningList, data.running, 'running', 'No job is running.');
-    renderList(elements.historyList, data.history, 'history', 'No finished jobs yet.');
+  function updateJobSelection() {
+    for (const row of document.querySelectorAll('.job')) {
+      const selected = row.dataset.jobId === state.selectedId;
+      row.classList.toggle('is-sel', selected);
+      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
   }
 
-  function detailField(label, value) {
-    const wrap = document.createElement('div');
-    wrap.className = 'detail-field';
-    const term = document.createElement('dt');
-    term.textContent = label;
-    const desc = document.createElement('dd');
-    desc.textContent = value;
-    wrap.append(term, desc);
-    return wrap;
+  function renderActivityLists() {
+    const data = state.activity;
+    const running = data && Array.isArray(data.running) ? data.running : [];
+    const history = data && Array.isArray(data.history) ? data.history : [];
+    setText(elements.runningCount, data ? String(running.length) : '—');
+    const listEmpty = state.activityError ? t('act.unavailable') : t('act.loadingList');
+    renderJobList(
+      elements.runningList,
+      running,
+      'running',
+      data ? t('act.emptyRunning') : listEmpty,
+    );
+    const shown = state.filter === 'problems' ? history.filter(isProblem) : history;
+    let historyEmpty;
+    if (!data) historyEmpty = listEmpty;
+    else if (state.filter === 'problems') historyEmpty = t('act.emptyProblems');
+    else historyEmpty = t('act.emptyHistory');
+    renderJobList(elements.historyList, shown, 'history', historyEmpty);
+    if (data && state.filter === 'problems' && !shown.length) {
+      const emptyElement = elements.historyList.querySelector('.empty');
+      if (emptyElement) {
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'btn';
+        clear.textContent = t('act.clear');
+        clear.addEventListener('click', () => {
+          state.filter = 'all';
+          render();
+        });
+        emptyElement.append(' ', clear);
+      }
+    }
+    for (const button of elements.filterButtons) {
+      const selected = button.dataset.filter === state.filter;
+      button.classList.toggle('is-sel', selected);
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
   }
 
-  function renderDetail(job) {
-    elements.detailTitle.textContent = `Job ${job.id}`;
-    elements.detailBody.replaceChildren();
+  function metaItem(label, value) {
+    const span = document.createElement('span');
+    span.append(label + ' ');
+    const strong = document.createElement('b');
+    strong.textContent = value;
+    span.append(strong);
+    return span;
+  }
 
-    const meta = document.createElement('dl');
+  function renderActivityDetail() {
+    const body = elements.detailBody;
+    const previousPre = body.querySelector('.detail-out');
+    const previousScroll = previousPre ? previousPre.scrollTop : 0;
+    body.replaceChildren();
+    const tagElement = elements.detailTag;
+
+    if (!state.selectedId) {
+      tagElement.textContent = '';
+      tagElement.className = 'tag is-mono';
+      body.append(empty(t('act.select')));
+      return;
+    }
+    const job = state.detail;
+    const hasJob = !!(job && job.id === state.selectedId);
+    if (state.detailLoading && !hasJob) {
+      tagElement.textContent = '';
+      tagElement.className = 'tag is-mono';
+      body.append(empty(t('act.loading')));
+      return;
+    }
+    if (state.detailError && !hasJob) {
+      tagElement.textContent = '';
+      tagElement.className = 'tag is-mono';
+      body.append(empty(state.detailError));
+      return;
+    }
+    if (!hasJob) {
+      tagElement.textContent = '';
+      tagElement.className = 'tag is-mono';
+      body.append(empty(t('act.select')));
+      return;
+    }
+
+    const problem = isProblem(job);
+    const running = job.state === 'running' || job.state === 'queued';
+    tagElement.textContent = job.outcome_code || jobStateLabel(job.state);
+    tagElement.className = 'tag is-mono' + (problem ? ' is-bad' : (running ? ' is-live' : ''));
+
+    const head = document.createElement('div');
+    head.className = 'detail-head';
+    const command = document.createElement('h3');
+    command.textContent = job.command || t('act.noCommand');
+    const meta = document.createElement('div');
     meta.className = 'detail-meta';
-    meta.append(detailField('State', stateLabels[job.state] || job.state));
-    meta.append(detailField('Kind', job.kind));
-    if (job.outcome_code) meta.append(detailField('Outcome', job.outcome_code));
-    meta.append(detailField('Created', formatTime(job.created_at)));
-    if (job.started_at) meta.append(detailField('Started', formatTime(job.started_at)));
-    if (job.finished_at) meta.append(detailField('Finished', formatTime(job.finished_at)));
-    elements.detailBody.append(meta);
-
-    const commandTitle = document.createElement('h3');
-    commandTitle.textContent = 'Command';
-    const command = document.createElement('pre');
-    command.className = 'detail-pre';
-    command.textContent = job.command || '(empty)';
-    elements.detailBody.append(commandTitle, command);
+    meta.append(metaItem(t('act.state'), jobStateLabel(job.state)));
+    meta.append(metaItem(t('act.kind'), job.kind));
+    if (job.outcome_code) meta.append(metaItem(t('act.outcome'), job.outcome_code));
+    meta.append(metaItem(t('act.created'), formatTime(job.created_at)));
+    if (job.started_at) meta.append(metaItem(t('act.started'), formatTime(job.started_at)));
+    if (job.finished_at) meta.append(metaItem(t('act.finished'), formatTime(job.finished_at)));
+    if (job.started_at) {
+      meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at)));
+    }
+    head.append(command, meta);
     if (job.command_truncated) {
       const note = document.createElement('p');
       note.className = 'detail-note';
-      note.textContent = 'Command truncated for display.';
-      elements.detailBody.append(note);
+      note.textContent = t('act.commandTruncated');
+      head.append(note);
     }
+    const label = document.createElement('div');
+    label.className = 'detail-label';
+    label.textContent = t('act.output');
+    head.append(label);
+    body.append(head);
 
-    const outputTitle = document.createElement('h3');
-    outputTitle.textContent = 'Output';
     const output = document.createElement('pre');
-    output.className = 'detail-pre';
-    output.textContent = job.output || '(no output recorded)';
-    elements.detailBody.append(outputTitle, output);
+    output.className = 'detail-out';
+    output.textContent = job.output || t('act.noOutput');
+    body.append(output);
+    output.scrollTop = previousScroll;
   }
 
-  function renderDetailMessage(message) {
-    elements.detailBody.replaceChildren();
-    const paragraph = document.createElement('p');
-    paragraph.className = 'empty';
-    paragraph.textContent = message;
-    elements.detailBody.append(paragraph);
+  function renderActivity() {
+    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.filter]);
+    if (changed('activityLists', listKey)) renderActivityLists();
+    else updateJobSelection();
+    const detailKey = lang + '|' + JSON.stringify([
+      state.selectedId, state.detail, state.detailError, state.detailLoading,
+    ]);
+    if (changed('activityDetail', detailKey)) renderActivityDetail();
+  }
+
+  function renderToolsView() {
+    const surface = pickSurface(state.tools, state.surface);
+    for (const button of elements.surfaceButtons) {
+      const selected = button.dataset.surface === state.surface;
+      button.classList.toggle('is-sel', selected);
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
+    setText(elements.serverName, surface ? surface.server_name : t('tl.notReported'));
+    elements.toolsList.replaceChildren();
+    elements.capsList.replaceChildren();
+    if (!surface) {
+      setText(elements.toolsCount, '—');
+      setText(elements.capsCount, '—');
+      elements.toolsList.append(empty(state.toolsError || t('tl.notReported')));
+      elements.capsList.append(empty(t('tl.notReported')));
+      return;
+    }
+    const tools = Array.isArray(surface.tools) ? surface.tools : [];
+    let live = 0;
+    for (const tool of tools) {
+      if (tool.live) live += 1;
+    }
+    setText(elements.toolsCount, t('tl.count', { live, disabled: tools.length - live }));
+    if (!tools.length) {
+      elements.toolsList.append(empty(t('tl.empty')));
+    } else {
+      for (const tool of tools) {
+        const row = document.createElement('div');
+        row.className = 'tool-row';
+        row.setAttribute('role', 'listitem');
+        const name = document.createElement('span');
+        name.className = 'tool-name';
+        name.textContent = tool.name;
+        const side = document.createElement('span');
+        side.className = 'tool-side';
+        side.append(tag(tool.live ? t('tl.live') : t('tl.disabled'), tool.live ? 'is-live' : 'is-bad'));
+        row.append(name, side);
+        elements.toolsList.append(row);
+      }
+    }
+    const caps = surface.capabilities || {};
+    let granted = 0;
+    for (const grant of grantNames) {
+      if (caps[grant] === true) granted += 1;
+    }
+    setText(elements.capsCount, t('tl.capsCount', { on: granted, total: grantNames.length }));
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    for (const grant of grantNames) {
+      const on = caps[grant] === true;
+      const chip = tag(grant, 'is-mono' + (on ? ' is-live' : ''));
+      chip.title = on ? t('tl.granted') : t('tl.notGranted');
+      chips.append(chip);
+    }
+    elements.capsList.append(chips);
+  }
+
+  function renderTools() {
+    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface]);
+    if (!changed('tools', key)) return;
+    renderToolsView();
+  }
+
+  function renderStatusView() {
+    const core = state.core;
+    elements.coreBody.replaceChildren();
+    if (!core) {
+      elements.coreTag.textContent = state.coreError ? t('core.unavailable') : t('st.checking');
+      elements.coreTag.className = 'tag' + (state.coreError ? ' is-bad' : '');
+      elements.coreBody.append(empty(state.coreError || t('st.checking')));
+    } else {
+      const running = core.core === 'running';
+      elements.coreTag.textContent = coreStateLabel(core.core);
+      elements.coreTag.className = 'tag ' + (running ? 'is-live' : 'is-bad');
+      const pad = document.createElement('div');
+      pad.className = 'pad';
+      const stateLine = document.createElement('div');
+      stateLine.className = 'state-line';
+      const dot = document.createElement('span');
+      dot.className = 'dot ' + (running ? 'is-on' : 'is-off');
+      stateLine.append(dot, document.createTextNode(coreStateLabel(core.core)));
+      const muted = document.createElement('span');
+      muted.className = 'muted';
+      muted.textContent = core.message || '';
+      stateLine.append(muted);
+      pad.append(stateLine);
+      const kv = document.createElement('div');
+      kv.className = 'kv';
+      kv.append(kvRow(t('st.coreVersion'), core.core_version || t('st.notReported')));
+      kv.append(kvRow(t('st.desktopVersion'), core.version || t('st.notReported')));
+      kv.append(kvRow(t('st.lease'), core.lease || t('st.notReported')));
+      kv.append(kvRow(t('st.storage'), core.storage || t('st.notReported')));
+      kv.append(kvRow(t('st.admission'), core.admitted ? t('st.admitted') : t('st.notAdmitted')));
+      kv.append(kvRow(t('st.profile'), core.profile || t('st.notSet')));
+      kv.append(kvRow(t('st.platform'), core.platform || t('st.notReported')));
+      pad.append(kv);
+      const actions = document.createElement('div');
+      actions.className = 'row-actions';
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'btn btn-solid';
+      stop.disabled = !running || state.stopping;
+      stop.textContent = state.stopping ? t('st.stopping') : t('st.stop');
+      stop.addEventListener('click', () => { stopCore(); });
+      actions.append(stop);
+      pad.append(actions);
+      const result = document.createElement('p');
+      result.id = 'status-action-result';
+      result.className = 'info-note' + (state.actionError ? ' is-bad' : '');
+      result.textContent = state.actionError || state.actionMessage || '';
+      pad.append(result);
+      const note = document.createElement('p');
+      note.id = 'status-start-note';
+      note.className = 'info-note';
+      note.textContent = t('st.startNote');
+      pad.append(note);
+      elements.coreBody.append(pad);
+    }
+
+    const settings = state.settings;
+    elements.settingsBody.replaceChildren();
+    if (!settings) {
+      elements.settingsTag.textContent = state.settingsError ? t('st.notReported') : t('st.checking');
+      elements.settingsTag.className = 'tag' + (state.settingsError ? ' is-bad' : '');
+      elements.settingsBody.append(
+        empty(state.settingsError || t('st.settingsWaiting')),
+      );
+    } else {
+      elements.settingsTag.textContent = t('st.settingsReported');
+      elements.settingsTag.className = 'tag is-live';
+      const pad = document.createElement('div');
+      pad.className = 'pad';
+      const kv = document.createElement('div');
+      kv.className = 'kv';
+      kv.append(kvRow(t('st.readOnly'), settings.read_only ? t('st.on') : t('st.off')));
+      kv.append(kvRow(t('st.desktopBackend'), settings.desktop_backend ? t('st.wired') : t('st.notWired')));
+      kv.append(kvRow(t('st.maxJobs'), String(settings.max_concurrent_jobs)));
+      kv.append(kvRow(t('st.execSessions'), String(settings.exec_max_sessions)));
+      kv.append(kvRow(t('st.execOutput'), t('st.bytes', { n: settings.exec_output_limit })));
+      kv.append(kvRow(t('st.logLimit'), t('st.bytes', { n: settings.log_limit_bytes })));
+      kv.append(kvRow(t('st.profile'), settings.profile));
+      kv.append(kvRow(t('st.admission'), settings.admission));
+      kv.append(kvRow(t('st.lease'), settings.lease));
+      kv.append(kvRow(t('st.connections'), connectionFlagsText(settings.connections)));
+      pad.append(kv);
+      elements.settingsBody.append(pad);
+    }
+  }
+
+  function renderStatus() {
+    const key = lang + '|' + JSON.stringify([
+      state.core, state.coreError,
+      state.settings, state.settingsError,
+      state.stopping, state.actionMessage, state.actionError,
+    ]);
+    if (!changed('status', key)) return;
+    renderStatusView();
+  }
+
+  function renderBanners() {
+    setBanner(elements.homeError, [
+      state.coreError, state.toolsError, state.settingsError,
+      state.connectionsError, state.activityError,
+    ]);
+    setBanner(elements.connectionsError, [
+      state.connectionsError, state.coreError, state.settingsError, state.toolsError,
+    ]);
+    setBanner(elements.activityError, [state.activityError]);
+    setBanner(elements.toolsError, [state.toolsError]);
+    setBanner(elements.statusError, [state.coreError, state.settingsError]);
+  }
+
+  function render() {
+    renderHeader();
+    renderHome();
+    renderConnections();
+    renderActivity();
+    renderTools();
+    renderStatus();
+    renderBanners();
+  }
+
+  async function refreshCore() {
+    if (busy.core) return;
+    busy.core = true;
+    try {
+      const data = await invoke('core_status');
+      state.core = data;
+      state.coreError = null;
+      state.lastStatusAt = Date.now();
+    } catch (error) {
+      state.core = null;
+      state.coreError = typeof error === 'string' ? error : t('st.coreUnavailable');
+    } finally {
+      busy.core = false;
+    }
+    render();
+  }
+
+  async function refreshTools() {
+    if (busy.tools) return;
+    busy.tools = true;
+    try {
+      state.tools = await invoke('tools_state');
+      state.toolsError = null;
+    } catch (error) {
+      state.tools = null;
+      state.toolsError = typeof error === 'string' ? error : t('st.stateUnavailable');
+    } finally {
+      busy.tools = false;
+    }
+    render();
+  }
+
+  async function refreshConnections() {
+    if (busy.connections) return;
+    busy.connections = true;
+    try {
+      state.connections = await invoke('connections_state');
+      state.connectionsError = null;
+    } catch (error) {
+      state.connections = null;
+      state.connectionsError = typeof error === 'string' ? error : t('st.stateUnavailable');
+    } finally {
+      busy.connections = false;
+    }
+    render();
+  }
+
+  async function refreshSettings() {
+    if (busy.settings) return;
+    busy.settings = true;
+    try {
+      state.settings = await invoke('settings_summary');
+      state.settingsError = null;
+    } catch (error) {
+      state.settings = null;
+      state.settingsError = typeof error === 'string' ? error : t('st.settingsUnavailable');
+    } finally {
+      busy.settings = false;
+    }
+    render();
+  }
+
+  function findJob(id) {
+    if (!state.activity) return null;
+    const all = (state.activity.running || []).concat(state.activity.history || []);
+    for (const job of all) {
+      if (job.id === id) return job;
+    }
+    return null;
   }
 
   async function loadDetail(id) {
     const request = ++detailRequest;
+    state.detailLoading = true;
+    state.detailError = null;
+    render();
     try {
       const job = await invoke('activity_detail', { id });
       if (request !== detailRequest) return;
-      selectedState = job.state;
-      renderDetail(job);
+      state.detail = job;
+      state.detailState = job.state;
+      state.detailAt = Date.now();
+      state.detailLoading = false;
+      state.detailError = null;
     } catch (error) {
       if (request !== detailRequest) return;
-      renderDetailMessage(typeof error === 'string' ? error : 'Job detail unavailable.');
+      state.detail = null;
+      state.detailLoading = false;
+      state.detailError = typeof error === 'string' ? error : t('act.detailUnavailable');
     }
+    render();
   }
 
-  function selectJob(id, state) {
-    selectedId = id;
-    selectedState = state;
-    for (const row of document.querySelectorAll('.job-row')) {
-      const selected = row.dataset.jobId === id;
-      row.classList.toggle('is-selected', selected);
-      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    }
-    elements.detailTitle.textContent = `Job ${id}`;
-    renderDetailMessage('Loading job detail…');
+  function selectJob(id) {
+    state.selectedId = id;
+    state.detail = null;
+    state.detailError = null;
+    state.detailState = null;
+    state.detailLoading = false;
     loadDetail(id);
-    if (window.matchMedia('(max-width: 760px)').matches) {
-      elements.detail.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      window.setTimeout(() => {
+        if (elements.detailCard && elements.detailCard.scrollIntoView) {
+          elements.detailCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }
+      }, 0);
     }
   }
 
   async function refreshActivity() {
-    if (refreshing) return;
-    refreshing = true;
+    if (busy.activity) return;
+    busy.activity = true;
     try {
       const data = await invoke('activity_list');
-      renderListData(data);
-      setConnection('live', 'Live');
-      showError('');
-      if (selectedId) {
-        const selected = [...data.running, ...data.history].find(
-          (job) => job.id === selectedId,
-        );
-        if (selected && selected.state !== selectedState) {
-          selectedState = selected.state;
-          loadDetail(selectedId);
+      state.activity = data;
+      state.activityError = null;
+      if (!state.selectedId) {
+        const first = (data.running && data.running[0]) || (data.history && data.history[0]);
+        if (first) {
+          state.selectedId = first.id;
+          state.detail = null;
+          state.detailError = null;
+          state.detailState = null;
         }
       }
     } catch (error) {
-      const message = typeof error === 'string' ? error : 'Activity unavailable.';
-      setConnection('offline', 'Core unavailable');
-      showError(message);
-      if (!hasLoaded) {
-        renderList(elements.runningList, [], 'running', 'Activity unavailable.');
-        renderList(elements.historyList, [], 'history', 'Activity unavailable.');
-      }
+      state.activity = null;
+      state.activityError = typeof error === 'string' ? error : t('act.unavailable');
     } finally {
-      refreshing = false;
+      busy.activity = false;
     }
-  }
-
-  function setStatusBadge(element, state, text) {
-    if (!element) return;
-    element.dataset.state = state;
-    element.textContent = text;
-  }
-
-  function admissionText(data) {
-    if (!data.admitted) {
-      return 'No profile admitted. Launch with --profile <path>.';
-    }
-    switch (data.core) {
-      case 'running':
-        return 'Admitted: the Core answered the authenticated status request.';
-      case 'not_connected':
-        return 'Admitted: the profile passed v5-only admission, but no Core owner answered.';
-      case 'token_unavailable':
-        return 'Admitted: the profile passed v5-only admission; the control token is unavailable.';
-      case 'refused':
-        return 'Admitted: the profile passed v5-only admission; Core refused the status request.';
-      default:
-        return `Admitted: the profile passed v5-only admission; the last status request failed: ${data.message || 'Core status unavailable.'}`;
-    }
-  }
-
-  function renderStartNote(platform) {
-    if (!elements.statusStartNote) return;
-    elements.statusStartNote.textContent = platform === 'windows'
-      ? 'Start Core is not available from this desktop shell. On Windows the Core entry owns startup (path-based owner start is unsupported).'
-      : 'Start Core is not available from this desktop shell. Use comgu start --profile <path> or the Core entry to start Core.';
-  }
-
-  function renderCoreVersion(version) {
-    if (typeof version === 'string' && version) {
-      elements.statusCoreVersion.textContent = version;
-      elements.statusCoreVersion.dataset.state = 'reported';
-    } else {
-      elements.statusCoreVersion.textContent = 'not reported by Core yet';
-      elements.statusCoreVersion.dataset.state = 'unreported';
-    }
-  }
-
-  function renderStatus(data) {
-    const state = data.core;
-    const label = coreStateLabels[state] || 'Core status unavailable';
-    setStatusBadge(elements.statusCore, state, label);
-    elements.statusMessage.textContent = data.message || '';
-    elements.statusAdmission.textContent = data.admitted
-      ? 'Admitted (v5-only profile)'
-      : 'Not admitted — no profile supplied';
-    elements.statusLease.textContent = data.lease || 'not reported';
-    elements.statusStorage.textContent = data.storage || 'not reported';
-    elements.statusVersion.textContent = data.version || '—';
-    renderCoreVersion(data.core_version);
-    elements.startCore.disabled = true;
-    elements.stopCore.disabled = state !== 'running' || stopping;
-    renderStartNote(data.platform);
-    setStatusBadge(elements.connectionsCore, state, label);
-    elements.connectionsCoreMessage.textContent = data.message || '';
-    elements.profilePath.textContent = data.profile || 'not set — launch with --profile <path>';
-    elements.profileAdmission.textContent = admissionText(data);
-    if (state === 'running') {
-      setConnection('live', 'Live');
-    } else if (state === 'no_profile') {
-      setConnection('offline', 'No profile');
-    } else {
-      setConnection('offline', 'Core unavailable');
-    }
-    showStatusError('');
-  }
-
-  async function refreshStatus() {
-    const request = ++statusRequest;
-    try {
-      const data = await invoke('core_status');
-      if (request !== statusRequest) return;
-      renderStatus(data);
-    } catch (error) {
-      if (request !== statusRequest) return;
-      const message = typeof error === 'string' ? error : 'Core status unavailable.';
-      setStatusBadge(elements.statusCore, 'unavailable', 'Core status unavailable');
-      elements.statusMessage.textContent = message;
-      elements.statusAdmission.textContent = 'Unavailable';
-      elements.statusLease.textContent = '—';
-      elements.statusStorage.textContent = '—';
-      elements.statusVersion.textContent = '—';
-      renderCoreVersion(null);
-      elements.startCore.disabled = true;
-      elements.stopCore.disabled = true;
-      setStatusBadge(elements.connectionsCore, 'unavailable', 'Core status unavailable');
-      elements.connectionsCoreMessage.textContent = message;
-      elements.profilePath.textContent = 'unavailable';
-      elements.profileAdmission.textContent = `Last request failed: ${message}`;
-      setConnection('offline', 'Core unavailable');
-      showStatusError(message);
-    }
-  }
-
-  function surfaceBlock(surface) {
-    const block = document.createElement('div');
-    block.className = 'surface-block';
-
-    const head = document.createElement('div');
-    head.className = 'surface-head';
-    const title = document.createElement('strong');
-    title.textContent = surfaceLabels[surface.surface] || surface.surface;
-    const server = document.createElement('code');
-    server.textContent = surface.server_name;
-    head.append(title, server);
-    block.append(head);
-
-    if (!surface.tools.length) {
-      const empty = document.createElement('p');
-      empty.className = 'info-note';
-      empty.textContent = 'No tools exposed yet — exposure is built by the first admitted MCP request.';
-      block.append(empty);
-    } else {
-      const list = document.createElement('div');
-      list.className = 'tool-list';
-      for (const tool of surface.tools) {
-        const row = document.createElement('div');
-        row.className = 'tool-row';
-        const name = document.createElement('code');
-        name.textContent = tool.name;
-        const badge = document.createElement('span');
-        badge.className = 'info-state';
-        badge.dataset.state = tool.live ? 'live' : 'disabled';
-        badge.textContent = tool.live ? 'live' : 'disabled';
-        row.append(name, badge);
-        list.append(row);
+    render();
+    if (state.selectedId && !state.detailLoading) {
+      const job = findJob(state.selectedId);
+      if (job) {
+        const running = job.state === 'running' || job.state === 'queued';
+        const stale = job.state !== state.detailState;
+        const tick = running && Date.now() - state.detailAt >= 2000;
+        if (stale || tick) loadDetail(state.selectedId);
       }
-      block.append(list);
-    }
-
-    const granted = [];
-    const notGranted = [];
-    for (const name of grantNames) {
-      if (surface.capabilities && surface.capabilities[name]) granted.push(name);
-      else notGranted.push(name);
-    }
-    const grants = document.createElement('p');
-    grants.className = 'info-note';
-    grants.textContent = `Grants: ${granted.length ? granted.join(', ') : 'none'}`;
-    block.append(grants);
-    if (notGranted.length) {
-      const missing = document.createElement('p');
-      missing.className = 'info-note';
-      missing.textContent = `Not granted: ${notGranted.join(', ')}`;
-      block.append(missing);
-    }
-    return block;
-  }
-
-  function renderTools(data) {
-    elements.toolsSurfaces.replaceChildren();
-    for (const surface of data.surfaces) {
-      elements.toolsSurfaces.append(surfaceBlock(surface));
-    }
-    setStatusBadge(elements.toolsLiveState, 'reported', 'Reported by Core');
-    elements.toolsLiveMessage.textContent = 'Live MCP tool surface reported by Core through tools.state.';
-    showPanelError(elements.toolsError, '');
-  }
-
-  function renderToolsUnavailable(message) {
-    elements.toolsSurfaces.replaceChildren();
-    setStatusBadge(elements.toolsLiveState, 'unreported', 'not reported by Core yet');
-    elements.toolsLiveMessage.textContent = 'Waiting for the Core to answer tools.state; it refreshes while this view is open.';
-    showPanelError(elements.toolsError, message);
-  }
-
-  async function refreshTools() {
-    const request = ++toolsRequest;
-    try {
-      const data = await invoke('tools_state');
-      if (request !== toolsRequest) return;
-      renderTools(data);
-    } catch (error) {
-      if (request !== toolsRequest) return;
-      renderToolsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
-    }
-  }
-
-  function resetChannels() {
-    for (const key of Object.keys(elements.channelElements)) {
-      const row = elements.channelElements[key];
-      setStatusBadge(row.state, 'unreported', 'not reported by Core yet');
-      row.detail.textContent = channelNotes[key];
-    }
-  }
-
-  function renderConnections(data) {
-    for (const channel of data.channels) {
-      const row = elements.channelElements[channel.channel];
-      if (!row) continue;
-      const state = channelStateLabels[channel.state] || 'not_configured';
-      setStatusBadge(row.state, state, state);
-      row.detail.textContent = channel.detail;
-    }
-    setStatusBadge(elements.connectionsChannelsState, 'reported', 'Reported by Core');
-    elements.connectionsChannelsMessage.textContent = 'Channel state reported by the Core through connections.state; nothing below is inferred or invented.';
-    showPanelError(elements.connectionsError, '');
-  }
-
-  function renderConnectionsUnavailable(message) {
-    resetChannels();
-    setStatusBadge(elements.connectionsChannelsState, 'unreported', 'not reported by Core yet');
-    elements.connectionsChannelsMessage.textContent = 'The Core has not reported channel state yet; nothing below is inferred or invented.';
-    showPanelError(elements.connectionsError, message);
-  }
-
-  async function refreshConnections() {
-    const request = ++connectionsRequest;
-    try {
-      const data = await invoke('connections_state');
-      if (request !== connectionsRequest) return;
-      renderConnections(data);
-    } catch (error) {
-      if (request !== connectionsRequest) return;
-      renderConnectionsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
-    }
-  }
-
-  function settingsField(label, value) {
-    const field = document.createElement('div');
-    field.className = 'info-field';
-    const name = document.createElement('span');
-    name.className = 'info-label';
-    name.textContent = label;
-    const text = document.createElement('span');
-    text.className = 'info-value';
-    text.textContent = value;
-    field.append(name, text);
-    return field;
-  }
-
-  function renderSettings(data) {
-    const roots = Array.isArray(data.approved_roots) ? data.approved_roots : [];
-    elements.profileSettingsBody.replaceChildren();
-    elements.profileSettingsBody.append(
-      settingsField('Profile (Core)', data.profile),
-      settingsField('Admission', data.admission),
-      settingsField('Lease', data.lease),
-      settingsField(
-        'Approved roots',
-        roots.length
-          ? roots.map((root) => `${root.alias} → ${root.path}`).join(' · ')
-          : 'none registered',
-      ),
-      settingsField('Desktop backend', data.desktop_backend ? 'wired' : 'not wired'),
-      settingsField('Jobs', `max_concurrent ${data.max_concurrent_jobs}`),
-      settingsField(
-        'Exec',
-        `max_sessions ${data.exec_max_sessions} · output_limit ${data.exec_output_limit} B`,
-      ),
-      settingsField('Log limit', `${data.log_limit_bytes} B`),
-    );
-    elements.profileSettings.textContent = 'Reported by Core';
-    elements.profileSettings.dataset.state = 'reported';
-    elements.profileSettingsMessage.textContent = 'Settings summary reported by Core through settings.summary.';
-    showPanelError(elements.profileError, '');
-  }
-
-  function renderSettingsUnavailable(message) {
-    elements.profileSettingsBody.replaceChildren();
-    elements.profileSettings.textContent = 'not reported by Core yet';
-    elements.profileSettings.dataset.state = 'unreported';
-    elements.profileSettingsMessage.textContent = 'Waiting for the Core to answer settings.summary; it refreshes while this view is open.';
-    showPanelError(elements.profileError, message);
-  }
-
-  async function refreshSettings() {
-    const request = ++settingsRequest;
-    try {
-      const data = await invoke('settings_summary');
-      if (request !== settingsRequest) return;
-      renderSettings(data);
-    } catch (error) {
-      if (request !== settingsRequest) return;
-      renderSettingsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
     }
   }
 
   async function stopCore() {
-    if (stopping) return;
-    stopping = true;
-    elements.stopCore.disabled = true;
-    showStatusError('');
-    elements.statusActionResult.textContent = 'Requesting stop…';
+    if (state.stopping) return;
+    state.stopping = true;
+    state.actionError = null;
+    state.actionMessage = t('st.stopRequesting');
+    render();
     try {
       await invoke('core_stop');
-      elements.statusActionResult.textContent = 'Stop requested.';
+      state.actionMessage = t('st.stopRequested');
+      toast(t('st.stopRequested'));
     } catch (error) {
-      const message = typeof error === 'string' ? error : 'Stop request failed.';
-      elements.statusActionResult.textContent = '';
-      showStatusError(message);
+      const message = typeof error === 'string' ? error : t('st.stopFailed');
+      state.actionMessage = '';
+      state.actionError = message;
+      toast(message);
     } finally {
-      stopping = false;
-      refreshStatus();
+      state.stopping = false;
+      render();
+      refreshActive();
     }
   }
 
   function refreshActive() {
-    if (currentPage === 'activity') {
-      refreshActivity();
-      if (selectedId) loadDetail(selectedId);
-    } else if (currentPage === 'status') {
-      refreshStatus();
-    } else if (currentPage === 'tools') {
-      refreshStatus();
+    refreshCore();
+    if (state.page === 'home') {
       refreshTools();
-    } else if (currentPage === 'connections') {
-      refreshStatus();
+      refreshSettings();
       refreshConnections();
-    } else if (currentPage === 'profile') {
-      refreshStatus();
+      refreshActivity();
+    } else if (state.page === 'connections') {
+      refreshSettings();
+      refreshConnections();
+      refreshTools();
+    } else if (state.page === 'activity') {
+      refreshActivity();
+    } else if (state.page === 'tools') {
+      refreshTools();
+    } else if (state.page === 'status') {
       refreshSettings();
     }
   }
 
   function showPage(page) {
-    currentPage = page;
+    state.page = page;
     for (const panel of elements.panels) {
       panel.classList.toggle('is-active', panel.dataset.panel === page);
     }
     for (const button of elements.navButtons) {
       const selected = button.dataset.page === page;
       button.classList.toggle('is-sel', selected);
-      if (selected) {
-        button.setAttribute('aria-current', 'page');
-      } else {
-        button.removeAttribute('aria-current');
-      }
+      if (selected) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
     }
+    render();
     refreshActive();
   }
 
   for (const button of elements.navButtons) {
-    button.addEventListener('click', () => showPage(button.dataset.page));
+    button.addEventListener('click', () => { showPage(button.dataset.page); });
   }
-
-  elements.refresh.addEventListener('click', () => refreshActive());
-  elements.stopCore.addEventListener('click', () => stopCore());
-
+  for (const button of elements.filterButtons) {
+    button.addEventListener('click', () => {
+      state.filter = button.dataset.filter === 'problems' ? 'problems' : 'all';
+      render();
+    });
+  }
+  for (const button of elements.surfaceButtons) {
+    button.addEventListener('click', () => {
+      const id = button.dataset.surface;
+      if (SURFACES.indexOf(id) >= 0) state.surface = id;
+      render();
+    });
+  }
+  elements.themeToggle.addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.getAttribute('data-theme') !== 'light';
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+    renderHeader();
+  });
+  elements.localeSelect.addEventListener('change', () => {
+    lang = elements.localeSelect.value === 'th' ? 'th' : 'en';
+    clearRendered();
+    applyLocale();
+    render();
+  });
+  elements.power.addEventListener('click', () => { stopCore(); });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refreshActive();
   });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const tagName = event.target && event.target.tagName ? event.target.tagName : '';
+    if (tagName === 'SELECT' || tagName === 'INPUT' || tagName === 'TEXTAREA') return;
+    const ids = ['home', 'connections', 'activity', 'tools', 'status'];
+    const index = ids.indexOf(state.page);
+    if (index < 0) return;
+    const next = event.key === 'ArrowRight'
+      ? (index + 1) % ids.length
+      : (index + ids.length - 1) % ids.length;
+    showPage(ids[next]);
+    const button = document.querySelector('.nav-btn[data-page="' + ids[next] + '"]');
+    if (button) button.focus();
+  });
 
+  applyLocale();
+  render();
   refreshActive();
   window.setInterval(() => {
     if (!document.hidden) refreshActive();
