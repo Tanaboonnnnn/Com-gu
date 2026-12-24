@@ -9,12 +9,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "comgu-core-mcp-admission"
+version = "0.1.0"
+dependencies = [
+ "subtle",
+]
+
+[[package]]
 name = "comgu-core-mcp-envelope"
 version = "0.1.0"
 
 [[package]]
 name = "comgu-mcp-discovery-cache"
 version = "0.1.0"
+dependencies = [
+ "comgu-core-mcp-admission",
+]
 
 [[package]]
 name = "comgu-profile"
@@ -85,6 +95,12 @@ dependencies = [
  "linux-raw-sys",
  "windows-sys",
 ]
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "windows-link"
