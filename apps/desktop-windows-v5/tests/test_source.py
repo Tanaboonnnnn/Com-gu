@@ -355,6 +355,7 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue(set(own) <= {
             "comgu-v5-desktop", "comgu-windows-owner-fs",
             "comgu-core-runtime", "comgu-local-control", "comgu-profile",
+            "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
             "comgu-activity", "comgu-confinement", "comgu-core-backend",
             "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
             "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
