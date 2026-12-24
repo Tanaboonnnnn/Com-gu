@@ -309,12 +309,12 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue(set(own) <= {
             "comgu-v5-desktop", "comgu-linux-location",
             "comgu-core-runtime", "comgu-profile",
+            "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
             "comgu-activity", "comgu-confinement", "comgu-core-backend",
             "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
             "comgu-files", "comgu-gemini-gateway", "comgu-image", "comgu-jobs",
             "comgu-local-control", "comgu-mcp-discovery-cache", "comgu-mcp-server",
             "comgu-patch", "comgu-terminal", "comgu-tunnel", "comgu-windows-owner-fs",
-            "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
         })
         deps = own["comgu-v5-desktop"]["dependencies"]
         self.assertTrue({
