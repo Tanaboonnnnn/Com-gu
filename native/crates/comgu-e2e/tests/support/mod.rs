@@ -335,10 +335,21 @@ pub fn line(text: &str) -> String {
 }
 
 pub fn command(program: &Path, args: &str) -> String {
-    if args.is_empty() {
-        format!("\"{}\"", program.display())
+    let quoted = format!("\"{}\"", program.display());
+    let invocation = if cfg!(windows) {
+        format!("& {quoted}")
     } else {
-        format!("\"{}\" {args}", program.display())
+        quoted
+    };
+    let base = if args.is_empty() {
+        invocation
+    } else {
+        format!("{invocation} {args}")
+    };
+    if cfg!(windows) {
+        format!("{base}; exit $LASTEXITCODE")
+    } else {
+        base
     }
 }
 
