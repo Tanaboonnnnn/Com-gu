@@ -30,7 +30,9 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<std::path::PathBuf, ()> {
 mod linux {
     use super::parse_args;
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings};
-    use comgu_linux_location::{admit_profile, effective_uid};
+    use comgu_linux_location::{
+        admit_profile_or_create, create_fresh_profile_state, effective_uid,
+    };
     use comgu_profile::ProfileLease;
     use std::ffi::OsString;
     use std::fs;
@@ -55,18 +57,19 @@ mod linux {
     }
 
     fn run_profile(profile: &Path) -> ExitCode {
-        let Ok(admitted) = admit_profile(profile) else {
+        let Ok(admitted) = admit_profile_or_create(profile) else {
             return ExitCode::from(78);
         };
         let Ok(lease) = ProfileLease::try_acquire(admitted.path()) else {
             return ExitCode::from(78);
         };
-        if !existing_state_admitted(&lease) {
-            return ExitCode::from(78);
-        }
         let settings = match Settings::load(admitted.path()) {
             Ok(settings) => settings,
             Err(_) => return ExitCode::from(78),
+        };
+        let state = match state_admitted(&lease, admitted.path()) {
+            Ok(state) => state,
+            Err(()) => return ExitCode::from(78),
         };
         let mut config = CoreRuntimeConfig::new(admitted.path())
             .with_settings(settings)
@@ -82,7 +85,10 @@ mod linux {
             runtime.shutdown();
             return ExitCode::from(78);
         };
-        announce("COMGU5_CORE_READY profile=admitted state=existing lease=held");
+        announce(&format!(
+            "COMGU5_CORE_READY profile=admitted state={} lease=held",
+            state.as_str()
+        ));
         let served = runtime.serve_control_unix(&listener);
         drop(listener);
         let _ = remove_own_socket(admitted.path());
@@ -95,8 +101,33 @@ mod linux {
         }
     }
 
-    fn existing_state_admitted(lease: &ProfileLease) -> bool {
-        matches!(lease.open_existing_native_state(), Ok(Some(_)))
+    #[derive(Clone, Copy)]
+    enum StateAdmission {
+        Existing,
+        Fresh,
+    }
+
+    impl StateAdmission {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Existing => "existing",
+                Self::Fresh => "fresh",
+            }
+        }
+    }
+
+    fn state_admitted(lease: &ProfileLease, profile: &Path) -> Result<StateAdmission, ()> {
+        match lease.open_existing_native_state() {
+            Ok(Some(_)) => Ok(StateAdmission::Existing),
+            Ok(None) => {
+                create_fresh_profile_state(profile).map_err(|_| ())?;
+                match lease.open_existing_native_state() {
+                    Ok(Some(_)) => Ok(StateAdmission::Fresh),
+                    _ => Err(()),
+                }
+            }
+            Err(_) => Err(()),
+        }
     }
 
     fn announce(line: &str) {
@@ -151,7 +182,7 @@ mod linux {
         };
         use comgu_local_control::transport;
         use std::io::Read;
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, symlink};
         use std::os::unix::net::UnixStream;
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -254,11 +285,150 @@ mod linux {
         }
 
         #[test]
-        fn missing_existing_state_refuses_without_creating_it() {
+        fn missing_state_bootstraps_fresh_profile_state_and_serves() {
             let scratch = Scratch::new();
-            let lease = ProfileLease::try_acquire(&scratch.0).unwrap();
-            assert!(!existing_state_admitted(&lease));
-            drop(lease);
+            let profile = scratch.0.clone();
+            let server = thread::spawn(move || run_profile(&profile));
+            wait_for_socket(&scratch.0);
+            let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
+            let token = token.trim();
+            let mut status = Vec::new();
+            write_status_request(token, &mut status).unwrap();
+            assert_eq!(
+                decode_status_reply(&exchange(&scratch.0, &status)),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            let shutdown = format!("{{\"token\":\"{token}\",\"method\":\"shutdown\"}}\n");
+            assert_eq!(
+                decode_status_reply(&exchange(&scratch.0, shutdown.as_bytes())),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
+            let state = fs::symlink_metadata(scratch.0.join(STATE_NAME)).unwrap();
+            assert!(state.is_dir());
+            assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+            let settings = fs::symlink_metadata(scratch.0.join("settings.json")).unwrap();
+            assert!(settings.is_file());
+            assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+            assert_eq!(Settings::load(&scratch.0), Ok(Settings::default()));
+            assert!(scratch.0.join(TOKEN_NAME).exists());
+            assert!(scratch.0.join(ROUTES_NAME).exists());
+            assert!(scratch.0.join(JOB_STORE_NAME).exists());
+            assert!(scratch.0.join(LOG_NAME).exists());
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+        }
+
+        #[test]
+        fn missing_profile_directory_is_created_privately_and_bootstrapped() {
+            let scratch = Scratch::new();
+            let profile = scratch.0.parent().unwrap().join("fresh").join("comgu5");
+            let server_profile = profile.clone();
+            let server = thread::spawn(move || run_profile(&server_profile));
+            wait_for_socket(&profile);
+            let token = fs::read_to_string(profile.join(TOKEN_NAME)).unwrap();
+            let shutdown = format!(
+                "{{\"token\":\"{}\",\"method\":\"shutdown\"}}\n",
+                token.trim()
+            );
+            assert_eq!(
+                decode_status_reply(&exchange(&profile, shutdown.as_bytes())),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
+            let meta = fs::symlink_metadata(&profile).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o700);
+            assert!(profile.join(STATE_NAME).is_dir());
+            assert_eq!(Settings::load(&profile), Ok(Settings::default()));
+        }
+
+        #[test]
+        fn existing_valid_settings_are_preserved_on_fresh_bootstrap() {
+            let scratch = Scratch::new();
+            let root = scratch.0.parent().unwrap().join("project");
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let root = fs::canonicalize(&root).unwrap();
+            let settings = format!(
+                "{{\"version\":1,\"approved_roots\":[{{\"alias\":\"project\",\"path\":\"{}\"}}],\"connections\":{{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false}},\"read_only\":false}}",
+                root.to_string_lossy()
+            );
+            fs::write(scratch.0.join("settings.json"), &settings).unwrap();
+            let profile = scratch.0.clone();
+            let server = thread::spawn(move || run_profile(&profile));
+            wait_for_socket(&scratch.0);
+            let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
+            let shutdown = format!(
+                "{{\"token\":\"{}\",\"method\":\"shutdown\"}}\n",
+                token.trim()
+            );
+            assert_eq!(
+                decode_status_reply(&exchange(&scratch.0, shutdown.as_bytes())),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
+            assert_eq!(
+                fs::read_to_string(scratch.0.join("settings.json")).unwrap(),
+                settings
+            );
+            assert!(scratch.0.join(STATE_NAME).is_dir());
+        }
+
+        #[test]
+        fn unsafe_existing_state_refuses_without_creating_or_replacing() {
+            let scratch = Scratch::new();
+            let other = scratch.0.parent().unwrap().join("other");
+            fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+            symlink(&other, scratch.0.join(STATE_NAME)).unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert!(
+                fs::symlink_metadata(scratch.0.join(STATE_NAME))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(!scratch.0.join(TOKEN_NAME).exists());
+            assert!(!scratch.0.join(ROUTES_NAME).exists());
+            assert!(!scratch.0.join(JOB_STORE_NAME).exists());
+            assert!(!scratch.0.join(LOG_NAME).exists());
+            fs::remove_file(scratch.0.join(STATE_NAME)).unwrap();
+            fs::write(scratch.0.join(STATE_NAME), b"not a directory").unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert_eq!(
+                fs::read(scratch.0.join(STATE_NAME)).unwrap(),
+                b"not a directory"
+            );
+            assert!(!scratch.0.join(TOKEN_NAME).exists());
+            fs::remove_file(scratch.0.join(STATE_NAME)).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(scratch.0.join(STATE_NAME))
+                .unwrap();
+            fs::set_permissions(
+                scratch.0.join(STATE_NAME),
+                fs::Permissions::from_mode(0o750),
+            )
+            .unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert_eq!(
+                fs::symlink_metadata(scratch.0.join(STATE_NAME))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                0o750
+            );
+            assert!(!scratch.0.join(TOKEN_NAME).exists());
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+        }
+
+        #[test]
+        fn invalid_settings_on_fresh_profile_refuse_without_creating_state() {
+            let scratch = Scratch::new();
+            fs::write(
+                scratch.0.join("settings.json"),
+                b"{\"version\":1,\"extra\":true}",
+            )
+            .unwrap();
             assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
             assert!(!scratch.0.join(STATE_NAME).exists());
             assert!(!scratch.0.join(TOKEN_NAME).exists());

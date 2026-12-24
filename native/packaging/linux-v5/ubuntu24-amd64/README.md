@@ -24,11 +24,15 @@ automatic startup or required release gate.
   `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`, then stock
   `dpkg-shlibdeps` against the verified private Noble sysroot/admindir.
 - v5-only data/cache admission exists before Tauri builds the base WebKit
-  context: `native/crates/comgu-linux-location` admits only an explicit
-  `COMGU_V5_DATA_HOME`; `apps/desktop-linux-v5/src/main.rs` calls
-  `admit_from_env()` before `tauri::Builder::default()` and passes the admitted
-  directory via `.data_directory(...)`. Failure exits 78 with no default, XDG
-  or v4 fallback.
+  context: `native/crates/comgu-linux-location` admits `COMGU_V5_DATA_HOME`
+  when it is set (strict, must already exist), otherwise the documented v5
+  default location `$XDG_DATA_HOME/comgu5` (when `XDG_DATA_HOME` is set and
+  non-empty) or `$HOME/.local/share/comgu5`, creating that default directory
+  privately (0700) when absent; `apps/desktop-linux-v5/src/main.rs` calls
+  `admit_data_home()` before `tauri::Builder::default()` and passes the
+  admitted directory via `.data_directory(...)`. Malformed values, legacy
+  `comgu` components, symlinks, wrong owner or wrong mode exit 78 with no v4
+  fallback.
 - Recipe files in this directory:
   - `control.in` — control template with the exact Depends derived from the
     qualified desktop role.
@@ -119,19 +123,36 @@ network. Refusals exit 77 with `COMGU5_DEB_REFUSED::<CODE>`; usage errors exit
 
 ## v5-only data/cache admission before Tauri WebKit context
 
-The package does not choose, create or fall back to any data/cache location.
-The user session must pre-admit `COMGU_V5_DATA_HOME` as an explicit absolute,
-owned, non-symlink, mode-0700 directory with a literal `comgu5` component and
-no v4 `comgu` component. If admission fails, Desktop exits 78 before Tauri
-builds the base WebKit context; there is no default, XDG or legacy fallback.
-Launching `comgu5-desktop` without `--profile` admits the same v5-only profile
-directory, acquires the per-profile lease, requires the existing
-`native-state-v5` directory and runs the in-process Core runtime (loopback MCP
-listener with `mcp-routes.json` route tokens, durable `v5-jobs.sqlite3` job
-store, bounded `core.log`, and the authenticated local socket with bounded
-reverse-order shutdown). An explicit `--profile <path>` launch keeps the
-client-only shell and does not start Core. Merely installing the package does
-not start or stop anything.
+The package itself creates no data/cache/config directories and sets no
+environment variables. At launch, Desktop resolves its data/cache location
+before Tauri builds the base WebKit context:
+
+- When `COMGU_V5_DATA_HOME` is set, it must name an existing absolute,
+  canonical, owned, non-symlink, mode-0700 directory with a literal `comgu5`
+  component and no v4 `comgu` component. A missing or malformed value exits 78
+  and never falls back to the default location.
+- When `COMGU_V5_DATA_HOME` is unset, the documented v5 default location is
+  used: `$XDG_DATA_HOME/comgu5` when `XDG_DATA_HOME` is set and non-empty,
+  otherwise `$HOME/.local/share/comgu5`. A missing default directory is
+  created privately (mode 0700) on first launch and then admitted with the
+  same strict rules (absolute, canonical, owned, non-symlink, mode 0700,
+  literal `comgu5`, no legacy `comgu`). A malformed `XDG_DATA_HOME` or `HOME`
+  value exits 78; there is no v4 or legacy fallback.
+
+If admission fails, Desktop exits 78 before Tauri builds the base WebKit
+context. Launching `comgu5-desktop` without `--profile` admits the same
+v5-only profile directory, acquires the per-profile lease, validates existing
+`settings.json`, and bootstraps fresh state for a new user: it creates the
+`native-state-v5` directory (0700) and, when absent, the default
+`settings.json` (0600: version 1, no approved roots, all connections disabled,
+read-write). Existing `native-state-v5` state is admitted as before;
+malformed, unsafe or legacy state still exits 78 without creating or replacing
+anything. It then runs the in-process Core runtime (loopback MCP listener with
+`mcp-routes.json` route tokens, durable `v5-jobs.sqlite3` job store, bounded
+`core.log`, and the authenticated local socket with bounded reverse-order
+shutdown). An explicit `--profile <path>` launch keeps the client-only shell
+and does not start Core. Merely installing the package does not start or stop
+anything.
 
 ## No v4 paths or ownership
 
@@ -146,10 +167,12 @@ v4 data.
 ## Tests and verification
 
 - `python -B -m unittest -v native/packaging/linux-v5/ubuntu24-amd64/test_build_deb.py`
-  — 16 tests **PASS** on Windows (pure/source-level: control rendering,
+  — 23 tests **PASS** on Windows (pure/source-level: control rendering,
   Depends merge/conflict/drift, desktop entry, v4 path refusal, role contract,
-  Desktop admission-before-Tauri source check, build script stock-tool checks,
-  non-Linux host refusal exit 77, LF-only templates, `bash -n`).
+  Desktop default-location admission-before-Tauri source check, Core entry
+  fresh-state bootstrap source check, package docs/no-maintainer-script check,
+  build script stock-tool checks, non-Linux host refusal exit 77, LF-only
+  templates, `bash -n`).
 - `bash -n native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` — **PASS**.
 - `build-deb.sh --help` — **PASS**; non-Linux invocation exits 77 with
   `COMGU5_DEB_REFUSED::HOST_NOT_LINUX`.

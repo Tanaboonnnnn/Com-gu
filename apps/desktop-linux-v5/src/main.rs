@@ -15,7 +15,7 @@ use tauri::WebviewUrl;
 use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
 
 fn main() -> ExitCode {
-    let Ok(location) = comgu_linux_location::admit_from_env() else {
+    let Ok(location) = comgu_linux_location::admit_data_home() else {
         return ExitCode::from(78);
     };
     let profile = match activity::parse_profile_arg(std::env::args_os()) {
@@ -31,7 +31,11 @@ fn main() -> ExitCode {
     };
     let hosted = profile.is_none();
     let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
-    let core_host = core_host::CoreHost::spawn(profile.clone());
+    let core_host = if hosted {
+        Some(core_host::CoreHost::spawn(profile.clone()))
+    } else {
+        None
+    };
     let display = if hosted {
         status::hosted()
     } else {
@@ -62,7 +66,9 @@ fn main() -> ExitCode {
             Ok(())
         })
         .run(tauri::generate_context!());
-    core_host.shutdown();
+    if let Some(host) = core_host {
+        host.shutdown();
+    }
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {
