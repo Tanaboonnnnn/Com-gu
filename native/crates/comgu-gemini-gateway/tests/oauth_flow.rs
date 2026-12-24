@@ -1203,3 +1203,71 @@ fn grouped_pin_retry_form_and_http_limits() {
         400
     );
 }
+
+#[test]
+fn http_head_and_mcp_body_limits_are_enforced() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let dir = TempDir::new("http-limits");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let raw_head = |request: &str| -> (u16, Value) {
+        let mut stream = TcpStream::connect(("127.0.0.1", gateway.port())).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head separator");
+        let head_text = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let status = head_text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(0);
+        let body: Value = serde_json::from_slice(&raw[split + 4..]).unwrap();
+        (status, body)
+    };
+
+    let pad = "a".repeat(17 * 1024);
+    let oversized_head = client.get_with("/", &[("X-Pad", pad.as_str())]);
+    assert_eq!(oversized_head.status, 431);
+    assert_eq!(oversized_head.json()["error"], "headers_too_large");
+
+    let oversized_mcp = raw_head(&format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        gateway.port(),
+        64 * 1024 + 1
+    ));
+    assert_eq!(oversized_mcp.0, 413);
+    assert_eq!(oversized_mcp.1["error"], "payload_too_large");
+
+    let chunked_over = raw_head(&format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10001\r\n",
+        gateway.port()
+    ));
+    assert_eq!(chunked_over.0, 413);
+    assert_eq!(chunked_over.1["error"], "payload_too_large");
+
+    let malformed_chunk = raw_head(&format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\n",
+        gateway.port()
+    ));
+    assert_eq!(malformed_chunk.0, 400);
+    assert_eq!(malformed_chunk.1["error"], "invalid_request");
+
+    let long_target = client.get(&format!("/{}", "a".repeat(5000)));
+    assert_eq!(long_target.status, 404);
+
+    let normal = client.get("/.well-known/oauth-authorization-server");
+    assert_eq!(normal.status, 200);
+}

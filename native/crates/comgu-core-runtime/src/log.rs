@@ -185,6 +185,21 @@ mod tests {
         let _ = fs::remove_dir_all(profile);
     }
 
+    #[test]
+    fn log_limit_is_clamped_to_the_supported_range() {
+        let profile = scratch("clamp");
+        assert_eq!(BoundedLog::open(&profile, 0).limit(), MIN_LOG_LIMIT_BYTES);
+        assert_eq!(
+            BoundedLog::open(&profile, usize::MAX).limit(),
+            MAX_LOG_LIMIT_BYTES
+        );
+        assert_eq!(
+            BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES).limit(),
+            DEFAULT_LOG_LIMIT_BYTES
+        );
+        let _ = fs::remove_dir_all(profile);
+    }
+
     #[cfg(unix)]
     #[test]
     fn log_file_is_private_and_never_follows_a_symlink() {

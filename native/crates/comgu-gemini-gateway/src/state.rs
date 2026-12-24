@@ -1354,4 +1354,31 @@ mod tests {
         assert!(store.arm(true).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn oversized_state_and_bounded_reads_are_refused() {
+        let dir = temp_dir("oversized");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let store = store(&dir, Arc::clone(&clock));
+        fs::write(store.path(), vec![b' '; STATE_MAX_BYTES + 1]).unwrap();
+        assert_eq!(store.status().unwrap_err(), StateError::TooLarge);
+        assert_eq!(store.paired().unwrap_err(), StateError::TooLarge);
+
+        let exact = dir.join("exact.json");
+        fs::write(&exact, vec![b' '; STATE_MAX_BYTES]).unwrap();
+        assert_eq!(
+            read_bounded(&exact, STATE_MAX_BYTES)
+                .unwrap()
+                .unwrap()
+                .len(),
+            STATE_MAX_BYTES
+        );
+        let over = dir.join("over.json");
+        fs::write(&over, vec![b' '; STATE_MAX_BYTES + 1]).unwrap();
+        assert_eq!(
+            read_bounded(&over, STATE_MAX_BYTES).unwrap_err(),
+            StateError::TooLarge
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -60,6 +60,61 @@ fn invalid_confinement_policy_is_rejected_at_construction() {
 }
 
 #[test]
+fn invalid_exec_config_bounds_are_rejected_at_construction() {
+    let scratch = Scratch::new("exec-config-bounds");
+    let root = scratch.dir("project");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    for (config, expected) in [
+        (
+            ExecConfig {
+                max_sessions: 0,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: max_sessions",
+        ),
+        (
+            ExecConfig {
+                max_sessions: 65,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: max_sessions",
+        ),
+        (
+            ExecConfig {
+                output_limit: 4095,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: output_limit",
+        ),
+        (
+            ExecConfig {
+                output_limit: 4 * 1024 * 1024 + 1,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: output_limit",
+        ),
+    ] {
+        let error =
+            ExecManager::from_owner_proof(Arc::clone(&roots), FixtureLease::new().proof(), config)
+                .err()
+                .expect("invalid config must be rejected");
+        assert_eq!(error, expected);
+    }
+    let valid = ExecManager::from_owner_proof(
+        roots,
+        FixtureLease::new().proof(),
+        ExecConfig {
+            max_sessions: 1,
+            output_limit: 4096,
+            ..ExecConfig::default()
+        },
+    )
+    .expect("boundary config is accepted");
+    valid.shutdown();
+}
+
+#[test]
 fn confinement_is_opt_in_and_enforced_for_exec_command() {
     let scratch = Scratch::new("confinement");
     let root = scratch.dir("project");

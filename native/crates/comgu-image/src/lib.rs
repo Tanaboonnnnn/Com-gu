@@ -292,6 +292,20 @@ mod tests {
     }
 
     #[test]
+    fn decoded_dimension_and_byte_ceilings_are_exact() {
+        assert_eq!(MAX_IMAGE_BYTES, 8 * 1024 * 1024);
+        assert_eq!(MAX_DECODED_IMAGE_PIXELS, 16 * 1024 * 1024);
+        assert_eq!(MAX_DECODED_IMAGE_BYTES, 64 * 1024 * 1024);
+        assert!(check_dimensions(4096, 4096));
+        assert!(check_dimensions(MAX_DECODED_IMAGE_PIXELS as u64, 1));
+        assert!(!check_dimensions(4096, 4097));
+        assert!(!check_dimensions(MAX_DECODED_IMAGE_PIXELS as u64 + 1, 1));
+        assert!(!check_dimensions(0, 1));
+        assert!(!check_dimensions(1, 0));
+        assert!(!check_dimensions(u64::MAX, 2));
+    }
+
+    #[test]
     fn detects_supported_signatures_only() {
         assert_eq!(detect_mime(b"\x89PNG\r\n\x1a\nrest"), Some(ImageMime::Png));
         assert_eq!(

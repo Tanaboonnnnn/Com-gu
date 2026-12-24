@@ -721,6 +721,16 @@ mod tests {
     }
 
     #[test]
+    fn open_sets_the_sqlite_row_length_limit() {
+        let root = TempProfile::new();
+        let db = SqliteProjection::open(&root.0, Mode::CreateNew).unwrap();
+        assert_eq!(
+            db.connection.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap(),
+            SQLITE_ROW_BYTES
+        );
+    }
+
+    #[test]
     fn row_scan_keeps_the_existing_row_and_identity_byte_caps() {
         let db = memory_projection(
             "CREATE TABLE run_projection

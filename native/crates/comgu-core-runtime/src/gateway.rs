@@ -222,6 +222,9 @@ fn read_response(stream: &mut TcpStream) -> Option<ProxyResponse> {
     let mut chunk = [0u8; 4096];
     let head_end = loop {
         if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            if position > MAX_RESPONSE_HEAD_BYTES {
+                return None;
+            }
             break position;
         }
         if buffer.len() > MAX_RESPONSE_HEAD_BYTES {
@@ -297,6 +300,10 @@ mod tests {
     use std::thread;
 
     fn serve_once(response: &'static [u8]) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
+        serve_once_owned(response.to_vec())
+    }
+
+    fn serve_once_owned(response: Vec<u8>) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
@@ -320,8 +327,8 @@ mod tests {
             let mut body = vec![0u8; content_length];
             reader.read_exact(&mut body).unwrap();
             request.extend_from_slice(&body);
-            stream.write_all(response).unwrap();
-            stream.flush().unwrap();
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
             request
         });
         (addr, handle)
@@ -364,6 +371,34 @@ mod tests {
         assert!(!raw.contains("Authorization"));
         assert!(!raw.contains("public.example.test"));
         assert!(raw.ends_with("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
+    }
+
+    #[test]
+    fn proxy_refuses_oversized_response_head_and_body() {
+        let target = |addr: SocketAddr| {
+            LoopbackTarget::parse(&format!("http://{addr}/mcp/gemini/secret-route")).unwrap()
+        };
+        let oversized_head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Pad: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            "a".repeat(MAX_RESPONSE_HEAD_BYTES + 1)
+        )
+        .into_bytes();
+        let (addr, handle) = serve_once_owned(oversized_head);
+        let proxy = CoreMcpProxy::new(target(addr));
+        let result = block_on(proxy.forward(request()));
+        assert_eq!(result.status, 502);
+        let _ = handle.join();
+
+        let oversized_body = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_RESPONSE_BODY_BYTES + 1
+        )
+        .into_bytes();
+        let (addr, handle) = serve_once_owned(oversized_body);
+        let proxy = CoreMcpProxy::new(target(addr));
+        let result = block_on(proxy.forward(request()));
+        assert_eq!(result.status, 502);
+        let _ = handle.join();
     }
 
     #[test]

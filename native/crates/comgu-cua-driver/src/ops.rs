@@ -45,6 +45,7 @@ use crate::{DriverError, JobOutcome, MAX_CAPTURE_BASE64, base64_encode, encode_p
 
 const MAX_SNAPSHOTS: usize = 16;
 const MAX_SESSIONS: usize = 64;
+const MAX_CAPTURES: usize = 256;
 const SESSION_IDLE_SECONDS: u64 = 120;
 
 fn unexpected_response() -> DriverError {
@@ -69,20 +70,36 @@ impl TargetKey {
     }
 }
 
+struct CaptureEntry {
+    order: u64,
+    geometry: CaptureGeometry,
+}
+
 #[derive(Default)]
 struct CaptureStore {
-    captures: HashMap<(String, TargetKey), CaptureGeometry>,
+    captures: HashMap<(String, TargetKey), CaptureEntry>,
+    next_order: u64,
 }
 
 impl CaptureStore {
     fn record(&mut self, session: Option<&str>, target: &Target, geometry: CaptureGeometry) {
-        self.captures.insert(
-            (
-                session.unwrap_or("").to_string(),
-                TargetKey::for_target(target),
-            ),
-            geometry,
+        let key = (
+            session.unwrap_or("").to_string(),
+            TargetKey::for_target(target),
         );
+        if !self.captures.contains_key(&key) && self.captures.len() >= MAX_CAPTURES {
+            let oldest = self
+                .captures
+                .iter()
+                .min_by_key(|(_, entry)| entry.order)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.captures.remove(&oldest);
+            }
+        }
+        let order = self.next_order;
+        self.next_order = self.next_order.wrapping_add(1);
+        self.captures.insert(key, CaptureEntry { order, geometry });
     }
 
     fn lookup(&self, session: Option<&str>, target: &Target) -> Option<CaptureGeometry> {
@@ -91,7 +108,7 @@ impl CaptureStore {
                 session.unwrap_or("").to_string(),
                 TargetKey::for_target(target),
             ))
-            .copied()
+            .map(|entry| entry.geometry)
     }
 }
 
@@ -123,7 +140,7 @@ impl SessionStore {
             record.last_used = Instant::now();
             return Ok(());
         }
-        if self.sessions.len() > MAX_SESSIONS {
+        if self.sessions.len() >= MAX_SESSIONS {
             return Err(DriverError::rejected(
                 "SESSION_LIMIT",
                 "too many sessions are active",
@@ -161,7 +178,7 @@ impl SessionStore {
             record.last_used = Instant::now();
             was_ended
         } else {
-            if self.sessions.len() > MAX_SESSIONS {
+            if self.sessions.len() >= MAX_SESSIONS {
                 return Err(DriverError::rejected(
                     "SESSION_LIMIT",
                     "too many sessions are active",
@@ -1426,6 +1443,99 @@ mod tests {
                 .is_none()
         );
         assert!(store.lookup(Some("run-1"), &Target::Desktop).is_none());
+    }
+
+    #[test]
+    fn session_store_is_bounded_by_max_sessions() {
+        let mut store = SessionStore::default();
+        for index in 0..MAX_SESSIONS {
+            store.start(Some(&format!("session-{index}"))).unwrap();
+        }
+        assert_eq!(
+            store.start(Some("overflow")).unwrap_err().code,
+            "SESSION_LIMIT"
+        );
+        assert_eq!(
+            store.ensure_active(Some("overflow")).unwrap_err().code,
+            "SESSION_LIMIT"
+        );
+        assert!(store.start(Some("session-0")).is_ok());
+    }
+
+    #[test]
+    fn capture_store_evicts_the_oldest_entry_past_the_bound() {
+        let mut store = CaptureStore::default();
+        let geometry = CaptureGeometry {
+            origin_x: 1,
+            origin_y: 2,
+            source_width: 3,
+            source_height: 4,
+        };
+        for window_id in 0..=MAX_CAPTURES as u64 {
+            store.record(
+                Some("run-1"),
+                &Target::Window {
+                    window_id,
+                    pid: None,
+                },
+                geometry,
+            );
+        }
+        assert!(
+            store
+                .lookup(
+                    Some("run-1"),
+                    &Target::Window {
+                        window_id: 0,
+                        pid: None,
+                    },
+                )
+                .is_none()
+        );
+        assert_eq!(
+            store.lookup(
+                Some("run-1"),
+                &Target::Window {
+                    window_id: MAX_CAPTURES as u64,
+                    pid: None,
+                },
+            ),
+            Some(geometry)
+        );
+        let updated = CaptureGeometry {
+            origin_x: 9,
+            origin_y: 9,
+            source_width: 9,
+            source_height: 9,
+        };
+        store.record(
+            Some("run-1"),
+            &Target::Window {
+                window_id: MAX_CAPTURES as u64,
+                pid: None,
+            },
+            updated,
+        );
+        assert_eq!(
+            store.lookup(
+                Some("run-1"),
+                &Target::Window {
+                    window_id: MAX_CAPTURES as u64,
+                    pid: None,
+                },
+            ),
+            Some(updated)
+        );
+        assert_eq!(
+            store.lookup(
+                Some("run-1"),
+                &Target::Window {
+                    window_id: 1,
+                    pid: None,
+                },
+            ),
+            Some(geometry)
+        );
     }
 
     #[test]

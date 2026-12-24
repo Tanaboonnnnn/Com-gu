@@ -123,3 +123,12 @@ assumed):
   MCP tool exposure of confinement, and real installed-app checks are NOT_RUN.
 - Windows read-root and network confinement are not implemented; they are not
   claimed as enforced.
+
+## Resource bounds
+
+Storage and memory ceilings (job store capacity, activity page, lifecycle log
+rotation, exec/terminal output rings, MCP request bodies, image decode limits,
+SQLite projections, gateway token state, route token file and CUA driver
+stores) are listed with their enforcement points and tests in
+[RESOURCE_BOUNDS.md](RESOURCE_BOUNDS.md). Over-limit input is refused or
+truncated with an explicit marker; no bound silently drops data.

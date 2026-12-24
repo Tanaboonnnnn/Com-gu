@@ -69,6 +69,9 @@ impl RouteTokens {
 }
 
 fn parse(bytes: &[u8]) -> Result<RouteTokens, TokenFileError> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(TokenFileError::Unsafe);
+    }
     let value = strict_json::parse(bytes).map_err(|_| TokenFileError::Unsafe)?;
     let object = value.as_object().ok_or(TokenFileError::Unsafe)?;
     if object.len() != 4 {
@@ -366,6 +369,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parse_rejects_bodies_over_the_file_bound() {
+        let mut oversized = valid_body();
+        oversized.resize(MAX_FILE_BYTES + 1, b' ');
+        assert_eq!(parse(&oversized), Err(TokenFileError::Unsafe));
+        let mut exact = valid_body();
+        exact.resize(MAX_FILE_BYTES, b' ');
+        assert!(parse(&exact).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn encode_token_is_43_base64url_characters() {
@@ -417,6 +430,13 @@ mod tests {
             TokenFileError::Unsafe
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut oversized = valid_body();
+        oversized.resize(MAX_FILE_BYTES + 1, b' ');
+        fs::write(&path, &oversized).unwrap();
+        assert_eq!(
+            RouteTokens::load(&profile).unwrap_err(),
+            TokenFileError::Unsafe
+        );
         fs::write(&path, b"corrupt").unwrap();
         assert_eq!(
             RouteTokens::load(&profile).unwrap_err(),

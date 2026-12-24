@@ -229,3 +229,17 @@ fn symlinked_store_is_refused() {
     .unwrap();
     assert!(ActivityReader::open(&profile.0).is_err());
 }
+
+#[test]
+fn page_limit_is_clamped_to_the_activity_bound() {
+    use rusqlite::limits::Limit;
+    let profile = TempProfile::new();
+    seed(&profile);
+    let reader = ActivityReader::open(&profile.0).unwrap().unwrap();
+    assert_eq!(
+        reader.connection.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap(),
+        SQLITE_ROW_BYTES
+    );
+    assert_eq!(reader.list(usize::MAX).unwrap().limit, ACTIVITY_PAGE_LIMIT);
+    assert_eq!(reader.list(0).unwrap().limit, 1);
+}

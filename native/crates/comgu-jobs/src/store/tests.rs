@@ -934,3 +934,124 @@ fn reopen_preserves_committed_state_and_order() {
     assert_eq!(claimed.id, second.id);
     assert_eq!(claimed.attempt, 1);
 }
+
+#[test]
+fn store_capacity_is_bounded_by_max_jobs() {
+    let profile = TempProfile::new();
+    let mut store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    store
+        .submit(&request("first", "work", EffectClass::ReadOnly), 100)
+        .unwrap();
+    drop(store);
+    let raw = Connection::open(profile.0.join(DB_NAME)).unwrap();
+    raw.execute(
+        "UPDATE job_meta SET value = ?1 WHERE key = 'next_seq'",
+        [MAX_JOBS as i64],
+    )
+    .unwrap();
+    drop(raw);
+    let mut store = JobStore::open(&profile.0, Mode::OpenExisting).unwrap();
+    let last = store
+        .submit(&request("last", "work", EffectClass::ReadOnly), 200)
+        .unwrap()
+        .job;
+    assert_eq!(last.seq, MAX_JOBS as u64);
+    assert_eq!(last.id, format!("job-{MAX_JOBS}"));
+    assert_eq!(
+        store
+            .submit(&request("overflow", "work", EffectClass::ReadOnly), 300)
+            .err(),
+        Some(JobError::CapacityExceeded)
+    );
+    assert!(
+        store
+            .get(&format!("job-{}", MAX_JOBS + 1))
+            .unwrap()
+            .is_none()
+    );
+    drop(store);
+
+    let raw = Connection::open(profile.0.join(DB_NAME)).unwrap();
+    raw.execute(
+        "UPDATE job_meta SET value = ?1 WHERE key = 'next_seq'",
+        [MAX_JOBS as i64 + 1],
+    )
+    .unwrap();
+    drop(raw);
+    let mut store = JobStore::open(&profile.0, Mode::OpenExisting).unwrap();
+    assert_eq!(
+        store
+            .submit(&request("invalid", "work", EffectClass::ReadOnly), 400)
+            .err(),
+        Some(JobError::CapacityExceeded)
+    );
+    drop(store);
+
+    let raw = Connection::open(profile.0.join(DB_NAME)).unwrap();
+    raw.execute("UPDATE job_meta SET value = 0 WHERE key = 'next_seq'", [])
+        .unwrap();
+    drop(raw);
+    assert_eq!(
+        JobStore::open(&profile.0, Mode::OpenExisting).err(),
+        Some(JobError::WrongFormat)
+    );
+}
+
+#[test]
+fn store_caps_the_sqlite_row_length() {
+    use rusqlite::limits::Limit;
+    let profile = TempProfile::new();
+    let store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    assert_eq!(
+        store.connection.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap(),
+        SQLITE_ROW_BYTES
+    );
+}
+
+#[test]
+fn timeout_expiry_processes_at_most_one_recovery_batch_per_call() {
+    let profile = TempProfile::new();
+    let store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    drop(store);
+    let total = MAX_RECOVERY_BATCH + 1;
+    let raw = Connection::open(profile.0.join(DB_NAME)).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    {
+        let mut insert = raw
+            .prepare(
+                "INSERT INTO jobs(id, seq, idempotency_key, kind, payload, effect, state, \
+                 attempt, max_attempts, timeout_ms, created_at, updated_at, started_at, \
+                 finished_at, deadline_at, heartbeat_at, lease_expires_at, cancel_requested, \
+                 outcome_code, outcome_detail, reconciled) \
+                 VALUES (?1, ?2, ?3, 'work', x'', 0, 1, 1, 1, 1000, 100, 100, 100, NULL, 100, \
+                 100, 100, 0, NULL, NULL, 0)",
+            )
+            .unwrap();
+        for seq in 1..=total {
+            insert
+                .execute(rusqlite::params![
+                    format!("job-{seq}"),
+                    seq as i64,
+                    format!("bulk-{seq}")
+                ])
+                .unwrap();
+        }
+    }
+    raw.execute(
+        "UPDATE job_meta SET value = ?1 WHERE key = 'next_seq'",
+        [(total + 1) as i64],
+    )
+    .unwrap();
+    raw.execute_batch("COMMIT;").unwrap();
+    drop(raw);
+
+    let mut store = JobStore::open(&profile.0, Mode::OpenExisting).unwrap();
+    let first = store.expire_timeouts(200).unwrap();
+    assert_eq!(first.len(), MAX_RECOVERY_BATCH);
+    assert_eq!(first[0].id, "job-1");
+    assert_eq!(first[0].state, JobState::TimedOut);
+    let second = store.expire_timeouts(200).unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, format!("job-{total}"));
+    assert!(store.expire_timeouts(200).unwrap().is_empty());
+}

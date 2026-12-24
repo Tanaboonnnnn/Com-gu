@@ -2,7 +2,8 @@ use crate::command::{CommandScope, CommandSpec, EnvPolicy, TerminalSize};
 use crate::output::OutputCursor;
 use crate::owner::{OwnerProof, SessionOwner};
 use crate::session::{
-    CancelOutcome, ExitStatus, Limits, SessionId, SessionStatus, TerminalEngine, TerminalError,
+    CancelOutcome, ExitStatus, Limits, MAX_INPUT_BYTES, MAX_OUTPUT_LIMIT, SessionId, SessionStatus,
+    TerminalEngine, TerminalError,
 };
 use comgu_confinement::ConfinementPolicy;
 use std::ffi::OsString;
@@ -622,6 +623,30 @@ fn command_contract_rejects_unscoped_or_malformed_commands() {
         engine.register_owner(&"a".repeat(129)),
         Err(TerminalError::InvalidPrincipal)
     );
+}
+
+#[test]
+fn limits_validate_the_ring_and_input_bounds() {
+    assert_eq!(Limits::default().output_limit, 1024 * 1024);
+    for limits in [
+        Limits {
+            output_limit: MAX_OUTPUT_LIMIT + 1,
+            ..Limits::default()
+        },
+        Limits {
+            max_read_bytes: Limits::default().output_limit + 1,
+            ..Limits::default()
+        },
+        Limits {
+            max_input_bytes: MAX_INPUT_BYTES + 1,
+            ..Limits::default()
+        },
+    ] {
+        assert_eq!(
+            TerminalEngine::new(OwnerProof::synthetic(), limits).err(),
+            Some(TerminalError::InvalidLimits)
+        );
+    }
 }
 
 #[test]

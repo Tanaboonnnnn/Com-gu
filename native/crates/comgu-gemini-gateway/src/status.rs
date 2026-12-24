@@ -131,4 +131,34 @@ mod tests {
         assert!(line["time"].as_str().unwrap().ends_with('Z'));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn log_truncates_when_it_exceeds_the_bound() {
+        let mut suffix = [0_u8; 6];
+        crate::crypto::random_bytes(&mut suffix).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "comgu-gateway-log-bound-{}-{}",
+            std::process::id(),
+            crate::crypto::hex(&suffix)
+        ));
+        crate::state::ensure_private_dir(&dir).unwrap();
+        let log = HandshakeLog::new(&dir);
+        log.record("POST /token", &[("accepted", Value::Bool(true))]);
+        log.record("POST /token", &[("accepted", Value::Bool(false))]);
+        let text = fs::read_to_string(log.path()).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        fs::write(log.path(), vec![b'x'; HANDSHAKE_LOG_MAX_BYTES as usize + 1]).unwrap();
+        log.record("GET /authorize", &[("accepted", Value::Bool(false))]);
+        let text = fs::read_to_string(log.path()).unwrap();
+        assert!(
+            text.len() <= HANDSHAKE_LOG_MAX_BYTES as usize,
+            "log grew to {}",
+            text.len()
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let line: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(line["phase"], "GET /authorize");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

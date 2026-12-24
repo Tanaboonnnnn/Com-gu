@@ -556,6 +556,26 @@ fn small_body_limit_applies_to_both_framings() {
 }
 
 #[test]
+fn oversized_request_head_is_refused_with_431() {
+    let server = TestServer::start(read_ep());
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let oversized = format!(
+        "POST {core} HTTP/1.1\r\nHost: {host}\r\nX-Pad: {}\r\nContent-Length: 0\r\n\r\n",
+        "a".repeat(9 * 1024)
+    )
+    .into_bytes();
+    let response = send_raw(port, oversized);
+    assert_eq!(response.status, 431);
+    assert_eq!(response.json(), json!({ "error": "headers_too_large" }));
+
+    let after = post_json(port, &host, &core, &list_body(false));
+    assert_eq!(after.status, 200);
+    assert_eq!(tool_names(&after), ["read", "view_image", "find"]);
+}
+
+#[test]
 fn media_and_method_checks() {
     let server = TestServer::start(read_ep());
     let host = server.host();

@@ -857,4 +857,20 @@ mod tests {
             ZrokResumeIntent::Stopped
         ));
     }
+
+    #[test]
+    fn route_records_reject_oversized_bytes() {
+        let oversized = vec![b' '; ROUTE_RECORD_MAX_BYTES + 1];
+        assert_eq!(
+            RouteRecord::parse(&oversized),
+            Err(RouteRecordError::TooLarge)
+        );
+        assert_eq!(
+            parse_zrok_route(&oversized),
+            Err(RouteRecordError::TooLarge)
+        );
+        let exact = vec![b' '; ROUTE_RECORD_MAX_BYTES];
+        assert_eq!(RouteRecord::parse(&exact), Err(RouteRecordError::Malformed));
+        assert_eq!(parse_zrok_route(&exact), Err(RouteRecordError::Malformed));
+    }
 }

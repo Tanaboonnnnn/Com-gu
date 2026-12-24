@@ -319,3 +319,12 @@ fn windows_pipe_round_trip_serves_activity_read_only() {
         assert!(!profile.0.join(format!("v5-jobs.sqlite3{suffix}")).exists());
     }
 }
+
+#[test]
+fn list_clamps_the_page_limit() {
+    let profile = Scratch::new();
+    let capped = comgu_activity::list(&profile.0, 1000).unwrap();
+    assert_eq!(capped.limit, ACTIVITY_PAGE_LIMIT);
+    let floor = comgu_activity::list(&profile.0, 0).unwrap();
+    assert_eq!(floor.limit, 1);
+}
