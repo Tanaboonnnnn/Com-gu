@@ -2853,25 +2853,45 @@ fn serve_selection_request(
 fn wait_for_selection_notify(
     conn: &RustConnection,
     window: Window,
+    owner: Window,
     atoms: &ClipboardAtoms,
     timeout: Duration,
 ) -> Result<bool, DriverError> {
     let deadline = Instant::now() + timeout;
+    let mut seen: Vec<String> = Vec::new();
     loop {
         match conn.poll_for_event() {
             Ok(Some(Event::SelectionNotify(notify))) => {
                 if notify.requestor == window && notify.selection == atoms.clipboard {
                     return Ok(notify.property != 0);
                 }
+                if seen.len() < 8 {
+                    seen.push(format!(
+                        "SelectionNotify(requestor={:#x}, selection={}, target={}, property={})",
+                        notify.requestor, notify.selection, notify.target, notify.property
+                    ));
+                }
             }
-            Ok(Some(_)) => {}
+            Ok(Some(event)) => {
+                if seen.len() < 8 {
+                    seen.push(format!("{event:?}"));
+                }
+            }
             Ok(None) => {}
             Err(_) => return Err(clipboard_failed()),
         }
         if Instant::now() >= deadline {
-            return Err(rejected(
+            return Err(DriverError::rejected(
                 "CLIPBOARD_FAILED",
-                "the clipboard owner did not respond",
+                format!(
+                    "the clipboard owner did not respond (window={:#x}, owner={:#x}, clipboard={}, property={}, utf8={}, seen=[{}])",
+                    window,
+                    owner,
+                    atoms.clipboard,
+                    atoms.property,
+                    atoms.utf8_string,
+                    seen.join("; ")
+                ),
             ));
         }
         thread::sleep(Duration::from_millis(2));
@@ -2974,7 +2994,7 @@ fn read_selection(
         conn.convert_selection(window, atoms.clipboard, target, atoms.property, 0u32)
             .map_err(|_| clipboard_failed())?;
         conn.flush().map_err(|_| clipboard_failed())?;
-        let replied = wait_for_selection_notify(conn, window, atoms, CLIPBOARD_TIMEOUT)?;
+        let replied = wait_for_selection_notify(conn, window, owner, atoms, CLIPBOARD_TIMEOUT)?;
         if !replied {
             continue;
         }

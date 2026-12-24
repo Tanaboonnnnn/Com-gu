@@ -5,6 +5,7 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -935,9 +936,17 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
     let external_text = "external-clipboard-text";
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let external_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let external_log_thread = Arc::clone(&external_log);
     let external_display = display.clone();
     let external = thread::spawn(move || {
+        let log = |message: String| {
+            if let Ok(mut entries) = external_log_thread.lock() {
+                entries.push(message);
+            }
+        };
         let Ok((conn, screen_num)) = RustConnection::connect(Some(&external_display)) else {
+            log("connect failed".to_string());
             return;
         };
         let root = conn.setup().roots[screen_num].root;
@@ -960,24 +969,33 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
         let utf8 = intern(&conn, b"UTF8_STRING");
         conn.set_selection_owner(window, clipboard, 0u32).unwrap();
         conn.sync().unwrap();
+        log(format!(
+            "owner set window={window:#x} clipboard={clipboard}"
+        ));
         let _ = ready_tx.send(());
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut served = false;
         while Instant::now() < deadline && stop_rx.try_recv().is_err() {
             match conn.poll_for_event() {
                 Ok(Some(Event::SelectionRequest(request))) => {
+                    log(format!(
+                        "request requestor={:#x} selection={} target={} property={}",
+                        request.requestor, request.selection, request.target, request.property
+                    ));
                     let property = if request.property == 0 {
                         request.target
                     } else {
                         request.property
                     };
-                    conn.change_property8(
-                        PropMode::REPLACE,
-                        request.requestor,
-                        property,
-                        utf8,
-                        external_text.as_bytes(),
-                    )
-                    .unwrap();
+                    let change = conn
+                        .change_property8(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            property,
+                            utf8,
+                            external_text.as_bytes(),
+                        )
+                        .unwrap();
                     let notify = SelectionNotifyEvent {
                         response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
                         sequence: 0,
@@ -987,19 +1005,50 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
                         target: request.target,
                         property,
                     };
-                    conn.send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                    let send = conn
+                        .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
                         .unwrap();
                     conn.flush().unwrap();
+                    let change_result = change.check();
+                    let send_result = send.check();
+                    log(format!(
+                        "served change={change_result:?} send={send_result:?}"
+                    ));
+                    served = true;
                     break;
                 }
                 Ok(Some(_)) | Ok(None) => thread::sleep(Duration::from_millis(2)),
-                Err(_) => break,
+                Err(error) => {
+                    log(format!("poll error: {error}"));
+                    break;
+                }
             }
         }
+        if !served {
+            log(format!(
+                "loop exited without serving (deadline={}, stop={})",
+                Instant::now() >= deadline,
+                stop_rx.try_recv().is_ok()
+            ));
+        }
     });
-    let _ = ready_rx.recv_timeout(Duration::from_secs(5));
+    if ready_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+        let observed = external_log
+            .lock()
+            .map(|entries| entries.join(" | "))
+            .unwrap_or_default();
+        panic!("external selection owner did not become ready: {observed}");
+    }
     thread::sleep(Duration::from_millis(120));
-    let read = driver.ok("clipboard_read", json!({}));
+    let read_frame = driver.request("clipboard_read", json!({}));
+    if read_frame["ok"] != json!(true) {
+        let observed = external_log
+            .lock()
+            .map(|entries| entries.join(" | "))
+            .unwrap_or_default();
+        panic!("external clipboard read failed: {read_frame}; external owner: {observed}");
+    }
+    let read = read_frame["payload"].clone();
     assert_eq!(read["text"], json!(external_text));
     let _ = stop_tx.send(());
     let _ = external.join();
