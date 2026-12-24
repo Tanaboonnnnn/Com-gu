@@ -18,7 +18,8 @@ pub enum ClientError {
 
 /// Admit one explicit absolute v5-only profile directory. The path must
 /// already exist as a real, non-reparse directory with a literal `comgu5`
-/// component and no legacy `comgu` component.
+/// component or the fixed `ComGu5NativeState` state directory and no legacy
+/// `comgu` component.
 pub fn admit_profile(path: &Path) -> Result<PathBuf, ClientError> {
     validate_components(path)?;
     let canonical = fs::canonicalize(path).map_err(|_| ClientError::Refused)?;
@@ -113,7 +114,7 @@ fn validate_components(path: &Path) -> Result<(), ClientError> {
         if lower == "comgu" || lower == "comgu.exe" || lower == "com.comgu.app" {
             return Err(ClientError::Refused);
         }
-        if lower == "comgu5" {
+        if lower == "comgu5" || lower == "comgu5nativestate" {
             has_v5 = true;
         }
     }
@@ -168,6 +169,14 @@ mod tests {
     fn only_explicit_absolute_v5_paths_pass_component_admission() {
         assert!(validate_components(Path::new(r"C:\Users\user\AppData\Local\comgu5")).is_ok());
         assert!(validate_components(Path::new(r"\\?\C:\Users\user\comgu5")).is_ok());
+        assert!(
+            validate_components(Path::new(r"C:\Users\user\AppData\Local\ComGu5NativeState"))
+                .is_ok()
+        );
+        assert!(
+            validate_components(Path::new(r"C:\Users\user\AppData\Local\comgu5nativestate"))
+                .is_ok()
+        );
         for bad in [
             r"",
             r"relative\comgu5",
@@ -175,8 +184,10 @@ mod tests {
             r"C:\Users\user\.\comgu5",
             r"C:\Users\user\..\comgu5",
             r"C:\Users\user\comgu5-old",
+            r"C:\Users\user\ComGu5NativeState-old",
             r"C:\Users\user\comgu",
             r"C:\Users\user\comgu\comgu5",
+            r"C:\Users\user\comgu\ComGu5NativeState",
             r"C:\Users\user\com.comgu.app\comgu5",
             r"C:comgu5",
         ] {

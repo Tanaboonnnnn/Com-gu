@@ -174,7 +174,8 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
     use std::os::windows::fs::MetadataExt;
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -199,8 +200,54 @@ mod imp {
         parse_token(&bytes)
     }
 
-    pub(super) fn ensure_token(_profile: &Path) -> Result<ControlToken, TokenError> {
-        Err(TokenError::Unsupported)
+    pub(super) fn ensure_token(profile: &Path) -> Result<ControlToken, TokenError> {
+        match read_token(profile) {
+            Ok(token) => return Ok(token),
+            Err(TokenError::Missing) => {}
+            Err(error) => return Err(error),
+        }
+        let secret = random_secret()?;
+        let path = profile.join(TOKEN_NAME);
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return read_token(profile);
+            }
+            Err(_) => return Err(TokenError::Unavailable),
+        };
+        let mut line = secret;
+        line.push('\n');
+        if file.write_all(line.as_bytes()).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(TokenError::Unavailable);
+        }
+        drop(file);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(_) => return Err(TokenError::Unavailable),
+        };
+        if !meta.file_type().is_file()
+            || meta.file_type().is_symlink()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || meta.len() != line.len() as u64
+        {
+            let _ = fs::remove_file(&path);
+            return Err(TokenError::Unsafe);
+        }
+        read_token(profile)
+    }
+
+    fn random_secret() -> Result<String, TokenError> {
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| TokenError::Unavailable)?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut secret = String::with_capacity(TOKEN_LEN);
+        for byte in bytes {
+            secret.push(HEX[(byte >> 4) as usize] as char);
+            secret.push(HEX[(byte & 15) as usize] as char);
+        }
+        Ok(secret)
     }
 }
 
@@ -335,9 +382,30 @@ mod tests {
         assert_eq!(read_token(&scratch.0).unwrap().as_str(), TOKEN);
         fs::write(&path, format!("{TOKEN}\n\n")).unwrap();
         assert_eq!(read_token(&scratch.0).unwrap_err(), TokenError::Unsafe);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ensure_creates_a_private_token_once_and_refuses_invalid_existing() {
+        let scratch = Scratch::new();
+        let created = ensure_token(&scratch.0).unwrap();
+        assert_eq!(created.as_str().len(), 64);
+        assert!(
+            created
+                .as_str()
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+        let meta = fs::symlink_metadata(scratch.0.join(TOKEN_NAME)).unwrap();
+        assert!(meta.file_type().is_file());
+        assert!(!meta.file_type().is_symlink());
+        assert_eq!(meta.len(), 65);
+        assert_eq!(ensure_token(&scratch.0).unwrap().as_str(), created.as_str());
+        fs::write(scratch.0.join(TOKEN_NAME), "not-a-token").unwrap();
+        assert_eq!(ensure_token(&scratch.0).unwrap_err(), TokenError::Unsafe);
         assert_eq!(
-            ensure_token(&scratch.0).unwrap_err(),
-            TokenError::Unsupported
+            fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap(),
+            "not-a-token"
         );
     }
 }

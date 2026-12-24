@@ -471,6 +471,7 @@ dependencies = [
 name = "comgu-local-control"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "rustix",
  "serde",
  "serde_json",
@@ -565,8 +566,9 @@ dependencies = [
 name = "comgu-windows-core-entry"
 version = "0.1.0"
 dependencies = [
+ "comgu-core-runtime",
+ "comgu-local-control",
  "comgu-profile",
- "comgu-runtime-owner",
  "comgu-windows-owner-fs",
 ]
 

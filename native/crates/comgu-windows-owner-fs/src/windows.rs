@@ -130,6 +130,20 @@ struct DeviceInformation {
 
 const _: () = assert!(size_of::<DeviceInformation>() == 8);
 
+/// The fixed own-v5 profile directory under the current account's local app
+/// data folder. This is a path observation only: it grants no access, lease
+/// or authority and does not create or verify the directory.
+pub fn installed_profile_path() -> Result<std::path::PathBuf, FirstRunRefusal> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    let local = foreground_evidence::folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+        .map_err(|_| FirstRunRefusal::Unavailable)?;
+    let mut units = local.into_vec();
+    units.push(u16::from(b'\\'));
+    units.extend_from_slice(&DIRECTORY_NAME);
+    Ok(std::path::PathBuf::from(OsString::from_wide(&units)))
+}
+
 /// An already authorized same-account local NTFS parent and retained ancestry.
 ///
 /// The private confirmed fresh setup path qualifies this exact parent from
@@ -732,4 +746,25 @@ fn verify_security(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_profile_path_is_the_fixed_local_app_data_child() {
+        let path = installed_profile_path().unwrap();
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("ComGu5NativeState")
+        );
+        assert_eq!(
+            path.parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str()),
+            Some("Local")
+        );
+    }
 }

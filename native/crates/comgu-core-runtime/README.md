@@ -12,7 +12,8 @@ dependencies beyond the workspace lockfile.
    below) and the private `control.token` (existing or created while the lease
    is held);
 2. the three independent MCP route tokens in `mcp-routes.json` (existing or
-   created once, `0600` on Unix, never logged);
+   created once, `0600` on Unix and a regular non-reparse file on Windows,
+   never logged);
 3. the durable job store and runtime (`v5-jobs.sqlite3`, `Mode::OpenExisting`
    with startup recovery when present, `Mode::CreateNew` otherwise) with the
    `exec_command` job handler registered;
@@ -33,6 +34,11 @@ Any startup failure unwinds the already started pieces in reverse order and
 releases the lease. A connection component that is unconfigured or refused
 does not fail the Core: it reports `NotConfigured` or `Refused` with a fixed
 reason and leaves nothing running.
+
+`CoreRuntime::start_shared(config, lease: Arc<ProfileLease>)` is the same
+composition for an owner entry that keeps a weak handle to the same lease for
+its own actions (the Windows Core entry). The runtime holds the only strong
+reference; the lease is released when the runtime shuts down.
 
 ## Profile settings
 
@@ -156,6 +162,12 @@ it.
 profile lease, start `CoreRuntime`, bind the private control socket and serve
 through `serve_control_unix` until an authenticated `shutdown`, then call
 `shutdown()` and release the lease.
+
+The Windows Core entry (`comgu-windows-core-entry`, `comgu-v5-core.exe`)
+starts `CoreRuntime::start_shared` inside the installed own-local activation
+flow for the fixed `%LOCALAPPDATA%\ComGu5NativeState` profile and serves the
+local-control named pipe with `RuntimeDispatch` on a background thread; see
+its README.
 
 ## Control dispatch
 

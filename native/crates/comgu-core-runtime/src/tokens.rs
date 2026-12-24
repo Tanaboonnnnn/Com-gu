@@ -252,19 +252,67 @@ fn create(profile: &Path) -> Result<RouteTokens, TokenFileError> {
     RouteTokens::load(profile)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn create(profile: &Path) -> Result<RouteTokens, TokenFileError> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let tokens = RouteTokens {
+        core: random_token()?,
+        desktop: random_token()?,
+        gemini: random_token()?,
+    };
+    if tokens.core == tokens.desktop
+        || tokens.core == tokens.gemini
+        || tokens.desktop == tokens.gemini
+    {
+        return Err(TokenFileError::Unavailable);
+    }
+    let body = format!(
+        "{{\"version\":{FORMAT_VERSION},\"core\":\"{}\",\"desktop\":\"{}\",\"gemini\":\"{}\"}}\n",
+        tokens.core, tokens.desktop, tokens.gemini
+    );
+    let path = profile.join(ROUTE_TOKENS_FILE);
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return RouteTokens::load(profile);
+        }
+        Err(_) => return Err(TokenFileError::Unavailable),
+    };
+    if file.write_all(body.as_bytes()).is_err() || file.sync_all().is_err() {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(TokenFileError::Unavailable);
+    }
+    drop(file);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return Err(TokenFileError::Unavailable),
+    };
+    if !meta.file_type().is_file()
+        || meta.file_type().is_symlink()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.len() != body.len() as u64
+    {
+        let _ = fs::remove_file(&path);
+        return Err(TokenFileError::Unsafe);
+    }
+    RouteTokens::load(profile)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create(_profile: &Path) -> Result<RouteTokens, TokenFileError> {
     Err(TokenFileError::Unsupported)
 }
 
-#[cfg(unix)]
 fn random_token() -> Result<String, TokenFileError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| TokenFileError::Unavailable)?;
     Ok(encode_token(&bytes))
 }
 
-#[cfg(unix)]
 fn encode_token(bytes: &[u8; 32]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(TOKEN_LEN);
@@ -305,7 +353,6 @@ mod tests {
         .into_bytes()
     }
 
-    #[cfg(unix)]
     fn scratch(label: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -379,7 +426,6 @@ mod tests {
         assert!(parse(&exact).is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn encode_token_is_43_base64url_characters() {
         let token = encode_token(&[0xff; 32]);
@@ -394,10 +440,8 @@ mod tests {
         assert!(zero.bytes().all(|byte| byte == b'A'));
     }
 
-    #[cfg(unix)]
     #[test]
     fn load_or_create_writes_one_private_file_and_reuses_it() {
-        use std::os::unix::fs::PermissionsExt;
         let profile = scratch("create");
         assert_eq!(
             RouteTokens::load(&profile).unwrap_err(),
@@ -409,9 +453,40 @@ mod tests {
         assert_ne!(first.core(), first.gemini());
         assert_ne!(first.desktop(), first.gemini());
         let meta = fs::symlink_metadata(profile.join(ROUTE_TOKENS_FILE)).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        assert!(meta.file_type().is_file());
+        assert!(!meta.file_type().is_symlink());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        }
         let second = RouteTokens::load_or_create(&profile).unwrap();
         assert_eq!(first, second);
+        let _ = fs::remove_dir_all(profile);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_load_refuses_corrupt_or_non_file_route_tokens() {
+        let profile = scratch("windows-unsafe");
+        let path = profile.join(ROUTE_TOKENS_FILE);
+        fs::write(&path, valid_body()).unwrap();
+        assert!(RouteTokens::load(&profile).is_ok());
+        fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(
+            RouteTokens::load(&profile).unwrap_err(),
+            TokenFileError::Unsafe
+        );
+        assert_eq!(
+            RouteTokens::load_or_create(&profile).unwrap_err(),
+            TokenFileError::Unsafe
+        );
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            RouteTokens::load(&profile).unwrap_err(),
+            TokenFileError::Unsafe
+        );
         let _ = fs::remove_dir_all(profile);
     }
 

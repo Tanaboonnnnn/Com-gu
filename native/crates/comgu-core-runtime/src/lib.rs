@@ -343,6 +343,17 @@ impl CoreRuntime {
     /// is unconfigured or refused reports its state instead of failing the
     /// Core.
     pub fn start(config: CoreRuntimeConfig, lease: ProfileLease) -> Result<Self, RuntimeError> {
+        Self::start_shared(config, Arc::new(lease))
+    }
+
+    /// Compose and start the in-process Core for one leased profile whose
+    /// lease is also retained by the caller. The caller must keep the lease
+    /// exclusive for the runtime's lifetime; the runtime releases only its
+    /// own handle on shutdown.
+    pub fn start_shared(
+        config: CoreRuntimeConfig,
+        lease: Arc<ProfileLease>,
+    ) -> Result<Self, RuntimeError> {
         validate_profile(&config.profile)?;
         let settings = match config.settings {
             Some(settings) => settings,
@@ -369,7 +380,6 @@ impl CoreRuntime {
             read_only: settings.read_only,
             connections: connections.effective_enablement(),
         });
-        let lease = Arc::new(lease);
         let health = Arc::new(HealthState::new());
         health.lease_held.store(true, Ordering::Release);
 

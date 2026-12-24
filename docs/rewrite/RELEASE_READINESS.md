@@ -110,12 +110,17 @@ hosted-probe PASS.
   `apps/desktop-windows-v5` (MSVC `link.exe` unavailable locally) and
   `apps/desktop-linux-v5` (GTK/WebKit unavailable locally); live TTY session.
 - Windows Core entry wiring: `comgu-windows-core-entry` (`comgu-v5-core.exe`)
-  still runs the older `StatusHost`/workspace-preview path and does not serve
-  the `comgu-local-control` named pipe or the in-process `CoreRuntime`
-  (MCP listener, jobs, exec, connections, state wire methods). The Windows
-  desktop shell's Tauri commands connect to that pipe, so the Windows
-  Core/desktop pairing is **NOT_RUN** and currently unwired. See the review
-  findings in the COMG-48 report.
+  now starts `CoreRuntime::start_shared` inside the installed own-local
+  activation flow for `%LOCALAPPDATA%\ComGu5NativeState` and serves the
+  `comgu-local-control` named pipe with `RuntimeDispatch` (`status`,
+  `shutdown`, `activity.*`, `tools.state`, `connections.state`,
+  `settings.summary`) on a background thread, with bounded reverse-order
+  shutdown and the existing `0`/`1` exit codes. The Windows token and route
+  token creation and the fixed profile path are covered by host tests, and
+  the MSVC entry is type-checked (`cargo check --target
+  x86_64-pc-windows-msvc`). A real MSVC link/build/run of `comgu-v5-core.exe`
+  and the live Windows Core/desktop pairing remain **NOT_RUN** (no MSVC
+  `link.exe` locally).
 - Signing/servicing, Windows ARM64, Linux ARM64, macOS runtime, and any
   artifact retention, distribution or publication (on hold pending owner
   approval).

@@ -53,9 +53,10 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   plus an optional LF). On Unix the file must be a regular, single-link,
   effective-user-owned file with mode 0600 opened without following symlinks,
   and the descriptor identity is rechecked after reading. On Windows it must
-  be a regular non-reparse file. `ensure_token` creates a missing token from
-  `/dev/urandom` only on Unix and only after the caller has acquired the
-  profile lease; an existing invalid token is refused, never overwritten.
+  be a regular non-reparse file. `ensure_token` creates a missing token only
+  after the caller has acquired the profile lease (from `/dev/urandom` on
+  Unix, from `getrandom` on Windows) with create-new semantics and verifies
+  the written file; an existing invalid token is refused, never overwritten.
 - `transport`: carries frames over the local endpoint. Unix uses
   `<profile>/control.sock` bound at mode 0600 in the private profile directory
   with socket type, owner, mode and link-count checks; a leftover socket with
@@ -83,7 +84,9 @@ retries of effects with an unknown outcome by replaying the call.
 Uses patched serde_json and the established constant-time helper subtle. See
 [subtle's third-party notice](../comgu-mcp-admission/THIRD_PARTY_NOTICES.txt).
 Unix builds use rustix; Windows builds use the already pinned tokio named-pipe
-transport. No new third-party package enters the workspace lockfile.
+transport and the already pinned `getrandom` crate (also used by
+`comgu-core-runtime`). No new third-party package enters the workspace
+lockfile.
 
 ## Verification
 
