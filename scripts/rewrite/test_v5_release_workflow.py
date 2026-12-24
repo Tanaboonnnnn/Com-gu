@@ -22,6 +22,8 @@ CI = ROOT / ".github/workflows/ci.yml"
 NOTES = ROOT / "docs/rewrite/RELEASE_NOTES_V5.md"
 PROTOTYPE = ROOT / "scripts/rewrite/windows-product-msi-prototype.ps1"
 BUNDLE = ROOT / "scripts/rewrite/v5-release-bundle.mjs"
+MSI_READBACK = ROOT / "native/packaging/windows-v5/verify_product_msi_readback.mjs"
+MSI_PROTOTYPE_TOOLS = ROOT / "native/packaging/windows-v5/ProductMsiPrototypeTools.cs"
 
 LINUX_STEPS = (
     "Authenticate and freeze Noble base main and universe metadata; no package payload",
@@ -142,6 +144,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual(upload["with"]["name"], "comgu5-windows-x64-msi")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
+    def test_windows_msi_role_count_matches_the_emitter(self):
+        def role_counts(text):
+            return set(re.findall(r"role_count=(\d+)", text))
+
+        emitted = role_counts(MSI_READBACK.read_text(encoding="utf-8"))
+        self.assertEqual(len(emitted), 1, "verify_product_msi_readback.mjs role_count")
+        self.assertEqual(
+            role_counts(MSI_PROTOTYPE_TOOLS.read_text(encoding="utf-8")),
+            emitted,
+            "ProductMsiPrototypeTools.cs role_count",
+        )
+        self.assertEqual(
+            role_counts(BUNDLE.read_text(encoding="utf-8")),
+            emitted,
+            "v5-release-bundle.mjs role_count",
+        )
+        steps = self.windows["steps"]
+        self.assertEqual(
+            role_counts(steps[2]["run"]),
+            emitted,
+            "v5-release.yml collect step role_count must match the MSI prototype emitter",
+        )
 
     def test_linux_job_envelope_and_step_parity(self):
         self.assertEqual(self.linux["name"], "Linux x64 — Ubuntu 24.04 amd64 .deb")
