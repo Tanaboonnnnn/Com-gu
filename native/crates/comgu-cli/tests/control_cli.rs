@@ -2,8 +2,8 @@
 #[allow(dead_code)]
 mod state_fixtures {
     use comgu_local_control::state::{
-        ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionsStateData,
-        SettingsSummaryData, SurfaceState, ToolState, ToolsStateData,
+        ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionFlags,
+        ConnectionsStateData, SettingsSummaryData, SurfaceState, ToolState, ToolsStateData,
     };
 
     pub fn grants() -> CapabilityGrants {
@@ -86,6 +86,8 @@ mod state_fixtures {
             exec_max_sessions: 64,
             exec_output_limit: 1024 * 1024,
             log_limit_bytes: 64 * 1024,
+            read_only: false,
+            connections: ConnectionFlags::default(),
         }
     }
 }
@@ -481,10 +483,9 @@ mod unix {
         );
     }
 
-    fn mcp_tools_list(port: u16, path: &str) -> serde_json::Value {
+    fn mcp_call(port: u16, path: &str, body: &str) -> serde_json::Value {
         use std::io::{Read, Write};
         use std::net::TcpStream;
-        let body = "{\"jsonrpc\":\"2.0\",\"id\":\"list\",\"method\":\"tools/list\",\"params\":{}}";
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -505,6 +506,14 @@ mod unix {
             .collect();
         assert_eq!(data.len(), 1, "one data frame: {text:?}");
         serde_json::from_str(data[0]).expect("sse json")
+    }
+
+    fn mcp_tools_list(port: u16, path: &str) -> serde_json::Value {
+        mcp_call(
+            port,
+            path,
+            "{\"jsonrpc\":\"2.0\",\"id\":\"list\",\"method\":\"tools/list\",\"params\":{}}",
+        )
     }
 
     #[test]
@@ -561,6 +570,102 @@ mod unix {
             wait_exit(&mut owner, Duration::from_secs(5)).code(),
             Some(0)
         );
+        assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
+    }
+
+    #[test]
+    fn owner_loads_v5_settings_and_serves_configured_root() {
+        use comgu_local_control::token::read_token;
+        use comgu_local_control::transport::request_settings_summary;
+
+        let scratch = Scratch::new();
+        let root = scratch.root.join("project");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("a.txt"), b"alpha\nbeta\n").unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let settings = serde_json::json!({
+            "version": 1,
+            "approved_roots": [{"alias": "project", "path": root.to_string_lossy()}],
+            "connections": {
+                "gemini_gateway": false,
+                "tailscale": false,
+                "zrok2": false,
+                "openai_tunnel": false,
+            },
+            "read_only": false,
+        });
+        fs::write(
+            scratch.profile.join("settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let token = read_token(&scratch.profile).unwrap();
+        let summary = request_settings_summary(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(summary.approved_roots.len(), 1);
+        assert_eq!(summary.approved_roots[0].alias, "project");
+        assert_eq!(summary.approved_roots[0].path, root.to_string_lossy());
+        assert!(!summary.read_only);
+        assert!(!summary.connections.gemini_gateway);
+        assert!(!summary.connections.tailscale);
+        assert!(!summary.connections.zrok2);
+        assert!(!summary.connections.openai_tunnel);
+
+        let log = fs::read_to_string(scratch.profile.join("core.log")).unwrap();
+        let port: u16 = log
+            .lines()
+            .find_map(|line| line.split_once("mcp_port="))
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .expect("mcp_port in core.log");
+        let routes: serde_json::Value =
+            serde_json::from_slice(&fs::read(scratch.profile.join("mcp-routes.json")).unwrap())
+                .unwrap();
+        let core_token = routes["core"].as_str().unwrap();
+        let path = format!("/mcp/core/{core_token}");
+        let read = mcp_call(
+            port,
+            &path,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"read\",\"arguments\":{\"paths\":[\"/project/a.txt\"]}}}",
+        );
+        assert!(read["result"].get("isError").is_none(), "{read}");
+        let text = read["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\n1\talpha\n2\tbeta"), "{text}");
+        let outside = mcp_call(
+            port,
+            &path,
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"read\",\"arguments\":{\"paths\":[\"/outside/secret.txt\"]}}}",
+        );
+        assert_eq!(outside["result"]["isError"], true, "{outside}");
+        let text = outside["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Approved roots: /project"), "{text}");
+
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn invalid_settings_refuse_owner_start_without_creating_state() {
+        let scratch = Scratch::new();
+        fs::write(
+            scratch.profile.join("settings.json"),
+            b"{\"version\":1,\"extra\":true}",
+        )
+        .unwrap();
+        let refused = run(&["start", "--profile", scratch.path()]);
+        assert_eq!(refused.status.code(), Some(78));
+        assert!(refused.stdout.is_empty());
+        assert_eq!(refused.stderr, b"ComGu settings refused.\n");
+        assert!(!scratch.profile.join("control.token").exists());
+        assert!(!scratch.profile.join("control.sock").exists());
+        assert!(!scratch.profile.join("v5-jobs.sqlite3").exists());
         assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
     }
 
@@ -634,6 +739,11 @@ mod unix {
         assert_eq!(summary.exec_max_sessions, 64);
         assert_eq!(summary.exec_output_limit, 1024 * 1024);
         assert_eq!(summary.log_limit_bytes, 64 * 1024);
+        assert!(!summary.read_only);
+        assert!(!summary.connections.gemini_gateway);
+        assert!(!summary.connections.tailscale);
+        assert!(!summary.connections.zrok2);
+        assert!(!summary.connections.openai_tunnel);
 
         for bytes in [
             encode_tools_state_reply(&tools),

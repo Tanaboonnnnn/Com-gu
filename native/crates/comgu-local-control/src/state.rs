@@ -100,6 +100,15 @@ pub struct ApprovedRootSummary {
     pub path: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionFlags {
+    pub gemini_gateway: bool,
+    pub tailscale: bool,
+    pub zrok2: bool,
+    pub openai_tunnel: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsSummaryData {
@@ -112,6 +121,8 @@ pub struct SettingsSummaryData {
     pub exec_max_sessions: usize,
     pub exec_output_limit: usize,
     pub log_limit_bytes: usize,
+    pub read_only: bool,
+    pub connections: ConnectionFlags,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +463,13 @@ mod tests {
             exec_max_sessions: 64,
             exec_output_limit: 1024 * 1024,
             log_limit_bytes: 64 * 1024,
+            read_only: true,
+            connections: ConnectionFlags {
+                gemini_gateway: true,
+                tailscale: false,
+                zrok2: true,
+                openai_tunnel: false,
+            },
         }
     }
 
@@ -642,6 +660,42 @@ mod tests {
         bad.profile = "bad\nprofile".to_owned();
         assert_eq!(
             decode_settings_summary_reply(&encode_settings_summary_reply(&bad)),
+            Err(StateDecodeError::InvalidReply)
+        );
+    }
+
+    #[test]
+    fn settings_summary_refuses_unknown_or_missing_connection_fields() {
+        let mut value = serde_json::to_value(settings_summary()).unwrap();
+        value["connections"]["extra"] = serde_json::Value::Bool(true);
+        let mut bytes =
+            serde_json::to_vec(&serde_json::json!({"ok": true, "data": value})).unwrap();
+        bytes.push(b'\n');
+        assert_eq!(
+            decode_settings_summary_reply(&bytes),
+            Err(StateDecodeError::InvalidReply)
+        );
+
+        let mut value = serde_json::to_value(settings_summary()).unwrap();
+        value["connections"]
+            .as_object_mut()
+            .unwrap()
+            .remove("zrok2");
+        let mut bytes =
+            serde_json::to_vec(&serde_json::json!({"ok": true, "data": value})).unwrap();
+        bytes.push(b'\n');
+        assert_eq!(
+            decode_settings_summary_reply(&bytes),
+            Err(StateDecodeError::InvalidReply)
+        );
+
+        let mut value = serde_json::to_value(settings_summary()).unwrap();
+        value.as_object_mut().unwrap().remove("read_only");
+        let mut bytes =
+            serde_json::to_vec(&serde_json::json!({"ok": true, "data": value})).unwrap();
+        bytes.push(b'\n');
+        assert_eq!(
+            decode_settings_summary_reply(&bytes),
             Err(StateDecodeError::InvalidReply)
         );
     }

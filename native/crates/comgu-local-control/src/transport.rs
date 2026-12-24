@@ -646,6 +646,8 @@ mod tests {
             exec_max_sessions: 64,
             exec_output_limit: 1024 * 1024,
             log_limit_bytes: 64 * 1024,
+            read_only: false,
+            connections: crate::state::ConnectionFlags::default(),
         }
     }
 

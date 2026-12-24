@@ -387,14 +387,27 @@ impl fmt::Debug for GeminiGatewayConfig {
     }
 }
 
-/// Connection components the Core starts with the runtime. Every field is
-/// optional; an unset component reports `NotConfigured` and never starts.
+/// Enablement flags for the four connection components. A flag only requests
+/// a component; it never carries credentials, tokens or route secrets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionEnablement {
+    pub gemini_gateway: bool,
+    pub tailscale: bool,
+    pub zrok2: bool,
+    pub openai_tunnel: bool,
+}
+
+/// Connection components the Core starts with the runtime. Every component
+/// config is optional; an unset component reports `NotConfigured` and never
+/// starts, unless its enablement flag requests it without configuration, in
+/// which case it reports `Refused` with a fixed reason.
 #[derive(Default)]
 pub struct ConnectionConfig {
     pub tailscale: Option<TailscaleConfig>,
     pub zrok: Option<ZrokConfig>,
     pub openai: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
+    pub enablement: ConnectionEnablement,
 }
 
 impl ConnectionConfig {
@@ -426,6 +439,59 @@ impl ConnectionConfig {
         self.gateway = Some(config);
         self
     }
+
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ConnectionEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Build the runtime connection configuration from v5 settings. Only the
+    /// Gemini gateway can be restored from profile-owned pairing state without
+    /// credentials; the other enabled components are marked enabled and are
+    /// reported as refused until their configuration and credentials are
+    /// supplied by a later slice.
+    #[must_use]
+    pub fn from_settings(settings: &crate::settings::Settings) -> Self {
+        let enablement = settings.connections;
+        let mut config = Self::new().with_enablement(enablement);
+        if enablement.gemini_gateway {
+            config = config.with_gateway(GeminiGatewayConfig::restore(0));
+        }
+        config
+    }
+
+    /// Effective enablement: a component is enabled when it has an explicit
+    /// configuration or its enablement flag is set.
+    #[must_use]
+    pub fn effective_enablement(&self) -> ConnectionEnablement {
+        ConnectionEnablement {
+            gemini_gateway: self.gateway.is_some() || self.enablement.gemini_gateway,
+            tailscale: self.tailscale.is_some() || self.enablement.tailscale,
+            zrok2: self.zrok.is_some() || self.enablement.zrok2,
+            openai_tunnel: self.openai.is_some() || self.enablement.openai_tunnel,
+        }
+    }
+
+    /// Merge settings-derived configuration under explicit programmatic
+    /// configuration: explicit component configs win and enablement flags are
+    /// combined.
+    #[must_use]
+    pub fn merged_with(self, fallback: Self) -> Self {
+        Self {
+            tailscale: self.tailscale.or(fallback.tailscale),
+            zrok: self.zrok.or(fallback.zrok),
+            openai: self.openai.or(fallback.openai),
+            gateway: self.gateway.or(fallback.gateway),
+            enablement: ConnectionEnablement {
+                gemini_gateway: self.enablement.gemini_gateway
+                    || fallback.enablement.gemini_gateway,
+                tailscale: self.enablement.tailscale || fallback.enablement.tailscale,
+                zrok2: self.enablement.zrok2 || fallback.enablement.zrok2,
+                openai_tunnel: self.enablement.openai_tunnel || fallback.enablement.openai_tunnel,
+            },
+        }
+    }
 }
 
 /// Owns the started connection components for one Core runtime.
@@ -451,18 +517,66 @@ impl ConnectionManager {
         log: &BoundedLog,
     ) -> Self {
         let state = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
-        let gateway = config
-            .gateway
-            .and_then(|config| GatewayProvider::start(config, profile, server, &state, log));
-        let tailscale = config
-            .tailscale
-            .map(|config| TailscaleProvider::start(config, &state, log));
-        let zrok = config
-            .zrok
-            .and_then(|config| ZrokProvider::start(config, server, &state, log));
-        let openai = config
-            .openai
-            .and_then(|config| OpenAiProvider::start(config, profile, server, &state, log));
+        let enablement = config.enablement;
+        let gateway = match config.gateway {
+            Some(config) => GatewayProvider::start(config, profile, server, &state, log),
+            None => {
+                if enablement.gemini_gateway {
+                    let status =
+                        ConnectionStatus::refused("gemini gateway configuration is unavailable");
+                    if set_gateway(&state, status) {
+                        log.event("gateway_refused", &format!("reason={}", status.reason));
+                    }
+                }
+                None
+            }
+        };
+        let tailscale = match config.tailscale {
+            Some(config) => Some(TailscaleProvider::start(config, &state, log)),
+            None => {
+                if enablement.tailscale {
+                    let status = ConnectionStatus::refused("tailscale route is not configured");
+                    if set_tailscale(&state, status) {
+                        log.event(
+                            "tailscale_observed",
+                            &format!("state={} reason={}", status.state.as_str(), status.reason),
+                        );
+                    }
+                }
+                None
+            }
+        };
+        let zrok = match config.zrok {
+            Some(config) => ZrokProvider::start(config, server, &state, log),
+            None => {
+                if enablement.zrok2 {
+                    let status = ConnectionStatus::refused("zrok credentials are not configured");
+                    if set_zrok(&state, status) {
+                        log.event(
+                            "zrok_state",
+                            &format!("state={} reason={}", status.state.as_str(), status.reason),
+                        );
+                    }
+                }
+                None
+            }
+        };
+        let openai = match config.openai {
+            Some(config) => OpenAiProvider::start(config, profile, server, &state, log),
+            None => {
+                if enablement.openai_tunnel {
+                    let status =
+                        ConnectionStatus::refused("openai tunnel credentials are not configured");
+                    if set_openai(&state, status) {
+                        log.event(
+                            "openai_state",
+                            &format!("state={} reason={}", status.state.as_str(), status.reason),
+                        );
+                    }
+                }
+                None
+            }
+        };
         Self {
             state,
             tailscale,

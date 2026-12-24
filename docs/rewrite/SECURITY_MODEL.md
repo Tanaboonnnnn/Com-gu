@@ -13,6 +13,36 @@
 - Pin binaries and verify their provenance and notices before use. No automatic
   provider, telemetry, browser, or update egress from the GUI adapter.
 
+## v5 profile settings source
+
+`<profile>/settings.json` is the only v5 settings source for approved roots,
+connection enablement and read-only mode. It never carries credentials,
+tokens, keys, routes or endpoints and never imports v4 settings.
+
+- **Bounded and strict:** at most 256 KiB; parsed as strict JSON (duplicate
+  keys and trailing bytes refused); unknown, missing or mistyped fields
+  refuse startup (`RuntimeError::Settings`). A missing file is an
+  unconfigured profile; a present file must be a regular non-symlink file
+  owned by the effective user (Unix) or a non-reparse regular file (Windows).
+- **Approved roots:** at most 32 entries with validated lowercase aliases and
+  absolute existing directory paths (at most 4096 bytes, no control
+  characters). Relative, UNC/`//`, filesystem-root, missing, non-directory,
+  duplicate-alias, duplicate-path and overlapping (parent/child) roots are
+  refused. Paths are canonicalized before use; the File engine still applies
+  operation-time authorization and rechecks.
+- **Connection enablement:** four booleans only. Disabled components stay
+  `NotConfigured`. `gemini_gateway` restores saved profile pairing state
+  without re-pairing; enabled `tailscale`, `zrok2` and `openai_tunnel`
+  components have no credentials in this file and report `Refused` with fixed
+  reasons until a later slice supplies configuration and credentials.
+- **Read-only:** `read_only: true` clears mutating effective capabilities
+  (`create`, `edit`, `move_file`, `delete_file`, `command`, `control`,
+  `clipboard_write`) while keeping read, browse, search, metadata and screen
+  observation; mutating tools are reported disabled and refused.
+- **Summary:** `settings.summary` reports the loaded profile, lease, approved
+  roots (alias and canonical path), limits, `read_only` and the four
+  connection flags within the 16 KiB bounded reply; no secrets.
+
 ## OS-enforced confinement (phase 4, first slice)
 
 `comgu-confinement` defines a validated `ConfinementPolicy` (filesystem read

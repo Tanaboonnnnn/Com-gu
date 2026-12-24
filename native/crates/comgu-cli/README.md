@@ -27,14 +27,19 @@ and never discover, create or fall back to a default or legacy v4 location.
   version field.
 - `start --profile <path> [--no-color]`: the explicit ordinary-user owner
   start. It admits the profile, acquires the per-profile lease, requires the
-  existing `native-state-v5` directory, ensures the private `control.token`,
-  composes and runs the in-process Core (`comgu-core-runtime`: durable jobs,
-  approved-root files, terminal process manager, loopback MCP listener and
-  authenticated local control) and serves `status`/`shutdown`/`activity.*`
-  until `stop`, then shuts down in reverse order and releases the lease. It is
-  never started by install or Desktop launch. On Windows the path-based
-  profile lease is unsupported and `start` fails closed (exit 78); the Windows
-  Core entry remains the Home/Core activation flow.
+  existing `native-state-v5` directory, loads and validates the bounded v5
+  `<profile>/settings.json` (approved roots, connection enablement flags and
+  the read-only switch; a missing file is an unconfigured profile, an invalid
+  file refuses with `ComGu settings refused.` and exit 78), ensures the
+  private `control.token`, composes and runs the in-process Core
+  (`comgu-core-runtime`: durable jobs, approved-root files, terminal process
+  manager, loopback MCP listener and authenticated local control) and serves
+  `status`/`shutdown`/`activity.*`/`tools.state`/`connections.state`/
+  `settings.summary` until `stop`, then shuts down in reverse order and
+  releases the lease. It is never started by install or Desktop launch. On
+  Windows the path-based profile lease is unsupported and `start` fails
+  closed (exit 78); the Windows Core entry remains the Home/Core activation
+  flow.
 - `stop --profile <path> [--no-color]`: sends the authenticated `shutdown`
   frame and prints `Stop requested.` (on a terminal `✓ Stop requested.`) after
   the Core accepts it.
@@ -218,7 +223,8 @@ non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
   refused or failed control exchange.
 - `2`: unavailable command (help, unknown, no command), `comgu tui` off a
   terminal, or `comgu tui` with `--json`/`--no-tui`.
-- `78`: owner start refused (location, lease, existing state, token, socket).
+- `78`: owner start refused (location, lease, existing state, settings,
+  token, socket).
 
 ## Security posture
 
@@ -234,6 +240,14 @@ non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
   exactly 64 ASCII hex characters plus an optional LF. Reading never follows a
   symlink. `start` creates a missing token only after acquiring the profile
   lease; an existing invalid token is refused, never overwritten.
+- `start` loads `<profile>/settings.json` through `comgu-core-runtime`'s
+  bounded strict settings loader: regular non-symlink file owned by the
+  effective user, at most 256 KiB, strict JSON with no unknown or duplicate
+  fields, canonical absolute non-overlapping approved roots (at most 32) and
+  boolean-only connection enablement flags. The file never carries secrets
+  and v4 settings are never imported. A missing file means an unconfigured
+  profile; any invalid file refuses startup before creating tokens, routes,
+  jobs or logs.
 - The owner binds `control.sock` at mode 0600 in the 0700 profile directory,
   verifies socket type, owner, mode and link count, and replaces only an
   identical stale socket after acquiring the lease. On Linux each accepted

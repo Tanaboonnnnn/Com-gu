@@ -29,7 +29,7 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<std::path::PathBuf, ()> {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux {
     use super::parse_args;
-    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig};
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings};
     use comgu_linux_location::{admit_profile, effective_uid};
     use comgu_profile::ProfileLease;
     use std::ffi::OsString;
@@ -64,7 +64,14 @@ mod linux {
         if !existing_state_admitted(&lease) {
             return ExitCode::from(78);
         }
-        let runtime = match CoreRuntime::start(CoreRuntimeConfig::new(admitted.path()), lease) {
+        let settings = match Settings::load(admitted.path()) {
+            Ok(settings) => settings,
+            Err(_) => return ExitCode::from(78),
+        };
+        let runtime = match CoreRuntime::start(
+            CoreRuntimeConfig::new(admitted.path()).with_settings(settings),
+            lease,
+        ) {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::from(78),
         };
@@ -372,6 +379,53 @@ mod linux {
             assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
             let log = fs::read_to_string(scratch.0.join(LOG_NAME)).unwrap();
             assert_eq!(log.matches("core_started").count(), 2, "{log}");
+        }
+
+        #[test]
+        fn invalid_settings_refuse_startup_without_creating_state() {
+            let scratch = Scratch::with_existing_state();
+            fs::write(
+                scratch.0.join("settings.json"),
+                b"{\"version\":1,\"extra\":true}",
+            )
+            .unwrap();
+            assert_eq!(run_profile(&scratch.0), ExitCode::from(78));
+            assert!(!scratch.0.join(TOKEN_NAME).exists());
+            assert!(!scratch.0.join(ROUTES_NAME).exists());
+            assert!(!scratch.0.join(JOB_STORE_NAME).exists());
+            assert!(!scratch.0.join(LOG_NAME).exists());
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+        }
+
+        #[test]
+        fn settings_roots_are_loaded_and_reported() {
+            use comgu_local_control::transport::request_settings_summary;
+            let scratch = Scratch::with_existing_state();
+            write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+            let root = scratch.0.parent().unwrap().join("project");
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            fs::write(root.join("a.txt"), b"alpha\n").unwrap();
+            let root = fs::canonicalize(&root).unwrap();
+            let settings = format!(
+                "{{\"version\":1,\"approved_roots\":[{{\"alias\":\"project\",\"path\":\"{}\"}}],\"connections\":{{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false}},\"read_only\":false}}",
+                root.to_string_lossy()
+            );
+            fs::write(scratch.0.join("settings.json"), settings).unwrap();
+            let profile = scratch.0.clone();
+            let server = thread::spawn(move || run_profile(&profile));
+            wait_for_socket(&scratch.0);
+            let summary = request_settings_summary(&scratch.0, TOKEN).unwrap();
+            assert_eq!(summary.approved_roots.len(), 1);
+            assert_eq!(summary.approved_roots[0].alias, "project");
+            assert_eq!(summary.approved_roots[0].path, root.to_string_lossy());
+            assert!(!summary.read_only);
+            assert!(!summary.connections.gemini_gateway);
+            assert_eq!(
+                decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),
+                Ok(StatusReply::LeaseHeldStorageNotOpened)
+            );
+            assert_eq!(server.join().unwrap(), ExitCode::SUCCESS);
+            assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
         }
     }
 }

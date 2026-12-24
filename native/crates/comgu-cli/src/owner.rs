@@ -16,7 +16,7 @@ const REFUSED_EXIT: u8 = 78;
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, RuntimeError};
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, RuntimeError, Settings};
     use comgu_local_control::transport;
     #[cfg(not(target_os = "linux"))]
     use std::fs;
@@ -45,12 +45,17 @@ mod unix {
         if !existing_state_present(&lease, &admitted) {
             return refuse(depth, "ComGu existing native state refused.");
         }
-        let config = CoreRuntimeConfig::new(admitted.clone());
+        let settings = match Settings::load(&admitted) {
+            Ok(settings) => settings,
+            Err(_) => return refuse(depth, "ComGu settings refused."),
+        };
+        let config = CoreRuntimeConfig::new(admitted.clone()).with_settings(settings);
         let runtime = match CoreRuntime::start(config, lease) {
             Ok(runtime) => runtime,
             Err(RuntimeError::ControlToken) => {
                 return refuse(depth, "ComGu control token refused.");
             }
+            Err(RuntimeError::Settings) => return refuse(depth, "ComGu settings refused."),
             Err(_) => return refuse(depth, "ComGu Core runtime refused."),
         };
         let listener = match transport::unix::bind_private(&admitted) {

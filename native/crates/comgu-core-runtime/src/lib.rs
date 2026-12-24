@@ -12,6 +12,8 @@
 //! the profile lease, returning the recorded step order.
 //!
 //! Persistent state lives under the approved profile directory:
+//! `settings.json` (bounded v5 settings: approved roots, connection
+//! enablement flags and the read-only switch; no secrets),
 //! `v5-jobs.sqlite3` (durable jobs), `control.token` (local-control secret),
 //! `mcp-routes.json` (three independent MCP route tokens), `gemini/` (gateway
 //! pairing digests, expiries, route/resume records and the bounded handshake
@@ -23,17 +25,22 @@ mod control;
 mod gateway;
 mod log;
 mod providers;
+mod settings;
 mod tokens;
 
 pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
 pub use connections::{
-    ConnectionConfig, ConnectionManager, ConnectionState, ConnectionStatus, ConnectionsHandle,
-    ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface, OPENAI_HEALTH_FILE,
-    OpenAiConfig, TailscaleConfig, ZrokConfig,
+    ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
+    ConnectionsHandle, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
+    OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig, ZrokConfig,
 };
 pub use control::RuntimeDispatch;
 use control::RuntimeSettings;
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
+pub use settings::{
+    ApprovedRoot, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE,
+    SETTINGS_VERSION, Settings, SettingsError,
+};
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
 use comgu_core_backend::NativeCoreBackend;
@@ -59,6 +66,7 @@ pub const JOB_STORE_FILE: &str = "v5-jobs.sqlite3";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeError {
     Profile,
+    Settings,
     ControlToken,
     RouteTokens,
     JobStore,
@@ -71,6 +79,7 @@ impl fmt::Display for RuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Profile => "the profile directory is not an admitted private directory",
+            Self::Settings => "the profile settings file is invalid or unsafe",
             Self::ControlToken => "the local-control token is missing or unsafe",
             Self::RouteTokens => "the MCP route token file is missing or unsafe",
             Self::JobStore => "the durable job store could not be opened",
@@ -103,6 +112,20 @@ pub fn core_capabilities() -> EffectiveCapabilities {
     }
 }
 
+/// Reduce effective capabilities to read-only: mutating file, process and
+/// desktop control grants are cleared; read, browse, search, metadata and
+/// screen observation stay as supplied.
+pub fn read_only_capabilities(mut capabilities: EffectiveCapabilities) -> EffectiveCapabilities {
+    capabilities.create = false;
+    capabilities.edit = false;
+    capabilities.move_file = false;
+    capabilities.delete_file = false;
+    capabilities.command = false;
+    capabilities.control = false;
+    capabilities.clipboard_write = false;
+    capabilities
+}
+
 /// Configuration for one in-process Core runtime. The profile path must be
 /// the already authorized private directory that the supplied lease owns.
 pub struct CoreRuntimeConfig {
@@ -114,6 +137,7 @@ pub struct CoreRuntimeConfig {
     pub log_limit_bytes: usize,
     pub desktop_backend: Option<Arc<dyn DesktopBackend>>,
     pub connections: ConnectionConfig,
+    pub settings: Option<Settings>,
 }
 
 impl CoreRuntimeConfig {
@@ -127,7 +151,15 @@ impl CoreRuntimeConfig {
             log_limit_bytes: DEFAULT_LOG_LIMIT_BYTES,
             desktop_backend: None,
             connections: ConnectionConfig::new(),
+            settings: None,
         }
+    }
+
+    /// Use already loaded profile settings instead of loading
+    /// `<profile>/settings.json` again during startup.
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     pub fn with_roots(mut self, roots: Vec<(String, PathBuf)>) -> Self {
@@ -312,17 +344,30 @@ impl CoreRuntime {
     /// Core.
     pub fn start(config: CoreRuntimeConfig, lease: ProfileLease) -> Result<Self, RuntimeError> {
         validate_profile(&config.profile)?;
+        let settings = match config.settings {
+            Some(settings) => settings,
+            None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
+        };
         let control_token = load_control_token(&config.profile)?;
         let tokens =
             RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
-        let settings = Arc::new(RuntimeSettings {
-            roots: config.roots.clone(),
+        let mut roots_config = settings.root_pairs();
+        roots_config.extend(config.roots.iter().cloned());
+        let connections = config.connections.merged_with(settings.connection_config());
+        let mut capabilities = config.capabilities;
+        if settings.read_only {
+            capabilities = read_only_capabilities(capabilities);
+        }
+        let runtime_settings = Arc::new(RuntimeSettings {
+            roots: roots_config.clone(),
             desktop_backend: config.desktop_backend.is_some(),
             max_concurrent_jobs: config.runtime.max_concurrent,
             exec_max_sessions: config.exec.max_sessions,
             exec_output_limit: config.exec.output_limit,
             log_limit_bytes: config.log_limit_bytes,
+            read_only: settings.read_only,
+            connections: connections.effective_enablement(),
         });
         let lease = Arc::new(lease);
         let health = Arc::new(HealthState::new());
@@ -341,7 +386,7 @@ impl CoreRuntime {
         health.jobs_open.store(true, Ordering::Release);
 
         let roots = Arc::new(ApprovedRoots::new());
-        for (alias, folder) in &config.roots {
+        for (alias, folder) in &roots_config {
             if roots.add_root(alias, folder).is_err() {
                 jobs.shutdown_with_grace(Duration::from_millis(config.runtime.shutdown_grace_ms));
                 return Err(RuntimeError::ApprovedRoot);
@@ -384,7 +429,6 @@ impl CoreRuntime {
                 return Err(RuntimeError::RouteTokens);
             }
         };
-        let capabilities = config.capabilities;
         let mut server = McpServer::new(
             server_config,
             move || LiveContext { capabilities },
@@ -408,13 +452,13 @@ impl CoreRuntime {
             }
         };
         health.mcp_running.store(true, Ordering::Release);
-        let connections = ConnectionManager::start(config.connections, &config.profile, &mcp, &log);
+        let connections = ConnectionManager::start(connections, &config.profile, &mcp, &log);
         log.event(
             "core_started",
             &format!(
                 "mcp_port={} roots={} recovered_interrupted={} recovered_requeued={} recovered_cancelled={}",
                 mcp.port(),
-                config.roots.len(),
+                roots_config.len(),
                 recovery.interrupted.len(),
                 recovery.requeued.len(),
                 recovery.cancelled.len()
@@ -431,7 +475,7 @@ impl CoreRuntime {
             control_token,
             tokens,
             capabilities,
-            settings,
+            settings: runtime_settings,
             health,
             log,
             shutdown_grace_ms: config.runtime.shutdown_grace_ms,

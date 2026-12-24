@@ -19,14 +19,21 @@ in-process Core runtime (`comgu-core-runtime`) for that profile.
   or unsafe profile exits `78`) and requires the existing `native-state-v5`
   directory under that lease (missing or unsafe state exits `78` without
   creating anything).
+- The entry loads and validates the bounded v5 `<profile>/settings.json`
+  (approved roots, connection enablement flags and the read-only switch; a
+  missing file is an unconfigured profile, an invalid file exits `78` before
+  creating any state) and passes it to `CoreRuntime::start` through
+  `CoreRuntimeConfig::with_settings`.
 - `CoreRuntime::start` then composes the real runtime: the private
   `control.token` (existing, or created `0600` while the lease is held), the
   three MCP route tokens in `mcp-routes.json` (`0600`), the durable job store
   `v5-jobs.sqlite3` (existing store recovered on startup, created otherwise),
-  the approved-root File engine (no roots are configured yet, same as the CLI
-  owner start), the terminal process manager, the loopback MCP listener on
-  `127.0.0.1:0` (Core and Gemini combined surfaces) and the bounded,
-  secret-free `core.log`.
+  the approved-root File engine with the canonical roots from `settings.json`,
+  the terminal process manager, the loopback MCP listener on
+  `127.0.0.1:0` (Core and Gemini combined surfaces), the connection layer
+  (Gemini gateway restore when enabled; other enabled connections report
+  `refused` until credentials are configured) and the bounded, secret-free
+  `core.log`.
 - The entry binds `<profile>/control.sock` at mode `0600` (refusing any
   existing path and verifying socket type, effective-user ownership, mode and
   single link), announces
@@ -50,7 +57,7 @@ in-process Core runtime (`comgu-core-runtime`) for that profile.
 | `0` | Authenticated shutdown stopped the control loop and the runtime shut down in order, releasing the lease. |
 | `1` | The control loop failed or shutdown did not complete in order. |
 | `2` | Invalid arguments. |
-| `78` | Refused: profile admission, lease, existing state, runtime start or private socket binding failed. |
+| `78` | Refused: profile admission, lease, existing state, settings validation, runtime start or private socket binding failed. |
 
 ## Behavior changes from the status-only entry
 
@@ -76,8 +83,8 @@ It now runs the real in-process runtime:
 - Hosted `v5_native_probe` runs `cargo test --workspace` on Linux x64, which
   executes the Linux-only entry tests in `src/main.rs` (argument parsing,
   admission refusals, existing-state refusal, socket identity, token
-  creation/refusal, and an end-to-end `run_profile` status/activity/shutdown
-  round trip).
+  creation/refusal, invalid-settings refusal, settings-root reporting, and an
+  end-to-end `run_profile` status/activity/shutdown round trip).
 - Cross-target `cargo check --locked --target x86_64-unknown-linux-gnu -p
   comgu-linux-core-entry --all-targets` and `cargo clippy --locked --target
   x86_64-unknown-linux-gnu -p comgu-linux-core-entry --all-targets -- -D

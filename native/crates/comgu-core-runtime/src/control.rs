@@ -10,13 +10,13 @@
 //! refused.
 
 use crate::{
-    ConnectionState, ConnectionStatus, ConnectionsHandle, ConnectionsState, HealthState,
-    RuntimeHealth, SERVER_VERSION,
+    ConnectionEnablement, ConnectionState, ConnectionStatus, ConnectionsHandle, ConnectionsState,
+    HealthState, RuntimeHealth, SERVER_VERSION,
 };
 use comgu_local_control::host::{Dispatch, HostReply};
 use comgu_local_control::state::{
-    ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionsStateData,
-    SettingsSummaryData, StateError, SurfaceState, ToolState, ToolsStateData,
+    ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionFlags,
+    ConnectionsStateData, SettingsSummaryData, StateError, SurfaceState, ToolState, ToolsStateData,
 };
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::{Method, Reply, Request};
@@ -32,6 +32,8 @@ pub(crate) struct RuntimeSettings {
     pub(crate) exec_max_sessions: usize,
     pub(crate) exec_output_limit: usize,
     pub(crate) log_limit_bytes: usize,
+    pub(crate) read_only: bool,
+    pub(crate) connections: ConnectionEnablement,
 }
 
 #[derive(Clone)]
@@ -163,6 +165,13 @@ impl RuntimeDispatch {
             exec_max_sessions: self.settings.exec_max_sessions,
             exec_output_limit: self.settings.exec_output_limit,
             log_limit_bytes: self.settings.log_limit_bytes,
+            read_only: self.settings.read_only,
+            connections: ConnectionFlags {
+                gemini_gateway: self.settings.connections.gemini_gateway,
+                tailscale: self.settings.connections.tailscale,
+                zrok2: self.settings.connections.zrok2,
+                openai_tunnel: self.settings.connections.openai_tunnel,
+            },
         })
     }
 }
@@ -271,6 +280,13 @@ mod tests {
             exec_max_sessions: 64,
             exec_output_limit: 1024 * 1024,
             log_limit_bytes: 64 * 1024,
+            read_only: true,
+            connections: ConnectionEnablement {
+                gemini_gateway: true,
+                tailscale: false,
+                zrok2: true,
+                openai_tunnel: false,
+            },
         })
     }
 
@@ -378,6 +394,11 @@ mod tests {
         assert_eq!(decoded.exec_max_sessions, 64);
         assert_eq!(decoded.exec_output_limit, 1024 * 1024);
         assert_eq!(decoded.log_limit_bytes, 64 * 1024);
+        assert!(decoded.read_only);
+        assert!(decoded.connections.gemini_gateway);
+        assert!(!decoded.connections.tailscale);
+        assert!(decoded.connections.zrok2);
+        assert!(!decoded.connections.openai_tunnel);
 
         let unhealthy = Arc::new(HealthState::new());
         let mut stopped = make_dispatch(profile.clone(), unhealthy);
