@@ -876,6 +876,9 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
     );
     assert_eq!(typed["effect"], json!("confirmed"));
     assert_eq!(typed["chars"], json!(3));
+    let expected_b = test_window
+        .keysym_keycode(b'b' as u32)
+        .expect("keycode for b");
     let return_key = test_window
         .keysym_keycode(0xff0d)
         .expect("keycode for Return");
@@ -894,9 +897,48 @@ fn x11_backend_observe_control_and_clipboard_under_xvfb() {
         })
         .collect();
     assert_eq!(typed_keys.len(), 3);
-    assert_eq!(typed_keys[0], typed_keys[1]);
-    assert_ne!(typed_keys[0], expected_a);
+    assert_eq!(typed_keys[0], expected_a);
+    assert_eq!(typed_keys[1], expected_b);
     assert_eq!(typed_keys[2], return_key);
+
+    let _ = test_window.drain_events();
+    let unicode = driver.ok(
+        "control",
+        json!({"action": "type_text", "text": "éé", "target": {"window": window_id}}),
+    );
+    assert_eq!(unicode["effect"], json!("confirmed"));
+    assert_eq!(unicode["chars"], json!(2));
+    let events = test_window.wait_events(Duration::from_secs(3), |events| {
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::KeyPress(_)))
+            .count()
+            >= 2
+    });
+    let unicode_keys: Vec<u8> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::KeyPress(press) => Some(press.detail),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unicode_keys.len(), 2);
+    assert_eq!(unicode_keys[0], unicode_keys[1]);
+    assert_ne!(unicode_keys[0], expected_a);
+    assert_ne!(unicode_keys[0], expected_b);
+    assert_ne!(unicode_keys[0], return_key);
+    let spare = unicode_keys[0];
+    let mapping = test_window
+        .conn
+        .get_keyboard_mapping(spare, 1)
+        .expect("keyboard mapping request")
+        .reply()
+        .expect("keyboard mapping reply");
+    assert!(
+        mapping.keysyms.iter().all(|&keysym| keysym == 0),
+        "borrowed spare keycode {spare} was not restored: {:?}",
+        mapping.keysyms
+    );
 
     // ---- control: set_window_frame readback
     let framed = driver.ok(
