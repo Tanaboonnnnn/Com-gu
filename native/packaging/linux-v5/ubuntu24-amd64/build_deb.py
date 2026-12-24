@@ -609,56 +609,38 @@ def run_tool(argv, cwd, env, timeout, limit=MAX_TOOL_OUTPUT):
     return result.stdout
 
 
-def readback_deb(deb, scratch, expected_control, expected_files, qualify):
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "LC_ALL": "C",
-        "HOME": str(scratch),
-        "SOURCE_DATE_EPOCH": str(FIXED_MTIME),
-    }
-    field_text = run_tool(
-        ["/usr/bin/dpkg-deb", "--field", str(deb)], scratch, env, 60
-    ).decode("utf-8")
-    fields = field_map(parse_control_fields(field_text.rstrip("\n") + "\n"))
-    need(set(fields) == set(ALLOWED_CONTROL_FIELDS), "READBACK_CONTROL_FIELDS")
-    expected_fields = field_map(parse_control_fields(expected_control))
-    for key in ALLOWED_CONTROL_FIELDS:
-        need(fields[key] == expected_fields[key], "READBACK_CONTROL_VALUE")
-    need(merge_depends(qualify, fields["Depends"]) == merge_depends(qualify, expected_fields["Depends"]), "READBACK_DEPENDS")
+def tar_member_name(member):
+    name = member.name[2:] if member.name.startswith("./") else member.name
+    name = name.rstrip("/")
+    if name == ".":
+        return ""
+    return name
 
-    control_tar = run_tool(
-        ["/usr/bin/dpkg-deb", "--ctrl-tarfile", str(deb)], scratch, env, 60
-    )
+
+def verify_control_tar(control_tar, expected_control):
     with tarfile.open(fileobj=io.BytesIO(control_tar), mode="r:") as archive:
-        members = archive.getmembers()
         names = []
-        for member in members:
-            name = member.name[2:] if member.name.startswith("./") else member.name
-            name = name.rstrip("/")
+        for member in archive.getmembers():
+            name = tar_member_name(member)
             if name == "":
+                need(member.isdir(), "READBACK_CONTROL_MEMBER")
                 continue
-            names.append(name)
             need(member.isfile() and name == "control", "READBACK_CONTROL_MEMBER")
+            names.append(name)
             need(member.mode == 0o644 and member.uid == 0 and member.gid == 0, "READBACK_CONTROL_MODE")
             stream = archive.extractfile(member)
             need(stream is not None, "READBACK_CONTROL_MEMBER")
             need(stream.read() == expected_control.encode("utf-8"), "READBACK_CONTROL_BYTES")
         need(names == ["control"], "READBACK_CONTROL_MEMBERS")
 
-    data_tar = run_tool(
-        ["/usr/bin/dpkg-deb", "--fsys-tarfile", str(deb)],
-        scratch,
-        env,
-        120,
-        limit=2 * MAX_ELF + 1024 * 1024,
-    )
+
+def verify_data_tar(data_tar, expected_files):
     observed_files = {}
     observed_dirs = set()
     with tarfile.open(fileobj=io.BytesIO(data_tar), mode="r:") as archive:
         for member in archive.getmembers():
-            name = member.name[2:] if member.name.startswith("./") else member.name
+            name = tar_member_name(member)
             if member.isdir():
-                name = name.rstrip("/")
                 need(name not in observed_dirs, "READBACK_DUPLICATE_MEMBER")
                 observed_dirs.add(name)
                 need(member.mode == 0o755 and member.uid == 0 and member.gid == 0, "READBACK_DIRECTORY")
@@ -692,6 +674,38 @@ def readback_deb(deb, scratch, expected_control, expected_files, qualify):
             allowed_dirs.add("/".join(parts[:index]))
     need(observed_dirs <= allowed_dirs, "READBACK_EXTRA_DIRECTORY")
     need(allowed_dirs <= observed_dirs, "READBACK_MISSING_DIRECTORY")
+
+
+def readback_deb(deb, scratch, expected_control, expected_files, qualify):
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "HOME": str(scratch),
+        "SOURCE_DATE_EPOCH": str(FIXED_MTIME),
+    }
+    field_text = run_tool(
+        ["/usr/bin/dpkg-deb", "--field", str(deb)], scratch, env, 60
+    ).decode("utf-8")
+    fields = field_map(parse_control_fields(field_text.rstrip("\n") + "\n"))
+    need(set(fields) == set(ALLOWED_CONTROL_FIELDS), "READBACK_CONTROL_FIELDS")
+    expected_fields = field_map(parse_control_fields(expected_control))
+    for key in ALLOWED_CONTROL_FIELDS:
+        need(fields[key] == expected_fields[key], "READBACK_CONTROL_VALUE")
+    need(merge_depends(qualify, fields["Depends"]) == merge_depends(qualify, expected_fields["Depends"]), "READBACK_DEPENDS")
+
+    control_tar = run_tool(
+        ["/usr/bin/dpkg-deb", "--ctrl-tarfile", str(deb)], scratch, env, 60
+    )
+    verify_control_tar(control_tar, expected_control)
+
+    data_tar = run_tool(
+        ["/usr/bin/dpkg-deb", "--fsys-tarfile", str(deb)],
+        scratch,
+        env,
+        120,
+        limit=2 * MAX_ELF + 1024 * 1024,
+    )
+    verify_data_tar(data_tar, expected_files)
     return fields
 
 

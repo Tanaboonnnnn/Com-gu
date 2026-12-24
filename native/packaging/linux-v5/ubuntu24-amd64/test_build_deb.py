@@ -3,11 +3,14 @@
 These tests never build, install or launch a package. The actual Linux build
 and dpkg-deb readback remain NOT_RUN on a Windows device.
 """
+import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -24,6 +27,30 @@ CORE_DEPENDS = CONTRACT["qualifiedRoles"]["core"]["depends"]
 MAINTAINER = "ComGu 5 Maintainers <noreply@example.invalid>"
 CONTROL_TEMPLATE = (HERE / "control.in").read_text(encoding="utf-8")
 DESKTOP_TEMPLATE = (HERE / "comgu5.desktop.in").read_text(encoding="utf-8")
+
+
+def tar_bytes(entries):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        for name, kind, data, mode, uid, gid in entries:
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            info.uid = uid
+            info.gid = gid
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
+            elif kind == "file":
+                info.type = tarfile.REGTYPE
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = data
+                archive.addfile(info)
+            else:
+                raise AssertionError(kind)
+    return stream.getvalue()
 
 
 class ControlChecks(unittest.TestCase):
@@ -437,6 +464,122 @@ class ScriptChecks(unittest.TestCase):
         self.assertIn("Permission is hereby granted", copyright_text)
         self.assertNotIn("/opt/ComGu", copyright_text)
         self.assertNotIn("com.comgu.app", copyright_text)
+
+
+class ReadbackChecks(unittest.TestCase):
+    CONTROL = "Package: comgu5\nVersion: 5.0.0\n"
+
+    def test_control_tar_accepts_root_directory_member(self):
+        control = self.CONTROL.encode("utf-8")
+        for root in (".", "./"):
+            build_deb.verify_control_tar(
+                tar_bytes(
+                    [
+                        (root, "dir", b"", 0o755, 0, 0),
+                        ("./control", "file", control, 0o644, 0, 0),
+                    ]
+                ),
+                self.CONTROL,
+            )
+        build_deb.verify_control_tar(
+            tar_bytes([("./control", "file", control, 0o644, 0, 0)]),
+            self.CONTROL,
+        )
+
+    def test_control_tar_refuses_extra_or_bad_members(self):
+        control = self.CONTROL.encode("utf-8")
+        cases = (
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", control, 0o644, 0, 0),
+                    ("./postinst", "file", b"#!/bin/sh\n", 0o755, 0, 0),
+                ],
+                "READBACK_CONTROL_MEMBER",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", control, 0o644, 0, 0),
+                    ("./sub", "dir", b"", 0o755, 0, 0),
+                ],
+                "READBACK_CONTROL_MEMBER",
+            ),
+            (
+                [
+                    (".", "file", control, 0o644, 0, 0),
+                    ("./control", "file", control, 0o644, 0, 0),
+                ],
+                "READBACK_CONTROL_MEMBER",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", control, 0o644, 0, 0),
+                    ("./control", "file", control, 0o644, 0, 0),
+                ],
+                "READBACK_CONTROL_MEMBERS",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", control, 0o600, 0, 0),
+                ],
+                "READBACK_CONTROL_MODE",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", control, 0o644, 1000, 0),
+                ],
+                "READBACK_CONTROL_MODE",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "file", b"Package: other\n", 0o644, 0, 0),
+                ],
+                "READBACK_CONTROL_BYTES",
+            ),
+            (
+                [
+                    (".", "dir", b"", 0o755, 0, 0),
+                    ("./control", "symlink", "other", 0o777, 0, 0),
+                ],
+                "READBACK_CONTROL_MEMBER",
+            ),
+        )
+        for entries, code in cases:
+            with self.assertRaises(build_deb.Refused) as caught:
+                build_deb.verify_control_tar(tar_bytes(entries), self.CONTROL)
+            self.assertEqual(str(caught.exception), code, entries)
+
+    def test_data_tar_accepts_root_directory_and_refuses_extras(self):
+        files = {
+            "usr/bin/comgu5-desktop": (
+                0o755,
+                hashlib.sha256(b"desktop").hexdigest(),
+                len(b"desktop"),
+            ),
+        }
+        entries = [
+            ("./", "dir", b"", 0o755, 0, 0),
+            ("./usr/", "dir", b"", 0o755, 0, 0),
+            ("./usr/bin/", "dir", b"", 0o755, 0, 0),
+            ("./usr/bin/comgu5-desktop", "file", b"desktop", 0o755, 0, 0),
+        ]
+        build_deb.verify_data_tar(tar_bytes(entries), files)
+        build_deb.verify_data_tar(
+            tar_bytes([(".", "dir", b"", 0o755, 0, 0)] + entries[1:]), files
+        )
+        for extra, code in (
+            ([("./usr/bin/extra", "file", b"x", 0o755, 0, 0)], "READBACK_EXTRA_MEMBER"),
+            ([("./usr/lib/", "dir", b"", 0o755, 0, 0)], "READBACK_EXTRA_DIRECTORY"),
+            ([("./usr/bin/link", "symlink", "comgu5-desktop", 0o777, 0, 0)], "READBACK_NONREGULAR_MEMBER"),
+        ):
+            with self.assertRaises(build_deb.Refused) as caught:
+                build_deb.verify_data_tar(tar_bytes(entries + extra), files)
+            self.assertEqual(str(caught.exception), code, extra)
 
 
 if __name__ == "__main__":

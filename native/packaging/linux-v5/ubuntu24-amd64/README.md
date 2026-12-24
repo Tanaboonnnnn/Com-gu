@@ -11,12 +11,12 @@ automatic startup or required release gate.
 - The real Linux product roles are `apps/desktop-linux-v5` (`comgu5-desktop`)
   and `native/crates/comgu-linux-core-entry` (`comgu5-core`). They were
   statically qualified in hosted run
-  [51574602940](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51574602940)
-  (job `159401392082`) at head `f3055b859dbf4b6cc242ea80cf6d6a461e564fc6`:
+  [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317)
+  (job `159411234261`) at head `0dcb3124defc07abbf0618076a5244b75dc2ae9f`:
   Desktop 4,771,960 bytes / SHA-256
   `46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee`;
-  Core 7,486,616 bytes / SHA-256
-  `96ac52e437826a4750cc13a3c4a744ccdc3ad02f5db396c93528e36fb82f74f1`.
+  Core 7,487,480 bytes / SHA-256
+  `39c88b3a83d07f9cb9aaf1a3f6a2c813d6bbebe6c9845e6bb6a015697a23354e`.
   Those ELF hashes are historical evidence for that build; the build script
   re-qualifies the actual ELFs it packages.
 - `scripts/rewrite/linux-roles/qualify.py` performs the static qualification:
@@ -175,6 +175,9 @@ v4 data.
 ## References and evidence limits
 
 - Role qualification: hosted run
+  [51577551317](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51577551317),
+  job `159411234261`, head `0dcb3124defc07abbf0618076a5244b75dc2ae9f`; the
+  earlier hosted run
   [51574602940](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51574602940),
   job `159401392082`, head `f3055b859dbf4b6cc242ea80cf6d6a461e564fc6`; the
   earlier CI run

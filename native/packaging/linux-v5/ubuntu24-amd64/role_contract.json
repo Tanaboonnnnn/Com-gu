@@ -83,17 +83,17 @@
   },
   "qualifiedRoles": {
     "state": "STATIC_QUALIFIED",
-    "ciRun": 51574602940,
-    "job": 159401392082,
-    "head": "f3055b859dbf4b6cc242ea80cf6d6a461e564fc6",
+    "ciRun": 51577551317,
+    "job": 159411234261,
+    "head": "0dcb3124defc07abbf0618076a5244b75dc2ae9f",
     "desktop": {
       "bytes": 4771960,
       "sha256": "46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee",
       "depends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
     },
     "core": {
-      "bytes": 7486616,
-      "sha256": "96ac52e437826a4750cc13a3c4a744ccdc3ad02f5db396c93528e36fb82f74f1",
+      "bytes": 7487480,
+      "sha256": "39c88b3a83d07f9cb9aaf1a3f6a2c813d6bbebe6c9845e6bb6a015697a23354e",
       "depends": "libc6 (>= 2.39), libgcc-s1 (>= 4.2)"
     },
     "mergedDepends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)",
