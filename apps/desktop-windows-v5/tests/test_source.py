@@ -94,6 +94,11 @@ class SourceChecks(unittest.TestCase):
             or ".manage(state)" in rust
         )
         for item in (
+            "mod updater;", ".manage(updater::UpdateState::default())",
+            "updater::update_status", "updater::update_check", "updater::update_install",
+        ):
+            self.assertIn(item, rust)
+        for item in (
             ".disable_javascript()", "WebviewUrl::External", "std::net", "Command::new",
             ".plugin(", "user_data_directory", "tauri::command", "std::fs",
         ):
@@ -268,6 +273,10 @@ class SourceChecks(unittest.TestCase):
             "../../native/crates/comgu-windows-owner-fs",
         )
         self.assertEqual(
+            manifest["dependencies"]["comgu-updater"]["path"],
+            "../../native/crates/comgu-updater",
+        )
+        self.assertEqual(
             manifest["target"]["cfg(target_os = \"windows\")"]["dependencies"]
             ["windows-sys"]["version"],
             "=0.61.2",
@@ -282,7 +291,7 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue({"comgu-v5-desktop", "comgu-windows-owner-fs"} <= set(own))
         self.assertTrue(set(own) <= {
             "comgu-v5-desktop", "comgu-windows-owner-fs",
-            "comgu-core-runtime", "comgu-local-control", "comgu-profile",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
             "comgu-cua-adapter", "comgu-cua-driver-lifecycle",
             "comgu-activity", "comgu-confinement", "comgu-core-backend",
             "comgu-core-mcp-admission", "comgu-core-mcp-envelope", "comgu-exec",
@@ -298,8 +307,11 @@ class SourceChecks(unittest.TestCase):
         self.assertTrue(set(deps) <= {
             "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
-            "comgu-core-runtime", "comgu-local-control", "comgu-profile",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
         })
+        self.assertEqual(own["comgu-updater"]["dependencies"], [
+            "rustls", "serde", "serde_json", "sha2", "ureq",
+        ])
         versions = {p["name"]: p["version"] for p in lock["package"]}
         self.assertEqual(versions["tauri"], "2.13.1")
         self.assertEqual(versions["tauri-build"], "2.8.1")
@@ -312,6 +324,39 @@ class SourceChecks(unittest.TestCase):
             "0.61.2",
             [p["version"] for p in lock["package"] if p["name"] == "windows-sys"],
         )
+
+    def test_updater_verifies_checksums_and_installs_only_on_explicit_command(self):
+        rust = (APP / "src/updater.rs").read_text(encoding="utf-8")
+        for item in (
+            "comgu_updater::", "UpdateState", "UpdateStatus", "UreqTransport",
+            "RELEASES_URL", "MAX_RELEASE_BYTES", "Platform::current", "select_release",
+            "download_and_verify", "install_command", "interpret_exit", "spawn_failure",
+            "UpdateError::NotAvailable", "UpdateStatus::installed", "UpdateStatus::error",
+            "spawn_blocking", "update_status", "update_check", "update_install",
+            "tauri::command", "std::process::Command",
+        ):
+            self.assertIn(item, rust)
+        for item in ("unsafe", "reqwest", "tokio", "std::net", "http://", "ensure_token"):
+            self.assertNotIn(item, rust)
+        check = rust[rust.index("fn check(&self)"):rust.index("fn install(&self)")]
+        for item in ("download_and_verify", "install_command", "Command::new", "remove_file"):
+            self.assertNotIn(item, check)
+        install = rust[rust.index("fn install(&self)"):rust.index("fn staging_root")]
+        for item in ("download_and_verify", "install_command", "Command::new"):
+            self.assertIn(item, install)
+        commands = rust[rust.index("pub async fn update_install"):rust.index("#[cfg(test)]")]
+        self.assertIn("state.install()", commands)
+        crate = (CHECKOUT / "native/crates/comgu-updater/src/lib.rs").read_text(encoding="utf-8")
+        for item in (
+            "https://api.github.com/repos/Tanaboonnnnn/Com-gu/releases?per_page=100",
+            "https://github.com/Tanaboonnnnn/Com-gu/releases/download/",
+            "SHA256SUMS.txt", "ComGu5.msi", "comgu5_{version}_amd64.deb",
+            "msiexec.exe", "/qn", "/norestart", "pkexec", "dpkg", "-i",
+            "ChecksumMismatch", "https_only(true)", "max_redirects(5)",
+        ):
+            self.assertIn(item, crate)
+        for item in ("unsafe", "http://", "reqwest", "tokio", "std::net"):
+            self.assertNotIn(item, crate)
 
     def test_shared_wire_and_windows_client_sources_are_present(self):
         wire = CHECKOUT / "native/crates/comgu-local-control/src/activity.rs"

@@ -614,5 +614,24 @@ class ReadbackChecks(unittest.TestCase):
             self.assertEqual(str(caught.exception), code, extra)
 
 
+class UpgradeChecks(unittest.TestCase):
+    def test_upgrade_over_previous_comgu5_is_same_package_newer_version(self):
+        # dpkg replaces an installed comgu5 in place when the package name is unchanged and the
+        # candidate version is newer; no Replaces/Breaks/Conflicts or postinst is needed.
+        self.assertEqual(build_deb.PACKAGE, "comgu5")
+        self.assertEqual(build_deb.ARCHITECTURE, "amd64")
+        self.assertGreater(build_deb.compare_versions("5.0.1", "5.0.0"), 0)
+        self.assertEqual(build_deb.compare_versions("5.0.0", "5.0.1"), -1)
+        for field in ("Replaces", "Breaks", "Conflicts", "Provides", "Pre-Depends"):
+            self.assertNotIn(field + ":", CONTROL_TEMPLATE)
+        paths = [path for _, path, _ in build_deb.ROLE_FILES]
+        self.assertIn("/usr/bin/comgu5-desktop", paths)
+        self.assertIn("/usr/share/applications/com.comgu.v5.desktop", paths)
+        self.assertIn("/usr/share/doc/comgu5/copyright", paths)
+        self.assertNotIn("/usr/lib/comgu5/comgu5-core", paths)
+        self.assertFalse((HERE / "postinst").exists())
+        self.assertFalse((HERE / "prerm").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

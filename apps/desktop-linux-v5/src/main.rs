@@ -9,6 +9,7 @@ mod origin;
 mod status;
 #[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
 mod status_reply;
+mod updater;
 
 use std::process::ExitCode;
 use tauri::WebviewUrl;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
     let data_directory = location.path().to_path_buf();
     let result = tauri::Builder::default()
         .manage(activity::ActivityState::new(Some(profile)))
+        .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
@@ -47,7 +49,10 @@ fn main() -> ExitCode {
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
-            activity::settings_summary
+            activity::settings_summary,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install
         ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))

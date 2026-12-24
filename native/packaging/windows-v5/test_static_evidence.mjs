@@ -8,11 +8,22 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   const build = () => ({ productCode: code, version: "5.0.0", payloads: [desktop.slice(), cuaDriver.slice()] });
   const snapshot = () => ({
     summary: ["x64;1033", 10],
-    tables: ["Property", "Directory", "Feature", "FeatureComponents", "Component", "File", "Registry", "Media", "RemoveFile"],
+    tables: [
+      "Property", "Directory", "Feature", "FeatureComponents", "Component", "File", "Registry", "Media",
+      "RemoveFile", "Upgrade", "LaunchCondition",
+    ],
     properties: [
       ["ProductName", "ComGu 5"], ["Manufacturer", "ComGu"], ["ProductCode", code],
       ["ProductVersion", "5.0.0"], ["ProductLanguage", "1033"],
       ["UpgradeCode", "{710B4979-2448-49B2-80FB-CC89287DA7C6}"],
+      ["SecureCustomProperties", "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED"],
+    ],
+    upgrade: [
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", null, "5.0.0", null, 1, null, "WIX_UPGRADE_DETECTED"],
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", "5.0.0", null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
+    ],
+    launchConditions: [
+      ["NOT WIX_DOWNGRADE_DETECTED", "A newer version of [ProductName] is already installed."],
     ],
     directories: [
       ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
@@ -141,5 +152,41 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   failure("missing CUA driver cabinet member refused", (_a, b) => { b.members.pop(); }, "cabinet members");
   failure("different staged SHA refused", (_a, b) => { b.members[0][3] = "c".repeat(64); }, "cabinet members");
   failure("binding field is required", (_a, b) => { delete b.media; }, "shape");
+  success("major upgrade replaces older ComGu 5 and blocks downgrades");
+  failure("upgrade row with another upgrade code refused", (_a, b) => {
+    b.upgrade[0][0] = "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}";
+  }, "major upgrade");
+  failure("upgrade range must end at the product version", (_a, b) => {
+    b.upgrade[0][2] = "5.0.2";
+  }, "major upgrade");
+  failure("upgrade row must migrate features", (_a, b) => { b.upgrade[0][4] = 0; }, "major upgrade");
+  failure("downgrade detection must start at the product version", (_a, b) => {
+    b.upgrade[1][1] = "5.0.1";
+  }, "major upgrade");
+  failure("downgrade detection must stay only-detect", (_a, b) => { b.upgrade[1][4] = 0; }, "major upgrade");
+  failure("downgrade detection cannot remove the newer product", (_a, b) => {
+    b.upgrade[1][5] = "REMOVE";
+  }, "major upgrade");
+  failure("extra upgrade row refused", (_a, b) => { b.upgrade.push(b.upgrade[0].slice()); }, "major upgrade");
+  failure("missing downgrade launch condition refused", (_a, b) => { b.launchConditions.pop(); }, "major upgrade");
+  failure("weakened downgrade launch condition refused", (_a, b) => {
+    b.launchConditions[0][0] = "1";
+  }, "major upgrade");
+  failure("downgrade message must stay explicit", (_a, b) => {
+    b.launchConditions[0][1] = "Older version";
+  }, "major upgrade");
+  failure("secure custom properties must carry both upgrade properties", (_a, b) => {
+    b.properties.find(row => row[0] === "SecureCustomProperties")[1] = "WIX_UPGRADE_DETECTED";
+  }, "product");
+  failure("missing secure custom properties refused", (_a, b) => {
+    b.properties = b.properties.filter(row => row[0] !== "SecureCustomProperties");
+  }, "product");
+  failure("custom action table refused", (_a, b) => { b.tables.push("CustomAction"); }, "tables");
+  failure("upgrade table is required", (_a, b) => {
+    b.tables = b.tables.filter(name => name !== "Upgrade");
+  }, "tables");
+  failure("launch condition table is required", (_a, b) => {
+    b.tables = b.tables.filter(name => name !== "LaunchCondition");
+  }, "tables");
   return passed;
 }

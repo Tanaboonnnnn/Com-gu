@@ -336,7 +336,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("printf 'LINUX_DEB_GENERATED_IGNORED\\n%s\\n' \"$status\"", deb)
 
     def test_linux_heredoc_pins_match_files(self):
-        for marker, expected_count in (("CLOSURE_REVIEWED_SOURCE", 11), ("ROLE_REVIEWED_SOURCE", 25)):
+        for marker, expected_count in (("CLOSURE_REVIEWED_SOURCE", 11), ("ROLE_REVIEWED_SOURCE", 28)):
             script = "\n".join(step["run"] for step in self.linux["steps"] if "run" in step)
             pins = heredoc_pins(script, marker)
             self.assertEqual(len(pins), expected_count, marker)
