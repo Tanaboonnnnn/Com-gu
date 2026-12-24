@@ -32,6 +32,7 @@ pub use connections::{
     OpenAiConfig, TailscaleConfig, ZrokConfig,
 };
 pub use control::RuntimeDispatch;
+use control::RuntimeSettings;
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
@@ -293,6 +294,7 @@ pub struct CoreRuntime {
     control_token: ControlToken,
     tokens: RouteTokens,
     capabilities: EffectiveCapabilities,
+    settings: Arc<RuntimeSettings>,
     health: Arc<HealthState>,
     log: BoundedLog,
     shutdown_grace_ms: u64,
@@ -314,6 +316,14 @@ impl CoreRuntime {
         let tokens =
             RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
+        let settings = Arc::new(RuntimeSettings {
+            roots: config.roots.clone(),
+            desktop_backend: config.desktop_backend.is_some(),
+            max_concurrent_jobs: config.runtime.max_concurrent,
+            exec_max_sessions: config.exec.max_sessions,
+            exec_output_limit: config.exec.output_limit,
+            log_limit_bytes: config.log_limit_bytes,
+        });
         let lease = Arc::new(lease);
         let health = Arc::new(HealthState::new());
         health.lease_held.store(true, Ordering::Release);
@@ -421,6 +431,7 @@ impl CoreRuntime {
             control_token,
             tokens,
             capabilities,
+            settings,
             health,
             log,
             shutdown_grace_ms: config.runtime.shutdown_grace_ms,
@@ -493,6 +504,9 @@ impl CoreRuntime {
             self.profile.clone(),
             Arc::clone(&self.health),
             self.connections.handle(),
+            self.capabilities,
+            self.mcp.as_ref().map(RunningServer::projection_handle),
+            Arc::clone(&self.settings),
         )
     }
 

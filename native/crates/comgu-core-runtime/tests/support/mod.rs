@@ -17,13 +17,22 @@ impl Scratch {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = match std::env::var_os("COMGU_TEST_TMP") {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-            _ => std::env::temp_dir(),
+            _ => {
+                #[cfg(target_os = "macos")]
+                {
+                    PathBuf::from("/tmp")
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    std::env::temp_dir()
+                }
+            }
         };
         fs::create_dir_all(&base).unwrap();
         #[cfg(unix)]
         let base = base.canonicalize().unwrap();
         let path = base.join(format!(
-            "comgu-core-runtime-{label}-{}-{}",
+            "cgr-{label}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

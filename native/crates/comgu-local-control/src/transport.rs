@@ -6,10 +6,18 @@
 
 use crate::Method;
 use crate::activity::{
-    ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData, decode_detail_reply,
-    decode_list_reply,
+    ACTIVITY_REPLY_LIMIT, ActivityDecodeError, ActivityError, ActivityJobDetail, ActivityListData,
+    decode_detail_reply, decode_list_reply,
 };
-use crate::status_client::{ExchangeError, StatusReply};
+use crate::state::{
+    ConnectionsStateData, STATE_REPLY_LIMIT, SettingsSummaryData, StateDecodeError, StateError,
+    ToolsStateData, decode_connections_state_reply, decode_settings_summary_reply,
+    decode_tools_state_reply,
+};
+use crate::status_client::{
+    ExchangeError, STATUS_REPLY_LIMIT, StatusDecodeError, StatusReply, StatusReport,
+    decode_status_report,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,6 +45,31 @@ pub enum ActivityClientError {
     Refused(ActivityError),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StateClientError {
+    Connect,
+    Exchange,
+    Decode,
+    Invalid,
+    Refused(StateError),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatusReportError {
+    Connect,
+    Exchange,
+    Decode,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RawError {
+    Connect,
+    Exchange,
+    Decode,
+    Invalid,
+}
+
 /// Perform one authenticated request against the local Core that owns `profile`.
 pub fn request(profile: &Path, secret: &str, method: Method) -> Result<StatusReply, RequestError> {
     #[cfg(unix)]
@@ -55,12 +88,41 @@ pub fn request(profile: &Path, secret: &str, method: Method) -> Result<StatusRep
     }
 }
 
+/// Read the bounded status reply including the additive Core version when the
+/// Core reports it.
+pub fn request_status_report(
+    profile: &Path,
+    secret: &str,
+) -> Result<StatusReport, StatusReportError> {
+    let reply = request_raw(profile, secret, Method::Status, None, STATUS_REPLY_LIMIT).map_err(
+        |error| match error {
+            RawError::Connect => StatusReportError::Connect,
+            RawError::Exchange => StatusReportError::Exchange,
+            RawError::Decode => StatusReportError::Decode,
+            RawError::Invalid => StatusReportError::Invalid,
+        },
+    )?;
+    decode_status_report(&reply).map_err(|error| match error {
+        StatusDecodeError::TooLarge | StatusDecodeError::Truncated => StatusReportError::Decode,
+        StatusDecodeError::TrailingData | StatusDecodeError::InvalidReply => {
+            StatusReportError::Invalid
+        }
+    })
+}
+
 /// Read the bounded Activity list over the authenticated local control channel.
 pub fn request_activity_list(
     profile: &Path,
     secret: &str,
 ) -> Result<ActivityListData, ActivityClientError> {
-    let reply = request_activity_raw(profile, secret, Method::ActivityList, None)?;
+    let reply = request_raw(
+        profile,
+        secret,
+        Method::ActivityList,
+        None,
+        ACTIVITY_REPLY_LIMIT,
+    )
+    .map_err(map_activity_raw)?;
     decode_list_reply(&reply).map_err(map_activity_decode)
 }
 
@@ -70,8 +132,69 @@ pub fn request_activity_detail(
     secret: &str,
     id: &str,
 ) -> Result<ActivityJobDetail, ActivityClientError> {
-    let reply = request_activity_raw(profile, secret, Method::ActivityDetail, Some(id))?;
+    let reply = request_raw(
+        profile,
+        secret,
+        Method::ActivityDetail,
+        Some(id),
+        ACTIVITY_REPLY_LIMIT,
+    )
+    .map_err(map_activity_raw)?;
     decode_detail_reply(&reply).map_err(map_activity_decode)
+}
+
+/// Read the bounded per-surface tool state over the authenticated local
+/// control channel.
+pub fn request_tools_state(
+    profile: &Path,
+    secret: &str,
+) -> Result<ToolsStateData, StateClientError> {
+    let reply = request_raw(profile, secret, Method::ToolsState, None, STATE_REPLY_LIMIT)
+        .map_err(map_state_raw)?;
+    decode_tools_state_reply(&reply).map_err(map_state_decode)
+}
+
+/// Read the bounded per-channel connection state over the authenticated local
+/// control channel.
+pub fn request_connections_state(
+    profile: &Path,
+    secret: &str,
+) -> Result<ConnectionsStateData, StateClientError> {
+    let reply = request_raw(
+        profile,
+        secret,
+        Method::ConnectionsState,
+        None,
+        STATE_REPLY_LIMIT,
+    )
+    .map_err(map_state_raw)?;
+    decode_connections_state_reply(&reply).map_err(map_state_decode)
+}
+
+/// Read the bounded read-only settings summary over the authenticated local
+/// control channel.
+pub fn request_settings_summary(
+    profile: &Path,
+    secret: &str,
+) -> Result<SettingsSummaryData, StateClientError> {
+    let reply = request_raw(
+        profile,
+        secret,
+        Method::SettingsSummary,
+        None,
+        STATE_REPLY_LIMIT,
+    )
+    .map_err(map_state_raw)?;
+    decode_settings_summary_reply(&reply).map_err(map_state_decode)
+}
+
+fn map_activity_raw(error: RawError) -> ActivityClientError {
+    match error {
+        RawError::Connect => ActivityClientError::Connect,
+        RawError::Exchange => ActivityClientError::Exchange,
+        RawError::Decode => ActivityClientError::Decode,
+        RawError::Invalid => ActivityClientError::Invalid,
+    }
 }
 
 fn map_activity_decode(error: ActivityDecodeError) -> ActivityClientError {
@@ -81,35 +204,48 @@ fn map_activity_decode(error: ActivityDecodeError) -> ActivityClientError {
     }
 }
 
-fn request_activity_raw(
+fn map_state_raw(error: RawError) -> StateClientError {
+    match error {
+        RawError::Connect => StateClientError::Connect,
+        RawError::Exchange => StateClientError::Exchange,
+        RawError::Decode => StateClientError::Decode,
+        RawError::Invalid => StateClientError::Invalid,
+    }
+}
+
+fn map_state_decode(error: StateDecodeError) -> StateClientError {
+    match error {
+        StateDecodeError::Refused(error) => StateClientError::Refused(error),
+        _ => StateClientError::Decode,
+    }
+}
+
+fn request_raw(
     profile: &Path,
     secret: &str,
     method: Method,
     id: Option<&str>,
-) -> Result<Vec<u8>, ActivityClientError> {
+    limit: usize,
+) -> Result<Vec<u8>, RawError> {
     let mut frame = Vec::new();
     crate::status_client::write_request_with_id(secret, method, id, &mut frame)
-        .map_err(|_| ActivityClientError::Invalid)?;
+        .map_err(|_| RawError::Invalid)?;
     #[cfg(unix)]
     {
-        use crate::activity::ACTIVITY_REPLY_LIMIT;
         use std::io::Write;
-        let mut stream = unix::connect(profile).map_err(|_| ActivityClientError::Connect)?;
-        stream
-            .write_all(&frame)
-            .map_err(|_| ActivityClientError::Exchange)?;
-        stream.flush().map_err(|_| ActivityClientError::Exchange)?;
-        crate::status_client::read_line_bounded(&mut stream, ACTIVITY_REPLY_LIMIT)
-            .map_err(|_| ActivityClientError::Decode)
+        let mut stream = unix::connect(profile).map_err(|_| RawError::Connect)?;
+        stream.write_all(&frame).map_err(|_| RawError::Exchange)?;
+        stream.flush().map_err(|_| RawError::Exchange)?;
+        crate::status_client::read_line_bounded(&mut stream, limit).map_err(|_| RawError::Decode)
     }
     #[cfg(windows)]
     {
-        windows::request_activity_raw(profile, &frame)
+        windows::request_raw(profile, &frame, limit)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (profile, frame);
-        Err(ActivityClientError::Connect)
+        let _ = (profile, frame, limit);
+        Err(RawError::Connect)
     }
 }
 
@@ -227,8 +363,7 @@ pub mod unix {
 
 #[cfg(windows)]
 pub mod windows {
-    use super::{ActivityClientError, IO_TIMEOUT, RequestError, TransportError};
-    use crate::activity::ACTIVITY_REPLY_LIMIT;
+    use super::{IO_TIMEOUT, RawError, RequestError, TransportError};
     use crate::host::{ControlHost, HostReply};
     use crate::status_client::{
         ExchangeError, LineReadError, ReplyReadError, STATUS_REPLY_LIMIT, StatusDecodeError,
@@ -321,30 +456,28 @@ pub mod windows {
         .serve_windows(profile)
     }
 
-    pub(crate) fn request_activity_raw(
+    pub(crate) fn request_raw(
         profile: &Path,
         frame: &[u8],
-    ) -> Result<Vec<u8>, ActivityClientError> {
+        limit: usize,
+    ) -> Result<Vec<u8>, RawError> {
         let name = pipe_name(profile);
-        let runtime = runtime().map_err(|_| ActivityClientError::Connect)?;
+        let runtime = runtime().map_err(|_| RawError::Connect)?;
         runtime.block_on(async move {
             let mut client = ClientOptions::new()
                 .open(&name)
-                .map_err(|_| ActivityClientError::Connect)?;
+                .map_err(|_| RawError::Connect)?;
             timeout(IO_TIMEOUT, async {
                 client.write_all(frame).await?;
                 client.flush().await
             })
             .await
-            .map_err(|_| ActivityClientError::Exchange)?
-            .map_err(|_| ActivityClientError::Exchange)?;
-            timeout(
-                IO_TIMEOUT,
-                read_line_bounded_async(&mut client, ACTIVITY_REPLY_LIMIT),
-            )
-            .await
-            .map_err(|_| ActivityClientError::Decode)?
-            .map_err(|_| ActivityClientError::Decode)
+            .map_err(|_| RawError::Exchange)?
+            .map_err(|_| RawError::Exchange)?;
+            timeout(IO_TIMEOUT, read_line_bounded_async(&mut client, limit))
+                .await
+                .map_err(|_| RawError::Decode)?
+                .map_err(|_| RawError::Decode)
         })
     }
 
@@ -396,7 +529,7 @@ pub mod windows {
 mod tests {
     use super::*;
     use crate::status_client::StatusReply;
-    use crate::{Challenge, Method};
+    use crate::{Challenge, Method, Reply, Request};
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -451,6 +584,92 @@ mod tests {
             Method::Status => (StatusReply::LeaseHeldStorageNotOpened, false),
             Method::Shutdown => (StatusReply::LeaseHeldStorageNotOpened, true),
             _ => (StatusReply::Refused, false),
+        }
+    }
+
+    fn sample_grants() -> crate::state::CapabilityGrants {
+        crate::state::CapabilityGrants {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            create: true,
+            edit: true,
+            move_file: true,
+            delete_file: true,
+            command: true,
+            screen: false,
+            control: false,
+            clipboard_read: false,
+            clipboard_write: false,
+        }
+    }
+
+    fn sample_tools() -> crate::state::ToolsStateData {
+        crate::state::ToolsStateData {
+            surfaces: crate::state::SURFACES
+                .into_iter()
+                .map(|surface| crate::state::SurfaceState {
+                    surface: surface.to_owned(),
+                    server_name: format!("chat-on-steroids-{surface}"),
+                    tools: vec![crate::state::ToolState {
+                        name: "read".to_owned(),
+                        live: true,
+                    }],
+                    capabilities: sample_grants(),
+                })
+                .collect(),
+        }
+    }
+
+    fn sample_connections() -> crate::state::ConnectionsStateData {
+        crate::state::ConnectionsStateData {
+            channels: crate::state::CHANNELS
+                .into_iter()
+                .map(|channel| crate::state::ChannelState {
+                    channel: channel.to_owned(),
+                    state: "not_configured".to_owned(),
+                    detail: "synthetic state".to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn sample_settings() -> crate::state::SettingsSummaryData {
+        crate::state::SettingsSummaryData {
+            profile: "/synthetic/comgu5".to_owned(),
+            admission: "admitted".to_owned(),
+            lease: "held".to_owned(),
+            approved_roots: Vec::new(),
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 64,
+            exec_output_limit: 1024 * 1024,
+            log_limit_bytes: 64 * 1024,
+        }
+    }
+
+    fn state_handler(request: Request) -> (Reply, bool) {
+        match request.method {
+            Method::Status => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), false),
+            Method::ToolsState => (Reply::ToolsState(sample_tools()), false),
+            Method::ConnectionsState => (Reply::ConnectionsState(sample_connections()), false),
+            Method::SettingsSummary => (Reply::SettingsSummary(sample_settings()), false),
+            Method::Shutdown => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true),
+            _ => (Reply::StateError(StateError::Denied), false),
+        }
+    }
+
+    fn wait_state_server(profile: &Path) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match request_status_report(profile, TOKEN) {
+                Err(StatusReportError::Connect) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(report) => return report.reply == StatusReply::LeaseHeldStorageNotOpened,
+                Err(_) => return false,
+            }
         }
     }
 
@@ -561,6 +780,115 @@ mod tests {
             request(&scratch.0, TOKEN, Method::Status),
             Err(RequestError::Connect)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_serves_state_methods_and_refuses_malformed_or_oversized_frames() {
+        use crate::FRAME_LIMIT;
+        use std::io::{Read, Write};
+        let scratch = Scratch::new();
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let listener = unix::bind_private(&scratch.0).unwrap();
+        let server =
+            thread::spawn(move || unix::serve_requests(&listener, &challenge, state_handler));
+        assert!(wait_state_server(&scratch.0));
+        assert_eq!(request_tools_state(&scratch.0, TOKEN), Ok(sample_tools()));
+        assert_eq!(
+            request_connections_state(&scratch.0, TOKEN),
+            Ok(sample_connections())
+        );
+        assert_eq!(
+            request_settings_summary(&scratch.0, TOKEN),
+            Ok(sample_settings())
+        );
+        assert_eq!(
+            request_status_report(&scratch.0, TOKEN),
+            Ok(StatusReport {
+                reply: StatusReply::LeaseHeldStorageNotOpened,
+                version: None,
+            })
+        );
+        assert_eq!(
+            request_tools_state(&scratch.0, WRONG),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request_connections_state(&scratch.0, WRONG),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request_settings_summary(&scratch.0, WRONG),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+
+        let refused = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
+        for frame in [
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"tools.state\",\"id\":\"job-1\"}}\n")
+                .into_bytes(),
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"tools.state\"}}").into_bytes(),
+            vec![b' '; FRAME_LIMIT],
+        ] {
+            let mut stream = unix::connect(&scratch.0).unwrap();
+            stream.write_all(&frame).unwrap();
+            stream.flush().unwrap();
+            let mut reply = Vec::new();
+            let mut chunk = [0_u8; 128];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                reply.extend_from_slice(&chunk[..read]);
+                if reply.contains(&b'\n') {
+                    break;
+                }
+            }
+            assert_eq!(reply, refused.as_slice());
+        }
+
+        assert_eq!(
+            request(&scratch.0, TOKEN, Method::Shutdown),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert!(server.join().unwrap());
+        unix::remove_own(&scratch.0).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pipe_serves_state_methods_and_refuses_wrong_tokens() {
+        let scratch = Scratch::new();
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let profile = scratch.0.clone();
+        let server =
+            thread::spawn(move || windows::serve_requests(&profile, &challenge, state_handler));
+        assert!(wait_state_server(&scratch.0));
+        assert_eq!(request_tools_state(&scratch.0, TOKEN), Ok(sample_tools()));
+        assert_eq!(
+            request_connections_state(&scratch.0, TOKEN),
+            Ok(sample_connections())
+        );
+        assert_eq!(
+            request_settings_summary(&scratch.0, TOKEN),
+            Ok(sample_settings())
+        );
+        assert_eq!(
+            request_status_report(&scratch.0, TOKEN),
+            Ok(StatusReport {
+                reply: StatusReply::LeaseHeldStorageNotOpened,
+                version: None,
+            })
+        );
+        assert_eq!(
+            request_tools_state(&scratch.0, WRONG),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request(&scratch.0, TOKEN, Method::Shutdown),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert_eq!(server.join().unwrap(), Ok(()));
     }
 
     #[cfg(windows)]

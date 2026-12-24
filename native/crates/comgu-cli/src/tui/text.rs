@@ -7,7 +7,10 @@
 //! (including ESC) are replaced so recorded output can never inject terminal
 //! escape sequences.
 
-use super::model::{JobDetail, StatusState};
+use super::model::{
+    ConnectionsState, JobDetail, RemoteState, SettingsState, StatusState, ToolsState,
+};
+use comgu_local_control::state::CapabilityGrants;
 use std::path::Path;
 
 /// COMG-34 welcome banner glyphs, shared with the plain CLI presentation so
@@ -663,7 +666,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "Status",
-                "Live Core, Lease and Storage values; refreshes every second while open.",
+                "Live Core, Lease, Storage and Core version values; refreshes every second while open.",
             ),
             (
                 "Start Core / Stop Core",
@@ -675,15 +678,15 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Tools",
-                "Documented Core, Desktop and Gemini combined MCP tool surface as a static reference. Local control does not report tool exposure or liveness yet, so the live section says not reported by Core yet.",
+                "Live MCP tool surface reported by Core through tools.state: per-surface exposed tools, live or disabled state, capability grants and serverInfo.name, refreshed while open. The documented surface stays as a static reference.",
             ),
             (
                 "Channels",
-                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2. State is labelled not reported by Core yet until the wire reports it.",
+                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2, reported by Core through connections.state; state only, with no secrets or addresses.",
             ),
             (
                 "Profile",
-                "Profile path, admission from the last status reading, plain CLI commands and flags, and the current local-control wire methods.",
+                "Profile path, admission from the last status reading, settings.summary from Core, plain CLI commands and flags, and the current local-control wire methods.",
             ),
             (
                 "Version / Help",
@@ -771,32 +774,144 @@ pub fn help_lines(width: usize) -> Vec<InfoLine> {
     lines
 }
 
-/// MCP tool surface reference. Live exposure is not reported over the
-/// current local-control wire, so the live section states that honestly and
-/// the documented surface is labelled as a static reference.
-pub fn tools_lines(width: usize) -> Vec<InfoLine> {
+fn surface_label(surface: &str) -> &'static str {
+    match surface {
+        "core" => "Core",
+        "desktop" => "Desktop",
+        "gemini" => "Gemini combined",
+        _ => "Surface",
+    }
+}
+
+fn grant_lists(grants: &CapabilityGrants) -> (String, String) {
+    let mut on = Vec::new();
+    let mut off = Vec::new();
+    for (name, granted) in [
+        ("browse", grants.browse),
+        ("search", grants.search),
+        ("read", grants.read),
+        ("metadata", grants.metadata),
+        ("create", grants.create),
+        ("edit", grants.edit),
+        ("move_file", grants.move_file),
+        ("delete_file", grants.delete_file),
+        ("command", grants.command),
+        ("screen", grants.screen),
+        ("control", grants.control),
+        ("clipboard_read", grants.clipboard_read),
+        ("clipboard_write", grants.clipboard_write),
+    ] {
+        if granted {
+            on.push(name);
+        } else {
+            off.push(name);
+        }
+    }
+    let on_text = if on.is_empty() {
+        "none".to_owned()
+    } else {
+        on.join(", ")
+    };
+    (on_text, off.join(", "))
+}
+
+/// MCP tool surface. The live section renders the real `tools.state` reply
+/// from Core; only when the wire has not reported it yet does the screen say
+/// "not reported by Core yet". The documented surface stays as a static
+/// reference without hardcoded counts.
+pub fn tools_lines(width: usize, tools: &ToolsState) -> Vec<InfoLine> {
     let width = width.max(16);
     let mut out = vec![
         InfoLine::new("ComGu-CLI · Tools", InfoKind::Title),
         InfoLine::new("MCP tool surface exposed by Core", InfoKind::Subtitle),
         InfoLine::blank(),
-        InfoLine::new("Live tool surface", InfoKind::Section),
+        InfoLine::new("Live tool surface (from Core)", InfoKind::Section),
     ];
-    push_wrapped(
-        &mut out,
-        "not reported by Core yet",
-        width,
-        InfoKind::Warn,
-        2,
-    );
-    push_wrapped(
-        &mut out,
-        "Local control currently reports Core status (lease held, storage not_opened) and job activity only. It does not report MCP tool exposure, capability grants or liveness; nothing on this screen is a live reading.",
-        width,
-        InfoKind::Dim,
-        2,
-    );
-    out.push(InfoLine::blank());
+    match tools {
+        RemoteState::Unknown => {
+            push_wrapped(
+                &mut out,
+                "not reported by Core yet",
+                width,
+                InfoKind::Warn,
+                2,
+            );
+            push_wrapped(
+                &mut out,
+                "Waiting for the Core to answer tools.state; it refreshes while this view is open.",
+                width,
+                InfoKind::Dim,
+                2,
+            );
+        }
+        RemoteState::Error(message) => {
+            push_wrapped(
+                &mut out,
+                "not reported by Core yet",
+                width,
+                InfoKind::Warn,
+                2,
+            );
+            push_wrapped(&mut out, message, width, InfoKind::Error, 2);
+        }
+        RemoteState::Reported(data) => {
+            for surface in &data.surfaces {
+                push_wrapped(
+                    &mut out,
+                    &format!(
+                        "{} · {}",
+                        surface_label(&surface.surface),
+                        inline(&surface.server_name)
+                    ),
+                    width,
+                    InfoKind::Entry,
+                    2,
+                );
+                if surface.tools.is_empty() {
+                    push_wrapped(
+                        &mut out,
+                        "No tools exposed yet — exposure is built by the first admitted MCP request.",
+                        width,
+                        InfoKind::Dim,
+                        4,
+                    );
+                } else {
+                    for tool in &surface.tools {
+                        let (state, kind) = if tool.live {
+                            ("live", InfoKind::Ok)
+                        } else {
+                            ("disabled", InfoKind::Warn)
+                        };
+                        push_wrapped(
+                            &mut out,
+                            &format!("{} · {state}", inline(&tool.name)),
+                            width,
+                            kind,
+                            4,
+                        );
+                    }
+                }
+                let (granted, not_granted) = grant_lists(&surface.capabilities);
+                push_wrapped(
+                    &mut out,
+                    &format!("Grants: {granted}"),
+                    width,
+                    InfoKind::Body,
+                    4,
+                );
+                if !not_granted.is_empty() {
+                    push_wrapped(
+                        &mut out,
+                        &format!("Not granted: {not_granted}"),
+                        width,
+                        InfoKind::Dim,
+                        4,
+                    );
+                }
+                out.push(InfoLine::blank());
+            }
+        }
+    }
     out.push(InfoLine::new(
         "Documented surface (static reference)",
         InfoKind::Section,
@@ -811,7 +926,7 @@ pub fn tools_lines(width: usize) -> Vec<InfoLine> {
     out.push(InfoLine::blank());
     push_wrapped(
         &mut out,
-        "Core surface · 6 capability tools",
+        "Core surface · capability tools (documented reference)",
         width,
         InfoKind::Entry,
         2,
@@ -883,10 +998,27 @@ pub fn tools_lines(width: usize) -> Vec<InfoLine> {
     out
 }
 
-/// Connections and channels. Only the Core reading comes from the current
-/// local-control status reply; every channel reports the honest
-/// "not reported by Core yet" state until the wire carries channel state.
-pub fn channels_lines(width: usize, status: &StatusState) -> Vec<InfoLine> {
+fn channel_label(channel: &str) -> &'static str {
+    match channel {
+        "chatgpt_core" => "ChatGPT · Core surface",
+        "chatgpt_desktop" => "ChatGPT · Desktop surface",
+        "dotmai" => "Dotmai · client compatibility",
+        "gemini_gateway" => "Gemini · combined gateway",
+        "oai_tunnel" => "OpenAI tunnel (OAI)",
+        "tailscale" => "Tailscale",
+        "zrok2" => "zrok2",
+        _ => "Channel",
+    }
+}
+
+/// Connections and channels. The Core reading comes from the status reply and
+/// channel state comes from `connections.state`; only when the wire has not
+/// reported channel state yet does each row say "not reported by Core yet".
+pub fn channels_lines(
+    width: usize,
+    status: &StatusState,
+    connections: &ConnectionsState,
+) -> Vec<InfoLine> {
     let width = width.max(16);
     let mut out = vec![
         InfoLine::new("ComGu-CLI · Channels", InfoKind::Title),
@@ -895,61 +1027,104 @@ pub fn channels_lines(width: usize, status: &StatusState) -> Vec<InfoLine> {
         InfoLine::new("Core (live from local control)", InfoKind::Section),
     ];
     push_core_reading(&mut out, status, width);
-    push_wrapped(
-        &mut out,
-        "The current local-control wire reports Core status (lease and storage) and job activity only; it does not report channel state. Nothing below is inferred or invented.",
-        width,
-        InfoKind::Dim,
-        2,
-    );
-    out.push(InfoLine::blank());
-    out.push(InfoLine::new("Channels", InfoKind::Section));
-    for (label, note) in [
-        (
-            "ChatGPT · Core surface",
-            "Separate Core MCP surface (chat-on-steroids-core).",
-        ),
-        (
-            "ChatGPT · Desktop surface",
-            "Separate Desktop MCP surface (chat-on-steroids-desktop).",
-        ),
-        (
-            "Dotmai · client compatibility",
-            "Separate client compatibility row; no distinct shipped transport verified.",
-        ),
-        (
-            "Gemini · combined gateway",
-            "Combined Core + Desktop MCP surface (chat-on-steroids-gemini).",
-        ),
-        (
-            "OpenAI tunnel (OAI)",
-            "OpenAI tunnel provider routing for the existing Core/Desktop URLs.",
-        ),
-        (
-            "Tailscale",
-            "Gemini setup and private or approved published routing.",
-        ),
-        (
-            "zrok2",
-            "Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.",
-        ),
-    ] {
-        push_wrapped(&mut out, label, width, InfoKind::Entry, 2);
-        push_wrapped(
-            &mut out,
-            "not reported by Core yet",
-            width,
-            InfoKind::Warn,
-            4,
-        );
-        push_wrapped(&mut out, note, width, InfoKind::Dim, 4);
+    match connections {
+        RemoteState::Reported(data) => {
+            push_wrapped(
+                &mut out,
+                "Channel state reported by the Core through connections.state; nothing below is inferred or invented.",
+                width,
+                InfoKind::Dim,
+                2,
+            );
+            out.push(InfoLine::blank());
+            out.push(InfoLine::new("Channels", InfoKind::Section));
+            for channel in &data.channels {
+                push_wrapped(
+                    &mut out,
+                    channel_label(&channel.channel),
+                    width,
+                    InfoKind::Entry,
+                    2,
+                );
+                let (state, kind) = match channel.state.as_str() {
+                    "listening" => ("listening", InfoKind::Ok),
+                    "running" => ("running", InfoKind::Ok),
+                    "refused" => ("refused", InfoKind::Error),
+                    "stopped" => ("stopped", InfoKind::Dim),
+                    _ => ("not_configured", InfoKind::Warn),
+                };
+                push_wrapped(&mut out, state, width, kind, 4);
+                push_wrapped(&mut out, &inline(&channel.detail), width, InfoKind::Dim, 4);
+            }
+        }
+        RemoteState::Unknown | RemoteState::Error(_) => {
+            push_wrapped(
+                &mut out,
+                "The Core has not reported channel state yet; nothing below is inferred or invented.",
+                width,
+                InfoKind::Dim,
+                2,
+            );
+            out.push(InfoLine::blank());
+            out.push(InfoLine::new("Channels", InfoKind::Section));
+            for (label, note) in [
+                (
+                    "ChatGPT · Core surface",
+                    "Separate Core MCP surface (chat-on-steroids-core).",
+                ),
+                (
+                    "ChatGPT · Desktop surface",
+                    "Separate Desktop MCP surface (chat-on-steroids-desktop).",
+                ),
+                (
+                    "Dotmai · client compatibility",
+                    "Separate client compatibility row; no distinct shipped transport verified.",
+                ),
+                (
+                    "Gemini · combined gateway",
+                    "Combined Core + Desktop MCP surface (chat-on-steroids-gemini).",
+                ),
+                (
+                    "OpenAI tunnel (OAI)",
+                    "OpenAI tunnel provider routing for the existing Core/Desktop URLs.",
+                ),
+                (
+                    "Tailscale",
+                    "Gemini setup and private or approved published routing.",
+                ),
+                (
+                    "zrok2",
+                    "Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.",
+                ),
+            ] {
+                push_wrapped(&mut out, label, width, InfoKind::Entry, 2);
+                push_wrapped(
+                    &mut out,
+                    "not reported by Core yet",
+                    width,
+                    InfoKind::Warn,
+                    4,
+                );
+                push_wrapped(&mut out, note, width, InfoKind::Dim, 4);
+            }
+            if let RemoteState::Error(message) = connections {
+                push_wrapped(&mut out, message, width, InfoKind::Error, 2);
+            }
+        }
     }
     out
 }
 
 /// Profile and settings. The path and admission reading are local facts;
-/// v5 settings have no local-control endpoint yet, which is stated honestly.
-pub fn profile_lines(width: usize, profile: Option<&Path>, status: &StatusState) -> Vec<InfoLine> {
+/// settings come from the bounded read-only `settings.summary` reply, and
+/// only when the wire has not reported them yet does the screen say
+/// "not reported by Core yet".
+pub fn profile_lines(
+    width: usize,
+    profile: Option<&Path>,
+    status: &StatusState,
+    settings: &SettingsState,
+) -> Vec<InfoLine> {
     let width = width.max(16);
     let mut out = vec![
         InfoLine::new("ComGu-CLI · Profile and settings", InfoKind::Title),
@@ -1015,20 +1190,109 @@ pub fn profile_lines(width: usize, profile: Option<&Path>, status: &StatusState)
         }
     }
     push_wrapped(&mut out, "Settings", width, InfoKind::Entry, 2);
-    push_wrapped(
-        &mut out,
-        "not reported by Core yet",
-        width,
-        InfoKind::Warn,
-        4,
-    );
-    push_wrapped(
-        &mut out,
-        "Local control has no settings endpoint; this dashboard neither reads nor changes v5 settings. Press p to change the profile path only.",
-        width,
-        InfoKind::Dim,
-        4,
-    );
+    match settings {
+        RemoteState::Unknown => {
+            push_wrapped(
+                &mut out,
+                "not reported by Core yet",
+                width,
+                InfoKind::Warn,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                "Waiting for the Core to answer settings.summary; it refreshes while this view is open. Press p to change the profile path only.",
+                width,
+                InfoKind::Dim,
+                4,
+            );
+        }
+        RemoteState::Error(message) => {
+            push_wrapped(
+                &mut out,
+                "not reported by Core yet",
+                width,
+                InfoKind::Warn,
+                4,
+            );
+            push_wrapped(&mut out, message, width, InfoKind::Error, 4);
+        }
+        RemoteState::Reported(data) => {
+            push_wrapped(
+                &mut out,
+                &format!("Profile (Core): {}", inline_path(&data.profile)),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                &format!("Admission: {}", inline(&data.admission)),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                &format!("Lease: {}", inline(&data.lease)),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(&mut out, "Approved roots", width, InfoKind::Entry, 4);
+            if data.approved_roots.is_empty() {
+                push_wrapped(&mut out, "none registered", width, InfoKind::Dim, 6);
+            } else {
+                for root in &data.approved_roots {
+                    push_wrapped(
+                        &mut out,
+                        &format!("{} → {}", inline(&root.alias), inline_path(&root.path)),
+                        width,
+                        InfoKind::Body,
+                        6,
+                    );
+                }
+            }
+            push_wrapped(
+                &mut out,
+                &format!(
+                    "Desktop backend: {}",
+                    if data.desktop_backend {
+                        "wired"
+                    } else {
+                        "not wired"
+                    }
+                ),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                &format!("Jobs: max_concurrent {}", data.max_concurrent_jobs),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                &format!(
+                    "Exec: max_sessions {} · output_limit {} B",
+                    data.exec_max_sessions, data.exec_output_limit
+                ),
+                width,
+                InfoKind::Body,
+                4,
+            );
+            push_wrapped(
+                &mut out,
+                &format!("Log limit: {} B", data.log_limit_bytes),
+                width,
+                InfoKind::Body,
+                4,
+            );
+        }
+    }
     out.push(InfoLine::blank());
     out.push(InfoLine::new(
         "Plain CLI (static reference)",
@@ -1068,7 +1332,7 @@ pub fn profile_lines(width: usize, profile: Option<&Path>, status: &StatusState)
     ));
     push_wrapped(
         &mut out,
-        "status · shutdown · activity.list · activity.detail",
+        "status · shutdown · activity.list · activity.detail · tools.state · connections.state · settings.summary",
         width,
         InfoKind::Body,
         2,
@@ -1082,7 +1346,7 @@ pub fn profile_lines(width: usize, profile: Option<&Path>, status: &StatusState)
     );
     push_wrapped(
         &mut out,
-        "This dashboard adds no new wire methods.",
+        "tools.state, connections.state and settings.summary are bounded read-only replies; they never carry secrets, tokens, internal addresses or credentials.",
         width,
         InfoKind::Dim,
         2,
@@ -1295,7 +1559,7 @@ mod tests {
     #[test]
     fn tools_lines_are_honest_about_live_state_and_list_the_documented_surface() {
         for width in [40usize, 60, 100] {
-            let lines = tools_lines(width);
+            let lines = tools_lines(width, &RemoteState::Unknown);
             assert!(
                 lines
                     .iter()
@@ -1331,7 +1595,7 @@ mod tests {
 
     #[test]
     fn channels_lines_show_live_core_reading_and_honest_channel_states() {
-        let running = channels_lines(60, &StatusState::Running);
+        let running = channels_lines(60, &StatusState::Running, &RemoteState::Unknown);
         let content = joined(&running);
         assert!(content.contains("Core running · Lease held · Storage not_opened"));
         for channel in [
@@ -1357,6 +1621,7 @@ mod tests {
         let unavailable = joined(&channels_lines(
             60,
             &StatusState::NotRunning("No ComGu Core owns this profile.".to_owned()),
+            &RemoteState::Unknown,
         ));
         assert!(unavailable.contains("Core not running"));
         assert!(unavailable.contains("No ComGu Core owns this profile."));
@@ -1364,18 +1629,23 @@ mod tests {
         let refused = joined(&channels_lines(
             60,
             &StatusState::Error("ComGu control token refused.".to_owned()),
+            &RemoteState::Unknown,
         ));
         assert!(refused.contains("Core unavailable"));
         assert!(refused.contains("ComGu control token refused."));
 
-        let no_profile = joined(&channels_lines(60, &StatusState::NoProfile));
+        let no_profile = joined(&channels_lines(
+            60,
+            &StatusState::NoProfile,
+            &RemoteState::Unknown,
+        ));
         assert!(no_profile.contains("No profile set"));
     }
 
     #[test]
     fn profile_lines_show_path_admission_cli_reference_and_wire_methods() {
         let path = Path::new("/synthetic/comgu5");
-        let running = profile_lines(60, Some(path), &StatusState::Running);
+        let running = profile_lines(60, Some(path), &StatusState::Running, &RemoteState::Unknown);
         let content = joined(&running);
         let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("/synthetic/comgu5"));
@@ -1396,7 +1666,12 @@ mod tests {
         assert!(content.contains("status · shutdown · activity.list · activity.detail"));
         assert!(running.iter().all(|line| text_width(&line.text) <= 60));
 
-        let missing = joined(&profile_lines(60, None, &StatusState::NoProfile));
+        let missing = joined(&profile_lines(
+            60,
+            None,
+            &StatusState::NoProfile,
+            &RemoteState::Unknown,
+        ));
         assert!(missing.contains("not set"));
         assert!(missing.contains("No profile set."));
 
@@ -1404,6 +1679,7 @@ mod tests {
             60,
             Some(path),
             &StatusState::Error("ComGu profile location refused.".to_owned()),
+            &RemoteState::Unknown,
         ));
         assert!(refused.contains("Last request failed:"));
         assert!(refused.contains("ComGu profile location refused."));

@@ -3,12 +3,18 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, ROUTE_TOKENS_FILE, ShutdownStep};
+use comgu_core_runtime::{
+    CoreRuntime, CoreRuntimeConfig, ROUTE_TOKENS_FILE, SERVER_VERSION, ShutdownStep,
+};
 use comgu_jobs::RuntimeConfig;
 use comgu_local_control::Method;
+use comgu_local_control::state::{
+    CHANNELS, StateError, encode_connections_state_reply, encode_settings_summary_reply,
+    encode_tools_state_reply,
+};
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::token::read_token;
-use comgu_local_control::transport;
+use comgu_local_control::transport::{self, StateClientError};
 use comgu_profile::ProfileLease;
 use serde_json::json;
 use std::fs;
@@ -18,6 +24,49 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 use support::*;
+
+fn raw_control_reply(profile: &Path, frame: &[u8]) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let mut stream = transport::unix::connect(profile).unwrap();
+    stream.write_all(frame).unwrap();
+    stream.flush().unwrap();
+    let mut reply = Vec::new();
+    let mut chunk = [0_u8; 256];
+    loop {
+        let read = stream.read(&mut chunk).unwrap();
+        if read == 0 {
+            break;
+        }
+        reply.extend_from_slice(&chunk[..read]);
+        if reply.contains(&b'\n') {
+            break;
+        }
+    }
+    reply
+}
+
+fn assert_no_secrets(bytes: &[u8], secrets: &[&str]) {
+    let text = String::from_utf8_lossy(bytes);
+    for forbidden in [
+        "127.0.0.1",
+        "http://",
+        "https://",
+        "control.sock",
+        "control.token",
+        "mcp-routes.json",
+        "token",
+        "secret",
+        "password",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "reply leaked {forbidden}: {text}"
+        );
+    }
+    for secret in secrets {
+        assert!(!text.contains(secret), "reply leaked a secret: {text}");
+    }
+}
 
 fn runtime_config(profile: &Path, root: &Path) -> CoreRuntimeConfig {
     CoreRuntimeConfig::new(profile)
@@ -63,12 +112,109 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
     assert!(gemini_path.starts_with("/mcp/gemini/"));
 
     let token = read_token(&profile).unwrap();
+    let routes: serde_json::Value =
+        serde_json::from_slice(&fs::read(profile.join(ROUTE_TOKENS_FILE)).unwrap()).unwrap();
+    let secrets = [
+        token.as_str(),
+        routes["core"].as_str().unwrap(),
+        routes["desktop"].as_str().unwrap(),
+        routes["gemini"].as_str().unwrap(),
+    ];
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
         let initial = wait_for_activity(&profile, token.as_str(), |_| true);
         assert!(initial.running.is_empty());
         assert!(initial.history.is_empty());
+
+        let report = transport::request_status_report(&profile, token.as_str()).unwrap();
+        assert_eq!(report.reply, StatusReply::LeaseHeldStorageNotOpened);
+        assert_eq!(report.version.as_deref(), Some(SERVER_VERSION));
+
+        let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
+        assert_eq!(tools.surfaces.len(), 3);
+        assert_eq!(tools.surfaces[0].surface, "core");
+        assert_eq!(tools.surfaces[0].server_name, "chat-on-steroids-core");
+        assert_eq!(tools.surfaces[1].surface, "desktop");
+        assert_eq!(tools.surfaces[1].server_name, "chat-on-steroids-desktop");
+        assert_eq!(tools.surfaces[2].surface, "gemini");
+        assert_eq!(tools.surfaces[2].server_name, "chat-on-steroids-gemini");
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| surface.tools.is_empty())
+        );
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| surface.capabilities.command)
+        );
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| !surface.capabilities.screen)
+        );
+        assert_no_secrets(&encode_tools_state_reply(&tools), &secrets);
+
+        let connections = transport::request_connections_state(&profile, token.as_str()).unwrap();
+        assert_eq!(connections.channels.len(), CHANNELS.len());
+        assert_eq!(connections.channels[0].channel, "chatgpt_core");
+        assert_eq!(connections.channels[0].state, "listening");
+        assert_eq!(connections.channels[1].channel, "chatgpt_desktop");
+        assert_eq!(connections.channels[1].state, "listening");
+        assert_eq!(connections.channels[2].channel, "dotmai");
+        assert_eq!(connections.channels[2].state, "not_configured");
+        assert_eq!(connections.channels[3].channel, "gemini_gateway");
+        assert_eq!(connections.channels[3].state, "not_configured");
+        assert_eq!(connections.channels[4].channel, "oai_tunnel");
+        assert_eq!(connections.channels[4].state, "not_configured");
+        assert_eq!(connections.channels[5].channel, "tailscale");
+        assert_eq!(connections.channels[5].state, "not_configured");
+        assert_eq!(connections.channels[6].channel, "zrok2");
+        assert_eq!(connections.channels[6].state, "not_configured");
+        assert_no_secrets(&encode_connections_state_reply(&connections), &secrets);
+
+        let summary = transport::request_settings_summary(&profile, token.as_str()).unwrap();
+        assert_eq!(summary.profile, profile.to_string_lossy().into_owned());
+        assert_eq!(summary.admission, "admitted");
+        assert_eq!(summary.lease, "held");
+        assert_eq!(summary.approved_roots.len(), 1);
+        assert_eq!(summary.approved_roots[0].alias, "project");
+        assert_eq!(summary.approved_roots[0].path, root.to_string_lossy());
+        assert!(!summary.desktop_backend);
+        assert_eq!(summary.max_concurrent_jobs, 2);
+        assert_eq!(summary.exec_max_sessions, 64);
+        assert_eq!(summary.exec_output_limit, 1024 * 1024);
+        assert_eq!(summary.log_limit_bytes, 64 * 1024);
+        assert_no_secrets(&encode_settings_summary_reply(&summary), &secrets);
+
+        assert_eq!(
+            transport::request_tools_state(&profile, &"f".repeat(64)),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        let refused = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
+        for frame in [
+            format!(
+                "{{\"token\":\"{}\",\"method\":\"tools.state\",\"id\":\"job-1\"}}\n",
+                token.as_str()
+            )
+            .into_bytes(),
+            format!(
+                "{{\"token\":\"{}\",\"method\":\"connections.state\"}}",
+                token.as_str()
+            )
+            .into_bytes(),
+            vec![b' '; comgu_local_control::FRAME_LIMIT + 1],
+        ] {
+            assert_eq!(raw_control_reply(&profile, &frame), refused);
+        }
+        assert_eq!(
+            transport::request_tools_state(&profile, token.as_str()),
+            Ok(tools.clone())
+        );
 
         let list = post_json(port, &core_path, &list_body(false));
         assert_eq!(list.status, 200);
@@ -82,6 +228,24 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
                 "write_stdin"
             ]
         );
+        let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
+        let core_tools: Vec<(&str, bool)> = tools.surfaces[0]
+            .tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.live))
+            .collect();
+        assert_eq!(
+            core_tools,
+            [
+                ("read", true),
+                ("view_image", true),
+                ("apply_patch", true),
+                ("exec_command", true),
+                ("write_stdin", true),
+            ]
+        );
+        assert!(tools.surfaces[1].tools.is_empty());
+        assert!(tools.surfaces[2].tools.is_empty());
 
         let read = post_json(
             port,
@@ -136,6 +300,23 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
         assert!(gemini_names.contains(&"read".to_owned()));
         assert!(!gemini_names.contains(&"observe".to_owned()));
         assert!(!gemini_names.contains(&"computer".to_owned()));
+        let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
+        let gemini_tools: Vec<&str> = tools.surfaces[2]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(
+            gemini_tools,
+            [
+                "read",
+                "view_image",
+                "apply_patch",
+                "exec_command",
+                "write_stdin"
+            ]
+        );
+        assert!(tools.surfaces[2].tools.iter().all(|tool| tool.live));
 
         let list = wait_for_activity(&profile, token.as_str(), |list| {
             list.history.iter().any(|job| job.kind == "exec_command")

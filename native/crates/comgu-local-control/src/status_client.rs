@@ -14,7 +14,10 @@ const REQUEST_MIDDLE: &[u8] = b"\",\"method\":\"";
 const REQUEST_SUFFIX: &[u8] = b"\"}\n";
 mod reply;
 
-pub use reply::{STATUS_REPLY_LIMIT, StatusDecodeError, StatusReply, decode_status_reply};
+pub use reply::{
+    STATUS_REPLY_LIMIT, STATUS_VERSION_LIMIT, StatusDecodeError, StatusReply, StatusReport,
+    decode_status_reply, decode_status_report, encode_status_version_reply,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusWriteError {
@@ -198,6 +201,9 @@ mod tests {
             Method::Disconnect,
             Method::Shutdown,
             Method::Reload,
+            Method::ToolsState,
+            Method::ConnectionsState,
+            Method::SettingsSummary,
         ] {
             let mut wire = Vec::new();
             write_request(SYNTHETIC, method, &mut wire).unwrap();
@@ -448,5 +454,26 @@ mod tests {
             read_once(&mut Cursor::new(duplex.outgoing), &challenge),
             Ok(Method::Shutdown)
         );
+    }
+
+    #[test]
+    fn state_frames_round_trip_through_the_server_parser() {
+        let challenge = Challenge::from_verified_profile(SYNTHETIC).unwrap();
+        for (method, name) in [
+            (Method::ToolsState, "tools.state"),
+            (Method::ConnectionsState, "connections.state"),
+            (Method::SettingsSummary, "settings.summary"),
+        ] {
+            let mut wire = Vec::new();
+            write_request(SYNTHETIC, method, &mut wire).unwrap();
+            assert_eq!(
+                wire.as_slice(),
+                format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"{name}\"}}\n").as_bytes()
+            );
+            assert_eq!(
+                crate::read_request(&mut Cursor::new(wire), &challenge),
+                Ok(crate::Request::new(method))
+            );
+        }
     }
 }

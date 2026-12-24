@@ -26,8 +26,9 @@ pub mod tools;
 
 pub use comgu_mcp_discovery_cache::EffectiveCapabilities;
 pub use request_id::normalize_request_id;
-pub use server::{McpServer, McpServerConfig, RunningServer, ServerError};
+pub use server::{McpServer, McpServerConfig, RunningServer, ServerError, SurfaceProjectionHandle};
 pub use tools::{
     BoxFuture, CoreBackend, CoreTool, DesktopBackend, DesktopTool, DesktopToolCall, LiveContext,
-    ToolCall, ToolContent, ToolOutcome, UnavailableDesktopBackend,
+    SurfaceStateProjection, SurfaceToolState, ToolCall, ToolContent, ToolOutcome,
+    UnavailableDesktopBackend,
 };

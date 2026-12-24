@@ -19,7 +19,7 @@ All runtime rows below are unqualified in v5. Views or fixture results never imp
 | DESKTOP | src/main/desktop, src/main/mcp/tools-desktop.ts | Current capability/platform ceilings, approvals, frame binding, fit for old UI | Pure lazy CUA model and upstream source review; independent Tauri fixture lock metadata only. Driver, live GUI and app wiring NOT_RUN |
 | MIGRATION | src/main/config.ts, credentials/vault.ts, Gemini setup | Same-account staged import, independent root scopes, inert route evidence, no rotation or implicit resume | Pure config dry-run and Linux disposable Rust staging writer/rollback fixture tests; actual installer, user-profile import and credential recovery NOT_RUN |
 | INSTALL | electron-builder.yml, scripts/smoke-windows-update.mjs | Install, preserved profile, rollback, exact artifact provenance | NOT_RUN for v5 |
-| CLI | packages/comgu-cli, scripts/smoke-cli.mjs | Preserve admin/owner semantics without Node in produced v5 CLI | NOT_RUN |
+| CLI | packages/comgu-cli, scripts/smoke-cli.mjs | Preserve admin/owner semantics without Node in produced v5 CLI | Native Rust CLI (`version`, `status`, `start`, `stop`) plus the interactive TUI dashboard over the authenticated local-control channel: live `status` (with additive Core version), `activity.list`/`activity.detail`, and bounded read-only `tools.state`, `connections.state` and `settings.summary`; plain/`--json` bytes unchanged. Local Windows gnu tests pass (including named-pipe state round trips); Unix owner loopback tests run in hosted probes; live TTY session, installed CLI and v4 admin/owner parity NOT_RUN |
 
 Pinned `runtime/profile.ts` disables legacy browser/session/Goal/agent features in
 shipped profiles; dormant source or old AGENTS prose is not a shipped promise.

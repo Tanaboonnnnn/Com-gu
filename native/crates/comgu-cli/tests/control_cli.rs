@@ -1,3 +1,95 @@
+#[cfg(any(unix, windows))]
+#[allow(dead_code)]
+mod state_fixtures {
+    use comgu_local_control::state::{
+        ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionsStateData,
+        SettingsSummaryData, SurfaceState, ToolState, ToolsStateData,
+    };
+
+    pub fn grants() -> CapabilityGrants {
+        CapabilityGrants {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            create: true,
+            edit: true,
+            move_file: true,
+            delete_file: true,
+            command: true,
+            screen: false,
+            control: false,
+            clipboard_read: false,
+            clipboard_write: false,
+        }
+    }
+
+    pub fn tools() -> ToolsStateData {
+        ToolsStateData {
+            surfaces: vec![
+                SurfaceState {
+                    surface: "core".to_owned(),
+                    server_name: "chat-on-steroids-core".to_owned(),
+                    tools: vec![ToolState {
+                        name: "read".to_owned(),
+                        live: true,
+                    }],
+                    capabilities: grants(),
+                },
+                SurfaceState {
+                    surface: "desktop".to_owned(),
+                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    tools: Vec::new(),
+                    capabilities: grants(),
+                },
+                SurfaceState {
+                    surface: "gemini".to_owned(),
+                    server_name: "chat-on-steroids-gemini".to_owned(),
+                    tools: vec![ToolState {
+                        name: "read".to_owned(),
+                        live: true,
+                    }],
+                    capabilities: grants(),
+                },
+            ],
+        }
+    }
+
+    pub fn connections() -> ConnectionsStateData {
+        ConnectionsStateData {
+            channels: CHANNELS
+                .into_iter()
+                .map(|channel| ChannelState {
+                    channel: channel.to_owned(),
+                    state: if matches!(channel, "chatgpt_core" | "chatgpt_desktop") {
+                        "listening".to_owned()
+                    } else {
+                        "not_configured".to_owned()
+                    },
+                    detail: "synthetic channel state".to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn settings() -> SettingsSummaryData {
+        SettingsSummaryData {
+            profile: "/synthetic/comgu5".to_owned(),
+            admission: "admitted".to_owned(),
+            lease: "held".to_owned(),
+            approved_roots: vec![ApprovedRootSummary {
+                alias: "project".to_owned(),
+                path: "/synthetic/project".to_owned(),
+            }],
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 64,
+            exec_output_limit: 1024 * 1024,
+            log_limit_bytes: 64 * 1024,
+        }
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use comgu_profile::ProfileLease;
@@ -473,6 +565,152 @@ mod unix {
     }
 
     #[test]
+    fn owner_serves_state_methods_status_version_and_refuses_bad_frames() {
+        use comgu_local_control::state::{
+            StateError, encode_connections_state_reply, encode_settings_summary_reply,
+            encode_tools_state_reply,
+        };
+        use comgu_local_control::status_client::StatusReply;
+        use comgu_local_control::token::read_token;
+        use comgu_local_control::transport::{
+            StateClientError, request_connections_state, request_settings_summary,
+            request_status_report, request_tools_state,
+        };
+        use std::io::{Read, Write};
+
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let token = read_token(&scratch.profile).unwrap();
+
+        let report = request_status_report(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(report.reply, StatusReply::LeaseHeldStorageNotOpened);
+        assert_eq!(
+            report.version.as_deref(),
+            Some(comgu_core_runtime::SERVER_VERSION)
+        );
+
+        let tools = request_tools_state(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(tools.surfaces.len(), 3);
+        assert_eq!(tools.surfaces[0].server_name, "chat-on-steroids-core");
+        assert_eq!(tools.surfaces[1].server_name, "chat-on-steroids-desktop");
+        assert_eq!(tools.surfaces[2].server_name, "chat-on-steroids-gemini");
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| surface.tools.is_empty())
+        );
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| surface.capabilities.command)
+        );
+        assert!(
+            tools
+                .surfaces
+                .iter()
+                .all(|surface| !surface.capabilities.screen)
+        );
+
+        let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(connections.channels.len(), 7);
+        assert_eq!(connections.channels[0].channel, "chatgpt_core");
+        assert_eq!(connections.channels[0].state, "listening");
+        assert_eq!(connections.channels[1].state, "listening");
+        assert_eq!(connections.channels[2].state, "not_configured");
+
+        let summary = request_settings_summary(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(
+            summary.profile,
+            scratch.profile.to_string_lossy().into_owned()
+        );
+        assert_eq!(summary.admission, "admitted");
+        assert_eq!(summary.lease, "held");
+        assert!(summary.approved_roots.is_empty());
+        assert!(!summary.desktop_backend);
+        assert_eq!(summary.max_concurrent_jobs, 2);
+        assert_eq!(summary.exec_max_sessions, 64);
+        assert_eq!(summary.exec_output_limit, 1024 * 1024);
+        assert_eq!(summary.log_limit_bytes, 64 * 1024);
+
+        for bytes in [
+            encode_tools_state_reply(&tools),
+            encode_connections_state_reply(&connections),
+            encode_settings_summary_reply(&summary),
+        ] {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains(token.as_str()), "leaked control token");
+            for forbidden in [
+                "127.0.0.1",
+                "http://",
+                "https://",
+                "control.sock",
+                "mcp-routes.json",
+            ] {
+                assert!(!text.contains(forbidden), "leaked {forbidden}: {text}");
+            }
+        }
+
+        assert_eq!(
+            request_tools_state(&scratch.profile, OTHER_TOKEN),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request_connections_state(&scratch.profile, OTHER_TOKEN),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request_settings_summary(&scratch.profile, OTHER_TOKEN),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+
+        let refused = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
+        for frame in [
+            format!(
+                "{{\"token\":\"{}\",\"method\":\"tools.state\",\"id\":\"job-1\"}}\n",
+                token.as_str()
+            )
+            .into_bytes(),
+            format!(
+                "{{\"token\":\"{}\",\"method\":\"settings.summary\"}}",
+                token.as_str()
+            )
+            .into_bytes(),
+            vec![b' '; comgu_local_control::FRAME_LIMIT + 1],
+        ] {
+            let mut stream =
+                std::os::unix::net::UnixStream::connect(scratch.profile.join("control.sock"))
+                    .unwrap();
+            stream.write_all(&frame).unwrap();
+            stream.flush().unwrap();
+            let mut reply = Vec::new();
+            let mut chunk = [0_u8; 128];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                reply.extend_from_slice(&chunk[..read]);
+                if reply.contains(&b'\n') {
+                    break;
+                }
+            }
+            assert_eq!(reply, refused.as_slice());
+        }
+
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn stale_socket_is_replaced_after_owner_loss() {
         let scratch = Scratch::new();
         let mut owner = start_owner(&scratch);
@@ -613,6 +851,80 @@ mod windows {
         let after = run(&["status", "--profile", scratch.path()]);
         assert_eq!(after.status.code(), Some(1));
         assert_eq!(after.stderr, b"No ComGu Core owns this profile.\n");
+    }
+
+    #[test]
+    fn state_methods_work_over_the_authenticated_local_pipe() {
+        use comgu_local_control::Reply;
+        use comgu_local_control::state::StateError;
+        use comgu_local_control::status_client::{StatusReply, StatusReport};
+        use comgu_local_control::transport::{
+            StateClientError, StatusReportError, request_connections_state,
+            request_settings_summary, request_status_report, request_tools_state,
+        };
+
+        let scratch = Scratch::new();
+        write_token(&scratch.profile, TOKEN);
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let profile = scratch.profile.clone();
+        let server = thread::spawn(move || {
+            pipe::serve_requests(&profile, &challenge, |request| match request.method {
+                Method::Status => (
+                    Reply::StatusReport(StatusReport {
+                        reply: StatusReply::LeaseHeldStorageNotOpened,
+                        version: Some("5.0.0-dev.0".to_owned()),
+                    }),
+                    false,
+                ),
+                Method::ToolsState => (Reply::ToolsState(crate::state_fixtures::tools()), false),
+                Method::ConnectionsState => (
+                    Reply::ConnectionsState(crate::state_fixtures::connections()),
+                    false,
+                ),
+                Method::SettingsSummary => (
+                    Reply::SettingsSummary(crate::state_fixtures::settings()),
+                    false,
+                ),
+                Method::Shutdown => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true),
+                _ => (Reply::StateError(StateError::Denied), false),
+            })
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match request_status_report(&scratch.profile, TOKEN) {
+                Err(StatusReportError::Connect) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                other => {
+                    let report = other.unwrap();
+                    assert_eq!(report.reply, StatusReply::LeaseHeldStorageNotOpened);
+                    assert_eq!(report.version.as_deref(), Some("5.0.0-dev.0"));
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            request_tools_state(&scratch.profile, TOKEN),
+            Ok(crate::state_fixtures::tools())
+        );
+        assert_eq!(
+            request_connections_state(&scratch.profile, TOKEN),
+            Ok(crate::state_fixtures::connections())
+        );
+        assert_eq!(
+            request_settings_summary(&scratch.profile, TOKEN),
+            Ok(crate::state_fixtures::settings())
+        );
+        assert_eq!(
+            request_tools_state(&scratch.profile, OTHER_TOKEN),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(server.join().unwrap(), Ok(()));
     }
 
     #[test]

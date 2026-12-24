@@ -134,6 +134,25 @@ pub struct LiveContext {
     pub capabilities: EffectiveCapabilities,
 }
 
+/// One exposed tool on a surface with its live guard state. `live` is true
+/// only when the tool is registered and the current capabilities satisfy its
+/// coarse prerequisite; a listed tool with `live: false` stays exposed for a
+/// cached client snapshot but the live handler refuses it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceToolState {
+    pub name: &'static str,
+    pub live: bool,
+}
+
+/// One surface's real exposure projection: identity, exposed tools and live
+/// state derived from the listener's exposure cache and the live capabilities.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceStateProjection {
+    pub surface: &'static str,
+    pub server_name: &'static str,
+    pub tools: Vec<SurfaceToolState>,
+}
+
 /// Core tools exposed for one listener, in registration order. Only
 /// capability tools are mapped; the discovery cache's feature tools
 /// (`session`, `agents`) are never registered on the v5 Core surface.

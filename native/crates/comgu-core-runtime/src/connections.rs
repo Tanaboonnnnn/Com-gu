@@ -127,6 +127,11 @@ impl Default for ConnectionsHandle {
 }
 
 impl ConnectionsHandle {
+    #[cfg(test)]
+    pub(crate) fn from_state(state: Arc<Mutex<ConnectionsState>>) -> Self {
+        Self { state }
+    }
+
     #[must_use]
     pub fn state(&self) -> ConnectionsState {
         *self

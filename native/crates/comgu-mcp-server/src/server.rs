@@ -18,16 +18,18 @@ use crate::surface::{
     PROFILES, PROTECTED_RESOURCE_PREFIX, ResolvedTool, SurfaceEndpoint, SurfaceProfile,
 };
 use crate::tools::{
-    CoreBackend, DesktopBackend, DesktopToolCall, LiveContext, ToolCall, ToolContent, ToolOutcome,
-    UnavailableDesktopBackend, assess_desktop_live, assess_live, desktop_disabled_message,
-    disabled_message,
+    CoreBackend, DesktopBackend, DesktopToolCall, LiveContext, SurfaceStateProjection, ToolCall,
+    ToolContent, ToolOutcome, UnavailableDesktopBackend, assess_desktop_live, assess_live,
+    desktop_disabled_message, disabled_message,
 };
 use comgu_core_mcp_admission::{InvalidCredentialSet, Purpose, RouteCredentials, Surface};
 use comgu_core_mcp_envelope::{
     Body, Claim, Decision, Era, Id, InitParams, LEGACY_VERSIONS, MODERN_VERSION, MODERN_VERSIONS,
     Method, Rejection, Reply, Request, negotiate,
 };
-use comgu_mcp_discovery_cache::{ExposureCache, ExposureSnapshot, Prerequisite};
+use comgu_mcp_discovery_cache::{
+    EffectiveCapabilities, ExposureCache, ExposureSnapshot, Prerequisite,
+};
 use serde_json::{Value, json};
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -125,8 +127,34 @@ impl std::error::Error for ServerError {}
 pub struct RunningServer {
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Cloneable read-only handle to the listener's per-surface exposure caches.
+/// Projecting never widens exposure; it only reads the current snapshots.
+#[derive(Clone)]
+pub struct SurfaceProjectionHandle {
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
+}
+
+impl SurfaceProjectionHandle {
+    /// Project every surface's current exposure and live guard state for the
+    /// supplied capabilities.
+    #[must_use]
+    pub fn project(&self, capabilities: EffectiveCapabilities) -> Vec<SurfaceStateProjection> {
+        PROFILES
+            .iter()
+            .map(|profile| {
+                let snapshot = self.caches[profile.cache_surface().index()]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .snapshot(profile.cache_surface());
+                profile.project(snapshot, capabilities)
+            })
+            .collect()
+    }
 }
 
 impl RunningServer {
@@ -167,6 +195,24 @@ impl RunningServer {
 
     fn endpoint(&self, surface: Surface) -> &SurfaceEndpoint {
         &self.endpoints[surface.index()]
+    }
+
+    /// Project every surface's current exposure and live guard state for the
+    /// supplied capabilities.
+    #[must_use]
+    pub fn surface_projections(
+        &self,
+        capabilities: EffectiveCapabilities,
+    ) -> Vec<SurfaceStateProjection> {
+        self.projection_handle().project(capabilities)
+    }
+
+    /// Cloneable read-only handle to this listener's exposure caches.
+    #[must_use]
+    pub fn projection_handle(&self) -> SurfaceProjectionHandle {
+        SurfaceProjectionHandle {
+            caches: Arc::clone(&self.caches),
+        }
     }
 
     pub fn stop(mut self) {
@@ -225,6 +271,10 @@ impl McpServer {
     /// current-thread Tokio runtime.
     pub fn start(self) -> Result<RunningServer, ServerError> {
         let routes = self.config.routes.clone();
+        let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
+            Mutex::new(ExposureCache::new(PROFILES[index].placement()))
+        }));
+        let thread_caches = Arc::clone(&caches);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, ServerError>>();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
@@ -264,9 +314,7 @@ impl McpServer {
                         live: self.live,
                         backend: self.backend,
                         desktop_backend: self.desktop_backend,
-                        caches: std::array::from_fn(|index| {
-                            Mutex::new(ExposureCache::new(PROFILES[index].placement()))
-                        }),
+                        caches: thread_caches,
                         responses: Mutex::new(ResponseCache::default()),
                         infos: std::array::from_fn(|index| {
                             PROFILES[index].server_info(&server_version)
@@ -293,6 +341,7 @@ impl McpServer {
         Ok(RunningServer {
             port,
             endpoints,
+            caches,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
         })
@@ -324,7 +373,7 @@ struct ConnectionContext {
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
     desktop_backend: Arc<dyn DesktopBackend>,
-    caches: [Mutex<ExposureCache>; 3],
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
     responses: Mutex<ResponseCache>,
     infos: [Value; 3],
 }

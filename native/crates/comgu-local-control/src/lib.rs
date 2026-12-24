@@ -10,10 +10,12 @@
 //! profile owner implements. `token` reads or creates the private
 //! `control.token` file. `transport` carries those frames over a Unix domain
 //! socket or a Windows named pipe. `activity` holds the bounded read-only
-//! Activity wire codec.
+//! Activity wire codec. `state` holds the bounded read-only state wire codec
+//! for `tools.state`, `connections.state` and `settings.summary`.
 
 pub mod activity;
 pub mod host;
+pub mod state;
 pub mod status_client;
 pub mod token;
 pub mod transport;
@@ -25,7 +27,12 @@ use activity::{
     encode_list_reply, valid_job_id,
 };
 use serde::Deserialize;
-use status_client::StatusReply;
+use state::{
+    ConnectionsStateData, SettingsSummaryData, StateError, ToolsStateData,
+    encode_connections_state_reply, encode_settings_summary_reply, encode_state_error_reply,
+    encode_tools_state_reply,
+};
+use status_client::{StatusReply, StatusReport};
 use std::{borrow::Cow, io::BufRead};
 use subtle::ConstantTimeEq;
 
@@ -43,6 +50,9 @@ pub enum Method {
     Reload,
     ActivityList,
     ActivityDetail,
+    ToolsState,
+    ConnectionsState,
+    SettingsSummary,
 }
 
 impl Method {
@@ -55,6 +65,9 @@ impl Method {
             Self::Reload => "reload",
             Self::ActivityList => "activity.list",
             Self::ActivityDetail => "activity.detail",
+            Self::ToolsState => "tools.state",
+            Self::ConnectionsState => "connections.state",
+            Self::SettingsSummary => "settings.summary",
         }
     }
 
@@ -67,12 +80,22 @@ impl Method {
             "reload" => Some(Self::Reload),
             "activity.list" => Some(Self::ActivityList),
             "activity.detail" => Some(Self::ActivityDetail),
+            "tools.state" => Some(Self::ToolsState),
+            "connections.state" => Some(Self::ConnectionsState),
+            "settings.summary" => Some(Self::SettingsSummary),
             _ => None,
         }
     }
 
     pub fn is_activity(self) -> bool {
         matches!(self, Self::ActivityList | Self::ActivityDetail)
+    }
+
+    pub fn is_state(self) -> bool {
+        matches!(
+            self,
+            Self::ToolsState | Self::ConnectionsState | Self::SettingsSummary
+        )
     }
 }
 
@@ -104,6 +127,11 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Status(StatusReply),
+    StatusReport(StatusReport),
+    ToolsState(ToolsStateData),
+    ConnectionsState(ConnectionsStateData),
+    SettingsSummary(SettingsSummaryData),
+    StateError(StateError),
     ActivityList(ActivityListData),
     ActivityDetail(ActivityJobDetail),
     ActivityError(ActivityError),
@@ -114,6 +142,11 @@ impl Reply {
     pub fn wire_bytes(&self) -> Vec<u8> {
         match self {
             Self::Status(reply) => reply.wire_bytes().to_vec(),
+            Self::StatusReport(report) => report.wire_bytes(),
+            Self::ToolsState(data) => encode_tools_state_reply(data),
+            Self::ConnectionsState(data) => encode_connections_state_reply(data),
+            Self::SettingsSummary(data) => encode_settings_summary_reply(data),
+            Self::StateError(error) => encode_state_error_reply(*error),
             Self::ActivityList(data) => encode_list_reply(data),
             Self::ActivityDetail(data) => encode_detail_reply(data),
             Self::ActivityError(error) => encode_error_reply(*error),
@@ -319,6 +352,28 @@ mod tests {
     fn control_message_must_be_a_json_object() {
         let positional = format!("[\"{SYNTHETIC}\",\"status\"]\n");
         assert_eq!(checked(&positional), Err(Denied));
+    }
+
+    #[test]
+    fn state_methods_round_trip_and_refuse_ids() {
+        for (name, method) in [
+            ("tools.state", Method::ToolsState),
+            ("connections.state", Method::ConnectionsState),
+            ("settings.summary", Method::SettingsSummary),
+        ] {
+            let line = format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"{name}\"}}\n");
+            assert_eq!(checked(&line), Ok(method));
+            assert_eq!(checked_request(&line), Ok(Request::new(method)));
+            assert!(method.is_state());
+            let with_id =
+                format!("{{\"token\":\"{SYNTHETIC}\",\"method\":\"{name}\",\"id\":\"job-1\"}}\n");
+            assert_eq!(checked_request(&with_id), Err(Denied));
+            let wrong = format!(
+                "{{\"token\":\"{}\",\"method\":\"{name}\"}}\n",
+                SYNTHETIC.to_uppercase()
+            );
+            assert_eq!(checked_request(&wrong), Err(Denied));
+        }
     }
 
     #[test]

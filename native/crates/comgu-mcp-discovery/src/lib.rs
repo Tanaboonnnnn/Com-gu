@@ -236,6 +236,22 @@ impl ExposureCache {
         self.build_for_request_with_features(surface, current, CoreFeatures::default())
     }
 
+    /// Current exposure snapshot for one surface without mutating the cache.
+    /// A surface that has not built exposure yet reports an empty snapshot;
+    /// reading state never widens exposure.
+    #[must_use]
+    pub fn snapshot(&self, surface: Surface) -> ExposureSnapshot {
+        let memory = match surface {
+            Surface::Core => &self.core,
+            Surface::Desktop => &self.desktop,
+            Surface::Gemini => &self.gemini,
+        };
+        ExposureSnapshot {
+            bits: memory.exposed,
+            features: memory.features,
+        }
+    }
+
     /// Same monotonic construction as `build_for_request`, plus the Core-only
     /// feature switches. A Desktop or Gemini request never latches or widens
     /// them.
@@ -303,5 +319,43 @@ impl ExposureCache {
             bits: memory.exposed,
             features: memory.features,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_reads_current_exposure_without_widening_it() {
+        let all_on = EffectiveCapabilities {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            create: true,
+            edit: true,
+            move_file: true,
+            delete_file: true,
+            command: true,
+            screen: true,
+            control: true,
+            clipboard_read: true,
+            clipboard_write: true,
+        };
+        let mut cache = ExposureCache::new(DesktopPlacement::SeparateSurface);
+        assert_eq!(cache.snapshot(Surface::Core).tools().count(), 0);
+        assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
+        assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);
+
+        let built = cache.build_for_request(Surface::Core, all_on);
+        assert_eq!(cache.snapshot(Surface::Core), built);
+        assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
+        assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);
+
+        let gemini = cache.build_for_request(Surface::Gemini, all_on);
+        assert_eq!(cache.snapshot(Surface::Gemini), gemini);
+        assert!(gemini.tools().any(|tool| tool == Tool::Observe));
+        assert!(gemini.tools().any(|tool| tool == Tool::Computer));
     }
 }

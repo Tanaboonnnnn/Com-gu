@@ -45,6 +45,18 @@ exposure-cache placement and tool set; the listener looks rows up by the shared
   separate Core and Desktop paths; the combined surface never widens or
   freezes them.
 
+## Surface projection for local control
+
+`RunningServer::surface_projections(capabilities)` and the cloneable
+`SurfaceProjectionHandle` (`RunningServer::projection_handle()`) read the
+listener's real per-surface exposure caches without widening exposure
+(`ExposureCache::snapshot`). Each `SurfaceStateProjection` carries the surface
+key (`core`, `desktop`, `gemini`), `serverInfo.name` from the `SurfaceProfile`
+row, and the exposed tools with their live guard state (`live: true` only when
+the snapshot registered the tool and the current capabilities satisfy its
+coarse prerequisite). The Core runtime maps this projection onto the bounded
+`tools.state` local-control reply; counts are never hardcoded.
+
 ## Request pipeline
 
 1. **Path admission** — the raw request target is split at the first `?` and

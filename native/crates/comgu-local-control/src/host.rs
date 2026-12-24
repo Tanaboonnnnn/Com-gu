@@ -39,6 +39,15 @@ impl HostReply {
         }
     }
 
+    /// The additive versioned health receipt; serving continues. An invalid
+    /// version falls back to the exact unversioned health receipt.
+    pub fn status_with_version(version: &str) -> Self {
+        Self {
+            body: crate::status_client::encode_status_version_reply(version),
+            stop: false,
+        }
+    }
+
     /// The exact status reply for one bounded health observation; serving
     /// continues. Only `true` yields the health receipt, anything else is
     /// refused.
@@ -347,6 +356,9 @@ mod tests {
             Method::Reload,
             Method::ActivityList,
             Method::ActivityDetail,
+            Method::ToolsState,
+            Method::ConnectionsState,
+            Method::SettingsSummary,
         ];
         for method in methods {
             let mut writer = Vec::new();
@@ -407,6 +419,13 @@ mod tests {
             format!("{{\"token\":\"{TOKEN}\",\"method\":\"activity.list\",\"id\":\"job-1\"}}\n"),
             format!("{{\"token\":\"{TOKEN}\",\"method\":\"status\",\"id\":\"job-1\"}}\n"),
             format!("{{\"token\":\"{TOKEN}\",\"method\":\"activity.detail\",\"id\":\"bad id\"}}\n"),
+            format!("{{\"token\":\"{WRONG}\",\"method\":\"tools.state\"}}\n"),
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"tools.state\",\"id\":\"job-1\"}}\n"),
+            format!(
+                "{{\"token\":\"{TOKEN}\",\"method\":\"connections.state\",\"id\":\"job-1\"}}\n"
+            ),
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"settings.summary\",\"id\":\"job-1\"}}\n"),
+            format!("{{\"token\":\"{TOKEN}\",\"method\":\"tools.state\",\"method\":\"status\"}}\n"),
             oversize,
         ];
         for frame in &frames {

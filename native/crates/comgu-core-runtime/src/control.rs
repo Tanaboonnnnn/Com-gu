@@ -1,25 +1,47 @@
 //! Authenticated local-control dispatch for one running Core.
 //!
 //! Wire frames are unchanged from the status-only owner: `status` answers the
-//! bounded health receipt or refusal, `shutdown` answers the health receipt
-//! and stops the host loop, `activity.list` / `activity.detail` map the
-//! read-only job store, and every other method is refused. The connection
-//! state accessor is ready for a future `connections.state` method; until
-//! that wire method lands, `RuntimeDispatch::connections` is the seam it can
-//! read.
+//! bounded health receipt (with the additive Core version) or refusal,
+//! `shutdown` answers the health receipt and stops the host loop,
+//! `tools.state` projects the real MCP surface exposure, `connections.state`
+//! reports per-channel state without secrets or addresses, `settings.summary`
+//! reports the bounded read-only runtime summary, `activity.list` /
+//! `activity.detail` map the read-only job store, and every other method is
+//! refused.
 
-use crate::{ConnectionsHandle, ConnectionsState, HealthState, RuntimeHealth};
+use crate::{
+    ConnectionState, ConnectionStatus, ConnectionsHandle, ConnectionsState, HealthState,
+    RuntimeHealth, SERVER_VERSION,
+};
 use comgu_local_control::host::{Dispatch, HostReply};
+use comgu_local_control::state::{
+    ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionsStateData,
+    SettingsSummaryData, StateError, SurfaceState, ToolState, ToolsStateData,
+};
 use comgu_local_control::status_client::StatusReply;
-use comgu_local_control::{Method, Request};
+use comgu_local_control::{Method, Reply, Request};
+use comgu_mcp_server::{EffectiveCapabilities, SurfaceProjectionHandle};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeSettings {
+    pub(crate) roots: Vec<(String, PathBuf)>,
+    pub(crate) desktop_backend: bool,
+    pub(crate) max_concurrent_jobs: usize,
+    pub(crate) exec_max_sessions: usize,
+    pub(crate) exec_output_limit: usize,
+    pub(crate) log_limit_bytes: usize,
+}
 
 #[derive(Clone)]
 pub struct RuntimeDispatch {
     profile: PathBuf,
     health: Arc<HealthState>,
     connections: ConnectionsHandle,
+    capabilities: EffectiveCapabilities,
+    projections: Option<SurfaceProjectionHandle>,
+    settings: Arc<RuntimeSettings>,
 }
 
 impl RuntimeDispatch {
@@ -27,11 +49,17 @@ impl RuntimeDispatch {
         profile: PathBuf,
         health: Arc<HealthState>,
         connections: ConnectionsHandle,
+        capabilities: EffectiveCapabilities,
+        projections: Option<SurfaceProjectionHandle>,
+        settings: Arc<RuntimeSettings>,
     ) -> Self {
         Self {
             profile,
             health,
             connections,
+            capabilities,
+            projections,
+            settings,
         }
     }
 
@@ -44,15 +72,126 @@ impl RuntimeDispatch {
     pub fn connections(&self) -> ConnectionsState {
         self.connections.state()
     }
+
+    fn tools_state(&self) -> Reply {
+        let health = self.health.snapshot();
+        let Some(projections) = self.projections.as_ref().filter(|_| health.mcp_running) else {
+            return Reply::StateError(StateError::Unavailable);
+        };
+        let capabilities = capability_grants(self.capabilities);
+        let surfaces = projections
+            .project(self.capabilities)
+            .into_iter()
+            .map(|surface| SurfaceState {
+                surface: surface.surface.to_owned(),
+                server_name: surface.server_name.to_owned(),
+                tools: surface
+                    .tools
+                    .into_iter()
+                    .map(|tool| ToolState {
+                        name: tool.name.to_owned(),
+                        live: tool.live,
+                    })
+                    .collect(),
+                capabilities,
+            })
+            .collect();
+        Reply::ToolsState(ToolsStateData { surfaces })
+    }
+
+    fn connections_state(&self) -> Reply {
+        let health = self.health.snapshot();
+        let connections = self.connections.state();
+        let (surface_state, surface_detail) = if health.mcp_running {
+            (
+                "listening",
+                "Loopback MCP listener is serving this surface.",
+            )
+        } else {
+            ("stopped", "The loopback MCP listener is not running.")
+        };
+        let channels = CHANNELS
+            .into_iter()
+            .map(|channel| {
+                let (state, detail) = match channel {
+                    "chatgpt_core" | "chatgpt_desktop" => (surface_state, surface_detail),
+                    "dotmai" => (
+                        "not_configured",
+                        "No distinct Dotmai transport is shipped in v5.",
+                    ),
+                    "gemini_gateway" => channel_state(connections.gateway, "listening"),
+                    "oai_tunnel" => channel_state(connections.openai, "running"),
+                    "tailscale" => channel_state(connections.tailscale, "running"),
+                    "zrok2" => channel_state(connections.zrok, "running"),
+                    _ => (
+                        "not_configured",
+                        "No channel state is configured for this Core.",
+                    ),
+                };
+                ChannelState {
+                    channel: channel.to_owned(),
+                    state: state.to_owned(),
+                    detail: detail.to_owned(),
+                }
+            })
+            .collect();
+        Reply::ConnectionsState(ConnectionsStateData { channels })
+    }
+
+    fn settings_summary(&self) -> Reply {
+        let health = self.health.snapshot();
+        Reply::SettingsSummary(SettingsSummaryData {
+            profile: self.profile.to_string_lossy().into_owned(),
+            admission: "admitted".to_owned(),
+            lease: if health.lease_held {
+                "held"
+            } else {
+                "released"
+            }
+            .to_owned(),
+            approved_roots: self
+                .settings
+                .roots
+                .iter()
+                .map(|(alias, path)| ApprovedRootSummary {
+                    alias: alias.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                })
+                .collect(),
+            desktop_backend: self.settings.desktop_backend,
+            max_concurrent_jobs: self.settings.max_concurrent_jobs,
+            exec_max_sessions: self.settings.exec_max_sessions,
+            exec_output_limit: self.settings.exec_output_limit,
+            log_limit_bytes: self.settings.log_limit_bytes,
+        })
+    }
+}
+
+fn channel_state(status: ConnectionStatus, running: &'static str) -> (&'static str, &'static str) {
+    match status.state {
+        ConnectionState::Running => (running, status.reason),
+        ConnectionState::Stopped => ("stopped", status.reason),
+        ConnectionState::Refused => ("refused", status.reason),
+        ConnectionState::NotConfigured => ("not_configured", status.reason),
+    }
 }
 
 impl Dispatch for RuntimeDispatch {
     fn handle(&mut self, request: Request) -> HostReply {
         match request.method {
-            Method::Status => HostReply::health(self.health.healthy()),
+            Method::Status => {
+                if self.health.healthy() {
+                    HostReply::status_with_version(SERVER_VERSION)
+                } else {
+                    HostReply::health(false)
+                }
+            }
             Method::Shutdown => {
                 HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened).stop()
             }
+            Method::ToolsState => HostReply::from_reply(self.tools_state()),
+            Method::ConnectionsState => HostReply::from_reply(self.connections_state()),
+            Method::SettingsSummary => HostReply::from_reply(self.settings_summary()),
             Method::ActivityList | Method::ActivityDetail => {
                 HostReply::from_reply(comgu_activity::handle(&self.profile, &request))
             }
@@ -61,12 +200,33 @@ impl Dispatch for RuntimeDispatch {
     }
 }
 
+fn capability_grants(capabilities: EffectiveCapabilities) -> CapabilityGrants {
+    CapabilityGrants {
+        browse: capabilities.browse,
+        search: capabilities.search,
+        read: capabilities.read,
+        metadata: capabilities.metadata,
+        create: capabilities.create,
+        edit: capabilities.edit,
+        move_file: capabilities.move_file,
+        delete_file: capabilities.delete_file,
+        command: capabilities.command,
+        screen: capabilities.screen,
+        control: capabilities.control,
+        clipboard_read: capabilities.clipboard_read,
+        clipboard_write: capabilities.clipboard_write,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use comgu_local_control::Reply;
     use comgu_local_control::activity::ActivityError;
-    use comgu_local_control::status_client::decode_status_reply;
+    use comgu_local_control::state::{
+        decode_connections_state_reply, decode_settings_summary_reply, decode_tools_state_reply,
+    };
+    use comgu_local_control::status_client::{decode_status_reply, decode_status_report};
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,17 +263,56 @@ mod tests {
         state
     }
 
+    fn settings() -> Arc<RuntimeSettings> {
+        Arc::new(RuntimeSettings {
+            roots: vec![("project".to_owned(), PathBuf::from("/synthetic/project"))],
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 64,
+            exec_output_limit: 1024 * 1024,
+            log_limit_bytes: 64 * 1024,
+        })
+    }
+
+    fn make_dispatch(profile: PathBuf, health: Arc<HealthState>) -> RuntimeDispatch {
+        RuntimeDispatch::new(
+            profile,
+            health,
+            ConnectionsHandle::default(),
+            crate::core_capabilities(),
+            None,
+            settings(),
+        )
+    }
+
+    fn make_dispatch_with_connections(
+        profile: PathBuf,
+        health: Arc<HealthState>,
+        connections: ConnectionsHandle,
+    ) -> RuntimeDispatch {
+        RuntimeDispatch::new(
+            profile,
+            health,
+            connections,
+            crate::core_capabilities(),
+            None,
+            settings(),
+        )
+    }
+
     #[test]
     fn status_health_and_shutdown_keep_the_existing_wire_frames() {
         let profile = scratch("status");
-        let mut dispatch = RuntimeDispatch::new(
-            profile.clone(),
-            healthy_state(),
-            ConnectionsHandle::default(),
-        );
+        let mut dispatch = make_dispatch(profile.clone(), healthy_state());
         let status = dispatch.handle(Request::new(Method::Status));
-        assert_eq!(status.body(), HEALTH);
         assert!(!status.stops());
+        assert_eq!(
+            decode_status_reply(status.body()),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        let report = decode_status_report(status.body()).unwrap();
+        assert_eq!(report.reply, StatusReply::LeaseHeldStorageNotOpened);
+        assert_eq!(report.version.as_deref(), Some(SERVER_VERSION));
         let shutdown = dispatch.handle(Request::new(Method::Shutdown));
         assert_eq!(shutdown.body(), HEALTH);
         assert!(shutdown.stops());
@@ -127,8 +326,7 @@ mod tests {
         );
 
         let unhealthy = Arc::new(HealthState::new());
-        let mut dispatch =
-            RuntimeDispatch::new(profile.clone(), unhealthy, ConnectionsHandle::default());
+        let mut dispatch = make_dispatch(profile.clone(), unhealthy);
         let status = dispatch.handle(Request::new(Method::Status));
         assert_eq!(status.body(), REFUSAL);
         assert!(!status.stops());
@@ -136,13 +334,103 @@ mod tests {
     }
 
     #[test]
-    fn activity_and_unserved_methods_map_to_the_existing_replies() {
-        let profile = scratch("activity");
-        let mut dispatch = RuntimeDispatch::new(
+    fn state_methods_report_bounded_secret_free_runtime_state() {
+        let profile = scratch("state");
+        let mut dispatch = make_dispatch(profile.clone(), healthy_state());
+        let tools = dispatch.handle(Request::new(Method::ToolsState));
+        assert!(!tools.stops());
+        assert_eq!(
+            decode_tools_state_reply(tools.body()),
+            Err(comgu_local_control::state::StateDecodeError::Refused(
+                StateError::Unavailable
+            ))
+        );
+
+        let connections = dispatch.handle(Request::new(Method::ConnectionsState));
+        let decoded = decode_connections_state_reply(connections.body()).unwrap();
+        assert_eq!(decoded.channels.len(), CHANNELS.len());
+        assert_eq!(decoded.channels[0].channel, "chatgpt_core");
+        assert_eq!(decoded.channels[0].state, "listening");
+        assert_eq!(decoded.channels[1].channel, "chatgpt_desktop");
+        assert_eq!(decoded.channels[1].state, "listening");
+        assert_eq!(decoded.channels[2].state, "not_configured");
+        let text = String::from_utf8(connections.body().to_vec()).unwrap();
+        for forbidden in [
+            "127.0.0.1",
+            "http://",
+            "https://",
+            "token",
+            "secret",
+            "pipe",
+        ] {
+            assert!(!text.contains(forbidden), "connections leaked {forbidden}");
+        }
+
+        let summary = dispatch.handle(Request::new(Method::SettingsSummary));
+        let decoded = decode_settings_summary_reply(summary.body()).unwrap();
+        assert_eq!(decoded.profile, profile.to_string_lossy());
+        assert_eq!(decoded.admission, "admitted");
+        assert_eq!(decoded.lease, "held");
+        assert_eq!(decoded.approved_roots.len(), 1);
+        assert_eq!(decoded.approved_roots[0].alias, "project");
+        assert!(!decoded.desktop_backend);
+        assert_eq!(decoded.max_concurrent_jobs, 2);
+        assert_eq!(decoded.exec_max_sessions, 64);
+        assert_eq!(decoded.exec_output_limit, 1024 * 1024);
+        assert_eq!(decoded.log_limit_bytes, 64 * 1024);
+
+        let unhealthy = Arc::new(HealthState::new());
+        let mut stopped = make_dispatch(profile.clone(), unhealthy);
+        let connections = stopped.handle(Request::new(Method::ConnectionsState));
+        let decoded = decode_connections_state_reply(connections.body()).unwrap();
+        assert_eq!(decoded.channels[0].state, "stopped");
+        let summary = stopped.handle(Request::new(Method::SettingsSummary));
+        let decoded = decode_settings_summary_reply(summary.body()).unwrap();
+        assert_eq!(decoded.lease, "released");
+        let _ = fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn connections_state_maps_live_connection_components() {
+        let profile = scratch("connections-live");
+        let state = Arc::new(std::sync::Mutex::new(ConnectionsState {
+            tailscale: ConnectionStatus::running("tailscale serve mapping matches"),
+            zrok: ConnectionStatus::refused("zrok proof refused"),
+            openai: ConnectionStatus::stopped("openai tunnel stopped"),
+            gateway: ConnectionStatus::running("gemini gateway listening"),
+        }));
+        let mut dispatch = make_dispatch_with_connections(
             profile.clone(),
             healthy_state(),
-            ConnectionsHandle::default(),
+            ConnectionsHandle::from_state(state),
         );
+        let reply = dispatch.handle(Request::new(Method::ConnectionsState));
+        let decoded = decode_connections_state_reply(reply.body()).unwrap();
+        let channel = |name: &str| {
+            decoded
+                .channels
+                .iter()
+                .find(|channel| channel.channel == name)
+                .unwrap()
+        };
+        assert_eq!(channel("gemini_gateway").state, "listening");
+        assert_eq!(channel("gemini_gateway").detail, "gemini gateway listening");
+        assert_eq!(channel("oai_tunnel").state, "stopped");
+        assert_eq!(channel("oai_tunnel").detail, "openai tunnel stopped");
+        assert_eq!(channel("tailscale").state, "running");
+        assert_eq!(
+            channel("tailscale").detail,
+            "tailscale serve mapping matches"
+        );
+        assert_eq!(channel("zrok2").state, "refused");
+        assert_eq!(channel("zrok2").detail, "zrok proof refused");
+        let _ = fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn activity_and_unserved_methods_map_to_the_existing_replies() {
+        let profile = scratch("activity");
+        let mut dispatch = make_dispatch(profile.clone(), healthy_state());
         let list = dispatch.handle(Request::new(Method::ActivityList));
         assert_eq!(
             list.body(),

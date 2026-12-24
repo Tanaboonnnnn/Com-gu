@@ -11,14 +11,33 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
 - `read_once` / `Challenge` / `Method` / `FRAME_LIMIT`: one bounded
   newline-delimited request frame authenticated with the exact 64-hex token.
   Duplicate known fields and non-objects fail closed. Byte limits apply to the
-  first frame including LF, independent of the transport's chunk sizes.
+  first frame including LF, independent of the transport's chunk sizes. The
+  admitted methods are `status`, `connect`, `disconnect`, `shutdown`, `reload`,
+  `activity.list`, `activity.detail`, `tools.state`, `connections.state` and
+  `settings.summary`; only `activity.detail` carries a bounded job id.
 - `status_client`: writes one authenticated request frame for an admitted
   method (`write_request`, `write_status_request`), reads one bounded reply
   (`read_reply`) and performs one request/reply exchange (`exchange`). The
-  reply decoder accepts only the exact current native health reply and the
-  exact refusal; unknown shapes, truncation, trailing data and over-limit
-  replies are invalid, never downgraded to health. A failed write is never
-  replayed.
+  reply decoder accepts the exact native health reply, the exact refusal and
+  the additive versioned health reply
+  (`{"ok":true,"data":{"lease":"held","storage":"not_opened","version":"..."}}`);
+  `decode_status_reply` still returns the existing `StatusReply` values and
+  `decode_status_report` additionally exposes the Core version. Unknown shapes,
+  truncation, trailing data and over-limit replies are invalid, never
+  downgraded to health. A failed write is never replayed.
+- `state`: bounded read-only wire codec for `tools.state`,
+  `connections.state` and `settings.summary` (16 KiB reply limit, one trailing
+  LF, strict envelopes with `deny_unknown_fields`). `tools.state` reports the
+  three surfaces in Core/Desktop/Gemini order with `serverInfo.name`, exposed
+  tool names, live/disabled state and capability grants; `connections.state`
+  reports the seven channels (`chatgpt_core`, `chatgpt_desktop`, `dotmai`,
+  `gemini_gateway`, `oai_tunnel`, `tailscale`, `zrok2`) with a fixed state
+  vocabulary (`listening`, `running`, `stopped`, `refused`, `not_configured`)
+  and a bounded detail;
+  `settings.summary` reports the profile path, admission, lease, approved
+  roots and bounded runtime limits. Unknown surfaces/channels/states, duplicate
+  tools, control characters and out-of-range values are refused. None of these
+  replies carries a secret, token, internal address or credential.
 - `host`: `ControlHost` owns the authenticated host loop: it reads one
   bounded frame, checks the token via `Challenge`, parses `Method`, refuses
   invalid frames without dispatching, dispatches one `Request` to a
@@ -45,10 +64,13 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   local named pipe `\\.\pipe\comgu5-<24 hex>` derived from the canonical
   profile path, with `first_pipe_instance`, remote-client rejection and
   bounded read/write deadlines. Every exchange is bounded by a two-second I/O
-  deadline. The transport's `serve`/`serve_requests` helpers are thin
-  adapters over `host::ControlHost` kept for existing method-only callers;
-  the host loop, peer ownership check (`SO_PEERCRED` on Linux) and its
-  framing live in `host`.
+  deadline. `request_status_report`, `request_tools_state`,
+  `request_connections_state` and `request_settings_summary` read the bounded
+  replies for the CLI and dashboard; `request_activity_list` /
+  `request_activity_detail` keep the Activity codec. The transport's
+  `serve`/`serve_requests` helpers are thin adapters over `host::ControlHost`
+  kept for existing method-only callers; the host loop, peer ownership check
+  (`SO_PEERCRED` on Linux) and its framing live in `host`.
 
 A future local listener must supply a challenge from a verified private v5
 profile and current owner generation, never a value chosen by the requester.

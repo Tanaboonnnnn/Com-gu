@@ -7,11 +7,13 @@
 
 use std::path::PathBuf;
 
+use comgu_local_control::state::{ConnectionsStateData, SettingsSummaryData, ToolsStateData};
+
 use super::layout::{Target, hit_test, layout};
 use super::model::{
-    DetailState, Effect, JobDetail, JobList, JobsFocus, JobsPhase, JobsState, KeyCode, KeyPress,
-    ListLine, MenuItem, Message, MessageKind, MouseAction, MouseInput, Screen, StatusOutcome,
-    StatusState, Viewport,
+    ConnectionsState, DetailState, Effect, JobDetail, JobList, JobsFocus, JobsPhase, JobsState,
+    KeyCode, KeyPress, ListLine, MenuItem, Message, MessageKind, MouseAction, MouseInput,
+    RemoteState, Screen, SettingsState, StatusOutcome, StatusState, ToolsState, Viewport,
 };
 use super::text;
 
@@ -30,6 +32,13 @@ pub struct App {
     pub status: StatusState,
     pub status_refreshed_ms: Option<u64>,
     pub last_status_request_ms: Option<u64>,
+    pub core_version: Option<String>,
+    pub tools: ToolsState,
+    pub connections: ConnectionsState,
+    pub settings: SettingsState,
+    pub last_tools_request_ms: Option<u64>,
+    pub last_connections_request_ms: Option<u64>,
+    pub last_settings_request_ms: Option<u64>,
     pub jobs: JobsState,
     pub message: Option<Message>,
     pub editor: Option<String>,
@@ -54,6 +63,13 @@ impl App {
             status,
             status_refreshed_ms: None,
             last_status_request_ms: None,
+            core_version: None,
+            tools: RemoteState::Unknown,
+            connections: RemoteState::Unknown,
+            settings: RemoteState::Unknown,
+            last_tools_request_ms: None,
+            last_connections_request_ms: None,
+            last_settings_request_ms: None,
             jobs: JobsState::default(),
             message: None,
             editor: None,
@@ -134,10 +150,39 @@ impl App {
         self.screen = screen;
         self.info_scroll = 0;
         self.touch();
-        if matches!(screen, Screen::Profile | Screen::Channels) {
-            return self.request_status(now_ms);
+        self.refresh_info(now_ms)
+    }
+
+    fn refresh_info(&mut self, now_ms: u64) -> Vec<Effect> {
+        let Some(profile) = self.profile.clone() else {
+            if matches!(self.screen, Screen::Profile | Screen::Channels) {
+                self.status = StatusState::NoProfile;
+            }
+            return Vec::new();
+        };
+        match self.screen {
+            Screen::Tools => {
+                self.last_tools_request_ms = Some(now_ms);
+                vec![Effect::FetchTools(profile)]
+            }
+            Screen::Channels => {
+                self.last_status_request_ms = Some(now_ms);
+                self.last_connections_request_ms = Some(now_ms);
+                vec![
+                    Effect::FetchStatus(profile.clone()),
+                    Effect::FetchConnections(profile),
+                ]
+            }
+            Screen::Profile => {
+                self.last_status_request_ms = Some(now_ms);
+                self.last_settings_request_ms = Some(now_ms);
+                vec![
+                    Effect::FetchStatus(profile.clone()),
+                    Effect::FetchSettings(profile),
+                ]
+            }
+            _ => Vec::new(),
         }
-        Vec::new()
     }
 
     fn open_editor(&mut self) {
@@ -195,7 +240,7 @@ impl App {
             Screen::Jobs => self.handle_jobs_key(key.code, now_ms),
             Screen::Version => self.handle_version_key(key.code),
             Screen::Help | Screen::Tools | Screen::Channels | Screen::Profile => {
-                self.handle_info_key(key.code)
+                self.handle_info_key(key.code, now_ms)
             }
         }
     }
@@ -285,6 +330,22 @@ impl App {
                     self.jobs.last_list_request_ms = Some(now_ms);
                     effects.push(Effect::FetchJobs(profile));
                 }
+                Screen::Tools => {
+                    self.last_tools_request_ms = Some(now_ms);
+                    effects.push(Effect::FetchTools(profile));
+                }
+                Screen::Channels => {
+                    self.last_status_request_ms = Some(now_ms);
+                    self.last_connections_request_ms = Some(now_ms);
+                    effects.push(Effect::FetchStatus(profile.clone()));
+                    effects.push(Effect::FetchConnections(profile));
+                }
+                Screen::Profile => {
+                    self.last_status_request_ms = Some(now_ms);
+                    self.last_settings_request_ms = Some(now_ms);
+                    effects.push(Effect::FetchStatus(profile.clone()));
+                    effects.push(Effect::FetchSettings(profile));
+                }
                 _ => {}
             }
         }
@@ -299,6 +360,13 @@ impl App {
         };
         self.status_refreshed_ms = None;
         self.last_status_request_ms = None;
+        self.core_version = None;
+        self.tools = RemoteState::Unknown;
+        self.connections = RemoteState::Unknown;
+        self.settings = RemoteState::Unknown;
+        self.last_tools_request_ms = None;
+        self.last_connections_request_ms = None;
+        self.last_settings_request_ms = None;
         self.jobs.reset();
         self.message = None;
         self.touch();
@@ -478,9 +546,10 @@ impl App {
         }
     }
 
-    fn handle_info_key(&mut self, code: KeyCode) -> Vec<Effect> {
+    fn handle_info_key(&mut self, code: KeyCode, now_ms: u64) -> Vec<Effect> {
         match code {
             KeyCode::Esc => self.back_to_menu(),
+            KeyCode::Char('r') => return self.refresh_info(now_ms),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_info(-1, false),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_info(1, false),
             KeyCode::PageUp => self.scroll_info(-1, true),
@@ -797,6 +866,38 @@ impl App {
                 }
             }
         }
+        if let Some(profile) = self.profile.clone() {
+            match self.screen {
+                Screen::Tools => {
+                    let due = self
+                        .last_tools_request_ms
+                        .is_none_or(|last| now.saturating_sub(last) >= STATUS_REFRESH_MS);
+                    if due {
+                        self.last_tools_request_ms = Some(now);
+                        effects.push(Effect::FetchTools(profile));
+                    }
+                }
+                Screen::Channels => {
+                    let due = self
+                        .last_connections_request_ms
+                        .is_none_or(|last| now.saturating_sub(last) >= STATUS_REFRESH_MS);
+                    if due {
+                        self.last_connections_request_ms = Some(now);
+                        effects.push(Effect::FetchConnections(profile));
+                    }
+                }
+                Screen::Profile => {
+                    let due = self
+                        .last_settings_request_ms
+                        .is_none_or(|last| now.saturating_sub(last) >= STATUS_REFRESH_MS);
+                    if due {
+                        self.last_settings_request_ms = Some(now);
+                        effects.push(Effect::FetchSettings(profile));
+                    }
+                }
+                _ => {}
+            }
+        }
         effects
     }
 
@@ -873,6 +974,9 @@ impl App {
 
     pub fn on_status_result(&mut self, outcome: StatusOutcome, now_ms: u64) {
         self.now_ms = now_ms;
+        if !matches!(&outcome, StatusOutcome::Running) {
+            self.core_version = None;
+        }
         self.status = match outcome {
             StatusOutcome::Running => StatusState::Running,
             StatusOutcome::NotRunning(message) => StatusState::NotRunning(message),
@@ -887,6 +991,50 @@ impl App {
         {
             self.message = None;
         }
+        self.touch();
+    }
+
+    pub fn on_status_report(
+        &mut self,
+        outcome: StatusOutcome,
+        version: Option<String>,
+        now_ms: u64,
+    ) {
+        self.core_version = match &outcome {
+            StatusOutcome::Running => version,
+            _ => None,
+        };
+        self.on_status_result(outcome, now_ms);
+    }
+
+    pub fn on_tools_result(&mut self, result: Result<ToolsStateData, String>, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.tools = match result {
+            Ok(data) => RemoteState::Reported(data),
+            Err(message) => RemoteState::Error(message),
+        };
+        self.touch();
+    }
+
+    pub fn on_connections_result(
+        &mut self,
+        result: Result<ConnectionsStateData, String>,
+        now_ms: u64,
+    ) {
+        self.now_ms = now_ms;
+        self.connections = match result {
+            Ok(data) => RemoteState::Reported(data),
+            Err(message) => RemoteState::Error(message),
+        };
+        self.touch();
+    }
+
+    pub fn on_settings_result(&mut self, result: Result<SettingsSummaryData, String>, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.settings = match result {
+            Ok(data) => RemoteState::Reported(data),
+            Err(message) => RemoteState::Error(message),
+        };
         self.touch();
     }
 
@@ -1891,27 +2039,42 @@ mod tests {
     fn info_screens_open_from_the_menu_and_refresh_live_core_state() {
         let mut app = app_at(80, 24);
 
-        // Tools: static reference, no status fetch.
+        // Tools: requests tools.state on open and refreshes while open.
         app.menu_selected = MenuItem::Tools as usize;
-        assert!(key(&mut app, KeyCode::Enter, 0).is_empty());
+        assert_eq!(
+            key(&mut app, KeyCode::Enter, 0),
+            vec![Effect::FetchTools(PathBuf::from("/synthetic/comgu5"))]
+        );
         assert_eq!(app.screen, Screen::Tools);
         assert_eq!(app.info_scroll, 0);
+        assert_eq!(app.last_tools_request_ms, Some(0));
+        assert!(app.tick(500).is_empty());
+        assert_eq!(
+            app.tick(1_000),
+            vec![Effect::FetchTools(PathBuf::from("/synthetic/comgu5"))]
+        );
 
-        // Channels and Profile refresh Core status while open.
+        // Channels and Profile refresh Core status and their state while open.
         app.screen = Screen::Menu;
         app.menu_selected = MenuItem::Channels as usize;
         let effects = key(&mut app, KeyCode::Enter, 100);
         assert_eq!(app.screen, Screen::Channels);
         assert_eq!(
             effects,
-            vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu5"))]
+            vec![
+                Effect::FetchStatus(PathBuf::from("/synthetic/comgu5")),
+                Effect::FetchConnections(PathBuf::from("/synthetic/comgu5")),
+            ]
         );
         assert_eq!(app.last_status_request_ms, Some(100));
         app.on_status_result(StatusOutcome::Running, 110);
         assert!(app.tick(500).is_empty());
         assert_eq!(
             app.tick(1_100),
-            vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu5"))]
+            vec![
+                Effect::FetchStatus(PathBuf::from("/synthetic/comgu5")),
+                Effect::FetchConnections(PathBuf::from("/synthetic/comgu5")),
+            ]
         );
 
         app.screen = Screen::Menu;
@@ -1920,7 +2083,10 @@ mod tests {
         assert_eq!(app.screen, Screen::Profile);
         assert_eq!(
             effects,
-            vec![Effect::FetchStatus(PathBuf::from("/synthetic/comgu5"))]
+            vec![
+                Effect::FetchStatus(PathBuf::from("/synthetic/comgu5")),
+                Effect::FetchSettings(PathBuf::from("/synthetic/comgu5")),
+            ]
         );
 
         // Scrolling works with keys and the wheel, and clamps at the bounds.

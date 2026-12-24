@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use comgu_local_control::activity::{ActivityJobDetail, ActivityJobSummary};
+use comgu_local_control::state::{ConnectionsStateData, SettingsSummaryData, ToolsStateData};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Viewport {
@@ -101,7 +102,7 @@ impl MenuItem {
             Self::StartCore => "Start Core for the profile (same as comgu start)",
             Self::StopCore => "Ask the running Core to stop (same as comgu stop)",
             Self::Jobs => "Running and finished jobs with command and output",
-            Self::Tools => "MCP tool surface exposed by Core (not reported live yet)",
+            Self::Tools => "MCP tool surface exposed by Core",
             Self::Channels => "ChatGPT, Gemini, OAI tunnel, Tailscale, zrok2",
             Self::Profile => "Profile path, admission, plain CLI and wire",
             Self::Version => "Show the ComGu-CLI version",
@@ -303,6 +304,17 @@ pub enum ListLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteState<T> {
+    Unknown,
+    Reported(T),
+    Error(String),
+}
+
+pub type ToolsState = RemoteState<ToolsStateData>;
+pub type ConnectionsState = RemoteState<ConnectionsStateData>;
+pub type SettingsState = RemoteState<SettingsSummaryData>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Quit,
     FetchStatus(PathBuf),
@@ -310,6 +322,9 @@ pub enum Effect {
     StartCore(PathBuf),
     FetchJobs(PathBuf),
     FetchDetail(PathBuf, String),
+    FetchTools(PathBuf),
+    FetchConnections(PathBuf),
+    FetchSettings(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

@@ -5,11 +5,16 @@
 //! looks rows up by [`Surface`] instead of matching per call site.
 
 use comgu_core_mcp_admission::Surface;
-use comgu_mcp_discovery_cache::{DesktopPlacement, ExposureSnapshot};
+use comgu_mcp_discovery_cache::{
+    DesktopPlacement, EffectiveCapabilities, ExposureSnapshot, Prerequisite,
+};
 use serde_json::{Value, json};
 
 use crate::descriptors;
-use crate::tools::{CoreTool, DesktopTool, exposed_desktop_tools, exposed_tools};
+use crate::tools::{
+    CoreTool, DesktopTool, LiveContext, SurfaceStateProjection, SurfaceToolState,
+    assess_desktop_live, assess_live, exposed_desktop_tools, exposed_tools,
+};
 
 /// Shared prefix of every surface's protected-resource metadata route.
 pub(crate) const PROTECTED_RESOURCE_PREFIX: &str = "/.well-known/oauth-protected-resource";
@@ -139,6 +144,55 @@ impl SurfaceProfile {
 
     pub(crate) fn server_info(&self, version: &str) -> Value {
         json!({ "name": self.server_name, "version": version })
+    }
+
+    pub(crate) const fn surface_name(&self) -> &'static str {
+        match self.surface {
+            Surface::Core => "core",
+            Surface::Desktop => "desktop",
+            Surface::Gemini => "gemini",
+        }
+    }
+
+    /// Project the real exposure snapshot and live capabilities into the
+    /// per-surface tool state reported over local control.
+    pub(crate) fn project(
+        &self,
+        snapshot: ExposureSnapshot,
+        capabilities: EffectiveCapabilities,
+    ) -> SurfaceStateProjection {
+        let live = LiveContext { capabilities };
+        let core_tool = |tool: CoreTool| SurfaceToolState {
+            name: tool.name(),
+            live: assess_live(snapshot, tool, live) == Prerequisite::NeedsDispatchAuthorization,
+        };
+        let desktop_tool = |tool: DesktopTool| SurfaceToolState {
+            name: tool.name(),
+            live: assess_desktop_live(snapshot, tool, live)
+                == Prerequisite::NeedsDispatchAuthorization,
+        };
+        let tools = match self.tool_set {
+            ToolSet::Core => exposed_tools(snapshot).into_iter().map(core_tool).collect(),
+            ToolSet::Desktop => exposed_desktop_tools(snapshot)
+                .into_iter()
+                .map(desktop_tool)
+                .collect(),
+            ToolSet::CoreThenDesktop => {
+                let mut tools: Vec<SurfaceToolState> =
+                    exposed_tools(snapshot).into_iter().map(core_tool).collect();
+                tools.extend(
+                    exposed_desktop_tools(snapshot)
+                        .into_iter()
+                        .map(desktop_tool),
+                );
+                tools
+            }
+        };
+        SurfaceStateProjection {
+            surface: self.surface_name(),
+            server_name: self.server_name,
+            tools,
+        }
     }
 
     pub(crate) fn route_path(&self, token: &str) -> String {

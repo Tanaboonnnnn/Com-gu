@@ -406,14 +406,14 @@ impl Runner {
         match effect {
             Effect::Quit => Vec::new(),
             Effect::FetchStatus(profile) => {
-                let outcome = match crate::client::status_result(&profile) {
-                    Ok(_) => StatusOutcome::Running,
+                let (outcome, version) = match crate::client::status_report_result(&profile) {
+                    Ok(report) => (StatusOutcome::Running, report.version),
                     Err(error) if error == crate::client::ControlFailure::NoOwner => {
-                        StatusOutcome::NotRunning(error.message().to_owned())
+                        (StatusOutcome::NotRunning(error.message().to_owned()), None)
                     }
-                    Err(error) => StatusOutcome::Error(error.message().to_owned()),
+                    Err(error) => (StatusOutcome::Error(error.message().to_owned()), None),
                 };
-                app.on_status_result(outcome, now);
+                app.on_status_report(outcome, version, now);
                 Vec::new()
             }
             Effect::StopCore(profile) => {
@@ -456,6 +456,21 @@ impl Runner {
             Effect::FetchDetail(profile, id) => {
                 let result = crate::client::activity_detail_result(&profile, &id).map(Into::into);
                 app.on_detail_result(&id, result, now);
+                Vec::new()
+            }
+            Effect::FetchTools(profile) => {
+                let result = crate::client::tools_state_result(&profile);
+                app.on_tools_result(result, now);
+                Vec::new()
+            }
+            Effect::FetchConnections(profile) => {
+                let result = crate::client::connections_state_result(&profile);
+                app.on_connections_result(result, now);
+                Vec::new()
+            }
+            Effect::FetchSettings(profile) => {
+                let result = crate::client::settings_summary_result(&profile);
+                app.on_settings_result(result, now);
                 Vec::new()
             }
         }

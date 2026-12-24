@@ -1,8 +1,8 @@
 # ComGu v5 in-process Core runtime
 
 `comgu-core-runtime` composes the reviewed native pieces into one running Core
-for an already authorized, leased v5 profile. It adds no new wire methods and
-no new third-party dependencies beyond the workspace lockfile.
+for an already authorized, leased v5 profile. It adds no new third-party
+dependencies beyond the workspace lockfile.
 
 ## Composition
 
@@ -80,11 +80,13 @@ job runtime and finally releases the profile lease.
 is a cheap cloneable reader for the live state, and `RuntimeDispatch` holds
 one and exposes `RuntimeDispatch::connections()`.
 
-The `connections.state` local-control wire method has not landed on
-`rewrite/v5-native` yet, so the dispatch still refuses it; when that method
-lands it can read `RuntimeDispatch::connections()` directly. The accessor
-covers the four components this crate owns; the ChatGPT Core/Desktop and
-Dotmai channels remain outside it.
+The `connections.state` local-control wire method reads this handle directly:
+`gemini_gateway` maps `Running` to `listening`, `oai_tunnel`, `tailscale` and
+`zrok2` map `Running` to `running`, and `Stopped`, `Refused` and
+`NotConfigured` map to `stopped`, `refused` and `not_configured` with the
+fixed reason as the bounded detail. The accessor covers the four components
+this crate owns; the ChatGPT Core/Desktop and Dotmai channels remain outside
+it.
 
 ## Entry points
 
@@ -97,12 +99,29 @@ through `serve_control_unix` until an authenticated `shutdown`, then call
 ## Control dispatch
 
 `CoreRuntime::dispatch()` returns a `comgu_local_control::host::Dispatch` with
-the existing wire frames:
+the bounded read-only wire methods:
 
-- `status` → `HostReply::health(healthy)` (`lease held / storage not_opened`
-  when every component is running and shutdown has not begun, refusal
-  otherwise);
-- `shutdown` → the health receipt bytes and `stop()`;
+- `status` → the additive versioned health receipt
+  (`lease held / storage not_opened / version <SERVER_VERSION>`) when every
+  component is running and shutdown has not begun, refusal otherwise. Existing
+  exact-reply decoders keep working;
+- `shutdown` → the exact health receipt bytes and `stop()`;
+- `tools.state` → the real per-surface MCP exposure projection from the
+  running listener's `SurfaceProjectionHandle` (Core, Desktop, Gemini
+  `serverInfo.name`, exposed tool names, live/disabled state and the live
+  capability grants); `state unavailable` when the MCP listener is not
+  running;
+- `connections.state` → per-channel state for `chatgpt_core`,
+  `chatgpt_desktop`, `dotmai`, `gemini_gateway`, `oai_tunnel`, `tailscale` and
+  `zrok2`: `listening`/`stopped` for the MCP surfaces from the listener
+  health, `not_configured` for Dotmai, and the live `ConnectionsHandle`
+  snapshot for the gateway and tunnel components (`listening` for a running
+  gateway, `running`/`stopped`/`refused`/`not_configured` with the fixed
+  reason as detail); state only, with no secrets, tokens or internal
+  addresses;
+- `settings.summary` → bounded read-only summary of the real runtime config:
+  profile path, admission, lease, approved roots (alias and path), desktop
+  backend presence, job/exec/log limits;
 - `activity.list` / `activity.detail` → `comgu_activity::handle` over the
   profile job store;
 - every other method → strict refusal.
@@ -140,8 +159,10 @@ without re-pairing, rejection reasons and secret-free logs. Unix-only
 integration tests (`tests/loopback.rs`, `tests/shutdown.rs`,
 `tests/connections_runtime.rs`) start the full `CoreRuntime` on a leased
 profile, call `tools/list`, `read` and `exec_command` over the real MCP
-loopback, read `activity.list` / `activity.detail` over the authenticated
-control socket, verify the connection layer and bounded shutdown order, and
-verify lease release. Unit tests cover route-token parsing/creation, the
+loopback, read `activity.list` / `activity.detail`, `status` (with the Core
+version), `tools.state`, `connections.state` and `settings.summary` over the
+authenticated control socket, verify malformed/oversized frame refusal and
+secret-free replies, verify the connection layer and bounded shutdown order,
+and verify lease release. Unit tests cover route-token parsing/creation, the
 bounded log, health, the control wire frames, the proxy framing and the
 connection state labels on every platform.

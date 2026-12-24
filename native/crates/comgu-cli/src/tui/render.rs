@@ -513,6 +513,31 @@ fn render_status(app: &App, screen: &Layout, buf: &mut Buffer) {
                 Style::tone(Tone::Dim),
                 Some("(not opened yet)"),
             );
+            y += 1;
+            match app.core_version.as_deref() {
+                Some(version) => status_field(
+                    &mut line,
+                    buf,
+                    y,
+                    "●",
+                    Style::tone(Tone::Ok),
+                    "Version",
+                    version,
+                    Style::tone(Tone::White),
+                    None,
+                ),
+                None => status_field(
+                    &mut line,
+                    buf,
+                    y,
+                    "○",
+                    Style::tone(Tone::Dim),
+                    "Version",
+                    "not reported by Core yet",
+                    Style::tone(Tone::Warn),
+                    None,
+                ),
+            }
             y += 2;
             render_status_footer(app, &mut line, buf, y, max_y);
         }
@@ -739,9 +764,11 @@ fn render_version(screen: &Layout, buf: &mut Buffer) {
 pub fn info_lines(app: &App, width: usize) -> Vec<InfoLine> {
     match app.screen {
         Screen::Help => text::help_lines(width),
-        Screen::Tools => text::tools_lines(width),
-        Screen::Channels => text::channels_lines(width, &app.status),
-        Screen::Profile => text::profile_lines(width, app.profile.as_deref(), &app.status),
+        Screen::Tools => text::tools_lines(width, &app.tools),
+        Screen::Channels => text::channels_lines(width, &app.status, &app.connections),
+        Screen::Profile => {
+            text::profile_lines(width, app.profile.as_deref(), &app.status, &app.settings)
+        }
         _ => Vec::new(),
     }
 }
@@ -1323,8 +1350,35 @@ mod tests {
         assert!(joined.contains("● Core    running"));
         assert!(joined.contains("● Lease   held"));
         assert!(joined.contains("● Storage not_opened (not opened yet)"));
+        assert!(joined.contains("○ Version not reported by Core yet"));
         assert!(joined.contains("Updated 3s ago"));
         assert!(joined.contains("r refresh now"));
+    }
+
+    #[test]
+    fn status_render_shows_reported_core_version() {
+        let mut app = app_at(80, 24);
+        app.open_status();
+        app.on_status_report(
+            crate::tui::model::StatusOutcome::Running,
+            Some("5.0.0-dev.0".to_owned()),
+            0,
+        );
+        let joined = render(&app).to_text();
+        assert!(joined.contains("● Version 5.0.0-dev.0"));
+        assert!(!joined.contains("not reported by Core yet"));
+        app.on_status_report(crate::tui::model::StatusOutcome::Running, None, 10);
+        let joined = render(&app).to_text();
+        assert!(joined.contains("○ Version not reported by Core yet"));
+        app.on_status_report(
+            crate::tui::model::StatusOutcome::NotRunning(
+                "No ComGu Core owns this profile.".to_owned(),
+            ),
+            Some("5.0.0-dev.0".to_owned()),
+            20,
+        );
+        let joined = render(&app).to_text();
+        assert!(!joined.contains("5.0.0-dev.0"));
     }
 
     #[test]
@@ -1678,6 +1732,169 @@ mod tests {
 
         app.info_scroll = 10_000;
         let last = render(&app).to_text();
-        assert!(last.contains("adds no new wire methods"));
+        assert!(flat(&last).contains("tools.state · connections.state · settings.summary"));
+    }
+
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn sample_grants() -> comgu_local_control::state::CapabilityGrants {
+        comgu_local_control::state::CapabilityGrants {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            create: true,
+            edit: true,
+            move_file: true,
+            delete_file: true,
+            command: true,
+            screen: false,
+            control: false,
+            clipboard_read: false,
+            clipboard_write: false,
+        }
+    }
+
+    fn sample_tools() -> comgu_local_control::state::ToolsStateData {
+        comgu_local_control::state::ToolsStateData {
+            surfaces: vec![
+                comgu_local_control::state::SurfaceState {
+                    surface: "core".to_owned(),
+                    server_name: "chat-on-steroids-core".to_owned(),
+                    tools: vec![
+                        comgu_local_control::state::ToolState {
+                            name: "read".to_owned(),
+                            live: true,
+                        },
+                        comgu_local_control::state::ToolState {
+                            name: "find".to_owned(),
+                            live: false,
+                        },
+                    ],
+                    capabilities: sample_grants(),
+                },
+                comgu_local_control::state::SurfaceState {
+                    surface: "desktop".to_owned(),
+                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    tools: Vec::new(),
+                    capabilities: sample_grants(),
+                },
+                comgu_local_control::state::SurfaceState {
+                    surface: "gemini".to_owned(),
+                    server_name: "chat-on-steroids-gemini".to_owned(),
+                    tools: vec![comgu_local_control::state::ToolState {
+                        name: "read".to_owned(),
+                        live: true,
+                    }],
+                    capabilities: sample_grants(),
+                },
+            ],
+        }
+    }
+
+    fn sample_connections() -> comgu_local_control::state::ConnectionsStateData {
+        comgu_local_control::state::ConnectionsStateData {
+            channels: comgu_local_control::state::CHANNELS
+                .into_iter()
+                .map(|channel| comgu_local_control::state::ChannelState {
+                    channel: channel.to_owned(),
+                    state: if matches!(channel, "chatgpt_core" | "chatgpt_desktop") {
+                        "listening".to_owned()
+                    } else {
+                        "not_configured".to_owned()
+                    },
+                    detail: if channel == "dotmai" {
+                        "No distinct Dotmai transport is shipped in v5.".to_owned()
+                    } else {
+                        "synthetic channel state".to_owned()
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    fn sample_settings() -> comgu_local_control::state::SettingsSummaryData {
+        comgu_local_control::state::SettingsSummaryData {
+            profile: "/synthetic/comgu5".to_owned(),
+            admission: "admitted".to_owned(),
+            lease: "held".to_owned(),
+            approved_roots: vec![comgu_local_control::state::ApprovedRootSummary {
+                alias: "project".to_owned(),
+                path: "/synthetic/project".to_owned(),
+            }],
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 64,
+            exec_output_limit: 1024 * 1024,
+            log_limit_bytes: 64 * 1024,
+        }
+    }
+
+    #[test]
+    fn tools_render_shows_reported_surface_state_and_keeps_unreported_honest() {
+        let mut app = app_at(80, 24);
+        app.open_tools();
+        let unreported = render_all(&mut app);
+        assert!(unreported.contains("not reported by Core yet"));
+        app.on_tools_result(Ok(sample_tools()), 10);
+        let joined = render_all(&mut app);
+        assert!(joined.contains("Core · chat-on-steroids-core"));
+        assert!(joined.contains("Desktop · chat-on-steroids-desktop"));
+        assert!(joined.contains("Gemini combined · chat-on-steroids-gemini"));
+        assert!(joined.contains("read · live"));
+        assert!(joined.contains("find · disabled"));
+        assert!(joined.contains("No tools exposed yet"));
+        assert!(flat(&joined).contains(
+            "Grants: browse, search, read, metadata, create, edit, move_file, delete_file, command"
+        ));
+        assert!(
+            flat(&joined).contains("Not granted: screen, control, clipboard_read, clipboard_write")
+        );
+        assert!(!joined.contains("not reported by Core yet"));
+        app.on_tools_result(Err("No ComGu Core owns this profile.".to_owned()), 20);
+        let failed = render_all(&mut app);
+        assert!(failed.contains("not reported by Core yet"));
+        assert!(failed.contains("No ComGu Core owns this profile."));
+    }
+
+    #[test]
+    fn channels_render_shows_reported_channel_states() {
+        let mut app = app_at(80, 24);
+        app.open_channels();
+        app.on_status_report(
+            crate::tui::model::StatusOutcome::Running,
+            Some("5.0.0-dev.0".to_owned()),
+            0,
+        );
+        app.on_connections_result(Ok(sample_connections()), 10);
+        let joined = render_all(&mut app);
+        assert!(joined.contains("ChatGPT · Core surface"));
+        assert!(joined.contains("listening"));
+        assert!(joined.contains("not_configured"));
+        assert!(joined.contains("No distinct Dotmai transport is shipped in v5."));
+        assert!(!joined.contains("not reported by Core yet"));
+    }
+
+    #[test]
+    fn profile_render_shows_reported_settings_summary() {
+        let mut app = app_at(80, 24);
+        app.open_profile();
+        app.on_status_report(
+            crate::tui::model::StatusOutcome::Running,
+            Some("5.0.0-dev.0".to_owned()),
+            0,
+        );
+        app.on_settings_result(Ok(sample_settings()), 10);
+        let joined = render_all(&mut app);
+        assert!(joined.contains("Profile (Core): /synthetic/comgu5"));
+        assert!(joined.contains("Admission: admitted"));
+        assert!(joined.contains("Lease: held"));
+        assert!(joined.contains("project → /synthetic/project"));
+        assert!(joined.contains("Desktop backend: not wired"));
+        assert!(joined.contains("Jobs: max_concurrent 2"));
+        assert!(flat(&joined).contains("tools.state · connections.state · settings.summary"));
+        assert!(!joined.contains("not reported by Core yet"));
     }
 }

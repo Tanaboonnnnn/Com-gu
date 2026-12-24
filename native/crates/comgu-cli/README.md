@@ -18,11 +18,13 @@ and never discover, create or fall back to a default or legacy v4 location.
   v5-only profile, reads the private `control.token`, connects to the running
   Core's local control endpoint (Unix domain socket `control.sock`; Windows
   named pipe `\\.\pipe\comgu5-<hash>`), sends the authenticated `status` frame
-  and decodes the bounded reply. Plain (non-TTY) output is three lines:
+  and decodes the bounded reply (including the additive Core version when the
+  Core reports it). Plain (non-TTY) output is three lines:
   `ComGu Core: running`, `Lease: held`, `Storage: not_opened`. On a terminal it
   is the ComGu-CLI status card shown under Presentation. `--json` always
   prints `{"runtime":"running","lease":"held","storage":"not_opened"}` plus LF
-  with no styling.
+  with no styling; the plain and `--json` bytes are unchanged by the additive
+  version field.
 - `start --profile <path> [--no-color]`: the explicit ordinary-user owner
   start. It admits the profile, acquires the per-profile lease, requires the
   existing `native-state-v5` directory, ensures the private `control.token`,
@@ -129,38 +131,49 @@ and `--no-color` parsing.
 ## Interactive dashboard (`comgu` / `comgu tui`)
 
 The dashboard is the terminal front end of the same CLI: it adds no feature
-that is unreachable from the plain commands and it adds no local-control wire
-methods. It is built on `crossterm` (raw mode, alternate screen, mouse
-capture, bracketed paste, cursor hiding) and uses the same palette and colour
-depth decision as Presentation above.
+that is unreachable from the plain commands. It reads the bounded read-only
+local-control methods `status`, `activity.list`, `activity.detail`,
+`tools.state`, `connections.state` and `settings.summary` (plus `shutdown` for
+Stop Core) and never invents Core, connection or provider state. It is built
+on `crossterm` (raw mode, alternate screen, mouse capture, bracketed paste,
+cursor hiding) and uses the same palette and colour depth decision as
+Presentation above.
 
 Screens, all reachable from the main menu (keyboard or mouse):
 
 - **Core / Status**: live Core reading from `status` (auto-refreshed every
-  second), with Start Core and Stop Core actions. Start Core re-executes this
-  same binary as `comgu start --profile <path>` (the ordinary owner start path,
-  fail-closed exit 78 on Windows, whose stderr is shown in the message row);
-  Stop Core sends the same `shutdown` request as `comgu stop`. Quitting or
-  changing profile stops only the Core child started by this dashboard.
+  second), including the Core version when the Core reports it (otherwise
+  "not reported by Core yet"), with Start Core and Stop Core actions. Start
+  Core re-executes this same binary as `comgu start --profile <path>` (the
+  ordinary owner start path, fail-closed exit 78 on Windows, whose stderr is
+  shown in the message row); Stop Core sends the same `shutdown` request as
+  `comgu stop`. Quitting or changing profile stops only the Core child started
+  by this dashboard.
 - **Jobs**: running and history lists from `activity.list`, a detail pane fed
   by `activity.detail` for the selected job (list auto-refreshed every 2.5
   seconds; detail loaded on selection). Two-column layout on wide terminals,
   stacked list-over-detail otherwise.
-- **Tools**: the Core tool surface (`read`, `view_image`, `find`,
-  `apply_patch`, `exec_command`, `write_stdin`), Desktop (`observe`,
-  `computer`) and the combined Gemini surface, marked "not reported by Core
-  yet" for exposure and liveness because the local-control wire does not carry
-  them.
+- **Tools**: the live per-surface tool state reported by Core through
+  `tools.state` — Core, Desktop and Gemini combined `serverInfo.name`, exposed
+  tool names with live/disabled state, and capability grants — refreshed while
+  open. The documented surface stays as a static reference without hardcoded
+  counts. Only when the wire has not reported tool state yet does the live
+  section say "not reported by Core yet".
 - **Channels**: ChatGPT (Core and Desktop), Dotmai, Gemini combined gateway,
-  OpenAI tunnel (OAI), Tailscale and zrok2, each marked "not reported by Core
-  yet", plus the live Core reading where one exists.
+  OpenAI tunnel (OAI), Tailscale and zrok2, reported by Core through
+  `connections.state` (state only, no secrets or addresses), plus the live
+  Core reading. Only when the wire has not reported channel state yet does
+  each row say "not reported by Core yet".
 - **Profile**: current profile path, plain command equivalents (`version`,
   `status --profile <path>`, `start --profile <path>`, `stop --profile <path>`)
-  and flags, admission from the last status reading, and the wire methods the
-  CLI uses today (`status`, `shutdown`, `activity.list`, `activity.detail`).
-  `p` opens an editor to set, change or clear the profile path (Enter saves,
-  Esc cancels, Ctrl+U clears, paste supported); it is passed verbatim to the
-  existing profile admission, never resolved or invented by the dashboard.
+  and flags, admission from the last status reading, the bounded read-only
+  `settings.summary` from Core (profile path, admission, lease, approved roots,
+  desktop backend and runtime limits), and the wire methods the CLI uses today
+  (`status`, `shutdown`, `activity.list`, `activity.detail`, `tools.state`,
+  `connections.state`, `settings.summary`). `p` opens an editor to set, change
+  or clear the profile path (Enter saves, Esc cancels, Ctrl+U clears, paste
+  supported); it is passed verbatim to the existing profile admission, never
+  resolved or invented by the dashboard.
 - **Version**: the plain version line.
 - **Help**: the same usage/help content as the plain CLI plus dashboard keys.
 - **Quit**: exit the dashboard (terminal restored first).
@@ -181,7 +194,8 @@ Safety and terminal handling:
 - Every Core-reported string is sanitized before rendering (control characters
   stripped, width-aware truncation and wrapping), so wire data cannot inject
   terminal escapes or break the layout; no Core or connection state is
-  invented — unavailable capabilities read "not reported by Core yet".
+  invented — capabilities the wire still lacks read "not reported by Core
+  yet".
 - Raw mode, alternate screen, mouse capture, bracketed paste and cursor state
   are owned by an RAII guard that restores them on return and on drop; a panic
   hook also restores the terminal before forwarding to the previous hook.
@@ -228,7 +242,10 @@ non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
 - Every request is one bounded newline-delimited frame authenticated with the
   exact 64-hex token; every reply is bounded and decoded exactly. Unknown
   methods, wrong tokens, malformed replies, timeouts and missing owners fail
-  closed. The CLI never retries a request whose outcome is unknown.
+  closed. The CLI never retries a request whose outcome is unknown. The
+  `tools.state`, `connections.state` and `settings.summary` replies are
+  bounded to 16 KiB and carry no secrets, tokens, internal addresses or
+  credentials.
 
 ## Verification
 

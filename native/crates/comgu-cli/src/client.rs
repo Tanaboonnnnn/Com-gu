@@ -7,9 +7,14 @@
 use crate::style;
 use comgu_local_control::Method;
 use comgu_local_control::activity::{ActivityError, ActivityJobDetail, ActivityListData};
-use comgu_local_control::status_client::StatusReply;
+use comgu_local_control::state::{
+    ConnectionsStateData, SettingsSummaryData, StateError, ToolsStateData,
+};
+use comgu_local_control::status_client::{StatusReply, StatusReport};
 use comgu_local_control::token::read_token;
-use comgu_local_control::transport::{self, ActivityClientError, RequestError};
+use comgu_local_control::transport::{
+    self, ActivityClientError, RequestError, StateClientError, StatusReportError,
+};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -41,13 +46,19 @@ impl ControlFailure {
 /// Authenticated `status` request. `Ok` carries the only live reply the
 /// local-control wire defines (lease held, storage not opened).
 pub fn status_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
+    status_report_result(profile).map(|report| report.reply)
+}
+
+/// Authenticated `status` request including the additive Core version when
+/// the Core reports it.
+pub fn status_report_result(profile: &Path) -> Result<StatusReport, ControlFailure> {
     let admitted = crate::profile::admit(profile).map_err(|_| ControlFailure::ProfileRefused)?;
     let token = read_token(&admitted).map_err(|_| ControlFailure::TokenRefused)?;
-    match transport::request(&admitted, token.as_str(), Method::Status) {
-        Ok(reply @ StatusReply::LeaseHeldStorageNotOpened) => Ok(reply),
-        Ok(StatusReply::Refused) => Err(ControlFailure::Refused),
-        Err(RequestError::Connect) => Err(ControlFailure::NoOwner),
-        Err(RequestError::Exchange(_)) => Err(ControlFailure::Exchange),
+    match transport::request_status_report(&admitted, token.as_str()) {
+        Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(report),
+        Ok(_) => Err(ControlFailure::Refused),
+        Err(StatusReportError::Connect) => Err(ControlFailure::NoOwner),
+        Err(_) => Err(ControlFailure::Exchange),
     }
 }
 
@@ -82,6 +93,33 @@ pub fn activity_detail_result(profile: &Path, id: &str) -> Result<ActivityJobDet
         .map_err(activity_failure_message)
 }
 
+/// Bounded read-only `tools.state` request for the dashboard.
+pub fn tools_state_result(profile: &Path) -> Result<ToolsStateData, String> {
+    let admitted = crate::profile::admit(profile)
+        .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
+    let token =
+        read_token(&admitted).map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_tools_state(&admitted, token.as_str()).map_err(state_failure_message)
+}
+
+/// Bounded read-only `connections.state` request for the dashboard.
+pub fn connections_state_result(profile: &Path) -> Result<ConnectionsStateData, String> {
+    let admitted = crate::profile::admit(profile)
+        .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
+    let token =
+        read_token(&admitted).map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_connections_state(&admitted, token.as_str()).map_err(state_failure_message)
+}
+
+/// Bounded read-only `settings.summary` request for the dashboard.
+pub fn settings_summary_result(profile: &Path) -> Result<SettingsSummaryData, String> {
+    let admitted = crate::profile::admit(profile)
+        .map_err(|_| ControlFailure::ProfileRefused.message().to_owned())?;
+    let token =
+        read_token(&admitted).map_err(|_| ControlFailure::TokenRefused.message().to_owned())?;
+    transport::request_settings_summary(&admitted, token.as_str()).map_err(state_failure_message)
+}
+
 fn activity_failure_message(error: ActivityClientError) -> String {
     match error {
         ActivityClientError::Connect => ControlFailure::NoOwner.message().to_owned(),
@@ -93,6 +131,20 @@ fn activity_failure_message(error: ActivityClientError) -> String {
             ControlFailure::Refused.message().to_owned()
         }
         ActivityClientError::Refused(error) => error.message().to_owned(),
+    }
+}
+
+fn state_failure_message(error: StateClientError) -> String {
+    match error {
+        StateClientError::Connect => ControlFailure::NoOwner.message().to_owned(),
+        StateClientError::Exchange | StateClientError::Decode => {
+            ControlFailure::Exchange.message().to_owned()
+        }
+        StateClientError::Invalid => "ComGu state request refused.".to_owned(),
+        StateClientError::Refused(StateError::Denied) => {
+            ControlFailure::Refused.message().to_owned()
+        }
+        StateClientError::Refused(error) => error.message().to_owned(),
     }
 }
 
