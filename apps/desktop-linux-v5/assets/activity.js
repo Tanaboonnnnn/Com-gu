@@ -19,6 +19,15 @@
     interrupted: 'Interrupted',
   };
 
+  const coreStateLabels = {
+    running: 'Core running',
+    not_connected: 'Core not connected',
+    token_unavailable: 'Control token unavailable',
+    refused: 'Core refused the status request',
+    unavailable: 'Core status unavailable',
+    no_profile: 'No profile admitted',
+  };
+
   const elements = {
     connection: document.getElementById('connection'),
     refresh: document.getElementById('refresh'),
@@ -30,13 +39,34 @@
     detail: document.getElementById('detail'),
     detailTitle: document.getElementById('detail-title'),
     detailBody: document.getElementById('detail-body'),
+    navButtons: [...document.querySelectorAll('.nav-btn')],
+    panels: [...document.querySelectorAll('.panel')],
+    statusError: document.getElementById('status-error'),
+    statusCore: document.getElementById('status-core'),
+    statusMessage: document.getElementById('status-message'),
+    statusAdmission: document.getElementById('status-admission'),
+    statusLease: document.getElementById('status-lease'),
+    statusStorage: document.getElementById('status-storage'),
+    statusVersion: document.getElementById('status-version'),
+    statusCoreVersion: document.getElementById('status-core-version'),
+    startCore: document.getElementById('start-core'),
+    stopCore: document.getElementById('stop-core'),
+    statusActionResult: document.getElementById('status-action-result'),
+    statusStartNote: document.getElementById('status-start-note'),
+    connectionsCore: document.getElementById('connections-core'),
+    connectionsCoreMessage: document.getElementById('connections-core-message'),
+    profilePath: document.getElementById('profile-path'),
+    profileAdmission: document.getElementById('profile-admission'),
   };
 
+  let currentPage = 'activity';
   let selectedId = null;
   let selectedState = null;
   let refreshing = false;
   let hasLoaded = false;
   let detailRequest = 0;
+  let statusRequest = 0;
+  let stopping = false;
 
   function setConnection(kind, text) {
     elements.connection.dataset.state = kind;
@@ -51,6 +81,16 @@
     }
     elements.error.hidden = false;
     elements.error.textContent = message;
+  }
+
+  function showStatusError(message) {
+    if (!message) {
+      elements.statusError.hidden = true;
+      elements.statusError.textContent = '';
+      return;
+    }
+    elements.statusError.hidden = false;
+    elements.statusError.textContent = message;
   }
 
   function formatTime(ms) {
@@ -243,7 +283,7 @@
     }
   }
 
-  async function refresh() {
+  async function refreshActivity() {
     if (refreshing) return;
     refreshing = true;
     try {
@@ -273,17 +313,151 @@
     }
   }
 
-  elements.refresh.addEventListener('click', () => {
-    refresh();
-    if (selectedId) loadDetail(selectedId);
-  });
+  function setStatusBadge(element, state, text) {
+    if (!element) return;
+    element.dataset.state = state;
+    element.textContent = text;
+  }
+
+  function admissionText(data) {
+    if (!data.admitted) {
+      return 'No profile admitted. Launch with --profile <path>.';
+    }
+    switch (data.core) {
+      case 'running':
+        return 'Admitted: the Core answered the authenticated status request.';
+      case 'not_connected':
+        return 'Admitted: the profile passed v5-only admission, but no Core owner answered.';
+      case 'token_unavailable':
+        return 'Admitted: the profile passed v5-only admission; the control token is unavailable.';
+      case 'refused':
+        return 'Admitted: the profile passed v5-only admission; Core refused the status request.';
+      default:
+        return `Admitted: the profile passed v5-only admission; the last status request failed: ${data.message || 'Core status unavailable.'}`;
+    }
+  }
+
+  function renderStartNote(platform) {
+    if (!elements.statusStartNote) return;
+    elements.statusStartNote.textContent = platform === 'windows'
+      ? 'Start Core is not available from this desktop shell. On Windows the Core entry owns startup (path-based owner start is unsupported).'
+      : 'Start Core is not available from this desktop shell. Use comgu start --profile <path> or the Core entry to start Core.';
+  }
+
+  function renderStatus(data) {
+    const state = data.core;
+    const label = coreStateLabels[state] || 'Core status unavailable';
+    setStatusBadge(elements.statusCore, state, label);
+    elements.statusMessage.textContent = data.message || '';
+    elements.statusAdmission.textContent = data.admitted
+      ? 'Admitted (v5-only profile)'
+      : 'Not admitted — no profile supplied';
+    elements.statusLease.textContent = data.lease || 'not reported';
+    elements.statusStorage.textContent = data.storage || 'not reported';
+    elements.statusVersion.textContent = data.version || '—';
+    elements.statusCoreVersion.textContent = 'not reported by Core yet';
+    elements.startCore.disabled = true;
+    elements.stopCore.disabled = state !== 'running' || stopping;
+    renderStartNote(data.platform);
+    setStatusBadge(elements.connectionsCore, state, label);
+    elements.connectionsCoreMessage.textContent = data.message || '';
+    elements.profilePath.textContent = data.profile || 'not set — launch with --profile <path>';
+    elements.profileAdmission.textContent = admissionText(data);
+    if (state === 'running') {
+      setConnection('live', 'Live');
+    } else if (state === 'no_profile') {
+      setConnection('offline', 'No profile');
+    } else {
+      setConnection('offline', 'Core unavailable');
+    }
+    showStatusError('');
+  }
+
+  async function refreshStatus() {
+    const request = ++statusRequest;
+    try {
+      const data = await invoke('core_status');
+      if (request !== statusRequest) return;
+      renderStatus(data);
+    } catch (error) {
+      if (request !== statusRequest) return;
+      const message = typeof error === 'string' ? error : 'Core status unavailable.';
+      setStatusBadge(elements.statusCore, 'unavailable', 'Core status unavailable');
+      elements.statusMessage.textContent = message;
+      elements.statusAdmission.textContent = 'Unavailable';
+      elements.statusLease.textContent = '—';
+      elements.statusStorage.textContent = '—';
+      elements.statusVersion.textContent = '—';
+      elements.statusCoreVersion.textContent = 'not reported by Core yet';
+      elements.startCore.disabled = true;
+      elements.stopCore.disabled = true;
+      setStatusBadge(elements.connectionsCore, 'unavailable', 'Core status unavailable');
+      elements.connectionsCoreMessage.textContent = message;
+      elements.profilePath.textContent = 'unavailable';
+      elements.profileAdmission.textContent = `Last request failed: ${message}`;
+      setConnection('offline', 'Core unavailable');
+      showStatusError(message);
+    }
+  }
+
+  async function stopCore() {
+    if (stopping) return;
+    stopping = true;
+    elements.stopCore.disabled = true;
+    showStatusError('');
+    elements.statusActionResult.textContent = 'Requesting stop…';
+    try {
+      await invoke('core_stop');
+      elements.statusActionResult.textContent = 'Stop requested.';
+    } catch (error) {
+      const message = typeof error === 'string' ? error : 'Stop request failed.';
+      elements.statusActionResult.textContent = '';
+      showStatusError(message);
+    } finally {
+      stopping = false;
+      refreshStatus();
+    }
+  }
+
+  function refreshActive() {
+    if (currentPage === 'activity') {
+      refreshActivity();
+      if (selectedId) loadDetail(selectedId);
+    } else {
+      refreshStatus();
+    }
+  }
+
+  function showPage(page) {
+    currentPage = page;
+    for (const panel of elements.panels) {
+      panel.classList.toggle('is-active', panel.dataset.panel === page);
+    }
+    for (const button of elements.navButtons) {
+      const selected = button.dataset.page === page;
+      button.classList.toggle('is-sel', selected);
+      if (selected) {
+        button.setAttribute('aria-current', 'page');
+      } else {
+        button.removeAttribute('aria-current');
+      }
+    }
+    refreshActive();
+  }
+
+  for (const button of elements.navButtons) {
+    button.addEventListener('click', () => showPage(button.dataset.page));
+  }
+
+  elements.refresh.addEventListener('click', () => refreshActive());
+  elements.stopCore.addEventListener('click', () => stopCore());
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) refreshActive();
   });
 
-  refresh();
+  refreshActive();
   window.setInterval(() => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) refreshActive();
   }, 2000);
 })();

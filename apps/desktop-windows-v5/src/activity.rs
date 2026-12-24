@@ -1,20 +1,23 @@
-//! Read-only Activity client for the Windows desktop shell.
+//! Local control client for the Windows desktop shell.
 //!
 //! The webview never touches the local control pipe or the profile token.
 //! These Tauri commands read the admitted profile's private token, send one
-//! bounded `activity.list` / `activity.detail` request over the deterministic
-//! local named pipe, and decode the bounded reply. Every failure is closed.
+//! bounded `activity.list` / `activity.detail` / `status` / `shutdown`
+//! request over the deterministic local named pipe, and decode the bounded
+//! reply. Every failure is closed.
 
 use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
-pub(crate) mod wire;
+use crate::home_status_reply::{STATUS_REPLY_LIMIT, StatusReply, decode_status_reply};
+
 #[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]
 mod windows_client;
+#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
+pub(crate) mod wire;
 
 const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
@@ -67,39 +70,61 @@ fn detail_frame(token: &str, id: &str) -> Result<String, String> {
     ))
 }
 
-fn request(profile: &Path, frame: &[u8]) -> Result<Vec<u8>, String> {
+fn status_frame(token: &str) -> String {
+    format!("{{\"token\":\"{token}\",\"method\":\"status\"}}\n")
+}
+
+fn stop_frame(token: &str) -> String {
+    format!("{{\"token\":\"{token}\",\"method\":\"shutdown\"}}\n")
+}
+
+enum ExchangeError {
+    Io,
+    TooLarge,
+    Invalid,
+}
+
+fn open_pipe(profile: &Path) -> Result<File, String> {
     let name = windows_client::pipe_name(profile);
-    let mut pipe = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
         .open(&name)
-        .map_err(|_| "Core not connected.".to_owned())?;
-    pipe.write_all(frame)
-        .map_err(|_| "Core control exchange failed.".to_owned())?;
-    pipe.flush()
-        .map_err(|_| "Core control exchange failed.".to_owned())?;
+        .map_err(|_| "Core not connected.".to_owned())
+}
+
+fn exchange(pipe: &mut File, frame: &[u8], limit: usize) -> Result<Vec<u8>, ExchangeError> {
+    pipe.write_all(frame).map_err(|_| ExchangeError::Io)?;
+    pipe.flush().map_err(|_| ExchangeError::Io)?;
     let mut reply = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 4096];
     loop {
-        if reply.len() > wire::ACTIVITY_REPLY_LIMIT {
-            return Err("Activity reply was too large.".to_owned());
+        if reply.len() > limit {
+            return Err(ExchangeError::TooLarge);
         }
-        let read = pipe
-            .read(&mut chunk)
-            .map_err(|_| "Core control exchange failed.".to_owned())?;
+        let read = pipe.read(&mut chunk).map_err(|_| ExchangeError::Io)?;
         if read == 0 {
             break;
         }
         reply.extend_from_slice(&chunk[..read]);
         if let Some(position) = reply.iter().position(|byte| *byte == b'\n') {
             if position + 1 != reply.len() {
-                return Err("Activity reply was invalid.".to_owned());
+                return Err(ExchangeError::Invalid);
             }
             return Ok(reply);
         }
     }
     Ok(reply)
+}
+
+fn request(profile: &Path, frame: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pipe = open_pipe(profile)?;
+    exchange(&mut pipe, frame, wire::ACTIVITY_REPLY_LIMIT).map_err(|error| match error {
+        ExchangeError::Io => "Core control exchange failed.".to_owned(),
+        ExchangeError::TooLarge => "Activity reply was too large.".to_owned(),
+        ExchangeError::Invalid => "Activity reply was invalid.".to_owned(),
+    })
 }
 
 fn decode_error(error: wire::ActivityDecodeError) -> String {
@@ -121,18 +146,132 @@ fn decode_error(error: wire::ActivityDecodeError) -> String {
 }
 
 pub fn list(profile: &Path) -> Result<wire::ActivityListData, String> {
-    let token = windows_client::read_token(profile)
-        .map_err(|_| "Control token unavailable.".to_owned())?;
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
     let reply = request(profile, list_frame(&token).as_bytes())?;
     wire::decode_list_reply(&reply).map_err(decode_error)
 }
 
 pub fn detail(profile: &Path, id: &str) -> Result<wire::ActivityJobDetail, String> {
-    let token = windows_client::read_token(profile)
-        .map_err(|_| "Control token unavailable.".to_owned())?;
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
     let frame = detail_frame(&token, id)?;
     let reply = request(profile, frame.as_bytes())?;
     wire::decode_detail_reply(&reply).map_err(decode_error)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StatusFailure {
+    TokenUnavailable,
+    NotConnected,
+    Exchange,
+    Invalid,
+}
+
+impl StatusFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::TokenUnavailable => "Control token unavailable.",
+            Self::NotConnected => "Core not connected.",
+            Self::Exchange => "Core control exchange failed.",
+            Self::Invalid => "Core status reply was invalid.",
+        }
+    }
+
+    fn state(self) -> &'static str {
+        match self {
+            Self::TokenUnavailable => "token_unavailable",
+            Self::NotConnected => "not_connected",
+            Self::Exchange | Self::Invalid => "unavailable",
+        }
+    }
+}
+
+fn status_reply(profile: &Path, frame: &str) -> Result<StatusReply, StatusFailure> {
+    let mut pipe = open_pipe(profile).map_err(|_| StatusFailure::NotConnected)?;
+    let reply =
+        exchange(&mut pipe, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
+            ExchangeError::Io => StatusFailure::Exchange,
+            ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
+        })?;
+    decode_status_reply(&reply).map_err(|_| StatusFailure::Invalid)
+}
+
+fn status(profile: &Path) -> Result<StatusReply, StatusFailure> {
+    let token = windows_client::read_token(profile).map_err(|_| StatusFailure::TokenUnavailable)?;
+    status_reply(profile, &status_frame(&token))
+}
+
+fn stop(profile: &Path) -> Result<(), String> {
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
+    match status_reply(profile, &stop_frame(&token)) {
+        Ok(StatusReply::LeaseHeldStorageNotOpened) => Ok(()),
+        Ok(StatusReply::Refused) => Err("Core refused the stop request.".to_owned()),
+        Err(failure) => Err(failure.message().to_owned()),
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct CoreStatus {
+    pub profile: Option<String>,
+    pub admitted: bool,
+    pub core: &'static str,
+    pub lease: Option<&'static str>,
+    pub storage: Option<&'static str>,
+    pub message: String,
+    pub version: &'static str,
+    pub platform: &'static str,
+}
+
+fn core_status_for(profile: Option<&Path>) -> CoreStatus {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = std::env::consts::OS;
+    let Some(profile) = profile else {
+        return CoreStatus {
+            profile: None,
+            admitted: false,
+            core: "no_profile",
+            lease: None,
+            storage: None,
+            message: "No profile admitted. Launch with --profile <path>.".to_owned(),
+            version,
+            platform,
+        };
+    };
+    let profile_text = Some(profile.to_string_lossy().into_owned());
+    match status(profile) {
+        Ok(StatusReply::LeaseHeldStorageNotOpened) => CoreStatus {
+            profile: profile_text,
+            admitted: true,
+            core: "running",
+            lease: Some("held"),
+            storage: Some("not_opened"),
+            message: "Core running — lease held, storage not opened.".to_owned(),
+            version,
+            platform,
+        },
+        Ok(StatusReply::Refused) => CoreStatus {
+            profile: profile_text,
+            admitted: true,
+            core: "refused",
+            lease: None,
+            storage: None,
+            message: "Core refused the status request.".to_owned(),
+            version,
+            platform,
+        },
+        Err(failure) => CoreStatus {
+            profile: profile_text,
+            admitted: true,
+            core: failure.state(),
+            lease: None,
+            storage: None,
+            message: failure.message().to_owned(),
+            version,
+            platform,
+        },
+    }
 }
 
 #[tauri::command]
@@ -160,6 +299,25 @@ pub async fn activity_detail(
     tauri::async_runtime::spawn_blocking(move || detail(&profile, &id))
         .await
         .map_err(|_| "Activity request failed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn core_status(state: tauri::State<'_, ActivityState>) -> Result<CoreStatus, String> {
+    let profile = state.profile.clone();
+    tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
+        .await
+        .map_err(|_| "Core status request failed.".to_owned())
+}
+
+#[tauri::command]
+pub async fn core_stop(state: tauri::State<'_, ActivityState>) -> Result<(), String> {
+    let profile = state
+        .profile
+        .clone()
+        .ok_or_else(|| "No profile admitted.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || stop(&profile))
+        .await
+        .map_err(|_| "Core stop request failed.".to_owned())?
 }
 
 #[cfg(test)]
@@ -211,6 +369,14 @@ mod tests {
             detail_frame(token, "job-12").unwrap(),
             format!("{{\"token\":\"{token}\",\"method\":\"activity.detail\",\"id\":\"job-12\"}}\n")
         );
+        assert_eq!(
+            status_frame(token),
+            format!("{{\"token\":\"{token}\",\"method\":\"status\"}}\n")
+        );
+        assert_eq!(
+            stop_frame(token),
+            format!("{{\"token\":\"{token}\",\"method\":\"shutdown\"}}\n")
+        );
         assert!(detail_frame(token, "job 12").is_err());
         assert!(detail_frame(token, "").is_err());
     }
@@ -232,6 +398,43 @@ mod tests {
         assert_eq!(
             decode_error(wire::ActivityDecodeError::InvalidReply),
             "Activity reply was invalid."
+        );
+    }
+
+    #[test]
+    fn status_failure_messages_are_fixed() {
+        assert_eq!(
+            StatusFailure::TokenUnavailable.message(),
+            "Control token unavailable."
+        );
+        assert_eq!(StatusFailure::NotConnected.message(), "Core not connected.");
+        assert_eq!(
+            StatusFailure::Exchange.message(),
+            "Core control exchange failed."
+        );
+        assert_eq!(
+            StatusFailure::Invalid.message(),
+            "Core status reply was invalid."
+        );
+        assert_eq!(StatusFailure::NotConnected.state(), "not_connected");
+        assert_eq!(StatusFailure::TokenUnavailable.state(), "token_unavailable");
+        assert_eq!(StatusFailure::Exchange.state(), "unavailable");
+        assert_eq!(StatusFailure::Invalid.state(), "unavailable");
+    }
+
+    #[test]
+    fn core_status_without_a_profile_is_honest_and_fixed() {
+        let status = core_status_for(None);
+        assert_eq!(status.profile, None);
+        assert!(!status.admitted);
+        assert_eq!(status.core, "no_profile");
+        assert_eq!(status.lease, None);
+        assert_eq!(status.storage, None);
+        assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(status.platform, std::env::consts::OS);
+        assert_eq!(
+            status.message,
+            "No profile admitted. Launch with --profile <path>."
         );
     }
 }

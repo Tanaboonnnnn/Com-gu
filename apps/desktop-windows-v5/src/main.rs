@@ -38,7 +38,9 @@ fn main() -> std::process::ExitCode {
         .manage(activity::ActivityState::new(profile))
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
-            activity::activity_detail
+            activity::activity_detail,
+            activity::core_status,
+            activity::core_stop
         ])
         .setup(move |app| {
             let base = app

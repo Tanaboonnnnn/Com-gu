@@ -1,9 +1,5 @@
 /* Activity page: running jobs first, finished history below, detail on the right. */
 
-.app {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
 .activity-page {
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
   grid-template-rows: auto minmax(0, 0.9fr) minmax(0, 1.1fr);
@@ -262,6 +258,179 @@
   color: var(--faint);
 }
 
+/* Desktop shell pages: Status, Tools, Connections, Profile. */
+
+.info-page {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px 14px;
+  overflow-y: auto;
+  align-content: start;
+}
+
+.info-page .card {
+  grid-template-rows: auto auto;
+  overflow: visible;
+}
+
+.info-error {
+  grid-area: auto;
+}
+
+.info-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px;
+}
+
+.info-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.info-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--pill);
+  background: var(--sunk);
+  color: var(--soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.info-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--track);
+}
+
+.info-state[data-state="running"] {
+  background: var(--green-wash);
+  color: var(--green);
+}
+
+.info-state[data-state="running"]::before {
+  background: var(--green);
+}
+
+.info-state[data-state="not_connected"],
+.info-state[data-state="token_unavailable"],
+.info-state[data-state="refused"],
+.info-state[data-state="unavailable"] {
+  background: var(--red-wash);
+  color: var(--red);
+}
+
+.info-state[data-state="not_connected"]::before,
+.info-state[data-state="token_unavailable"]::before,
+.info-state[data-state="refused"]::before,
+.info-state[data-state="unavailable"]::before {
+  background: var(--red);
+}
+
+.info-state[data-state="unreported"],
+.info-state[data-state="checking"],
+.info-state[data-state="no_profile"] {
+  background: var(--sunk);
+  color: var(--soft);
+}
+
+.info-note {
+  font-size: 12px;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 14px;
+}
+
+.info-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.info-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.info-value {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.info-value[data-state="unreported"] {
+  color: var(--soft);
+}
+
+.info-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.info-actions .btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.code-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.code-list code {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--sunk);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.channel-row {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.channel-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.channel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.channel-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
 @media (max-width: 760px) {
   .activity-page {
     grid-template-columns: minmax(0, 1fr);
@@ -277,5 +446,9 @@
   .activity-running .scroll,
   .activity-history .scroll {
     max-height: 34vh;
+  }
+
+  .info-page {
+    padding: 10px 10px 12px;
   }
 }

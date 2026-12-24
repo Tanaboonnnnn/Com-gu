@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ComGu 5 — Activity</title>
+  <title>ComGu 5 — Desktop</title>
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./activity.css" />
 </head>
@@ -11,7 +11,7 @@
   <div class="app">
     <header>
       <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
-      <h1 class="title">ComGu <span>Version 5 · Activity</span></h1>
+      <h1 class="title">ComGu <span>Version 5 · Desktop</span></h1>
       <span class="state">
         <span id="connection" class="activity-status" data-state="connecting">Connecting…</span>
         <button id="refresh" class="btn btn-solid" type="button">Refresh</button>
@@ -39,7 +39,185 @@
           </div>
         </aside>
       </div>
+
+      <div class="panel info-page" data-panel="status">
+        <div id="status-error" class="activity-error info-error" role="alert" hidden></div>
+        <section class="card" aria-labelledby="status-core-title">
+          <h2 id="status-core-title">Core state</h2>
+          <div class="info-body">
+            <p class="info-line"><span id="status-core" class="info-state" data-state="checking">Checking…</span></p>
+            <p id="status-message" class="info-note">Reading the local control status…</p>
+            <div class="info-grid">
+              <div class="info-field">
+                <span class="info-label">Profile admission</span>
+                <span id="status-admission" class="info-value">—</span>
+              </div>
+              <div class="info-field">
+                <span class="info-label">Lease</span>
+                <span id="status-lease" class="info-value">—</span>
+              </div>
+              <div class="info-field">
+                <span class="info-label">Storage</span>
+                <span id="status-storage" class="info-value">—</span>
+              </div>
+              <div class="info-field">
+                <span class="info-label">Desktop version</span>
+                <span id="status-version" class="info-value">—</span>
+              </div>
+              <div class="info-field">
+                <span class="info-label">Core version</span>
+                <span id="status-core-version" class="info-value" data-state="unreported">not reported by Core yet</span>
+              </div>
+            </div>
+            <div class="info-actions">
+              <button id="start-core" class="btn btn-solid" type="button" disabled>Start Core</button>
+              <button id="stop-core" class="btn btn-solid" type="button" disabled>Stop Core</button>
+            </div>
+            <div id="status-action-result" class="info-note" aria-live="polite"></div>
+            <p class="info-note"><span id="status-start-note">Start Core is not available from this desktop shell.</span> Stop Core sends the authenticated <code>shutdown</code> request.</p>
+          </div>
+        </section>
+      </div>
+
+      <div class="panel info-page" data-panel="tools">
+        <section class="card" aria-labelledby="tools-live-title">
+          <h2 id="tools-live-title">Live tool surface</h2>
+          <div class="info-body">
+            <p class="info-line"><span class="info-state" data-state="unreported">not reported by Core yet</span></p>
+            <p class="info-note">Local control currently reports Core status (lease held, storage not_opened) and job activity only. It does not report MCP tool exposure, capability grants or liveness; nothing on this screen is a live reading.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="tools-core-title">
+          <h2 id="tools-core-title">Core surface · 6 capability tools</h2>
+          <div class="info-body">
+            <div class="info-grid">
+              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+            </div>
+            <div class="code-list">
+              <code>read</code>
+              <code>view_image</code>
+              <code>find</code>
+              <code>apply_patch</code>
+              <code>exec_command</code>
+              <code>write_stdin</code>
+            </div>
+            <p class="info-note">find is the search fallback frozen when command execution is unavailable at first discovery; discovery exposure is monotonic for the lifetime of one listener.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="tools-desktop-title">
+          <h2 id="tools-desktop-title">Desktop surface · observe, computer (when present)</h2>
+          <div class="info-body">
+            <div class="info-grid">
+              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+            </div>
+            <div class="code-list">
+              <code>observe</code>
+              <code>computer</code>
+            </div>
+            <p class="info-note">ChatGPT keeps the Desktop path separate; the listener's Desktop path lists no tools until a Desktop driver is wired.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="tools-gemini-title">
+          <h2 id="tools-gemini-title">Gemini · combined surface</h2>
+          <div class="info-body">
+            <div class="info-grid">
+              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
+            </div>
+            <p class="info-note">Core capability tools + observe + computer on one tokenized server. serverInfo.name chat-on-steroids-gemini. The combined surface follows each tool's Core or Desktop placement and never widens the separate ChatGPT surfaces.</p>
+          </div>
+        </section>
+      </div>
+
+      <div class="panel info-page" data-panel="connections">
+        <section class="card" aria-labelledby="connections-core-title">
+          <h2 id="connections-core-title">Core (live from local control)</h2>
+          <div class="info-body">
+            <p class="info-line"><span id="connections-core" class="info-state" data-state="checking">Checking…</span></p>
+            <p id="connections-core-message" class="info-note">Reading the local control status…</p>
+            <p class="info-note">The current local-control wire reports Core status (lease and storage) and job activity only; it does not report channel state. Nothing below is inferred or invented.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="connections-channels-title">
+          <h2 id="connections-channels-title">Channels</h2>
+          <div class="info-body">
+            <div class="channel-row">
+              <div class="channel-head"><strong>ChatGPT · Core surface</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Separate Core MCP surface (chat-on-steroids-core).</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>ChatGPT · Desktop surface</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Separate Desktop MCP surface (chat-on-steroids-desktop).</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>Dotmai · client compatibility</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Separate client compatibility row; no distinct shipped transport verified.</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>Gemini · combined gateway</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Combined Core + Desktop MCP surface (chat-on-steroids-gemini).</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>OpenAI tunnel (OAI)</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">OpenAI tunnel provider routing for the existing Core/Desktop URLs.</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>Tailscale</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Gemini setup and private or approved published routing.</p>
+            </div>
+            <div class="channel-row">
+              <div class="channel-head"><strong>zrok2</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p class="info-note">Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="panel info-page" data-panel="profile">
+        <section class="card" aria-labelledby="profile-title">
+          <h2 id="profile-title">Profile</h2>
+          <div class="info-body">
+            <div class="info-grid">
+              <div class="info-field"><span class="info-label">Path</span><span id="profile-path" class="info-value">—</span></div>
+              <div class="info-field"><span class="info-label">Admission (last status reading)</span><span id="profile-admission" class="info-value">Not checked yet.</span></div>
+              <div class="info-field"><span class="info-label">Settings</span><span id="profile-settings" class="info-value" data-state="unreported">not reported by Core yet</span></div>
+            </div>
+            <p class="info-note">Local control has no settings endpoint; this desktop shell neither reads nor changes v5 settings.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="profile-cli-title">
+          <h2 id="profile-cli-title">Plain CLI (static reference)</h2>
+          <div class="info-body">
+            <p class="info-note">The ComGu-CLI is a separate binary; this desktop shell does not bundle or launch it.</p>
+            <div class="info-field">
+              <span class="info-label">Commands</span>
+              <div class="code-list"><code>version</code><code>status --profile &lt;path&gt;</code><code>start --profile &lt;path&gt;</code><code>stop --profile &lt;path&gt;</code></div>
+            </div>
+            <div class="info-field">
+              <span class="info-label">Flags</span>
+              <div class="code-list"><code>--profile &lt;path&gt;</code><code>--json</code><code>--no-color</code><code>--no-tui</code></div>
+            </div>
+            <p class="info-note">--json prints the machine-readable status line and never opens the dashboard; non-TTY bytes and exit codes are unchanged.</p>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="profile-wire-title">
+          <h2 id="profile-wire-title">Local control wire (current)</h2>
+          <div class="info-body">
+            <div class="code-list"><code>status</code><code>shutdown</code><code>activity.list</code><code>activity.detail</code></div>
+            <p class="info-note">Authenticated single-frame requests over the profile's private local endpoint (Unix control.sock; Windows named pipe). This desktop shell adds no new wire methods.</p>
+          </div>
+        </section>
+      </div>
     </main>
+    <nav>
+      <button class="nav-btn is-sel" type="button" data-page="activity" aria-current="page">Activity</button>
+      <button class="nav-btn" type="button" data-page="status">Status</button>
+      <button class="nav-btn" type="button" data-page="tools">Tools</button>
+      <button class="nav-btn" type="button" data-page="connections">Connections</button>
+      <button class="nav-btn" type="button" data-page="profile">Profile</button>
+    </nav>
   </div>
   <script src="./activity.js" defer></script>
 </body>

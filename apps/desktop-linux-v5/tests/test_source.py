@@ -16,6 +16,8 @@ class ActivityPage(HTMLParser):
         super().__init__()
         self.resources = []
         self.scripts = []
+        self.pages = []
+        self.panels = []
         self.in_script = False
         self.inline_script_text = ""
 
@@ -27,14 +29,20 @@ class ActivityPage(HTMLParser):
             "header": set(), "span": {"class", "id", "data-state", "aria-hidden"},
             "img": {"src", "alt"}, "h1": {"class"}, "h2": {"id"},
             "main": set(), "section": {"class", "aria-labelledby"},
-            "aside": {"id", "class", "aria-labelledby"}, "p": {"class"},
-            "button": {"id", "class", "type"}, "script": {"src", "defer"},
+            "aside": {"id", "class", "aria-labelledby"}, "p": {"class", "id"},
+            "button": {"id", "class", "type", "data-page", "aria-current", "disabled"},
+            "script": {"src", "defer"}, "nav": set(), "code": {"class"},
+            "strong": set(),
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
             raise ValueError("unexpected element or attribute")
         attr = dict(attrs)
         if len(attr) != len(attrs):
             raise ValueError("duplicate attribute")
+        if tag == "button" and "data-page" in attr:
+            self.pages.append(attr["data-page"])
+        if tag == "div" and "data-panel" in attr:
+            self.panels.append(attr["data-panel"])
         if tag == "link":
             if attr.get("rel") != "stylesheet" or attr.get("href") not in (
                 "./styles.css", "./activity.css",
@@ -66,7 +74,7 @@ class ActivityPage(HTMLParser):
 
 class SourceChecks(unittest.TestCase):
     def test_main_admits_v5_location_before_tauri_and_passes_data_directory(self):
-        rust = (APP / "src/main.rs").read_text()
+        rust = (APP / "src/main.rs").read_text(encoding="utf-8")
         self.assertLess(rust.index("admit_from_env()"), rust.index("tauri::Builder::default()"))
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
@@ -81,6 +89,8 @@ class SourceChecks(unittest.TestCase):
         self.assertIn(".invoke_handler(tauri::generate_handler![", rust)
         self.assertIn("activity::activity_list", rust)
         self.assertIn("activity::activity_detail", rust)
+        self.assertIn("activity::core_status", rust)
+        self.assertIn("activity::core_stop", rust)
         for item in (".devtools(false)", "NewWindowResponse::Deny",
                      "PermissionResponse::Deny", ".on_download(|_, _| false)",
                      ".on_navigation(", ".run(tauri::generate_context!())"):
@@ -91,7 +101,7 @@ class SourceChecks(unittest.TestCase):
             self.assertNotIn(item, rust)
 
     def test_status_client_is_bounded_same_owner_and_uses_only_the_fixed_decoder(self):
-        rust = (APP / "src/status.rs").read_text()
+        rust = (APP / "src/status.rs").read_text(encoding="utf-8")
         for item in ("COMGU_V5_STATUS_SOCKET", "COMGU_V5_STATUS_TOKEN",
                      "socket_peer_uid(&stream)", "effective_uid()", "decode_status_reply",
                      "STATUS_REPLY_LIMIT", "set_read_timeout", "set_write_timeout",
@@ -102,7 +112,7 @@ class SourceChecks(unittest.TestCase):
             self.assertNotIn(item, rust)
 
     def test_activity_client_is_bounded_same_owner_and_read_only(self):
-        rust = (APP / "src/activity.rs").read_text()
+        rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (
             '#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]',
             "comgu_linux_location::admit_profile", "effective_uid()", "socket_peer_uid(&stream)",
@@ -110,6 +120,9 @@ class SourceChecks(unittest.TestCase):
             "OFlags::NOFOLLOW", "decode_list_reply", "decode_detail_reply",
             "ACTIVITY_REPLY_LIMIT", "spawn_blocking", "activity_list", "activity_detail",
             "parse_profile_arg", "valid_job_id", "set_read_timeout", "set_write_timeout",
+            "status_frame", "stop_frame", "decode_status_reply", "STATUS_REPLY_LIMIT",
+            "StatusReply", "StatusFailure", "core_status", "core_stop", "CoreStatus",
+            "shutdown",
         ):
             self.assertIn(item, rust)
         for item in ("TcpStream", "TcpListener", "UdpSocket", "std::net", "Command::new",
@@ -154,12 +167,12 @@ class SourceChecks(unittest.TestCase):
             hashlib.sha256(icon.read_bytes()).hexdigest(),
             "f328fce9c5ecaba573a92fd841301ffebaf061656e63c487db7b24c79ed7d6f3",
         )
-        build = (APP / "build.rs").read_text()
+        build = (APP / "build.rs").read_text(encoding="utf-8")
         self.assertIn('var_os("TAURI_CONFIG").is_none()', build)
         self.assertIn('"x86_64-unknown-linux-gnu"', build)
 
     def test_packaged_page_has_running_history_and_detail_with_local_assets(self):
-        html = (APP / "assets/index.html").read_text()
+        html = (APP / "assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
         self.assertCountEqual(
@@ -167,8 +180,20 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
+        self.assertEqual(page.pages, ["activity", "status", "tools", "connections", "profile"])
+        self.assertEqual(page.panels, ["activity", "status", "tools", "connections", "profile"])
         for item in ("Running", "History", "Job detail", "running-list", "history-list",
-                     "detail-body", "activity-error", "Select a job"):
+                     "detail-body", "activity-error", "Select a job",
+                     "Status", "Tools", "Connections", "Profile", "Core state",
+                     "Start Core", "Stop Core", "not reported by Core yet",
+                     "read", "view_image", "find", "apply_patch", "exec_command",
+                     "write_stdin", "observe", "computer", "chat-on-steroids-gemini",
+                     "ChatGPT · Core surface", "ChatGPT · Desktop surface", "Dotmai",
+                     "Gemini · combined gateway", "OpenAI tunnel (OAI)", "Tailscale",
+                     "zrok2", "status --profile", "shutdown", "activity.list",
+                     "activity.detail", "profile-path", "status-core",
+                     "connections-core", "status-admission", "profile-admission",
+                     "status-start-note", "status-action-result"):
             self.assertIn(item, html)
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
@@ -184,31 +209,40 @@ class SourceChecks(unittest.TestCase):
             hashlib.sha256(logo.read_bytes()).hexdigest(),
             "f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5",
         )
-        self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css.read_text()))
+        self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css.read_text(encoding="utf-8")))
         for bad in ("<script></script>", '<a href="https://example.invalid">x</a>',
                     '<img src="./other" alt="" />', '<div onclick="f()"></div>'):
             with self.assertRaises(ValueError):
                 ActivityPage().feed(bad)
 
     def test_activity_assets_are_vanilla_local_and_escape_job_text(self):
-        js = (APP / "assets/activity.js").read_text()
+        js = (APP / "assets/activity.js").read_text(encoding="utf-8")
         for item in ("window.__TAURI_INTERNALS__", "invoke('activity_list')",
                      "invoke('activity_detail', { id })", "textContent", "createElement",
-                     "replaceChildren", "stateLabels", "command", "output"):
+                     "replaceChildren", "stateLabels", "command", "output",
+                     "invoke('core_status')", "invoke('core_stop')", "coreStateLabels",
+                     "not reported by Core yet", "showPage", "dataset.page",
+                     "dataset.panel", "classList.toggle", "aria-current",
+                     "status-core", "connections-core", "profile-path",
+                     "status-start-note", "status-action-result", "stopCore",
+                     "refreshStatus", "renderStatus", "admissionText",
+                     "refreshActivity", "refreshActive"):
             self.assertIn(item, js)
         for item in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
                      "fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "document.write",
                      "http://", "https://", "localStorage", "sessionStorage", "onclick="):
             self.assertNotIn(item, js)
-        css = (APP / "assets/activity.css").read_text()
-        for item in (".activity-page", ".job-row", ".detail-pre", ".state-running"):
+        css = (APP / "assets/activity.css").read_text(encoding="utf-8")
+        for item in (".activity-page", ".job-row", ".detail-pre", ".state-running",
+                     ".info-page", ".info-state", ".info-grid", ".info-field",
+                     ".info-note", ".info-actions", ".code-list", ".channel-row"):
             self.assertIn(item, css)
         self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css))
         self.assertNotIn("http://", css)
         self.assertNotIn("https://", css)
 
     def test_cargo_target_and_lock_pin_the_reviewed_tauri_versions(self):
-        manifest = tomllib.loads((APP / "Cargo.toml").read_text())
+        manifest = tomllib.loads((APP / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertEqual(manifest["package"]["name"], "comgu-v5-desktop")
         self.assertEqual(manifest["bin"], [{"name": "comgu5-desktop", "path": "src/main.rs"}])
         self.assertEqual(manifest["dependencies"]["tauri"]["version"], "=2.13.1")
@@ -220,7 +254,7 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(manifest["dependencies"]["rustix"]["version"], "=1.1.6")
         self.assertEqual(manifest["dependencies"]["serde"]["version"], "=1.0.230")
         self.assertEqual(manifest["dependencies"]["serde_json"], "=1.0.157")
-        lock = tomllib.loads((APP / "Cargo.lock").read_text())
+        lock = tomllib.loads((APP / "Cargo.lock").read_text(encoding="utf-8"))
         own = {p["name"]: p for p in lock["package"] if "source" not in p}
         self.assertEqual(set(own), {"comgu-v5-desktop", "comgu-linux-location"})
         self.assertEqual(
@@ -241,9 +275,9 @@ class SourceChecks(unittest.TestCase):
         origin = CHECKOUT / "apps/desktop-linux-home/src/origin.rs"
         reply = CHECKOUT / "native/crates/comgu-local-control/src/status_client/reply.rs"
         wire = CHECKOUT / "native/crates/comgu-local-control/src/activity.rs"
-        self.assertIn("pub(super) fn is_packaged_document", origin.read_text())
-        self.assertIn("pub fn decode_status_reply", reply.read_text())
-        wire_text = wire.read_text()
+        self.assertIn("pub(super) fn is_packaged_document", origin.read_text(encoding="utf-8"))
+        self.assertIn("pub fn decode_status_reply", reply.read_text(encoding="utf-8"))
+        wire_text = wire.read_text(encoding="utf-8")
         for item in ("pub fn decode_list_reply", "pub fn decode_detail_reply",
                      "pub const ACTIVITY_REPLY_LIMIT", "pub fn valid_job_id"):
             self.assertIn(item, wire_text)
