@@ -683,8 +683,16 @@ mod unix {
             let mut stream =
                 std::os::unix::net::UnixStream::connect(scratch.profile.join("control.sock"))
                     .unwrap();
-            stream.write_all(&frame).unwrap();
-            stream.flush().unwrap();
+            if frame.len() > comgu_local_control::FRAME_LIMIT {
+                // The server refuses and closes after reading FRAME_LIMIT + 1
+                // bytes; on macOS the smaller socket send buffer can surface
+                // that close as EPIPE while the client is still writing.
+                let _ = stream.write_all(&frame);
+                let _ = stream.flush();
+            } else {
+                stream.write_all(&frame).unwrap();
+                stream.flush().unwrap();
+            }
             let mut reply = Vec::new();
             let mut chunk = [0_u8; 128];
             loop {
