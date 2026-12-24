@@ -256,13 +256,13 @@ dependencies = [
 name = "comgu-cli"
 version = "5.0.0-dev.0"
 dependencies = [
- "comgu-activity",
+ "comgu-core-runtime",
  "comgu-jobs",
  "comgu-linux-location",
  "comgu-local-control",
  "comgu-profile",
- "comgu-runtime-owner",
  "crossterm",
+ "serde_json",
 ]
 
 [[package]]
@@ -294,6 +294,23 @@ dependencies = [
 [[package]]
 name = "comgu-core-mcp-envelope"
 version = "0.1.0"
+
+[[package]]
+name = "comgu-core-runtime"
+version = "5.0.0-dev.0"
+dependencies = [
+ "comgu-activity",
+ "comgu-core-backend",
+ "comgu-exec",
+ "comgu-files",
+ "comgu-jobs",
+ "comgu-local-control",
+ "comgu-mcp-server",
+ "comgu-profile",
+ "getrandom",
+ "rustix",
+ "serde_json",
+]
 
 [[package]]
 name = "comgu-cua-adapter"

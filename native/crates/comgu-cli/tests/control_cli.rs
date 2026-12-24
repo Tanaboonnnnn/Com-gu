@@ -352,15 +352,25 @@ mod unix {
         wait_ready(&scratch, &mut owner);
         let token = read_token(&scratch.profile).unwrap();
         let list = request_activity_list(&scratch.profile, token.as_str()).unwrap();
-        assert_eq!(list.running.len(), 1);
-        assert_eq!(list.running[0].id, "job-2");
-        assert_eq!(list.running[0].state, "running");
-        assert_eq!(list.history.len(), 1);
-        assert_eq!(list.history[0].id, "job-1");
-        assert_eq!(list.history[0].outcome_code.as_deref(), Some("succeeded"));
+        assert!(list.running.is_empty());
+        assert_eq!(list.history.len(), 2);
+        assert_eq!(list.history[0].id, "job-2");
+        assert_eq!(list.history[0].state, "interrupted");
+        assert_eq!(list.history[0].outcome_code.as_deref(), Some("interrupted"));
+        assert_eq!(list.history[1].id, "job-1");
+        assert_eq!(list.history[1].outcome_code.as_deref(), Some("succeeded"));
         let detail = request_activity_detail(&scratch.profile, token.as_str(), "job-1").unwrap();
         assert_eq!(detail.command, "echo hello");
         assert_eq!(detail.output, "hello");
+        let recovered = request_activity_detail(&scratch.profile, token.as_str(), "job-2").unwrap();
+        assert_eq!(recovered.state, "interrupted");
+        assert!(
+            recovered
+                .output
+                .contains("previous attempt outcome unknown"),
+            "{}",
+            recovered.output
+        );
         assert_eq!(
             request_activity_detail(&scratch.profile, token.as_str(), "job-999"),
             Err(ActivityClientError::Refused(ActivityError::NotFound))
@@ -377,6 +387,89 @@ mod unix {
             wait_exit(&mut owner, Duration::from_secs(5)).code(),
             Some(0)
         );
+    }
+
+    fn mcp_tools_list(port: u16, path: &str) -> serde_json::Value {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":\"list\",\"method\":\"tools/list\",\"params\":{}}";
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect mcp");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        let (_, body) = text.split_once("\r\n\r\n").expect("response head");
+        let data: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+            .collect();
+        assert_eq!(data.len(), 1, "one data frame: {text:?}");
+        serde_json::from_str(data[0]).expect("sse json")
+    }
+
+    #[test]
+    fn owner_runs_real_core_mcp_loopback_and_persists_state() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+        let routes_path = scratch.profile.join("mcp-routes.json");
+        let routes_meta = fs::symlink_metadata(&routes_path).unwrap();
+        assert_eq!(routes_meta.permissions().mode() & 0o7777, 0o600);
+        let routes: serde_json::Value =
+            serde_json::from_slice(&fs::read(&routes_path).unwrap()).unwrap();
+        let core_token = routes["core"].as_str().unwrap().to_owned();
+        assert_eq!(core_token.len(), 43);
+        let log = fs::read_to_string(scratch.profile.join("core.log")).unwrap();
+        let port: u16 = log
+            .lines()
+            .find_map(|line| line.split_once("mcp_port="))
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .expect("mcp_port in core.log");
+        let rpc = mcp_tools_list(port, &format!("/mcp/core/{core_token}"));
+        let names: Vec<&str> = rpc["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "read",
+                "view_image",
+                "apply_patch",
+                "exec_command",
+                "write_stdin"
+            ]
+        );
+        let control_token = fs::read_to_string(scratch.profile.join("control.token")).unwrap();
+        for secret in [
+            control_token.trim(),
+            core_token.as_str(),
+            routes["desktop"].as_str().unwrap(),
+            routes["gemini"].as_str().unwrap(),
+        ] {
+            assert!(!log.contains(secret), "core.log leaked a secret");
+        }
+        assert!(scratch.profile.join("v5-jobs.sqlite3").exists());
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+        assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
     }
 
     #[test]

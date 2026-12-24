@@ -1,0 +1,613 @@
+#![forbid(unsafe_code)]
+//! In-process Core runtime composition for one leased v5 profile.
+//!
+//! [`CoreRuntime`] composes the reviewed native pieces into one running Core:
+//! the durable job store and runtime, the read-only Activity feed, the
+//! approved-root File engine, the terminal process manager, the native Core
+//! backend, the loopback MCP listener (Core and Gemini combined surfaces) and
+//! the authenticated local-control dispatch. Startup is ordered and every
+//! failure unwinds in reverse; [`CoreRuntime::shutdown`] stops the MCP
+//! listener, the process manager, the job runtime and finally releases the
+//! profile lease, returning the recorded step order.
+//!
+//! Persistent state lives under the approved profile directory:
+//! `v5-jobs.sqlite3` (durable jobs), `control.token` (local-control secret),
+//! `mcp-routes.json` (three independent MCP route tokens) and `core.log`
+//! (bounded, secret-free lifecycle log).
+
+mod control;
+mod log;
+mod tokens;
+
+pub use control::RuntimeDispatch;
+pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
+pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
+
+use comgu_core_backend::NativeCoreBackend;
+use comgu_exec::{ExecConfig, ExecJobRecorder, ExecManager};
+use comgu_files::ApprovedRoots;
+use comgu_jobs::{HandlerRegistry, JobRuntime, Mode, RuntimeConfig};
+use comgu_local_control::token::{ControlToken, TokenError, ensure_token, read_token};
+use comgu_mcp_server::{
+    BoxFuture, DesktopBackend, DesktopToolCall, EffectiveCapabilities, LiveContext, McpServer,
+    McpServerConfig, RunningServer, ToolOutcome,
+};
+use comgu_profile::ProfileLease;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const JOB_STORE_FILE: &str = "v5-jobs.sqlite3";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeError {
+    Profile,
+    ControlToken,
+    RouteTokens,
+    JobStore,
+    ApprovedRoot,
+    Exec,
+    McpServer,
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Profile => "the profile directory is not an admitted private directory",
+            Self::ControlToken => "the local-control token is missing or unsafe",
+            Self::RouteTokens => "the MCP route token file is missing or unsafe",
+            Self::JobStore => "the durable job store could not be opened",
+            Self::ApprovedRoot => "an approved root could not be registered",
+            Self::Exec => "the terminal process manager could not be started",
+            Self::McpServer => "the loopback MCP listener could not be started",
+        })
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+/// The Core's default effective capabilities: all six Core tools are exposed
+/// and Desktop capabilities stay off until a desktop backend is wired.
+pub fn core_capabilities() -> EffectiveCapabilities {
+    EffectiveCapabilities {
+        browse: true,
+        search: true,
+        read: true,
+        metadata: true,
+        create: true,
+        edit: true,
+        move_file: true,
+        delete_file: true,
+        command: true,
+        screen: false,
+        control: false,
+        clipboard_read: false,
+        clipboard_write: false,
+    }
+}
+
+/// Configuration for one in-process Core runtime. The profile path must be
+/// the already authorized private directory that the supplied lease owns.
+pub struct CoreRuntimeConfig {
+    pub profile: PathBuf,
+    pub roots: Vec<(String, PathBuf)>,
+    pub capabilities: EffectiveCapabilities,
+    pub runtime: RuntimeConfig,
+    pub exec: ExecConfig,
+    pub log_limit_bytes: usize,
+    pub desktop_backend: Option<Arc<dyn DesktopBackend>>,
+}
+
+impl CoreRuntimeConfig {
+    pub fn new(profile: impl Into<PathBuf>) -> Self {
+        Self {
+            profile: profile.into(),
+            roots: Vec::new(),
+            capabilities: core_capabilities(),
+            runtime: RuntimeConfig::new(2),
+            exec: ExecConfig::default(),
+            log_limit_bytes: DEFAULT_LOG_LIMIT_BYTES,
+            desktop_backend: None,
+        }
+    }
+
+    pub fn with_roots(mut self, roots: Vec<(String, PathBuf)>) -> Self {
+        self.roots = roots;
+        self
+    }
+
+    pub fn with_capabilities(mut self, capabilities: EffectiveCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    pub fn with_runtime_config(mut self, runtime: RuntimeConfig) -> Self {
+        self.runtime = runtime;
+        self
+    }
+
+    pub fn with_exec_config(mut self, exec: ExecConfig) -> Self {
+        self.exec = exec;
+        self
+    }
+
+    pub fn with_log_limit_bytes(mut self, bytes: usize) -> Self {
+        self.log_limit_bytes = bytes;
+        self
+    }
+
+    pub fn with_desktop_backend(mut self, backend: Arc<dyn DesktopBackend>) -> Self {
+        self.desktop_backend = Some(backend);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeHealth {
+    pub lease_held: bool,
+    pub jobs_open: bool,
+    pub exec_ready: bool,
+    pub mcp_running: bool,
+    pub shutting_down: bool,
+}
+
+impl RuntimeHealth {
+    pub fn healthy(&self) -> bool {
+        self.lease_held
+            && self.jobs_open
+            && self.exec_ready
+            && self.mcp_running
+            && !self.shutting_down
+    }
+}
+
+pub(crate) struct HealthState {
+    lease_held: AtomicBool,
+    jobs_open: AtomicBool,
+    exec_ready: AtomicBool,
+    mcp_running: AtomicBool,
+    shutting_down: AtomicBool,
+}
+
+impl HealthState {
+    fn new() -> Self {
+        Self {
+            lease_held: AtomicBool::new(false),
+            jobs_open: AtomicBool::new(false),
+            exec_ready: AtomicBool::new(false),
+            mcp_running: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> RuntimeHealth {
+        RuntimeHealth {
+            lease_held: self.lease_held.load(Ordering::Acquire),
+            jobs_open: self.jobs_open.load(Ordering::Acquire),
+            exec_ready: self.exec_ready.load(Ordering::Acquire),
+            mcp_running: self.mcp_running.load(Ordering::Acquire),
+            shutting_down: self.shutting_down.load(Ordering::Acquire),
+        }
+    }
+
+    pub(crate) fn healthy(&self) -> bool {
+        self.snapshot().healthy()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownStep {
+    McpServerStopped,
+    ExecStopped,
+    JobsStopped,
+    LeaseReleased,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub steps: Vec<ShutdownStep>,
+    pub elapsed: Duration,
+}
+
+impl ShutdownReport {
+    pub fn completed(&self) -> bool {
+        self.steps
+            == [
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ]
+    }
+}
+
+struct SharedDesktopBackend(Arc<dyn DesktopBackend>);
+
+impl DesktopBackend for SharedDesktopBackend {
+    fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+        self.0.call(call)
+    }
+}
+
+pub struct CoreRuntime {
+    profile: PathBuf,
+    lease: Option<Arc<ProfileLease>>,
+    jobs: Option<Arc<JobRuntime>>,
+    exec: Option<Arc<ExecManager>>,
+    backend: Option<NativeCoreBackend>,
+    mcp: Option<RunningServer>,
+    control_token: ControlToken,
+    tokens: RouteTokens,
+    capabilities: EffectiveCapabilities,
+    health: Arc<HealthState>,
+    log: BoundedLog,
+    shutdown_grace_ms: u64,
+}
+
+impl CoreRuntime {
+    /// Compose and start the in-process Core for one leased profile.
+    ///
+    /// Startup order: local-control token, MCP route tokens, durable job
+    /// runtime, approved roots, terminal process manager, native backend and
+    /// loopback MCP listener. Any failure unwinds the already started pieces
+    /// in reverse order and releases the lease.
+    pub fn start(config: CoreRuntimeConfig, lease: ProfileLease) -> Result<Self, RuntimeError> {
+        validate_profile(&config.profile)?;
+        let control_token = load_control_token(&config.profile)?;
+        let tokens =
+            RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
+        let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
+        let lease = Arc::new(lease);
+        let health = Arc::new(HealthState::new());
+        health.lease_held.store(true, Ordering::Release);
+
+        let recorder = Arc::new(ExecJobRecorder::new());
+        let mut handlers = HandlerRegistry::new();
+        recorder
+            .register(&mut handlers)
+            .map_err(|_| RuntimeError::JobStore)?;
+        let mode = job_store_mode(&config.profile)?;
+        let (jobs, recovery) =
+            JobRuntime::open(&config.profile, mode, config.runtime.clone(), handlers)
+                .map_err(|_| RuntimeError::JobStore)?;
+        let jobs = Arc::new(jobs);
+        health.jobs_open.store(true, Ordering::Release);
+
+        let roots = Arc::new(ApprovedRoots::new());
+        for (alias, folder) in &config.roots {
+            if roots.add_root(alias, folder).is_err() {
+                jobs.shutdown_with_grace(Duration::from_millis(config.runtime.shutdown_grace_ms));
+                return Err(RuntimeError::ApprovedRoot);
+            }
+        }
+
+        let exec = match ExecManager::from_shared_profile_lease(
+            Arc::clone(&roots),
+            Arc::clone(&lease),
+            config.exec.clone(),
+        ) {
+            Ok(exec) => Arc::new(exec.with_jobs(Arc::clone(&jobs), Arc::clone(&recorder))),
+            Err(_) => {
+                jobs.shutdown_with_grace(Duration::from_millis(config.runtime.shutdown_grace_ms));
+                return Err(RuntimeError::Exec);
+            }
+        };
+        health.exec_ready.store(true, Ordering::Release);
+
+        let backend = NativeCoreBackend::new(Arc::clone(&roots))
+            .with_jobs(Arc::clone(&jobs))
+            .with_exec(Arc::clone(&exec));
+
+        let server_config = match McpServerConfig::new(
+            tokens.core(),
+            tokens.desktop(),
+            tokens.gemini(),
+            SERVER_VERSION,
+        ) {
+            Ok(server_config) => server_config,
+            Err(_) => {
+                cleanup_failed_start(
+                    &health,
+                    exec,
+                    backend,
+                    jobs,
+                    lease,
+                    config.runtime.shutdown_grace_ms,
+                );
+                return Err(RuntimeError::RouteTokens);
+            }
+        };
+        let capabilities = config.capabilities;
+        let mut server = McpServer::new(
+            server_config,
+            move || LiveContext { capabilities },
+            backend.clone(),
+        );
+        if let Some(desktop) = config.desktop_backend.clone() {
+            server = server.with_desktop_backend(SharedDesktopBackend(desktop));
+        }
+        let mcp = match server.start() {
+            Ok(server) => server,
+            Err(_) => {
+                cleanup_failed_start(
+                    &health,
+                    exec,
+                    backend,
+                    jobs,
+                    lease,
+                    config.runtime.shutdown_grace_ms,
+                );
+                return Err(RuntimeError::McpServer);
+            }
+        };
+        health.mcp_running.store(true, Ordering::Release);
+        log.event(
+            "core_started",
+            &format!(
+                "mcp_port={} roots={} recovered_interrupted={} recovered_requeued={} recovered_cancelled={}",
+                mcp.port(),
+                config.roots.len(),
+                recovery.interrupted.len(),
+                recovery.requeued.len(),
+                recovery.cancelled.len()
+            ),
+        );
+        Ok(Self {
+            profile: config.profile,
+            lease: Some(lease),
+            jobs: Some(jobs),
+            exec: Some(exec),
+            backend: Some(backend),
+            mcp: Some(mcp),
+            control_token,
+            tokens,
+            capabilities,
+            health,
+            log,
+            shutdown_grace_ms: config.runtime.shutdown_grace_ms,
+        })
+    }
+
+    pub fn profile(&self) -> &Path {
+        &self.profile
+    }
+
+    pub fn health(&self) -> RuntimeHealth {
+        self.health.snapshot()
+    }
+
+    pub fn mcp_port(&self) -> Option<u16> {
+        self.mcp.as_ref().map(RunningServer::port)
+    }
+
+    pub fn core_url(&self) -> Option<&str> {
+        self.mcp.as_ref().map(RunningServer::core_url)
+    }
+
+    pub fn desktop_url(&self) -> Option<&str> {
+        self.mcp.as_ref().map(RunningServer::desktop_url)
+    }
+
+    pub fn gemini_url(&self) -> Option<&str> {
+        self.mcp.as_ref().map(RunningServer::gemini_url)
+    }
+
+    pub fn route_tokens(&self) -> &RouteTokens {
+        &self.tokens
+    }
+
+    pub fn control_token_valid(&self) -> bool {
+        self.control_token.challenge().is_ok()
+    }
+
+    pub fn capabilities(&self) -> EffectiveCapabilities {
+        self.capabilities
+    }
+
+    pub fn log(&self) -> &BoundedLog {
+        &self.log
+    }
+
+    pub fn dispatch(&self) -> RuntimeDispatch {
+        RuntimeDispatch::new(self.profile.clone(), Arc::clone(&self.health))
+    }
+
+    /// Serve authenticated local-control requests on an already bound private
+    /// Unix socket until a `shutdown` request stops the loop.
+    #[cfg(unix)]
+    pub fn serve_control_unix(&self, listener: &std::os::unix::net::UnixListener) -> bool {
+        let Ok(challenge) = self.control_token.challenge() else {
+            return false;
+        };
+        comgu_local_control::host::ControlHost::new(&challenge, self.dispatch())
+            .serve_unix(listener)
+    }
+
+    /// Stop the MCP listener, the process manager, the job runtime and release
+    /// the profile lease, in that order. Every step is bounded by the
+    /// configured shutdown grace and the listener/terminal shutdown waits.
+    pub fn shutdown(mut self) -> ShutdownReport {
+        self.shutdown_inner()
+    }
+
+    fn shutdown_inner(&mut self) -> ShutdownReport {
+        let started = Instant::now();
+        let mut steps = Vec::new();
+        self.health.shutting_down.store(true, Ordering::Release);
+
+        if let Some(server) = self.mcp.take() {
+            server.stop();
+            self.health.mcp_running.store(false, Ordering::Release);
+            steps.push(ShutdownStep::McpServerStopped);
+            self.log.event("shutdown_step", "mcp_stopped");
+        }
+
+        if let Some(exec) = self.exec.take() {
+            exec.shutdown();
+            self.health.exec_ready.store(false, Ordering::Release);
+            steps.push(ShutdownStep::ExecStopped);
+            self.log.event("shutdown_step", "exec_stopped");
+        }
+
+        // Drop the backend before the job runtime so no backend clone keeps
+        // the exec manager (and its shared lease) alive.
+        drop(self.backend.take());
+
+        if let Some(jobs) = self.jobs.take() {
+            jobs.shutdown_with_grace(Duration::from_millis(self.shutdown_grace_ms));
+            self.health.jobs_open.store(false, Ordering::Release);
+            steps.push(ShutdownStep::JobsStopped);
+            self.log.event("shutdown_step", "jobs_stopped");
+            drop(jobs);
+        }
+
+        drop(self.lease.take());
+        self.health.lease_held.store(false, Ordering::Release);
+        steps.push(ShutdownStep::LeaseReleased);
+        self.log.event("shutdown_step", "lease_released");
+
+        let elapsed = started.elapsed();
+        self.log.event(
+            "core_stopped",
+            &format!("elapsed_ms={}", elapsed.as_millis()),
+        );
+        ShutdownReport { steps, elapsed }
+    }
+}
+
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        if self.mcp.is_some()
+            || self.exec.is_some()
+            || self.backend.is_some()
+            || self.jobs.is_some()
+            || self.lease.is_some()
+        {
+            let _ = self.shutdown_inner();
+        }
+    }
+}
+
+fn cleanup_failed_start(
+    health: &HealthState,
+    exec: Arc<ExecManager>,
+    backend: NativeCoreBackend,
+    jobs: Arc<JobRuntime>,
+    lease: Arc<ProfileLease>,
+    grace_ms: u64,
+) {
+    health.shutting_down.store(true, Ordering::Release);
+    exec.shutdown();
+    health.exec_ready.store(false, Ordering::Release);
+    drop(backend);
+    drop(exec);
+    jobs.shutdown_with_grace(Duration::from_millis(grace_ms));
+    health.jobs_open.store(false, Ordering::Release);
+    drop(jobs);
+    drop(lease);
+    health.lease_held.store(false, Ordering::Release);
+}
+
+fn validate_profile(profile: &Path) -> Result<(), RuntimeError> {
+    if !profile.is_absolute() {
+        return Err(RuntimeError::Profile);
+    }
+    let meta = fs::symlink_metadata(profile).map_err(|_| RuntimeError::Profile)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(RuntimeError::Profile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 {
+            return Err(RuntimeError::Profile);
+        }
+    }
+    Ok(())
+}
+
+fn load_control_token(profile: &Path) -> Result<ControlToken, RuntimeError> {
+    match read_token(profile) {
+        Ok(token) => Ok(token),
+        Err(TokenError::Missing) => ensure_token(profile).map_err(|_| RuntimeError::ControlToken),
+        Err(_) => Err(RuntimeError::ControlToken),
+    }
+}
+
+fn job_store_mode(profile: &Path) -> Result<Mode, RuntimeError> {
+    match fs::symlink_metadata(profile.join(JOB_STORE_FILE)) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(Mode::OpenExisting),
+        Ok(_) => Err(RuntimeError::JobStore),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Mode::CreateNew),
+        Err(_) => Err(RuntimeError::JobStore),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_requires_every_component_and_no_shutdown() {
+        let healthy = RuntimeHealth {
+            lease_held: true,
+            jobs_open: true,
+            exec_ready: true,
+            mcp_running: true,
+            shutting_down: false,
+        };
+        assert!(healthy.healthy());
+        for broken in [
+            RuntimeHealth {
+                lease_held: false,
+                ..healthy
+            },
+            RuntimeHealth {
+                jobs_open: false,
+                ..healthy
+            },
+            RuntimeHealth {
+                exec_ready: false,
+                ..healthy
+            },
+            RuntimeHealth {
+                mcp_running: false,
+                ..healthy
+            },
+            RuntimeHealth {
+                shutting_down: true,
+                ..healthy
+            },
+        ] {
+            assert!(!broken.healthy(), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn shutdown_report_requires_the_exact_reverse_order() {
+        let report = ShutdownReport {
+            steps: vec![
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            elapsed: Duration::from_millis(1),
+        };
+        assert!(report.completed());
+        let reordered = ShutdownReport {
+            steps: vec![
+                ShutdownStep::ExecStopped,
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            ..report
+        };
+        assert!(!reordered.completed());
+    }
+}

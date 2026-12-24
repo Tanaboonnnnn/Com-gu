@@ -26,10 +26,13 @@ and never discover, create or fall back to a default or legacy v4 location.
 - `start --profile <path> [--no-color]`: the explicit ordinary-user owner
   start. It admits the profile, acquires the per-profile lease, requires the
   existing `native-state-v5` directory, ensures the private `control.token`,
-  starts the status host and serves authenticated `status`/`shutdown` until
-  `stop`. It is never started by install or Desktop launch. On Windows the
-  path-based profile lease is unsupported and `start` fails closed (exit 78);
-  the Windows Core entry remains the Home/Core activation flow.
+  composes and runs the in-process Core (`comgu-core-runtime`: durable jobs,
+  approved-root files, terminal process manager, loopback MCP listener and
+  authenticated local control) and serves `status`/`shutdown`/`activity.*`
+  until `stop`, then shuts down in reverse order and releases the lease. It is
+  never started by install or Desktop launch. On Windows the path-based
+  profile lease is unsupported and `start` fails closed (exit 78); the Windows
+  Core entry remains the Home/Core activation flow.
 - `stop --profile <path> [--no-color]`: sends the authenticated `shutdown`
   frame and prints `Stop requested.` (on a terminal `✓ Stop requested.`) after
   the Core accepts it.

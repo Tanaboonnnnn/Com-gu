@@ -152,6 +152,16 @@ impl ExecManager {
         Self::from_owner_proof(roots, OwnerProof::from_profile_lease(lease), config)
     }
 
+    /// Production constructor for an owner that shares one profile lease
+    /// between several pieces and releases it on bounded shutdown.
+    pub fn from_shared_profile_lease(
+        roots: Arc<ApprovedRoots>,
+        lease: Arc<ProfileLease>,
+        config: ExecConfig,
+    ) -> Result<Self, String> {
+        Self::from_owner_proof(roots, OwnerProof::from_shared_profile_lease(lease), config)
+    }
+
     /// Owner-proof seam: binds the manager to an explicit owner proof.
     ///
     /// Production code reaches this through [`ExecManager::from_profile_lease`];

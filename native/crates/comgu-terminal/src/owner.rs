@@ -1,6 +1,7 @@
 use comgu_profile::ProfileLease;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
@@ -37,6 +38,7 @@ impl OwnerId {
 pub struct OwnerProof<'lease> {
     id: OwnerId,
     _lease: PhantomData<&'lease ProfileLease>,
+    _held: Option<Arc<ProfileLease>>,
 }
 
 impl<'lease> OwnerProof<'lease> {
@@ -46,6 +48,7 @@ impl<'lease> OwnerProof<'lease> {
         Self {
             id: OwnerId::allocate(),
             _lease: PhantomData,
+            _held: None,
         }
     }
 
@@ -58,6 +61,7 @@ impl<'lease> OwnerProof<'lease> {
         OwnerProof {
             id: OwnerId::allocate(),
             _lease: PhantomData,
+            _held: None,
         }
     }
 
@@ -70,6 +74,20 @@ impl<'lease> OwnerProof<'lease> {
         OwnerProof {
             id: OwnerId::allocate(),
             _lease: PhantomData,
+            _held: None,
+        }
+    }
+}
+
+impl OwnerProof<'static> {
+    /// Binds a terminal engine to a shared live profile lease. The proof keeps
+    /// the lease alive until the engine is dropped, so an owner that composes
+    /// several lease-bound pieces can release the lease on shutdown.
+    pub fn from_shared_profile_lease(lease: Arc<ProfileLease>) -> Self {
+        Self {
+            id: OwnerId::allocate(),
+            _lease: PhantomData,
+            _held: Some(lease),
         }
     }
 }
