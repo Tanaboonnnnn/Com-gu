@@ -86,7 +86,6 @@ fn confinement_is_opt_in_and_enforced_for_exec_command() {
         ExecConfig::default().with_confinement(policy),
     );
     let inside_file = root.join("inside.txt");
-    let escape_file = outside.join("escape.txt");
     #[cfg(target_os = "macos")]
     {
         let error = confined
@@ -105,6 +104,7 @@ fn confinement_is_opt_in_and_enforced_for_exec_command() {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let escape_file = outside.join("escape.txt");
         let response = confined
             .exec_command(&json!({
                 "cmd": command(&fixture, &format!("write \"{}\" ok", inside_file.display())),
