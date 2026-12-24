@@ -614,6 +614,18 @@ fn command_contract_rejects_unscoped_or_malformed_commands() {
         spec.clone().with_env("GOOD_KEY", "bad\0value"),
         Err(TerminalError::InvalidCommand)
     );
+    let long_path = "C:\\tools;".repeat(600);
+    assert!(long_path.len() > 4096);
+    let accepted = spec
+        .clone()
+        .with_env("PATH", long_path)
+        .expect("a long Windows PATH is accepted");
+    assert_eq!(accepted.env().len(), 1);
+    let oversized = "x".repeat(crate::command::MAX_ENV_VALUE_BYTES + 1);
+    assert_eq!(
+        spec.with_env("PATH", oversized),
+        Err(TerminalError::InvalidCommand)
+    );
     assert_eq!(TerminalSize::new(0, 24), Err(TerminalError::InvalidSize));
     assert_eq!(TerminalSize::new(80, 0), Err(TerminalError::InvalidSize));
     assert_eq!(TerminalSize::new(1001, 24), Err(TerminalError::InvalidSize));

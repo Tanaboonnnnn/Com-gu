@@ -57,10 +57,25 @@ fn line(text: &str) -> String {
 }
 
 fn command(program: &Path, args: &str) -> String {
-    if args.is_empty() {
-        format!("\"{}\"", program.display())
+    let quoted = format!("\"{}\"", program.display());
+    let invocation = if cfg!(windows) {
+        format!("& {quoted}")
     } else {
-        format!("\"{}\" {args}", program.display())
+        quoted
+    };
+    if args.is_empty() {
+        invocation
+    } else {
+        format!("{invocation} {args}")
+    }
+}
+
+fn exit_with(program: &Path, code: u8) -> String {
+    let base = command(program, &format!("exit {code}"));
+    if cfg!(windows) {
+        format!("{base}; exit $LASTEXITCODE")
+    } else {
+        base
     }
 }
 
@@ -159,7 +174,7 @@ fn initialize_list_and_exec_command_echo_returns_output_and_exit_code() {
         json!(3),
         "exec_command",
         json!({
-            "cmd": command(&fixture_bin, "exit 7"),
+            "cmd": exit_with(&fixture_bin, 7),
             "workdir": "/project",
         }),
     );
@@ -691,24 +706,12 @@ fn cwd_outside_root_and_non_absolute_program_are_refused() {
             "workdir is outside the approved folders",
         ),
         (
-            json!({ "cmd": "echo hi", "workdir": "/project" }),
-            "program must be an absolute path",
-        ),
-        (
-            json!({ "cmd": format!("{} args x | cat", command(&fixture_bin, "")), "workdir": "/project" }),
-            "shell syntax is not supported",
-        ),
-        (
             json!({ "cmd": command(&fixture_bin, "args x"), "cmds": [command(&fixture_bin, "args y")] }),
             "exactly one of cmd or cmds",
         ),
         (
-            json!({ "cmd": command(&fixture_bin, "args x"), "shell": "bash" }),
-            "shell is not supported",
-        ),
-        (
-            json!({ "cmds": [command(&fixture_bin, "args ok"), "relative"], "workdir": "/project" }),
-            "command 2: program must be an absolute path",
+            json!({ "cmd": "echo hi", "shell": "fish", "workdir": "/project" }),
+            "SHELL_NOT_FOUND",
         ),
         (
             json!({ "cmd": command(&fixture_bin, "args x"), "extra": true }),
@@ -866,7 +869,7 @@ fn exec_command_sessions_are_recorded_as_jobs_when_runtime_is_wired() {
         json!(2),
         "exec_command",
         json!({
-            "cmd": command(&fixture_bin, "exit 5"),
+            "cmd": exit_with(&fixture_bin, 5),
             "workdir": "/project",
         }),
     );
@@ -1054,4 +1057,183 @@ fn manager_status_cancel_close_and_echo_latency() {
     fixture.exec.close(session_id).expect("close");
     assert_eq!(fixture.exec.status(session_id), ExecStatus::Unknown);
     fixture.exec.shutdown();
+}
+
+#[test]
+fn shell_syntax_and_cmds_share_one_shell_session() {
+    let fixture = Fixture::new("shell");
+    let server = TestServer::start(fixture.backend.clone(), all_on_live());
+
+    let chained = server.call(
+        json!(1),
+        "exec_command",
+        json!({
+            "cmd": "echo one; echo two",
+            "workdir": "/project",
+        }),
+    );
+    let rpc = chained.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    assert_eq!(rpc["result"]["structuredContent"]["exit_code"], 0);
+    let output = rpc["result"]["structuredContent"]["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(output.contains("one"), "{output}");
+    assert!(output.contains("two"), "{output}");
+
+    let (set_var, read_var, print_cwd) = if cfg!(windows) {
+        (
+            "$x = 'carried'",
+            "Write-Output $x",
+            "Write-Output (Get-Location).Path",
+        )
+    } else {
+        ("x=carried", "echo $x", "pwd")
+    };
+    let batch = server.call(
+        json!(2),
+        "exec_command",
+        json!({
+            "cmds": [set_var, read_var, "cd sub", print_cwd],
+            "workdir": "/project",
+        }),
+    );
+    let rpc = batch.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    assert_eq!(rpc["result"]["structuredContent"]["exit_code"], 0);
+    let output = rpc["result"]["structuredContent"]["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(output.contains("carried"), "{output}");
+    assert!(output.contains("sub"), "{output}");
+    assert!(output.contains("--- command 1/4 ---"), "{output}");
+    assert!(output.contains("--- command 4/4 ---"), "{output}");
+
+    let explicit_shell = if cfg!(windows) { "cmd" } else { "sh" };
+    let explicit = server.call(
+        json!(3),
+        "exec_command",
+        json!({
+            "cmd": "echo explicit",
+            "shell": explicit_shell,
+            "login": false,
+            "workdir": "/project",
+        }),
+    );
+    let rpc = explicit.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    assert_eq!(rpc["result"]["structuredContent"]["exit_code"], 0);
+    assert!(
+        rpc["result"]["structuredContent"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("explicit"),
+        "{rpc}"
+    );
+}
+
+#[test]
+fn apply_patch_shell_invocation_is_intercepted() {
+    let fixture = Fixture::new("patch");
+    let server = TestServer::start(fixture.backend.clone(), all_on_live());
+
+    let patch = "*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch";
+    let call = server.call(
+        json!(1),
+        "exec_command",
+        json!({
+            "cmd": format!("apply_patch <<'EOF'\n{patch}\nEOF"),
+            "workdir": "/project",
+        }),
+    );
+    let rpc = call.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let structured = &rpc["result"]["structuredContent"];
+    assert!(structured.get("exit_code").is_none(), "{structured}");
+    assert!(structured.get("session_id").is_none(), "{structured}");
+    assert_eq!(structured["wall_time_seconds"], 0.0);
+    let output = structured["output"].as_str().unwrap();
+    assert!(
+        output.contains("Success. Updated the following files:"),
+        "{output}"
+    );
+    assert!(output.contains("A /project/hello.txt"), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("hello.txt")).unwrap(),
+        "hi\n"
+    );
+
+    let nested = "*** Begin Patch\n*** Add File: nested.txt\n+deep\n*** End Patch";
+    let call = server.call(
+        json!(2),
+        "exec_command",
+        json!({
+            "cmd": format!("cd sub && apply_patch <<'EOF'\n{nested}\nEOF"),
+            "workdir": "/project",
+        }),
+    );
+    let rpc = call.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("sub").join("nested.txt")).unwrap(),
+        "deep\n"
+    );
+
+    let implicit = server.call(
+        json!(3),
+        "exec_command",
+        json!({
+            "cmd": patch,
+            "workdir": "/project",
+        }),
+    );
+    let rpc = implicit.sse_json();
+    assert_eq!(rpc["result"]["isError"], true, "{rpc}");
+    assert!(
+        result_text(&rpc).contains(
+            "apply_patch verification failed: patch detected without explicit call to apply_patch"
+        ),
+        "{rpc}"
+    );
+}
+
+#[test]
+fn benign_search_exit_is_classified_and_explained() {
+    let fixture = Fixture::new("benign");
+    std::fs::write(fixture.root.join("data.txt"), "hello\n").unwrap();
+    let server = TestServer::start(fixture.backend.clone(), all_on_live());
+    let (search, program) = if cfg!(windows) {
+        (
+            r"C:\Windows\System32\findstr.exe zzz data.txt".to_owned(),
+            "findstr",
+        )
+    } else {
+        let grep = if Path::new("/bin/grep").exists() {
+            "/bin/grep"
+        } else {
+            "/usr/bin/grep"
+        };
+        (format!("{grep} zzz data.txt"), "grep")
+    };
+    let call = server.call(
+        json!(1),
+        "exec_command",
+        json!({
+            "cmd": search,
+            "workdir": "/project",
+        }),
+    );
+    let rpc = call.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    assert_eq!(rpc["result"]["structuredContent"]["exit_code"], 1);
+    let text = result_text(&rpc);
+    assert!(
+        text.contains(&format!(
+            "Exit code 1 from `{program}` is a result, not a failure"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("Note: "), "{text}");
 }

@@ -6,10 +6,24 @@
 //! final exit status. The call waits until the process exits or the yield
 //! deadline passes; a still-running session is returned by numeric id and
 //! continued through `write_stdin`.
+//!
+//! By default every session is OS-confined with a policy derived from the
+//! resolved working directory's approved roots and the command's program
+//! ([`ConfinementPolicy::for_exec_session`]). When the platform mechanism is
+//! unavailable the session falls back to unconfined execution and the
+//! response reports `confinement: "unavailable"` with a warning; an explicit
+//! policy fails closed instead.
 
 use crate::ExecResponse;
+use crate::apply_patch::intercept_exec_patch;
 use crate::args::{WriteMode, parse_exec_command_args, parse_write_stdin_args};
-use crate::command::{build_spec, parse_command_line, resolve_workdir};
+use crate::batch::parse_command_batch_sections;
+use crate::command::{
+    build_child_env, build_shell_spec, prepare_exec, resolve_workdir, select_shell,
+};
+use crate::hints::{
+    benign_exit_note, exec_recovery_hints, non_zero_exit_is_benign, with_exec_notes,
+};
 use crate::jobs::{EXEC_COMMAND_KIND, ExecJobRecorder};
 use crate::text::{
     ExecOutput, ExecStatus, HeadTailBuffer, OUTPUT_LIMIT_BYTES, approx_tokens_from_byte_count,
@@ -26,6 +40,7 @@ use comgu_terminal::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -45,12 +60,28 @@ const JOB_SUMMARY_BYTES: usize = 2048;
 const JOB_DETAIL_BYTES: usize = 4096;
 const DRAIN_CHUNK_BYTES: usize = 64 * 1024;
 
+/// How `exec_command` sessions are confined.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfinementMode {
+    /// Default: confine each session with a policy derived from the resolved
+    /// working directory's approved roots and the command's program. When the
+    /// OS mechanism is unavailable the session runs unconfined and the
+    /// response reports `confinement: "unavailable"` with a warning.
+    Default,
+    /// Confine every session with this explicit policy. A preparation failure
+    /// refuses the spawn (fail closed, no unconfined fallback).
+    Policy(ConfinementPolicy),
+    /// Explicitly disable OS confinement; responses report
+    /// `confinement: "disabled"` with a warning.
+    Disabled,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecConfig {
     pub max_sessions: usize,
     pub output_limit: usize,
     pub post_exit_grace_ms: u64,
-    pub confinement: Option<ConfinementPolicy>,
+    pub confinement: ConfinementMode,
 }
 
 impl Default for ExecConfig {
@@ -59,18 +90,58 @@ impl Default for ExecConfig {
             max_sessions: DEFAULT_MAX_SESSIONS,
             output_limit: OUTPUT_LIMIT_BYTES,
             post_exit_grace_ms: POST_EXIT_GRACE_MS,
-            confinement: None,
+            confinement: ConfinementMode::Default,
         }
     }
 }
 
 impl ExecConfig {
-    /// Opts every `exec_command` session into OS-enforced confinement.
-    /// Without a policy the manager keeps its existing behavior.
+    /// Confines every `exec_command` session with an explicit policy. The
+    /// policy must be enforceable: a preparation failure refuses the spawn.
     pub fn with_confinement(mut self, policy: ConfinementPolicy) -> Self {
-        self.confinement = Some(policy);
+        self.confinement = ConfinementMode::Policy(policy);
         self
     }
+
+    /// Explicitly disables OS confinement for `exec_command` sessions.
+    pub fn without_confinement(mut self) -> Self {
+        self.confinement = ConfinementMode::Disabled;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ConfinementStatus {
+    Enforced,
+    Unavailable,
+    Disabled,
+}
+
+impl ConfinementStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Enforced => "enforced",
+            Self::Unavailable => "unavailable",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Enforced => None,
+            Self::Unavailable => Some(
+                "Confinement: unavailable (the OS confinement policy could not be enforced); the command ran unconfined.",
+            ),
+            Self::Disabled => Some("Confinement: disabled; the command ran unconfined."),
+        }
+    }
+}
+
+struct CommandPlan {
+    spec: CommandSpec,
+    unconfined: CommandSpec,
+    fallback: bool,
+    status: ConfinementStatus,
 }
 
 struct JobRuntimeHandle {
@@ -103,6 +174,7 @@ struct SessionState {
     cancel_requested: bool,
     last_used: Instant,
     job: Option<JobSlot>,
+    confinement: ConfinementStatus,
 }
 
 struct JobSlot {
@@ -190,7 +262,7 @@ impl ExecManager {
         if config.output_limit < 4 * 1024 || config.output_limit > 4 * 1024 * 1024 {
             return Err("invalid exec configuration: output_limit".to_owned());
         }
-        if let Some(policy) = &config.confinement
+        if let ConfinementMode::Policy(policy) = &config.confinement
             && policy.validate().is_err()
         {
             return Err("invalid exec configuration: confinement".to_owned());
@@ -231,37 +303,39 @@ impl ExecManager {
         let args = parse_exec_command_args(arguments)?;
         let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())
             .map_err(|error| format!("exec_command failed: {error}"))?;
-        let mut specs = Vec::with_capacity(args.commands.len());
-        for (index, raw) in args.commands.iter().enumerate() {
-            let prefix = if args.is_batch {
-                format!(
-                    "Invalid arguments for exec_command: command {}: ",
-                    index + 1
-                )
-            } else {
-                "Invalid arguments for exec_command: ".to_owned()
-            };
-            let parsed = parse_command_line(raw).map_err(|error| format!("{prefix}{error}"))?;
-            let mut spec =
-                build_spec(&parsed, &workdir).map_err(|error| format!("{prefix}{error}"))?;
-            if let Some(policy) = &self.config.confinement {
-                spec = spec.with_confinement(policy.clone());
-            }
-            specs.push(spec);
+        let shell = select_shell(&args, &workdir)?;
+        let prepared = prepare_exec(&args, &workdir, &shell);
+        if !prepared.is_batch
+            && let Some(result) = intercept_exec_patch(
+                &self.roots,
+                &workdir,
+                &prepared.argv,
+                args.max_output_tokens,
+            )
+        {
+            return result;
         }
+        let env = build_child_env();
+        let spec = build_shell_spec(&prepared.spawn_argv, &workdir, &env)
+            .map_err(|error| format!("exec_command failed: {error}"))?;
+        let program = spec.program().to_path_buf();
+        let plan = plan_command(spec, &self.config.confinement, &workdir.roots, &program);
         let yield_ms = clamp_exec_yield(args.yield_time_ms);
-        let display_command = if args.is_batch {
-            args.commands.join(" ; ")
-        } else {
-            args.commands[0].clone()
-        };
         let start = Instant::now();
-        let entry = self.start_session(specs, display_command, workdir.display)?;
+        let entry = self.start_session(
+            vec![plan],
+            prepared.display_command.clone(),
+            workdir.display,
+        )?;
         let deadline = start + Duration::from_millis(yield_ms);
         wait_until(entry.shared.as_ref(), deadline, false);
-        let (status, collected) = drain_session(entry.shared.as_ref());
+        let (status, collected, confinement) = drain_session(entry.shared.as_ref());
         let wall_ms = start.elapsed().as_millis() as u64;
         let running = matches!(status, ExecStatus::Running);
+        let exit_code = match status {
+            ExecStatus::Exited(code) => code,
+            _ => None,
+        };
         let output = ExecOutput {
             chunk_id: generate_chunk_id(),
             wall_time_ms: wall_ms,
@@ -278,24 +352,87 @@ impl ExecManager {
             } else {
                 None
             },
-            exit_code: match status {
-                ExecStatus::Exited(code) => code,
-                _ => None,
-            },
+            exit_code,
             original_token_count: approx_tokens_from_byte_count(collected.total_bytes() as usize),
             output_omitted_bytes: collected.omitted_bytes(),
         };
-        Ok(ExecResponse {
-            text: output.response_text(),
-            structured: output.structured(),
-        })
+        let response_text = output.response_text();
+        let batch_sections = if prepared.is_batch && !running {
+            parse_command_batch_sections(&response_text)
+        } else {
+            Vec::new()
+        };
+        let benign = if running {
+            false
+        } else if prepared.is_batch {
+            let non_zero: Vec<_> = batch_sections
+                .iter()
+                .filter(|section| section.exit_code != 0)
+                .collect();
+            batch_sections.len() == prepared.raw_commands.len()
+                && !non_zero.is_empty()
+                && non_zero.iter().all(|section| {
+                    let command = prepared
+                        .bound_commands
+                        .get(section.index.saturating_sub(1))
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    non_zero_exit_is_benign(command, Some(section.exit_code), &section.text)
+                })
+        } else {
+            non_zero_exit_is_benign(&prepared.bound_command, exit_code, &response_text)
+        };
+        let mut notes = prepared.notes.clone();
+        if benign {
+            if prepared.is_batch {
+                for section in batch_sections
+                    .iter()
+                    .filter(|section| section.exit_code != 0)
+                {
+                    let command = prepared
+                        .bound_commands
+                        .get(section.index.saturating_sub(1))
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    notes.push(format!(
+                        "Command {}: {}",
+                        section.index,
+                        benign_exit_note(command, shell.shell_type)
+                    ));
+                }
+            } else {
+                notes.push(benign_exit_note(&prepared.bound_command, shell.shell_type));
+            }
+        }
+        notes.extend(exec_recovery_hints(
+            &prepared.raw_commands.join("\n"),
+            &response_text,
+            shell.shell_type,
+        ));
+        let text = with_exec_notes(&response_text, &notes);
+        Ok(attach_confinement(
+            ExecResponse {
+                text,
+                structured: output.structured(),
+            },
+            confinement,
+        ))
     }
 
     pub fn write_stdin(&self, arguments: &Value) -> Result<ExecResponse, String> {
         let args = parse_write_stdin_args(arguments)?;
         if args.mode == WriteMode::Status {
-            let status = self.status_for(args.session_id, args.status_handle.as_deref());
-            let (text, structured) = status_response(status);
+            let (status, confinement) =
+                self.status_for(args.session_id, args.status_handle.as_deref());
+            let (text, mut structured) = status_response(status);
+            if let Some(confinement) = confinement
+                && let Some(map) = structured.as_object_mut()
+            {
+                map.insert(
+                    "confinement".to_owned(),
+                    Value::String(confinement.as_str().to_owned()),
+                );
+            }
             return Ok(ExecResponse { text, structured });
         }
         let entry = self
@@ -366,7 +503,7 @@ impl ExecManager {
         };
         let deadline = start + Duration::from_millis(yield_ms);
         wait_until(entry.shared.as_ref(), deadline, poll);
-        let (status, collected) = drain_session(entry.shared.as_ref());
+        let (status, collected, confinement) = drain_session(entry.shared.as_ref());
         let wall_ms = start.elapsed().as_millis() as u64;
         let running = matches!(status, ExecStatus::Running);
         let output = ExecOutput {
@@ -384,10 +521,13 @@ impl ExecManager {
             original_token_count: approx_tokens_from_byte_count(collected.total_bytes() as usize),
             output_omitted_bytes: collected.omitted_bytes(),
         };
-        Ok(ExecResponse {
-            text: output.response_text(),
-            structured: output.structured(),
-        })
+        Ok(attach_confinement(
+            ExecResponse {
+                text: output.response_text(),
+                structured: output.structured(),
+            },
+            confinement,
+        ))
     }
 
     /// Non-draining status snapshot for one numeric session id.
@@ -498,27 +638,31 @@ impl ExecManager {
         table.entries.get(&id).cloned()
     }
 
-    fn status_for(&self, session_id: i64, status_handle: Option<&str>) -> ExecStatus {
+    fn status_for(
+        &self,
+        session_id: i64,
+        status_handle: Option<&str>,
+    ) -> (ExecStatus, Option<ConfinementStatus>) {
         let Some(entry) = self.lookup(session_id) else {
-            return ExecStatus::Unknown;
+            return (ExecStatus::Unknown, None);
         };
         let Some(handle) = status_handle else {
-            return ExecStatus::Unknown;
+            return (ExecStatus::Unknown, None);
         };
         if handle != entry.status_handle {
-            return ExecStatus::Unknown;
+            return (ExecStatus::Unknown, None);
         }
-        entry
+        let state = entry
             .shared
             .state
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .status
+            .unwrap_or_else(|error| error.into_inner());
+        (state.status, Some(state.confinement))
     }
 
     fn start_session(
         &self,
-        specs: Vec<CommandSpec>,
+        plans: Vec<CommandPlan>,
         display_command: String,
         display_cwd: String,
     ) -> Result<Arc<SessionEntry>, String> {
@@ -532,16 +676,16 @@ impl ExecManager {
             table.next_id = table.next_id.wrapping_add(1).max(SESSION_ID_START);
             id
         };
-        let first = specs[0].clone();
-        let first_session = self
-            .engine
-            .create_session(self.owner, first)
-            .map_err(|error| {
-                format!(
-                    "exec_command failed: could not start process: {}",
-                    describe_terminal_error(error)
-                )
-            })?;
+        let first_plan = &plans[0];
+        let (first_session, first_status) = create_with_fallback(first_plan, |spec| {
+            self.engine.create_session(self.owner, spec)
+        })
+        .map_err(|error| {
+            format!(
+                "exec_command failed: could not start process: {}",
+                describe_terminal_error(error)
+            )
+        })?;
         let shared = Arc::new(SessionShared {
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
@@ -550,6 +694,7 @@ impl ExecManager {
                 cancel_requested: false,
                 last_used: Instant::now(),
                 job: None,
+                confinement: first_status,
             }),
             changed: Condvar::new(),
             output_limit: self.config.output_limit,
@@ -619,7 +764,7 @@ impl ExecManager {
                     engine,
                     owner,
                     thread_shared,
-                    specs,
+                    plans,
                     first_session,
                     grace,
                     recorder,
@@ -681,19 +826,28 @@ fn run_session(
     engine: Arc<TerminalEngine<'static>>,
     owner: SessionOwner,
     shared: Arc<SessionShared>,
-    specs: Vec<CommandSpec>,
+    plans: Vec<CommandPlan>,
     first_session: SessionId,
     grace: Duration,
     recorder: Option<Arc<ExecJobRecorder>>,
 ) {
-    let total = specs.len();
+    let total = plans.len();
     let mut overall: Option<i32> = Some(0);
     let mut session = Some(first_session);
-    for (index, spec) in specs.into_iter().enumerate() {
+    for (index, plan) in plans.into_iter().enumerate() {
         let current = match session.take() {
             Some(session) => session,
-            None => match engine.create_session(owner, spec) {
-                Ok(session) => session,
+            None => match create_with_fallback(&plan, |spec| engine.create_session(owner, spec)) {
+                Ok((session, status)) => {
+                    if status == ConfinementStatus::Unavailable {
+                        let mut state = shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        state.confinement = ConfinementStatus::Unavailable;
+                    }
+                    session
+                }
                 Err(error) => {
                     let message = format!(
                         "exec_command failed: could not start command {}: {}\n",
@@ -840,15 +994,85 @@ fn wait_until(shared: &SessionShared, deadline: Instant, return_on_output: bool)
     }
 }
 
-fn drain_session(shared: &SessionShared) -> (ExecStatus, HeadTailBuffer) {
+fn drain_session(shared: &SessionShared) -> (ExecStatus, HeadTailBuffer, ConfinementStatus) {
     let mut state = shared
         .state
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     state.last_used = Instant::now();
     let status = state.status;
+    let confinement = state.confinement;
     let output = std::mem::replace(&mut state.output, HeadTailBuffer::new(shared.output_limit));
-    (status, output)
+    (status, output, confinement)
+}
+
+fn plan_command(
+    base: CommandSpec,
+    mode: &ConfinementMode,
+    roots: &[PathBuf],
+    program: &Path,
+) -> CommandPlan {
+    match mode {
+        ConfinementMode::Disabled => CommandPlan {
+            spec: base.clone(),
+            unconfined: base,
+            fallback: false,
+            status: ConfinementStatus::Disabled,
+        },
+        ConfinementMode::Policy(policy) => {
+            let unconfined = base.clone();
+            CommandPlan {
+                spec: base.with_confinement(policy.clone()),
+                unconfined,
+                fallback: false,
+                status: ConfinementStatus::Enforced,
+            }
+        }
+        ConfinementMode::Default => match ConfinementPolicy::for_exec_session(roots, program) {
+            Ok(policy) => {
+                let unconfined = base.clone();
+                CommandPlan {
+                    spec: base.with_confinement(policy),
+                    unconfined,
+                    fallback: true,
+                    status: ConfinementStatus::Enforced,
+                }
+            }
+            Err(_) => CommandPlan {
+                spec: base.clone(),
+                unconfined: base,
+                fallback: false,
+                status: ConfinementStatus::Unavailable,
+            },
+        },
+    }
+}
+
+fn create_with_fallback<T>(
+    plan: &CommandPlan,
+    mut create: impl FnMut(CommandSpec) -> Result<T, TerminalError>,
+) -> Result<(T, ConfinementStatus), TerminalError> {
+    match create(plan.spec.clone()) {
+        Ok(session) => Ok((session, plan.status)),
+        Err(TerminalError::ConfinementUnavailable) if plan.fallback => {
+            let session = create(plan.unconfined.clone())?;
+            Ok((session, ConfinementStatus::Unavailable))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn attach_confinement(mut response: ExecResponse, status: ConfinementStatus) -> ExecResponse {
+    if let Some(map) = response.structured.as_object_mut() {
+        map.insert(
+            "confinement".to_owned(),
+            Value::String(status.as_str().to_owned()),
+        );
+    }
+    if let Some(warning) = status.warning() {
+        response.text = format!("{warning}\n{}", response.text);
+    }
+    response
 }
 
 fn clamp_exec_yield(yield_time_ms: Option<u64>) -> u64 {
@@ -972,7 +1196,7 @@ fn random_hex(len: usize) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn random_bytes(out: &mut [u8]) {
+pub(crate) fn random_bytes(out: &mut [u8]) {
     static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
     let mut state = COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
     let nanos = SystemTime::now()
@@ -1046,5 +1270,117 @@ mod tests {
         assert_eq!(chunk.len(), 6);
         assert!(chunk.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(generate_uuid(), generate_uuid());
+    }
+
+    fn test_spec(confined: bool) -> CommandSpec {
+        let root = std::env::temp_dir();
+        let program = std::env::current_exe().expect("current exe");
+        let scope = comgu_terminal::CommandScope::new(vec![root.clone()], root).expect("scope");
+        let spec = CommandSpec::new(program, Vec::new(), scope).expect("spec");
+        if confined {
+            let policy = ConfinementPolicy::new()
+                .write_root(std::env::temp_dir())
+                .expect("policy");
+            spec.with_confinement(policy)
+        } else {
+            spec
+        }
+    }
+
+    fn test_plan(fallback: bool, status: ConfinementStatus) -> CommandPlan {
+        CommandPlan {
+            spec: test_spec(true),
+            unconfined: test_spec(false),
+            fallback,
+            status,
+        }
+    }
+
+    #[test]
+    fn default_config_enables_confinement() {
+        assert_eq!(ExecConfig::default().confinement, ConfinementMode::Default);
+        assert_eq!(
+            ExecConfig::default().without_confinement().confinement,
+            ConfinementMode::Disabled
+        );
+        let policy = ConfinementPolicy::new()
+            .write_root(std::env::temp_dir())
+            .unwrap();
+        assert_eq!(
+            ExecConfig::default()
+                .with_confinement(policy.clone())
+                .confinement,
+            ConfinementMode::Policy(policy)
+        );
+    }
+
+    #[test]
+    fn default_confinement_falls_back_when_unavailable() {
+        let plan = test_plan(true, ConfinementStatus::Enforced);
+        let mut calls = 0;
+        let result = create_with_fallback(&plan, |spec| {
+            calls += 1;
+            if spec.confinement().is_some() {
+                Err(TerminalError::ConfinementUnavailable)
+            } else {
+                Ok(7u32)
+            }
+        });
+        assert_eq!(result, Ok((7, ConfinementStatus::Unavailable)));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn explicit_policy_fails_closed_when_unavailable() {
+        let plan = test_plan(false, ConfinementStatus::Enforced);
+        let mut calls = 0;
+        let result = create_with_fallback(&plan, |_| {
+            calls += 1;
+            Err::<u32, _>(TerminalError::ConfinementUnavailable)
+        });
+        assert_eq!(result, Err(TerminalError::ConfinementUnavailable));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn confinement_status_reports_unconfined_warnings() {
+        assert_eq!(ConfinementStatus::Enforced.as_str(), "enforced");
+        assert_eq!(ConfinementStatus::Enforced.warning(), None);
+        assert_eq!(ConfinementStatus::Unavailable.as_str(), "unavailable");
+        assert!(
+            ConfinementStatus::Unavailable
+                .warning()
+                .unwrap()
+                .contains("unconfined")
+        );
+        assert_eq!(ConfinementStatus::Disabled.as_str(), "disabled");
+        assert!(
+            ConfinementStatus::Disabled
+                .warning()
+                .unwrap()
+                .contains("unconfined")
+        );
+    }
+
+    #[test]
+    fn attach_confinement_adds_the_field_and_warns_only_when_unconfined() {
+        let response = || ExecResponse {
+            text: "Chunk ID: abc\nOutput:\nhi".to_owned(),
+            structured: serde_json::json!({ "exit_code": 0 }),
+        };
+        let enforced = attach_confinement(response(), ConfinementStatus::Enforced);
+        assert_eq!(enforced.structured["confinement"], "enforced");
+        assert_eq!(enforced.text, "Chunk ID: abc\nOutput:\nhi");
+        let unavailable = attach_confinement(response(), ConfinementStatus::Unavailable);
+        assert_eq!(unavailable.structured["confinement"], "unavailable");
+        assert!(
+            unavailable.text.starts_with("Confinement: unavailable"),
+            "{}",
+            unavailable.text
+        );
+        assert!(unavailable.text.ends_with("Chunk ID: abc\nOutput:\nhi"));
+        let disabled = attach_confinement(response(), ConfinementStatus::Disabled);
+        assert_eq!(disabled.structured["confinement"], "disabled");
+        assert!(disabled.text.starts_with("Confinement: disabled"));
     }
 }
