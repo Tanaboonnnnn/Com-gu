@@ -142,3 +142,15 @@ The qualified role Depends recorded in
 `libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)`.
 `build_deb.py` re-derives them with stock `dpkg-shlibdeps` against the verified
 Noble sysroot/admindir and refuses drift.
+
+## ARM64 cross-compile checks (2026-12-24)
+
+Source-level cross-compilation of the native workspace for
+`aarch64-unknown-linux-gnu` and `aarch64-pc-windows-msvc` is recorded in
+[CROSS_PLATFORM.md](CROSS_PLATFORM.md): `cargo check` and `cargo clippy
+--workspace --all-targets -- -D warnings` pass for both targets on the local
+Windows x86_64 host (the MSVC target uses host gcc/ar shims for the bundled
+SQLite build script; no link). No source changes were needed. ARM64 runtime,
+real ARM64 linking, MSVC `cl.exe`/`link.exe` builds and ARM64 desktop shells
+remain **NOT_RUN**; hosted CI covers Linux x64, Windows x64 and macOS arm64
+only. No release gate or publication policy is changed by this record.
