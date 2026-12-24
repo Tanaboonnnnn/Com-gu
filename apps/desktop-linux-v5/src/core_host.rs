@@ -4,10 +4,9 @@
 //! admit the explicit v5-only profile, acquire the single-instance profile
 //! lease, load the bounded settings, admit existing `native-state-v5` state or
 //! bootstrap fresh state for a new user, start the in-process Core runtime,
-//! bind the private mode-0600
-//! control socket and serve the authenticated local-control loop until an
-//! authenticated `shutdown` stops it. The Tauri commands keep talking to the
-//! same socket and wire contract.
+//! bind the private mode-0600 control socket and serve the authenticated
+//! local-control loop until an authenticated `shutdown` stops it. The Tauri
+//! commands keep talking to the same socket and wire contract.
 
 use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings};
 use comgu_linux_location::{admit_profile, create_fresh_profile_state, effective_uid};
@@ -18,36 +17,115 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::{Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOCKET_NAME: &str = "control.sock";
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
-const UNSERVED_WAIT: Duration = Duration::from_millis(500);
+
+struct Finished {
+    done: Mutex<bool>,
+    ready: Condvar,
+    started: AtomicBool,
+}
+
+impl Finished {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(false),
+            ready: Condvar::new(),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn mark_started(&self) {
+        self.started.store(true, Ordering::Release);
+        let _done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ready.notify_all();
+    }
+
+    fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
+    fn mark(&self) {
+        self.started.store(false, Ordering::Release);
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *done = true;
+        self.ready.notify_all();
+    }
+
+    fn wait_started(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done && !self.started.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .ready
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() && !*done && !self.started.load(Ordering::Acquire) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .ready
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() && !*done {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 pub(crate) struct CoreHost {
     profile: PathBuf,
-    acquired: Arc<AtomicBool>,
-    finished: Receiver<()>,
+    finished: Arc<Finished>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl CoreHost {
     pub(crate) fn spawn(profile: PathBuf) -> Self {
-        let (sender, finished) = mpsc::channel();
-        let acquired = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(Finished::new());
         let thread_profile = profile.clone();
-        let thread_acquired = Arc::clone(&acquired);
+        let thread_finished = Arc::clone(&finished);
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let _ = run_profile(&thread_profile, &thread_acquired);
-                let _ = sender.send(());
+                let _ = run_profile(&thread_profile, &thread_finished);
+                thread_finished.mark();
             });
         Self {
             profile,
-            acquired,
             finished,
             thread: thread.ok(),
         }
@@ -55,28 +133,38 @@ impl CoreHost {
 
     /// Ask the in-process Core to stop over the authenticated local-control
     /// socket and wait a bounded time for its reverse-order shutdown. Only a
-    /// host that acquired the profile lease sends the authenticated stop, so a
+    /// host that reached the serving state sends the authenticated stop, so a
     /// host that failed to start never stops an externally owned Core.
     pub(crate) fn shutdown(mut self) {
-        let requested =
-            self.acquired.load(Ordering::Acquire) && crate::activity::stop(&self.profile).is_ok();
-        let wait = if requested {
-            SHUTDOWN_WAIT
+        let mut requested = self.finished.started() && crate::activity::stop(&self.profile).is_ok();
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        if !requested && !self.finished.started() {
+            // The host thread may still be qualifying the profile or starting
+            // the runtime. Wait a bounded time for it to start or finish
+            // instead of exiting and killing it mid-startup.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = self.finished.wait_started(remaining);
+        }
+        if !requested && self.finished.started() {
+            // The socket may not have been listening when the first stop was
+            // attempted; try once more now that the host has started.
+            requested = crate::activity::stop(&self.profile).is_ok();
+        }
+        let finished = if requested || self.finished.started() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            self.finished.wait(remaining)
         } else {
-            UNSERVED_WAIT
+            self.finished.wait(Duration::ZERO)
         };
-        if self.finished.recv_timeout(wait).is_ok()
-            && let Some(thread) = self.thread.take()
-        {
+        if finished && let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn run_profile(profile: &Path, acquired: &AtomicBool) -> Result<(), ()> {
+fn run_profile(profile: &Path, finished: &Finished) -> Result<(), ()> {
     let admitted = admit_profile(profile).map_err(|_| ())?;
     let lease = ProfileLease::try_acquire(admitted.path()).map_err(|_| ())?;
-    acquired.store(true, Ordering::Release);
     let settings = Settings::load(admitted.path()).map_err(|_| ())?;
     state_admitted(&lease, admitted.path())?;
     let mut config = CoreRuntimeConfig::new(admitted.path())
@@ -90,6 +178,7 @@ fn run_profile(profile: &Path, acquired: &AtomicBool) -> Result<(), ()> {
         let _ = runtime.shutdown();
         return Err(());
     };
+    finished.mark_started();
     let served = runtime.serve_control_unix(&listener);
     drop(listener);
     let _ = remove_own_socket(admitted.path());
@@ -287,7 +376,7 @@ mod tests {
         let other = scratch.0.parent().unwrap().join("other");
         fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
         std::os::unix::fs::symlink(&other, scratch.0.join(STATE_NAME)).unwrap();
-        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
+        assert!(run_profile(&scratch.0, &Finished::new()).is_err());
         assert!(
             fs::symlink_metadata(scratch.0.join(STATE_NAME))
                 .unwrap()
@@ -309,12 +398,58 @@ mod tests {
             b"{\"version\":1,\"extra\":true}",
         )
         .unwrap();
-        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
+        assert!(run_profile(&scratch.0, &Finished::new()).is_err());
         assert!(!scratch.0.join(STATE_NAME).exists());
         assert!(!scratch.0.join(TOKEN_NAME).exists());
         assert!(!scratch.0.join(ROUTES_NAME).exists());
         assert!(!scratch.0.join(JOB_STORE_NAME).exists());
         assert!(!scratch.0.join(LOG_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
+    fn wait_started_wakes_on_start_or_finish_and_is_bounded() {
+        let finished = Arc::new(Finished::new());
+        assert!(!finished.wait_started(Duration::from_millis(10)));
+        let waiter = Arc::clone(&finished);
+        let handle = thread::spawn(move || waiter.wait_started(Duration::from_secs(5)));
+        finished.mark_started();
+        assert!(handle.join().expect("join"));
+        let finished = Finished::new();
+        finished.mark();
+        assert!(finished.wait_started(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn shutdown_after_a_failed_start_does_not_stop_a_later_core() {
+        let scratch = Scratch::with_existing_state();
+        write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+        fs::write(
+            scratch.0.join("settings.json"),
+            b"{\"version\":1,\"extra\":true}",
+        )
+        .unwrap();
+        let failed = CoreHost::spawn(scratch.0.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ProfileLease::try_acquire(&scratch.0).is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "failed host did not release the lease"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_file(scratch.0.join("settings.json")).unwrap();
+        let host = CoreHost::spawn(scratch.0.clone());
+        wait_for_socket(&scratch.0);
+        failed.shutdown();
+        let mut status = Vec::new();
+        write_status_request(TOKEN, &mut status).unwrap();
+        assert_eq!(
+            decode_status_reply(&exchange(&scratch.0, &status)),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        host.shutdown();
+        assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }
 
