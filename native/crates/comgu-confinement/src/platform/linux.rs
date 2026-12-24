@@ -245,7 +245,7 @@ fn landlock_abi_version() -> Option<u32> {
     let rc = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
-            0 as *const libc::c_void as usize as libc::c_long,
+            std::ptr::null::<libc::c_void>() as usize as libc::c_long,
             0 as libc::c_long,
             LANDLOCK_CREATE_RULESET_VERSION,
         )
@@ -440,11 +440,12 @@ fn denied_syscalls() -> Vec<u32> {
 
 fn build_filter() -> Vec<libc::sock_filter> {
     let deny = SECCOMP_RET_ERRNO | (libc::EPERM as u32 & SECCOMP_RET_DATA);
-    let mut filter = Vec::new();
-    filter.push(stmt(BPF_LD_W_ABS, SECCOMP_DATA_ARCH_OFFSET));
-    filter.push(jump(BPF_JMP_JEQ_K, AUDIT_ARCH, 1, 0));
-    filter.push(stmt(BPF_RET_K, SECCOMP_RET_KILL_PROCESS));
-    filter.push(stmt(BPF_LD_W_ABS, SECCOMP_DATA_NR_OFFSET));
+    let mut filter = vec![
+        stmt(BPF_LD_W_ABS, SECCOMP_DATA_ARCH_OFFSET),
+        jump(BPF_JMP_JEQ_K, AUDIT_ARCH, 1, 0),
+        stmt(BPF_RET_K, SECCOMP_RET_KILL_PROCESS),
+        stmt(BPF_LD_W_ABS, SECCOMP_DATA_NR_OFFSET),
+    ];
     for syscall in denied_syscalls() {
         filter.push(jump(BPF_JMP_JEQ_K, syscall, 0, 1));
         filter.push(stmt(BPF_RET_K, deny));
