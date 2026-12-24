@@ -655,10 +655,6 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("p", "Set or change the v5 profile path"),
             ("r", "Refresh the current view immediately"),
-            (
-                "c / d",
-                "On Channels: request connect (c) or disconnect (d) through the Core",
-            ),
             ("?", "Open or close this help"),
             ("Esc", "Go back; quit from the main menu"),
             ("q", "Quit the dashboard"),
@@ -686,7 +682,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Channels",
-                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2, reported by Core through connections.state; state only, with no secrets or addresses. c requests connect and d requests disconnect through the same authenticated wire methods as comgu connect and comgu disconnect.",
+                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2, reported by Core through connections.state; state only, with no secrets or addresses. Channels are configured in the profile settings and started with Core; this screen is read-only.",
             ),
             (
                 "Profile",
@@ -1027,10 +1023,7 @@ pub fn channels_lines(
     let mut out = vec![
         InfoLine::new("ComGu-CLI · Channels", InfoKind::Title),
         InfoLine::new("Connections, gateways and tunnels", InfoKind::Subtitle),
-        InfoLine::new(
-            "Actions: c connect · d disconnect · r refresh",
-            InfoKind::Dim,
-        ),
+        InfoLine::new("Read-only channel state · r refresh", InfoKind::Dim),
         InfoLine::blank(),
         InfoLine::new("Core (live from local control)", InfoKind::Section),
     ];
@@ -1319,8 +1312,6 @@ pub fn profile_lines(
         "status --profile <path>",
         "start --profile <path>",
         "stop --profile <path>",
-        "connect --profile <path>",
-        "disconnect --profile <path>",
         "channels --profile <path>",
         "tools --profile <path>",
         "activity [list|show <id>] --profile <path>",
@@ -1348,7 +1339,7 @@ pub fn profile_lines(
     ));
     push_wrapped(
         &mut out,
-        "status · shutdown · connect · disconnect · activity.list · activity.detail · tools.state · connections.state · settings.summary",
+        "status · shutdown · activity.list · activity.detail · tools.state · connections.state · settings.summary",
         width,
         InfoKind::Body,
         2,
@@ -1673,8 +1664,6 @@ mod tests {
             "status --profile <path>",
             "start --profile <path>",
             "stop --profile <path>",
-            "connect --profile <path>",
-            "disconnect --profile <path>",
             "channels --profile <path>",
             "tools --profile <path>",
             "activity [list|show <id>] --profile <path>",
@@ -1687,9 +1676,7 @@ mod tests {
         for flag in ["--profile <path>", "--json", "--no-color", "--no-tui"] {
             assert!(content.contains(flag), "missing {flag}");
         }
-        assert!(flat.contains(
-            "status · shutdown · connect · disconnect · activity.list · activity.detail"
-        ));
+        assert!(flat.contains("status · shutdown · activity.list · activity.detail"));
         assert!(running.iter().all(|line| text_width(&line.text) <= 60));
 
         let missing = joined(&profile_lines(

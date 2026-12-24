@@ -9,10 +9,14 @@ and never discover, create or fall back to a default or legacy v4 location.
 
 The plain commands cover the full app surface reachable through the
 authenticated local-control wire: Core lifecycle (`start`, `stop`, `status`),
-channels (`connect`, `disconnect`, `channels`), tools (`tools`), activity
+channel state (`channels`), tools (`tools`), activity
 (`activity [list|show <id>]`) and profile/settings (`profile`, `settings`),
 plus the interactive dashboard (`tui`). Every runtime command keeps its plain
-byte-stable output and a `--json` machine-readable form.
+byte-stable output and a `--json` machine-readable form. v5 channels are
+configured in `<profile>/settings.json` and started by Core at startup, exactly
+as in the full desktop app; the Core dispatch refuses the legacy runtime
+`connect`/`disconnect` wire methods, so the CLI and dashboard do not expose
+commands that could only ever fail.
 
 ## Invocation contract
 
@@ -33,45 +37,43 @@ byte-stable output and a `--json` machine-readable form.
   with no styling; the plain and `--json` bytes are unchanged by the additive
   version field.
 - `start --profile <path> [--no-color]`: the explicit ordinary-user owner
-  start. It admits the profile, acquires the per-profile lease, ensures the
-  private `native-state-v5` directory (a fresh admitted profile gets it created
-  with mode 0700 under the held lease; an existing directory is verified
+  start. It admits the profile through `comgu-linux-location`'s shared
+  `admit_profile_or_create` (a missing v5-only profile directory is created
+  privately with mode 0700), acquires the per-profile lease, loads and
+  validates the bounded v5 `<profile>/settings.json` before any state is
+  created (approved roots, connection enablement flags and the read-only
+  switch; a missing file is an unconfigured profile, an invalid file refuses
+  with `ComGu settings refused.` and exit 78 without creating anything), then
+  ensures the fresh profile state through `create_fresh_profile_state`: the
+  private `native-state-v5` directory (0700) and, when absent, the default
+  `settings.json` (0600). An existing `native-state-v5` directory is verified
   strictly and never repaired or replaced, refusing with `ComGu existing
-  native state refused.` and exit 78 when invalid), loads and validates the
-  bounded v5 `<profile>/settings.json` (approved roots, connection enablement
-  flags and the read-only switch; a missing file is an unconfigured profile, an
-  invalid file refuses with `ComGu settings refused.` and exit 78), ensures the
-  private `control.token`, composes and runs the in-process Core
+  native state refused.` and exit 78 when invalid. It then ensures the private
+  `control.token`, composes and runs the in-process Core
   (`comgu-core-runtime`: durable jobs, approved-root files, terminal process
   manager, loopback MCP listener and authenticated local control) and serves
-  `status`/`shutdown`/`connect`/`disconnect`/`activity.*`/`tools.state`/
-  `connections.state`/`settings.summary` until `stop`, then shuts down in
-  reverse order and releases the lease. When the sibling `comgu-cua-driver`
-  binary exists next to the CLI executable, `start` wires the CUA desktop
-  backend (`desktop_capabilities()` + `cua_desktop_backend()`) so the Desktop
-  surface tools are live; without the driver the Desktop surface stays
-  unavailable (fail-closed). It is never started by install or Desktop launch.
-  On Windows the path-based profile lease is unsupported and `start` fails
-  closed (exit 78); the Windows Core entry remains the Home/Core activation
-  flow.
+  `status`/`shutdown`/`activity.*`/`tools.state`/`connections.state`/
+  `settings.summary` until `stop`, then shuts down in reverse order and
+  releases the lease. When the sibling `comgu-cua-driver` binary exists next
+  to the CLI executable, `start` wires the CUA desktop backend
+  (`desktop_capabilities()` + `cua_desktop_backend()`) so the Desktop surface
+  tools are live; without the driver the Desktop surface stays unavailable
+  (fail-closed). It is never started by install or Desktop launch. On Windows
+  the path-based profile lease is unsupported and `start` fails closed
+  (exit 78); the Windows Core entry remains the Home/Core activation flow.
 - `stop --profile <path> [--no-color]`: sends the authenticated `shutdown`
   frame and prints `Stop requested.` (on a terminal `✓ Stop requested.`) after
   the Core accepts it.
-- `connect --profile <path> [--json] [--no-color]` / `disconnect --profile
-  <path> [--json] [--no-color]`: send the authenticated `connect` /
-  `disconnect` frame to the running Core. Plain output is `Connect requested.`
-  / `Disconnected.` (on a terminal `✓ Connect requested.` / `✓ Disconnected.`);
-  `--json` prints `{"requested":"connect"}` / `{"requested":"disconnect"}` plus
-  LF. A Core refusal prints `ComGu Core refused the control request.` on stderr
-  and exits 1. The current Core dispatch refuses `connect`/`disconnect` until
-  the tunnel lane wires them; the CLI reports that refusal honestly and starts
-  working as soon as the Core answers the health receipt.
 - `channels --profile <path> [--json] [--no-color]`: reads the bounded
   `connections.state` reply. Plain output is one line per channel,
   `channel: state - detail` (or `channel: state` when detail is empty), in the
   wire order `chatgpt_core`, `chatgpt_desktop`, `dotmai`, `gemini_gateway`,
   `oai_tunnel`, `tailscale`, `zrok2`. `--json` prints the `ConnectionsStateData`
-  JSON plus LF.
+  JSON plus LF. Channel state is read-only here: connections are enabled in
+  `<profile>/settings.json` and started by Core at startup, as in the full
+  desktop app; the Core dispatch refuses the legacy runtime
+  `connect`/`disconnect` wire methods, so no CLI or dashboard command exposes
+  them.
 - `tools --profile <path> [--json] [--no-color]`: reads the bounded
   `tools.state` reply. Plain output lists each surface as
   `Surface: <surface> (<server_name>)`, each tool as `  <name>: live|disabled`
@@ -120,8 +122,7 @@ byte-stable output and a `--json` machine-readable form.
   way. Help, unknown commands and the remaining no-command forms are
   unavailable: the plain usage line on stderr off a terminal, the styled
   ComGu-CLI help on a terminal, exit 2, and no argument echo. The plain usage
-  line is `Usage: comgu <version|status|start|stop|connect|disconnect|channels|
-  tools|activity|profile|settings|tui> [--profile <path>] [--json]`.
+  line is `Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]`.
 
 ## Presentation (ComGu-CLI)
 
@@ -168,8 +169,6 @@ Commands
   status      Show Core status for a profile
   start       Start Core for a profile
   stop        Ask Core to stop
-  connect     Ask Core to connect channels
-  disconnect  Ask Core to disconnect channels
   channels    Show channel connection state
   tools       Show the MCP tool surface
   activity    List jobs or show one job (show <id>)
@@ -246,15 +245,11 @@ Connections:
   tailscale: off
   zrok2: off
   openai_tunnel: off
-
-$ comgu connect --profile <path>
-Connect requested.
 ```
 
 `--json` prints the decoded reply data as one JSON line plus LF for `tools`,
-`channels`, `activity [list|show <id>]`, `profile` and `settings`, and
-`{"requested":"connect"}` / `{"requested":"disconnect"}` for the channel
-actions. The original plain contract is unchanged: `5.0.0-dev.0\n`, the three
+`channels`, `activity [list|show <id>]`, `profile` and `settings`. The
+original plain contract is unchanged: `5.0.0-dev.0\n`, the three
 status lines, the exact status `--json` line, `Stop requested.\n`, plain error
 sentences on stderr and the single-line plain usage. Pure render functions in
 `src/style.rs` take the colour depth explicitly so unit tests cover plain,
@@ -267,8 +262,8 @@ The dashboard is the terminal front end of the same CLI: it adds no feature
 that is unreachable from the plain commands. It reads the bounded read-only
 local-control methods `status`, `activity.list`, `activity.detail`,
 `tools.state`, `connections.state` and `settings.summary` (plus `shutdown` for
-Stop Core and `connect`/`disconnect` for the Channels actions) and never
-invents Core, connection or provider state. It is built on `crossterm` (raw
+Stop Core) and never invents Core, connection or provider state. It is built
+on `crossterm` (raw
 mode, alternate screen, mouse capture, bracketed paste, cursor hiding) and
 uses the same palette and colour depth decision as Presentation above.
 
@@ -295,22 +290,21 @@ Screens, all reachable from the main menu (keyboard or mouse):
 - **Channels**: ChatGPT (Core and Desktop), Dotmai, Gemini combined gateway,
   OpenAI tunnel (OAI), Tailscale and zrok2, reported by Core through
   `connections.state` (state only, no secrets or addresses), plus the live
-  Core reading. `c` sends the same authenticated `connect` request as
-  `comgu connect` and `d` sends the same `disconnect` request as
-  `comgu disconnect`; the result is shown in the message row and the channel
-  state refreshes immediately. Only when the wire has not reported channel
-  state yet does each row say "not reported by Core yet".
+  Core reading. The screen is read-only: v5 channels are configured in
+  `<profile>/settings.json` and started with Core, as in the full desktop app,
+  and the Core dispatch refuses the legacy runtime `connect`/`disconnect`
+  methods. Only when the wire has not reported channel state yet does each row
+  say "not reported by Core yet".
 - **Profile**: current profile path, plain command equivalents (`version`,
   `status --profile <path>`, `start --profile <path>`, `stop --profile <path>`,
-  `connect --profile <path>`, `disconnect --profile <path>`,
   `channels --profile <path>`, `tools --profile <path>`,
   `activity [list|show <id>] --profile <path>`, `profile --profile <path>`,
   `settings --profile <path>`, `tui --profile <path>`) and flags, admission
   from the last status reading, the bounded read-only `settings.summary` from
   Core (profile path, admission, lease, approved roots, desktop backend and
   runtime limits), and the wire methods the CLI uses today (`status`,
-  `shutdown`, `connect`, `disconnect`, `activity.list`, `activity.detail`,
-  `tools.state`, `connections.state`, `settings.summary`). `p` opens an editor
+  `shutdown`, `activity.list`, `activity.detail`, `tools.state`,
+  `connections.state`, `settings.summary`). `p` opens an editor
   to set, change or clear the profile path (Enter saves, Esc cancels, Ctrl+U
   clears, paste supported); it is passed verbatim to the existing profile
   admission, never resolved or invented by the dashboard.
@@ -323,9 +317,9 @@ anywhere; `p` edits the profile; `?` toggles Help; on the menu Up/Down or
 `j`/`k` move (wrapping, Home/End) and Enter/Space activate; on Status `r`
 refreshes; on Jobs `r` refreshes, Tab/BackTab switch list/detail focus,
 arrows/`j`/`k`/PgUp/PgDn/Home/End move or scroll, Enter/Space/Right/`l` focus
-detail and Left/`h`/Tab return; on Channels `c` requests connect, `d` requests
-disconnect and `r` refreshes; on Tools/Channels/Profile/Help Up/Down or
-`j`/`k` scroll, PgUp/PgDn page, Home/End jump. Mouse: left-click a menu item,
+detail and Left/`h`/Tab return; on Channels `r` refreshes; on
+Tools/Channels/Profile/Help Up/Down or `j`/`k` scroll, PgUp/PgDn page, Home/End
+jump. Mouse: left-click a menu item,
 the Back link, the profile field or a job row; right-click returns to the
 menu (cancels the editor); the wheel scrolls the info panels, the job list or
 the job detail under the pointer.
@@ -356,7 +350,7 @@ non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
 
 - `0`: success.
 - `1`: malformed or missing profile option, refused profile/token, no owner,
-  refused or failed control exchange, or a refused `connect`/`disconnect`.
+  or a refused or failed control exchange.
 - `2`: unavailable command (help, unknown, no command), `comgu tui` off a
   terminal, `comgu tui` with `--json`/`--no-tui`, or malformed `comgu activity`
   arguments.
@@ -377,20 +371,22 @@ non-TTY entry/flag contracts (dashboard refusal off a terminal, `--json` and
   exactly 64 ASCII hex characters plus an optional LF. Reading never follows a
   symlink. `start` creates a missing token only after acquiring the profile
   lease; an existing invalid token is refused, never overwritten.
+- `start` loads `<profile>/settings.json` through `comgu-core-runtime`'s
+  bounded strict settings loader before creating any state: regular
+  non-symlink file owned by the effective user, at most 256 KiB, strict JSON
+  with no unknown or duplicate fields, canonical absolute non-overlapping
+  approved roots (at most 32) and boolean-only connection enablement flags.
+  The file never carries secrets and v4 settings are never imported. A missing
+  file means an unconfigured profile; any invalid file refuses startup before
+  creating state, tokens, routes, jobs or logs.
 - `start` creates a missing `native-state-v5` directory only after acquiring
-  the profile lease and only inside the admitted 0700 profile, with mode 0700;
-  it then re-verifies the directory through the lease (Linux `openat2`
+  the profile lease and only inside the admitted 0700 profile, through
+  `comgu-linux-location`'s shared `create_fresh_profile_state` (mode 0700,
+  plus the default `settings.json` at mode 0600 when absent); it then
+  re-verifies the directory through the lease (Linux `openat2`
   beneath/no-symlink admission; other Unix `symlink_metadata` owner/mode
   checks). An existing invalid directory is refused and never repaired,
   replaced or removed.
-- `start` loads `<profile>/settings.json` through `comgu-core-runtime`'s
-  bounded strict settings loader: regular non-symlink file owned by the
-  effective user, at most 256 KiB, strict JSON with no unknown or duplicate
-  fields, canonical absolute non-overlapping approved roots (at most 32) and
-  boolean-only connection enablement flags. The file never carries secrets
-  and v4 settings are never imported. A missing file means an unconfigured
-  profile; any invalid file refuses startup before creating tokens, routes,
-  jobs or logs.
 - The owner binds `control.sock` at mode 0600 in the 0700 profile directory,
   verifies socket type, owner, mode and link count, and replaces only an
   identical stale socket after acquiring the lease. On Linux each accepted
@@ -419,15 +415,15 @@ cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --l
 Hosted `v5_native_probe` runs the same format, locked workspace tests and
 Clippy on Linux x64, Windows x64 and macOS arm64. The Unix integration tests
 spawn the real CLI binary as the owner, poll authenticated `status`, exercise
-fresh-profile bootstrap, invalid-state refusal, wrong tokens and permission
+fresh-profile bootstrap (including a missing profile directory and the
+`native-state-v5` 0700 / `settings.json` 0600 defaults), invalid-state and
+invalid-settings refusal without creating state, wrong tokens and permission
 refusals, `stop`, lease release, stale-socket recovery, and the full-app
 commands (`tools`, `channels`, `profile`, `settings`, `activity`) over the
-real owner socket; a fixture `ControlHost` proves `connect`/`disconnect` send
-the authenticated wire methods and report success and refusal. The Windows
-integration tests serve the authenticated protocol over a real named pipe and
-exercise `status`, `stop`, wrong-token refusal, the full-app commands
-(`tools`, `channels`, `profile`, `settings`, `activity`, `connect`,
-`disconnect`) and the fail-closed `start`.
+real owner socket. The Windows integration tests serve the authenticated
+protocol over a real named pipe and exercise `status`, `stop`, wrong-token
+refusal, the full-app commands (`tools`, `channels`, `profile`, `settings`,
+`activity`) and the fail-closed `start`.
 
 ## NOT_RUN
 
@@ -435,16 +431,15 @@ exercise `status`, `stop`, wrong-token refusal, the full-app commands
   Linux (styled rendering is covered by pure render tests for every colour
   depth; piped integration tests cover the byte-stable plain contract).
 - A live interactive dashboard session on a real terminal (raw mode, mouse
-  capture, alternate screen switching, resize, Start Core child lifecycle,
-  Channels `c`/`d` actions). State transitions, mouse hit-testing,
-  sanitization and rendering are covered by pure tests, and the non-TTY
-  entry/flag contract by integration tests; no PTY/ConPTY harness exists in
-  this environment.
-- A live Core that accepts `connect`/`disconnect`: `comgu-core-runtime`'s
-  dispatch currently refuses both methods (`control.rs` `_ => Refused`), so
-  the CLI reports `ComGu Core refused the control request.` against the real
-  owner; the fixture tests prove the CLI side once the tunnel lane wires the
-  Core dispatch.
+  capture, alternate screen switching, resize, Start Core child lifecycle).
+  State transitions, mouse hit-testing, sanitization and rendering are covered
+  by pure tests, and the non-TTY entry/flag contract by integration tests; no
+  PTY/ConPTY harness exists in this environment.
+- Runtime channel connect/disconnect: v5 channels are configured in
+  `<profile>/settings.json` and started by Core at startup; the Core dispatch
+  refuses the legacy `connect`/`disconnect` wire methods, so the CLI and
+  dashboard expose read-only channel state (`channels`) instead of commands
+  that could only fail.
 - Windows path-based owner `start` (unsupported by design; the Windows Core
   entry is the Home/Core activation flow) and Windows ACL ownership proof for
   the CLI profile admission.

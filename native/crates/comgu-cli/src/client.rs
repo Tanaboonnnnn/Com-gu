@@ -64,23 +64,9 @@ pub fn status_report_result(profile: &Path) -> Result<StatusReport, ControlFailu
 
 /// Authenticated `shutdown` request.
 pub fn stop_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
-    method_result(profile, Method::Shutdown)
-}
-
-/// Authenticated `connect` request: ask the Core to connect its channels.
-pub fn connect_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
-    method_result(profile, Method::Connect)
-}
-
-/// Authenticated `disconnect` request: ask the Core to disconnect its channels.
-pub fn disconnect_result(profile: &Path) -> Result<StatusReply, ControlFailure> {
-    method_result(profile, Method::Disconnect)
-}
-
-fn method_result(profile: &Path, method: Method) -> Result<StatusReply, ControlFailure> {
     let admitted = crate::profile::admit(profile).map_err(|_| ControlFailure::ProfileRefused)?;
     let token = read_token(&admitted).map_err(|_| ControlFailure::TokenRefused)?;
-    match transport::request(&admitted, token.as_str(), method) {
+    match transport::request(&admitted, token.as_str(), Method::Shutdown) {
         Ok(reply @ StatusReply::LeaseHeldStorageNotOpened) => Ok(reply),
         Ok(StatusReply::Refused) => Err(ControlFailure::Refused),
         Err(RequestError::Connect) => Err(ControlFailure::NoOwner),
@@ -181,34 +167,6 @@ pub fn stop(profile: &Path, no_color: bool) -> ExitCode {
         Ok(_) => {
             let rendered = style::stop_requested(style::stdout_depth(no_color));
             write_stdout(rendered.as_bytes())
-        }
-        Err(error) => fail(no_color, error.message()),
-    }
-}
-
-pub fn connect(profile: &Path, json: bool, no_color: bool) -> ExitCode {
-    match connect_result(profile) {
-        Ok(_) => {
-            if json {
-                write_stdout(b"{\"requested\":\"connect\"}\n")
-            } else {
-                let rendered = style::connect_requested(style::stdout_depth(no_color));
-                write_stdout(rendered.as_bytes())
-            }
-        }
-        Err(error) => fail(no_color, error.message()),
-    }
-}
-
-pub fn disconnect(profile: &Path, json: bool, no_color: bool) -> ExitCode {
-    match disconnect_result(profile) {
-        Ok(_) => {
-            if json {
-                write_stdout(b"{\"requested\":\"disconnect\"}\n")
-            } else {
-                let rendered = style::disconnected(style::stdout_depth(no_color));
-                write_stdout(rendered.as_bytes())
-            }
         }
         Err(error) => fail(no_color, error.message()),
     }

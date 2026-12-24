@@ -18,11 +18,10 @@ mod unix {
     use super::*;
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, RuntimeError, Settings};
     use comgu_local_control::transport;
+    #[cfg(not(target_os = "linux"))]
     use std::fs;
     #[cfg(not(target_os = "linux"))]
     use std::os::unix::fs::MetadataExt;
-
-    const STATE_DIR: &str = "native-state-v5";
 
     enum NativeStateFailure {
         Refused,
@@ -40,7 +39,7 @@ mod unix {
 
     pub(super) fn start(profile: &Path, no_color: bool) -> ExitCode {
         let depth = style::stderr_depth(no_color);
-        let admitted = match crate::profile::admit(profile) {
+        let admitted = match crate::profile::admit_or_create(profile) {
             Ok(admitted) => admitted,
             Err(()) => return refuse(depth, "ComGu profile location refused."),
         };
@@ -57,13 +56,13 @@ mod unix {
                 return refuse(depth, "ComGu profile ownership is unsupported.");
             }
         };
-        if let Err(failure) = ensure_native_state(&lease, &admitted) {
-            return refuse(depth, failure.message());
-        }
         let settings = match Settings::load(&admitted) {
             Ok(settings) => settings,
             Err(_) => return refuse(depth, "ComGu settings refused."),
         };
+        if let Err(failure) = ensure_native_state(&lease, &admitted) {
+            return refuse(depth, failure.message());
+        }
         let mut config = CoreRuntimeConfig::new(admitted.clone())
             .with_settings(settings)
             .with_capabilities(comgu_core_runtime::desktop_capabilities());
@@ -97,31 +96,22 @@ mod unix {
     }
 
     /// A fresh admitted profile has no `native-state-v5` directory yet; the
-    /// owner creates it privately (0700) under the held lease. An existing
-    /// directory is still verified strictly and never repaired or replaced.
-    fn create_state_dir(profile: &Path) -> Result<(), NativeStateFailure> {
-        use std::os::unix::fs::DirBuilderExt;
-        match fs::DirBuilder::new()
-            .mode(0o700)
-            .create(profile.join(STATE_DIR))
-        {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(_) => Err(NativeStateFailure::Unavailable),
-        }
-    }
-
+    /// owner creates the private state directory and default settings through
+    /// `comgu-linux-location` under the held lease. An existing directory is
+    /// still verified strictly and never repaired or replaced.
     #[cfg(target_os = "linux")]
     fn ensure_native_state(lease: &ProfileLease, profile: &Path) -> Result<(), NativeStateFailure> {
         match lease.open_existing_native_state() {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) => {}
-            Err(_) => return Err(NativeStateFailure::Refused),
-        }
-        create_state_dir(profile)?;
-        match lease.open_existing_native_state() {
             Ok(Some(_)) => Ok(()),
-            _ => Err(NativeStateFailure::Refused),
+            Ok(None) => {
+                comgu_linux_location::create_fresh_profile_state(profile)
+                    .map_err(|_| NativeStateFailure::Unavailable)?;
+                match lease.open_existing_native_state() {
+                    Ok(Some(_)) => Ok(()),
+                    _ => Err(NativeStateFailure::Refused),
+                }
+            }
+            Err(_) => Err(NativeStateFailure::Refused),
         }
     }
 
@@ -130,7 +120,7 @@ mod unix {
         _lease: &ProfileLease,
         profile: &Path,
     ) -> Result<(), NativeStateFailure> {
-        let path = profile.join(STATE_DIR);
+        let path = profile.join(comgu_linux_location::NATIVE_STATE_DIR);
         match fs::symlink_metadata(&path) {
             Ok(meta) => {
                 if valid_state_dir(&meta) {
@@ -140,7 +130,8 @@ mod unix {
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                create_state_dir(profile)?;
+                comgu_linux_location::create_fresh_profile_state(profile)
+                    .map_err(|_| NativeStateFailure::Unavailable)?;
                 let meta = fs::symlink_metadata(&path).map_err(|_| NativeStateFailure::Refused)?;
                 if valid_state_dir(&meta) {
                     Ok(())

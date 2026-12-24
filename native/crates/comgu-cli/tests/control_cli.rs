@@ -356,8 +356,61 @@ mod unix {
         let state = fs::symlink_metadata(scratch.profile.join("native-state-v5")).unwrap();
         assert!(state.is_dir() && !state.file_type().is_symlink());
         assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let settings = fs::symlink_metadata(scratch.profile.join("settings.json")).unwrap();
+        assert!(settings.is_file());
+        assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            fs::read_to_string(scratch.profile.join("settings.json")).unwrap(),
+            "{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false},\"read_only\":false}\n"
+        );
         assert_eq!(
             run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn start_creates_a_missing_profile_directory_and_bootstraps() {
+        let scratch = Scratch::new();
+        let profile = scratch.root.join("fresh").join("comgu5");
+        let profile_text = profile.to_str().unwrap().to_owned();
+        let mut owner = Command::new(BIN)
+            .env_clear()
+            .args(["start", "--profile", &profile_text])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn owner");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = run(&["status", "--profile", &profile_text, "--json"]);
+            if output.status.code() == Some(0) {
+                break;
+            }
+            if let Ok(Some(status)) = owner.try_wait() {
+                panic!("owner exited before readiness: {status:?}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owner did not become ready: {output:?}"
+            );
+            sleep(Duration::from_millis(25));
+        }
+        let dir = fs::symlink_metadata(&profile).unwrap();
+        assert!(dir.is_dir() && !dir.file_type().is_symlink());
+        assert_eq!(dir.permissions().mode() & 0o7777, 0o700);
+        let state = fs::symlink_metadata(profile.join("native-state-v5")).unwrap();
+        assert!(state.is_dir());
+        assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let settings = fs::symlink_metadata(profile.join("settings.json")).unwrap();
+        assert!(settings.is_file());
+        assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            run(&["stop", "--profile", &profile_text]).status.code(),
             Some(0)
         );
         assert_eq!(
@@ -379,79 +432,9 @@ mod unix {
         assert_eq!(refused.stderr, b"ComGu existing native state refused.\n");
         assert!(!scratch.profile.join("control.sock").exists());
         assert!(!scratch.profile.join("control.token").exists());
+        assert!(!scratch.profile.join("settings.json").exists());
         assert_eq!(fs::read(&state).unwrap(), b"not a directory");
         assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
-    }
-
-    #[test]
-    fn connect_and_disconnect_send_the_authenticated_wire_methods() {
-        use comgu_local_control::host::{ControlHost, HostReply};
-        use comgu_local_control::status_client::StatusReply;
-        use comgu_local_control::transport::unix;
-        use comgu_local_control::{Challenge, Method, Request};
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, Mutex};
-
-        let scratch = Scratch::new();
-        write_token(&scratch.profile, TOKEN, 0o600);
-        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
-        let listener = unix::bind_private(&scratch.profile).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let seen_thread = Arc::clone(&seen);
-        let disconnects = Arc::new(AtomicUsize::new(0));
-        let disconnects_thread = Arc::clone(&disconnects);
-        let server = std::thread::spawn(move || {
-            let dispatch = move |request: Request| {
-                seen_thread.lock().unwrap().push(request.method);
-                match request.method {
-                    Method::Connect => {
-                        HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened)
-                    }
-                    Method::Disconnect => {
-                        if disconnects_thread.fetch_add(1, Ordering::SeqCst) == 0 {
-                            HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened)
-                        } else {
-                            HostReply::from_status(StatusReply::Refused)
-                        }
-                    }
-                    Method::Shutdown => {
-                        HostReply::from_status(StatusReply::LeaseHeldStorageNotOpened).stop()
-                    }
-                    _ => HostReply::from_status(StatusReply::Refused),
-                }
-            };
-            ControlHost::new(&challenge, dispatch).serve_unix(&listener)
-        });
-
-        let connect = run(&["connect", "--profile", scratch.path()]);
-        assert_eq!(connect.status.code(), Some(0));
-        assert_eq!(connect.stdout, b"Connect requested.\n");
-        assert!(connect.stderr.is_empty());
-        let connect_json = run(&["connect", "--profile", scratch.path(), "--json"]);
-        assert_eq!(connect_json.status.code(), Some(0));
-        assert_eq!(connect_json.stdout, b"{\"requested\":\"connect\"}\n");
-        let disconnect = run(&["disconnect", "--profile", scratch.path()]);
-        assert_eq!(disconnect.status.code(), Some(0));
-        assert_eq!(disconnect.stdout, b"Disconnected.\n");
-        let refused = run(&["disconnect", "--profile", scratch.path(), "--json"]);
-        assert_eq!(refused.status.code(), Some(1));
-        assert!(refused.stdout.is_empty());
-        assert_eq!(refused.stderr, b"ComGu Core refused the control request.\n");
-        assert_eq!(
-            run(&["stop", "--profile", scratch.path()]).status.code(),
-            Some(0)
-        );
-        assert!(server.join().unwrap());
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![
-                Method::Connect,
-                Method::Connect,
-                Method::Disconnect,
-                Method::Disconnect,
-                Method::Shutdown,
-            ]
-        );
     }
 
     #[test]
@@ -861,6 +844,7 @@ mod unix {
     #[test]
     fn invalid_settings_refuse_owner_start_without_creating_state() {
         let scratch = Scratch::new();
+        fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
         fs::write(
             scratch.profile.join("settings.json"),
             b"{\"version\":1,\"extra\":true}",
@@ -870,6 +854,7 @@ mod unix {
         assert_eq!(refused.status.code(), Some(78));
         assert!(refused.stdout.is_empty());
         assert_eq!(refused.stderr, b"ComGu settings refused.\n");
+        assert!(!scratch.profile.join("native-state-v5").exists());
         assert!(!scratch.profile.join("control.token").exists());
         assert!(!scratch.profile.join("control.sock").exists());
         assert!(!scratch.profile.join("v5-jobs.sqlite3").exists());
@@ -1266,9 +1251,6 @@ mod windows {
         let server = thread::spawn(move || {
             pipe::serve_requests(&profile, &challenge, |request| match request.method {
                 Method::Status => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), false),
-                Method::Connect | Method::Disconnect => {
-                    (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), false)
-                }
                 Method::ToolsState => (Reply::ToolsState(crate::state_fixtures::tools()), false),
                 Method::ConnectionsState => (
                     Reply::ConnectionsState(crate::state_fixtures::connections()),
@@ -1426,19 +1408,6 @@ mod windows {
             bad.stderr,
             b"Usage: comgu activity [list|show <id>] [--profile <path>] [--json]\n"
         );
-
-        let connect = run(&["connect", "--profile", scratch.path()]);
-        assert_eq!(connect.status.code(), Some(0));
-        assert_eq!(connect.stdout, b"Connect requested.\n");
-        let connect_json = run(&["connect", "--profile", scratch.path(), "--json"]);
-        assert_eq!(connect_json.status.code(), Some(0));
-        assert_eq!(connect_json.stdout, b"{\"requested\":\"connect\"}\n");
-        let disconnect = run(&["disconnect", "--profile", scratch.path()]);
-        assert_eq!(disconnect.status.code(), Some(0));
-        assert_eq!(disconnect.stdout, b"Disconnected.\n");
-        let disconnect_json = run(&["disconnect", "--profile", scratch.path(), "--json"]);
-        assert_eq!(disconnect_json.status.code(), Some(0));
-        assert_eq!(disconnect_json.stdout, b"{\"requested\":\"disconnect\"}\n");
 
         assert_eq!(
             run(&["stop", "--profile", scratch.path()]).status.code(),

@@ -5,7 +5,7 @@ use std::{
 
 const PREVIEW: &[u8] = b"5.0.0-dev.0\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|connect|disconnect|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
+const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"))
@@ -79,8 +79,6 @@ fn runtime_commands_without_a_profile_fail_closed_without_echoing_arguments() {
         &["status", "--json"],
         &["start"],
         &["stop"],
-        &["connect"],
-        &["disconnect"],
         &["channels"],
         &["tools"],
         &["activity"],

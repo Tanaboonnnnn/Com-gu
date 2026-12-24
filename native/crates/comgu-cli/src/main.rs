@@ -19,8 +19,6 @@ enum PositionalCommand {
     Status,
     Start,
     Stop,
-    Connect,
-    Disconnect,
     Channels,
     Tools,
     Activity,
@@ -48,14 +46,6 @@ enum Invocation {
     },
     Stop {
         profile: OsString,
-    },
-    Connect {
-        profile: OsString,
-        json: bool,
-    },
-    Disconnect {
-        profile: OsString,
-        json: bool,
     },
     Channels {
         profile: OsString,
@@ -139,8 +129,6 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         Some("status") => PositionalCommand::Status,
         Some("start") => PositionalCommand::Start,
         Some("stop") => PositionalCommand::Stop,
-        Some("connect") => PositionalCommand::Connect,
-        Some("disconnect") => PositionalCommand::Disconnect,
         Some("channels") => PositionalCommand::Channels,
         Some("tools") => PositionalCommand::Tools,
         Some("activity") => PositionalCommand::Activity,
@@ -161,14 +149,6 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         },
         Some(PositionalCommand::Stop) => match explicit_profile {
             Some(profile) => Invocation::Stop { profile },
-            None => Invocation::MissingProfile,
-        },
-        Some(PositionalCommand::Connect) => match explicit_profile {
-            Some(profile) => Invocation::Connect { profile, json },
-            None => Invocation::MissingProfile,
-        },
-        Some(PositionalCommand::Disconnect) => match explicit_profile {
-            Some(profile) => Invocation::Disconnect { profile, json },
             None => Invocation::MissingProfile,
         },
         Some(PositionalCommand::Channels) => match explicit_profile {
@@ -346,12 +326,6 @@ fn main() -> ExitCode {
         Invocation::Status { profile, json } => client::status(Path::new(&profile), json, no_color),
         Invocation::Stop { profile } => client::stop(Path::new(&profile), no_color),
         Invocation::Start { profile } => owner::start(Path::new(&profile), no_color),
-        Invocation::Connect { profile, json } => {
-            client::connect(Path::new(&profile), json, no_color)
-        }
-        Invocation::Disconnect { profile, json } => {
-            client::disconnect(Path::new(&profile), json, no_color)
-        }
         Invocation::Channels { profile, json } => {
             client::channels(Path::new(&profile), json, no_color)
         }
@@ -431,8 +405,6 @@ mod tests {
             &["status"],
             &["status", "--json"],
             &["stop"],
-            &["connect"],
-            &["disconnect", "--json"],
             &["channels"],
             &["tools"],
             &["activity"],
@@ -457,14 +429,6 @@ mod tests {
 
     #[test]
     fn full_app_commands_are_classified_with_their_arguments() {
-        assert!(matches!(
-            parse(&["connect", "--profile", "synthetic"]),
-            Invocation::Connect { profile, json: false } if profile == "synthetic"
-        ));
-        assert!(matches!(
-            parse(&["--json", "disconnect", "--profile", "synthetic"]),
-            Invocation::Disconnect { profile, json: true } if profile == "synthetic"
-        ));
         assert!(matches!(
             parse(&["channels", "--profile", "synthetic", "--json"]),
             Invocation::Channels { profile, json: true } if profile == "synthetic"

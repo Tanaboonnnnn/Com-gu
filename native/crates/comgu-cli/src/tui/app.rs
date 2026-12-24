@@ -550,12 +550,6 @@ impl App {
         match code {
             KeyCode::Esc => self.back_to_menu(),
             KeyCode::Char('r') => return self.refresh_info(now_ms),
-            KeyCode::Char('c') if self.screen == Screen::Channels => {
-                return self.channel_action(true);
-            }
-            KeyCode::Char('d') if self.screen == Screen::Channels => {
-                return self.channel_action(false);
-            }
             KeyCode::Up | KeyCode::Char('k') => self.scroll_info(-1, false),
             KeyCode::Down | KeyCode::Char('j') => self.scroll_info(1, false),
             KeyCode::PageUp => self.scroll_info(-1, true),
@@ -568,18 +562,6 @@ impl App {
             _ => {}
         }
         Vec::new()
-    }
-
-    fn channel_action(&mut self, connect: bool) -> Vec<Effect> {
-        let Some(profile) = self.profile.clone() else {
-            self.set_message(MessageKind::Error, "Set a profile first (press p).");
-            return Vec::new();
-        };
-        if connect {
-            vec![Effect::Connect(profile)]
-        } else {
-            vec![Effect::Disconnect(profile)]
-        }
     }
 
     fn handle_jobs_key(&mut self, code: KeyCode, now_ms: u64) -> Vec<Effect> {
@@ -1164,28 +1146,6 @@ impl App {
         self.touch();
     }
 
-    pub fn on_connection_action_result(
-        &mut self,
-        result: Result<String, String>,
-        now_ms: u64,
-    ) -> Vec<Effect> {
-        self.now_ms = now_ms;
-        match result {
-            Ok(text) => self.set_message(MessageKind::Ok, text),
-            Err(text) => self.set_message(MessageKind::Error, text),
-        }
-        self.last_status_request_ms = None;
-        self.last_connections_request_ms = None;
-        self.touch();
-        match self.profile.clone() {
-            Some(profile) if self.screen == Screen::Channels => vec![
-                Effect::FetchStatus(profile.clone()),
-                Effect::FetchConnections(profile),
-            ],
-            _ => Vec::new(),
-        }
-    }
-
     pub fn on_core_launched(&mut self, now_ms: u64) {
         self.now_ms = now_ms;
         self.start_active = true;
@@ -1408,74 +1368,6 @@ mod tests {
             app.message.as_ref().map(|m| m.kind),
             Some(MessageKind::Error)
         );
-    }
-
-    #[test]
-    fn channels_connect_and_disconnect_use_the_profile_and_refresh() {
-        let mut app = App::new(
-            None,
-            Viewport {
-                width: 80,
-                height: 24,
-            },
-            0,
-        );
-        app.screen = Screen::Channels;
-        assert!(char_key(&mut app, 'c', 0).is_empty());
-        assert_eq!(
-            app.message.as_ref().map(|m| (m.kind, m.text.as_str())),
-            Some((MessageKind::Error, "Set a profile first (press p)."))
-        );
-
-        let mut app = app_at(80, 24);
-        app.open_channels();
-        let effects = char_key(&mut app, 'c', 100);
-        assert_eq!(
-            effects,
-            vec![Effect::Connect(PathBuf::from("/synthetic/comgu5"))]
-        );
-        let follow = app.on_connection_action_result(Ok("Connect requested.".to_owned()), 110);
-        assert_eq!(
-            app.message.as_ref().map(|m| (m.kind, m.text.as_str())),
-            Some((MessageKind::Ok, "Connect requested."))
-        );
-        assert_eq!(
-            follow,
-            vec![
-                Effect::FetchStatus(PathBuf::from("/synthetic/comgu5")),
-                Effect::FetchConnections(PathBuf::from("/synthetic/comgu5")),
-            ]
-        );
-        assert_eq!(app.last_connections_request_ms, None);
-
-        let effects = char_key(&mut app, 'd', 120);
-        assert_eq!(
-            effects,
-            vec![Effect::Disconnect(PathBuf::from("/synthetic/comgu5"))]
-        );
-        let follow = app.on_connection_action_result(
-            Err("ComGu Core refused the control request.".to_owned()),
-            130,
-        );
-        assert_eq!(
-            app.message.as_ref().map(|m| (m.kind, m.text.as_str())),
-            Some((
-                MessageKind::Error,
-                "ComGu Core refused the control request."
-            ))
-        );
-        assert_eq!(
-            follow,
-            vec![
-                Effect::FetchStatus(PathBuf::from("/synthetic/comgu5")),
-                Effect::FetchConnections(PathBuf::from("/synthetic/comgu5")),
-            ]
-        );
-
-        // c/d are channel actions only on the Channels screen.
-        app.open_tools();
-        assert!(char_key(&mut app, 'c', 140).is_empty());
-        assert!(char_key(&mut app, 'd', 150).is_empty());
     }
 
     #[test]

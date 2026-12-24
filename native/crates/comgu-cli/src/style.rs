@@ -231,28 +231,6 @@ pub fn stop_requested(depth: ColorDepth) -> String {
     }
 }
 
-pub fn connect_requested(depth: ColorDepth) -> String {
-    match depth {
-        ColorDepth::Plain => "Connect requested.\n".to_owned(),
-        _ => format!(
-            "{} {}\n",
-            paint(depth, Tone::Ok, "✓"),
-            paint(depth, Tone::White, "Connect requested.")
-        ),
-    }
-}
-
-pub fn disconnected(depth: ColorDepth) -> String {
-    match depth {
-        ColorDepth::Plain => "Disconnected.\n".to_owned(),
-        _ => format!(
-            "{} {}\n",
-            paint(depth, Tone::Ok, "✓"),
-            paint(depth, Tone::White, "Disconnected.")
-        ),
-    }
-}
-
 pub fn activity_usage(depth: ColorDepth) -> String {
     let line = "Usage: comgu activity [list|show <id>] [--profile <path>] [--json]";
     match depth {
@@ -733,7 +711,7 @@ fn banner(depth: ColorDepth) -> String {
 pub fn usage(depth: ColorDepth) -> String {
     match depth {
         ColorDepth::Plain => {
-            "Usage: comgu <version|status|start|stop|connect|disconnect|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n".to_owned()
+            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n".to_owned()
         }
         _ => {
             let mut out = banner(depth);
@@ -758,8 +736,6 @@ pub fn usage(depth: ColorDepth) -> String {
                 ("status", "Show Core status for a profile"),
                 ("start", "Start Core for a profile"),
                 ("stop", "Ask Core to stop"),
-                ("connect", "Ask Core to connect channels"),
-                ("disconnect", "Ask Core to disconnect channels"),
                 ("channels", "Show channel connection state"),
                 ("tools", "Show the MCP tool surface"),
                 ("activity", "List jobs or show one job (show <id>)"),
@@ -857,8 +833,6 @@ mod tests {
             "  status      Show Core status for a profile\n",
             "  start       Start Core for a profile\n",
             "  stop        Ask Core to stop\n",
-            "  connect     Ask Core to connect channels\n",
-            "  disconnect  Ask Core to disconnect channels\n",
             "  channels    Show channel connection state\n",
             "  tools       Show the MCP tool surface\n",
             "  activity    List jobs or show one job (show <id>)\n",
@@ -997,7 +971,7 @@ mod tests {
         );
         assert_eq!(
             usage(ColorDepth::Plain),
-            "Usage: comgu <version|status|start|stop|connect|disconnect|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n"
+            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n"
         );
         let plain = [
             version(ColorDepth::Plain),
@@ -1201,8 +1175,6 @@ mod tests {
                 "  status      Show Core status for a profile",
                 "  start       Start Core for a profile",
                 "  stop        Ask Core to stop",
-                "  connect     Ask Core to connect channels",
-                "  disconnect  Ask Core to disconnect channels",
                 "  channels    Show channel connection state",
                 "  tools       Show the MCP tool surface",
                 "  activity    List jobs or show one job (show <id>)",
@@ -1348,8 +1320,6 @@ mod tests {
 
     #[test]
     fn new_plain_renderers_are_ascii_and_byte_stable() {
-        assert_eq!(connect_requested(ColorDepth::Plain), "Connect requested.\n");
-        assert_eq!(disconnected(ColorDepth::Plain), "Disconnected.\n");
         assert_eq!(
             activity_usage(ColorDepth::Plain),
             "Usage: comgu activity [list|show <id>] [--profile <path>] [--json]\n"
@@ -1446,8 +1416,6 @@ mod tests {
     fn new_rich_renderers_keep_visible_text_and_palette() {
         for depth in RICH {
             for rendered in [
-                connect_requested(depth),
-                disconnected(depth),
                 activity_usage(depth),
                 tools(depth, &sample_tools()),
                 channels(depth, &sample_channels()),
@@ -1461,11 +1429,6 @@ mod tests {
                     "no background fills: {rendered:?}"
                 );
             }
-            assert_eq!(
-                strip_sgr(&connect_requested(depth)),
-                "✓ Connect requested.\n"
-            );
-            assert_eq!(strip_sgr(&disconnected(depth)), "✓ Disconnected.\n");
             let visible_tools = strip_sgr(&tools(depth, &sample_tools()));
             assert!(visible_tools.starts_with("ComGu-CLI · Tools\n"));
             assert!(visible_tools.contains("  core · chat-on-steroids-core\n"));
