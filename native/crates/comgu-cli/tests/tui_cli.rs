@@ -5,7 +5,7 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_comgu-v5-cli-foundation");
 const VERSION: &[u8] = b"5.0.0-dev.0\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n";
+const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|connect|disconnect|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
 const PROFILE_USAGE: &[u8] = b"Usage: --profile <path>\n";
 const TUI_REQUIRES_TTY: &[u8] = b"comgu tui requires an interactive terminal.\n";
 
@@ -99,6 +99,14 @@ fn runtime_commands_keep_their_plain_contract() {
     expect(run(&["status"]), 1, b"", PROFILE_USAGE);
     expect(run(&["start"]), 1, b"", PROFILE_USAGE);
     expect(run(&["stop"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["connect"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["disconnect"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["channels"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["tools"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["activity"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["activity", "show", "job-1"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["profile"]), 1, b"", PROFILE_USAGE);
+    expect(run(&["settings"]), 1, b"", PROFILE_USAGE);
     expect(run(&["--no-color", "status"]), 1, b"", PROFILE_USAGE);
     expect(run(&["--no-tui", "stop"]), 1, b"", PROFILE_USAGE);
 }

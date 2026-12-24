@@ -744,7 +744,8 @@ fn render_version(screen: &Layout, buf: &mut Buffer) {
     );
     y += 1;
     for row in [
-        "version · status · start · stop",
+        "version · status · start · stop · connect · disconnect · channels",
+        "tools · activity · profile · settings · tui",
         "comgu tui forces this dashboard on a terminal; --no-tui forces the plain CLI",
     ] {
         draw_segments(
@@ -1146,7 +1147,10 @@ fn hints_for(app: &App) -> &'static str {
         Screen::Menu => "↑/↓ or k/j move · Enter select · p profile · ? help · q quit",
         Screen::Status => "r refresh · p profile · ? help · Esc back · q quit",
         Screen::Version => "p profile · ? help · Esc back · q quit",
-        Screen::Help | Screen::Tools | Screen::Channels | Screen::Profile => {
+        Screen::Channels => {
+            "c connect · d disconnect · r refresh · ↑/↓ PgUp/PgDn scroll · ? or Esc back · q quit"
+        }
+        Screen::Help | Screen::Tools | Screen::Profile => {
             "↑/↓ PgUp/PgDn scroll · ? or Esc back · q quit"
         }
         Screen::Jobs => match app.jobs.focus {
@@ -1727,7 +1731,9 @@ mod tests {
         assert!(joined.contains("/synthetic/comgu5"));
         assert!(joined.contains("Admitted: the Core answered the authenticated status request."));
         assert!(joined.contains("not reported by Core yet"));
-        assert!(joined.contains("status · shutdown · activity.list · activity.detail"));
+        assert!(flat(&joined).contains(
+            "status · shutdown · connect · disconnect · activity.list · activity.detail"
+        ));
         assert!(joined.contains("--json"));
 
         app.info_scroll = 10_000;

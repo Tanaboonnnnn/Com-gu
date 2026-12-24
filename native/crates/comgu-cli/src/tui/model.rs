@@ -320,6 +320,8 @@ pub enum Effect {
     FetchStatus(PathBuf),
     StopCore(PathBuf),
     StartCore(PathBuf),
+    Connect(PathBuf),
+    Disconnect(PathBuf),
     FetchJobs(PathBuf),
     FetchDetail(PathBuf, String),
     FetchTools(PathBuf),

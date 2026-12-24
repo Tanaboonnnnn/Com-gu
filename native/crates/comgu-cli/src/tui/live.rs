@@ -423,6 +423,18 @@ impl Runner {
                 app.on_action_result(result, now);
                 Vec::new()
             }
+            Effect::Connect(profile) => {
+                let result = crate::client::connect_result(&profile)
+                    .map(|_| "Connect requested.".to_owned())
+                    .map_err(|error| error.message().to_owned());
+                app.on_connection_action_result(result, now)
+            }
+            Effect::Disconnect(profile) => {
+                let result = crate::client::disconnect_result(&profile)
+                    .map(|_| "Disconnected.".to_owned())
+                    .map_err(|error| error.message().to_owned());
+                app.on_connection_action_result(result, now)
+            }
             Effect::StartCore(profile) => {
                 if self.owned.is_some() {
                     return Vec::new();
