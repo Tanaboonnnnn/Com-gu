@@ -23,6 +23,15 @@ pub fn fixture_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_comgu-exec-fixture"))
 }
 
+pub fn fixture_in(root: &Path) -> PathBuf {
+    let source = fixture_binary();
+    let target = root.join(source.file_name().expect("fixture binary name"));
+    if !target.exists() {
+        fs::copy(&source, &target).expect("copy fixture binary into approved root");
+    }
+    target
+}
+
 /// Test-only lease fixture: yields a synthetic owner proof without a real
 /// profile lease (Windows path acquisition is unsupported by design).
 pub struct FixtureLease;

@@ -95,6 +95,7 @@ pub enum TerminalError {
     Unsupported,
     Unavailable,
     ConfinementUnavailable,
+    ConfinementUnsupported,
 }
 
 /// Opaque, stable session identity bound to the engine owner. Serial values

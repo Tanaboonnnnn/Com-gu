@@ -102,10 +102,10 @@ fn assert_tree_dead(tree: &TreeSession) {
 fn no_orphan_processes_after_cancel_close_and_shutdown() {
     let fixture = E2eFixture::new("leaks-orphans");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
 
     // Cancel via Ctrl-C.
-    let heartbeat = fixture.scratch.path("heartbeat-cancel.txt");
+    let heartbeat = fixture.root.join("heartbeat-cancel.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     let cancelled = server.call(
         json!(2),
@@ -133,7 +133,7 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     // Close via the manager.
-    let heartbeat = fixture.scratch.path("heartbeat-close.txt");
+    let heartbeat = fixture.root.join("heartbeat-close.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     fixture.exec.close(tree.session_id as u32).expect("close");
     assert_tree_dead(&tree);
@@ -141,7 +141,7 @@ fn no_orphan_processes_after_cancel_close_and_shutdown() {
     assert_eq!(job.outcome_code.as_deref(), Some("cancelled"));
 
     // Shutdown via the manager.
-    let heartbeat = fixture.scratch.path("heartbeat-shutdown.txt");
+    let heartbeat = fixture.root.join("heartbeat-shutdown.txt");
     let tree = start_tree_session(&server, &fixture_bin, &heartbeat);
     fixture.exec.shutdown();
     assert_tree_dead(&tree);
@@ -231,7 +231,7 @@ fn run_flood(
 fn large_output_is_bounded_by_the_ring_and_token_truncation() {
     let fixture = E2eFixture::new("leaks-output");
     let server = TestServer::start(fixture.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture.fixture_bin.clone();
 
     // Default token budget: the 3 MiB flood is cut to roughly 10k tokens.
     let result = run_flood(&server, &fixture_bin, 3_145_728, None, 256 * 1024);
@@ -306,7 +306,7 @@ fn session_table_is_bounded_by_max_sessions() {
         },
     );
     let server = TestServer::start(stack.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture_in(&root);
     for index in 0..3 {
         let call = server.call(
             json!(index + 1),
@@ -358,7 +358,7 @@ fn no_temp_files_leak_after_tools_jobs_and_activity() {
     roots.add_root("project", &root).unwrap();
     let stack = build_stack(Arc::clone(&roots), &profile, ExecConfig::default());
     let server = TestServer::start(stack.backend.clone(), all_on_live());
-    let fixture_bin = fixture_binary();
+    let fixture_bin = fixture_in(&root);
 
     // Real file tools.
     let read = server.call(json!(1), "read", json!({ "paths": ["/project/a.txt"] }));
@@ -474,6 +474,7 @@ fn no_temp_files_leak_after_tools_jobs_and_activity() {
     drop(server);
     stack.exec.shutdown();
     stack.runtime.shutdown();
+    fs::remove_file(&fixture_bin).unwrap();
 
     // No leaked temp files: the profile holds only the job database, the
     // approved root holds only the expected files, nothing appeared outside.

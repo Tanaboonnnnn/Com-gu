@@ -10,7 +10,11 @@ pub const MAX_TOTAL_ARG_BYTES: usize = 32 * 1024;
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_ENV_OVERRIDES: usize = 64;
 pub const MAX_ENV_KEY_BYTES: usize = 128;
-pub const MAX_ENV_VALUE_BYTES: usize = 4096;
+/// Per-value bound for environment overrides. Windows PATH values routinely
+/// exceed 4 KiB (2048 UTF-16 units) once the system, toolchain and bundled
+/// tool directories are on it, so the bound leaves room for a full PATH while
+/// still capping a single override.
+pub const MAX_ENV_VALUE_BYTES: usize = 32 * 1024;
 pub const MAX_TERMINAL_COLS: u16 = 1000;
 pub const MAX_TERMINAL_ROWS: u16 = 1000;
 pub const DEFAULT_TERMINAL_COLS: u16 = 80;

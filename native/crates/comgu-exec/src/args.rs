@@ -20,7 +20,8 @@ pub struct ExecCommandArgs {
     pub yield_time_ms: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub tty: bool,
-    pub login: bool,
+    pub shell: Option<String>,
+    pub login: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,12 +91,15 @@ pub fn parse_exec_command_args(value: &Value) -> Result<ExecCommandArgs, String>
             ));
         }
     };
-    if object.contains_key("shell") {
-        return Err(invalid(
+    let shell = match object.get("shell") {
+        Some(value) => Some(string_field(
             "exec_command",
-            "shell is not supported: exec_command runs an absolute program directly without a shell",
-        ));
-    }
+            "shell",
+            value,
+            MAX_WORKDIR_BYTES,
+        )?),
+        None => None,
+    };
     let workdir = match object.get("workdir") {
         Some(value) => Some(string_field(
             "exec_command",
@@ -118,8 +122,8 @@ pub fn parse_exec_command_args(value: &Value) -> Result<ExecCommandArgs, String>
         None => false,
     };
     let login = match object.get("login") {
-        Some(value) => bool_field("exec_command", "login", value)?,
-        None => false,
+        Some(value) => Some(bool_field("exec_command", "login", value)?),
+        None => None,
     };
     Ok(ExecCommandArgs {
         commands,
@@ -128,6 +132,7 @@ pub fn parse_exec_command_args(value: &Value) -> Result<ExecCommandArgs, String>
         yield_time_ms,
         max_output_tokens,
         tty,
+        shell,
         login,
     })
 }
@@ -363,7 +368,15 @@ mod tests {
     #[test]
     fn exec_command_rejects_unknown_properties_and_bad_types() {
         assert!(parse_exec_command_args(&json!({ "cmd": "a", "extra": 1 })).is_err());
-        assert!(parse_exec_command_args(&json!({ "cmd": "a", "shell": "bash" })).is_err());
+        assert!(parse_exec_command_args(&json!({ "cmd": "a", "shell": 1 })).is_err());
+        let with_shell =
+            parse_exec_command_args(&json!({ "cmd": "a", "shell": "bash", "login": true }))
+                .unwrap();
+        assert_eq!(with_shell.shell.as_deref(), Some("bash"));
+        assert_eq!(with_shell.login, Some(true));
+        let defaults = parse_exec_command_args(&json!({ "cmd": "a" })).unwrap();
+        assert_eq!(defaults.shell, None);
+        assert_eq!(defaults.login, None);
         assert!(parse_exec_command_args(&json!({ "cmd": 1 })).is_err());
         assert!(parse_exec_command_args(&json!({ "cmd": "a", "tty": "yes" })).is_err());
         assert!(parse_exec_command_args(&json!({ "cmd": "a", "yield_time_ms": -1 })).is_err());

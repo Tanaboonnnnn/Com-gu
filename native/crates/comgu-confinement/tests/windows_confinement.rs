@@ -82,7 +82,15 @@ fn quote_arg(arg: &OsStr) -> String {
 }
 
 fn spawn_confined(prepared: &PreparedConfinement, args: &[&str], cwd: &Path) -> u32 {
-    let program = probe_path();
+    spawn_confined_program(prepared, &probe_path(), args, cwd)
+}
+
+fn spawn_confined_program(
+    prepared: &PreparedConfinement,
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+) -> u32 {
     let mut command_line = quote_arg(program.as_os_str());
     for arg in args {
         command_line.push(' ');
@@ -178,6 +186,70 @@ fn limits(max_processes: u32, max_memory_bytes: u64) -> ResourceLimits {
 }
 
 #[test]
+fn powershell_runs_confined_and_write_roots_are_enforced() {
+    let powershell = PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    if !powershell.exists() {
+        eprintln!("powershell.exe not present; skipping");
+        return;
+    }
+    let scratch = scratch("powershell");
+    let root = scratch.join("root");
+    let outside = scratch.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let policy = ConfinementPolicy::new()
+        .write_root(&root)
+        .unwrap()
+        .with_limits(limits(16, 1024 * 1024 * 1024))
+        .unwrap();
+    let prepared = PreparedConfinement::prepare(&policy).expect("prepare confinement");
+
+    let code = spawn_confined_program(
+        &prepared,
+        &powershell,
+        &["-NoProfile", "-NonInteractive", "-Command", "exit 7"],
+        &root,
+    );
+    assert_eq!(code, 7, "powershell exit code {code:#x}");
+
+    let inside = root.join("inside.txt");
+    let code = spawn_confined_program(
+        &prepared,
+        &powershell,
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Set-Content -Path '{}' -Value ok", inside.display()),
+        ],
+        &root,
+    );
+    assert_eq!(code, 0, "powershell exit code {code:#x}");
+    assert_eq!(fs::read_to_string(&inside).unwrap().trim(), "ok");
+
+    let outside_file = outside.join("escape.txt");
+    let code = spawn_confined_program(
+        &prepared,
+        &powershell,
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "Set-Content -Path '{}' -Value no -ErrorAction Stop",
+                outside_file.display()
+            ),
+        ],
+        &root,
+    );
+    assert_ne!(code, 0, "powershell must not write outside the write root");
+    assert!(!outside_file.exists());
+
+    drop(prepared);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn write_roots_are_enforced_and_reads_follow_the_caller_token() {
     let scratch = scratch("write");
     let root = scratch.join("root");
@@ -262,6 +334,44 @@ fn write_roots_are_enforced_and_reads_follow_the_caller_token() {
         "read roots are not enforced on Windows in this slice"
     );
 
+    drop(prepared);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn everyone_writable_directory_outside_roots_is_writable() {
+    let scratch = scratch("everyone");
+    let root = scratch.join("root");
+    let outside = scratch.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let status = std::process::Command::new("icacls")
+        .arg(&outside)
+        .arg("/grant")
+        .arg("*S-1-1-0:(OI)(CI)F")
+        .status()
+        .expect("run icacls");
+    assert!(
+        status.success(),
+        "grant Everyone full control on outside dir"
+    );
+    let policy = ConfinementPolicy::new()
+        .write_root(&root)
+        .unwrap()
+        .with_limits(limits(4, 256 * 1024 * 1024))
+        .unwrap();
+    let prepared = PreparedConfinement::prepare(&policy).expect("prepare confinement");
+    let outside_file = outside.join("everyone.txt");
+    assert_eq!(
+        spawn_confined(
+            &prepared,
+            &["write", outside_file.to_str().unwrap(), "ok"],
+            &root
+        ),
+        0,
+        "Everyone in the restricting list allows writing objects that grant Everyone write"
+    );
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "ok");
     drop(prepared);
     let _ = fs::remove_dir_all(&scratch);
 }

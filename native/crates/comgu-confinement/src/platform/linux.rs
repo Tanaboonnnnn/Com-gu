@@ -6,7 +6,9 @@
 //!
 //! - Landlock read roots (read + execute) and write roots (all handled
 //!   filesystem rights, including truncate and cross-directory refer where the
-//!   kernel ABI supports them).
+//!   kernel ABI supports them). The confined process also gets read access to
+//!   its own `/proc/self` directory, added in the child before enforcement so
+//!   it resolves to the child's PID rather than the parent's.
 //! - seccomp-BPF denies network socket families (`AF_INET`, `AF_INET6`,
 //!   `AF_PACKET`, `AF_NETLINK`, `AF_VSOCK`, `AF_BLUETOOTH`, `AF_XDP`, ...) and
 //!   dangerous syscalls (ptrace, process_vm_*, bpf, perf_event_open,
@@ -120,6 +122,7 @@ const AUDIT_ARCH: u32 = 0xc000_00b7;
 
 pub struct PreparedConfinement {
     ruleset: OwnedFd,
+    handled: u64,
     filter: Vec<libc::sock_filter>,
     limits: ResourceLimits,
     enforcement: Enforcement,
@@ -167,6 +170,7 @@ impl PreparedConfinement {
         let process_limit = unsafe { libc::geteuid() } != 0;
         Ok(Self {
             ruleset,
+            handled,
             filter,
             limits: policy.limits(),
             enforcement: Enforcement {
@@ -204,6 +208,7 @@ impl PreparedConfinement {
         if rc != 0 {
             return Err(ConfinementError::ApplyFailed(last_errno()));
         }
+        add_self_proc_rule(&self.ruleset, self.handled)?;
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_landlock_restrict_self,
@@ -233,6 +238,56 @@ impl PreparedConfinement {
         }
         Ok(())
     }
+}
+
+fn add_self_proc_rule(ruleset: &OwnedFd, handled: u64) -> Result<(), ConfinementError> {
+    let path = b"/proc/self\0";
+    // SAFETY: `path` is a static NUL-terminated byte string, so
+    // `path.as_ptr()` is a valid C string pointer for the duration of the call;
+    // `O_PATH | O_CLOEXEC` are valid flags for `open`. On success the returned
+    // file descriptor is owned by this function and closed exactly once below;
+    // on failure (`fd < 0`) no descriptor is owned and the rule is skipped.
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr() as *const libc::c_char,
+            libc::O_PATH | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Ok(());
+    }
+    let attr = LandlockPathBeneathAttr {
+        allowed_access: LANDLOCK_READ_DIR_ACCESS & handled,
+        parent_fd: fd,
+    };
+    // SAFETY: `ruleset` is a live Landlock ruleset file descriptor owned by
+    // `PreparedConfinement`; `LANDLOCK_RULE_PATH_BENEATH` is the rule type
+    // expected by `landlock_add_rule`; `attr` is a `#[repr(C, packed)]`
+    // `LandlockPathBeneathAttr` matching the kernel ABI, with `parent_fd` set
+    // to the open `/proc/self` directory descriptor and `allowed_access` a
+    // subset of the handled access mask (`LANDLOCK_READ_DIR_ACCESS & handled`).
+    // The pointer arguments are valid for the duration of the syscall; the
+    // syscall does not retain them. The return value is checked and the
+    // descriptor is closed below.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset.as_raw_fd() as libc::c_long,
+            LANDLOCK_RULE_PATH_BENEATH,
+            &attr as *const LandlockPathBeneathAttr as usize as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    // SAFETY: `fd` is the non-negative descriptor returned by `libc::open`
+    // above and has not been closed yet; closing it exactly once here is
+    // required to avoid a descriptor leak and no further use occurs.
+    unsafe {
+        libc::close(fd);
+    }
+    if rc != 0 {
+        return Err(ConfinementError::ApplyFailed(last_errno()));
+    }
+    Ok(())
 }
 
 fn last_errno() -> i32 {

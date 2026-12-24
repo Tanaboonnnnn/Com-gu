@@ -394,6 +394,7 @@ dependencies = [
  "comgu-files",
  "comgu-jobs",
  "comgu-mcp-server",
+ "comgu-patch",
  "comgu-profile",
  "comgu-terminal",
  "httparse",
