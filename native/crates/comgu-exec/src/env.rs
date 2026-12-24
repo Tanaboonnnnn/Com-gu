@@ -124,10 +124,11 @@ mod tests {
     #[test]
     fn path_entries_are_unquoted_and_blank_free() {
         let sep = path_separator();
-        let raw = format!("  \"C:\\a\" {sep}{sep} /usr/bin {sep} ");
+        let quoted = if cfg!(windows) { "C:\\a" } else { "/a" };
+        let raw = format!("  \"{quoted}\" {sep}{sep} /usr/bin {sep} ");
         let env = vec![(OsString::from("PATH"), OsString::from(raw))];
         let entries = path_entries(&env);
-        assert_eq!(entries, vec!["C:\\a", "/usr/bin"]);
+        assert_eq!(entries, vec![quoted, "/usr/bin"]);
     }
 
     #[test]
