@@ -70,23 +70,54 @@ fn wait_for_state(
 }
 
 fn mock_tunnel_client() -> LocatedBinary {
-    if let Ok(path) = std::env::var("COMGU_MOCK_TUNNEL_CLIENT") {
-        return LocatedBinary::new(path).unwrap();
-    }
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap();
-    let name = if cfg!(windows) {
-        "mock-tunnel-client.exe"
-    } else {
-        "mock-tunnel-client"
-    };
-    let path = dir.join(name);
-    assert!(
-        path.is_file(),
-        "mock-tunnel-client binary missing at {}; build comgu-provider-mocks first",
-        path.display()
-    );
+    let path = support::mock_tunnel_client_binary();
     LocatedBinary::new(path.to_string_lossy().into_owned()).unwrap()
+}
+
+#[test]
+fn mock_tunnel_client_locator_finds_both_cargo_layouts() {
+    let name = support::mock_tunnel_client_name();
+
+    let deps = Scratch::new("locator-deps");
+    let exe = deps.path.join("debug/deps/connections-hash");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"").unwrap();
+    let direct = deps.path.join("debug").join(name);
+    std::fs::write(&direct, b"").unwrap();
+    assert_eq!(support::find_mock_tunnel_client(&exe).unwrap(), direct);
+
+    let out = Scratch::new("locator-out");
+    let exe = out
+        .path
+        .join("debug/build/comgu-core-runtime/hash/deps/connections-hash");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"").unwrap();
+    let binary = out
+        .path
+        .join("debug/build/comgu-provider-mocks/hash2/out")
+        .join(name);
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"").unwrap();
+    assert_eq!(support::find_mock_tunnel_client(&exe).unwrap(), binary);
+
+    let build = Scratch::new("locator-build");
+    let exe = build
+        .path
+        .join("debug/build/comgu-core-runtime/hash3/connections-hash");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"").unwrap();
+    let binary = build
+        .path
+        .join("debug/build/comgu-provider-mocks/hash4")
+        .join(name);
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"").unwrap();
+    assert_eq!(support::find_mock_tunnel_client(&exe).unwrap(), binary);
+
+    let missing = Scratch::new("locator-missing");
+    let exe = missing.path.join("debug/deps/connections-hash");
+    let searched = support::find_mock_tunnel_client(&exe).unwrap_err();
+    assert!(!searched.is_empty());
 }
 
 fn openai_config(control: &OpenAiControlMock) -> OpenAiConfig {

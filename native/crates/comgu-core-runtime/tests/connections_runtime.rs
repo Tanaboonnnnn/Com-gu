@@ -32,17 +32,7 @@ const PROOF_PATH: &str = "/.well-known/comgu-route-check/abcdefghijklmnopqrstuvw
 const PROOF_RESPONSE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
 
 fn mock_tunnel_client() -> LocatedBinary {
-    if let Ok(path) = std::env::var("COMGU_MOCK_TUNNEL_CLIENT") {
-        return LocatedBinary::new(path).unwrap();
-    }
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap();
-    let path = dir.join("mock-tunnel-client");
-    assert!(
-        path.is_file(),
-        "mock-tunnel-client binary missing at {}; build comgu-provider-mocks first",
-        path.display()
-    );
+    let path = support::mock_tunnel_client_binary();
     LocatedBinary::new(path.to_string_lossy().into_owned()).unwrap()
 }
 

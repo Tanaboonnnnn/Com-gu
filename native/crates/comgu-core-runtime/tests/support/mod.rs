@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -215,4 +215,82 @@ pub fn tool_names(response: &TestResponse) -> Vec<String> {
 pub fn url_path(url: &str, port: u16) -> &str {
     url.strip_prefix(&format!("http://127.0.0.1:{port}"))
         .expect("loopback url")
+}
+
+pub fn mock_tunnel_client_name() -> &'static str {
+    if cfg!(windows) {
+        "mock-tunnel-client.exe"
+    } else {
+        "mock-tunnel-client"
+    }
+}
+
+/// Locate the `mock-tunnel-client` binary built by `comgu-provider-mocks`.
+///
+/// Cargo's artifact layout differs across toolchains: older cargo places test
+/// binaries in `target/<profile>/deps/` and bins in `target/<profile>/`, while
+/// newer cargo uses per-unit directories under
+/// `target/<profile>/build/<crate>/<hash>/`. Walk up from the test executable
+/// and accept the first matching layout.
+pub fn find_mock_tunnel_client(exe: &Path) -> Result<PathBuf, Vec<PathBuf>> {
+    let name = mock_tunnel_client_name();
+    let mut searched = Vec::new();
+    for dir in exe.ancestors().skip(1) {
+        let direct = dir.join(name);
+        if direct.is_file() {
+            return Ok(direct);
+        }
+        searched.push(direct);
+        let deps = dir.join("deps").join(name);
+        if deps.is_file() {
+            return Ok(deps);
+        }
+        searched.push(deps);
+        let build = dir.join("build").join("comgu-provider-mocks");
+        let mut hashes: Vec<PathBuf> = match fs::read_dir(&build) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.is_dir())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        hashes.sort();
+        if hashes.is_empty() {
+            searched.push(build.join("*").join("out").join(name));
+            searched.push(build.join("*").join(name));
+        }
+        for hash in hashes {
+            for candidate in [
+                hash.join("out").join(name),
+                hash.join(name),
+                hash.join("deps").join(name),
+            ] {
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+                searched.push(candidate);
+            }
+        }
+    }
+    Err(searched)
+}
+
+pub fn mock_tunnel_client_binary() -> PathBuf {
+    if let Ok(path) = std::env::var("COMGU_MOCK_TUNNEL_CLIENT") {
+        return PathBuf::from(path);
+    }
+    let exe = std::env::current_exe().unwrap();
+    match find_mock_tunnel_client(&exe) {
+        Ok(path) => path,
+        Err(searched) => {
+            let searched = searched
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            panic!(
+                "mock-tunnel-client binary missing; searched: {searched}; build comgu-provider-mocks first"
+            );
+        }
+    }
 }
