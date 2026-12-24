@@ -389,8 +389,25 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
-    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
     use std::time::{Duration, Instant};
+
+    fn read_all(mut reader: Box<dyn Read + Send>, sender: &Sender<&'static str>) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    output.extend_from_slice(&buffer[..count]);
+                    let _ = sender.send("read");
+                }
+                Err(error) => panic!("read failed: {error}"),
+            }
+        }
+        let _ = sender.send("eof");
+        output
+    }
 
     #[test]
     fn fast_exiting_child_output_survives_until_reader_drains() {
@@ -404,23 +421,26 @@ mod tests {
                 size: TerminalSize::default(),
                 confinement: None,
             };
-            let (platform, mut reader) = PlatformSession::spawn(request).expect("spawn");
+            let (platform, reader) = PlatformSession::spawn(request).expect("spawn");
             let _ = sender.send("spawned");
-            assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
-            let _ = sender.send("exited");
-            let mut output = Vec::new();
-            let mut buffer = [0u8; 1024];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        output.extend_from_slice(&buffer[..count]);
-                        let _ = sender.send("read");
-                    }
-                    Err(error) => panic!("read failed: {error}"),
-                }
-            }
-            let _ = sender.send("eof");
+            // XNU completes a PTY session leader's exit only after its terminal
+            // output drains, so macOS must read the master while waiting for
+            // exit. Linux exits without waiting for the drain, which keeps the
+            // child-exits-before-reader-drains path covered there.
+            #[cfg(target_os = "macos")]
+            let output = {
+                let reader_sender = sender.clone();
+                let reader_thread = std::thread::spawn(move || read_all(reader, &reader_sender));
+                assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
+                let _ = sender.send("exited");
+                reader_thread.join().expect("reader panicked")
+            };
+            #[cfg(not(target_os = "macos"))]
+            let output = {
+                assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
+                let _ = sender.send("exited");
+                read_all(reader, &sender)
+            };
             platform.reap();
             let _ = sender.send("reaped");
             assert!(
