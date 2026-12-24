@@ -28,6 +28,46 @@
     no_profile: 'No profile admitted',
   };
 
+  const surfaceLabels = {
+    core: 'Core surface',
+    desktop: 'Desktop surface',
+    gemini: 'Gemini combined surface',
+  };
+
+  const grantNames = [
+    'browse',
+    'search',
+    'read',
+    'metadata',
+    'create',
+    'edit',
+    'move_file',
+    'delete_file',
+    'command',
+    'screen',
+    'control',
+    'clipboard_read',
+    'clipboard_write',
+  ];
+
+  const channelNotes = {
+    chatgpt_core: 'Separate Core MCP surface (chat-on-steroids-core).',
+    chatgpt_desktop: 'Separate Desktop MCP surface (chat-on-steroids-desktop).',
+    dotmai: 'Separate client compatibility row; no distinct shipped transport verified.',
+    gemini_gateway: 'Combined Core + Desktop MCP surface (chat-on-steroids-gemini).',
+    oai_tunnel: 'OpenAI tunnel provider routing for the existing Core/Desktop URLs.',
+    tailscale: 'Gemini setup and private or approved published routing.',
+    zrok2: 'Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.',
+  };
+
+  const channelStateLabels = {
+    listening: 'listening',
+    running: 'running',
+    stopped: 'stopped',
+    refused: 'refused',
+    not_configured: 'not_configured',
+  };
+
   const elements = {
     connection: document.getElementById('connection'),
     refresh: document.getElementById('refresh'),
@@ -53,10 +93,51 @@
     stopCore: document.getElementById('stop-core'),
     statusActionResult: document.getElementById('status-action-result'),
     statusStartNote: document.getElementById('status-start-note'),
+    toolsError: document.getElementById('tools-error'),
+    toolsLiveState: document.getElementById('tools-live-state'),
+    toolsLiveMessage: document.getElementById('tools-live-message'),
+    toolsSurfaces: document.getElementById('tools-surfaces'),
+    connectionsError: document.getElementById('connections-error'),
     connectionsCore: document.getElementById('connections-core'),
     connectionsCoreMessage: document.getElementById('connections-core-message'),
+    connectionsChannelsState: document.getElementById('connections-channels-state'),
+    connectionsChannelsMessage: document.getElementById('connections-channels-message'),
+    channelElements: {
+      chatgpt_core: {
+        state: document.getElementById('channel-chatgpt-core-state'),
+        detail: document.getElementById('channel-chatgpt-core-detail'),
+      },
+      chatgpt_desktop: {
+        state: document.getElementById('channel-chatgpt-desktop-state'),
+        detail: document.getElementById('channel-chatgpt-desktop-detail'),
+      },
+      dotmai: {
+        state: document.getElementById('channel-dotmai-state'),
+        detail: document.getElementById('channel-dotmai-detail'),
+      },
+      gemini_gateway: {
+        state: document.getElementById('channel-gemini-gateway-state'),
+        detail: document.getElementById('channel-gemini-gateway-detail'),
+      },
+      oai_tunnel: {
+        state: document.getElementById('channel-oai-tunnel-state'),
+        detail: document.getElementById('channel-oai-tunnel-detail'),
+      },
+      tailscale: {
+        state: document.getElementById('channel-tailscale-state'),
+        detail: document.getElementById('channel-tailscale-detail'),
+      },
+      zrok2: {
+        state: document.getElementById('channel-zrok2-state'),
+        detail: document.getElementById('channel-zrok2-detail'),
+      },
+    },
+    profileError: document.getElementById('profile-error'),
     profilePath: document.getElementById('profile-path'),
     profileAdmission: document.getElementById('profile-admission'),
+    profileSettings: document.getElementById('profile-settings'),
+    profileSettingsMessage: document.getElementById('profile-settings-message'),
+    profileSettingsBody: document.getElementById('profile-settings-body'),
   };
 
   let currentPage = 'activity';
@@ -66,6 +147,9 @@
   let hasLoaded = false;
   let detailRequest = 0;
   let statusRequest = 0;
+  let toolsRequest = 0;
+  let connectionsRequest = 0;
+  let settingsRequest = 0;
   let stopping = false;
 
   function setConnection(kind, text) {
@@ -91,6 +175,17 @@
     }
     elements.statusError.hidden = false;
     elements.statusError.textContent = message;
+  }
+
+  function showPanelError(element, message) {
+    if (!element) return;
+    if (!message) {
+      element.hidden = true;
+      element.textContent = '';
+      return;
+    }
+    element.hidden = false;
+    element.textContent = message;
   }
 
   function formatTime(ms) {
@@ -344,6 +439,16 @@
       : 'Start Core is not available from this desktop shell. Use comgu start --profile <path> or the Core entry to start Core.';
   }
 
+  function renderCoreVersion(version) {
+    if (typeof version === 'string' && version) {
+      elements.statusCoreVersion.textContent = version;
+      elements.statusCoreVersion.dataset.state = 'reported';
+    } else {
+      elements.statusCoreVersion.textContent = 'not reported by Core yet';
+      elements.statusCoreVersion.dataset.state = 'unreported';
+    }
+  }
+
   function renderStatus(data) {
     const state = data.core;
     const label = coreStateLabels[state] || 'Core status unavailable';
@@ -355,7 +460,7 @@
     elements.statusLease.textContent = data.lease || 'not reported';
     elements.statusStorage.textContent = data.storage || 'not reported';
     elements.statusVersion.textContent = data.version || '—';
-    elements.statusCoreVersion.textContent = 'not reported by Core yet';
+    renderCoreVersion(data.core_version);
     elements.startCore.disabled = true;
     elements.stopCore.disabled = state !== 'running' || stopping;
     renderStartNote(data.platform);
@@ -388,7 +493,7 @@
       elements.statusLease.textContent = '—';
       elements.statusStorage.textContent = '—';
       elements.statusVersion.textContent = '—';
-      elements.statusCoreVersion.textContent = 'not reported by Core yet';
+      renderCoreVersion(null);
       elements.startCore.disabled = true;
       elements.stopCore.disabled = true;
       setStatusBadge(elements.connectionsCore, 'unavailable', 'Core status unavailable');
@@ -397,6 +502,190 @@
       elements.profileAdmission.textContent = `Last request failed: ${message}`;
       setConnection('offline', 'Core unavailable');
       showStatusError(message);
+    }
+  }
+
+  function surfaceBlock(surface) {
+    const block = document.createElement('div');
+    block.className = 'surface-block';
+
+    const head = document.createElement('div');
+    head.className = 'surface-head';
+    const title = document.createElement('strong');
+    title.textContent = surfaceLabels[surface.surface] || surface.surface;
+    const server = document.createElement('code');
+    server.textContent = surface.server_name;
+    head.append(title, server);
+    block.append(head);
+
+    if (!surface.tools.length) {
+      const empty = document.createElement('p');
+      empty.className = 'info-note';
+      empty.textContent = 'No tools exposed yet — exposure is built by the first admitted MCP request.';
+      block.append(empty);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'tool-list';
+      for (const tool of surface.tools) {
+        const row = document.createElement('div');
+        row.className = 'tool-row';
+        const name = document.createElement('code');
+        name.textContent = tool.name;
+        const badge = document.createElement('span');
+        badge.className = 'info-state';
+        badge.dataset.state = tool.live ? 'live' : 'disabled';
+        badge.textContent = tool.live ? 'live' : 'disabled';
+        row.append(name, badge);
+        list.append(row);
+      }
+      block.append(list);
+    }
+
+    const granted = [];
+    const notGranted = [];
+    for (const name of grantNames) {
+      if (surface.capabilities && surface.capabilities[name]) granted.push(name);
+      else notGranted.push(name);
+    }
+    const grants = document.createElement('p');
+    grants.className = 'info-note';
+    grants.textContent = `Grants: ${granted.length ? granted.join(', ') : 'none'}`;
+    block.append(grants);
+    if (notGranted.length) {
+      const missing = document.createElement('p');
+      missing.className = 'info-note';
+      missing.textContent = `Not granted: ${notGranted.join(', ')}`;
+      block.append(missing);
+    }
+    return block;
+  }
+
+  function renderTools(data) {
+    elements.toolsSurfaces.replaceChildren();
+    for (const surface of data.surfaces) {
+      elements.toolsSurfaces.append(surfaceBlock(surface));
+    }
+    setStatusBadge(elements.toolsLiveState, 'reported', 'Reported by Core');
+    elements.toolsLiveMessage.textContent = 'Live MCP tool surface reported by Core through tools.state.';
+    showPanelError(elements.toolsError, '');
+  }
+
+  function renderToolsUnavailable(message) {
+    elements.toolsSurfaces.replaceChildren();
+    setStatusBadge(elements.toolsLiveState, 'unreported', 'not reported by Core yet');
+    elements.toolsLiveMessage.textContent = 'Waiting for the Core to answer tools.state; it refreshes while this view is open.';
+    showPanelError(elements.toolsError, message);
+  }
+
+  async function refreshTools() {
+    const request = ++toolsRequest;
+    try {
+      const data = await invoke('tools_state');
+      if (request !== toolsRequest) return;
+      renderTools(data);
+    } catch (error) {
+      if (request !== toolsRequest) return;
+      renderToolsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
+    }
+  }
+
+  function resetChannels() {
+    for (const key of Object.keys(elements.channelElements)) {
+      const row = elements.channelElements[key];
+      setStatusBadge(row.state, 'unreported', 'not reported by Core yet');
+      row.detail.textContent = channelNotes[key];
+    }
+  }
+
+  function renderConnections(data) {
+    for (const channel of data.channels) {
+      const row = elements.channelElements[channel.channel];
+      if (!row) continue;
+      const state = channelStateLabels[channel.state] || 'not_configured';
+      setStatusBadge(row.state, state, state);
+      row.detail.textContent = channel.detail;
+    }
+    setStatusBadge(elements.connectionsChannelsState, 'reported', 'Reported by Core');
+    elements.connectionsChannelsMessage.textContent = 'Channel state reported by the Core through connections.state; nothing below is inferred or invented.';
+    showPanelError(elements.connectionsError, '');
+  }
+
+  function renderConnectionsUnavailable(message) {
+    resetChannels();
+    setStatusBadge(elements.connectionsChannelsState, 'unreported', 'not reported by Core yet');
+    elements.connectionsChannelsMessage.textContent = 'The Core has not reported channel state yet; nothing below is inferred or invented.';
+    showPanelError(elements.connectionsError, message);
+  }
+
+  async function refreshConnections() {
+    const request = ++connectionsRequest;
+    try {
+      const data = await invoke('connections_state');
+      if (request !== connectionsRequest) return;
+      renderConnections(data);
+    } catch (error) {
+      if (request !== connectionsRequest) return;
+      renderConnectionsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
+    }
+  }
+
+  function settingsField(label, value) {
+    const field = document.createElement('div');
+    field.className = 'info-field';
+    const name = document.createElement('span');
+    name.className = 'info-label';
+    name.textContent = label;
+    const text = document.createElement('span');
+    text.className = 'info-value';
+    text.textContent = value;
+    field.append(name, text);
+    return field;
+  }
+
+  function renderSettings(data) {
+    const roots = Array.isArray(data.approved_roots) ? data.approved_roots : [];
+    elements.profileSettingsBody.replaceChildren();
+    elements.profileSettingsBody.append(
+      settingsField('Profile (Core)', data.profile),
+      settingsField('Admission', data.admission),
+      settingsField('Lease', data.lease),
+      settingsField(
+        'Approved roots',
+        roots.length
+          ? roots.map((root) => `${root.alias} → ${root.path}`).join(' · ')
+          : 'none registered',
+      ),
+      settingsField('Desktop backend', data.desktop_backend ? 'wired' : 'not wired'),
+      settingsField('Jobs', `max_concurrent ${data.max_concurrent_jobs}`),
+      settingsField(
+        'Exec',
+        `max_sessions ${data.exec_max_sessions} · output_limit ${data.exec_output_limit} B`,
+      ),
+      settingsField('Log limit', `${data.log_limit_bytes} B`),
+    );
+    elements.profileSettings.textContent = 'Reported by Core';
+    elements.profileSettings.dataset.state = 'reported';
+    elements.profileSettingsMessage.textContent = 'Settings summary reported by Core through settings.summary.';
+    showPanelError(elements.profileError, '');
+  }
+
+  function renderSettingsUnavailable(message) {
+    elements.profileSettingsBody.replaceChildren();
+    elements.profileSettings.textContent = 'not reported by Core yet';
+    elements.profileSettings.dataset.state = 'unreported';
+    elements.profileSettingsMessage.textContent = 'Waiting for the Core to answer settings.summary; it refreshes while this view is open.';
+    showPanelError(elements.profileError, message);
+  }
+
+  async function refreshSettings() {
+    const request = ++settingsRequest;
+    try {
+      const data = await invoke('settings_summary');
+      if (request !== settingsRequest) return;
+      renderSettings(data);
+    } catch (error) {
+      if (request !== settingsRequest) return;
+      renderSettingsUnavailable(typeof error === 'string' ? error : 'Core state unavailable.');
     }
   }
 
@@ -423,8 +712,17 @@
     if (currentPage === 'activity') {
       refreshActivity();
       if (selectedId) loadDetail(selectedId);
-    } else {
+    } else if (currentPage === 'status') {
       refreshStatus();
+    } else if (currentPage === 'tools') {
+      refreshStatus();
+      refreshTools();
+    } else if (currentPage === 'connections') {
+      refreshStatus();
+      refreshConnections();
+    } else if (currentPage === 'profile') {
+      refreshStatus();
+      refreshSettings();
     }
   }
 

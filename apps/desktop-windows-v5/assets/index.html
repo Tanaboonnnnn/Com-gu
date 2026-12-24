@@ -80,20 +80,18 @@
       </div>
 
       <div class="panel info-page" data-panel="tools">
+        <div id="tools-error" class="activity-error info-error" role="alert" hidden></div>
         <section class="card" aria-labelledby="tools-live-title">
           <h2 id="tools-live-title">Live tool surface</h2>
           <div class="info-body">
-            <p class="info-line"><span class="info-state" data-state="unreported">not reported by Core yet</span></p>
-            <p class="info-note">Local control currently reports Core status (lease held, storage not_opened) and job activity only. It does not report MCP tool exposure, capability grants or liveness; nothing on this screen is a live reading.</p>
+            <p class="info-line"><span id="tools-live-state" class="info-state" data-state="checking">Checking…</span></p>
+            <p id="tools-live-message" class="info-note">Reading tools.state from the local control channel…</p>
+            <div id="tools-surfaces" class="surface-list"></div>
           </div>
         </section>
         <section class="card" aria-labelledby="tools-core-title">
-          <h2 id="tools-core-title">Core surface · 6 capability tools</h2>
+          <h2 id="tools-core-title">Core surface · 6 capability tools (documented reference)</h2>
           <div class="info-body">
-            <div class="info-grid">
-              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-            </div>
             <div class="code-list">
               <code>read</code>
               <code>view_image</code>
@@ -108,10 +106,6 @@
         <section class="card" aria-labelledby="tools-desktop-title">
           <h2 id="tools-desktop-title">Desktop surface · observe, computer (when present)</h2>
           <div class="info-body">
-            <div class="info-grid">
-              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-            </div>
             <div class="code-list">
               <code>observe</code>
               <code>computer</code>
@@ -122,60 +116,60 @@
         <section class="card" aria-labelledby="tools-gemini-title">
           <h2 id="tools-gemini-title">Gemini · combined surface</h2>
           <div class="info-body">
-            <div class="info-grid">
-              <div class="info-field"><span class="info-label">Exposed</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-              <div class="info-field"><span class="info-label">Live</span><span class="info-value" data-state="unreported">not reported by Core yet</span></div>
-            </div>
             <p class="info-note">Core capability tools + observe + computer on one tokenized server. serverInfo.name chat-on-steroids-gemini. The combined surface follows each tool's Core or Desktop placement and never widens the separate ChatGPT surfaces.</p>
           </div>
         </section>
       </div>
 
       <div class="panel info-page" data-panel="connections">
+        <div id="connections-error" class="activity-error info-error" role="alert" hidden></div>
         <section class="card" aria-labelledby="connections-core-title">
           <h2 id="connections-core-title">Core (live from local control)</h2>
           <div class="info-body">
             <p class="info-line"><span id="connections-core" class="info-state" data-state="checking">Checking…</span></p>
             <p id="connections-core-message" class="info-note">Reading the local control status…</p>
-            <p class="info-note">The current local-control wire reports Core status (lease and storage) and job activity only; it does not report channel state. Nothing below is inferred or invented.</p>
+            <p class="info-note">The Core reading comes from the authenticated status request; channel state below comes from connections.state. Nothing is inferred or invented.</p>
           </div>
         </section>
         <section class="card" aria-labelledby="connections-channels-title">
           <h2 id="connections-channels-title">Channels</h2>
           <div class="info-body">
+            <p class="info-line"><span id="connections-channels-state" class="info-state" data-state="checking">Checking…</span></p>
+            <p id="connections-channels-message" class="info-note">Reading connections.state from the local control channel…</p>
             <div class="channel-row">
-              <div class="channel-head"><strong>ChatGPT · Core surface</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Separate Core MCP surface (chat-on-steroids-core).</p>
+              <div class="channel-head"><strong>ChatGPT · Core surface</strong><span id="channel-chatgpt-core-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-chatgpt-core-detail" class="info-note">Separate Core MCP surface (chat-on-steroids-core).</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>ChatGPT · Desktop surface</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Separate Desktop MCP surface (chat-on-steroids-desktop).</p>
+              <div class="channel-head"><strong>ChatGPT · Desktop surface</strong><span id="channel-chatgpt-desktop-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-chatgpt-desktop-detail" class="info-note">Separate Desktop MCP surface (chat-on-steroids-desktop).</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>Dotmai · client compatibility</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Separate client compatibility row; no distinct shipped transport verified.</p>
+              <div class="channel-head"><strong>Dotmai · client compatibility</strong><span id="channel-dotmai-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-dotmai-detail" class="info-note">Separate client compatibility row; no distinct shipped transport verified.</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>Gemini · combined gateway</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Combined Core + Desktop MCP surface (chat-on-steroids-gemini).</p>
+              <div class="channel-head"><strong>Gemini · combined gateway</strong><span id="channel-gemini-gateway-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-gemini-gateway-detail" class="info-note">Combined Core + Desktop MCP surface (chat-on-steroids-gemini).</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>OpenAI tunnel (OAI)</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">OpenAI tunnel provider routing for the existing Core/Desktop URLs.</p>
+              <div class="channel-head"><strong>OpenAI tunnel (OAI)</strong><span id="channel-oai-tunnel-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-oai-tunnel-detail" class="info-note">OpenAI tunnel provider routing for the existing Core/Desktop URLs.</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>Tailscale</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Gemini setup and private or approved published routing.</p>
+              <div class="channel-head"><strong>Tailscale</strong><span id="channel-tailscale-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-tailscale-detail" class="info-note">Gemini setup and private or approved published routing.</p>
             </div>
             <div class="channel-row">
-              <div class="channel-head"><strong>zrok2</strong><span class="info-state" data-state="unreported">not reported by Core yet</span></div>
-              <p class="info-note">Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.</p>
+              <div class="channel-head"><strong>zrok2</strong><span id="channel-zrok2-state" class="info-state" data-state="unreported">not reported by Core yet</span></div>
+              <p id="channel-zrok2-detail" class="info-note">Gemini/zrok shared routing with owner reservation and persisted Stop/resume intent.</p>
             </div>
           </div>
         </section>
       </div>
 
       <div class="panel info-page" data-panel="profile">
+        <div id="profile-error" class="activity-error info-error" role="alert" hidden></div>
         <section class="card" aria-labelledby="profile-title">
           <h2 id="profile-title">Profile</h2>
           <div class="info-body">
@@ -184,7 +178,9 @@
               <div class="info-field"><span class="info-label">Admission (last status reading)</span><span id="profile-admission" class="info-value">Not checked yet.</span></div>
               <div class="info-field"><span class="info-label">Settings</span><span id="profile-settings" class="info-value" data-state="unreported">not reported by Core yet</span></div>
             </div>
-            <p class="info-note">Local control has no settings endpoint; this desktop shell neither reads nor changes v5 settings.</p>
+            <p id="profile-settings-message" class="info-note">Reading settings.summary from the local control channel…</p>
+            <div id="profile-settings-body" class="info-grid"></div>
+            <p class="info-note">settings.summary is a bounded read-only reply; this desktop shell neither changes v5 settings nor reads credentials.</p>
           </div>
         </section>
         <section class="card" aria-labelledby="profile-cli-title">
@@ -205,7 +201,7 @@
         <section class="card" aria-labelledby="profile-wire-title">
           <h2 id="profile-wire-title">Local control wire (current)</h2>
           <div class="info-body">
-            <div class="code-list"><code>status</code><code>shutdown</code><code>activity.list</code><code>activity.detail</code></div>
+            <div class="code-list"><code>status</code><code>shutdown</code><code>activity.list</code><code>activity.detail</code><code>tools.state</code><code>connections.state</code><code>settings.summary</code></div>
             <p class="info-note">Authenticated single-frame requests over the profile's private local endpoint (Unix control.sock; Windows named pipe). This desktop shell adds no new wire methods.</p>
           </div>
         </section>

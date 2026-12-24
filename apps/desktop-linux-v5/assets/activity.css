@@ -311,12 +311,18 @@
   background: var(--track);
 }
 
-.info-state[data-state="running"] {
+.info-state[data-state="reported"],
+.info-state[data-state="listening"],
+.info-state[data-state="running"],
+.info-state[data-state="live"] {
   background: var(--green-wash);
   color: var(--green);
 }
 
-.info-state[data-state="running"]::before {
+.info-state[data-state="reported"]::before,
+.info-state[data-state="listening"]::before,
+.info-state[data-state="running"]::before,
+.info-state[data-state="live"]::before {
   background: var(--green);
 }
 
@@ -337,7 +343,10 @@
 
 .info-state[data-state="unreported"],
 .info-state[data-state="checking"],
-.info-state[data-state="no_profile"] {
+.info-state[data-state="no_profile"],
+.info-state[data-state="stopped"],
+.info-state[data-state="not_configured"],
+.info-state[data-state="disabled"] {
   background: var(--sunk);
   color: var(--soft);
 }
@@ -376,6 +385,10 @@
 
 .info-value[data-state="unreported"] {
   color: var(--soft);
+}
+
+.info-value[data-state="reported"] {
+  color: var(--green);
 }
 
 .info-actions {
@@ -428,6 +441,64 @@
 .channel-head strong {
   font-size: 12.5px;
   font-weight: 600;
+  color: var(--ink);
+}
+
+.surface-list {
+  display: grid;
+  gap: 10px;
+}
+
+.surface-block {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--sunk);
+}
+
+.surface-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.surface-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.surface-head code {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--card);
+  color: var(--soft);
+  font-size: 11px;
+}
+
+.tool-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tool-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--card);
+}
+
+.tool-row code {
+  font-size: 11.5px;
   color: var(--ink);
 }
 

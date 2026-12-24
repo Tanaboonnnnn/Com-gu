@@ -2,9 +2,10 @@
 //!
 //! The webview never touches the local control pipe or the profile token.
 //! These Tauri commands read the admitted profile's private token, send one
-//! bounded `activity.list` / `activity.detail` / `status` / `shutdown`
-//! request over the deterministic local named pipe, and decode the bounded
-//! reply. Every failure is closed.
+//! bounded `activity.list` / `activity.detail` / `status` / `shutdown` /
+//! `tools.state` / `connections.state` / `settings.summary` request over the
+//! deterministic local named pipe, and decode the bounded reply. Every
+//! failure is closed.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -12,8 +13,12 @@ use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::home_status_reply::{STATUS_REPLY_LIMIT, StatusReply, decode_status_reply};
+use crate::home_status_reply::{
+    STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report,
+};
 
+#[path = "../../../native/crates/comgu-local-control/src/state.rs"]
+pub(crate) mod state;
 #[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]
 mod windows_client;
 #[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
@@ -76,6 +81,18 @@ fn status_frame(token: &str) -> String {
 
 fn stop_frame(token: &str) -> String {
     format!("{{\"token\":\"{token}\",\"method\":\"shutdown\"}}\n")
+}
+
+fn tools_state_frame(token: &str) -> String {
+    format!("{{\"token\":\"{token}\",\"method\":\"tools.state\"}}\n")
+}
+
+fn connections_state_frame(token: &str) -> String {
+    format!("{{\"token\":\"{token}\",\"method\":\"connections.state\"}}\n")
+}
+
+fn settings_summary_frame(token: &str) -> String {
+    format!("{{\"token\":\"{token}\",\"method\":\"settings.summary\"}}\n")
 }
 
 enum ExchangeError {
@@ -160,6 +177,64 @@ pub fn detail(profile: &Path, id: &str) -> Result<wire::ActivityJobDetail, Strin
     wire::decode_detail_reply(&reply).map_err(decode_error)
 }
 
+fn state_request(profile: &Path, frame: &str) -> Result<Vec<u8>, String> {
+    let mut pipe = open_pipe(profile)?;
+    exchange(&mut pipe, frame.as_bytes(), state::STATE_REPLY_LIMIT).map_err(|error| match error {
+        ExchangeError::Io => "Core control exchange failed.".to_owned(),
+        ExchangeError::TooLarge => "Core state reply was too large.".to_owned(),
+        ExchangeError::Invalid => "Core state reply was invalid.".to_owned(),
+    })
+}
+
+fn state_error(error: state::StateDecodeError) -> String {
+    match error {
+        state::StateDecodeError::Refused(state::StateError::Denied) => {
+            "Core refused the state request.".to_owned()
+        }
+        state::StateDecodeError::Refused(state::StateError::Unavailable) => {
+            "Core state unavailable.".to_owned()
+        }
+        state::StateDecodeError::Refused(state::StateError::Invalid) => {
+            "Invalid request.".to_owned()
+        }
+        state::StateDecodeError::TooLarge => "Core state reply was too large.".to_owned(),
+        _ => "Core state reply was invalid.".to_owned(),
+    }
+}
+
+fn decode_tools_state_reply(reply: &[u8]) -> Result<state::ToolsStateData, String> {
+    state::decode_tools_state_reply(reply).map_err(state_error)
+}
+
+fn decode_connections_state_reply(reply: &[u8]) -> Result<state::ConnectionsStateData, String> {
+    state::decode_connections_state_reply(reply).map_err(state_error)
+}
+
+fn decode_settings_summary_reply(reply: &[u8]) -> Result<state::SettingsSummaryData, String> {
+    state::decode_settings_summary_reply(reply).map_err(state_error)
+}
+
+pub fn tools_state_for(profile: &Path) -> Result<state::ToolsStateData, String> {
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
+    let reply = state_request(profile, &tools_state_frame(&token))?;
+    decode_tools_state_reply(&reply)
+}
+
+pub fn connections_state_for(profile: &Path) -> Result<state::ConnectionsStateData, String> {
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
+    let reply = state_request(profile, &connections_state_frame(&token))?;
+    decode_connections_state_reply(&reply)
+}
+
+pub fn settings_summary_for(profile: &Path) -> Result<state::SettingsSummaryData, String> {
+    let token =
+        windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
+    let reply = state_request(profile, &settings_summary_frame(&token))?;
+    decode_settings_summary_reply(&reply)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StatusFailure {
     TokenUnavailable,
@@ -187,17 +262,17 @@ impl StatusFailure {
     }
 }
 
-fn status_reply(profile: &Path, frame: &str) -> Result<StatusReply, StatusFailure> {
+fn status_reply(profile: &Path, frame: &str) -> Result<StatusReport, StatusFailure> {
     let mut pipe = open_pipe(profile).map_err(|_| StatusFailure::NotConnected)?;
     let reply =
         exchange(&mut pipe, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
             ExchangeError::Io => StatusFailure::Exchange,
             ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
         })?;
-    decode_status_reply(&reply).map_err(|_| StatusFailure::Invalid)
+    decode_status_report(&reply).map_err(|_| StatusFailure::Invalid)
 }
 
-fn status(profile: &Path) -> Result<StatusReply, StatusFailure> {
+fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
     let token = windows_client::read_token(profile).map_err(|_| StatusFailure::TokenUnavailable)?;
     status_reply(profile, &status_frame(&token))
 }
@@ -206,8 +281,8 @@ fn stop(profile: &Path) -> Result<(), String> {
     let token =
         windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
     match status_reply(profile, &stop_frame(&token)) {
-        Ok(StatusReply::LeaseHeldStorageNotOpened) => Ok(()),
-        Ok(StatusReply::Refused) => Err("Core refused the stop request.".to_owned()),
+        Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(()),
+        Ok(_) => Err("Core refused the stop request.".to_owned()),
         Err(failure) => Err(failure.message().to_owned()),
     }
 }
@@ -221,6 +296,7 @@ pub struct CoreStatus {
     pub storage: Option<&'static str>,
     pub message: String,
     pub version: &'static str,
+    pub core_version: Option<String>,
     pub platform: &'static str,
 }
 
@@ -236,12 +312,13 @@ fn core_status_for(profile: Option<&Path>) -> CoreStatus {
             storage: None,
             message: "No profile admitted. Launch with --profile <path>.".to_owned(),
             version,
+            core_version: None,
             platform,
         };
     };
     let profile_text = Some(profile.to_string_lossy().into_owned());
     match status(profile) {
-        Ok(StatusReply::LeaseHeldStorageNotOpened) => CoreStatus {
+        Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => CoreStatus {
             profile: profile_text,
             admitted: true,
             core: "running",
@@ -249,9 +326,10 @@ fn core_status_for(profile: Option<&Path>) -> CoreStatus {
             storage: Some("not_opened"),
             message: "Core running — lease held, storage not opened.".to_owned(),
             version,
+            core_version: report.version,
             platform,
         },
-        Ok(StatusReply::Refused) => CoreStatus {
+        Ok(_) => CoreStatus {
             profile: profile_text,
             admitted: true,
             core: "refused",
@@ -259,6 +337,7 @@ fn core_status_for(profile: Option<&Path>) -> CoreStatus {
             storage: None,
             message: "Core refused the status request.".to_owned(),
             version,
+            core_version: None,
             platform,
         },
         Err(failure) => CoreStatus {
@@ -269,6 +348,7 @@ fn core_status_for(profile: Option<&Path>) -> CoreStatus {
             storage: None,
             message: failure.message().to_owned(),
             version,
+            core_version: None,
             platform,
         },
     }
@@ -318,6 +398,45 @@ pub async fn core_stop(state: tauri::State<'_, ActivityState>) -> Result<(), Str
     tauri::async_runtime::spawn_blocking(move || stop(&profile))
         .await
         .map_err(|_| "Core stop request failed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn tools_state(
+    app_state: tauri::State<'_, ActivityState>,
+) -> Result<state::ToolsStateData, String> {
+    let profile = app_state
+        .profile
+        .clone()
+        .ok_or_else(|| "Core not connected.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || tools_state_for(&profile))
+        .await
+        .map_err(|_| "Core state request failed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn connections_state(
+    app_state: tauri::State<'_, ActivityState>,
+) -> Result<state::ConnectionsStateData, String> {
+    let profile = app_state
+        .profile
+        .clone()
+        .ok_or_else(|| "Core not connected.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || connections_state_for(&profile))
+        .await
+        .map_err(|_| "Core state request failed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn settings_summary(
+    app_state: tauri::State<'_, ActivityState>,
+) -> Result<state::SettingsSummaryData, String> {
+    let profile = app_state
+        .profile
+        .clone()
+        .ok_or_else(|| "Core not connected.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || settings_summary_for(&profile))
+        .await
+        .map_err(|_| "Core state request failed.".to_owned())?
 }
 
 #[cfg(test)]
@@ -377,6 +496,18 @@ mod tests {
             stop_frame(token),
             format!("{{\"token\":\"{token}\",\"method\":\"shutdown\"}}\n")
         );
+        assert_eq!(
+            tools_state_frame(token),
+            format!("{{\"token\":\"{token}\",\"method\":\"tools.state\"}}\n")
+        );
+        assert_eq!(
+            connections_state_frame(token),
+            format!("{{\"token\":\"{token}\",\"method\":\"connections.state\"}}\n")
+        );
+        assert_eq!(
+            settings_summary_frame(token),
+            format!("{{\"token\":\"{token}\",\"method\":\"settings.summary\"}}\n")
+        );
         assert!(detail_frame(token, "job 12").is_err());
         assert!(detail_frame(token, "").is_err());
     }
@@ -423,6 +554,83 @@ mod tests {
     }
 
     #[test]
+    fn state_failure_messages_are_fixed() {
+        assert_eq!(
+            state_error(state::StateDecodeError::Refused(state::StateError::Denied)),
+            "Core refused the state request."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::Refused(
+                state::StateError::Unavailable
+            )),
+            "Core state unavailable."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::Refused(state::StateError::Invalid)),
+            "Invalid request."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::TooLarge),
+            "Core state reply was too large."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::Truncated),
+            "Core state reply was invalid."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::TrailingData),
+            "Core state reply was invalid."
+        );
+        assert_eq!(
+            state_error(state::StateDecodeError::InvalidReply),
+            "Core state reply was invalid."
+        );
+    }
+
+    #[test]
+    fn state_decoders_use_the_shared_codec_and_refuse_bad_replies() {
+        let denied = b"{\"ok\":false,\"error\":\"Control request denied\"}\n";
+        assert_eq!(
+            decode_tools_state_reply(denied),
+            Err("Core refused the state request.".to_owned())
+        );
+        assert_eq!(
+            decode_connections_state_reply(denied),
+            Err("Core refused the state request.".to_owned())
+        );
+        assert_eq!(
+            decode_settings_summary_reply(denied),
+            Err("Core refused the state request.".to_owned())
+        );
+        let unavailable = b"{\"ok\":false,\"error\":\"state unavailable\"}\n";
+        assert_eq!(
+            decode_tools_state_reply(unavailable),
+            Err("Core state unavailable.".to_owned())
+        );
+        assert_eq!(
+            decode_connections_state_reply(unavailable),
+            Err("Core state unavailable.".to_owned())
+        );
+        assert_eq!(
+            decode_settings_summary_reply(unavailable),
+            Err("Core state unavailable.".to_owned())
+        );
+        let invalid = b"{\"ok\":true,\"data\":{}}\n";
+        assert_eq!(
+            decode_tools_state_reply(invalid),
+            Err("Core state reply was invalid.".to_owned())
+        );
+        assert_eq!(
+            decode_connections_state_reply(invalid),
+            Err("Core state reply was invalid.".to_owned())
+        );
+        assert_eq!(
+            decode_settings_summary_reply(invalid),
+            Err("Core state reply was invalid.".to_owned())
+        );
+    }
+
+    #[test]
     fn core_status_without_a_profile_is_honest_and_fixed() {
         let status = core_status_for(None);
         assert_eq!(status.profile, None);
@@ -431,6 +639,7 @@ mod tests {
         assert_eq!(status.lease, None);
         assert_eq!(status.storage, None);
         assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(status.core_version, None);
         assert_eq!(status.platform, std::env::consts::OS);
         assert_eq!(
             status.message,

@@ -79,6 +79,8 @@ class SourceChecks(unittest.TestCase):
             ".manage(activity::ActivityState::new(profile))",
             ".invoke_handler(tauri::generate_handler![", "activity::activity_list",
             "activity::activity_detail", "activity::core_status", "activity::core_stop",
+            "activity::tools_state", "activity::connections_state",
+            "activity::settings_summary",
             "WebviewUrl::App(\"index.html\".into())",
             ".use_https_scheme(true)", ".browser_extensions_enabled(false)",
             ".data_directory(path)", ".incognito(true)", ".devtools(false)",
@@ -98,14 +100,21 @@ class SourceChecks(unittest.TestCase):
         for item in (
             '#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]',
             '#[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]',
+            '#[path = "../../../native/crates/comgu-local-control/src/state.rs"]',
             "windows_client::admit_profile", "windows_client::read_token",
             "windows_client::pipe_name", "OpenOptions", "security_qos_flags",
             "SECURITY_SQOS_PRESENT", "SECURITY_IDENTIFICATION", "decode_list_reply",
             "decode_detail_reply", "ACTIVITY_REPLY_LIMIT", "spawn_blocking",
             "activity_list", "activity_detail", "parse_profile_arg", "valid_job_id",
-            "status_frame", "stop_frame", "decode_status_reply", "STATUS_REPLY_LIMIT",
-            "StatusReply", "StatusFailure", "core_status", "core_stop", "CoreStatus",
-            "shutdown",
+            "status_frame", "stop_frame", "decode_status_report", "STATUS_REPLY_LIMIT",
+            "StatusReply", "StatusReport", "StatusFailure", "core_status", "core_stop",
+            "CoreStatus", "core_version", "shutdown",
+            "tools_state_frame", "connections_state_frame", "settings_summary_frame",
+            "tools.state", "connections.state", "settings.summary",
+            "STATE_REPLY_LIMIT", "decode_tools_state_reply",
+            "decode_connections_state_reply", "decode_settings_summary_reply",
+            "StateDecodeError", "StateError", "tools_state", "connections_state",
+            "settings_summary",
         ):
             self.assertIn(item, rust)
         for item in (
@@ -116,7 +125,7 @@ class SourceChecks(unittest.TestCase):
             self.assertNotIn(item, rust)
 
     def test_tauri_config_keeps_build_authority_off_and_strict_csp(self):
-        c = json.loads((APP / "tauri.conf.json").read_bytes())
+        c = json.loads((APP / "tauri.conf.json").read_text(encoding="utf-8"))
         self.assertEqual(set(c), {"productName", "version", "identifier", "build", "app", "bundle"})
         self.assertEqual(c["identifier"], "dev.comgu.v5.desktop")
         self.assertEqual(c["build"], {"frontendDist": [
@@ -167,7 +176,21 @@ class SourceChecks(unittest.TestCase):
                      "ChatGPT · Core surface", "ChatGPT · Desktop surface", "Dotmai",
                      "Gemini · combined gateway", "OpenAI tunnel (OAI)", "Tailscale",
                      "zrok2", "status --profile", "shutdown", "activity.list",
-                     "activity.detail", "profile-path", "status-core",
+                     "activity.detail", "tools.state", "connections.state",
+                     "settings.summary", "documented reference",
+                     "tools-live-state", "tools-live-message", "tools-surfaces",
+                     "tools-error", "connections-channels-state",
+                     "connections-channels-message", "connections-error",
+                     "channel-chatgpt-core-state", "channel-chatgpt-core-detail",
+                     "channel-chatgpt-desktop-state", "channel-chatgpt-desktop-detail",
+                     "channel-dotmai-state", "channel-dotmai-detail",
+                     "channel-gemini-gateway-state", "channel-gemini-gateway-detail",
+                     "channel-oai-tunnel-state", "channel-oai-tunnel-detail",
+                     "channel-tailscale-state", "channel-tailscale-detail",
+                     "channel-zrok2-state", "channel-zrok2-detail",
+                     "profile-settings", "profile-settings-message",
+                     "profile-settings-body", "profile-error",
+                     "profile-path", "status-core",
                      "connections-core", "status-admission", "profile-admission",
                      "status-start-note", "status-action-result"):
             self.assertIn(item, html)
@@ -191,7 +214,21 @@ class SourceChecks(unittest.TestCase):
                      "status-core", "connections-core", "profile-path",
                      "status-start-note", "status-action-result", "stopCore",
                      "refreshStatus", "renderStatus", "admissionText",
-                     "refreshActivity", "refreshActive"):
+                     "refreshActivity", "refreshActive",
+                     "invoke('tools_state')", "invoke('connections_state')",
+                     "invoke('settings_summary')", "renderTools",
+                     "renderToolsUnavailable", "renderConnections",
+                     "renderConnectionsUnavailable", "renderSettings",
+                     "renderSettingsUnavailable", "refreshTools",
+                     "refreshConnections", "refreshSettings", "tools-live-state",
+                     "tools-surfaces", "tools-error", "connections-channels-state",
+                     "connections-channels-message", "connections-error",
+                     "channel-chatgpt-core-state", "profile-settings",
+                     "profile-settings-body", "profile-error", "core_version",
+                     "server_name", "capabilities", "approved_roots",
+                     "desktop_backend", "max_concurrent_jobs", "exec_max_sessions",
+                     "exec_output_limit", "log_limit_bytes", "surfaceLabels",
+                     "channelNotes", "channelStateLabels", "grantNames"):
             self.assertIn(item, js)
         for item in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
                      "fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "document.write",
@@ -200,7 +237,15 @@ class SourceChecks(unittest.TestCase):
         css = (APP / "assets/activity.css").read_text(encoding="utf-8")
         for item in (".activity-page", ".job-row", ".detail-pre", ".state-running",
                      ".info-page", ".info-state", ".info-grid", ".info-field",
-                     ".info-note", ".info-actions", ".code-list", ".channel-row"):
+                     ".info-note", ".info-actions", ".code-list", ".channel-row",
+                     ".surface-list", ".surface-block", ".surface-head",
+                     ".tool-list", ".tool-row",
+                     '.info-state[data-state="reported"]',
+                     '.info-state[data-state="listening"]',
+                     '.info-state[data-state="stopped"]',
+                     '.info-state[data-state="not_configured"]',
+                     '.info-state[data-state="live"]',
+                     '.info-state[data-state="disabled"]'):
             self.assertIn(item, css)
         self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css))
         self.assertNotIn("http://", css)
@@ -258,7 +303,17 @@ class SourceChecks(unittest.TestCase):
                      "FILE_ATTRIBUTE_REPARSE_POINT", "fnv1a_128"):
             self.assertIn(item, client_text)
         reply = CHECKOUT / "native/crates/comgu-local-control/src/status_client/reply.rs"
-        self.assertIn("pub fn decode_status_reply", reply.read_text(encoding="utf-8"))
+        reply_text = reply.read_text(encoding="utf-8")
+        for item in ("pub fn decode_status_reply", "pub fn decode_status_report"):
+            self.assertIn(item, reply_text)
+        state = CHECKOUT / "native/crates/comgu-local-control/src/state.rs"
+        state_text = state.read_text(encoding="utf-8")
+        for item in ("pub fn decode_tools_state_reply",
+                     "pub fn decode_connections_state_reply",
+                     "pub fn decode_settings_summary_reply",
+                     "pub const STATE_REPLY_LIMIT", "pub const SURFACES",
+                     "pub const CHANNELS", "pub const CHANNEL_STATES"):
+            self.assertIn(item, state_text)
         origin = CHECKOUT / "apps/desktop-windows-home/src/origin.rs"
         self.assertIn("pub fn is_packaged_document", origin.read_text(encoding="utf-8"))
 

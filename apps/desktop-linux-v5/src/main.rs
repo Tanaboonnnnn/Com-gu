@@ -36,7 +36,10 @@ fn main() -> ExitCode {
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
-            activity::core_stop
+            activity::core_stop,
+            activity::tools_state,
+            activity::connections_state,
+            activity::settings_summary
         ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))

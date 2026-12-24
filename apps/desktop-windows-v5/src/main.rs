@@ -40,7 +40,10 @@ fn main() -> std::process::ExitCode {
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
-            activity::core_stop
+            activity::core_stop,
+            activity::tools_state,
+            activity::connections_state,
+            activity::settings_summary
         ])
         .setup(move |app| {
             let base = app
