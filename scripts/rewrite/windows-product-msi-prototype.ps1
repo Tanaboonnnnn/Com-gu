@@ -193,7 +193,7 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '0ea0e691adb2f3da5470f3e9d3d4c68a1239e23c86c48629709491c180786dc7'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '582a6ee1cea0ed6eb2f0ab7cd7e142a3d1c2d8b9db5a70726b9ca6c86f47616a'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '0cb28e17945f3c709b4bd8eb117a2da9005144476358e1854dfcf17a846137c9'
