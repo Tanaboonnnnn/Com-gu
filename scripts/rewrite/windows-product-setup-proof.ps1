@@ -1,9 +1,11 @@
 # Ordinary-user hosted proof of fresh v5 Setup and same-account Core/Home startup.
 # Runs only after the opt-in same-job product MSI prototype on a stock windows-2025
 # runner. It creates one disposable standard local user, installs the same-job MSI
-# per-user as that user, drives the native Setup and Open Home actions, verifies the
-# fresh record and the paired Home status title, then restarts Core and verifies the
-# existing defaults reopen without Setup. No artifact is retained or published.
+# per-user as that user, launches the single ComGu5Desktop.exe app (which hosts the
+# Core runtime in-process), drives the native Setup and Open Home actions, verifies
+# the fresh record and the paired Home status title, then restarts the app and
+# verifies the existing defaults reopen without Setup. No artifact is retained or
+# published.
 [CmdletBinding(PositionalBinding = $false)]
 param()
 
@@ -1899,34 +1901,34 @@ class RecordProbe {
     }
 
     $script:Phase = 'installed_files'
-    $coreExe = Join-Path $script:InstallDirectory 'ComGu5Core.exe'
     $desktopExe = Join-Path $script:InstallDirectory 'ComGu5Desktop.exe'
-    foreach ($file in @($coreExe, $desktopExe)) {
-        $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-        if ($null -eq $item -or $item.PSIsContainer -or
-            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
-            Set-Outcome 'FAIL' 'installed_file_missing' 1
-            return
-        }
+    $coreExe = Join-Path $script:InstallDirectory 'ComGu5Core.exe'
+    $script:Facts.installed_core_exists = (Test-Path -LiteralPath $coreExe -PathType Leaf)
+    $script:Facts.installed_desktop_exists = (Test-Path -LiteralPath $desktopExe -PathType Leaf)
+    $item = Get-Item -LiteralPath $desktopExe -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item -or $item.PSIsContainer -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
+        Set-Outcome 'FAIL' 'installed_file_missing' 1
+        return
     }
-    $coreItem = Get-Item -LiteralPath $coreExe -Force
+    if ($script:Facts.installed_core_exists) {
+        Set-Outcome 'FAIL' 'unexpected_core_payload' 1
+        return
+    }
     $desktopItem = Get-Item -LiteralPath $desktopExe -Force
-    $script:Facts.installed_core_bytes = $coreItem.Length
     $script:Facts.installed_desktop_bytes = $desktopItem.Length
-    $script:Facts.installed_core_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $coreExe).Hash.ToLowerInvariant()
     $script:Facts.installed_desktop_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktopExe).Hash.ToLowerInvariant()
     $expectedOwner = $env:COMPUTERNAME + '\' + $script:UserName
     try {
-        $coreOwner = (Get-Acl -LiteralPath $coreExe).Owner
         $desktopOwner = (Get-Acl -LiteralPath $desktopExe).Owner
-        $script:Facts.installed_owner_matches = (($coreOwner -ieq $expectedOwner) -and ($desktopOwner -ieq $expectedOwner))
+        $script:Facts.installed_owner_matches = ($desktopOwner -ieq $expectedOwner)
     } catch {
         $script:Facts.installed_owner_matches = 'unknown'
     }
 
     $script:Phase = 'core_launch'
-    $coreCommand = '"' + $coreExe + '"'
-    $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, $null, $false, $script:InstallDirectory)
+    $coreCommand = '"' + $desktopExe + '"'
+    $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
     $script:CorePid = $core.dwProcessId
     $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
@@ -1969,6 +1971,13 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'core_process_identity_mismatch' 1
         return
     }
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd -eq [IntPtr]::Zero) {
+        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+        Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
+        return
+    }
+    $script:Facts.hosted_home_window = 'observed'
 
     $script:Phase = 'core_foreground'
     $foreground = [ComGu5ProofNative]::ForceForeground($coreHwnd)
@@ -2109,7 +2118,12 @@ class RecordProbe {
     $script:DesktopWindow = [IntPtr]::Zero
 
     $script:Phase = 'close_core'
-    [void][ComGu5ProofNative]::CloseWindow($coreHwnd)
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
+        return
+    }
+    [void][ComGu5ProofNative]::CloseWindow($hostedHwnd)
     $coreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
     [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
     $script:CoreProcess = [IntPtr]::Zero
@@ -2120,7 +2134,7 @@ class RecordProbe {
     }
 
     $script:Phase = 'restart_launch'
-    $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $coreExe, $coreCommand, $null, $false, $script:InstallDirectory)
+    $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core2.hProcess
     $script:CorePid = $core2.dwProcessId
     $coreHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
@@ -2199,7 +2213,12 @@ class RecordProbe {
     }
     $script:DesktopPid = 0
     $script:DesktopWindow = [IntPtr]::Zero
-    [void][ComGu5ProofNative]::CloseWindow($coreHwnd2)
+    $hostedHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($hostedHwnd2 -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'restart_hosted_home_window_missing' 1
+        return
+    }
+    [void][ComGu5ProofNative]::CloseWindow($hostedHwnd2)
     $coreExit2 = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
     [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
     $script:CoreProcess = [IntPtr]::Zero
