@@ -31,6 +31,11 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Time the tunnel child must stay ready and alive before startup declares
+/// success, so an immediate registration or auth failure is refused at
+/// startup instead of racing the watcher.
+const OPENAI_STARTUP_SETTLE_MS: u64 = 250;
+
 // ------------------------------------------------------------- Tailscale
 
 pub(crate) struct TailscaleProvider {
@@ -374,8 +379,10 @@ impl OpenAiProvider {
             process: Some(process),
         };
         let deadline = Instant::now() + Duration::from_millis(config.startup_timeout_ms.max(1));
+        let settle = Duration::from_millis(OPENAI_STARTUP_SETTLE_MS);
         let mut health_client = None;
         let mut auth_failed = false;
+        let mut ready_since: Option<Instant> = None;
         loop {
             if let Some(process) = guard.process() {
                 for line in process.drain_lines() {
@@ -403,8 +410,13 @@ impl OpenAiProvider {
             if let Ok(client) = OpenAiHealthClient::from_url_file(&health_file_text)
                 && client.readyz()
             {
-                health_client = Some(client);
-                break;
+                let since = *ready_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= settle {
+                    health_client = Some(client);
+                    break;
+                }
+            } else {
+                ready_since = None;
             }
             if Instant::now() >= deadline {
                 break;

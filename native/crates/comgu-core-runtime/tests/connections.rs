@@ -371,8 +371,7 @@ fn openai_provider_refuses_auth_failure_at_startup() {
         assert!(Instant::now() < deadline, "health file not removed");
         thread::sleep(Duration::from_millis(20));
     }
-    let steps = manager.shutdown();
-    assert_eq!(steps, vec![ShutdownStep::OpenAiTunnelStopped]);
+    assert!(manager.shutdown().is_empty());
 }
 
 #[test]
