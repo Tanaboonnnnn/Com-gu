@@ -5,7 +5,7 @@ use crate::platform::SpawnRequest;
 use crate::session::{ExitStatus, TerminalError};
 use comgu_confinement::PreparedConfinement;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::pipe::pipe;
 use rustix::process::{
@@ -25,6 +25,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_DRAIN_AFTER_EXIT: usize = 64 * 1024;
+const POLL_TIMEOUT: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 100_000_000,
+};
 
 pub(crate) struct PlatformSession {
     pid: Pid,
@@ -44,6 +48,9 @@ impl PlatformSession {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)
             .map_err(|_| TerminalError::Unsupported)?;
         fcntl_setfd(&master, FdFlags::CLOEXEC).map_err(|_| TerminalError::Unavailable)?;
+        let master_flags = fcntl_getfl(&master).map_err(|_| TerminalError::Unavailable)?;
+        fcntl_setfl(&master, master_flags | OFlags::NONBLOCK)
+            .map_err(|_| TerminalError::Unavailable)?;
         grantpt(&master).map_err(|_| TerminalError::Unavailable)?;
         unlockpt(&master).map_err(|_| TerminalError::Unavailable)?;
         let slave_name = ptsname(&master, Vec::new()).map_err(|_| TerminalError::Unavailable)?;
@@ -151,10 +158,24 @@ impl PlatformSession {
         let Some(file) = guard.as_mut() else {
             return Err(TerminalError::InputClosed);
         };
-        match file.write_all(data) {
-            Ok(()) => Ok(data.len()),
-            Err(_) => Err(TerminalError::InputClosed),
+        let mut written = 0usize;
+        while written < data.len() {
+            match file.write(&data[written..]) {
+                Ok(0) => return Err(TerminalError::InputClosed),
+                Ok(count) => written += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let mut fds = [PollFd::from_borrowed_fd(file.as_fd(), PollFlags::OUT)];
+                    match poll(&mut fds, Some(&POLL_TIMEOUT)) {
+                        Ok(_) => continue,
+                        Err(Errno::INTR) => continue,
+                        Err(_) => return Err(TerminalError::InputClosed),
+                    }
+                }
+                Err(_) => return Err(TerminalError::InputClosed),
+            }
         }
+        Ok(written)
     }
 
     pub(crate) fn close_input(&self) {
@@ -248,19 +269,6 @@ impl PtyReader {
         let mut buffer = [0u8; 4096];
         let mut drained = 0usize;
         while drained < MAX_DRAIN_AFTER_EXIT {
-            let mut fds = [PollFd::from_borrowed_fd(self.master.as_fd(), PollFlags::IN)];
-            let ready = match poll(&mut fds, Some(&Timespec::default())) {
-                Ok(ready) => ready,
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(errno_to_io(error)),
-            };
-            if ready == 0 {
-                break;
-            }
-            let revents = fds[0].revents();
-            if !revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
-                break;
-            }
             match self.master.read(&mut buffer) {
                 Ok(0) => {
                     self.eof = true;
@@ -310,12 +318,26 @@ impl Read for PtyReader {
                 drained?;
                 continue;
             }
+            match self.master.read(buf) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Ok(count) => return Ok(count),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Err(error) => return Err(error),
+            }
             let mut fds = [
                 PollFd::from_borrowed_fd(self.master.as_fd(), PollFlags::IN),
                 PollFd::from_borrowed_fd(self.wake_read.as_fd(), PollFlags::IN),
             ];
             let count = if self.wake_closed { 1 } else { 2 };
-            let ready = match poll(&mut fds[..count], None) {
+            let ready = match poll(&mut fds[..count], Some(&POLL_TIMEOUT)) {
                 Ok(ready) => ready,
                 Err(Errno::INTR) => continue,
                 Err(error) => return Err(errno_to_io(error)),
@@ -345,23 +367,6 @@ impl Read for PtyReader {
                     continue;
                 }
             }
-            let master = fds[0].revents();
-            if master.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
-                match self.master.read(buf) {
-                    Ok(0) => {
-                        self.eof = true;
-                        return Ok(0);
-                    }
-                    Ok(count) => return Ok(count),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
-                        self.eof = true;
-                        return Ok(0);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
         }
     }
 }
@@ -384,33 +389,64 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn fast_exiting_child_output_survives_until_reader_drains() {
-        let request = SpawnRequest {
-            program: PathBuf::from("/bin/echo"),
-            args: vec![OsString::from("hello world")],
-            cwd: std::env::temp_dir(),
-            env: Vec::new(),
-            size: TerminalSize::default(),
-            confinement: None,
-        };
-        let (platform, mut reader) = PlatformSession::spawn(request).expect("spawn");
-        assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
-        let mut output = Vec::new();
-        let mut buffer = [0u8; 1024];
+        let (sender, receiver) = channel();
+        let worker = std::thread::spawn(move || {
+            let request = SpawnRequest {
+                program: PathBuf::from("/bin/echo"),
+                args: vec![OsString::from("hello world")],
+                cwd: std::env::temp_dir(),
+                env: Vec::new(),
+                size: TerminalSize::default(),
+                confinement: None,
+            };
+            let (platform, mut reader) = PlatformSession::spawn(request).expect("spawn");
+            let _ = sender.send("spawned");
+            assert_eq!(platform.wait_for_exit(), ExitStatus::Exited(0));
+            let _ = sender.send("exited");
+            let mut output = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        output.extend_from_slice(&buffer[..count]);
+                        let _ = sender.send("read");
+                    }
+                    Err(error) => panic!("read failed: {error}"),
+                }
+            }
+            let _ = sender.send("eof");
+            platform.reap();
+            let _ = sender.send("reaped");
+            assert!(
+                String::from_utf8_lossy(&output).contains("hello world"),
+                "output lost: {:?}",
+                String::from_utf8_lossy(&output)
+            );
+            let _ = sender.send("done");
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stage = "start";
         loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => output.extend_from_slice(&buffer[..count]),
-                Err(error) => panic!("read failed: {error}"),
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(remaining) {
+                Ok(message) => {
+                    stage = message;
+                    if stage == "done" {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("timed out waiting for reader EOF (last stage: {stage})");
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        platform.reap();
-        assert!(
-            String::from_utf8_lossy(&output).contains("hello world"),
-            "output lost: {:?}",
-            String::from_utf8_lossy(&output)
-        );
+        worker.join().expect("worker panicked");
     }
 }
