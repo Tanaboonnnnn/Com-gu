@@ -1742,7 +1742,7 @@ jobs:
           863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
-          e9916c54b0e8ec827506ed3191eff03d77d4dca19bad03cbd1bf1e25fa6ee183  apps/desktop-linux-v5/src/core_host.rs
+          8be443d6d878e66236f61147a28fc6ad30bbdc1d31cad8161ede42f3453d75a2  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
           1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
           dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
@@ -2450,7 +2450,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '7de9e483cd77009013cbb276bbe69cd0f469ed86e724230e71a54d4fce3ed0be') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '796d5399c4772284c9074f1880b63a0c3aa067840c8f7ecba2a28fbe188b3532') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path
