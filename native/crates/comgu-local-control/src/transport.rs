@@ -832,8 +832,22 @@ mod tests {
             vec![b' '; FRAME_LIMIT],
         ] {
             let mut stream = unix::connect(&scratch.0).unwrap();
-            stream.write_all(&frame).unwrap();
-            stream.flush().unwrap();
+            // The server refuses a frame without a newline only after its own
+            // IO_TIMEOUT, so the client deadline must be strictly longer to
+            // avoid racing the refusal on blocking Unix sockets (Linux).
+            let deadline = Some(IO_TIMEOUT * 4);
+            stream.set_read_timeout(deadline).unwrap();
+            stream.set_write_timeout(deadline).unwrap();
+            if frame.len() >= FRAME_LIMIT {
+                // The server refuses the oversized frame and closes while the
+                // client may still be writing; macOS's smaller socket send
+                // buffer can surface that close as EPIPE.
+                let _ = stream.write_all(&frame);
+                let _ = stream.flush();
+            } else {
+                stream.write_all(&frame).unwrap();
+                stream.flush().unwrap();
+            }
             let mut reply = Vec::new();
             let mut chunk = [0_u8; 128];
             loop {
