@@ -73,6 +73,11 @@ impl Finished {
 
     fn mark_started(&self) {
         self.started.store(true, Ordering::Release);
+        let _done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ready.notify_all();
     }
 
     fn started(&self) -> bool {
@@ -86,6 +91,28 @@ impl Finished {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *done = true;
         self.ready.notify_all();
+    }
+
+    fn wait_started(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done && !self.started.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .ready
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() && !*done && !self.started.load(Ordering::Acquire) {
+                return false;
+            }
+        }
+        true
     }
 
     fn wait(&self, timeout: Duration) -> bool {
@@ -134,11 +161,27 @@ impl CoreHost {
     /// pipe and wait a bounded time for its reverse-order shutdown.
     pub(crate) fn shutdown(self) {
         let profile = self.state.current_profile();
-        let requested = profile
+        let mut requested = profile
             .as_deref()
             .is_some_and(|profile| crate::activity::stop(profile).is_ok());
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        if !requested && !self.finished.started() {
+            // The host thread may still be qualifying the profile or starting
+            // the runtime. Wait a bounded time for it to start or finish
+            // instead of exiting and killing it mid-startup.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = self.finished.wait_started(remaining);
+        }
+        if !requested && self.finished.started() {
+            // The pipe may not have been listening when the first stop was
+            // attempted; try once more now that the host has started.
+            requested = profile
+                .as_deref()
+                .is_some_and(|profile| crate::activity::stop(profile).is_ok());
+        }
         if requested || self.finished.started() {
-            let _ = self.finished.wait(SHUTDOWN_WAIT);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = self.finished.wait(remaining);
         }
     }
 }
@@ -248,5 +291,18 @@ mod tests {
         assert!(finished.started());
         finished.mark();
         assert!(finished.wait(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn wait_started_wakes_on_start_or_finish_and_is_bounded() {
+        let finished = Arc::new(Finished::new());
+        assert!(!finished.wait_started(Duration::from_millis(10)));
+        let waiter = Arc::clone(&finished);
+        let handle = thread::spawn(move || waiter.wait_started(Duration::from_secs(5)));
+        finished.mark_started();
+        assert!(handle.join().expect("join"));
+        let finished = Finished::new();
+        finished.mark();
+        assert!(finished.wait_started(Duration::from_millis(10)));
     }
 }
