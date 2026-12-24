@@ -291,6 +291,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.stdout, "", status)
 
+    def test_linux_deb_prints_stock_tool_diagnostics(self):
+        deb = self.linux_steps["Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM"]["run"]
+        for tool in (
+            "/usr/bin/dpkg-deb",
+            "/usr/bin/dpkg-shlibdeps",
+            "/usr/bin/dpkg-query",
+            "/usr/bin/readelf",
+            "/usr/bin/timeout",
+        ):
+            self.assertIn(tool, deb)
+        self.assertIn("LINUX_DEB_STOCK_TOOL", deb)
+        self.assertIn('/usr/bin/ls -l -- "$tool" || true', deb)
+        self.assertLess(deb.index("LINUX_DEB_STOCK_TOOL"), deb.index("build-deb.sh"))
+
     def test_linux_deb_failure_markers_are_self_describing(self):
         deb = self.linux_steps["Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM"]["run"]
         for marker in (

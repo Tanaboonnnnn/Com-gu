@@ -260,6 +260,11 @@ class ScriptChecks(unittest.TestCase):
             "/usr/bin/dpkg-query",
             "/usr/bin/readelf",
             "/usr/bin/python3.12",
+            "stock_tool()",
+            "STOCK_TOOL_MISSING:$tool",
+            "STOCK_PYTHON_MISSING:$python_bin",
+            "x86_64-linux-gnu-readelf",
+            "/usr/bin/readlink",
             "generate-sbom.mjs",
             "--deb-receipt",
             "mktemp -d",
@@ -290,6 +295,19 @@ class ScriptChecks(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+
+    def test_build_script_accepts_only_the_stock_readelf_symlink(self):
+        script = (HERE / "build-deb.sh").read_text(encoding="utf-8")
+        self.assertIn("stock_tool() {", script)
+        self.assertIn('[[ "$tool" == /usr/bin/readelf ]] || return 1', script)
+        self.assertIn(
+            '[[ "$target" == x86_64-linux-gnu-readelf || "$target" == /usr/bin/x86_64-linux-gnu-readelf ]] || return 1',
+            script,
+        )
+        self.assertIn("tool=/usr/bin/x86_64-linux-gnu-readelf", script)
+        self.assertIn('[[ -f "$tool" && -x "$tool" && ! -L "$tool" ]]', script)
+        self.assertIn('die "STOCK_TOOL_MISSING:$tool"', script)
+        self.assertIn('die "STOCK_PYTHON_MISSING:$python_bin"', script)
 
     def test_build_deb_py_uses_qualify_and_dpkg_deb(self):
         source = (HERE / "build_deb.py").read_text(encoding="utf-8")

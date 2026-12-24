@@ -35,11 +35,21 @@ done
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd -- "$script_dir/../../../.." && pwd -P)"
 
+stock_tool() {
+  local tool=$1 target
+  if [[ -L "$tool" ]]; then
+    [[ "$tool" == /usr/bin/readelf ]] || return 1
+    target="$(/usr/bin/readlink -- "$tool")"
+    [[ "$target" == x86_64-linux-gnu-readelf || "$target" == /usr/bin/x86_64-linux-gnu-readelf ]] || return 1
+    tool=/usr/bin/x86_64-linux-gnu-readelf
+  fi
+  [[ -f "$tool" && -x "$tool" && ! -L "$tool" ]]
+}
 for tool in /usr/bin/dpkg-deb /usr/bin/dpkg-shlibdeps /usr/bin/dpkg-query /usr/bin/readelf /usr/bin/timeout; do
-  [[ -x "$tool" && ! -L "$tool" ]] || die STOCK_TOOL_MISSING
+  stock_tool "$tool" || die "STOCK_TOOL_MISSING:$tool"
 done
 python_bin=/usr/bin/python3.12
-[[ -x "$python_bin" && ! -L "$python_bin" ]] || die STOCK_PYTHON_MISSING
+[[ -f "$python_bin" && -x "$python_bin" && ! -L "$python_bin" ]] || die "STOCK_PYTHON_MISSING:$python_bin"
 
 desktop=
 core=

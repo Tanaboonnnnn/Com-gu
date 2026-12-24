@@ -657,6 +657,10 @@ jobs:
           /usr/bin/install -d -m 0700 -- "$out"
           scratch="$RUNNER_TEMP/comgu5-deb-build"
           [ ! -e "$scratch" ] && [ ! -L "$scratch" ] || fail SCRATCH_EXISTS
+          for tool in /usr/bin/dpkg-deb /usr/bin/dpkg-shlibdeps /usr/bin/dpkg-query /usr/bin/readelf /usr/bin/timeout; do
+            printf 'LINUX_DEB_STOCK_TOOL %s\n' "$tool"
+            /usr/bin/ls -l -- "$tool" || true
+          done
           if ! bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
             --desktop "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop" \
             --core "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-core" \

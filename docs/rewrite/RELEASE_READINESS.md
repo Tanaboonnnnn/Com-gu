@@ -62,7 +62,7 @@ automatic v4→v5 migration) are unchanged.
   both `assets/activity.js` — OK.
 - `native/packaging/windows-v5/test_static_evidence.mjs` — 30 pure cases PASS.
 - `python -I -B native/packaging/linux-v5/ubuntu24-amd64/test_build_deb.py` —
-  16 tests OK; `bash -n native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh`
+  17 tests OK; `bash -n native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh`
   — OK.
 - `node scripts/rewrite/test_generate_sbom.mjs` — 10 cases PASS;
   `node scripts/rewrite/generate-sbom.mjs --check` — PASS (475 components,
@@ -134,7 +134,7 @@ unaffected.
 
 | Area | Ready (source/static) | NOT_RUN |
 | --- | --- | --- |
-| Ubuntu 24.04 amd64 `.deb` recipe | `native/packaging/linux-v5/ubuntu24-amd64/{control.in,copyright,role_contract.json,build_deb.py,build-deb.sh,test_build_deb.py}`; fixed four-file layout; Depends derived from the statically qualified Desktop/Core roles (CI run [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112), head `c0f7bc5b`); v5-only `COMGU_V5_DATA_HOME` admission before Tauri WebKit context; no v4 paths or ownership. 16 source-level tests PASS on Windows; `bash -n` PASS; non-Linux invocation refuses with exit 77. | Actual `.deb` build and `dpkg-deb` readback on Linux, install on Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers, hosted CI run. |
+| Ubuntu 24.04 amd64 `.deb` recipe | `native/packaging/linux-v5/ubuntu24-amd64/{control.in,copyright,role_contract.json,build_deb.py,build-deb.sh,test_build_deb.py}`; fixed four-file layout; Depends derived from the statically qualified Desktop/Core roles (CI run [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112), head `c0f7bc5b`); v5-only `COMGU_V5_DATA_HOME` admission before Tauri WebKit context; no v4 paths or ownership. 17 source-level tests PASS on Windows; `bash -n` PASS; non-Linux invocation refuses with exit 77. | Actual `.deb` build and `dpkg-deb` readback on Linux, install on Ubuntu 24.04, Desktop launch/WebKit context, Core start/IPC, live providers, hosted CI run. |
 | SBOM generator | `scripts/rewrite/generate-sbom.mjs` emits deterministic CycloneDX-style JSON from `native/Cargo.lock`, the two v5 desktop lockfiles and packaging metadata, with no network; `--check` self-checks or compares with `--out`; `--deb-receipt` and `--msi-sha256`/`--msi-bytes` wiring. 10 test cases PASS (`scripts/rewrite/test_generate_sbom.mjs`); `--check` PASS (475 components / 476 dependencies). | Generated SBOM retention/publication; license audit of third-party crates. |
 | Windows x64 MSI | Final contents, source/tool checksums and SBOM wiring recorded in [WINDOWS_MSI_FINAL.md](WINDOWS_MSI_FINAL.md); nine prototype source pins and CI helper pins match (`refresh-source-pins.mjs --check`, 195 pins / 23 sites); 30 pure static-evidence cases PASS. | Current-head MSI build/readback, default ICE validation, ordinary-user install/uninstall, UAC outcome, first Setup, restart, Core/Home pairing, signing/servicing, Windows ARM64. Windows artifact retention, distribution and publication are on hold pending owner approval. |
 
@@ -159,9 +159,10 @@ The workflow file is not on the default branch, so a `push` filtered to
 no-op job; the build jobs run only on `workflow_dispatch`. **NOT_RUN:** the
 first hosted run of `v5-release.yml` (Captain dispatches), the draft release
 creation, and every install/launch/pairing check listed in the release notes.
-Local verification: `python scripts/rewrite/test_v5_release_workflow.py` (12
-cases: YAML parse, step parity with `ci.yml`, pins, `bash -n`, no-publish
-boundary) and `node scripts/rewrite/test_v5_release_bundle.mjs` (18 cases).
+Local verification: `python scripts/rewrite/test_v5_release_workflow.py` (16
+cases: YAML parse, step parity with `ci.yml`, pins, `bash -n`, generated-path
+worktree filter, stock-tool diagnostics, no-publish boundary) and
+`node scripts/rewrite/test_v5_release_bundle.mjs` (18 cases).
 
 Static MSI and dormant connector state never establish live MCP or provider
 readiness. No release gate or publication policy is changed by these source
