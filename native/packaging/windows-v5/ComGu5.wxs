@@ -5,6 +5,7 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
              InstallPrivileges="limited" Platform="x64"/>
     <Media Id="1" Cabinet="ComGu5Desktop.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="V5InstallDir" Name="ComGu5NativeProgram" ShortName="C5NATIVE">

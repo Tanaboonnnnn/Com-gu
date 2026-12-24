@@ -23,8 +23,8 @@ public static class ComGuProductMsiReadback
     private static readonly string[] Cabs = { "ComGu5Desktop.cab" };
     private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
-        "Component", "Directory", "Feature", "FeatureComponents", "File", "Media",
-        "Property", "Registry", "RemoveFile",
+        "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition",
+        "Media", "Property", "Registry", "RemoveFile", "Upgrade",
     };
     private static readonly string[] NonActionMetadata = {
         "ActionText", "Error", "MsiFileHash", "UIText", "_Validation",
@@ -59,11 +59,15 @@ public static class ComGuProductMsiReadback
             ("InstallFinalize", 6600),
         }),
         ("InstallExecuteSequence", new (string, int)[] {
+            ("FindRelatedProducts", 25),
+            ("LaunchConditions", 100),
             ("ValidateProductID", 700),
             ("CostInitialize", 800),
             ("FileCost", 900),
             ("CostFinalize", 1000),
+            ("MigrateFeatureStates", 1200),
             ("InstallValidate", 1400),
+            ("RemoveExistingProducts", 1401),
             ("InstallInitialize", 1500),
             ("ProcessComponents", 1600),
             ("UnpublishFeatures", 1800),
@@ -78,10 +82,13 @@ public static class ComGuProductMsiReadback
             ("InstallFinalize", 6600),
         }),
         ("InstallUISequence", new (string, int)[] {
+            ("FindRelatedProducts", 25),
+            ("LaunchConditions", 100),
             ("ValidateProductID", 700),
             ("CostInitialize", 800),
             ("FileCost", 900),
             ("CostFinalize", 1000),
+            ("MigrateFeatureStates", 1200),
             ("ExecuteAction", 1300),
         }),
     };
@@ -519,6 +526,9 @@ public static class ComGuProductMsiReadback
             ["summary"] = summary,
             ["tables"] = tables.OrderBy(s => s, StringComparer.Ordinal).ToArray(),
             ["properties"] = Data(d, "Property", 7, "ss", "Property", "Value"),
+            ["upgrade"] = Data(d, "Upgrade", 2, "sSSSiSs",
+                "UpgradeCode", "VersionMin", "VersionMax", "Language", "Attributes", "Remove", "ActionProperty"),
+            ["launchConditions"] = Data(d, "LaunchCondition", 1, "ss", "Condition", "Description"),
             ["directories"] = Data(d, "Directory", 3, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
             ["featureComponents"] = Data(d, "FeatureComponents", 2, "ss", "Feature_", "Component_"),
             ["registry"] = Data(d, "Registry", 2, "sissss",

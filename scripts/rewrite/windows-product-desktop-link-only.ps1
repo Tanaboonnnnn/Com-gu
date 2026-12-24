@@ -297,13 +297,14 @@ if ($productMode) { [void](Get-ProductDesktopRoleParents $PairedProductNonce) }
 $checkout = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'NOT_RUN: Product Desktop checkout differs.' }
 $inputFiles = [ordered]@{
-    'apps/desktop-windows-v5/Cargo.toml' = @(1365, '51040c5ae8ad486b203830a500a4053aca5a4a80656d8cf2708c9c9b8e3d298b')
-    'apps/desktop-windows-v5/Cargo.lock' = @(99686, 'd3007f806c0085679b90a6dc7fc5f758396900c42c4dcf4272fa9156a1b65d66')
+    'apps/desktop-windows-v5/Cargo.toml' = @(1428, 'f7e89c62fb7aa976984e50a359ea76429e6fbdeb92f7a8197dea74620d88c5ac')
+    'apps/desktop-windows-v5/Cargo.lock' = @(104778, '284b7a28e46ab2ef5dcf7925d7f6119c3b5d9411bf363ae62e74425f102df203')
     'apps/desktop-windows-v5/build.rs' = @(1412, 'bbfe98b7079afa784e19ed217a5952fdab9046a4eafbf0753b4c92a99cb637d7')
     'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '7dea5fe4d65252ee416dc9b6fa35c0f78463247fb3cbcda83083c6a538687ffe')
     'apps/desktop-windows-v5/tauri.conf.json' = @(785, 'dd158ca311d1112341b25b1eabbd4e9ebdfa0d779d9be4947f50e9f02b75e680')
-    'apps/desktop-windows-v5/src/main.rs' = @(3846, '9b821a7393b0f7ead9930617cca473f9fdc91ce70fbb3c10ee3afc48465a3a83')
+    'apps/desktop-windows-v5/src/main.rs' = @(4016, '57373a8100337896576917e70f3f184600cfcf5ba8a05ae6ba38a2843409f0b8')
     'apps/desktop-windows-v5/src/core_host.rs' = @(14873, '427769184c134f73ab575bf1f73ab26f92dc42dbbbf5d6bc550b939aa80b0b84')
+    'apps/desktop-windows-v5/src/updater.rs' = @(9121, 'b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253')
     'apps/desktop-windows-v5/assets/index.html' = @(13845, '1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08')
     'apps/desktop-windows-home/src/origin.rs' = @(4495, '0873c3c6d804b53beb7db4bbca7e50d841622a58d535f81864b974d9ec308ff4')
     'apps/desktop-windows-home/src/windows_cache.rs' = @(14324, '99e57150f2bb09186b9318fc6910cebbb4bcfe82d337bf6ef389ad028f7c6ed4')
@@ -337,7 +338,9 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp.rs' = @(15769, '2a806aaed24cad0ce549a20569f530f01f03f31be8769d0e7061650c1100dbc2')
     'native/crates/comgu-windows-owner-fs/src/windows/setup_state/prepare_core_mcp/dormant_birth.rs' = @(21917, 'a0e0f841ba6eca8e3dee4a4fdaf65218c7930b52aec5020229fb0af25c86b6e5')
     'native/crates/comgu-windows-owner-fs/src/windows/workspace_preview.rs' = @(20916, '23d272fdb328a69f5528c9b3d10defe2f109f335e112b513095e3c069fa567d3')
-    'native/Cargo.toml' = @(1317, '490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3')
+    'native/crates/comgu-updater/Cargo.toml' = @(488, 'ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1')
+    'native/crates/comgu-updater/src/lib.rs' = @(42533, '51a62e866e25bd724af96de5572db01cca3002b3cbfd08cc34a87df3f8a69fe9')
+    'native/Cargo.toml' = @(1341, 'da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b')
     'native/crates/comgu-activity/Cargo.toml' = @(283, '69eeb503599978b9fed5d46eaeb3ca084ac4e5dcb0d482b4c228191a7aa0161b')
     'native/crates/comgu-activity/src/lib.rs' = @(3893, '8ed5cb9b54d1b037dce613fbd34a4e1172c6cbb1b16d6b272c626ca8dd58f89b')
     'native/crates/comgu-confinement/Cargo.toml' = @(631, '9b256b17a3ad5f109a3d27ce36fc3756d70b3d9243e6e13d2316cc7a34eeb5ff')
@@ -464,7 +467,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-tunnel/src/transport.rs' = @(42557, '502043457c77e4183f1c654b3a837b3725d1614c28e72767eb9a1ab09977ca1f')
     'native/crates/comgu-tunnel/src/zrok.rs' = @(16249, '0ada3e58331aa41e64801a2840b72024044d6682af03fe22376d91f30489338a')
 }
-if ($inputFiles.Count -ne 166) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 169) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'

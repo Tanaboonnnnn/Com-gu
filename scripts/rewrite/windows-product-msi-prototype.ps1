@@ -194,14 +194,14 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '0dbe6bddb9010af7e20516498b6b85ea1563aeb6cfa6d3a5acd741ad28195adf'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '2c2e889b281cb48cbee8f88f0f97a8f96036c1cf2e26bf8acc54dcadb1388a48'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '69be219e2a8cf290d292d992e1e8b6dfa4174a6ae8c41564f3c6fd8cf278e935'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'e591afa24b10c4fd7729ab847477ffb30a07d7c1708e47c3ba3bc56fcfb1139d'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7c2fb7c938c177f55feb4f64e08b6ecf667ded1ded29395b19dd2ba8486f20bb'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '63894e553703f47e08852cd1da56013d8b0b601a1395aaf50b81779be5d0be9c'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '21c765d424921589c9d27856d9fa7f732ab41c0382355ad054c62aeb6d557765'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '4c0ca3d5c4b59c68aa1a35ff255d9243fcbe128ef51d3bfb9732c1fa610454c5'
-        'native/packaging/windows-v5/ComGu5.wxs' = '9a2d3602f22d5e61eeaecc2db1b410860985c4b8d824efc7ef2b9e8755b6e59c'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'f7a634cb907c69d19f457832d036f339ef71badeb0c2aa756a51cd9e8f691dd6'
+        'native/packaging/windows-v5/ComGu5.wxs' = '954d1b96ce05fb8565132242fb1cb11accf461da5d7d89520096c72e45fd0a81'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = '519758eff340748f8bf302e721fe78b55e757a0d67f9d44260c27a102c7b96d1'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {

@@ -5,11 +5,15 @@ const INSTALL_DIR = "V5InstallDir";
 const MARKER_KEY = "Software\\ComGu5Native\\Installer";
 const FEATURE = "V5Product";
 const REQUIRED_TABLES = [
-  "Component", "Directory", "Feature", "FeatureComponents", "File", "Media", "Property", "Registry", "RemoveFile",
+  "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition", "Media", "Property",
+  "Registry", "RemoveFile", "Upgrade",
 ];
 const PRODUCT_PROPERTIES = [
-  "ALLUSERS", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion", "UpgradeCode",
+  "ALLUSERS", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion",
+  "SecureCustomProperties", "UpgradeCode",
 ];
+const UPGRADE_PROPERTIES = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED";
+const DOWNGRADE_MESSAGE = "A newer version of [ProductName] is already installed.";
 const FILE_COMPRESSED_VITAL = 0x4000 | 0x0200;
 const OPTIONAL_TABLES = [
   "ActionText", "AdminExecuteSequence", "AdminUISequence", "AdvtExecuteSequence", "Error",
@@ -87,8 +91,8 @@ function productProperties(rows) {
 
 export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(keys(build, ["productCode", "version", "payloads"]) && keys(msi, [
-    "summary", "tables", "properties", "directories", "features", "featureComponents",
-    "components", "files", "registry", "media", "removeFiles", "members",
+    "summary", "tables", "properties", "upgrade", "launchConditions", "directories", "features",
+    "featureComponents", "components", "files", "registry", "media", "removeFiles", "members",
   ]), "shape");
   const version = typeof build.version === "string" && build.version.length <= 11
     ? IDENTITY.exec(build.version) : null;
@@ -107,7 +111,17 @@ export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(props.get("ProductCode") === build.productCode
     && props.get("ProductVersion") === build.version && props.get("ProductName") === "ComGu 5"
     && props.get("ProductLanguage") === "1033" && props.get("Manufacturer") === "ComGu"
-    && props.get("UpgradeCode") === UPGRADE_CODE && (props.get("ALLUSERS") ?? "") === "", "product");
+    && props.get("UpgradeCode") === UPGRADE_CODE && (props.get("ALLUSERS") ?? "") === ""
+    && props.get("SecureCustomProperties") === UPGRADE_PROPERTIES, "product");
+  // Major upgrade: every older ComGu 5 (same UpgradeCode) is removed and replaced; the same or a
+  // newer version is only detected and blocked by the launch condition. No downgrade is allowed.
+  exactRows(msi.upgrade, [
+    [UPGRADE_CODE, null, build.version, null, 1, null, "WIX_UPGRADE_DETECTED"],
+    [UPGRADE_CODE, build.version, null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
+  ], "major upgrade");
+  exactRows(msi.launchConditions, [
+    ["NOT WIX_DOWNGRADE_DETECTED", DOWNGRADE_MESSAGE],
+  ], "major upgrade");
   exactRows(msi.directories, [
     ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
     [INSTALL_DIR, "LocalAppDataFolder", "C5NATIVE|ComGu5NativeProgram"],
