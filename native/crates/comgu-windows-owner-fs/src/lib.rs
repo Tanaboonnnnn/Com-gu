@@ -25,8 +25,8 @@ pub use windows::{
     ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError, HeldExistingLocalDefaults,
     HomeCoreObservation, LocalCoreActivationError, LocalCoreDefaults, LocalCoreHomeAttempt,
     LocalCoreHomeOffer, LocalCoreStop, installed_profile_path, read_existing_local_defaults,
-    run_own_local_core_activation, run_own_local_core_start_or_setup, run_own_local_core_with_home,
-    run_own_local_core_with_preview,
+    run_own_local_core_activation, run_own_local_core_hosted, run_own_local_core_start_or_setup,
+    run_own_local_core_with_home, run_own_local_core_with_preview,
 };
 #[cfg(windows)]
 pub use windows::{

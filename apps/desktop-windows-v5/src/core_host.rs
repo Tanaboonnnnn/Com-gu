@@ -1,23 +1,22 @@
 //! In-process Core host for the single-app Windows desktop.
 //!
 //! Runs the same owner-start lifecycle as `comgu-windows-core-entry` on a
-//! background thread: `run_own_local_core_with_preview` qualifies the fixed
-//! own-v5 profile, acquires the single-instance `ProfileLease`, starts the
-//! shared `CoreRuntime`, serves the authenticated local-control named pipe
-//! with `ControlHost` and keeps the Home actions until the native Core window
-//! closes. The Tauri commands keep talking to the same pipe and wire contract.
+//! background thread: `run_own_local_core_hosted` qualifies the fixed own-v5
+//! profile, acquires the single-instance `ProfileLease`, starts the shared
+//! `CoreRuntime` and serves the authenticated local-control named pipe with
+//! `ControlHost`. The Tauri window is the only visible window for an existing
+//! profile; the native Core window is shown only when a genuinely absent first
+//! root needs its explicit native Setup consent. The Tauri commands keep
+//! talking to the same pipe and wire contract, and the authenticated
+//! `shutdown` request ends the hosted Core session.
 
 use crate::activity::ActivityState;
 use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig};
 use comgu_local_control::host::ControlHost;
 use comgu_local_control::token::read_token;
-use comgu_profile::{
-    DisabledConnectorOutcome, DisabledConnectorWriteError, PrepareLocalMcpError, ProfileLease,
-};
+use comgu_profile::ProfileLease;
 use comgu_windows_owner_fs::{
-    ConnectorSaveNotice, HeldLocalWorkspaceQualification, HomeCoreObservation, LocalCoreDefaults,
-    LocalWorkspaceIntent, LocalWorkspaceResult, PrepareCoreMcpNotice, VerifyCoreMcpNotice,
-    installed_profile_path, run_own_local_core_with_preview,
+    LocalCoreDefaults, installed_profile_path, run_own_local_core_hosted,
 };
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -145,7 +144,7 @@ impl CoreHost {
 }
 
 fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
-    run_own_local_core_with_preview(move |defaults, stop, home| {
+    run_own_local_core_hosted(move |defaults| {
         let lease = match defaults {
             LocalCoreDefaults::Existing(defaults) => {
                 ProfileLease::from_windows_existing_local_defaults(defaults)
@@ -161,7 +160,6 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
             state.set_profile(Some(admitted));
         }
         let lease = Arc::new(lease);
-        let lease_weak = Arc::downgrade(&lease);
         let runtime = match CoreRuntime::start_shared(CoreRuntimeConfig::new(&profile), lease) {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::FAILURE,
@@ -197,147 +195,20 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
                 let _ = shutdown_runtime(&pipe_shared);
                 pipe_finished.mark();
             });
-        if pipe.is_err() {
-            let _ = shutdown_runtime(&shared);
-            return ExitCode::FAILURE;
-        }
+        let pipe = match pipe {
+            Ok(pipe) => pipe,
+            Err(_) => {
+                let _ = shutdown_runtime(&shared);
+                return ExitCode::FAILURE;
+            }
+        };
 
-        let observe_lease = lease_weak.clone();
-        let save_lease = lease_weak.clone();
-        let prepare_lease = lease_weak.clone();
-        let verify_lease = lease_weak.clone();
-        let preview_lease = lease_weak;
-        let mut disabled_record = None;
-        let mut prepared_record = None;
-        let mut pending_workspace: Option<HeldLocalWorkspaceQualification> = None;
-
-        let attempt = home.dispatch_with_workspace_preview_until_close(
-            stop,
-            || {
-                observe_lease
-                    .upgrade()
-                    .map(|_| HomeCoreObservation::LeaseHeldStorageNotOpened)
-            },
-            |permit| {
-                let Some(lease) = save_lease.upgrade() else {
-                    return ConnectorSaveNotice::NotSaved;
-                };
-                match lease.save_disabled_connector_defaults(permit) {
-                    Ok(record) => {
-                        let outcome = record.outcome();
-                        let _previous = disabled_record.replace(record);
-                        match outcome {
-                            DisabledConnectorOutcome::Saved => ConnectorSaveNotice::Saved,
-                            DisabledConnectorOutcome::AlreadyDisabled => {
-                                ConnectorSaveNotice::AlreadyDisabled
-                            }
-                        }
-                    }
-                    Err(DisabledConnectorWriteError::NotPublished(_)) => {
-                        ConnectorSaveNotice::NotSaved
-                    }
-                    Err(
-                        DisabledConnectorWriteError::StageMayRemain(_)
-                        | DisabledConnectorWriteError::PublicationUnknown(_),
-                    ) => ConnectorSaveNotice::Unconfirmed,
-                }
-            },
-            |permit| {
-                let Some(lease) = prepare_lease.upgrade() else {
-                    return PrepareCoreMcpNotice::NotPrepared;
-                };
-                if prepared_record.is_some() {
-                    return PrepareCoreMcpNotice::Occupied;
-                }
-                match lease.prepare_local_core_mcp(permit) {
-                    Ok(prepared) => {
-                        prepared_record = Some(prepared);
-                        PrepareCoreMcpNotice::Prepared
-                    }
-                    Err(PrepareLocalMcpError::Occupied) => PrepareCoreMcpNotice::Occupied,
-                    Err(PrepareLocalMcpError::NotPublished(_)) => PrepareCoreMcpNotice::NotPrepared,
-                    Err(
-                        PrepareLocalMcpError::StageMayRemain(_)
-                        | PrepareLocalMcpError::PublicationUnknown(_),
-                    ) => PrepareCoreMcpNotice::Unconfirmed,
-                }
-            },
-            |permit| {
-                let Some(lease) = verify_lease.upgrade() else {
-                    return VerifyCoreMcpNotice::NotVerified;
-                };
-                match lease.verify_local_core_mcp(permit) {
-                    Ok(observed) => match observed.completion() {
-                        Ok(()) => VerifyCoreMcpNotice::Verified,
-                        Err(_) => VerifyCoreMcpNotice::NotVerified,
-                    },
-                    Err(_) => VerifyCoreMcpNotice::NotVerified,
-                }
-            },
-            |request| {
-                let Some(lease) = preview_lease.upgrade() else {
-                    return match request {
-                        LocalWorkspaceIntent::Inspect(_) => LocalWorkspaceResult::Qualified(None),
-                        LocalWorkspaceIntent::Read(_) => LocalWorkspaceResult::Snapshot(None),
-                        LocalWorkspaceIntent::Discard(_) => LocalWorkspaceResult::Discarded,
-                    };
-                };
-                if pending_workspace
-                    .as_ref()
-                    .is_some_and(|held| held.remaining().is_none())
-                {
-                    pending_workspace = None;
-                }
-                match request {
-                    LocalWorkspaceIntent::Inspect(permit) => {
-                        if pending_workspace.is_some() {
-                            return LocalWorkspaceResult::Qualified(None);
-                        }
-                        match lease.inspect_local_workspace(permit) {
-                            Ok((qualified, offer)) if qualified.remaining().is_some() => {
-                                pending_workspace = Some(qualified);
-                                LocalWorkspaceResult::Qualified(Some(offer))
-                            }
-                            _ => LocalWorkspaceResult::Qualified(None),
-                        }
-                    }
-                    LocalWorkspaceIntent::Read(permit) => {
-                        let matches = pending_workspace
-                            .as_ref()
-                            .is_some_and(|held| held.matches_content(&permit));
-                        if !matches {
-                            return LocalWorkspaceResult::Snapshot(None);
-                        }
-                        let Some(qualified) = pending_workspace.take() else {
-                            return LocalWorkspaceResult::Snapshot(None);
-                        };
-                        match lease.preview_local_workspace(qualified, permit) {
-                            Ok(completed) => match completed.for_reply() {
-                                Some((view, hold)) => {
-                                    drop(hold);
-                                    LocalWorkspaceResult::Snapshot(Some(view))
-                                }
-                                None => LocalWorkspaceResult::Snapshot(None),
-                            },
-                            Err(_) => LocalWorkspaceResult::Snapshot(None),
-                        }
-                    }
-                    LocalWorkspaceIntent::Discard(offer) => {
-                        if pending_workspace
-                            .as_ref()
-                            .is_some_and(|held| held.matches_offer(&offer))
-                        {
-                            pending_workspace = None;
-                        }
-                        LocalWorkspaceResult::Discarded
-                    }
-                }
-            },
-        );
+        // The authenticated local-control pipe owns the hosted lifetime: an
+        // authenticated `shutdown` (or a pipe failure) ends the Core session.
+        let pipe_joined = pipe.join().is_ok();
         let shutdown_finished = shutdown_runtime(&shared);
-        let handoff_finished = attempt.finish_after_close();
-        let pipe_failed = pipe_outcome.load(Ordering::Acquire) == PIPE_FAILED;
-        exit_code(shutdown_finished, handoff_finished, pipe_failed)
+        let pipe_failed = !pipe_joined || pipe_outcome.load(Ordering::Acquire) == PIPE_FAILED;
+        exit_code(shutdown_finished, true, pipe_failed)
     })
     .unwrap_or(ExitCode::FAILURE)
 }

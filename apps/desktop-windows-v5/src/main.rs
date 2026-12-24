@@ -17,7 +17,11 @@ mod origin;
 mod windows_cache;
 
 fn main() -> std::process::ExitCode {
-    use std::{io, process::ExitCode};
+    use std::{
+        io,
+        process::ExitCode,
+        sync::{Arc, Mutex},
+    };
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
@@ -45,11 +49,9 @@ fn main() -> std::process::ExitCode {
         None => None,
     };
     let state = activity::ActivityState::new(profile);
-    let core_host = if hosted {
-        Some(core_host::CoreHost::spawn(state.clone()))
-    } else {
-        None
-    };
+    let core_host: Arc<Mutex<Option<core_host::CoreHost>>> = Arc::new(Mutex::new(None));
+    let setup_core_host = Arc::clone(&core_host);
+    let setup_state = state.clone();
     let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
         .manage(state)
@@ -89,11 +91,22 @@ fn main() -> std::process::ExitCode {
                 .build()
                 .map_err(|_| io::Error::other("Local Home window unavailable"))?;
 
+            if hosted {
+                let host = core_host::CoreHost::spawn(setup_state.clone());
+                *setup_core_host
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!());
 
-    if let Some(host) = core_host {
+    if let Some(host) = core_host
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
         host.shutdown();
     }
     if result.is_ok() {

@@ -99,6 +99,26 @@ class SourceChecks(unittest.TestCase):
         ):
             self.assertNotIn(item, rust)
 
+    def test_core_host_runs_hosted_without_native_window_actions(self):
+        rust = (APP / "src/core_host.rs").read_text(encoding="utf-8")
+        for item in (
+            "run_own_local_core_hosted", "CoreRuntime::start_shared",
+            "ControlHost::new", "serve_windows", "shutdown_runtime",
+            "exit_code", "pipe.join()",
+        ):
+            self.assertIn(item, rust)
+        for item in (
+            "run_own_local_core_with_preview", "dispatch_with_workspace_preview_until_close",
+            "LocalCoreHomeOffer", "LocalWorkspaceIntent", "LocalCoreStop",
+        ):
+            self.assertNotIn(item, rust)
+        main = (APP / "src/main.rs").read_text(encoding="utf-8")
+        self.assertIn("core_host::CoreHost::spawn", main)
+        self.assertLess(
+            main.index("WebviewWindowBuilder::new"),
+            main.index("core_host::CoreHost::spawn"),
+        )
+
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (
