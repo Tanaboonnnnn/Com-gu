@@ -28,6 +28,12 @@ use support::*;
 fn raw_control_reply(profile: &Path, frame: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};
     let mut stream = transport::unix::connect(profile).unwrap();
+    // The server refuses a frame without a newline only after its own
+    // IO_TIMEOUT, so the client deadline must be strictly longer to avoid
+    // racing the refusal on blocking Unix sockets (Linux).
+    let deadline = Some(transport::IO_TIMEOUT * 4);
+    stream.set_read_timeout(deadline).unwrap();
+    stream.set_write_timeout(deadline).unwrap();
     if frame.len() > comgu_local_control::FRAME_LIMIT {
         // The server refuses and closes after reading FRAME_LIMIT + 1 bytes;
         // on macOS the smaller socket send buffer can surface that close as
@@ -51,6 +57,43 @@ fn raw_control_reply(profile: &Path, frame: &[u8]) -> Vec<u8> {
         }
     }
     reply
+}
+
+/// Stops the control server thread if the test body panics before sending
+/// `shutdown`; otherwise `thread::scope` would wait forever for a server that
+/// is still serving.
+struct ShutdownGuard<'a> {
+    profile: &'a Path,
+    token: &'a str,
+    armed: bool,
+}
+
+impl<'a> ShutdownGuard<'a> {
+    fn new(profile: &'a Path, token: &'a str) -> Self {
+        Self {
+            profile,
+            token,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ShutdownGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for _ in 0..10 {
+            if transport::request(self.profile, self.token, Method::Shutdown).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 fn assert_no_secrets(bytes: &[u8], secrets: &[&str]) {
@@ -131,6 +174,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
+        let mut shutdown = ShutdownGuard::new(&profile, token.as_str());
         let initial = wait_for_activity(&profile, token.as_str(), |_| true);
         assert!(initial.running.is_empty());
         assert!(initial.history.is_empty());
@@ -345,6 +389,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
             transport::request(&profile, token.as_str(), Method::Shutdown),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        shutdown.disarm();
         server.join().expect("control thread")
     });
     assert!(served, "control loop stopped by shutdown");
@@ -405,6 +450,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
+        let mut shutdown = ShutdownGuard::new(&profile, token.as_str());
         let list = wait_for_activity(&profile, token.as_str(), |list| {
             list.history
                 .iter()
@@ -415,6 +461,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
             transport::request(&profile, token.as_str(), Method::Shutdown),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        shutdown.disarm();
         server.join().expect("control thread")
     });
     assert!(served);
