@@ -13,21 +13,23 @@
  */
 
 import type { AppApi, SettingsPatch, UpdateUiState } from '../preload/index.js';
+import { geminiMode } from '../shared/gemini-roots.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
-import type { AppState, BrowserFamily, BrowserPreference, Capability, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
+import type { AppState, Capability, GeminiSetupStatus, LaunchAtLoginState, LogEntry, SurfaceStatus } from '../shared/types.js';
 import {
-  browserExtensionRequired,
+  ACTIVITY_LIMIT,
   CAPABILITY_DETAILS,
   CAPABILITY_LABELS,
   CAPABILITY_TOOLS,
   DESKTOP_CAPABILITIES,
   WRITE_CAPABILITIES
 } from '../shared/types.js';
-import type { SwarmState } from '../shared/session.js';
 import { t, type Locale, type MessageKey } from '../shared/i18n/index.js';
 import { $, el, icon, run, toast, type IpcFailure } from './dom.js';
-import { chatApply, chatSettingsPatch, chatVisible, initChat } from './chat.js';
 import { applyStaticTranslations } from './i18n.js';
+import { createGeminiRouteEditor } from './gemini-route-editor.js';
+import { createGeminiZrokEditor } from './gemini-zrok-editor.js';
+import { paintDeviceReceipt, runningReceipt } from './device-activity.js';
 
 declare global {
   interface Window {
@@ -53,7 +55,6 @@ function displayAgo(atMs: number | null, short = false): string {
 }
 let latestUpdateState: UpdateUiState | null = null;
 let updatePanelRequested = false;
-let detectedBrowserFamilies: BrowserFamily[] = [];
 
 function paintUpdate(next: UpdateUiState): void {
   latestUpdateState = next;
@@ -167,9 +168,6 @@ function showTab(name: string): void {
   for (const panel of document.querySelectorAll<HTMLElement>('.panel')) {
     panel.classList.toggle('is-active', panel.dataset.panel === name);
   }
-  // The Chat panel is the only one that costs anything to keep fresh, so it only
-  // reloads while it is on screen.
-  chatVisible(name === 'chat');
   // A feed that was appended to while its panel was hidden could not be scrolled then —
   // a hidden element has no scroll height. Pin it now that it has one, so a panel always
   // opens on the newest line rather than on whatever was oldest in the buffer.
@@ -263,53 +261,7 @@ function buildGroups(): void {
     return root;
   });
 
-  // Recording and sub-agents are tool surfaces exactly like the file and desktop
-  // permissions — `session` and `agents` are two of the nine tools ChatGPT can discover —
-  // and they used to be checkboxes buried in a settings pane behind a gear. Every switch
-  // that decides what ChatGPT can reach now lives in this one list. Chat settings keeps
-  // only the numbers that tune them.
-  const record = document.createElement('input');
-  record.type = 'checkbox';
-  record.id = 'sessRecord';
-  record.title = tr('permissions.recording.toggle');
-  record.addEventListener('change', () => void save());
-  const recording = groupShell('recording', tr('permissions.recording.title'), 'i-steps', record);
-  const recordTools = el('div', 'tools');
-  for (const [name, detail] of [
-    ['search', tr('permissions.recording.search')],
-    ['read', tr('permissions.recording.read')]
-  ] as Array<[string, string]>) {
-    const row = el('div', 'tool is-static');
-    const body = el('span');
-    body.append(el('strong', '', name), el('em', '', detail));
-    row.append(body);
-    recordTools.append(row);
-  }
-  recordTools.append(toolNames(['session']));
-  recording.append(recordTools);
-
-  // The one multi-agent exposure switch lives in the header so it is visible from every tab.
-  // Keep the permission row as the explanation of the `agents` tool, not a second authority.
-  const agents = groupShell('agents', tr('permissions.agents.title'), 'i-bolt');
-
-  const tools = el('div', 'tools');
-  const agentTools: Array<[string, string]> = [
-    ['spawn', tr('permissions.agents.spawn')],
-    ['message', tr('permissions.agents.message')],
-    ['status', tr('permissions.agents.status')],
-    ['finish', tr('permissions.agents.finish')]
-  ];
-  for (const [name, detail] of agentTools) {
-    const row = el('div', 'tool is-static');
-    const body = el('span');
-    body.append(el('strong', '', name), el('em', '', detail));
-    row.append(body);
-    tools.append(row);
-  }
-  tools.append(toolNames(['agents']));
-  agents.append(tools);
-
-  $('groups').replaceChildren(...permissionGroups, recording, agents);
+  $('groups').replaceChildren(...permissionGroups);
 }
 
 function capInput(cap: Capability): HTMLInputElement {
@@ -364,27 +316,6 @@ function paintGroups(): void {
   }
 
   for (const cap of WRITE_CAPABILITIES) capInput(cap).disabled = readOnly;
-
-  // The two feature groups. apply() already passed both switches through the
-  // focused/dirty-field guard. Recopying state here undid that protection and visibly
-  // flipped a user's just-clicked toggle back when an unsolicited stale state push
-  // arrived before save completed, so this only reads them.
-  for (const [id, titleKey, toggleKey, onKey] of [
-    ['recording', 'permissions.recording.title', 'permissions.recording.toggle', 'permissions.sessionToolExposed'],
-    ['agents', 'permissions.agents.title', 'permissions.agents.toggle', 'permissions.agentsToolExposed']
-  ] as Array<[string, MessageKey, MessageKey, MessageKey]>) {
-    const root = document.querySelector<HTMLElement>(`[data-group="${id}"]`);
-    if (!root) continue;
-    const box = id === 'agents'
-      ? $<HTMLInputElement>('homeMaEnabled')
-      : root.querySelector<HTMLInputElement>('.sw input')!;
-    const translatedTitle = tr(titleKey);
-    root.querySelector<HTMLElement>('.perm-main b')!.textContent = translatedTitle;
-    box.title = tr(toggleKey);
-    root.classList.toggle('is-open', openGroup === id);
-    root.classList.toggle('is-on', box.checked);
-    root.querySelector<HTMLElement>('.group-count')!.textContent = box.checked ? tr(onKey) : tr('permissions.off');
-  }
 }
 
 /**
@@ -426,11 +357,9 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
     capabilities[capability] = input.checked;
   }
   const readOnly = over.readOnly ?? previous.readOnly;
-  const chatPatch = chatSettingsPatch(previous);
   const patch: SettingsPatch = {
     capabilities,
     readOnly,
-    browser: { preference: $<HTMLSelectElement>('browserPreference').value as BrowserPreference },
     tunnel: {
       kind: $<HTMLSelectElement>('tunnelKind').value as 'openai' | 'cloudflared' | 'manual',
       tunnelId: $<HTMLInputElement>('tunnelId').value.trim(),
@@ -445,7 +374,6 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
       theme: over.theme ?? previous.ui.theme,
       locale: over.locale ?? previous.ui.locale ?? 'en'
     },
-    ...chatPatch
   };
   requestedSettings = patch;
 
@@ -462,8 +390,6 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; locale?: Loc
 
 async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<void> {
   const toolSurfaceChanged =
-    previous.sessions.record !== patch.sessions.record ||
-    previous.multiAgent.enabled !== patch.multiAgent.enabled ||
     (Object.keys(patch.capabilities) as Capability[]).some((cap) => {
       const before = previous.capabilities[cap] && !(previous.readOnly && WRITE_CAPABILITIES.includes(cap));
       const after = patch.capabilities[cap] && !(patch.readOnly && WRITE_CAPABILITIES.includes(cap));
@@ -472,22 +398,13 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
   const base: SettingsPatch = {
     capabilities: previous.capabilities,
     readOnly: previous.readOnly,
-    browser: previous.browser ?? { preference: 'prime' },
     tunnel: previous.tunnel,
-    ui: previous.ui,
-    sessions: previous.sessions,
-    compaction: previous.compaction,
-    multiAgent: previous.multiAgent,
-    goal: previous.goal
+    ui: previous.ui
   };
   const next = await run(api.saveSettings(patch, base));
   if (next) {
     apply(next);
-    if (previous.multiAgent.enabled && !patch.multiAgent.enabled) {
-      // A cached snapshot keeps offering the `agents` tool until the connector is
-      // reloaded. Say so plainly rather than letting it look sticky.
-      toast(tr('home.multiAgentOffToast'));
-    } else if (toolSurfaceChanged) {
+    if (toolSurfaceChanged) {
       toast(tr('home.toolsChangedToast'));
     }
   } else await refresh();
@@ -539,7 +456,7 @@ function missingStep(next: AppState): { step: string; text: string } | null {
   // This is the same capability rule as the main-process admission gate. Desktop and
   // clipboard may legitimately be rootless; enabling one must not hide a root still needed
   // by an effective file/patch/command capability on Core.
-  if (config.roots.length === 0 && requiresApprovedFilesystemRoot(config)) {
+  if (!config.roots.some(r => r.enabled !== false) && requiresApprovedFilesystemRoot(config)) {
     return { step: 'folder', text: tr('setup.chooseFolderStep') };
   }
   if (config.tunnel.kind === 'openai') {
@@ -619,6 +536,55 @@ async function commitRootRename(input: HTMLInputElement, rename: RootRenameState
   paintRoots(state?.config.roots ?? []);
 }
 
+function providerControls(root: AppState['config']['roots'][number], config: AppState['config']): HTMLElement {
+  const providers = el('div', 'root-providers');
+  providers.setAttribute('role', 'group');
+  providers.setAttribute('aria-label', '/' + root.name);
+  const gpt = root.enabled !== false;
+  const mode = geminiMode(root, geminiStatus?.root);
+  const editable = !config.readOnly && config.capabilities.edit && config.capabilities.read;
+
+  async function save(patch: Parameters<AppApi['setRootProviders']>[1]) {
+    for (const item of providers.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) {
+      item.disabled = true;
+    }
+    const next = await run(api.setRootProviders(root, patch)) ?? await run(api.getState());
+    if (next) apply(next);
+    else paintRoots(state?.config.roots ?? []);
+  }
+
+  function toggle(name: string, label: string, checked: boolean, change: (on: boolean) => void) {
+    const item = el('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.className = name;
+    input.setAttribute('aria-label', label + ' /' + root.name);
+    input.addEventListener('change', () => change(input.checked));
+    item.append(input, label);
+    providers.append(item);
+    return input;
+  }
+  toggle('root-enabled-toggle', 'GPT', gpt, enabled => void save({ enabled }));
+  toggle('root-gemini-toggle', 'Gemini', mode !== 'off', on => void save({ gemini: on ? 'read' : 'off' }));
+  const edit = toggle('root-gemini-edit-toggle', tr('home.geminiEdit'), mode === 'edit',
+    on => void save({ gemini: on ? 'edit' : 'read' }));
+  // A suspended grant may always be withdrawn, even while global read-only is on.
+  edit.disabled = mode === 'off' || (!editable && mode !== 'edit');
+  if (!editable) edit.title = tr('home.geminiNoEdit');
+  if (!gpt || mode === 'off') {
+    const both = document.createElement('button');
+    both.type = 'button';
+    both.className = 'btn root-use-both';
+    both.textContent = tr('home.useBoth');
+    both.addEventListener('click', () => void save(
+      mode === 'off' ? { enabled: true, gemini: 'read' } : { enabled: true }
+    ));
+    providers.append(both);
+  }
+  return providers;
+}
+
 function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   const row = el('div', 'root');
   const renameState =
@@ -682,6 +648,14 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
     const result = await run(api.removeRoot(root.name));
     if (result) apply(result);
   });
+  const path = el('span', '', root.path);
+  path.title = root.path;
+  row.append(icon('i-folder'), label, path);
+  if (state?.platform?.family === 'windows') {
+    row.classList.add('root-multi');
+    row.append(rename, remove, providerControls(root, state.config));
+    return row;
+  }
   const enabled = document.createElement('input');
   enabled.type = 'checkbox';
   enabled.className = 'root-enabled-toggle';
@@ -697,9 +671,7 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   });
   const enabledSwitch = el('span', 'sw');
   enabledSwitch.append(enabled, el('i'));
-  const path = el('span', '', root.path);
-  path.title = root.path;
-  row.append(icon('i-folder'), label, path, enabledSwitch, rename, remove);
+  row.append(enabledSwitch, rename, remove);
   return row;
 }
 
@@ -758,11 +730,8 @@ function apply(next: AppState): void {
   // placeholders; doing this at the end used to turn Connected back into Not connected and
   // Disconnect back into Connect on every state push.
   applyStaticTranslations(document, locale);
-  applyValue(
-    $<HTMLSelectElement>('browserPreference'),
-    config.browser?.preference ?? 'prime',
-    previousState?.config.browser?.preference ?? 'prime'
-  );
+  if (locale !== (previousState?.config.ui.locale ?? 'en')) repaintDeviceRows();
+  syncGeminiSetup(next);
   $('themeIcon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
   $('themeBtn').title = dark ? tr('setup.switchLight') : tr('setup.switchDark');
 
@@ -798,21 +767,13 @@ function apply(next: AppState): void {
     const supported = (next.platform?.desktopAutomation ?? true) || !DESKTOP_CAPABILITIES.includes(cap);
     applyChecked(input, supported && config.capabilities[cap], previousState?.config.capabilities[cap]);
   }
-  applyChecked(
-    $<HTMLInputElement>('homeMaEnabled'),
-    config.multiAgent.enabled,
-    previousState?.config.multiAgent.enabled
-  );
-  // Recording is a tool switch like the rest of this list, so it goes through the same
-  // dirty-field guard rather than being assigned outright from the Chat panel.
-  applyChecked(
-    $<HTMLInputElement>('sessRecord'),
-    config.sessions.record,
-    previousState?.config.sessions.record
-  );
   paintGroups();
 
   // ---- folders
+  const showGeminiFolders = next.platform?.family === 'windows';
+  $('addGeminiFolder').hidden = !showGeminiFolders;
+  $('providerNote').hidden = !showGeminiFolders;
+  $('addFolder').querySelector('span')!.textContent = showGeminiFolders ? 'GPT' : tr('common.add');
   paintRoots(config.roots);
   $('rootsEmpty').hidden = config.roots.length > 0;
 
@@ -855,10 +816,8 @@ function apply(next: AppState): void {
   }
 
   const openai = config.tunnel.kind === 'openai';
-  const browserRequired = browserExtensionRequired(config);
   step('tunnel').hidden = !openai;
   step('key').hidden = !openai;
-  step('browser').hidden = !browserRequired;
   // Only this method needs a tunnel per connector. Cloudflare and manual publish the
   // whole address, so both connectors already ride the one tunnel on their own paths.
   const desktopSurface = status.surfaces.find((surface) => surface.id === 'desktop');
@@ -866,8 +825,9 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('linuxDesktopOnCore'), config.tunnel.linuxDesktopOnCore === true, previousState?.config.tunnel.linuxDesktopOnCore);
   $('desktopTunnelField').hidden = !openai || !desktopSurface?.available;
 
+  const gptRoots = config.roots.filter(root => root.enabled !== false);
   $('wizFolders').textContent =
-    config.roots.length === 0 ? tr('home.noneYet') : config.roots.map((r) => `/${r.name}`).join('  ');
+    !gptRoots.length ? tr('home.noneYet') : gptRoots.map((r) => `/${r.name}`).join('  ');
   const secureStorageAvailable = next.secureStorage?.available ?? true;
   const storedCredentialsUnreadable = next.storedCredentialsUnreadable === true;
   const storedCredentialsAccessFailed = next.storedCredentialsAccessFailed === true;
@@ -938,9 +898,9 @@ function apply(next: AppState): void {
   cards.replaceChildren(...connectorCards(next));
 
   // Step marks: everything before the first unfinished step counts as done.
-  const order = ['folder', 'tunnel', 'key', 'connect', 'chatgpt', 'browser'];
+  const order = ['folder', 'tunnel', 'key', 'connect', 'chatgpt'];
   const done = new Set<string>();
-  if (config.roots.length > 0 || missingStep(next)?.step !== 'folder') done.add('folder');
+  if (gptRoots.length > 0 || missingStep(next)?.step !== 'folder') done.add('folder');
   if (!openai || TUNNEL_ID_PATTERN.test(config.tunnel.tunnelId)) done.add('tunnel');
   if (!openai || next.hasApiKey) done.add('key');
   if (connected) done.add('connect');
@@ -953,11 +913,6 @@ function apply(next: AppState): void {
     (surface) => surface.available && !surface.optional && surface.lastRequestAt === null
   );
   if (status.lastRequestAt !== null && !requiredUnverified) done.add('chatgpt');
-  // Pairing is durable authorization, not liveness. A token surviving an app restart says
-  // only that this extension is allowed to connect; setup is complete when a required browser
-  // has actually checked in during this process. If no enabled feature needs the browser,
-  // this optional step is hidden and deliberately cannot block the wizard.
-  if (!browserRequired || next.bridge.present) done.add('browser');
   const current = order.find((name) => !done.has(name)) ?? null;
   for (const name of order) {
     const node = step(name);
@@ -983,7 +938,7 @@ function apply(next: AppState): void {
     ? tr('setup.activityPrivateBundled', { version: next.bundledTunnelVersion })
     : tr('setup.activityPrivate');
 
-  chatApply(next, previousState?.config);
+  paintCommandSandbox(next);
 
   applying = false;
 }
@@ -1249,6 +1204,43 @@ function logRow(entry: LogEntry): HTMLElement {
 }
 
 const FEEDS = ['homeFeed', 'fullFeed'];
+const deviceRows = new Map<number, { entry: LogEntry; view: HTMLElement }>();
+let logFilter: 'device' | 'all' | 'bad' = 'device';
+
+function paintDevicePanel(): void {
+  $('activityDeviceEmpty').hidden = logFilter !== 'device' || deviceRows.size > 0;
+  $('activityDeviceScope').hidden = logFilter !== 'device';
+  const count = $('activeDeviceRows').childElementCount;
+  $('activityRunning').hidden = logFilter === 'bad' || count === 0;
+  const liveLabel = tr('activity.activeCount', { count });
+  if ($('activityRunningTitle').textContent !== liveLabel) $('activityRunningTitle').textContent = liveLabel;
+}
+
+function repaintDeviceRows(): void {
+  for (const { entry, view } of deviceRows.values()) paintDeviceReceipt(view, entry, tr);
+  paintDevicePanel();
+}
+
+function updateDeviceRow(entry: LogEntry): void {
+  const action = entry.deviceAction!;
+  const previous = deviceRows.get(action.id);
+  if (previous && (previous.entry.sequence ?? 0) >= (entry.sequence ?? 0)) return;
+  const view = previous?.view ?? el('p');
+  paintDeviceReceipt(view, entry, tr);
+  deviceRows.delete(action.id);
+  deviceRows.set(action.id, { entry, view });
+  $(runningReceipt(action) ? 'activeDeviceRows' : 'fullFeed').append(view);
+  if (deviceRows.size > ACTIVITY_LIMIT) {
+    const evict = [...deviceRows.entries()].find(([, r]) => !runningReceipt(r.entry.deviceAction!)) ?? deviceRows.entries().next().value;
+    if (evict) {
+      deviceRows.delete(evict[0]);
+      evict[1].view.remove();
+    }
+  }
+  paintDevicePanel();
+  paintProblems();
+  stickToNewest('fullFeed');
+}
 
 /**
  * Whether each feed is following the newest line.
@@ -1286,16 +1278,17 @@ for (const id of FEEDS) {
 }
 
 function addLogLine(entry: LogEntry): void {
+  if (entry.deviceAction) return updateDeviceRow(entry);
   let evicted = false;
   for (const id of FEEDS) {
     const view = $(id);
     const row = logRow(entry);
-    // Home always shows everything; only the Activity panel has the agent filter.
-    if (id === 'fullFeed' && agentFilter !== null) row.hidden = entry.agent !== agentFilter;
+    row.dataset.systemLog = '';
     view.append(row);
-    while (view.childElementCount > 500) {
-      if (id === 'fullFeed' && view.firstElementChild?.classList.contains('bad')) evicted = true;
-      view.firstElementChild?.remove();
+    const rows = view.querySelectorAll('p[data-system-log]');
+    if (rows.length > ACTIVITY_LIMIT) {
+      if (id === 'fullFeed' && rows[0]?.classList.contains('bad')) evicted = true;
+      rows[0]?.remove();
     }
     stickToNewest(id);
   }
@@ -1307,64 +1300,60 @@ function addLogLine(entry: LogEntry): void {
 
 $('logFilter').addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-filter]');
-  if (!button) return;
+  const selected = button?.dataset.filter;
+  if (selected !== 'device' && selected !== 'all' && selected !== 'bad') return;
+  logFilter = selected;
   for (const other of $('logFilter').querySelectorAll('button')) {
     other.classList.toggle('is-sel', other === button);
+    other.setAttribute('aria-pressed', String(other === button));
   }
-  $('fullFeed').classList.toggle('only-bad', button.dataset.filter === 'bad');
+  $('fullFeed').classList.toggle('only-bad', selected === 'bad');
+  $('fullFeed').classList.toggle('only-device', selected === 'device');
+  paintDevicePanel();
   // Hiding most of the rows changes what "the bottom" is, so re-pin rather than leaving
   // the view parked at an offset that now belongs to a line the filter removed.
   stickToNewest('fullFeed');
 });
 
-/**
- * Agent filter for the Activity panel.
- *
- * Only exists while a swarm is running: with no workers there is nothing to separate,
- * and the plain single view is the one people already know. null means "All".
- */
-let agentFilter: string | null = null;
-
-function applyAgentFilter(): void {
-  for (const row of $('fullFeed').querySelectorAll<HTMLElement>('p')) {
-    row.hidden = agentFilter !== null && (row.dataset.agent ?? null) !== agentFilter;
-  }
-}
-
-function paintAgentFilter(swarm: SwarmState): void {
-  const box = $('logAgentFilter');
-  if (!swarm.running) {
-    box.hidden = true;
-    box.replaceChildren();
-    if (agentFilter !== null) {
-      agentFilter = null;
-      applyAgentFilter();
-    }
+function paintCommandSandbox(state: AppState): void {
+  const status = state.commandSandbox;
+  const line = $('commandSandboxState');
+  const prepare = $<HTMLButtonElement>('commandSandboxPrepare');
+  if (!status) {
+    line.textContent = tr('agents.commandSandboxUnknown');
+    line.classList.add('is-warn');
+    prepare.hidden = true;
     return;
   }
-  // Prime first, then workers in creation order — the order the broker reports them.
-  const choices: Array<{ id: string | null; label: string }> = [{ id: null, label: tr('activity.all') }];
-  for (const agent of swarm.agents) choices.push({ id: agent.id, label: agent.label || agent.id });
-  if (agentFilter !== null && !swarm.agents.some((agent) => agent.id === agentFilter)) {
-    agentFilter = null;
+  if (status.available) {
+    line.textContent = tr('agents.commandSandboxReady', { backend: status.backend ?? 'OS' });
+    line.classList.remove('is-warn');
+  } else {
+    const reasonKey =
+      status.reason === 'windows_host_preparation_required'
+        ? 'agents.commandSandboxReasonHostPrep'
+        : status.reason === 'windows_backend_unavailable'
+          ? 'agents.commandSandboxReasonBackend'
+          : status.reason === 'unsupported_platform'
+            ? 'agents.commandSandboxReasonPlatform'
+            : 'agents.commandSandboxReasonUnknown';
+    line.textContent = tr('agents.commandSandboxUnavailable', { reason: tr(reasonKey) });
+    line.classList.add('is-warn');
   }
-  box.replaceChildren(
-    ...choices.map((choice) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = choice.label;
-      button.classList.toggle('is-sel', choice.id === agentFilter);
-      button.addEventListener('click', () => {
-        agentFilter = choice.id;
-        paintAgentFilter(swarm);
-        applyAgentFilter();
-      });
-      return button;
-    })
-  );
-  box.hidden = false;
-  applyAgentFilter();
+  prepare.hidden = !status.hostPreparation.required;
+  prepare.disabled = false;
 }
+
+$('commandSandboxPrepare').addEventListener('click', async () => {
+  const button = $<HTMLButtonElement>('commandSandboxPrepare');
+  button.disabled = true;
+  try {
+    const next = await run(api.prepareCommandSandbox());
+    if (next) paintCommandSandbox(next);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // --------------------------------------------------------------- wiring
 
@@ -1427,12 +1416,9 @@ $('localeSelect').addEventListener('change', () => {
   if (!state) return;
   const locale: Locale = $<HTMLSelectElement>('localeSelect').value === 'th' ? 'th' : 'en';
   applyStaticTranslations(document, locale);
-  populateBrowserFamilies(detectedBrowserFamilies);
   if (latestUpdateState) paintUpdate(latestUpdateState);
   void save({ locale });
 });
-
-$<HTMLInputElement>('homeMaEnabled').addEventListener('change', () => void save());
 
 $('versionBtn').addEventListener('click', async () => {
   updatePanelRequested = true;
@@ -1471,6 +1457,11 @@ $('readOnlyBtn').addEventListener('click', () => {
 });
 
 $('addFolder').addEventListener('click', () => void addFolder());
+$('addGeminiFolder').addEventListener('click', async () => {
+  if (state?.platform?.family !== 'windows') return;
+  const next = await run(api.addGeminiRoot());
+  if (next) apply(next);
+});
 $('wizAddFolder').addEventListener('click', () => void addFolder());
 
 $('wizExpand').addEventListener('click', () => {
@@ -1481,7 +1472,105 @@ $('connectBtn').addEventListener('click', () => void toggleConnection());
 $('wizConnect').addEventListener('click', () => void toggleConnection());
 const geminiFields = ['geminiMcpUrl', 'geminiClientId', 'geminiClientSecret', 'geminiPin'] as const;
 const geminiPairButton = $<HTMLButtonElement>('geminiPair');
+const geminiCheckButton = $<HTMLButtonElement>('geminiCheck');
+const geminiMessages: Record<GeminiSetupStatus['state'] | 'checking' | 'error', MessageKey> = {
+  checking: 'setup.geminiChecking', missing: 'setup.geminiMissing', unreadable: 'setup.geminiUnreadable',
+  invalid: 'setup.geminiInvalid', workspace: 'setup.geminiWorkspace', permissions: 'setup.geminiPermissions',
+  restart: 'setup.geminiRestart', ready: 'setup.geminiReady', error: 'setup.geminiError'
+};
 let geminiClearTimer: number | undefined;
+let geminiStatus: GeminiSetupStatus | null = null;
+let geminiGeneration = 0;
+let geminiSettings = '';
+let geminiChecking = false;
+let geminiPairing = false;
+let geminiNotice: MessageKey | undefined;
+
+const geminiDisconnectButton = $<HTMLButtonElement>('geminiDisconnect');
+let geminiDisconnecting = false;
+const routeEditor = createGeminiRouteEditor({
+  api, tr, changed: paintGeminiSetup,
+  unverified() {
+    geminiNotice = 'setup.geminiLostFunnel';
+    clearGeminiCandidateDetails();
+  },
+  saved(status) {
+    geminiNotice = undefined;
+    applyGeminiStatus(status);
+  }
+});
+
+const zrokEditor = createGeminiZrokEditor({
+  document, api, tr, copyRow, changed: paintGeminiSetup,
+  tailscaleActive: () => geminiStatus?.listening === true
+});
+
+function paintGeminiStages() {
+  const status = geminiStatus;
+  const valid = status?.state === 'ready';
+  const active = valid && status.listening === true;
+  const paired = active && status.paired === true;
+  const read = paired && status.readSucceeded === true;
+  $('geminiStages').hidden = !valid;
+  const mapped = routeEditor.mapped;
+  const stage = (id: string, key: MessageKey, complete: boolean, confirmed: MessageKey = 'setup.geminiConfirmed') => {
+    const label = $(id);
+    label.dataset.complete = String(complete);
+    label.textContent = tr(key) + ': ' + tr(complete ? confirmed : 'setup.geminiPending');
+  };
+  stage('geminiLocalStage', 'setup.geminiLocalStage', active);
+  // Reading the local route does not prove Gemini can reach or authorize it.
+  stage('geminiHttpsStage', 'setup.geminiHttpsStage', mapped, 'setup.geminiMappingCheckedLocally');
+  stage('geminiOAuthStage', 'setup.geminiOAuthStage', paired);
+  stage('geminiReadStage', 'setup.geminiReadStage', read);
+
+  let next: MessageKey | undefined;
+  if (active) {
+    if (!mapped && !(routeEditor.legacy && paired)) next = 'setup.geminiRoutePublished';
+    else if (!paired) next = $('geminiCandidateDetails').hidden ? 'setup.geminiOAuthDetailsMissing' : 'setup.geminiOAuthNext';
+    else if (read) next = 'setup.geminiReadComplete';
+    else if (!state?.config.capabilities.read) next = 'setup.geminiNeedRead';
+    else next = 'setup.geminiFirstRead';
+  }
+  const guide = $('geminiFirstRead');
+  guide.hidden = !next;
+  const text = next ? tr(next, { root: status?.root ?? '' }) : '';
+  if (guide.textContent !== text) guide.textContent = text;
+}
+
+function paintGeminiSetup(): void {
+  const local = geminiChecking ? 'checking' : geminiStatus?.state ?? 'error';
+  const details = !$('geminiCandidateDetails').hidden;
+  const busy = geminiChecking || geminiPairing || geminiDisconnecting;
+  routeEditor.paint(busy);
+  geminiPairButton.disabled = busy || routeEditor.busy || details || zrokEditor.listening() ||
+    (!routeEditor.reservationDraft && (local !== 'ready' || routeEditor.dirty));
+  geminiCheckButton.disabled = busy || routeEditor.busy;
+  geminiDisconnectButton.hidden = !geminiStatus?.listening && local !== 'ready';
+  geminiDisconnectButton.disabled = busy || routeEditor.busy;
+  $('geminiScope').textContent = geminiStatus?.root ? '/' + geminiStatus.root : '';
+  const label = tr('setup.geminiConfigPath');
+  const file = document.getElementById('geminiConfigPath') as HTMLInputElement | null;
+  const path = geminiStatus?.configPath;
+  if (!path) $('geminiConfigFile').replaceChildren();
+  else if (file?.value !== path || file.getAttribute('aria-label') !== label) {
+    $('geminiConfigFile').replaceChildren(copyRow(label, path, label, { id: 'geminiConfigPath' }));
+  }
+  const message = geminiChecking ? geminiMessages.checking : geminiNotice ??
+    (zrokEditor.listening() ? 'setup.geminiZrokBusy' :
+      local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
+      : routeEditor.dirty ? 'setup.geminiRouteDirty' : geminiStatus?.listening && geminiStatus.paired
+        ? geminiStatus.readSucceeded ? 'setup.geminiReadDone' : 'setup.geminiAuthorized'
+        : details && !routeEditor.mapped ? 'setup.geminiDetails'
+        : geminiStatus?.listening ? 'setup.geminiActive' : geminiMessages.ready);
+  const status = $('geminiStatus');
+  status.dataset.state = local;
+  const text = tr(message, { root: geminiStatus?.root ?? '' });
+  if (status.textContent !== text) status.textContent = text;
+  paintGeminiStages();
+  zrokEditor.paint();
+}
+
 function clearGeminiCandidateDetails(): void {
   window.clearTimeout(geminiClearTimer);
   for (const id of geminiFields) {
@@ -1492,18 +1581,105 @@ function clearGeminiCandidateDetails(): void {
   $('geminiPinField').replaceChildren();
   $('geminiCandidateWorkspace').textContent = '';
   $('geminiCandidateDetails').hidden = true;
-  geminiPairButton.disabled = false;
+  paintGeminiSetup();
 }
+
+function applyGeminiStatus(next: GeminiSetupStatus | null) {
+  const previous = geminiStatus;
+  geminiStatus = next;
+  routeEditor.load(next, state?.config.roots ?? []);
+  if (state && previous?.root !== next?.root) paintRoots(state.config.roots);
+  // A status refresh is not a new authorization. Keep pending, masked fields
+  // only for the same route, until the first exchange or the original timeout.
+  if (!next || next.state !== 'ready' || next.listening === false || (!next.listening && (previous?.listening || next.issuer))
+    || previous?.configPath !== next.configPath
+    || previous?.root !== next.root || previous?.issuer !== next.issuer || previous?.port !== next.port
+    || (next.paired && document.getElementById('geminiPin'))) clearGeminiCandidateDetails();
+  else paintGeminiSetup();
+}
+
+async function checkGeminiSetup(notice?: MessageKey, explicit = false): Promise<void> {
+  const generation = ++geminiGeneration;
+  geminiChecking = true;
+  geminiNotice = notice;
+  routeEditor.invalidate();
+  if (explicit) paintGeminiSetup();
+  else clearGeminiCandidateDetails();
+  const reply = await api.getGeminiCandidateSetup().catch(() => null);
+  if (generation !== geminiGeneration) return;
+  geminiChecking = false;
+  applyGeminiStatus(reply?.ok ? reply.data : null);
+  if (explicit) routeEditor.verifyActive();
+}
+
+function syncGeminiSetup(next: AppState): void {
+  const windows = next.platform?.family === 'windows';
+  $('geminiCandidateSetup').hidden = !windows;
+  if (!windows) {
+    if (geminiSettings) {
+      geminiGeneration++;
+      geminiSettings = '';
+      routeEditor.invalidate();
+      clearGeminiCandidateDetails();
+    }
+    zrokEditor.sync(false, [], '');
+    return;
+  }
+  // Unrelated tunnel status pushes must not clear pairing data or keep reading the disk.
+  const { roots, capabilities, readOnly } = next.config;
+  const settings = JSON.stringify([roots, capabilities.read, capabilities.search, capabilities.edit, readOnly]);
+  zrokEditor.sync(true, roots, settings);
+  if (geminiSettings === settings) return paintGeminiSetup();
+  geminiSettings = settings;
+  void checkGeminiSetup();
+}
+
+$('geminiManageFolders').addEventListener('click', () => {
+  showTab('home');
+  $('rootList').scrollIntoView({ block: 'nearest' });
+});
 $('geminiClear').addEventListener('click', clearGeminiCandidateDetails);
-void run(api.getGeminiCandidateSetup()).then((available) => {
-  $('geminiCandidateSetup').hidden = available !== true;
+geminiCheckButton.addEventListener('click', () => void checkGeminiSetup(undefined, true));
+geminiDisconnectButton.addEventListener('click', async () => {
+  if (geminiDisconnectButton.disabled || geminiDisconnectButton.hidden || state?.platform?.family !== 'windows') return;
+  const generation = geminiGeneration;
+  geminiDisconnecting = true;
+  paintGeminiSetup();
+  const reply = await api.disconnectGemini().catch(() => null);
+  geminiDisconnecting = false;
+  if (generation !== geminiGeneration) return paintGeminiSetup();
+  const cancelled = reply?.ok === false && reply.error === 'GEMINI_CANCELLED';
+  await checkGeminiSetup(reply?.ok ? 'setup.geminiDisconnected'
+    : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
+    : cancelled ? 'setup.geminiDisconnectCancelled' : 'setup.geminiDisconnectFailed', cancelled);
 });
 geminiPairButton.addEventListener('click', async () => {
-  geminiPairButton.disabled = true;
-  const next = await run(api.beginGeminiCandidateSetup());
-  if (!next) {
-    clearGeminiCandidateDetails();
+  const draft = routeEditor.reservationDraft;
+  if (geminiPairButton.disabled || (!draft && geminiStatus?.state !== 'ready') || state?.platform?.family !== 'windows') return;
+  const generation = geminiGeneration;
+  geminiPairing = true;
+  geminiNotice = undefined;
+  paintGeminiSetup();
+  const reply = await (draft ? api.connectGeminiDraft(draft) : api.beginGeminiCandidateSetup()).catch(() => null);
+  geminiPairing = false;
+  if (generation !== geminiGeneration) return paintGeminiSetup();
+  if (!reply?.ok) {
+    await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
+      : reply?.error === 'GEMINI_EXTERNAL_FUNNEL' ? 'setup.geminiExternalFunnel'
+      : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
+      : reply?.error === 'GEMINI_ZROK_BUSY' ? 'setup.geminiZrokBusy'
+      : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
+  }
+  const next = reply.data;
+  if (draft) {
+    if (!next.setup || next.setup.state !== 'ready' || !next.setup.listening ||
+        next.setup.issuer !== draft.issuer || next.setup.port !== draft.port || next.setup.root !== draft.selectedRoot) {
+      await checkGeminiSetup('setup.geminiRouteUnknown');
+      return;
+    }
+    // Advance the local profile view before showing credentials for a new URL.
+    applyGeminiStatus(next.setup);
   }
   const reused = next.reused === true;
   $('geminiReuseHint').hidden = !reused;
@@ -1511,10 +1687,12 @@ geminiPairButton.addEventListener('click', async () => {
   $('geminiNewPinHint').hidden = reused;
   $('geminiCandidateWorkspace').textContent = next.workspaceLabel;
   $('geminiCandidateDetails').hidden = false;
+  paintGeminiSetup();
   if (reused) {
     const label = tr('setup.geminiUrl');
     $('geminiCopyFields').replaceChildren(copyRow(label, next.mcpUrl, label, { id: 'geminiMcpUrl' }));
     $('geminiPinField').replaceChildren();
+    await checkGeminiSetup(undefined, true);
     return;
   }
   const values = [next.mcpUrl, next.clientId, next.clientSecret, next.pin];
@@ -1522,12 +1700,16 @@ geminiPairButton.addEventListener('click', async () => {
   const rows = geminiFields.map((id, index) => {
     const label = tr(names[index]!);
     return copyRow(label, values[index] ?? '', label, {
-      id, privateValue: id === 'geminiClientSecret' || id === 'geminiPin'
+      id, privateValue: id === 'geminiClientSecret' || id === 'geminiPin' || id === 'geminiClientId'
     });
   });
   $('geminiCopyFields').replaceChildren(...rows.slice(0,3));
   $('geminiPinField').replaceChildren(rows[3]!);
-  geminiClearTimer = window.setTimeout(clearGeminiCandidateDetails, 300_000);
+  geminiClearTimer = window.setTimeout(() => {
+    geminiNotice = 'setup.geminiExpired';
+    clearGeminiCandidateDetails();
+  }, 300_000);
+  await checkGeminiSetup(undefined, true);
 });
 
 $('pickBinary').addEventListener('click', async () => {
@@ -1542,33 +1724,6 @@ function paintLaunchAtLogin(next: LaunchAtLoginState): void {
   $('launchAtLoginSetting').toggleAttribute('hidden', !next.supported);
 }
 
-function populateBrowserFamilies(families: BrowserFamily[]): void {
-  detectedBrowserFamilies = [...families];
-  const select = $<HTMLSelectElement>('browserPreference');
-  const selected = state?.config.browser?.preference ?? 'prime';
-  const labels: Record<BrowserFamily, string> = { brave: 'Brave', chrome: 'Google Chrome', edge: 'Microsoft Edge', chromium: 'Chromium' };
-  const options: HTMLOptionElement[] = [];
-  const prime = document.createElement('option');
-  prime.value = 'prime';
-  prime.textContent = tr('setup.browserPrime');
-  options.push(prime);
-  for (const family of families) {
-    const option = document.createElement('option');
-    option.value = family;
-    option.textContent = labels[family];
-    options.push(option);
-  }
-  if (selected !== 'prime' && !families.includes(selected as BrowserFamily)) {
-    const missing = document.createElement('option');
-    missing.value = selected;
-    missing.textContent = tr('setup.browserMissing', { browser: labels[selected as BrowserFamily] ?? selected });
-    missing.disabled = true;
-    options.push(missing);
-  }
-  select.replaceChildren(...options);
-  select.value = selected;
-}
-
 $('launchAtLogin').addEventListener('change', async () => {
   const next = await run(api.setLaunchAtLogin($<HTMLInputElement>('launchAtLogin').checked));
   if (next) paintLaunchAtLogin(next);
@@ -1577,7 +1732,7 @@ $('launchAtLogin').addEventListener('change', async () => {
 
 for (const id of ['copyLog', 'copyLogText']) {
   $(id).addEventListener('click', async () => {
-    const text = await run(api.getLogText());
+    const text = await run(api.getLogText(id === 'copyLogText' && logFilter === 'device' ? 'device' : 'all'));
     if (text === null) return;
     const copied = await run(api.writeClipboard(text));
     if (copied) toast(tr('home.activityCopied'));
@@ -1585,7 +1740,7 @@ for (const id of ['copyLog', 'copyLogText']) {
 }
 
 $('copyLogJson').addEventListener('click', async () => {
-  const text = await run(api.getLogJson());
+  const text = await run(api.getLogJson(logFilter === 'device' ? 'device' : 'all'));
   if (text === null) return;
   const copied = await run(api.writeClipboard(text));
   if (copied) toast(tr('home.activityJsonCopied'));
@@ -1628,7 +1783,6 @@ $('recoverStoredCredentials').addEventListener('click', async () => {
 });
 
 for (const id of [
-  'browserPreference',
   'autoConnect',
   'minimizeToTray',
   'privacyScreenshots',
@@ -1645,11 +1799,16 @@ document.addEventListener('click', (event) => {
   if (link?.dataset.link) void run(api.openLink(link.dataset.link));
 });
 
-$('bridgeDownload').addEventListener('click', () => void run(api.downloadExtension()));
-
 api.onStateChanged(apply);
-api.onLogEntry(addLogLine);
-api.onSwarmChanged(paintAgentFilter);
+// A renderer can receive live updates while loading its initial snapshot.
+// Apply the snapshot once, then only newer observations so a running row
+// cannot reappear after its exit was already delivered.
+let earlyLogs: LogEntry[] | null = [];
+api.onLogEntry(entry => {
+  if (earlyLogs === null) return addLogLine(entry);
+  earlyLogs.push(entry);
+  if (earlyLogs.length > ACTIVITY_LIMIT * 2) earlyLogs.shift();
+});
 api.onUpdateStateChanged(paintUpdate);
 
 async function refresh(): Promise<void> {
@@ -1658,20 +1817,23 @@ async function refresh(): Promise<void> {
 }
 
 buildGroups();
-initChat({ save: () => save(), state: () => state });
 
 void (async () => {
   await refresh();
   const startup = await run(api.getLaunchAtLogin());
   if (startup) paintLaunchAtLogin(startup);
-  const browserFamilies = await run(api.getBrowserFamilies());
-  if (browserFamilies) populateBrowserFamilies(browserFamilies);
   const update = await run(api.getUpdateState());
   if (update) paintUpdate(update);
   // A first run has nothing set up, so open on the wizard rather than an empty Home.
   if (state && missingStep(state)?.step === 'folder') showTab('setup');
-  const entries = await run(api.getLog());
-  for (const entry of entries ?? []) addLogLine(entry);
-  const swarm = await run(api.getSwarm());
-  if (swarm) paintAgentFilter(swarm);
+  try {
+    const entries = await run(api.getLog());
+    for (const entry of entries ?? []) addLogLine(entry);
+    const latestSequence = entries?.at(-1)?.sequence ?? 0;
+    for (const entry of earlyLogs ?? []) {
+      if ((entry.sequence ?? Infinity) > latestSequence) addLogLine(entry);
+    }
+  } finally {
+    earlyLogs = null;
+  }
 })();

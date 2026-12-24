@@ -1,0 +1,37 @@
+[package]
+name = "comgu-terminal"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[[bin]]
+name = "comgu-terminal-fixture"
+path = "src/bin/fixture.rs"
+bench = false
+doc = false
+
+[features]
+test-fixture = []
+
+[dependencies]
+comgu-confinement = { path = "../comgu-confinement" }
+comgu-profile = { path = "../comgu-profile" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["event", "fs", "pipe", "process", "pty", "termios"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

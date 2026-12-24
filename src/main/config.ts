@@ -6,6 +6,7 @@
  * must not be able to widen permissions or smuggle in a root that was never approved.
  */
 
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -38,17 +39,8 @@ import { capabilitiesForPlatform } from './platform.js';
  * Defaults for the newer sections, in one place so the schema and defaultConfig()
  * cannot drift apart.
  *
- * Recording starts ON. Everything the app is actually for — the readable timeline, Compact
- * & resume, and agent attribution — reads the recorded history, so an install that starts
- * with it off is an install where the main features silently do nothing. It writes only to
- * this app's own data folder and uploads nothing. Note this changes the default for *new*
- * configs only: an existing config already carries an explicit `record`, and a user who
- * turned it off keeps it off.
- *
- * Existing configs still keep every explicit permission choice. Fresh installs are different:
- * the Home screen is meant to start fully usable, so every tool permission and the agents
- * surface begin enabled. The migration defaults below remain conservative so an upgrade never
- * widens an older config merely because a field did not exist when that config was written.
+ * Legacy chat options are still parsed and persisted for rollback. New installs must not
+ * opt in to a recorder, browser worker or auto-compactor that no longer ships.
  */
 /**
  * Where the pressure meter turns amber and red.
@@ -77,7 +69,7 @@ import { capabilitiesForPlatform } from './platform.js';
  */
 const DEFAULT_CONTEXT_WINDOW = 400_000;
 const DEFAULT_SESSIONS: SessionSettings = {
-  record: true,
+  record: false,
   retainDays: 30,
   advisoryTokens: DEFAULT_CONTEXT_WINDOW,
   // Derived, never typed. The Chat panel writes `limit = threshold × 4/3` on every save,
@@ -99,13 +91,7 @@ const OLD_TOKEN_DEFAULTS = [
   { advisoryTokens: 300_000, limitTokens: 400_000 }
 ];
 const DEFAULT_COMPACTION: CompactionSettings = {
-  // On, at the advisory line.
-  //
-  // Automatic compaction is edge-triggered since 1.8: an old chat that merely opens above
-  // this number does nothing. That is what makes the advisory line usable as the trigger —
-  // the crossing turn still finishes and still writes its handoff, rather than the app
-  // waiting for a chat that is already over the line and compacting it on sight.
-  auto: true,
+  auto: false,
   autoTokens: DEFAULT_SESSIONS.advisoryTokens
 };
 /**
@@ -139,7 +125,6 @@ const DEFAULT_MULTI_AGENT: MultiAgentSettings = { enabled: false, maxWorkers: 2 
 const ALL_FIRST_LAUNCH_CAPABILITIES: Capabilities = Object.fromEntries(
   CAPABILITIES.map((capability) => [capability, true])
 ) as Capabilities;
-const FIRST_LAUNCH_MULTI_AGENT: MultiAgentSettings = { enabled: true, maxWorkers: DEFAULT_MULTI_AGENT.maxWorkers };
 
 const rootSchema = z.object({
   name: z
@@ -148,7 +133,10 @@ const rootSchema = z.object({
     .max(32)
     .regex(/^[a-z0-9][a-z0-9._-]*$/, 'Root names are lowercase letters, digits, dot, dash, underscore'),
   path: z.string().min(2).max(4096),
-  enabled: z.boolean().optional()
+  enabled: z.boolean().optional(),
+  gemini: z.enum(['off', 'read', 'edit']).optional(),
+  geminiGrantId: z.uuid().optional(),
+  geminiEditId: z.uuid().optional()
 });
 
 /** The roots that currently carry user-granted file/terminal authority. */
@@ -351,7 +339,7 @@ export function defaultConfig(platform: NodeJS.Platform = process.platform): Con
     ui: { minimizeToTray: true, autoConnect: false, privacyScreenshots: false, theme: 'dark', locale: 'en' },
     sessions: { ...DEFAULT_SESSIONS },
     compaction: { ...DEFAULT_COMPACTION },
-    multiAgent: { ...FIRST_LAUNCH_MULTI_AGENT },
+    multiAgent: { ...DEFAULT_MULTI_AGENT },
     goal: { ...DEFAULT_GOAL }
   };
 }
@@ -527,6 +515,13 @@ export function getConfig(): Config {
   return current;
 }
 
+// Local capability owners observe actual commits, not transient renderer input.
+const configCommitListeners = new Set<() => void>();
+export function onConfigCommitted(listener: () => void): () => void {
+  configCommitListeners.add(listener);
+  return () => { configCommitListeners.delete(listener); };
+}
+
 /**
  * Read-only mode is enforced here as well as at the tool layer, so the effective
  * capability set can never disagree with what the UI shows.
@@ -543,6 +538,21 @@ export function effectiveCapabilities(config: Config, platform: NodeJS.Platform 
 
 async function persistConfig(next: Config): Promise<Config> {
   const parsed = enforceFeatureDependencies(configSchema.parse(next));
+  // Generate identities here, not in the renderer. An old settings snapshot cannot
+  // restore a revoked grant. Dropping edit need not interrupt a read-only session.
+  for (const root of parsed.roots) {
+    const before = current.roots.find(r => r.name === root.name && r.path === root.path);
+    if (root.gemini === 'read' || root.gemini === 'edit') {
+      root.geminiGrantId = before?.gemini === 'read' || before?.gemini === 'edit'
+        ? before.geminiGrantId : randomUUID();
+      if (root.gemini === 'edit') {
+        root.geminiEditId = before?.gemini === 'edit' ? before.geminiEditId : randomUUID();
+      } else delete root.geminiEditId;
+    } else {
+      delete root.geminiGrantId;
+      delete root.geminiEditId;
+    }
+  }
   const tmp = `${configPath}.tmp`;
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await fs.writeFile(tmp, JSON.stringify({ ...parsed, tokenDefaultsVersion: TOKEN_DEFAULTS_VERSION }, null, 2), 'utf8');
@@ -550,6 +560,9 @@ async function persistConfig(next: Config): Promise<Config> {
   // Only publish the new in-memory state after the durable write succeeded. A disk
   // error must not leave the UI believing settings were saved when they were not.
   current = parsed;
+  for (const listener of configCommitListeners) {
+    try { listener(); } catch { /* a subscriber cannot undo an already committed config */ }
+  }
   return current;
 }
 

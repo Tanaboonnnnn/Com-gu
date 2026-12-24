@@ -1,0 +1,12 @@
+[package]
+name = "comgu-terminal-owner-settlement-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[[bin]]
+name = "comgu-terminal-inert-child"
+path = "tests/support/inert_child.rs"
+test = false
+bench = false

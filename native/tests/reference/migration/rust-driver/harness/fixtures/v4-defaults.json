@@ -1,0 +1,11 @@
+{
+  "roots": [
+    {"name":"inherited-root","path":"/synthetic/inherited-root"},
+    {"name":"explicit-disabled","path":"/synthetic/explicit-disabled","enabled":false,"gemini":"off"}
+  ],
+  "capabilities": {},
+  "readOnly": false,
+  "tunnel": {"kind":"manual","tunnelId":"","binaryPath":""},
+  "ui": {"minimizeToTray":true,"autoConnect":true},
+  "tokenDefaultsVersion": 1
+}

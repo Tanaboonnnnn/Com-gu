@@ -1,0 +1,23 @@
+[package]
+name = "comgu-local-stream"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+comgu-local-control = { path = "../../../../crates/comgu-local-control" }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "time"] }
+
+[dev-dependencies]
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "time", "rt", "macros", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-profile = { path = "../../../../crates/comgu-profile" }
+rustix = { version = "=1.1.6", features = ["process"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["net"] }

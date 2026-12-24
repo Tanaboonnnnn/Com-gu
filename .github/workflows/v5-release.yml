@@ -1,0 +1,823 @@
+name: v5 release (draft)
+
+run-name: "v5 release · ${{ github.ref_name }} · ${{ github.sha }}"
+
+# Builds downloadable ComGu 5 artifacts on hosted runners and attaches them to a
+# DRAFT GitHub release. This workflow never publishes a release, never pushes a
+# tag and never touches the stable branch. Publishing stays a manual owner step.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Draft release tag (must not start with v: v* tags trigger the v4 publish workflow)'
+        required: false
+        default: 'comgu5-5.0.0'
+        type: string
+      create_draft_release:
+        description: 'Create or update the DRAFT GitHub release with the built artifacts; never publishes'
+        required: false
+        default: true
+        type: boolean
+      deb_maintainer:
+        description: 'Required Maintainer field for the Ubuntu 24.04 amd64 .deb (Name <email>)'
+        required: false
+        default: 'ComGu 5 Maintainers <noreply@example.invalid>'
+        type: string
+  push:
+    branches: [rewrite/v5-native]
+    paths:
+      - '.github/workflows/v5-release.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v5-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  register-dispatch:
+    name: Register v5 release workflow for manual dispatch
+    if: ${{ github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Record the manual dispatch command
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "v5-release.yml is registered from this push (workflow_dispatch requires a prior run when the file is not on the default branch)."
+          echo "Dispatch the draft build with:"
+          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.0"
+
+  v5-windows-core-link-only:
+    name: Windows x64 — ComGu 5 MSI
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Build and statically verify the ComGu 5 MSI (same-job product prototype)
+        id: msi
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_PRODUCT_MSI_SELECTOR: product-msi:${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '0ca49ad761fc65c6cfd4c1739c689d3cb7ba6e1939f02a0b0d0599809ffd4f09') {
+            throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
+          }
+          $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'comgu5-msi-prototype.log'
+          & $pwsh -NoLogo -NoProfile -NonInteractive -File $path 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw "Product MSI prototype failed with exit code $LASTEXITCODE." }
+      - name: Collect the verified MSI, SHA-256 and SBOM
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'comgu5-msi-prototype.log'
+          $pattern = '\APRODUCT_MSI_STATIC_PASS msi_bytes=([1-9][0-9]{0,8}) msi_sha256=([a-f0-9]{64}) role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\z'
+          $pass = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch $pattern })
+          if ($pass.Count -ne 1) { throw 'Expected exactly one PRODUCT_MSI_STATIC_PASS line.' }
+          $null = $pass[0] -cmatch $pattern
+          $bytes = [long]$Matches[1]
+          $sha = $Matches[2]
+          $roots = @(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -Force | Where-Object { $_.Name -cmatch ('\Acomgu-v5-product-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-a1-[a-f0-9]{32}\z') })
+          if ($roots.Count -ne 1) { throw 'Expected exactly one prototype scratch root.' }
+          $msi = Join-Path $roots[0].FullName 'msi-work\ComGu5.msi'
+          $item = Get-Item -LiteralPath $msi -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne $bytes) { throw 'MSI extent differs from the static readback.' }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $msi).Hash.ToLowerInvariant()
+          if ($actual -cne $sha) { throw 'MSI digest differs from the static readback.' }
+          $out = Join-Path $env:RUNNER_TEMP 'comgu5-release\windows-x64'
+          $null = New-Item -ItemType Directory -Path $out -Force
+          $target = Join-Path $out 'ComGu5.msi'
+          Copy-Item -LiteralPath $msi -Destination $target
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant() -cne $sha) { throw 'Copied MSI digest differs.' }
+          [IO.File]::WriteAllText((Join-Path $out 'ComGu5.msi.sha256'), ($sha + "  ComGu5.msi`n"), [Text.Encoding]::ASCII)
+          Copy-Item -LiteralPath $log -Destination (Join-Path $out 'comgu5-msi-prototype.log')
+          $node = 'C:\Program Files\nodejs\node.exe'
+          $sbom = Join-Path $out 'comgu5-windows-x64.cdx.json'
+          & $node (Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/generate-sbom.mjs') --out $sbom --msi-sha256 $sha --msi-bytes $bytes
+          if ($LASTEXITCODE -ne 0) { throw 'SBOM generation failed.' }
+          & $node (Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/generate-sbom.mjs') --out $sbom --check --msi-sha256 $sha --msi-bytes $bytes
+          if ($LASTEXITCODE -ne 0) { throw 'SBOM check failed.' }
+          $sums = @()
+          foreach ($name in @('ComGu5.msi', 'comgu5-windows-x64.cdx.json')) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out $name)).Hash.ToLowerInvariant()
+            $sums += ($hash + '  ' + $name)
+          }
+          [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.windows-x64'), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
+          Write-Output ("WINDOWS_RELEASE_ARTIFACT msi_bytes=" + $bytes + " msi_sha256=" + $sha)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu5-windows-x64-msi
+          path: ${{ runner.temp }}/comgu5-release/windows-x64/*
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-x64:
+    name: Linux x64 — Ubuntu 24.04 amd64 .deb
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Authenticate and freeze Noble base main and universe metadata; no package payload
+        id: noble_closure_inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S - <<'APT_CLOSURE_INPUTS_REVIEWED'
+          """Freeze only signed Noble base main+universe metadata, before project checkout."""
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+
+
+          class Refused(Exception):
+              pass
+
+
+          HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
+          KEY_SHA = "2a3cc57ab6b47626b496a101c29af6dfe54d54d03d613f2326b9f2a30a15c39b"
+          SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+          KEY = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+          mQINBFufwdoBEADv/Gxytx/LcSXYuM0MwKojbBye81s0G1nEx+lz6VAUpIUZnbkq
+          dXBHC+dwrGS/CeeLuAjPRLU8AoxE/jjvZVp8xFGEWHYdklqXGZ/gJfP5d3fIUBtZ
+          HZEJl8B8m9pMHf/AQQdsC+YzizSG5t5Mhnotw044LXtdEEkx2t6Jz0OGrh+5Ioxq
+          X7pZiq6Cv19BohaUioKMdp7ES6RYfN7ol6HSLFlrMXtVfh/ijpN9j3ZhVGVeRC8k
+          KHQsJ5PkIbmvxBiUh7SJmfZUx0IQhNMaDHXfdZAGNtnhzzNReb1FqNLSVkrS/Pns
+          AQzMhG1BDm2VOSF64jebKXffFqM5LXRQTeqTLsjUbbrqR6s/GCO8UF7jfUj6I7ta
+          LygmsHO/JD4jpKRC0gbpUBfaiJyLvuepx3kWoqL3sN0LhlMI80+fA7GTvoOx4tpq
+          VlzlE6TajYu+jfW3QpOFS5ewEMdL26hzxsZg/geZvTbArcP+OsJKRmhv4kNo6Ayd
+          yHQ/3ZV/f3X9mT3/SPLbJaumkgp3Yzd6t5PeBu+ZQk/mN5WNNuaihNEV7llb1Zhv
+          Y0Fxu9BVd/BNl0rzuxp3rIinB2TX2SCg7wE5xXkwXuQ/2eTDE0v0HlGntkuZjGow
+          DZkxHZQSxZVOzdZCRVaX/WEFLpKa2AQpw5RJrQ4oZ/OfifXyJzP27o03wQARAQAB
+          tEJVYnVudHUgQXJjaGl2ZSBBdXRvbWF0aWMgU2lnbmluZyBLZXkgKDIwMTgpIDxm
+          dHBtYXN0ZXJAdWJ1bnR1LmNvbT6JAjgEEwEKACIFAlufwdoCGwMGCwkIBwMCBhUI
+          AgkKCwQWAgMBAh4BAheAAAoJEIcZINGZG8k8LHMQAKS2cnxz/5WaoCOWArf5g6UH
+          beOCgc5DBm0hCuFDZWWv427aGei3CPuLw0DGLCXZdyc5dqE8mvjMlOmmAKKlj1uG
+          g3TYCbQWjWPeMnBPZbkFgkZoXJ7/6CB7bWRht1sHzpt1LTZ+SYDwOwJ68QRp7DRa
+          Zl9Y6QiUbeuhq2DUcTofVbBxbhrckN4ZteLvm+/nG9m/ciopc66LwRdkxqfJ32Cy
+          q+1TS5VaIJDG7DWziG+Kbu6qCDM4QNlg3LH7p14CrRxAbc4lvohRgsV4eQqsIcdF
+          kuVY5HPPj2K8TqpY6STe8Gh0aprG1RV8ZKay3KSMpnyV1fAKn4fM9byiLzQAovC0
+          LZ9MMMsrAS/45AvC3IEKSShjLFn1X1dRCiO6/7jmZEoZtAp53hkf8SMBsi78hVNr
+          BumZwfIdBA1v22+LY4xQK8q4XCoRcA9G+pvzU9YVW7cRnDZZGl0uwOw7z9PkQBF5
+          KFKjWDz4fCk+K6+YtGpovGKekGBb8I7EA6UpvPgqA/QdI0t1IBP0N06RQcs1fUaA
+          QEtz6DGy5zkRhR4pGSZn+dFET7PdAjEK84y7BdY4t+U1jcSIvBj0F2B7LwRL7xGp
+          SpIKi/ekAXLs117bvFHaCvmUYN7JVp1GMmVFxhIdx6CFm3fxG8QjNb5tere/YqK+
+          uOgcXny1UlwtCUzlrSaP
+          =9AdM
+          -----END PGP PUBLIC KEY BLOCK-----
+          """
+          INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          # Ubuntu Noble base SHA256 manifest; admit this raw Universe file only, not a wider index allowance.
+          NOBLE_BASE_INRELEASE_SHA = "cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0"
+          UNIVERSE_RAW = "archive.ubuntu.com_ubuntu_dists_noble_universe_binary-amd64_Packages"
+          UNIVERSE_RAW_BYTES = 73379142
+          UNIVERSE_RAW_SHA = "687ffc969e7700137677b9cfe2f614ee2d638052a91a7c9bf31f3f6a3040a99a"
+          INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_(main|universe)_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          def protected(path):
+              real = path.resolve(strict=True)
+              need(path.lstat().st_uid == 0 and all(item.lstat().st_uid == 0 and
+                   not item.lstat().st_mode & 0o022 for item in (*path.parents, real, *real.parents))
+                   and stat.S_ISREG(real.lstat().st_mode), "STOCK_PATH")
+              return real
+
+
+          def sealed(path, cap, label, *, exact_size=None):
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                  st = os.fstat(file.fileno())
+                  need(stat.S_ISREG(st.st_mode), f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                  need(0 <= st.st_size <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
+                  need(exact_size is None or st.st_size == exact_size, f"METADATA_PROFILE_{label}_NOT_EXACT_LENGTH")
+                  hasher = hashlib.sha256()
+                  count = 0
+                  while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
+                      count += len(chunk)
+                      need(count <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
+                      hasher.update(chunk)
+                  need(count == st.st_size, "METADATA_FILE_DRIFT")
+                  digest = hasher.hexdigest()
+                  after = os.fstat(file.fileno())
+              identity = lambda item: (item.st_dev, item.st_ino, item.st_mode, item.st_size,
+                                       item.st_uid, item.st_mtime_ns, item.st_ctime_ns)
+              need(identity(st) == identity(after) == identity(path.lstat()), "METADATA_FILE_DRIFT")
+              return digest, identity(st)
+
+
+          def output(args, reason):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL) as process:
+                  data = process.stdout.read(128 * 1024 + 1)
+                  if len(data) > 128 * 1024:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=5) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def prepare(root):
+              for leaf in ("empty", "lists", "archives", "log"):
+                  (root / leaf).mkdir(mode=0o700)
+              for leaf in ("empty.conf", "status", "extended_states"):
+                  (root / leaf).touch(exist_ok=False)
+              key = root / "archive-2018.asc"
+              need(hashlib.sha256(KEY).hexdigest() == KEY_SHA, "ARCHIVE_PUBLIC_KEY")
+              key.write_bytes(KEY)
+              key.chmod(0o400)
+              sources = root / "official.sources"
+              sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\n"
+                                 "Components: main universe\nArchitectures: amd64\n"
+                                 f"Signed-By: {key} {SIGNER}\n", encoding="ascii")
+              config = root / "apt.conf"
+              config.write_text(f"""
+          #clear AptCli::Hooks;
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{sources}";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::State::status "{root}/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          APT::Architecture "amd64";
+          APT::Architectures {{ "amd64"; }};
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Install-Recommends "false";
+          APT::Install-Suggests "false";
+          """, encoding="ascii")
+              return config, sources, key
+
+
+          def overlay_identity(root):
+              # This leaf controls all five APT overlay namespaces. No overlay entries are admitted.
+              def root_id(st):
+                  return [st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid]
+
+              def leaf_id(st):
+                  return root_id(st) + [st.st_nlink, st.st_mtime_ns, st.st_ctime_ns]
+
+              def owned(st):
+                  return stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and st.st_uid == os.geteuid()
+
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+              top = root.lstat()
+              need(owned(top), "APT_OVERLAY_ROOT")
+              parent = os.open(root, flags)
+              try:
+                  need(root_id(top) == root_id(os.fstat(parent)), "APT_OVERLAY_ROOT")
+                  leaf = os.stat("empty", dir_fd=parent, follow_symlinks=False)
+                  need(owned(leaf), "APT_OVERLAY_SHAPE")
+                  child = os.open("empty", flags, dir_fd=parent)
+                  try:
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)), "APT_OVERLAY_DRIFT")
+                      with os.scandir(child) as entries:
+                          need(next(entries, None) is None, "APT_OVERLAY_NOT_EMPTY")
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)) ==
+                           leaf_id(os.stat("empty", dir_fd=parent, follow_symlinks=False)) and
+                           root_id(top) == root_id(os.fstat(parent)) == root_id(root.lstat()), "APT_OVERLAY_DRIFT")
+                  finally:
+                      os.close(child)
+              finally:
+                  os.close(parent)
+              return [root_id(top), leaf_id(leaf)]
+
+
+          def index_label(name):
+              if name == INRELEASE:
+                  return "INRELEASE"
+              match = INDEX.fullmatch(name)
+              need(match is not None, "APT_LIST_FILE")
+              kind = {"lz4": "LZ4", "xz": "XZ", "gz": "GZ", "zst": "ZST"}.get(name.rsplit(".", 1)[-1], "RAW")
+              return match[1].upper() + "_" + kind
+
+
+          def index_files(root):
+              where = root / "lists"
+              owner = os.geteuid()
+              listing = where.lstat()
+              need(stat.S_ISDIR(listing.st_mode) and listing.st_uid == owner and
+                   stat.S_IMODE(listing.st_mode) == 0o700, "APT_LIST_ROOT")
+              book = set()
+              files = []
+              directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+              root_fd = os.open(where, directory_flags)
+              try:
+                  opened = os.fstat(root_fd)
+                  need((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode) ==
+                       (listing.st_dev, listing.st_ino, listing.st_uid, listing.st_mode), "APT_LIST_ROOT")
+                  with os.scandir(root_fd) as entries:
+                      for number, entry in enumerate(entries, 1):
+                          need(number <= 6, "BASE_CLOSURE_INDEX_SET")
+                          st = entry.stat(follow_symlinks=False)
+                          mode = stat.S_IMODE(st.st_mode)
+                          item = where / entry.name
+                          if entry.name in ("partial", "auxfiles"):
+                              need(st.st_uid == owner, "APT_LIST_BOOKKEEPING_OWNER")
+                              expected = 0o700 if entry.name == "partial" else 0o755
+                              need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
+                              inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
+                              try:
+                                  child = os.fstat(inner_fd)
+                                  need((child.st_dev, child.st_ino, child.st_uid, child.st_mode) ==
+                                       (st.st_dev, st.st_ino, st.st_uid, st.st_mode), "APT_LIST_BOOKKEEPING_DIR")
+                                  with os.scandir(inner_fd) as scratch:
+                                      need(next(scratch, None) is None, "APT_LIST_BOOKKEEPING_NOT_EMPTY")
+                              finally:
+                                  os.close(inner_fd)
+                              book.add(entry.name)
+                          elif entry.name == "lock":
+                              need(st.st_uid == owner and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                                   st.st_size == 0 and mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              book.add(entry.name)
+                          else:
+                              label = index_label(entry.name)
+                              need(st.st_uid == owner and not mode & 0o022, f"METADATA_PROFILE_{label}_OWNER_MODE")
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                              need(st.st_size > 0, f"METADATA_PROFILE_{label}_EMPTY")
+                              files.append(item)
+              finally:
+                  os.close(root_fd)
+              components = {INDEX.fullmatch(item.name)[1]: item.name for item in files if item.name != INRELEASE}
+              need(book == {"lock", "partial", "auxfiles"} and len(files) == 3 and
+                   sum(item.name == INRELEASE for item in files) == 1 and set(components) == {"main", "universe"},
+                   "BASE_CLOSURE_INDEX_SET")
+              return tuple(sorted(files)), components
+
+
+          def main():
+              temp = Path("/home/runner/work/_temp")
+              st = temp.lstat()
+              need(os.geteuid() != 0 and os.environ.get("RUNNER_TEMP") == str(temp) and
+                   temp.resolve(strict=True) == temp and stat.S_ISDIR(st.st_mode) and
+                   st.st_uid == os.geteuid() and not st.st_mode & 0o022, "RUNNER_PRIVATE_SCRATCH")
+              for tool in ("/usr/bin/python3.12", "/usr/bin/apt-get", "/usr/bin/apt-config",
+                           "/usr/bin/gpgv", "/usr/lib/apt/methods/https"):
+                  protected(Path(tool))
+              os.umask(0o077)
+              root = temp / "comgu-noble-private-closure"
+              root.mkdir(mode=0o700)
+              cfg, sources, key = prepare(root)
+              os.environ.update(APT_CONFIG=str(cfg), HOME=str(root))
+              settings = ((cfg, "APT_CONFIG"), (sources, "SOURCES"), (key, "ARCHIVE_KEY"),
+                          (root / "status", "DPKG_STATUS"), (root / "empty.conf", "EMPTY_CONFIG"),
+                          (root / "extended_states", "EXTENDED_STATES"))
+
+              def seal_settings():
+                  return {item.name: sealed(item, 8192, label) for item, label in settings}
+
+              overlay = overlay_identity(root)
+              pinned = seal_settings()
+              cfg_dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
+              need(HOOK.search(cfg_dump) is None, "APT_UNREVIEWED_HOOKS")
+              need(overlay_identity(root) == overlay and seal_settings() == pinned, "APT_PRE_UPDATE_FREEZE")
+              output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
+              need(overlay_identity(root) == overlay, "APT_POST_UPDATE_OVERLAY")
+              print("NOBLE_BASE_CLOSURE_STOCK_SIGNED_UPDATE_OK payload=NOT_RUN", flush=True)
+              lists, components = index_files(root)
+              frozen = {INRELEASE: sealed(root / "lists" / INRELEASE, 64 * 1024 * 1024, "INRELEASE")}
+              for item in lists:
+                  if item.name == INRELEASE:
+                      continue
+                  label = index_label(item.name)
+                  if item.name == UNIVERSE_RAW:
+                      need(frozen[INRELEASE][0] == NOBLE_BASE_INRELEASE_SHA, "METADATA_UNIVERSE_RAW_RELEASE")
+                      identity = sealed(item, UNIVERSE_RAW_BYTES, label, exact_size=UNIVERSE_RAW_BYTES)
+                      need(identity[0] == UNIVERSE_RAW_SHA, "METADATA_UNIVERSE_RAW_DIGEST")
+                  else:
+                      identity = sealed(item, 64 * 1024 * 1024, label)
+                  frozen[item.name] = identity
+              need(index_files(root) == (lists, components) and seal_settings() == pinned and
+                   not any((root / "archives").iterdir()) and overlay_identity(root) == overlay, "BASE_CLOSURE_FREEZE")
+              receipt = {"schema": "comgu-noble-base-private-closure-v1", "overlay": overlay,
+                         "lists": frozen, "settings": pinned, "indices": components}
+              with (root / "receipt.json").open("xb") as file:
+                  file.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii"))
+              print("NOBLE_BASE_CLOSURE_INPUTS_SIGNED payload=NOT_RUN")
+
+
+          try:
+              main()
+          except Refused as error:
+              print(f"NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError):
+              print("NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::LOCAL_INPUT")
+              raise SystemExit(77) from None
+          APT_CLOSURE_INPUTS_REVIEWED
+          receipt="$(/usr/bin/sha256sum -- "$RUNNER_TEMP/comgu-noble-private-closure/receipt.json")"
+          receipt="${receipt%% *}"
+          [[ "$receipt" =~ ^[0-9a-f]{64}$ ]]
+          printf 'receipt_sha256=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+      - name: Check out the reviewed source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+      - name: Verify Noble base plan, payloads or read-only ABI layout in the reviewed mode
+        shell: bash
+        env:
+          NOBLE_CLOSURE_RECEIPT_SHA: ${{ steps.noble_closure_inputs.outputs.receipt_sha256 }}
+          NOBLE_ACQUIRE_ONLY: 'true'
+          NOBLE_LAYOUT_ONLY: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
+          eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
+          a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          360adea99c5d8c3ebd8ac314b321b367756bfdd27b41a96c55614f5be9a2bbb9  apps/desktop-linux-home/sysroot_closure.py
+          1d01589aad64cd98c0bc3bdc7fa7d5c612fd87f0858aa0ea559f196621df28a4  apps/desktop-linux-home/sysroot_acquisition.py
+          ee893bee77ddc7eb3f985bd53f2cdd4cb2f886f52c7b5ac6d1dce179b689e7c1  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+          c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd  apps/desktop-linux-home/sysroot_layout.py
+          2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
+          51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
+          e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          CLOSURE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          if [[ "$NOBLE_ACQUIRE_ONLY" == true ]]; then
+            /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+            if [[ "$NOBLE_LAYOUT_ONLY" == true ]]; then
+              /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_layout.py
+              /usr/bin/timeout --kill-after=5s 1200s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py --layout-only
+            else
+              /usr/bin/timeout --kill-after=5s 480s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py --acquire-only
+            fi
+          else
+            /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
+          fi
+      - name: Build and qualify the real Linux Desktop and Core roles against the verified private sysroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
+          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
+          test "$(/usr/bin/id -u)" -ne 0
+          test "$HOME" = /home/runner && test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -d "$RUNNER_TEMP" && test -O "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test "$(/usr/bin/realpath -e -- "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test "$((8#$(/usr/bin/stat -c '%a' -- "$RUNNER_TEMP") & 8#022))" -eq 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
+          51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
+          e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          be8b5f4617354231b7e885373abe39ed0d8dc0e05f78c5564b8d1bcc10ed0b28  apps/desktop-linux-v5/Cargo.toml
+          612ef7f45e2aa03d23db678cf93fd1fae304300ab345143b03c1dfda431ac811  apps/desktop-linux-v5/Cargo.lock
+          e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
+          7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
+          262eda6587fc9f373f69a68334e765f775e353512ab0843e0856f2e7b6e32a36  apps/desktop-linux-v5/src/main.rs
+          ebe59c9223ba4f5402bbce2400aa22488ac333d41ad4ab126ac1ae5b43fa2340  apps/desktop-linux-v5/src/status.rs
+          14e3cbe1a50f216502003e696b9acd2ac51bfb9c801eda4b5c0f02c15c8186f1  apps/desktop-linux-v5/src/activity.rs
+          1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
+          dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
+          c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
+          3e2f5f73db65352f75b3837dd7b8ef5b2e909554907da06eca1ba7347d37d118  apps/desktop-linux-v5/tests/test_source.py
+          edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
+          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
+          5fac7119732ed95a5929258a35efc44d0bae299f8cea5a17b4147676abe8bb6b  native/crates/comgu-linux-core-entry/Cargo.toml
+          be260d4926e1f89cc8202fda7e283f93e74db1394e3750784ab3291f3a60a486  native/crates/comgu-linux-core-entry/src/main.rs
+          490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
+          15bfd4c327d110a6f542dd8cbcbfdeb95135934a3d940fa3a08ceffdeaddd93c  native/Cargo.lock
+          4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
+          059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373  native/crates/comgu-local-control/src/status_client/reply.rs
+          baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
+          4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
+          f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
+          ROLE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/test_qualify.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-v5/tests/test_source.py
+          /usr/bin/timeout --kill-after=5s 600s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_materialize.py \
+            --root "$RUNNER_TEMP/comgu-noble-private-closure" \
+            --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --receipt "$RUNNER_TEMP/comgu-noble-layout-receipt.json"
+          tool=/home/runner/.cargo/bin/rustup
+          test -x "$tool" && test ! -L "$tool"
+          rusthome="$RUNNER_TEMP/comgu-linux-roles-rustup"
+          test ! -e "$rusthome" && test ! -L "$rusthome"
+          /usr/bin/install -d -m 0700 -- "$rusthome"
+          /usr/bin/timeout --kill-after=10s 8m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            HOME="$rusthome" RUSTUP_HOME="$rusthome" RUSTUP_DIST_SERVER=https://static.rust-lang.org \
+            "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
+          rustbin="$rusthome/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin"
+          test "$("$rustbin/rustc" --version | cut -d' ' -f2)" = 1.100.1
+          "$rustbin/cargo" --version | grep -Eq '^cargo 1\.100\.1 '
+          scratch="$RUNNER_TEMP/comgu-linux-roles-build"
+          test ! -e "$scratch" && test ! -L "$scratch"
+          /usr/bin/install -d -m 0700 -- "$scratch"
+          buildenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                    CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                    LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
+          "${buildenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path native/Cargo.toml
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path native/Cargo.toml -p comgu-linux-core-entry --bin comgu5-core
+          sysroot="$RUNNER_TEMP/comgu-noble-sysroot"
+          desktopenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                      CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                      LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+                      PKG_CONFIG_SYSROOT_DIR="$sysroot"
+                      PKG_CONFIG_LIBDIR="$sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:$sysroot/usr/share/pkgconfig:$sysroot/usr/lib/pkgconfig"
+                      PKG_CONFIG_PATH=""
+                      RUSTFLAGS="-C link-arg=-Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu"
+                      CFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      CXXFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      LDFLAGS="-L$sysroot/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu")
+          "${desktopenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path apps/desktop-linux-v5/Cargo.toml
+          "${desktopenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
+          "${desktopenv[@]}" "$rustbin/cargo" test --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml
+          /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
+            --desktop "$scratch/target/release/comgu5-desktop" \
+            --core "$scratch/target/release/comgu5-core" \
+            --sysroot "$sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --scratch "$RUNNER_TEMP/comgu-linux-roles-qualify"
+      - name: Build the Ubuntu 24.04 amd64 .deb, receipt and SBOM
+        shell: bash
+        env:
+          DEB_MAINTAINER: ${{ inputs.deb_maintainer }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'LINUX_DEB_REFUSED::%s\n' "$1" >&2; exit 1; }
+          [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail RUNNER_ENVIRONMENT
+          [ "${RUNNER_OS:-}" = Linux ] && [ "${RUNNER_ARCH:-}" = X64 ] || fail RUNNER_OS_ARCH
+          [ "${ImageOS:-}" = ubuntu24 ] && [ "${ImageVersion:-}" = 20261129.29.1 ] || fail "RUNNER_IMAGE:${ImageOS:-}:${ImageVersion:-}"
+          [ "$(/usr/bin/id -u)" -ne 0 ] || fail RUNNER_ROOT
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || fail "CHECKOUT_SHA:$(git rev-parse HEAD)"
+          status="$(git status --porcelain --untracked-files=all)" || fail GIT_STATUS_FAILED
+          if [ -n "$status" ]; then
+            unexpected="$(printf '%s\n' "$status" | grep -v -E '^\?\? apps/desktop-linux-v5/gen(/|$)' || true)"
+            if [ -n "$unexpected" ]; then
+              printf 'LINUX_DEB_REFUSED::WORKTREE_DIRTY\n%s\n' "$status" >&2
+              exit 1
+            fi
+            printf 'LINUX_DEB_GENERATED_IGNORED\n%s\n' "$status"
+          fi
+          out="$RUNNER_TEMP/comgu5-release/linux-x64"
+          [ ! -e "$out" ] && [ ! -L "$out" ] || fail OUTPUT_EXISTS
+          /usr/bin/install -d -m 0700 -- "$out"
+          scratch="$RUNNER_TEMP/comgu5-deb-build"
+          [ ! -e "$scratch" ] && [ ! -L "$scratch" ] || fail SCRATCH_EXISTS
+          for tool in /usr/bin/dpkg-deb /usr/bin/dpkg-shlibdeps /usr/bin/dpkg-query /usr/bin/readelf /usr/bin/timeout; do
+            printf 'LINUX_DEB_STOCK_TOOL %s\n' "$tool"
+            /usr/bin/ls -l -- "$tool" || true
+          done
+          if ! bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
+            --desktop "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop" \
+            --core "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-core" \
+            --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --out "$out/comgu5_5.0.0_amd64.deb" \
+            --maintainer "$DEB_MAINTAINER" \
+            --scratch "$scratch" \
+            --receipt "$out/comgu5_5.0.0_amd64.receipt.json" \
+            --sbom "$out/comgu5-linux-x64.cdx.json"; then
+            fail BUILD_DEB_FAILED
+          fi
+          /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.0_amd64.receipt.json" "$out/comgu5_5.0.0_amd64.deb" <<'DEB_RECEIPT_CHECK'
+          import hashlib, json, sys
+          receipt = json.load(open(sys.argv[1], encoding="utf-8"))
+          data = open(sys.argv[2], "rb").read()
+          assert receipt["format"] == "comgu5-deb-build-receipt-v1"
+          assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.0"
+          assert receipt["architecture"] == "amd64"
+          assert receipt["deb"]["bytes"] == len(data)
+          assert receipt["deb"]["sha256"] == hashlib.sha256(data).hexdigest()
+          print("DEB_RECEIPT_MATCH bytes=%d sha256=%s" % (len(data), receipt["deb"]["sha256"]))
+          DEB_RECEIPT_CHECK
+          (cd "$out" && sha256sum comgu5_5.0.0_amd64.deb > comgu5_5.0.0_amd64.deb.sha256)
+          (cd "$out" && sha256sum comgu5_5.0.0_amd64.deb comgu5-linux-x64.cdx.json comgu5_5.0.0_amd64.receipt.json > SHA256SUMS.linux-x64)
+          (cd "$out" && sha256sum --check --strict SHA256SUMS.linux-x64)
+          printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.0_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.0_amd64.deb" | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu5-linux-x64-deb
+          path: ${{ runner.temp }}/comgu5-release/linux-x64/*
+          if-no-files-found: error
+          retention-days: 14
+
+  macos-arm64-not-run:
+    name: macOS arm64 — NOT_RUN (Core-only V1, no packaging)
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Record macOS arm64 NOT_RUN
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/comgu5-release/macos-arm64"
+          mkdir -p "$out"
+          cat > "$out/NOT_RUN-macos-arm64.txt" <<'EOF'
+          NOT_RUN: macOS arm64 packaging for ComGu 5.0.0
+          macOS is Core-only V1 in the v5 native rewrite: no macOS packaging exists,
+          so this draft release attaches no macOS artifact.
+          Source commit: see the workflow run record.
+          EOF
+          cat "$out/NOT_RUN-macos-arm64.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu5-macos-arm64-not-run
+          path: ${{ runner.temp }}/comgu5-release/macos-arm64/NOT_RUN-macos-arm64.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: Draft release bundle (never published)
+    needs: [v5-windows-core-link-only, linux-x64, macos-arm64-not-run]
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/downloaded
+      - name: Assemble release bundle, checksums and notes
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'DRAFT_RELEASE_REFUSED::%s\n' "$1" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || fail "CHECKOUT_SHA:$(git rev-parse HEAD)"
+          status="$(git status --porcelain --untracked-files=all)" || fail GIT_STATUS_FAILED
+          if [ -n "$status" ]; then
+            printf 'DRAFT_RELEASE_REFUSED::WORKTREE_DIRTY\n%s\n' "$status" >&2
+            exit 1
+          fi
+          node scripts/rewrite/v5-release-bundle.mjs \
+            --downloaded "$RUNNER_TEMP/downloaded" \
+            --notes docs/rewrite/RELEASE_NOTES_V5.md \
+            --tag "$RELEASE_TAG" \
+            --sha "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --out-dir "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum --check --strict SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu5-release-bundle
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Create or update the DRAFT GitHub release (never publish)
+        if: ${{ inputs.create_draft_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.0_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.0_amd64.receipt.json" "$RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt")
+          title='ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Refusing: tag $RELEASE_TAG already exists on origin; draft releases must not reuse a published tag." >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' >/dev/null 2>&1; then
+            if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
+              echo "Refusing: release $RELEASE_TAG exists and is not a draft." >&2
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --draft --title "$title" --notes-file "$RUNNER_TEMP/dist/release-body.md"
+          else
+            if ! gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/dist/release-body.md" "${assets[@]}"; then
+              echo "DRAFT_RELEASE_NOT_CREATED: artifacts remain in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
+              echo "Manual draft step (never publish):"
+              echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title '$title' --notes-file $RUNNER_TEMP/dist/release-body.md ${assets[*]}"
+              exit 1
+            fi
+          fi
+          if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
+            printf 'DRAFT_RELEASE_REFUSED::NOT_DRAFT tag=%s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          echo "DRAFT_RELEASE_READY tag=$RELEASE_TAG url=$(gh release view "$RELEASE_TAG" --json url --jq '.url')"
+      - name: Print the manual draft step when draft creation is disabled
+        if: ${{ !inputs.create_draft_release }}
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          echo "DRAFT_RELEASE_SKIPPED: create_draft_release=false; artifacts are in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
+          echo "Manual draft step (never publish):"
+          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.0_amd64.receipt.json $RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt"

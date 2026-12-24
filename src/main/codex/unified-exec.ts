@@ -47,6 +47,7 @@ import {
 import { terminateProcessTree } from '../exec.js';
 import { spawnSandboxedCommand } from '../run/command-sandbox.js';
 import { prefixPowershellScriptWithUtf8, type ShellType } from './shell.js';
+import type { ProcessActivity, ProcessObserver } from '../device-activity.js';
 
 // --------------------------------------------------------------------------- errors
 
@@ -242,6 +243,7 @@ export interface SpawnParams {
   env: NodeJS.ProcessEnv;
   tty: boolean;
   sandboxRoots?: readonly string[];
+  observeProcess?: ProcessObserver;
 }
 
 const EARLY_EXIT_GRACE_PERIOD_MS = 150;
@@ -290,9 +292,81 @@ class UnifiedExecProcess {
   readonly tty: boolean;
   private readonly spawnPid: number;
 
-  private constructor(tty: boolean, pid: number) {
+  private stopPtyAudit?: () => void;
+
+  private constructor(tty: boolean, pid: number, private readonly audit?: {
+    shell: ShellType; launcher: 'sandbox' | 'shell'; report: ProcessObserver;
+  }) {
     this.tty = tty;
     this.spawnPid = pid;
+  }
+
+  private activity(event: ProcessActivity): void {
+    try { this.audit?.report(event); }
+    catch { /* Inspection must never change what a terminal is allowed to do. */ }
+  }
+
+  private trackPty(handle: PtyProcess): () => void {
+    const audit = this.audit;
+    if (!audit) return () => {};
+    const { shell, launcher } = audit;
+    const scope = { shell, launcher };
+    let seen = false;
+    const check = () => {
+      if (seen || this.pid <= 0) return;
+      seen = true;
+      this.stopPtyAudit?.();
+      this.activity({ phase: 'running', ...scope });
+    };
+    check();
+    // Windows ConPTY may return a handle before it has an inner PID. The
+    // returned handle (or the MCP's first yield) is not proof of a shell.
+    if (!seen) {
+      this.activity({ phase: 'launch_unconfirmed', ...scope });
+      // ConPTY publishes the PID asynchronously, even for a silent process.
+      // Sample only this already-owned handle, only during its native startup window.
+      let attempts = 0;
+      const watcher = setInterval(() => {
+        check();
+        if (!seen && ++attempts >= 55) {
+          this.stopPtyAudit?.();
+          this.activity({ phase: 'unknown' });
+        }
+      }, 100);
+      watcher.unref();
+      this.stopPtyAudit = () => {
+        clearInterval(watcher);
+        this.stopPtyAudit = undefined;
+      };
+    }
+    handle.onExit(event => {
+      check();
+      this.stopPtyAudit?.();
+      this.activity(seen
+        ? { phase: 'exited', exitCode: event.exitCode, signal: event.signal }
+        : { phase: 'unknown' });
+    });
+    return check;
+  }
+
+  private trackChild(child: ChildProcess): void {
+    const audit = this.audit;
+    if (!audit) return;
+    const { shell, launcher } = audit;
+    const scope = { shell, launcher };
+    let seen = false;
+    const started = () => {
+      if (seen) return;
+      seen = true;
+      this.activity({ phase: 'running', ...scope });
+    };
+    child.once('spawn', started);
+    // The MXC wrapper may resolve after the local launcher's spawn event.
+    // A positive Node ChildProcess.pid is assigned only on successful spawn.
+    if (launcher === 'sandbox' && (child.pid ?? 0) > 0 &&
+        typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') started();
+    child.once('exit', (exitCode, signal) => this.activity({ phase: 'exited', exitCode, signal, ...scope }));
+    child.once('error', () => { if (seen) this.activity({ phase: 'unknown' }); });
   }
 
   /**
@@ -317,6 +391,10 @@ class UnifiedExecProcess {
     const file = params.command[0];
     if (file === undefined || params.command.length === 0) throw UnifiedExecError.missingCommandLine();
     const args = params.command.slice(1);
+    const audit = params.observeProcess ? {
+      shell: params.shellType, launcher: params.sandboxRoots ? 'sandbox' as const : 'shell' as const,
+      report: params.observeProcess
+    } : undefined;
 
     if (params.sandboxRoots) {
       let sandboxed;
@@ -334,20 +412,23 @@ class UnifiedExecProcess {
 
       if (sandboxed.kind === 'pty') {
         const handle = sandboxed.process;
-        const managed = new UnifiedExecProcess(true, handle.pid);
+        const managed = new UnifiedExecProcess(true, handle.pid, audit);
         managed.pty = handle;
-        handle.onData((data) => managed.pushChunk(Buffer.from(data, 'utf8')));
+        const check = managed.trackPty(handle);
+        handle.onData((data) => { check(); managed.pushChunk(Buffer.from(data, 'utf8')); });
         handle.onExit((event) => {
           managed.signalExit(event.exitCode);
           managed.closeOutput();
         });
         await managed.waitForEarlyExit();
+        check();
         return managed;
       }
 
       const child = sandboxed.process;
-      const managed = new UnifiedExecProcess(false, child.pid ?? -1);
+      const managed = new UnifiedExecProcess(false, child.pid ?? -1, audit);
       managed.child = child;
+      managed.trackChild(child);
       for (const stream of [child.stdout, child.stderr]) {
         if (!stream) continue;
         managed.openStreams += 1;
@@ -364,6 +445,14 @@ class UnifiedExecProcess {
       child.once('exit', (code, signal) => {
         managed.signalExit(code === null && signal ? null : code);
       });
+      // The async SDK may resolve after its launcher exited. ChildProcess keeps
+      // that native evidence even when our listener could not see the event.
+      if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+        const code = child.exitCode ?? null;
+        // Exit-only evidence does not supply an observed start time.
+        managed.activity({ phase: 'exited', exitCode: code, signal: child.signalCode, shell: params.shellType, launcher: 'sandbox' });
+        managed.signalExit(code);
+      }
       await managed.waitForEarlyExit();
       if (managed.failure !== null && child.pid === undefined) {
         throw UnifiedExecError.createProcess(managed.failure);
@@ -396,14 +485,16 @@ class UnifiedExecProcess {
       } catch (error) {
         throw UnifiedExecError.createProcess(error instanceof Error ? error.message : String(error));
       }
-      const managed = new UnifiedExecProcess(true, handle.pid);
+      const managed = new UnifiedExecProcess(true, handle.pid, audit);
       managed.pty = handle;
-      handle.onData((data) => managed.pushChunk(Buffer.from(data, 'utf8')));
+      const check = managed.trackPty(handle);
+      handle.onData((data) => { check(); managed.pushChunk(Buffer.from(data, 'utf8')); });
       handle.onExit((event) => {
         managed.signalExit(event.exitCode);
         managed.closeOutput();
       });
       await managed.waitForEarlyExit();
+      check();
       return managed;
     }
 
@@ -428,8 +519,9 @@ class UnifiedExecProcess {
       throw UnifiedExecError.createProcess(error instanceof Error ? error.message : String(error));
     }
 
-    const managed = new UnifiedExecProcess(false, child.pid ?? -1);
+    const managed = new UnifiedExecProcess(false, child.pid ?? -1, audit);
     managed.child = child;
+    managed.trackChild(child);
     // stdout and stderr are combined into one stream, exactly as `combine_output_receivers`
     // does on the local Codex path, so interleaving is preserved in arrival order.
     for (const stream of [child.stdout, child.stderr]) {
@@ -511,6 +603,10 @@ class UnifiedExecProcess {
     const drained = this.buffer;
     this.buffer = new HeadTailBuffer();
     return drained;
+  }
+
+  hasOutput(): boolean {
+    return this.buffer.totalBytes() > 0;
   }
 
   hasExited(): boolean {
@@ -619,6 +715,9 @@ class UnifiedExecProcess {
       await terminateProcessTree(this.child.pid, true);
     }
     if (childClose) await childClose;
+    // A synthetic manager shutdown cannot supply an OS exit code.
+    this.stopPtyAudit?.();
+    this.activity({ phase: 'unknown' });
     this.signalExit(this.exit);
     this.closeOutput();
   }
@@ -730,6 +829,7 @@ export interface ExecCommandRequest {
   displayCwd: string;
   env: NodeJS.ProcessEnv;
   tty: boolean;
+  observeProcess?: ProcessObserver;
   sandbox?: Readonly<{
     roots: readonly string[];
     authority: TerminalAuthority;
@@ -744,6 +844,8 @@ export interface WriteStdinRequest {
   truncationPolicy: TruncationPolicy;
   maxWriteStdinYieldTimeMs?: number;
   authority?: TerminalAuthority;
+  signal?: AbortSignal;
+  revalidate?: () => void;
 }
 
 export interface BackgroundTerminalInfo {
@@ -770,6 +872,7 @@ interface ProcessEntry {
 export class UnifiedExecProcessManager {
   private readonly processes = new Map<number, ProcessEntry>();
   private readonly reservedProcessIds = new Map<number, symbol>();
+  private readonly pendingLaunches = new Set<Promise<void>>();
   private readonly maxWriteStdinYieldTimeMs: number;
 
   constructor(maxWriteStdinYieldTimeMs: number) {
@@ -803,6 +906,11 @@ export class UnifiedExecProcessManager {
       releaseReservation();
       throw error;
     }
+    // A real OS child can exist during spawn's early-exit grace period, before
+    // the session is in processes. Shutdown must also drain that handoff.
+    let finishLaunch!: () => void;
+    const launch = new Promise<void>(resolve => { finishLaunch = resolve; });
+    this.pendingLaunches.add(launch);
     try {
       // `UnifiedExecRuntime::run` prefixes every PowerShell script before it reaches the
       // process launcher so pipe-mode output is UTF-8 just like PTY output.
@@ -814,13 +922,22 @@ export class UnifiedExecProcessManager {
         cwd: request.cwd,
         env: request.env,
         tty: request.tty,
+        observeProcess: request.observeProcess,
         ...(request.sandbox ? { sandboxRoots: request.sandbox.roots } : {})
       });
+      // Do not publish a late launch after shutdown or overwrite a replacement
+      // with the same numeric id. Only this exact generation owns the child.
+      if (this.reservedProcessIds.get(request.processId) !== reservation && !process.hasExited()) {
+        await process.terminate();
+      }
     } catch (error) {
       releaseReservation();
       throw error instanceof UnifiedExecError
         ? error
         : UnifiedExecError.createProcess(error instanceof Error ? error.message : String(error));
+    } finally {
+      this.pendingLaunches.delete(launch);
+      finishLaunch();
     }
 
     const start = Date.now();
@@ -842,7 +959,8 @@ export class UnifiedExecProcessManager {
     }
 
     const deadline = start + clampYieldTime(request.yieldTimeMs);
-    const collected = await collectOutputUntilDeadline(process, deadline);
+    await waitForOutputWindow(process, deadline);
+    const collected = process.takeBuffer();
     const wallTimeMs = Math.max(0, performance.now() - wallStart);
 
     const originalTokenCount = approxTokensFromByteCount(collected.totalBytes());
@@ -923,6 +1041,15 @@ export class UnifiedExecProcessManager {
 
     // Reads and writes against one session must not overlap: they share a draining buffer.
     const release = await locked.interactionLock.lock();
+    // Disconnect cancels collection for both kinds of interaction. It does not
+    // interrupt the child, retract input, or authorize sending that input twice.
+    const poll = request.input === '';
+    const wake = () => locked.outputNotify.notifyWaiters();
+    request.signal?.addEventListener('abort', wake, { once: true });
+    const check = () => {
+      if (request.signal?.aborted) throw new Error('Terminal request disconnected before delivery.');
+      request.revalidate?.();
+    };
     try {
       const current = this.processes.get(request.processId);
       if (!current || current.process !== locked) throw UnifiedExecError.unknownProcessId(request.processId);
@@ -930,7 +1057,8 @@ export class UnifiedExecProcessManager {
       const { process, tty } = { process: current.process, tty: current.tty };
 
       let statusAfterWrite: ProcessStatus | null = null;
-      if (request.input !== '') {
+      check();
+      if (!poll) {
         if (!tty) {
           if (request.input === INTERRUPT) {
             await process.interrupt();
@@ -973,7 +1101,16 @@ export class UnifiedExecProcessManager {
       // returning it immediately saves the caller another multi-second connector round trip;
       // bytes that arrive later remain in the draining buffer for the next poll. Non-empty
       // writes keep Codex's collection-window behavior so one interactive response is gathered.
-      const collected = await collectOutputUntilDeadline(process, start + yieldTimeMs, request.input === '');
+      await waitForOutputWindow(process, start + yieldTimeMs, poll, request.signal);
+      // The process owns one capped buffer until we can actually deliver it.
+      // No await between the last authority/connection check and the drain.
+      try {
+        check();
+      } catch (error) {
+        if (poll) throw error;
+        throw new Error('TERMINAL_RESPONSE_INTERRUPTED: input may already have been sent. Do not resend it; poll when authorized.');
+      }
+      const collected = process.takeBuffer();
       const wallTimeMs = Math.max(0, performance.now() - wallStart);
 
       const originalTokenCount = approxTokensFromByteCount(collected.totalBytes());
@@ -1012,6 +1149,7 @@ export class UnifiedExecProcessManager {
         outputOmittedBytes
       };
     } finally {
+      request.signal?.removeEventListener('abort', wake);
       release();
     }
   }
@@ -1054,9 +1192,10 @@ export class UnifiedExecProcessManager {
     // does for one id: skip the sessions that are already gone rather than spending a taskkill
     // on each. Awaiting them one after another also made a quit cost the *sum* of every
     // termination, and let a single rejection abandon every session queued behind it.
-    await Promise.allSettled(
-      entries.filter((entry) => !entry.process.hasExited()).map((entry) => entry.process.terminate())
-    );
+    await Promise.allSettled([
+      ...this.pendingLaunches,
+      ...entries.filter((entry) => !entry.process.hasExited()).map((entry) => entry.process.terminate())
+    ]);
   }
 
   private releaseProcessIfCurrent(processId: number, expected: UnifiedExecProcess): void {
@@ -1130,66 +1269,33 @@ type ProcessStatus =
  * waiting the full deadline and gives the output stream at most 50 ms more to close, so a
  * command that finished in 20 ms does not spend the whole 10 s yield window proving it.
  */
-async function collectOutputUntilDeadline(
+async function waitForOutputWindow(
   process: UnifiedExecProcess,
   deadline: number,
-  returnOnFirstOutput = false
-): Promise<HeadTailBuffer> {
-  const collected = new HeadTailBuffer();
-  let exitSignalReceived = process.cancelled;
+  returnOnFirstOutput = false,
+  signal?: AbortSignal
+): Promise<void> {
   let postExitDeadline: number | null = null;
 
-  for (;;) {
-    // Drained and re-armed in one synchronous step, so a chunk arriving between the two
-    // cannot be missed by the wait that follows.
-    const drained = process.takeBuffer();
-    const hasDrainedOutput = drained.retainedBytes() > 0 || drained.omittedBytes() > 0;
-    const waitForOutput = hasDrainedOutput ? null : process.outputNotify.notified();
-
-    if (!hasDrainedOutput) {
-      exitSignalReceived ||= process.cancelled;
-      if (exitSignalReceived && process.outputClosed) {
-        waitForOutput?.dispose();
-        break;
-      }
-      const now = Date.now();
-      const remaining = Math.max(0, deadline - now);
-      if (remaining === 0) {
-        waitForOutput?.dispose();
-        break;
-      }
-
-      if (exitSignalReceived) {
-        postExitDeadline ??= now + Math.min(remaining, POST_EXIT_CLOSE_WAIT_CAP_MS);
-        const closeWaitRemaining = Math.max(0, postExitDeadline - now);
-        if (closeWaitRemaining === 0) {
-          waitForOutput?.dispose();
-          break;
-        }
-        const closed = process.outputClosedNotify.notified();
-        const timedOut = await raceWithTimeout([waitForOutput, closed], closeWaitRemaining);
-        waitForOutput?.dispose();
-        closed.dispose();
-        if (timedOut) break;
-        continue;
-      }
-
-      const exitNotified = process.cancelNotify.notified();
-      const timedOut = await raceWithTimeout([waitForOutput, exitNotified], remaining);
-      waitForOutput?.dispose();
-      exitNotified.dispose();
-      if (timedOut) break;
-      exitSignalReceived ||= process.cancelled;
-      continue;
+  while (!signal?.aborted) {
+    if (returnOnFirstOutput && process.hasOutput()) return;
+    const now = Date.now();
+    if (process.cancelled) {
+      if (process.outputClosed) return;
+      postExitDeadline ??= Math.min(deadline, now + POST_EXIT_CLOSE_WAIT_CAP_MS);
     }
-
-    collected.pushBuffer(drained);
-    if (returnOnFirstOutput) break;
-    exitSignalReceived ||= process.cancelled;
-    if (Date.now() >= deadline) break;
+    const remaining = (postExitDeadline ?? deadline) - now;
+    if (remaining <= 0) return;
+    // Inspect and subscribe synchronously: no missed output/exit between the two.
+    const state = (process.cancelled ? process.outputClosedNotify : process.cancelNotify).notified();
+    const output = returnOnFirstOutput || signal ? process.outputNotify.notified() : null;
+    try {
+      if (await raceWithTimeout([output, state], remaining)) return;
+    } finally {
+      output?.dispose();
+      state.dispose();
+    }
   }
-
-  return collected;
 }
 
 /** Resolves true when the timeout won the race. */

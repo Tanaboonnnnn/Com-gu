@@ -9,6 +9,11 @@ name: Publish release
 on:
   workflow_dispatch:
     inputs:
+      github_release_417:
+        description: Build, verify and publish only GitHub release v4.1.7 from feature/gemini-unified-mcp
+        required: false
+        default: false
+        type: boolean
       npm_only:
         description: Publish only comgu-cli to npm for an already-created GitHub Release
         required: false
@@ -21,6 +26,10 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v4.1.4' # Manual Windows x64 hotfix uses scoped release-only promotion.
+      - '!v4.1.5' # Keep stock publish disabled; use separately authorized promotion.
+      - '!v4.1.6' # Preserve single-build qualification and separate verified-asset promotion.
+      - '!v4.1.7' # This version uses the explicitly requested fixed-ref GitHub release dispatch.
 
 permissions:
   contents: read
@@ -32,22 +41,30 @@ concurrency:
 jobs:
   preflight:
     name: Preflight
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && github.ref != 'refs/tags/v4.1.5' && github.ref != 'refs/tags/v4.1.6' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ github.ref == 'refs/heads/feature/gemini-unified-mcp' && 'v4.1.7' || github.ref_name }}
+      BRANCH_RELEASE: ${{ (github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.github_release_417 && !inputs.npm_only) && '1' || '0' }}
 
     steps:
       # Fail cheap before allocating the five native packaging runners. The final publish step
       # repeats the release-exists check to close the race while the candidate is building.
-      - name: Refuse to publish from anything but a tag
+      - name: Require a tag or the explicitly enabled v4.1.7 source ref
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+          if [ "$GITHUB_REF_TYPE" != "tag" ] && [ "$BRANCH_RELEASE" != '1' ]; then
             echo "publish.yml must be dispatched at a tag; got $GITHUB_REF_TYPE $TAG" >&2
             exit 1
+          fi
+          [[ "$TAG" != 'v4.1.7' || "$BRANCH_RELEASE" == '1' ]] || { echo 'Use the reviewed v4.1.7 source ref'; exit 1; }
+          if [ "$BRANCH_RELEASE" = '1' ]; then
+            test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+            test "$GITHUB_REF" = 'refs/heads/feature/gemini-unified-mcp'
+            test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = 'v4.1.6'
           fi
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -70,10 +87,9 @@ jobs:
           const fs = require('node:fs');
           const pkg = require('./package.json');
           const lock = require('./package-lock.json');
-          const manifest = require('./extension/manifest.json');
           const versionSource = fs.readFileSync('src/main/version.ts', 'utf8');
           const appVersion = versionSource.match(/APP_VERSION = '([^']+)'/)?.[1];
-          const versions = [pkg.version, lock.version, lock.packages?.['']?.version, manifest.version, appVersion];
+          const versions = [pkg.version, lock.version, lock.packages?.['']?.version, appVersion];
           if (versions.some((version) => version !== pkg.version)) {
             throw new Error(`Release versions disagree: ${versions.join(', ')}`);
           }
@@ -93,7 +109,6 @@ jobs:
           }
           for (const artifact of [
             'ComGu-Setup-x64.exe',
-            'ComGu-Setup-arm64.exe',
             'ComGu-macOS-arm64.dmg',
             'ComGu-macOS-arm64.zip',
             'ComGu-Linux-x64.AppImage',
@@ -101,10 +116,8 @@ jobs:
             'ComGu-Linux-arm64.AppImage',
             'ComGu-Linux-arm64.deb',
             'ComGu-CLI-windows-x64.zip',
-            'ComGu-CLI-windows-arm64.zip',
             'ComGu-CLI-linux-x64.tar.gz',
             'ComGu-CLI-linux-arm64.tar.gz',
-            'ComGu-Extension.zip',
             'install.sh',
             'install.ps1',
             'SHA256SUMS.txt'
@@ -131,28 +144,29 @@ jobs:
   candidate:
     name: Build candidate
     needs: preflight
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && github.ref != 'refs/tags/v4.1.5' && github.ref != 'refs/tags/v4.1.6' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     uses: ./.github/workflows/release.yml
 
   publish:
     name: Publish
     needs: candidate
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
+    if: ${{ github.ref != 'refs/tags/v4.1.4' && github.ref != 'refs/tags/v4.1.5' && github.ref != 'refs/tags/v4.1.6' && !(github.event_name == 'workflow_dispatch' && inputs.npm_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ github.ref == 'refs/heads/feature/gemini-unified-mcp' && 'v4.1.7' || github.ref_name }}
+      BRANCH_RELEASE: ${{ (github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.github_release_417 && !inputs.npm_only) && '1' || '0' }}
 
     steps:
-      # A branch has no version guarantee — release.yml only checks the tag against
-      # package.json when the ref is a tag — so a branch must never reach `gh release create`.
-      - name: Refuse to publish from anything but a tag
+      # A single explicitly approved feature ref is permitted only for v4.1.7.
+      # Preflight binds its version; publish binds the qualified commit SHA.
+      - name: Require a tag or the explicitly enabled v4.1.7 source ref
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+          if [ "$GITHUB_REF_TYPE" != "tag" ] && [ "$BRANCH_RELEASE" != '1' ]; then
             echo "publish.yml must be dispatched at a tag; got $GITHUB_REF_TYPE $TAG" >&2
             exit 1
           fi
@@ -192,9 +206,25 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/check-release-absent.mjs
-          gh release create "$TAG" \
+          [[ "$TAG" != 'v4.1.7' || "$BRANCH_RELEASE" == '1' ]] || { echo 'Use the reviewed v4.1.7 source ref'; exit 1; }
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$BRANCH_RELEASE" = '1' ]; then
+            test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+            test "$GITHUB_REF" = 'refs/heads/feature/gemini-unified-mcp'
+            test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = 'v4.1.6'
+            # An existing tag must never silently point at another tree. Create the
+            # exact ref after native qualification; a retry can reuse only this SHA.
+            ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+            if ! tag_sha="$(gh api "$ref" --jq .object.sha 2>tag-lookup.log)"; then
+              grep -q 'HTTP 404' tag-lookup.log || { cat tag-lookup.log >&2; exit 1; }
+              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" --jq .object.sha
+              tag_sha="$(gh api "$ref" --jq .object.sha)"
+            fi
+            test "$tag_sha" = "$GITHUB_SHA"
+          fi
+          gh release create "$TAG" --verify-tag \
             publish/ComGu-Setup-x64.exe \
-            publish/ComGu-Setup-arm64.exe \
             publish/ComGu-macOS-arm64.dmg \
             publish/ComGu-macOS-arm64.zip \
             publish/ComGu-Linux-x64.AppImage \
@@ -202,10 +232,8 @@ jobs:
             publish/ComGu-Linux-arm64.AppImage \
             publish/ComGu-Linux-arm64.deb \
             publish/ComGu-CLI-windows-x64.zip \
-            publish/ComGu-CLI-windows-arm64.zip \
             publish/ComGu-CLI-linux-x64.tar.gz \
             publish/ComGu-CLI-linux-arm64.tar.gz \
-            publish/ComGu-Extension.zip \
             publish/install.sh \
             publish/install.ps1 \
             publish/SHA256SUMS.txt \
@@ -214,10 +242,12 @@ jobs:
           gh release view "$TAG" --json url --jq .url
 
 
+  # npm is a separately authorized, manual operation. Publishing a GitHub
+  # release or pushing a version tag must never imply npm publication.
   npm-publish:
     name: Publish npm package
     needs: publish
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.npm_only) || needs.publish.result == 'success') }}
+    if: ${{ always() && github.ref_name != 'v4.1.4' && inputs.version != '4.1.4' && github.ref_name != 'v4.1.5' && inputs.version != '4.1.5' && github.ref_name != 'v4.1.6' && inputs.version != '4.1.6' && github.ref_name != 'v4.1.7' && inputs.version != '4.1.7' && !inputs.github_release_417 && github.event_name == 'workflow_dispatch' && inputs.npm_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

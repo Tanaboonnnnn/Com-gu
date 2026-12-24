@@ -1,0 +1,7 @@
+ascii_no_final_newline	nested/plain.txt	/fixture/nested/plain.txt	616c7068610a62657461	/fixture/nested/plain.txt	10	11	1	2	2	3109616c7068610a320962657461
+crlf_and_trailing_cr	nested/windows.txt	/FIXTURE/nested/windows.txt	66697273740d0a7365636f6e640d	/fixture/nested/windows.txt	14	13	1	2	2	310966697273740a32097365636f6e64
+interior_and_final_blank_line	blanks.txt	/fixture/blanks.txt	6f6e650a0a656e640a0a	/fixture/blanks.txt	10	10	1	4	4	31096f6e650a32090a3309656e640a3409
+single_newline	one-empty-line.txt	/fixture/one-empty-line.txt	0a	/fixture/one-empty-line.txt	1	1	1	1	1	3109
+utf8_bom_thai	unicode.txt	/fixture/unicode.txt	efbbbfe0b8aae0b8a7e0b8b1e0b8aae0b894e0b8b520f09fa7aa0ae0b888e0b89a0a	/fixture/unicode.txt	34	31	1	2	2	3109e0b8aae0b8a7e0b8b1e0b8aae0b894e0b8b520f09fa7aa0a3209e0b888e0b89a
+empty	empty.txt	/fixture/empty.txt		/fixture/empty.txt	0	0	1	0	0	
+bom_only	bom-only.txt	/fixture/bom-only.txt	efbbbf	/fixture/bom-only.txt	3	0	1	0	0	

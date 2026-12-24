@@ -1,0 +1,14 @@
+{
+  "reference_commit": "11bcbf23d30b2332483e78bbcd29b3be6cebdbb6",
+  "reference_mxc_node": "0.8.0",
+  "reference_node_pty": "1.2.0-beta.15",
+  "upstream_mxc_rust": "1.3.0",
+  "upstream_mxc_git": "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
+  "source_registry": "https://index.crates.io/mx/c-/mxc-sdk",
+  "upstream_registry_sha256": "1b9508c18a318faae087d16f71a58136308078dd9ea6a381236958b72fd5fba4",
+  "archive_downloaded": false,
+  "upstream_registry_non_yanked": true,
+  "upstream_license": "MIT (source review only)",
+  "scope": "source and official metadata inventory only",
+  "runtime": "NOT_RUN"
+}

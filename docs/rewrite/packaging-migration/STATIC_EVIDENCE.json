@@ -1,0 +1,84 @@
+{
+  "binary_checksums_reverified": [
+    "ComGu-Linux-x64.deb",
+    "ComGu-Setup-x64.exe"
+  ],
+  "debian_amd64_desktop_file": {
+    "Exec": "/opt/ComGu/comgu %U",
+    "Name": "ComGu",
+    "StartupWMClass": "com.comgu.app",
+    "path": "usr/share/applications/com.comgu.app.desktop"
+  },
+  "debian_amd64_read_only_control": {
+    "Architecture": "amd64",
+    "Depends": "libgtk-3-0 | libgtk-3-0t64, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0 | libatspi2.0-0t64, libuuid1, libsecret-1-0",
+    "Installed-Size": "461752",
+    "Package": "comgu",
+    "Version": "4.1.7"
+  },
+  "macos_dmg_metadata": "PUBLISHED_MANIFEST_AND_EXPECTED_SOURCE_ONLY; DMG not cached or mounted",
+  "native_install_upgrade_rollback": "NOT_RUN",
+  "other_release_assets": "PUBLISHED_MANIFEST_ONLY (not rehashed here)",
+  "reference_commit": "11bcbf23d30b2332483e78bbcd29b3be6cebdbb6",
+  "release": "v4.1.7",
+  "windows_nsis_identity_source_not_installed_registry": {
+    "appId": "com.comgu.app",
+    "deleteAppDataOnUninstall": false,
+    "long_lived_guid": "9015b47f-b2d6-5ad6-97a3-d1b4a5e93850",
+    "perMachine": false
+  },
+  "official_manifest_asset_names": {
+    "ComGu-CLI-linux-arm64.tar.gz": {
+      "bytes": 51891178,
+      "sha256": "517d0eea9955bf936d2e4b15ac08ccd1b6066f7c4e44793123c94ee45e649f7a"
+    },
+    "ComGu-CLI-linux-x64.tar.gz": {
+      "bytes": 51832798,
+      "sha256": "3daa5f97f18dd7208887dcda558194ba3714a5f5acc4459d931a62ad3657bcf8"
+    },
+    "ComGu-CLI-windows-x64.zip": {
+      "bytes": 53425083,
+      "sha256": "a60a5ab979dd3c4d532199ed94733d2a088669f862565b1f82e02c9761adba2c"
+    },
+    "ComGu-Linux-arm64.AppImage": {
+      "bytes": 165610706,
+      "sha256": "30cf4dfcf1877b789294697a6c2197c96f352f634b9f1019df5040955313df21"
+    },
+    "ComGu-Linux-arm64.deb": {
+      "bytes": 132942896,
+      "sha256": "658f20f7175b2ea79f3f51e829306c178ca2ca96134e6f7732e978006e96b8c7"
+    },
+    "ComGu-Linux-x64.AppImage": {
+      "bytes": 172940752,
+      "sha256": "1bc10f30ffe9fc52620f22740b14492230166d97c9b081e30cc028cd7631b401"
+    },
+    "ComGu-Linux-x64.deb": {
+      "bytes": 146128528,
+      "sha256": "8d35dbf78456797ded7e69055566abcd9a6510b298231d4f1fedbae9d7aa2f6a"
+    },
+    "ComGu-Setup-x64.exe": {
+      "bytes": 158675697,
+      "sha256": "7e0f1bf95ea6b35314cc9c2cbebe9af7c5b9d88e23d37a029065545c26454188"
+    },
+    "ComGu-macOS-arm64.dmg": {
+      "bytes": 162294563,
+      "sha256": "0953d3b5819f311684c34f9f248d5c2af481049e5e3f2b73cb4c3fa16c961deb"
+    },
+    "ComGu-macOS-arm64.zip": {
+      "bytes": 166936132,
+      "sha256": "00a6fbbdea053b707b4c206205154727826b85ee41654514f83998036d37fb1f"
+    },
+    "SHA256SUMS.txt": {
+      "bytes": 1055,
+      "sha256": "8099219e148c46b5f21201d0758926fbf7e2bcbb513b121913d20d436b0b34a3"
+    },
+    "install.ps1": {
+      "bytes": 6142,
+      "sha256": "4dca44848a964e68616a9ece41be67a3d27d1261ff7e6c83c28eef419a4916f1"
+    },
+    "install.sh": {
+      "bytes": 4285,
+      "sha256": "460302929288c68a8205512a6a31b06b6c6213ce7c2783a97ccb5f8dead72e12"
+    }
+  }
+}

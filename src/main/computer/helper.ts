@@ -63,6 +63,8 @@ public static class Clf {
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lp);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
@@ -118,8 +120,7 @@ public static class Clf {
     }
   }
 
-  public static void Click(int x, int y, string button, int times) {
-    Move(x, y);
+  static INPUT[] ClickEvents(string button, int times) {
     uint down, up;
     ButtonFlags(button, out down, out up);
     List<INPUT> batch = new List<INPUT>();
@@ -127,17 +128,63 @@ public static class Clf {
       batch.Add(Mouse(down, 0, 0, 0));
       batch.Add(Mouse(up, 0, 0, 0));
     }
-    Send(batch.ToArray());
+    return batch.ToArray();
   }
 
-  public static void Scroll(int x, int y, int dx, int dy) {
+  public static void Click(int x, int y, string button, int times) {
     Move(x, y);
+    Send(ClickEvents(button, times));
+  }
+
+  static INPUT[] ScrollEvents(int dx, int dy) {
     List<INPUT> batch = new List<INPUT>();
     // Positive scroll_y means "scroll down" for the caller; the wheel API is the
     // other way round, hence the negation.
     if (dy != 0) batch.Add(Mouse(MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)(-dy * 120))));
     if (dx != 0) batch.Add(Mouse(MOUSEEVENTF_HWHEEL, 0, 0, unchecked((uint)(dx * 120))));
-    if (batch.Count > 0) Send(batch.ToArray());
+    return batch.ToArray();
+  }
+
+  public static void Scroll(int x, int y, int dx, int dy) {
+    Move(x, y);
+    INPUT[] events = ScrollEvents(dx, dy);
+    if (events.Length > 0) Send(events);
+  }
+
+  // Guest mode never summons a window or clicks through one. Refuse if the window
+  // changed, if an overlay owns the target pixel, or if SendInput moved elsewhere.
+  public static void AssertStrictForeground(long id, string identity) {
+    IntPtr target = new IntPtr(id);
+    if (target == IntPtr.Zero || !IsWindow(target) || !IsWindowVisible(target) ||
+        IsIconic(target) || GetForegroundWindow() != target ||
+        String.IsNullOrEmpty(identity) || WindowIdentity(id) != identity || GetForegroundWindow() != target)
+      throw new Exception("WINDOW_SCOPE: the authorized window is no longer foreground.");
+  }
+
+  static void AssertStrictPoint(long id, string identity, POINT p, int left, int top, int width, int height) {
+    AssertStrictForeground(id, identity);
+    IntPtr target = new IntPtr(id);
+    RECT bounds;
+    if (!GetWindowRect(target, out bounds) || bounds.Left != left || bounds.Top != top ||
+        (long)bounds.Right - bounds.Left != width || (long)bounds.Bottom - bounds.Top != height)
+      throw new Exception("STALE_FRAME: the authorized window changed geometry.");
+    IntPtr hit = WindowFromPoint(p);
+    const uint GA_ROOT = 2;
+    if (hit == IntPtr.Zero || GetAncestor(hit, GA_ROOT) != target || GetForegroundWindow() != target)
+      throw new Exception("WINDOW_SCOPE: another window owns the requested pixel.");
+  }
+
+  public static void PointStrict(long id, string identity, int left, int top, int width, int height,
+      int x, int y, int clicks, int scrollX, int scrollY) {
+    INPUT[] events = clicks > 0 ? ClickEvents("left", clicks) : ScrollEvents(scrollX, scrollY);
+    POINT intended = new POINT { X = x, Y = y };
+    AssertStrictPoint(id, identity, intended, left, top, width, height);
+    Move(x, y);
+    POINT actual;
+    if (!GetCursorPos(out actual) || Math.Abs((long)actual.X - x) > 1 || Math.Abs((long)actual.Y - y) > 1)
+      throw new Exception("WINDOW_SCOPE: pointer did not reach the authorized pixel.");
+    AssertStrictPoint(id, identity, actual, left, top, width, height);
+    if (events.Length > 0) Send(events);
   }
 
   public static void Drag(int[] xs, int[] ys, string button) {
@@ -211,6 +258,22 @@ public static class Clf {
     RECT r;
     if (!GetWindowRect(new IntPtr(handle), out r)) throw new Exception("No window with that id is open.");
     return r.Left + "," + r.Top + "," + (r.Right - r.Left) + "," + (r.Bottom - r.Top);
+  }
+
+  public static string WindowIdentity(long handle) {
+    IntPtr h = new IntPtr(handle);
+    uint pid, currentPid;
+    uint thread = GetWindowThreadProcessId(h, out pid);
+    if (thread == 0 || pid == 0) return "";
+    try {
+      using (System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById((int)pid)) {
+        long started = process.StartTime.ToUniversalTime().Ticks;
+        if (GetWindowThreadProcessId(h, out currentPid) != thread || currentPid != pid) return "";
+        return pid.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+          started.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+          thread.ToString(System.Globalization.CultureInfo.InvariantCulture);
+      }
+    } catch { return ""; }
   }
 
   public static string Window(long handle) {
@@ -385,8 +448,14 @@ function Convert-WindowRow([string]$line) {
   }
 }
 
-function Get-WindowRow([int64]$id) {
-  return Convert-WindowRow ([Clf]::Window($id))
+function Get-WindowRow([int64]$id, [bool]$withIdentity = $false) {
+  if (-not $withIdentity) { return Convert-WindowRow ([Clf]::Window($id)) }
+  $identity = [Clf]::WindowIdentity($id)
+  $row = Convert-WindowRow ([Clf]::Window($id))
+  if ($null -ne $row -and $identity -and [Clf]::WindowIdentity($id) -ceq $identity) {
+    $row.identity = $identity
+  }
+  return $row
 }
 
 function Get-ScreenRect {
@@ -481,8 +550,12 @@ function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
 
 function Act-UiElement($request) {
   $id = [int64]$request.id
+  $strict = [int64]$request.strictWindowId
+  $identity = [string]$request.strictWindowIdentity
+  if ($strict -gt 0 -and $id -ne $strict) { throw "WINDOW_SCOPE: semantic ref belongs to another window" }
   $element = Resolve-UiElement $id ([int]$request.snapshotId) ([string]$request.runtimeKey)
   if (-not $element.Current.IsEnabled) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled" }
+  if ($strict -gt 0 -and $element.Current.IsOffscreen) { throw "UI_ELEMENT_OFFSCREEN: the referenced element is no longer visible" }
   $action = [string]$request.action
   if ($action -eq 'set_value') {
     $pattern = $null
@@ -491,14 +564,17 @@ function Act-UiElement($request) {
     }
     $value = [System.Windows.Automation.ValuePattern]$pattern
     if ($value.Current.IsReadOnly) { throw "UI_VALUE_READONLY: the referenced element is read-only" }
+    if ($strict -gt 0) { [Clf]::AssertStrictForeground($strict, $identity) }
     $value.SetValue([string]$request.value)
     $route = 'uia'
   } elseif ($action -eq 'click') {
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+      if ($strict -gt 0) { [Clf]::AssertStrictForeground($strict, $identity) }
       ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
       $route = 'uia'
     } else {
+      if ($strict -gt 0) { throw "UI_INVOKE_UNSUPPORTED: restricted semantic clicks require InvokePattern; use a fresh screenshot and a coordinate click" }
       # A semantic control without InvokePattern has to fall back to physical input. Make
       # that last resort explicit and safe: the referenced window, not an overlay at the
       # same desktop coordinates, must be foreground before the pointer goes down.
@@ -646,8 +722,13 @@ function Capture-Target($request, [Nullable[int64]]$forcedWindow) {
   }
 }
 
-function Assert-CoordinateFrame($frame) {
+function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$strictWindowIdentity = '') {
   $region = $frame.region
+  if ($strictWindowId -gt 0 -and ([int64]$frame.window -ne $strictWindowId -or
+      $frame.captureMode -ne 'window' -or -not $frame.windowGeometry -or
+      -not $strictWindowIdentity -or $frame.windowIdentity -cne $strictWindowIdentity)) {
+    throw "WINDOW_SCOPE: restricted input frame does not belong to the authorized window"
+  }
   if ($frame.window) {
     $id = [int64]$frame.window
     $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $region }
@@ -660,6 +741,10 @@ function Assert-CoordinateFrame($frame) {
     }
     # A background snapshot is safe to observe, but physical coordinates must land on that
     # exact window rather than on an overlay. Focus only here, on the mutating path.
+    if ($strictWindowId -gt 0) {
+      [Clf]::AssertStrictForeground($strictWindowId, $strictWindowIdentity)
+      return
+    }
     Assert-Focused $id
     $after = Get-WindowRow $id
     if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
@@ -700,7 +785,7 @@ function Handle-Request($request) {
     'active' {
       $screen = Get-ScreenRect
       $foreground = [Clf]::ForegroundId()
-      $result.window = Get-WindowRow $foreground
+      $result.window = Get-WindowRow $foreground ([bool]$request.withIdentity)
       $result.screen = $screen.virtual
     }
     'find_ui' {
@@ -723,7 +808,7 @@ function Handle-Request($request) {
     }
     'snapshot' {
       $id = if ($request.id) { [int64]$request.id } else { [Clf]::ForegroundId() }
-      $window = Get-WindowRow $id
+      $window = Get-WindowRow $id ([bool]$request.withIdentity)
       if ($null -eq $window) { throw "WINDOW_NOT_FOUND: no matching visible window is available" }
       $result.window = $window
       if ($request.includeScreenshot) {
@@ -751,8 +836,17 @@ function Handle-Request($request) {
       $result.foreground = [Clf]::ForegroundId()
     }
     'act' {
+      $strict = [int64]$request.strictWindowId
+      $identity = [string]$request.strictWindowIdentity
+      if ($null -ne $request.strictWindowId -or $null -ne $request.strictWindowIdentity) {
+        if ($strict -le 0 -or -not $identity -or $null -eq $request.frame -or $request.actions.Count -ne 1 -or
+            $request.actions[0].type -notin @('click','double_click','scroll','click_ui','set_value_ui')) {
+          throw "WINDOW_SCOPE: unsupported restricted Desktop request"
+        }
+        Assert-CoordinateFrame $request.frame $strict $identity
+      }
       $pointing = @($request.actions | Where-Object { $_.type -in @('move','click','double_click','scroll','drag') })
-      if ($pointing.Count -gt 0 -and $request.frame) { Assert-CoordinateFrame $request.frame }
+      if ($strict -eq 0 -and $pointing.Count -gt 0 -and $request.frame) { Assert-CoordinateFrame $request.frame }
       $routes = @()
       $completed = 0
       for ($index = 0; $index -lt $request.actions.Count; $index++) {
@@ -760,17 +854,26 @@ function Handle-Request($request) {
         try {
           switch ($a.type) {
             'click_ui' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click' }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click'; strictWindowId = $strict; strictWindowIdentity = $identity }
               $routes += $ui.route
             }
             'set_value_ui' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'set_value'; value = $a.value }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'set_value'; value = $a.value; strictWindowId = $strict; strictWindowIdentity = $identity }
               $routes += $ui.route
             }
             'move'         { [Clf]::Move([int]$a.x, [int]$a.y); $routes += 'sendinput' }
-            'click'        { [Clf]::Click([int]$a.x, [int]$a.y, $a.button, 1); $routes += 'sendinput' }
-            'double_click' { [Clf]::Click([int]$a.x, [int]$a.y, $a.button, 2); $routes += 'sendinput' }
-            'scroll'       { [Clf]::Scroll([int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y); $routes += 'sendinput' }
+            { $_ -in @('click','double_click','scroll') } {
+              $clicks = if ($a.type -eq 'double_click') { 2 } elseif ($a.type -eq 'click') { 1 } else { 0 }
+              if ($strict -gt 0) {
+                $g = $request.frame.windowGeometry
+                [Clf]::PointStrict($strict, $identity, [int]$g.x, [int]$g.y, [int]$g.width, [int]$g.height, [int]$a.x, [int]$a.y, $clicks, [int]$a.scroll_x, [int]$a.scroll_y)
+              } elseif ($clicks -gt 0) {
+                [Clf]::Click([int]$a.x, [int]$a.y, $a.button, $clicks)
+              } else {
+                [Clf]::Scroll([int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y)
+              }
+              $routes += 'sendinput'
+            }
             'drag'         { [Clf]::Drag([int[]]$a.xs, [int[]]$a.ys, $a.button); $routes += 'sendinput' }
             'type'         { [Clf]::Type([string]$a.text); $routes += 'sendinput' }
             'keypress'     { [Clf]::Press([uint16[]]@($a.keys | ForEach-Object { Vk $_ })); $routes += 'sendinput' }

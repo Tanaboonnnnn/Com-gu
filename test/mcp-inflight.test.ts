@@ -12,6 +12,8 @@ import {
   settlingToolCalls
 } from '../src/main/mcp/call-context.js';
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
+import { installOptionalMcpBaseRuntime, resetOptionalMcpRuntime } from '../src/main/mcp/optional-runtime.js';
+import * as recorder from '../src/main/session/recorder.js';
 import { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } from '../src/main/session/store.js';
 
 /** What the counter said while the call was being recorded, i.e. after its handler returned. */
@@ -51,6 +53,7 @@ afterEach(async () => {
   if (endpoint) await endpoint.stop().catch(() => undefined);
   endpoint = null;
   duringRecord = null;
+  resetOptionalMcpRuntime();
   resetSessionStoreForTests();
   unsetSessionRootForTests();
   resetDurableForTests();
@@ -59,7 +62,7 @@ afterEach(async () => {
   dir = '';
 });
 
-async function serve(): Promise<McpEndpoint> {
+async function serve(installRecorder: boolean): Promise<McpEndpoint> {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-inflight-'));
   initConfigPath(dir);
   initSessionStore(dir);
@@ -67,7 +70,12 @@ async function serve(): Promise<McpEndpoint> {
   const cfg = defaultConfig();
   const rootPath = await validateNewRoot(dir, []);
   const roots = [{ name: 'probe', path: rootPath }];
-  await saveConfig({ ...cfg, roots, readOnly: false });
+  await saveConfig({ ...cfg, roots, readOnly: false, sessions: { ...cfg.sessions, record: true } });
+  // Only these in-process compatibility cases install a recorder. An old persisted setting
+  // alone must no longer load a recorder as part of normal server startup.
+  if (installRecorder) {
+    installOptionalMcpBaseRuntime({ recorder, sessionStore: null, continuation: null, registerSessionTool: null });
+  }
   setManualWorkspaceScope(roots, { primaryRoot: 'probe', sharedRoots: [] });
   await fs.writeFile(path.join(dir, 'note.txt'), 'hello\n', 'utf8');
   return startMcpServer(() => ({
@@ -91,12 +99,21 @@ const readNote = (url: string): Promise<Response> =>
     })
   });
 
+it('does not stall ordinary Core responses to record calls even with old recording settings', async () => {
+  endpoint = await serve(false);
+  const response = await readNote(endpoint.url);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain('hello');
+  expect(duringRecord).toBeNull();
+  expect(inFlightToolCalls(null)).toBe(0);
+});
+
 it('counts a call as running until its whole request is done, not just its handler', async () => {
   // The compaction barrier waits for this to reach zero before it writes a handoff. The
   // handler returning is not the end of the request: identity is still being resolved, the
   // outcome is still being recorded, and the result has not reached ChatGPT. A counter that
   // closed with the handler let a handoff be written into exactly that gap.
-  endpoint = await serve();
+  endpoint = await serve(true);
   const response = await readNote(endpoint.url);
   expect(response.status).toBe(200);
   expect(await response.text()).toContain('hello');
@@ -118,7 +135,7 @@ it('keeps an unattributed call counted while its record is still landing', async
   // Until it lands, the call could still turn out to belong to the chat that is asking, so
   // it stays charged to every chat rather than reading as zero for all of them.
   releaseRecord = () => {};
-  endpoint = await serve();
+  endpoint = await serve(true);
   const response = await readNote(endpoint.url);
   expect(response.status).toBe(200);
 

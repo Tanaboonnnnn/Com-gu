@@ -14,6 +14,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AssetRef, FileChange, ToolOutcome } from '../../shared/session.js';
+import type { DeviceActionRecorder } from '../device-activity.js';
 
 export interface CallEvidence {
   changes: FileChange[];
@@ -62,6 +63,8 @@ export interface CallCaller {
 export interface CallContext {
   /** Wall-clock start of this MCP request, shared by identity-sensitive handlers. */
   startedAt: number;
+  /** The dispatch layer grants at most one page-evidence wait, and none without a browser. */
+  canAwaitBrowser?: boolean;
   /** Stable per-conversation key when the transport offers one, else null. */
   transportKey: string | null;
   /** Resolved agent id in multi-agent mode, else null. */
@@ -74,6 +77,10 @@ export interface CallContext {
    */
   outcome: ToolOutcome | null;
   evidence: CallEvidence;
+  /** Scoped OAuth calls must not log caller-provided paths, content, or error fragments. */
+  workspaceOnly?: true;
+  /** Renderer-only observation; never supplies execution authority or stores request payloads. */
+  deviceActivity?: DeviceActionRecorder;
   /**
    * An agent whose chat this call would identify, if the recorder can place the call.
    *

@@ -12,7 +12,7 @@
  */
 
 import { McpServer } from '@modelcontextprotocol/server';
-import { createRegistrar, type ToolContext } from './kernel.js';
+import { createRegistrar, GEMINI_CORE_TOOLS, type ToolContext } from './kernel.js';
 import { registerCoreTools } from './tools-core.js';
 import { surfaceDefinition, type SurfaceId } from './surfaces.js';
 import { serverInstructions } from './instructions.js';
@@ -31,7 +31,9 @@ export function buildServer(
   const definition = surfaceDefinition(surface, machine);
   const server = new McpServer(
     { name: definition.serverName, version: APP_VERSION },
-    { capabilities: { tools: {} }, instructions: serverInstructions(ctx, surface, process.platform, machine) + (desktopOnCore
+    { capabilities: { tools: {} }, instructions: ctx.workspaceGrant ?
+      'Use only the listed tools in this approved workspace. Read before an edit. Re-read on conflict.' :
+      serverInstructions(ctx, surface, process.platform, machine) + (desktopOnCore
         ? '\nFor this private Linux connector, observe and computer are available only when advertised and granted. Use a fresh screenshot frame for coordinates. Windows-specific UI controls may be unavailable.'
         : '') }
   );
@@ -44,7 +46,7 @@ export function buildServer(
   // may register fewer tools than it declares — permissions decide that — but it may never
   // register one it does not declare. Logged rather than thrown, because refusing to serve
   // would turn a naming slip into a dead connector for the user.
-  const declared = new Set([...definition.tools, ...(desktopOnCore ? surfaceDefinition('desktop').tools : [])]);
+  const declared = new Set([...(ctx.workspaceGrant ? GEMINI_CORE_TOOLS : definition.tools), ...(desktopOnCore ? surfaceDefinition('desktop').tools : [])]);
   for (const name of registrar.registered()) {
     if (!declared.has(name)) {
       logWarn(`MCP surface ${surface} registered "${name}", which it does not declare — check surfaces.ts`);

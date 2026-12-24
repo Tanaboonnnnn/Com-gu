@@ -1,0 +1,150 @@
+{
+  "credentials": {
+    "independent": true,
+    "sameOrigin": true,
+    "bothShapes": true
+  },
+  "coreInitialize": {
+    "status": 200,
+    "name": "chat-on-steroids-core"
+  },
+  "coreMetadata": {
+    "status": 200,
+    "exactResource": true,
+    "oauthServersEmpty": true,
+    "scopesEmpty": true
+  },
+  "coreMissingCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "desktopInitialize": {
+    "status": 200,
+    "name": "chat-on-steroids-desktop"
+  },
+  "desktopMetadata": {
+    "status": 200,
+    "exactResource": true,
+    "oauthServersEmpty": true,
+    "scopesEmpty": true
+  },
+  "desktopMissingCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "coreWithDesktopCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "desktopWithCoreCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "coreMetadataWithDesktopCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "desktopMetadataWithCoreCredential": {
+    "status": 404,
+    "notFound": true,
+    "resultPresent": false
+  },
+  "coreDiscovery": {
+    "status": 200,
+    "names": [
+      "read",
+      "view_image",
+      "find"
+    ]
+  },
+  "desktopDiscovery": {
+    "status": 200,
+    "names": [
+      "observe"
+    ]
+  },
+  "coreRead": {
+    "status": 200,
+    "rpcError": null,
+    "toolError": false,
+    "toolDisabled": false,
+    "syntheticPayloadReturned": true
+  },
+  "desktopObserve": {
+    "status": 200,
+    "rpcError": null,
+    "toolError": false,
+    "toolDisabled": false,
+    "syntheticPayloadReturned": true
+  },
+  "desktopRead": {
+    "status": 200,
+    "rpcError": -32602,
+    "toolError": false,
+    "toolDisabled": false,
+    "syntheticPayloadReturned": false
+  },
+  "coreObserve": {
+    "status": 200,
+    "rpcError": -32602,
+    "toolError": false,
+    "toolDisabled": false,
+    "syntheticPayloadReturned": false
+  },
+  "cachedCoreDiscovery": {
+    "status": 200,
+    "names": [
+      "read",
+      "view_image",
+      "find"
+    ]
+  },
+  "cachedCoreRead": {
+    "status": 200,
+    "rpcError": null,
+    "toolError": true,
+    "toolDisabled": true,
+    "syntheticPayloadReturned": false
+  },
+  "desktopUnaffectedByCoreRevocation": {
+    "status": 200,
+    "rpcError": null,
+    "toolError": false,
+    "toolDisabled": false,
+    "syntheticPayloadReturned": true
+  },
+  "cachedDesktopDiscovery": {
+    "status": 200,
+    "names": [
+      "observe"
+    ]
+  },
+  "cachedDesktopObserve": {
+    "status": 200,
+    "rpcError": null,
+    "toolError": true,
+    "toolDisabled": true,
+    "syntheticPayloadReturned": false
+  },
+  "credentialsAfterRestart": {
+    "coreUnchanged": true,
+    "desktopUnchanged": true
+  },
+  "freshCoreDiscovery": {
+    "status": 200,
+    "names": []
+  },
+  "freshDesktopDiscovery": {
+    "status": 200,
+    "names": []
+  },
+  "driverCalls": {
+    "observe": 2,
+    "act": 0
+  }
+}

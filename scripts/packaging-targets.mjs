@@ -1,3 +1,5 @@
+import { win32 as windowsPath } from 'node:path';
+
 export const SUPPORTED_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux']);
 export const SUPPORTED_ARCHES = Object.freeze(['x64', 'arm64']);
 
@@ -76,9 +78,15 @@ export function nativePrebuildDir(platformValue, archValue) {
   return `${normalizePlatform(platformValue)}-${normalizeArch(archValue)}`;
 }
 
-/** Host archive tool name. Windows ships bsdtar as tar.exe; POSIX runners expose tar. */
-export function tarExecutableForPlatform(platformValue = process.platform) {
-  return normalizePlatform(platformValue) === 'win32' ? 'tar.exe' : 'tar';
+/** On Windows name the OS tool explicitly; Git Bash's PATH can contain GNU tar. */
+export function tarExecutableForPlatform(platformValue = process.platform, systemRoot = process.env.SystemRoot) {
+  if (normalizePlatform(platformValue) !== 'win32') return 'tar';
+  const root = typeof systemRoot === 'string' ? systemRoot.replaceAll('/', '\\').replace(/\\$/, '') : '';
+  if (!/^[a-z]:\\[^\\]/i.test(root) || /[:\x00-\x1f<>|"*?]/.test(root.slice(2)) ||
+      windowsPath.normalize(root) !== root || /[. ](?:\\|$)/.test(root)) {
+    throw new Error('Windows archive extraction requires a canonical local SystemRoot');
+  }
+  return windowsPath.join(root, 'System32', 'tar.exe');
 }
 
 export function unpackedDirectoryPattern(platformValue) {

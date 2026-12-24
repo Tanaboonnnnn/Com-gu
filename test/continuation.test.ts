@@ -121,6 +121,7 @@ beforeAll(async () => {
   initSessionStore(dir);
   await saveConfig({
     ...defaultConfig(),
+    sessions: { ...defaultConfig().sessions, record: true },
     roots: [{ name: 'workspace', path: dir }],
     multiAgent: { enabled: true, maxWorkers: 3 }
   });

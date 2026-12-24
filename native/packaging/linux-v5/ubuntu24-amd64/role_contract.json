@@ -1,0 +1,119 @@
+{
+  "format": "comgu-provisional-deb-role-metadata-v1",
+  "phase": "SOURCE_RECIPE_NO_PACKAGE_BUILD",
+  "referenceCommit": "b75a45d25da2886d6738a6595a43b5a646783332",
+  "package": {
+    "provisionalName": "comgu5",
+    "architecture": "amd64",
+    "legacyPackage": "comgu",
+    "coexistence": "fresh separate setup; no legacy ownership or data changes",
+    "controlVersion": "5.0.0",
+    "publicMaintainer": "REQUIRED_BUILD_INPUT",
+    "depends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
+  },
+  "archive": {
+    "directories": {
+      "mode": "0755",
+      "uid": 0,
+      "gid": 0
+    },
+    "files": [
+      {
+        "role": "desktop",
+        "path": "/usr/bin/comgu5-desktop",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "targetAdmission": "STATIC_QUALIFIED"
+      },
+      {
+        "role": "core",
+        "path": "/usr/lib/comgu5/comgu5-core",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "targetAdmission": "STATIC_QUALIFIED"
+      },
+      {
+        "role": "desktop-entry",
+        "path": "/usr/share/applications/com.comgu.v5.desktop",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "template": "comgu5.desktop.in"
+      },
+      {
+        "role": "legal-data",
+        "path": "/usr/share/doc/comgu5/copyright",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "copyright"
+      }
+    ],
+    "packageAuthoredMaintainerScripts": [],
+    "packageAuthoredTriggers": [],
+    "conffiles": [],
+    "hostLifecycleFiles": [],
+    "links": [],
+    "packageGrantedPrivileges": []
+  },
+  "desktopEntry": {
+    "templateOnly": true,
+    "type": "Application",
+    "absoluteExec": "/usr/bin/comgu5-desktop",
+    "absoluteTryExec": "/usr/bin/comgu5-desktop",
+    "arguments": [],
+    "handlers": [],
+    "dbusActivatable": false,
+    "terminal": false,
+    "mayStartCore": false
+  },
+  "roleEvidence": {
+    "state": "STATIC_QUALIFIED",
+    "immutableSourceAndSameJobRequired": true,
+    "genuineReviewedLinuxTargetsRequired": true,
+    "distinctAmd64ElfExtentAndSha256Required": true,
+    "diagnosticAndVersionOnlyCliForbidden": true,
+    "staticMetadataCannotGrantRuntimeAuthority": true
+  },
+  "qualifiedRoles": {
+    "state": "STATIC_QUALIFIED",
+    "ciRun": 51577551317,
+    "job": 159411234261,
+    "head": "0dcb3124defc07abbf0618076a5244b75dc2ae9f",
+    "desktop": {
+      "bytes": 4771960,
+      "sha256": "46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee",
+      "depends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
+    },
+    "core": {
+      "bytes": 7487480,
+      "sha256": "39c88b3a83d07f9cb9aaf1a3f6a2c813d6bbebe6c9845e6bb6a015697a23354e",
+      "depends": "libc6 (>= 2.39), libgcc-s1 (>= 4.2)"
+    },
+    "mergedDepends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)",
+    "note": "ELF hashes are historical evidence for that build; build_deb.py re-qualifies the actual ELFs and refuses Depends drift against control.in."
+  },
+  "dependencyEvidence": {
+    "buildInput": {
+      "state": "NOT_QUALIFIED",
+      "authority": "existing signed Noble dependency inputs and frozen Rust/Cargo source under existing bounds"
+    },
+    "targetRuntime": {
+      "state": "STATIC_DERIVED",
+      "authority": "real role ELFs, authenticated Noble symbol and shlibs metadata, and independently justified runtime-loaded libraries"
+    }
+  },
+  "effects": {
+    "packageBuild": "NOT_RUN",
+    "packageReadback": "NOT_RUN",
+    "install": "NOT_RUN",
+    "applicationRun": "NOT_RUN",
+    "artifactRetention": "NONE"
+  }
+}

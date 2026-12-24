@@ -1,0 +1,12 @@
+[package]
+name = "comgu-approved-read-text"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-approved-read = { path = "../../../crates/comgu-approved-read" }
+
+[lints.rust]
+unsafe_code = "forbid"

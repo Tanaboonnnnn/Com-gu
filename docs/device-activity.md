@@ -1,0 +1,10 @@
+# Device activity
+
+The existing Activity tab opens to **Device actions**. It shows managed connector operations in this ComGu window, with active actions above recent outcomes. The same receipt number follows a terminal across its launch and exit, even if a tool response yielded or the connector reconnects. Activity records are bounded and local to the running app; they are not a transcript, won't backfill an older chat and aren't stored on disk.
+
+The receipt says which local connector handled the request. It names a caller only when the runtime independently proved that caller; otherwise it displays **Caller not identified**. The request preview uses only a short approved vocabulary for a recognizable command. It is not complete script text, proof of what PATH resolved to, or a list of subprocesses. Typed values, credentials, arguments, files, output and terminal handles are never included in device receipts. Under this filter, Text and JSON copy only these receipts; the existing All and Problems views still offer diagnostics.
+
+- A real process observation, not HTTP 200 / MCP tool return, confirms launch. Windows interactive terminals may report **launch unconfirmed** until their PID is available. Sandboxed Windows runs observe the launcher, not the inner app.
+- An exit code or signal belongs to the observed process only, not its descendants. A missing native observation is shown as unverified. A local permission or input check can prevent launch.
+- A successful scoped patch can report an observed count of files changed; shell exit, terminal input, and desktop input are not evidence of a file change. There is no filesystem watch, shell output collection, command replay, or new execution authority in this view.
+- This is not an OS-wide security log. It covers supported tools dispatched in this desktop process, including the app's scoped Gemini tools, not activity from a separately started CLI service, other apps, commands typed elsewhere or rejected network requests that never reached tool dispatch. Gemini has no shell tool.

@@ -1,5 +1,6 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import { resolve } from 'node:path';
+import { leanRuntimeBoundary } from './scripts/lean-runtime-boundary.mjs';
 
 export default defineConfig({
   main: {
@@ -8,7 +9,7 @@ export default defineConfig({
     // MXC 0.8 is ESM-only (`exports.import` with no CommonJS export). The main build is CJS, so
     // externalizing MXC would emit `require('@microsoft/mxc-sdk')` and make the packaged app fail
     // before startup. Bundle this one dependency; keep the rest external as before.
-    plugins: [externalizeDepsPlugin({ exclude: ['@microsoft/mxc-sdk'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['@microsoft/mxc-sdk'] }), leanRuntimeBoundary()],
     build: {
       rollupOptions: {
         input: {
@@ -19,12 +20,13 @@ export default defineConfig({
     }
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin(), leanRuntimeBoundary()],
     build: {
       rollupOptions: { input: resolve(__dirname, 'src/preload/index.ts') }
     }
   },
   renderer: {
+    plugins: [leanRuntimeBoundary()],
     root: resolve(__dirname, 'src/renderer'),
     build: {
       rollupOptions: { input: resolve(__dirname, 'src/renderer/index.html') }

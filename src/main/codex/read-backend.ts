@@ -24,6 +24,7 @@
  */
 
 import nodePath from 'node:path';
+import { createHash } from 'node:crypto';
 
 import {
   MAX_WALK_DEPTH,
@@ -67,6 +68,8 @@ interface TextFormat {
 
 /** The `ReadResult` shape `read` has always rendered. */
 export interface ReadTextResult {
+  /** If requested, hash of the complete raw stream, never just the returned range. */
+  sha256?: string;
   text: string;
   /** True when the configured output byte budget stopped the read. */
   truncated: boolean;
@@ -239,7 +242,7 @@ export async function walkFiles(
  */
 export async function readTextFile(
   realPath: string,
-  opts: { startLine?: number; endLine?: number; maxBytes?: number } = {}
+  opts: { startLine?: number; endLine?: number; maxBytes?: number; hashForEdit?: boolean } = {}
 ): Promise<ReadTextResult> {
   const metadata = await getMetadata(realPath);
   if (!metadata.isFile) throw new FsOpError('Not a file');
@@ -265,6 +268,7 @@ export async function readTextFile(
   let sawAllLines = true;
   let decoder: TextDecoder | null = null;
   let bytesScanned = 0;
+  const hash = opts.hashForEdit && metadata.size <= MAX_READ_BYTES ? createHash('sha256') : null;
   /** Set once a line beyond the requested range exists. Output-budget truncation is tracked separately. */
   let passedRange = false;
 
@@ -284,6 +288,9 @@ export async function readTextFile(
       // Returning zero lines and telling the caller to resume at the same line is an infinite
       // retry loop. Make the remedy explicit when one logical line cannot fit the chosen budget.
       if (firstLine === 0) {
+        if (opts.hashForEdit) throw new FsOpError(
+          `Line ${lineNo} exceeds this read's ${maxBytes}-byte budget. The workspace limit is 48 KiB. Use shorter lines or a different range.`
+        );
         throw new FsOpError(
           `Line ${lineNo} is larger than max_bytes=${maxBytes}. Increase max_bytes (up to ${MAX_READ_BYTES}) or use exec_command to transform it.`
         );
@@ -301,6 +308,7 @@ export async function readTextFile(
 
   for await (const chunk of readFileStream(realPath)) {
     bytesScanned += chunk.length;
+    if (bytesScanned <= MAX_READ_BYTES) hash?.update(chunk);
     // The pre-open metadata is only a hint. A live log can grow after that stat, and without
     // this streamed high-water a 20-line range could keep reading gigabytes solely to compute
     // an advisory total. Once the actual read crosses the cheap-count budget, finish only the
@@ -348,6 +356,7 @@ export async function readTextFile(
   }
 
   return {
+    ...(hash && sawAllLines && bytesScanned === metadata.size ? { sha256: hash.digest('hex') } : {}),
     text: stripBom(out.join('\n')),
     truncated,
     // A line was withheld either because the caller's range ended or because the byte budget did.

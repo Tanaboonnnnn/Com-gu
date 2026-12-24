@@ -8,12 +8,13 @@
  * on a numeric id from another chat would otherwise reach that chat's shell.
  *
  * This is an authorization boundary. A proven owner can only be continued by that same proven
- * conversation. Legacy/single-chat calls that carry no request identity are kept in a separate
- * anonymous bucket so existing terminal semantics still work, but a later proven chat cannot
- * adopt such a session and an anonymous call cannot touch a proven-owned session.
+ * conversation. A connection without a proven chat must use a stable transport principal or
+ * a private, per-generation Desktop continuation scoped to its grant and workspace. Neither
+ * a numeric session id nor an HTTP correlation key confers authority.
  */
 
-import { requestCorrelation } from '../session/correlation.js';
+import { createHash } from 'node:crypto';
+import { liveProofConversation } from './live-proof.js';
 
 /** Owners, keyed by the process id `exec_command` handed back as `session_id`. */
 const owners = new Map<number, string | null>();
@@ -39,7 +40,17 @@ export function execCallerPrincipal(conversationId: string | null, transportKey:
  */
 export function provenConversation(requestId: string | null, conversationId: string | null): string | null {
   if (conversationId) return conversationId;
-  return requestCorrelation(requestId)?.conversationId ?? null;
+  // A caller can already have an exact proof even without a live recorder adapter.
+  return liveProofConversation(requestId);
+}
+
+/**
+ * A stateless Desktop connection can have no conversation or stable transport owner.
+ * Only the holder of this generation's opaque handle on the same authenticated route
+ * and enabled workspace set may continue. The registry stores a digest, not the handle.
+ */
+export function statelessExecPrincipal(grant: string, roots: string, handle: string): string {
+  return '\u0000terminal:' + createHash('sha256').update(JSON.stringify([grant, roots, handle])).digest('hex');
 }
 
 /** Records the conversation that opened a still-running exec session. */

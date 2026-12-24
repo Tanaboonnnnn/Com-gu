@@ -15,7 +15,7 @@
  */
 
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -29,7 +29,6 @@ import {
   appendEvent,
   createSession,
   initSessionStore,
-  upsertMessageEvent,
   writeOverflowText
 } from '../src/main/session/store.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
@@ -266,9 +265,7 @@ function allCaps(): Capabilities {
 beforeAll(async () => {
   base = await makeTempDir('clf-mcp-');
   initConfigPath(base);
-  // This suite calls real tools, and calling a tool records it. Recording is on by
-  // default now, so without a directory of its own the recorder wrote session folders
-  // into the process's working directory — which for a test run is the repository.
+  // Keep any synthetic legacy recordings under this fixture, never the repository.
   initSessionStore(base);
   approved = path.join(base, 'workspace');
   outside = path.join(base, 'private');
@@ -290,17 +287,23 @@ beforeAll(async () => {
     roots: [{ name: 'workspace', path: approved }] as Root[],
     caps: withCaps({}),
     readOnly: true,
-    // Stated rather than inherited from the saved config. These two are whole features
-    // with their own defaults — recording now starts on — and a capability-gating test
-    // that silently changes meaning when a product default moves is not testing gating.
-    // The tools they add are covered by their own suites.
+    // Explicit stale flags must not make the former browser tools discoverable.
     sessionTools: false,
     agentTools: false
   };
 });
 
+// These in-process fixtures simulate a still-loaded ownership adapter. Production
+// startup never needs to import the legacy recorder to serve Core requests.
+function installLegacyScopeFixture() {
+  optionalRuntime.installOptionalMcpBaseRuntime({
+    recorder: recorderRuntime, sessionStore: null, continuation: null, registerSessionTool: null
+  });
+}
+
 afterAll(async () => {
   if (endpoint) await endpoint.stop();
+  optionalRuntime.resetOptionalMcpRuntime();
   // Every live exec test uses UnifiedExecProcessManager. The old teardown still stopped the
   // retired connector-native process manager, which meant it looked like this suite protected
   // the fixture from leaked shells while production sessions were completely untouched.
@@ -310,6 +313,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   if (endpoint) await endpoint.stop();
+  optionalRuntime.resetOptionalMcpRuntime();
   resetWorkspaces();
   resetCorrelationRegistryForTests();
   resetChatWorkspaceScopesForTests();
@@ -327,25 +331,105 @@ beforeEach(async () => {
 // ------------------------------------------------------------------- tests
 
 describe('enabled folder authority', () => {
+  async function standaloneCore(name: string, args: Record<string, unknown>) {
+    const id = nextId++;
+    const reply = await rawPost(endpoint.urls.core, JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args }
+    }), { 'x-request-id': 'wfr_standalone_' + name + '_no_page_' + id + '/att1' });
+    return { status: reply.status, body: decode(reply) };
+  }
+
+  async function expectStandaloneCommandOutput(started: Awaited<ReturnType<typeof standaloneCore>>, expected: string) {
+    expect(failed(started), textOf(started)).toBe(false);
+    let report = started.body.result?.structuredContent;
+    let wireText = textOf(started);
+    const id = report?.session_id;
+    if (id !== undefined) {
+      // A one-shot command may still yield before its output is ready. Use the
+      // exact opaque continuation handle issued to this standalone request.
+      expect(Number.isInteger(id) && id > 0).toBe(true);
+      const handle = report?.terminal_handle;
+      expect(typeof handle === 'string' && handle.length === 36).toBe(true);
+      for (let poll = 0; poll < 3 && report?.session_id !== undefined; poll += 1) {
+        expect(report.session_id).toBe(id);
+        const next = await standaloneCore('write_stdin', { session_id: id, terminal_handle: handle });
+        expect(failed(next), textOf(next)).toBe(false);
+        report = next.body.result?.structuredContent;
+        wireText += '\n' + textOf(next);
+      }
+    }
+    expect(report?.session_id).toBeUndefined();
+    expect(report?.exit_code).toBe(0);
+    expect(wireText).toContain(expected);
+  }
+
   it('does not wait for optional page attribution before an explicit standalone read or one-shot command', async () => {
     ctx.caps = withCaps({ read: true, command: true });
     const wait = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin').mockResolvedValue(null);
     try {
-      const calls = [
-        { name: 'read', arguments: { paths: ['/workspace/notes.txt'] }, expected: 'note line 1' },
-        { name: 'exec_command', arguments: { cmd: 'echo standalone-command-ok', workdir: '/workspace', login: false }, expected: 'standalone-command-ok' }
-      ];
-      for (const { name, arguments: args, expected } of calls) {
-        const reply = await rawPost(endpoint.urls.core, JSON.stringify({
-          jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args }
-        }), { 'x-request-id': `wfr_standalone_${name}_no_page/att1` });
-        const result = { status: reply.status, body: decode(reply) };
-        expect(failed(result), textOf(result)).toBe(false);
-        expect(textOf(result)).toContain(expected);
-      }
+      const read = await standaloneCore('read', { paths: ['/workspace/notes.txt'] });
+      expect(failed(read), textOf(read)).toBe(false);
+      expect(textOf(read)).toContain('note line 1');
+      const exec = await standaloneCore('exec_command', {
+        cmd: 'echo standalone-command-ok', workdir: '/workspace', login: false
+      });
+      await expectStandaloneCommandOutput(exec, 'standalone-command-ok');
       expect(wait).not.toHaveBeenCalled();
     } finally {
       wait.mockRestore();
+    }
+  });
+
+  it('collects a deliberately yielded standalone command only with its issued terminal handle', async () => {
+    ctx.caps = withCaps({ read: true, command: true });
+    const stem = 'standalone-yield-' + randomBytes(6).toString('hex');
+    const releaseName = stem + '.release';
+    const releaseFile = path.join(approved, releaseName);
+    const output = 'standalone-yield-drained-ok';
+    // A local file latch forces the first receipt to yield, regardless of
+    // scheduler speed. The benign child also exits if the test fails to release it.
+    await fs.writeFile(path.join(approved, stem + '.cjs'), [
+      "const fs = require('node:fs');",
+      'const timer = setInterval(() => {',
+      '  if (!fs.existsSync(' + JSON.stringify(releaseName) + ')) return;',
+      '  clearInterval(timer);',
+      '  process.stdout.write(' + JSON.stringify(output + '\n') + ');',
+      '}, 10);',
+      'setTimeout(() => { clearInterval(timer); process.exitCode = 72; }, 15000).unref();'
+    ].join('\n'), { flag: 'wx' });
+    const wait = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin').mockResolvedValue(null);
+    let released = false;
+    try {
+      const start = await standaloneCore('exec_command', {
+        cmd: 'node ' + stem + '.cjs', workdir: '/workspace', login: false
+      });
+      expect(failed(start), textOf(start)).toBe(false);
+      const first = start.body.result?.structuredContent;
+      const id = first?.session_id;
+      expect(Number.isInteger(id) && id > 0).toBe(true);
+      expect(first?.exit_code).toBeUndefined();
+      expect(typeof first?.terminal_handle === 'string' && first.terminal_handle.length === 36).toBe(true);
+      expect(first?.status_handle).toBeUndefined();
+      expect(textOf(start)).toContain('Process running with session ID');
+      expect(textOf(start)).not.toContain(output);
+      expect(wait).not.toHaveBeenCalled();
+
+      await fs.writeFile(releaseFile, '', { flag: 'wx' });
+      released = true;
+      const unrelatedHandle = randomUUID();
+      expect(unrelatedHandle === first.terminal_handle).toBe(false);
+      for (const args of [{ session_id: id }, { session_id: id, terminal_handle: unrelatedHandle }]) {
+        const refused = await standaloneCore('write_stdin', args);
+        expect(failed(refused), textOf(refused)).toBe(true);
+        expect(textOf(refused)).toContain('is not proven to belong to this ChatGPT conversation.');
+        expect(textOf(refused)).not.toContain(output);
+        expect(refused.body.result?.structuredContent).toBeUndefined();
+      }
+      await expectStandaloneCommandOutput(start, output);
+      expect(wait).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+      if (!released) await fs.writeFile(releaseFile, '', { flag: 'wx' }).catch(() => {});
     }
   });
 
@@ -477,14 +561,14 @@ describe('active Run file authority', () => {
         deleteFile: true,
         command: false
       });
-      // Production startup loads the Agents RuntimeFeature before connecting MCP whenever
-      // multi-agent is enabled. This fixture imports the broker directly to construct worker
-      // state, so install the same optional MCP adapter explicitly instead of relying on the
-      // retired eager import from startMcpServer().
+      // Restarting listeners must preserve an already installed scope, even though the
+      // retired tools stay hidden. Do not reinstall the guard after either restart.
+      installLegacyScopeFixture();
       installOptionalAgentsRuntime(agentsRuntime);
       if (endpoint) await endpoint.stop();
       endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', desktopFixtureDriver);
 
+      expect(optionalRuntime.optionalAgentsRuntimeInstalled()).toBe(true);
       setChatWorkspaceScopeForTests(primeConversation, runRoots, { primaryRoot: 'a', sharedRoots: ['b'] });
       spawnWithWorkspaceScope(
         {
@@ -537,6 +621,8 @@ describe('active Run file authority', () => {
       ctx.caps = withCaps({ command: true, read: true, browse: true, metadata: true, create: true, edit: true });
       if (endpoint) await endpoint.stop();
       endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', desktopFixtureDriver);
+      expect(optionalRuntime.optionalAgentsRuntimeInstalled()).toBe(true);
+      expectOutside(await asWorker('read', { paths: ['/b/secret-b.txt'] }));
       const shellPatchTarget = path.join(rootB, 'blocked-shell.txt');
       const shellPatch = addPatch('/b/blocked-shell.txt', ['blocked']);
       const intercepted = await asWorker('exec_command', {
@@ -951,62 +1037,32 @@ describe('surface boundaries', () => {
     everything();
     const names = toolNames(await core('tools/list'));
     // find is absent because exec_command is present — they are mutually exclusive.
-    expect(names).toEqual(['agents', 'apply_patch', 'exec_command', 'read', 'session', 'view_image', 'write_stdin']);
+    expect(names).toEqual(['apply_patch', 'exec_command', 'read', 'view_image', 'write_stdin']);
     for (const name of surfaceDefinition('desktop').tools) expect(names, name).not.toContain(name);
   });
 
-  /**
-   * The multi-agent field that no longer exists, everywhere it used to appear.
-   *
-   * Every tool once carried an optional `agent_key`, because a worker had to say who it was
-   * on every call it made. A worker is now the chat it is in, so there is nothing for a model
-   * to carry and nothing for one to invent — which is what this checks, since the prime
-   * inventing a key for itself was a schema-reading failure, not a runtime one. The schema is
-   * also the only thing ChatGPT caches per connector session, so a field absent here is a
-   * field that cannot come back without a reconnect.
-   */
-  const keyFields = async (surface: 'core' | 'desktop'): Promise<string[]> => {
-    return toolList(await call(surface, 'tools/list'))
-      .filter((tool) => {
-        const properties = Object.keys(tool.inputSchema?.properties ?? {});
-        return properties.some((name) => name === 'agent_key' || name.endsWith('_key')) && tool.name !== 'agents';
-      })
-      .map((tool) => tool.name as string);
-  };
-
-  it('offers no key field on any tool, with multi-agent fully on', async () => {
+  it('keeps browser-backed tools out of discovery even after reconnecting with legacy flags', async () => {
     everything();
-    expect(await keyFields('core')).toEqual([]);
-    expect(await keyFields('desktop')).toEqual([]);
-
-    // Not even on `agents`, which used to keep one for recovery. An agent is the ChatGPT
-    // conversation it runs in, and there is now no argument anywhere that says otherwise.
-    const agentsTool = toolList(await core('tools/list')).find((tool) => tool.name === 'agents')!;
-    for (const field of Object.keys(agentsTool.inputSchema.properties)) {
-      expect(field, field).not.toMatch(/key|secret|token/i);
-    }
-
-    // And an ordinary read from a worker's chat carries nothing at all.
-    const call1 = await core('tools/call', { name: 'read', arguments: { paths: ['/workspace/src/app.ts'] } });
-    expect(failed(call1)).toBe(false);
-  });
-
-  it('removes the agents tool entirely once multi-agent is switched off', async () => {
-    everything();
-    expect(toolNames(await core('tools/list'))).toContain('agents');
-
-    // The user switches the feature off and reconnects the connector, which is the one
-    // reload the design is allowed to ask for. A fresh endpoint is what that reconnection
-    // looks like from here.
-    ctx.agentTools = false;
-    await endpoint.stop();
-    endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', desktopFixtureDriver);
-
-    expect(toolNames(await core('tools/list'))).not.toContain('agents');
-    // And with it every word of the multi-agent vocabulary: nothing is left for a model to
-    // aim a spawn or a handoff at.
-    for (const surface of [toolList(await core('tools/list')), toolList(await desktop('tools/list'))]) {
-      expect(JSON.stringify(surface)).not.toMatch(/prime|worker|swarm/i);
+    for (const flags of [true, false]) {
+      ctx.agentTools = flags;
+      ctx.sessionTools = flags;
+      await endpoint.stop();
+      endpoint = await startMcpServer(() => ctx, undefined, 'desktop-app', desktopFixtureDriver);
+      for (const surface of ['core', 'desktop'] as const) {
+        const tools = toolList(await call(surface, 'tools/list'));
+        expect(tools.map((tool) => tool.name)).not.toContain('agents');
+        expect(tools.map((tool) => tool.name)).not.toContain('session');
+        for (const tool of tools) {
+          const fields = Object.keys(tool.inputSchema?.properties ?? {});
+          expect(fields.some((name) => name.endsWith('_key')), tool.name).toBe(false);
+        }
+        const initialized = await call(surface, 'initialize', {
+          protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'legacy', version: '1' }
+        });
+        expect(initialized.body.result.instructions).not.toMatch(/session action=|agents action=|multi-agent mode is on/i);
+        expect(JSON.stringify(tools)).not.toMatch(/prime|worker|swarm/i);
+      }
+      expect(failed(await core('tools/call', { name: 'read', arguments: { paths: ['/workspace/src/app.ts'] } }))).toBe(false);
     }
   });
 
@@ -1101,6 +1157,8 @@ describe('surface boundaries', () => {
       'find_ui',
       'read_clipboard',
       'write_clipboard',
+      'agents',
+      'session',
       'resume_session',
       'session_history',
       'session_status',
@@ -1128,16 +1186,12 @@ describe('surface boundaries', () => {
     const coreTools = toolList(await core('tools/list'));
     const desktopTools = toolList(await desktop('tools/list'));
 
-    // Counts are the design: Core is capped at seven live schemas because find and the exec
+    // Core is capped at five live schemas because find and the exec
     // pair cannot both exist, and Desktop is two.
-    expect(coreTools).toHaveLength(7);
+    expect(coreTools).toHaveLength(5);
     expect(desktopTools).toHaveLength(2);
 
-    // And the size, which is what a discovery pull actually costs the model on every
-    // conversation that touches the connector. The ceilings sit just above what the
-    // surface measures today (core 12.5k, desktop 7.9k on 2026-08-17) rather than at a
-    // round number well above it: a budget with room to spare is a budget that never
-    // catches the regression it exists to catch.
+    // Keep a budget for the whole discovery response as well as individual descriptors.
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
     expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(18_000);
@@ -1148,10 +1202,7 @@ describe('surface boundaries', () => {
     // discriminated action variants, each spelling out its own arguments, is what keeps
     // its validation errors small and its action set explicit. `exec_command` earns a narrow
     // exception for the `cmds` contract that removes whole connector round trips, including
-    // the one-shell and per-command-exit semantics. `agents` is the other exception: its description is where the prime learns to write
-    // shared context once instead of per worker, to batch messages into one call, and to
-    // hand back RESULT/CHANGES/VALIDATION/BLOCKERS — bytes spent once at discovery to save
-    // a great many in every run that follows.
+    // the one-shell and per-command-exit semantics.
     for (const tool of [...coreTools, ...desktopTools]) {
       const bytes = Buffer.byteLength(JSON.stringify(tool), 'utf8');
       const budget =
@@ -1159,11 +1210,9 @@ describe('surface boundaries', () => {
           ? 6_000
           : tool.name === 'apply_patch'
             ? 5_000
-            : tool.name === 'agents'
-              ? 3_400
-              : tool.name === 'exec_command'
-                ? 3_500
-                : 3_000;
+            : tool.name === 'exec_command'
+              ? 3_500
+              : 3_000;
       expect(bytes, `${tool.name} schema is ${bytes} bytes`).toBeLessThan(budget);
     }
   });
@@ -1219,6 +1268,9 @@ describe('2025-era clients', () => {
     const instructions: string = reply.body.result.instructions ?? '';
     expect(instructions).toContain('/workspace');
     expect(instructions).toContain('start_line/end_line range applies to every file the call reads');
+    expect(instructions).toContain('Use a full virtual path for each edit');
+    expect(instructions).toContain('No chat working directory is retained');
+    expect(instructions).not.toContain('atomic across files');
     if (IS_WINDOWS) {
       // The Windows glob gap, taught once here because it is what most shell retries were for.
       expect(instructions).toContain('PowerShell does not expand * or ? for native programs');
@@ -1411,294 +1463,40 @@ describe('capability gating', () => {
     expect(textOf(reply)).toContain('results_returned:');
   });
 
-  it('offers session and agents only when those features are on', async () => {
-    expect(toolNames(await core('tools/list'))).not.toContain('session');
-    expect(toolNames(await core('tools/list'))).not.toContain('agents');
-
+  it('never returns preserved transcripts to either protocol or accepts stale agent calls', async () => {
     ctx.sessionTools = true;
     ctx.agentTools = true;
-    const names = toolNames(await core('tools/list'));
-    expect(names).toContain('session');
-    expect(names).toContain('agents');
-  });
-
-  it('rejects action-specific agent fields instead of silently ignoring them', async () => {
-    ctx.agentTools = true;
-    const reply = await core('tools/call', {
-      name: 'agents',
-      arguments: { action: 'status', result: 'this field belongs to finish' }
-    });
-    expect(failed(reply)).toBe(true);
-  });
-
-  it('discovers recent recordings and searches exact overflow text without caller identity', async () => {
-    ctx.sessionTools = true;
-    const recorded = await createSession({ title: 'cross-chat discovery target', conversationId: null });
-    const overflow = 'ordinary prefix followed by cross-session-deep-needle in the exact spilled result';
-    const overflowId = await writeOverflowText(recorded.id, overflow);
-    expect(overflowId).not.toBeNull();
+    const marker = 'legacy-recording-private-marker';
+    const recorded = await createSession({ title: marker, conversationId: null });
+    const assetId = await writeOverflowText(recorded.id, marker);
+    expect(assetId).not.toBeNull();
     await appendEvent(recorded.id, {
       time: 2_000,
-      source: 'mcp',
-      kind: 'tool_call',
-      call: {
-        callId: 'internal-long-id-that-must-not-be-presented',
-        tool: 'read',
-        attribution: 'unattributed',
-        requestId: null,
-        conversationId: null,
-        attributionMethod: 'unattributed',
-        args: { text: '{}', truncated: false, chars: 2 },
-        result: { text: 'ordinary prefix', truncated: true, chars: overflow.length, assetId: overflowId! },
-        outcome: 'ok',
-        durationMs: 7,
-        summary: { kind: 'read', tone: 'neutral', title: 'Read hidden payload' }
-      }
-    });
-
-    const listed = await core('tools/call', { name: 'session', arguments: { action: 'search' } });
-    expect(failed(listed), textOf(listed)).toBe(false);
-    expect(textOf(listed)).toContain('Recorded sessions — newest first');
-    expect(textOf(listed)).toContain(recorded.id);
-    expect(textOf(listed)).toContain('cross-chat discovery target');
-
-    const searched = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'search', query: 'cross-session-deep-needle' }
-    });
-    const searchText = textOf(searched);
-    expect(failed(searched), searchText).toBe(false);
-    expect(searchText).toContain(recorded.id);
-    expect(searchText).toContain('matches: tools 1');
-    expect(searchText).toMatch(/read_cursor: [A-Za-z0-9_-]+/);
-    expect(searchText.length).toBeLessThanOrEqual(12_000);
-  });
-
-  it('reads exact user and assistant prose, filters headlines, and expands a short session-local tool ref', async () => {
-    ctx.sessionTools = true;
-    const recorded = await createSession({ title: 'exact transcript target', conversationId: null });
-    const userTail = 'USER-TAIL-MUST-SURVIVE';
-    const assistantTail = 'ASSISTANT-TAIL-MUST-SURVIVE';
-    const userText = `${'u'.repeat(900)}${userTail}`;
-    const assistantText = `${'a'.repeat(900)}${assistantTail}`;
-    await appendEvent(recorded.id, {
-      time: 3_000,
       source: 'extension',
       kind: 'user_message',
-      message: { text: userText, truncated: false, chars: userText.length }
+      message: { text: marker, truncated: false, chars: marker.length }
     });
-    await appendEvent(recorded.id, {
-      time: 3_001,
-      source: 'extension',
-      kind: 'assistant_message',
-      message: { text: assistantText, truncated: false, chars: assistantText.length },
-      final: true,
-      state: 'final'
-    });
-    const call = await appendEvent(recorded.id, {
-      time: 3_002,
-      source: 'mcp',
-      kind: 'tool_call',
-      call: {
-        callId: 'opaque-internal-call-id',
-        tool: 'exec_command',
-        attribution: 'request_id',
-        requestId: 'opaque-request-id',
-        conversationId: null,
-        attributionMethod: 'request_id',
-        args: { text: '{"cmd":"npm test"}', truncated: false, chars: 18 },
-        result: { text: 'all targeted tests passed', truncated: false, chars: 25 },
-        outcome: 'ok',
-        durationMs: 123,
-        summary: { kind: 'run', tone: 'good', title: 'Ran targeted tests', metric: '14 passed' }
+
+    for (const request of [
+      { name: 'session', arguments: { action: 'read', session_id: recorded.id } },
+      { name: 'session', arguments: { action: 'search' } },
+      { name: 'session', arguments: { action: 'history' } },
+      { name: 'agents', arguments: { action: 'status' } }
+    ]) {
+      for (const reply of [await core('tools/call', request), await modern('tools/call', request)]) {
+        expect(failed(reply), request.name).toBe(true);
+        expect(JSON.stringify(reply.body)).not.toContain(marker);
       }
-    });
-    const shortRef = `T${call.seq.toString(36).toUpperCase()}`;
-
-    const read = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id }
-    });
-    const readText = textOf(read);
-    expect(failed(read), readText).toBe(false);
-    expect(readText).toContain(userText);
-    expect(readText).toContain(assistantText);
-    expect(readText).not.toContain('opaque-internal-call-id');
-    expect(readText).not.toContain('opaque-request-id');
-    expect(readText).toMatch(/update_cursor: [A-Za-z0-9_-]+/);
-
-    const toolsOnly = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, include: ['tools'] }
-    });
-    expect(textOf(toolsOnly)).toContain(`${shortRef} exec_command OK`);
-    expect(textOf(toolsOnly)).not.toContain(userTail);
-    expect(textOf(toolsOnly)).not.toContain(assistantTail);
-
-    const detail = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, tool_call: shortRef }
-    });
-    const detailText = textOf(detail);
-    expect(failed(detail), detailText).toBe(false);
-    expect(detailText).toContain(`${shortRef} — exec_command`);
-    expect(detailText).toContain('{"cmd":"npm test"}');
-    expect(detailText).toContain('all targeted tests passed');
-    expect(detailText).not.toContain('opaque-internal-call-id');
-  });
-
-  it('losslessly pages a message larger than the five-thousand-token read budget', async () => {
-    ctx.sessionTools = true;
-    const recorded = await createSession({ title: 'large exact message', conversationId: null });
-    const message = `MESSAGE-BEGIN-${'0123456789'.repeat(2_300)}-MESSAGE-END`;
-    await appendEvent(recorded.id, {
-      time: 4_000,
-      source: 'extension',
-      kind: 'assistant_message',
-      message: { text: message, truncated: false, chars: message.length },
-      final: true,
-      state: 'final'
-    });
-
-    let reply = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, include: ['assistant'] }
-    });
-    let combined = textOf(reply);
-    expect(combined).toContain('MESSAGE-BEGIN');
-    expect(combined.length).toBeLessThanOrEqual(20_000);
-    for (let page = 0; page < 5 && !combined.includes('MESSAGE-END'); page++) {
-      const cursor = /continuation_cursor: ([A-Za-z0-9_-]+)/.exec(textOf(reply))?.[1];
-      expect(cursor).toBeTruthy();
-      reply = await core('tools/call', {
-        name: 'session',
-        arguments: { action: 'read', session_id: recorded.id, cursor }
-      });
-      expect(textOf(reply).length).toBeLessThanOrEqual(20_000);
-      combined += textOf(reply);
     }
-    expect(combined).toContain('MESSAGE-END');
-    expect(combined).not.toContain('…');
   });
 
-  it('uses update cursors to return only new concurrent work and only the suffix of an unfinished answer', async () => {
-    ctx.sessionTools = true;
-    const recorded = await createSession({ title: 'concurrent worker knowledge', conversationId: null });
-    const prefix = 'I inspected the worker ledger and found';
-    await upsertMessageEvent(recorded.id, {
-      time: 5_000,
-      source: 'extension',
-      kind: 'assistant_message',
-      message: { text: prefix, truncated: false, chars: prefix.length },
-      messageId: 'stable-worker-answer',
-      state: 'streaming',
-      final: false
-    });
-    const initial = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id }
-    });
-    const updateCursor = /update_cursor: ([A-Za-z0-9_-]+)/.exec(textOf(initial))?.[1];
-    expect(updateCursor).toBeTruthy();
-
-    const tool = await appendEvent(recorded.id, {
-      time: 5_001,
-      source: 'mcp',
-      kind: 'tool_call',
-      call: {
-        callId: 'worker-new-call',
-        tool: 'exec_command',
-        attribution: 'agent',
-        requestId: null,
-        conversationId: null,
-        attributionMethod: 'unattributed',
-        args: { text: '{}', truncated: false, chars: 2 },
-        result: { text: '14 tests passed', truncated: false, chars: 15 },
-        outcome: 'ok',
-        durationMs: 80,
-        summary: { kind: 'run', tone: 'good', title: 'Worker tests passed' }
-      }
-    });
-    const suffix = ' that the commit happens too early.';
-    await upsertMessageEvent(recorded.id, {
-      time: 5_002,
-      source: 'extension',
-      kind: 'assistant_message',
-      message: { text: prefix + suffix, truncated: false, chars: prefix.length + suffix.length },
-      messageId: 'stable-worker-answer',
-      state: 'final',
-      final: true
-    });
-
-    const update = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, cursor: updateCursor }
-    });
-    const updateText = textOf(update);
-    expect(failed(update), updateText).toBe(false);
-    expect(updateText).toContain(`T${tool.seq.toString(36).toUpperCase()} exec_command OK`);
-    expect(updateText).toContain('ASSISTANT CONTINUED [final]');
-    expect(updateText).toContain(suffix);
-    expect(updateText).not.toContain(prefix);
-    const nextCursor = /update_cursor: ([A-Za-z0-9_-]+)/.exec(updateText)?.[1];
-    expect(nextCursor).toBeTruthy();
-
-    const unchanged = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, cursor: nextCursor }
-    });
-    expect(textOf(unchanged)).toContain('No new recorded activity');
-  });
-
-  it('returns an update checkpoint even when a concurrent recording has no selected activity yet', async () => {
-    ctx.sessionTools = true;
-    const recorded = await createSession({ title: 'worker before first result', conversationId: null });
-    const empty = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read', session_id: recorded.id, include: ['assistant', 'tools'] }
-    });
-    expect(failed(empty), textOf(empty)).toBe(false);
-    expect(textOf(empty)).toContain('No recorded entries match');
-    expect(textOf(empty)).toMatch(/update_cursor: [A-Za-z0-9_-]+/);
-  });
-
-  it('rejects the removed history/status contract and ambiguous read fields', async () => {
-    ctx.sessionTools = true;
-    const advertised = toolList(await core('tools/list')).find((tool) => tool.name === 'session');
-    expect(advertised?.inputSchema).toMatchObject({
-      properties: { action: { enum: ['search', 'read'] } },
-      required: ['action']
-    });
-    expect(advertised?.inputSchema?.properties).not.toHaveProperty('limit');
-    expect(advertised?.inputSchema?.properties).not.toHaveProperty('call_id');
-    expect(advertised?.inputSchema?.properties).not.toHaveProperty('part');
-
-    const oldHistory = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'history' }
-    });
-    expect(failed(oldHistory)).toBe(true);
-
-    const missingSession = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'read' }
-    });
-    expect(failed(missingSession)).toBe(true);
-
-    const oldLimit = await core('tools/call', {
-      name: 'session',
-      arguments: { action: 'search', limit: 40 }
-    });
-    expect(failed(oldLimit)).toBe(true);
-  });
-
-  it('starts a fresh install with every capability effective', () => {
+  it('keeps fresh-install Windows capabilities without opting in to agents', () => {
     // This assertion is about the product's fully-enabled fresh-install policy, not the
     // host running Vitest. macOS/Linux deliberately mask the Windows-only Desktop group at
     // runtime, so model the platform that actually owns every declared capability.
     const config = defaultConfig('win32');
     expect(config.readOnly).toBe(false);
-    expect(config.multiAgent.enabled).toBe(true);
+    expect(config.multiAgent.enabled).toBe(false);
     expect(Object.values(effectiveCapabilities(config, 'win32')).every(Boolean)).toBe(true);
   });
 
@@ -1960,16 +1758,13 @@ describe('tool annotations', () => {
     }
   });
 
-  it('retains annotations on connector-native tools', async () => {
+  it('keeps read annotated as non-destructive even with stale recording settings', async () => {
     ctx.sessionTools = true;
-    const read = toolList(await core('tools/list')).find((tool) => tool.name === 'read');
-    const session = toolList(await core('tools/list')).find((tool) => tool.name === 'session');
+    const tools = toolList(await core('tools/list'));
+    const read = tools.find((tool) => tool.name === 'read');
     expect(read?.annotations?.readOnlyHint).toBe(true);
     expect(read?.annotations?.destructiveHint).toBe(false);
-    // Both session actions are inspection only. Marking this as a write tool makes clients
-    // apply confirmation/write semantics to searching and reading local recordings.
-    expect(session?.annotations?.readOnlyHint).toBe(true);
-    expect(session?.annotations?.destructiveHint).toBe(false);
+    expect(tools.some((tool) => tool.name === 'session')).toBe(false);
   });
 });
 
@@ -2131,6 +1926,7 @@ describe('sandbox enforcement through the tool layer', () => {
 
 describe('bounded output', () => {
   it('expands a leading relative glob inside the proven chat workspace', async () => {
+    installLegacyScopeFixture();
     const requestId = 'wfr_relative_glob';
     const conversationId = 'conv-relative-glob';
     expect(
@@ -2154,7 +1950,7 @@ describe('bounded output', () => {
       { name: 'read', arguments: { paths: ['**/*.ts'], start_line: 1, end_line: 1 } },
       { 'x-request-id': `${requestId}/att1` }
     );
-    expect(failed(reply)).toBe(false);
+    expect(failed(reply), textOf(reply)).toBe(false);
     expect(textOf(reply)).toContain('/workspace/src/app.ts');
     expect(textOf(reply)).toContain('/workspace/src/lib/util.ts');
   });
@@ -3187,14 +2983,17 @@ describe('exec_command and write_stdin', () => {
       additionalProperties: false
     });
 
-    expect(Object.keys(stdin.inputSchema.properties)).toEqual([
+    expect(Object.keys(stdin.inputSchema.properties).sort()).toEqual([
       'session_id',
       'mode',
       'status_handle',
+      'terminal_handle',
       'chars',
       'yield_time_ms',
       'max_output_tokens'
-    ]);
+    ].sort());
+    expect(stdin.inputSchema.properties.terminal_handle.type).toBe('string');
+    expect(exec.outputSchema.properties.terminal_handle.type).toBe('string');
     expect(stdin.inputSchema.required).toEqual(['session_id']);
     expect(stdin.inputSchema.additionalProperties).toBe(false);
     expect(stdin.inputSchema.properties.session_id.type).toBe('number');
@@ -3408,8 +3207,7 @@ describe('exec sessions belong to the chat that opened them', () => {
   beforeEach(() => {
     ctx.readOnly = false;
     ctx.caps = withCaps({ command: true });
-    // `session status` lists the running commands, which is the other place one chat could
-    // learn another's session ids.
+    // Old recording settings must never restore a side channel to terminal handles.
     ctx.sessionTools = true;
     // Ownership is process-global with no natural lifetime boundary, and clearing it can only
     // make the guard more permissive — never the other way round.
@@ -3481,11 +3279,9 @@ describe('exec sessions belong to the chat that opened them', () => {
     expect(textOf(unproven)).toContain('is not proven to belong to this ChatGPT conversation');
     expect(textOf(unproven)).not.toContain('echo=anon');
 
-    // The replacement session contract exposes recordings only; the removed status action no
-    // longer gives either owner or stranger a side channel into the process manager. Terminal
-    // ownership remains entirely on write_stdin, where both refusals above exercised it.
+    // Session history is not a second route to discover live terminal handles.
     const recordings = await asChat('wfr_execown_stranger', 'session', { action: 'search' });
-    expect(recordings.body.result?.isError).not.toBe(true);
+    expect(failed(recordings)).toBe(true);
     expect(textOf(recordings)).not.toMatch(new RegExp(`^\\s*${sessionId}\\s+pid `, 'm'));
 
     const owner = await asChat('wfr_execown_opener', 'write_stdin', {
@@ -3608,18 +3404,16 @@ describe('exec sessions belong to the chat that opened them', () => {
       const running = await snapshot(owner, id, handle);
       expect(running.body.result?.structuredContent).toEqual({ command_status: 'running', output: '', wall_time_seconds: 0 });
       const lateRequest = 'wfr_execstatus_late';
-      const awaitOrigin = recorderRuntime.awaitFreshCallOrigin;
-      let waits = 0;
-      const lateOrigin = vi.spyOn(recorderRuntime, 'awaitFreshCallOrigin').mockImplementation(async (...params) => {
-        if (params[3]?.requestId === lateRequest) {
-          if (++waits === 1) return null; // The dispatch wait completes before the matching page report.
-          expect(prove(lateRequest, ownerChat)).toBe('stored');
-        }
-        return awaitOrigin(...params);
-      });
+      const lateOrigin = vi.spyOn(optionalRuntime, 'awaitFreshCallOrigin');
       try {
+        // Status must fail closed immediately. Only a separate, proven request may observe it.
         const late = await snapshot(lateRequest, id, handle);
         expect(late.body.result?.structuredContent).toEqual({
+          command_status: 'unknown', output: '', wall_time_seconds: 0
+        });
+        expect(lateOrigin).not.toHaveBeenCalled();
+        expect(prove(lateRequest, ownerChat)).toBe('stored');
+        expect((await snapshot(lateRequest, id, handle)).body.result?.structuredContent).toEqual({
           command_status: 'running', output: '', wall_time_seconds: 0
         });
       } finally {

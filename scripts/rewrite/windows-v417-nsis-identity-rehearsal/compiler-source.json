@@ -1,0 +1,23 @@
+{
+  "schema": "comgu-build-only-identity-rehearsal-input-v1",
+  "stock_image_reference": "win25-vs2026/20261213.340",
+  "stock_compiler_presence": "NOT_OBSERVED",
+  "portable_source": {
+    "publisher_reference": "tauri-apps/binary-releases",
+    "version": "3.13",
+    "asset": "nsis-3.13.zip",
+    "url": "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip",
+    "published_sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+    "published_size_label": "2.25 MB",
+    "archive_limit_bytes_if_separately_approved": 4194304,
+    "staged_total_limit_bytes_if_separately_approved": 67108864,
+    "download": "NOT_RUN",
+    "archive_bytes_verified": "NOT_RUN",
+    "compiler_executable_sha256": null,
+    "compiler_signer_verified": "NOT_RUN",
+    "actual_archive_notice_inventory": "NOT_RUN"
+  },
+  "compile": "NOT_RUN",
+  "runtime": "NOT_RUN",
+  "asset_upload": "NOT_RUN"
+}

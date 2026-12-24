@@ -1,20 +1,154 @@
 name: CI
+run-name: "${{ inputs.v5_native_probe && 'v5 native probe' || 'ci' }} · ${{ github.head_ref || github.ref_name }} · ${{ github.sha }}"
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_gemini_probe:
+        description: Run the focused Windows Gemini native release checks without packaging
+        required: false
+        default: false
+        type: boolean
+      v5_native_probe:
+        description: Run the branch-only native rewrite prototype checks, without publishing
+        required: false
+        default: false
+        type: boolean
+      v5_tauri_lock_probe:
+        description: Resolve the isolated Tauri fixture lockfile only, without building or publishing
+        required: false
+        default: false
+        type: boolean
+      v5_namespace_probe:
+        description: Check isolated Linux scratch and network capability without download or build
+        required: false
+        default: false
+        type: boolean
+
+      v5_tauri_candidate_probe:
+        description: Run once for review-only Tauri dependency candidate metadata, no build or publish
+        required: false
+        default: false
+        type: boolean
+
+      v5_windows_desktop_presence:
+        description: Check stock Windows x64 Desktop prerequisites read-only, without building
+        required: false
+        default: false
+        type: boolean
+
+      v5_windows_desktop_graph:
+        description: Inspect Windows x64 v5 Home dependency graph only; never compile or publish
+        required: false
+        default: false
+        type: boolean
+      v5_windows_desktop_reviewed_sha:
+        description: Exact reviewed commit for the Windows Home graph, provenance or link-only job
+        required: false
+        type: string
+
+      v5_windows_desktop_hook_provenance:
+        description: Add bounded public hook hashes to the graph-only job; no source files, build or publish
+        required: false
+        default: false
+        type: boolean
+
+      v5_windows_desktop_link:
+        description: Compile and link one reviewed Windows x64 Home binary; never launch, upload the binary, bundle or publish
+        required: false
+        default: false
+        type: boolean
+
+      v5_windows_desktop_package_rehearsal:
+        description: Build and inspect a disposable side-by-side MSI internally; never launch, upload, install, sign or publish
+        required: false
+        default: false
+        type: boolean
+
+      v5_noble_inrelease_witness:
+        description: Run the review-only signed Ubuntu InRelease witness once, no package download or build
+        required: false
+        default: false
+        type: boolean
+      v5_noble_inrelease_reviewed_sha:
+        description: Exact independently reviewed development commit for the InRelease witness
+        required: false
+        type: string
+
+      v5_noble_base_updates_metadata_witness:
+        description: Witness the two separately approved base and updates InRelease envelopes, no index or package download
+        required: false
+        default: false
+        type: boolean
+      v5_noble_base_updates_reviewed_sha:
+        description: Exact independently reviewed development commit for the two-pocket InRelease witness
+        required: false
+        type: string
+
+      v5_noble_six_index_metadata_receipt:
+        description: Read only the six reviewed pinned Ubuntu Packages indexes and report selected metadata
+        required: false
+        default: false
+        type: boolean
+      v5_noble_six_index_reviewed_sha:
+        description: Exact independently reviewed development commit for the six-index metadata receipt
+        required: false
+        type: string
+      v5_ubuntu_home_link:
+        description: Link the Linux x64 Native Home with official signed Ubuntu build dependencies only
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_binding_only:
+        description: Linux Home envelope only; inspect stock APT binding without fetching, importing, or building
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_signed_record_only:
+        description: Under Linux Home binding-only mode; witness one signed Noble base package record without payload
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_private_closure_only:
+        description: Under signed-record mode, verify the complete Noble base Home plan without package payloads
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_private_acquire_only:
+        description: Under private closure mode, verify the exact Noble base payloads in disposable scratch only
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_private_layout_only:
+        description: Under private acquisition mode, verify canonical signed Noble build-input layout without materialization
+        required: false
+        default: false
+        type: boolean
+      v5_ubuntu_home_reviewed_sha:
+        description: Exact reviewed development revision for Linux Home link only (append :roles for the private Desktop/Core build and role qualification)
+        required: false
+        default: ''
+        type: string
+
+      v5_windows_core_link_reviewed_sha:
+        description: 'Optional Windows x64: bare SHA Core link; home:SHA Desktop link; product-msi:SHA static pair/package prototype and ordinary-user Setup proof'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}${{ inputs.v5_tauri_lock_probe && '-v5-tauri-lock' || '' }}${{ inputs.v5_namespace_probe && '-v5-namespace' || '' }}${{ inputs.v5_tauri_candidate_probe && '-v5-tauri-candidate' || '' }}${{ inputs.v5_windows_desktop_presence && '-v5-windows-desktop-presence' || '' }}${{ inputs.v5_windows_desktop_graph && '-v5-windows-desktop-graph' || '' }}${{ inputs.v5_windows_desktop_link && '-v5-windows-desktop-link' || '' }}${{ inputs.v5_windows_desktop_package_rehearsal && '-v5-windows-desktop-package-rehearsal' || '' }}${{ inputs.v5_noble_inrelease_witness && '-v5-noble-inrelease-witness' || '' }}${{ inputs.v5_noble_base_updates_metadata_witness && '-v5-noble-base-updates-metadata-witness' || '' }}${{ inputs.v5_noble_six_index_metadata_receipt && '-v5-noble-six-index-metadata-receipt' || '' }}${{ inputs.v5_ubuntu_home_link && '-v5-ubuntu-home-link' || '' }}${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && '-v5-windows-product-desktop-link' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && '-v5-windows-product-msi-prototype' || inputs.v5_windows_core_link_reviewed_sha && '-v5-windows-core-link' || '' }}
+  cancel-in-progress: ${{ !inputs.v5_windows_core_link_reviewed_sha && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
 
 jobs:
   verify:
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only && !inputs.v5_ubuntu_home_private_acquire_only && !inputs.v5_ubuntu_home_private_layout_only }}
     name: Verify ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -31,6 +165,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Tests verify an exact historical Gemini rollback commit.
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -46,3 +184,2272 @@ jobs:
 
       - name: Verify (security gate included)
         run: npm run verify:ci
+
+
+  windows-gemini-probe:
+    name: Windows x64 Gemini native probe
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/feature/gemini-unified-mcp' && github.event_name == 'workflow_dispatch' && inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - name: Verify Windows project confinement, Gemini setup, and process completion
+        run: node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/gemini-project-runner.test.ts test/gemini-flow.test.ts test/gemini-upgrade-compat.test.ts test/gemini-unified-tools.test.ts test/device-activity.test.ts
+
+  v5-native-probe:
+    name: v5 native probe — ${{ matrix.platform }}
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    timeout-minutes: 20
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: Linux x64, runner: ubuntu-24.04 }
+          - { platform: Windows x64, runner: windows-2025 }
+          - { platform: macOS arm64, runner: macos-15 }
+    env:
+      CARGO_NET_RETRY: '1'
+      CARGO_HTTP_TIMEOUT: '40'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify allowed branch, event and exact checkout
+        id: v5_native_exact_checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Observe preinstalled Linux Tauri shell prerequisites (informational only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_query() {
+            /usr/bin/timeout --kill-after=1s 4s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/pkg-config "$@" 2>/dev/null
+          }
+          # Existing shell GTK/WebKit floors, plus pinned GLib/GIO and Cairo floors.
+          # libsoup is a presence check; this is not the whole native library graph.
+          specs=('gtk+-3.0:3.24' 'gdk-3.0:3.24' 'glib-2.0:2.70' 'cairo:1.14' 'libsoup-3.0:' 'javascriptcoregtk-4.1:2.40' 'webkit2gtk-4.1:2.40')
+          declare -A listed=()
+          usable=false
+          if [[ -x /usr/bin/timeout && -x /usr/bin/pkg-config && -x /usr/bin/uname ]] &&
+             [[ "$(/usr/bin/uname -m)" == x86_64 ]] &&
+             inventory="$(pkg_query --list-all)" && [[ ${#inventory} -le 262144 ]]; then
+            usable=true
+            while read -r name _; do
+              case "$name" in
+                gtk+-3.0|gdk-3.0|glib-2.0|cairo|libsoup-3.0|javascriptcoregtk-4.1|webkit2gtk-4.1)
+                  listed["$name"]=1 ;;
+              esac
+            done <<<"$inventory"
+          fi
+          for spec in "${specs[@]}"; do
+            module=${spec%%:*}
+            floor=${spec#*:}
+            status=QUERY_UNAVAILABLE
+            observed=none
+            if [[ "$usable" == true ]]; then
+              if [[ ! -v 'listed[$module]' ]]; then
+                status=ABSENT_FROM_PKG_CONFIG
+              elif version="$(pkg_query --modversion "$module")" &&
+                   [[ "$version" =~ ^[0-9]{1,6}(\.[0-9]{1,6}){1,3}$ ]] &&
+                   pkg_query --exists "$module"; then
+                observed=$version
+                if [[ -z "$floor" ]] || pkg_query --atleast-version="$floor" "$module"; then
+                  status=DISCOVERABLE
+                elif [[ $? -eq 1 ]] && pkg_query --exact-version="$version" "$module"; then
+                  status=BELOW_MINIMUM
+                fi
+              fi
+            fi
+            printf 'Linux Tauri prerequisite module=%s minimum=%s observed=%s status=%s\n' \
+              "$module" "${floor:-presence}" "$observed" "$status"
+          done
+          printf '%s\n' 'Linux Tauri shell build, GUI and production packaging: NOT_RUN (metadata observation only).'
+      - name: Install pinned Rust toolchain with rustfmt and Clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Check Rust formatting
+        run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
+      - name: Run native workspace tests
+        run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
+      - name: Test Linux owned local status fixture
+        if: runner.os == 'Linux'
+        run: cargo +1.100.1 test --manifest-path native/tests/reference/local-control/async-exchange/Cargo.toml --locked --test linux_owned_socket -- --ignored --test-threads=2
+      - name: Test Linux status worker and authenticated private socket composition
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=scripts/rewrite/status-composition
+          max_socket="$(realpath "$fixture")/fixture-cases/f9999999-9/s.sock"
+          test "$(printf '%s' "$max_socket" | LC_ALL=C wc -c)" -le 107
+          cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status
+          cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test status -- --ignored --test-threads=1
+          test "$(find "$fixture/fixture-cases" -mindepth 1 | wc -l)" -eq 1
+      - name: Test Linux disposable developer owner and inert child evidence
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checkout="$(mktemp -d /tmp/v5o.XXXXXXXX)"
+          git worktree add --detach "$checkout" "$GITHUB_SHA"
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$GITHUB_SHA"
+          fixture="$checkout/scripts/rewrite/dev-headless-owner"
+          socket="$(realpath "$fixture")/fixture-cases/dev-ffffffffffffffff/s.sock"
+          test "$(printf '%s' "$socket" | LC_ALL=C wc -c)" -le 107
+          # Untracked synthetic profiles are left only in this disposable runner.
+          timeout --kill-after=10s 120s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle
+          timeout --kill-after=10s 60s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle separate_named_status_process_then_owned_pipe_stop -- --ignored --exact --test-threads=1
+          timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
+      - name: Run Clippy lint (warnings as errors)
+        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Test Linux owned job metadata fixture (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture_root="$(mktemp -d /tmp/comgu-owner-receipt.XXXXXXXX)"
+          export COMGU_RUNTIME_OWNER_FIXTURE_ROOT="$fixture_root"
+          fixture_tests() {
+            timeout --kill-after=5s 90s cargo +1.100.1 test --manifest-path native/Cargo.toml \
+              --locked -p comgu-runtime-owner --lib -- --ignored "$@"
+          }
+          names="$(fixture_tests --list)"
+          grep -Fxq 'tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data: test' <<<"$names"
+          grep -Fxq 'tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release: test' <<<"$names"
+          cargo_rc=0
+          output="$(fixture_tests --test-threads=1)" || cargo_rc=$?
+          printf '%s\n' "$output"
+          if [ "$cargo_rc" -ne 0 ]; then exit "$cargo_rc"; fi
+          grep -Fxq 'test tests::owned_fixture_checks_scope_before_cursor_and_default_owner_has_no_job_data ... ok' <<<"$output"
+          grep -Fxq 'test tests::owned_fixture_cursor_and_health_share_credits_and_drain_before_lease_release ... ok' <<<"$output"
+      - name: Test Linux approved-read text and metadata fixtures (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          checkout="$(pwd -P)"
+          scratch="$(mktemp -d /tmp/comgu-fd.XXXXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch/tmp"
+          export CARGO_TARGET_DIR="$scratch/target"
+          export COMGU_FILE_STAT_FIXTURE_ROOT="$scratch/stat"
+          mkdir -- "$TMPDIR" "$COMGU_FILE_STAT_FIXTURE_ROOT"
+          text_manifest=native/tests/reference/approved-read-text
+          composition_manifest=native/tests/reference/mcp/authorized-read-composition
+          for fixture in "$text_manifest" "$composition_manifest"; do
+            printf 'Checking tracked fixture hashes: %s\n' "$fixture"
+            (cd "$checkout/$fixture" && sha256sum --check --strict --quiet SHA256SUMS)
+          done
+          suite() {
+            local label="$1" expected="$2" output actual rc=0
+            shift 2
+            printf 'Fixture suite: %s (expected %s tests)\n' "$label" "$expected"
+            output="$(timeout --kill-after=5s 120s cargo +1.100.1 test --locked "$@" 2>&1)" || rc=$?
+            printf '%s\n' "$output"
+            if [ "$rc" -ne 0 ]; then return "$rc"; fi
+            actual="$(grep -Ec '^test [^ ]+ \.\.\. ok$' <<<"$output" || true)"
+            test "$actual" -eq "$expected" &&
+              grep -Eq "^test result: ok\\. ${expected} passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9.]+s$" <<<"$output"
+          }
+          suite text-golden 9 --manifest-path "$text_manifest/Cargo.toml" --test adapter -- --test-threads=1
+          suite authorized-composition 7 --manifest-path "$composition_manifest/Cargo.toml" --test combined -- --test-threads=1
+          suite approved-metadata 3 --manifest-path native/Cargo.toml -p comgu-approved-read --lib -- --ignored metadata::tests:: --test-threads=1
+      - name: Verify Windows install-over and rollback decision models (synthetic only)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -IB -S - <<'PY'
+          import unittest
+
+          directory = "scripts/rewrite/windows-install-over-synthetic"
+          suite = unittest.TestSuite()
+          for name in ("test_install_over_trace.py", "test_install_over_recovery.py"):
+              group = unittest.defaultTestLoader.discover(directory, pattern=name)
+              if group.countTestCases() == 0:
+                  raise SystemExit("Expected synthetic decision tests were not collected.")
+              suite.addTests(group)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
+
+
+  v5-tauri-lock-probe:
+    name: Resolve v5 Tauri fixture dependency metadata (no build)
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify exact source and script
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' '8fc769cd30ac58015daad73229afd2048dfdb29558f8ed36bf698b40f896ee35' scripts/rewrite/tauri-shell/lock-only.sh | sha256sum --check --status
+      - name: Install official pinned Rust toolchain only
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve Cargo.lock only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export INPUT_MANIFEST="$GITHUB_WORKSPACE/scripts/rewrite/tauri-shell/Cargo.toml"
+          export RUST_BIN_DIR="$(dirname "$(rustup which --toolchain 1.100.1 rustc)")"
+          export LOCK_OUTPUT="$RUNNER_TEMP/comgu-tauri-lock"
+          bash scripts/rewrite/tauri-shell/lock-only.sh
+          test "$(find "$LOCK_OUTPUT" -mindepth 1 | wc -l)" -eq 2
+          (cd "$LOCK_OUTPUT" && sha256sum --check Cargo.lock.sha256)
+      - name: Retain only the public source lock and checksum for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu-v5-tauri-lock-review
+          path: |
+            ${{ runner.temp }}/comgu-tauri-lock/Cargo.lock
+            ${{ runner.temp }}/comgu-tauri-lock/Cargo.lock.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+
+  v5-namespace-probe:
+    name: Check disposable Linux namespace capability (no network or build)
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify exact nonroot fixture and run capability preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'Tanaboonnnnn/Com-gu'
+          test "$GITHUB_REF" = 'refs/heads/rewrite/v5-native'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -u)" -ne 0
+          fixture=scripts/rewrite/tauri-shell/inventory/namespace-capability-preflight
+          printf '%s  %s\n' '38e9ce5c8d5908e4bf255223fea43f42c59e325f358bc4d1b43931eb9a8f6cbf' "$fixture/namespace-preflight.sh" | sha256sum --check --status
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin LANG=C /bin/bash --noprofile --norc "$fixture/namespace-preflight.sh" --probe-disposable
+
+  v5-tauri-candidate-probe:
+    name: Tauri dependency candidate metadata (no build, no kernel isolation claim)
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # existing v5 pin
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify pinned inputs and emit candidate receipt only
+        shell: bash
+        env:
+          COMGU_CANDIDATE_OPT_IN: ${{ inputs.v5_tauri_candidate_probe }}
+        run: |
+          set -u
+          if [[ "${GITHUB_REPOSITORY}" != 'Tanaboonnnnn/Com-gu' || "${GITHUB_REF}" != 'refs/heads/rewrite/v5-native' ||
+                "${GITHUB_EVENT_NAME}" != 'workflow_dispatch' || "${GITHUB_RUN_ATTEMPT}" != '1' ||
+                "${COMGU_CANDIDATE_OPT_IN}" != 'true' ]]; then
+            printf '%s\n' 'Candidate metadata NOT_RUN: manual allowlist.'
+            exit 2
+          fi
+          launcher="$GITHUB_WORKSPACE/scripts/rewrite/tauri-shell/inventory/retained-candidate-proof/run-candidate.py"
+          if ! actual=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD 2>/dev/null); then
+            printf '%s\n' 'Candidate metadata FAIL: checkout identity unavailable.'
+            exit 1
+          fi
+          if [[ "$actual" != "$GITHUB_SHA" || ! -f "$launcher" || -L "$launcher" ]] ||
+             ! printf '%s  %s\n' '0f43a6ecf070b4441d3b1acea1e1073f6f437a6b8f53e9305062cc4e7c90ebe4' "$launcher" | sha256sum --check --status 2>/dev/null; then
+            printf '%s\n' 'Candidate metadata FAIL: exact checkout or launcher SHA was not verified.'
+            exit 1
+          fi
+          exec /usr/bin/python3 -I -B -S "$launcher"
+      - name: Retain only the validated bounded candidate JSON and checksum
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # existing v4 pin
+        with:
+          name: comgu-v5-tauri-candidate-receipt
+          path: |
+            ${{ runner.temp }}/comgu-v5-candidate-receipt/candidate-metadata.json
+            ${{ runner.temp }}/comgu-v5-candidate-receipt/candidate-metadata.json.sha256
+          retention-days: 1
+          include-hidden-files: false
+          overwrite: false
+          if-no-files-found: error
+
+
+  v5-windows-desktop-presence:
+    name: Windows x64 Desktop prerequisites (read-only; no WebView launch)
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # existing v5 pin
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Inspect existing prerequisite presence only
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'Tanaboonnnnn/Com-gu' -or
+              $env:GITHUB_REF -cne 'refs/heads/rewrite/v5-native' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1') { throw 'Manual diagnostic allowlist not met.' }
+          $file = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/tauri-shell/inventory/windows-readonly-preflight.ps1'
+          if ((git -C $env:GITHUB_WORKSPACE rev-parse HEAD) -cne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) {
+            throw 'Exact checkout was not verified.'
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+          if ($hash -cne 'edd4bb145338e2bea40aba6ec4f62bd5d1d62f4bf65a630098f58a929fed822f') { throw 'Diagnostic hash not verified.' }
+          Write-Output 'Exact Windows Rust SHA qualification NOT_RUN (no reviewed Windows toolchain SHA supplied).'
+          & $file -ProbeDisposable
+
+
+  v5-windows-desktop-graph:
+    name: ${{ inputs.v5_windows_desktop_package_rehearsal && 'Windows x64 Home — side-by-side packaging only' || inputs.v5_windows_desktop_link && 'Windows x64 Home — compile and link only' || 'Windows x64 Home — dependency graph only' }}
+    if: ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' && github.ref == 'refs/heads/rewrite/v5-native' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.v5_windows_desktop_graph != (inputs.v5_windows_desktop_link || inputs.v5_windows_desktop_package_rehearsal)) && (!inputs.v5_windows_desktop_link || !inputs.v5_windows_desktop_package_rehearsal) && ((!inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal) || !inputs.v5_windows_desktop_hook_provenance) && !inputs.v5_windows_desktop_presence && !inputs.v5_tauri_candidate_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_native_probe && !inputs.windows_gemini_probe && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # existing immutable pin
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Check reviewed revision and perform the selected graph, provenance, link or package-only work
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_GRAPH_OPT_IN: ${{ inputs.v5_windows_desktop_graph }}
+          COMGU_WINDOWS_LINK_OPT_IN: ${{ inputs.v5_windows_desktop_link }}
+          COMGU_WINDOWS_PACKAGE_REHEARSAL_OPT_IN: ${{ inputs.v5_windows_desktop_package_rehearsal }}
+          COMGU_WINDOWS_PROVENANCE_OPT_IN: ${{ inputs.v5_windows_desktop_hook_provenance }}
+          COMGU_WINDOWS_HOME_REVIEWED_SHA: ${{ inputs.v5_windows_desktop_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+              $env:COMGU_WINDOWS_HOME_REVIEWED_SHA -cne $env:GITHUB_SHA) {
+            throw 'Windows Home graph NOT_RUN: exact reviewed revision required.'
+          }
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-native-home-graph.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '66c665800f9138deb558c5bf78892bde3784ad3a0503e97b20915f3f490643d7') {
+            throw 'Windows Home graph NOT_RUN: exact runner helper was not verified.'
+          }
+          & $path
+          exit $LASTEXITCODE
+      - name: Retain only normalized public Windows dependency graph and checksum
+        if: ${{ success() && inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # existing frozen pin
+        with:
+          name: comgu-v5-windows-home-graph
+          path: |
+            ${{ runner.temp }}/comgu-native-home-graph/windows-home-graph.json
+            ${{ runner.temp }}/comgu-native-home-graph/windows-home-graph.json.sha256
+          retention-days: 1
+          include-hidden-files: false
+          overwrite: false
+          if-no-files-found: error
+      - name: Retain only public source provenance receipt and checksum
+        if: ${{ success() && inputs.v5_windows_desktop_graph && inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # existing frozen pin
+        with:
+          name: comgu-v5-windows-home-hook-provenance
+          path: |
+            ${{ runner.temp }}/comgu-native-home-public-hook-provenance/windows-hook-provenance.json
+            ${{ runner.temp }}/comgu-native-home-public-hook-provenance/windows-hook-provenance.json.sha256
+          retention-days: 1
+          include-hidden-files: false
+          overwrite: false
+          if-no-files-found: error
+
+  noble_inrelease_witness:
+    name: Ubuntu Noble x64 signed InRelease witness (metadata only)
+    if: >-
+      ${{ !inputs.v5_windows_core_link_reviewed_sha && github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.run_attempt == '1' &&
+          github.workflow_sha == github.sha &&
+          inputs.v5_noble_inrelease_witness &&
+          inputs.v5_noble_inrelease_reviewed_sha == github.sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify the exact stock runner before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != noble_inrelease_witness || "$(uname -m)" != x86_64 ]] ||
+             ! grep -Fxq 'ID=ubuntu' /etc/os-release || ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release; then
+            echo 'NO_WITNESS::pre_checkout::UNREVIEWED_RUNNER_OR_ATTEMPT'
+            exit 77
+          fi
+          # The action defaults to the runner workspace. Admit only the known
+          # initially empty real directory; do not clean or create it.
+          workspace="${GITHUB_WORKSPACE:-}"
+          if [[ "$workspace" != /home/runner/work/Com-gu/Com-gu || ! -d "$workspace" ||
+                -L "$workspace" || ! -O "$workspace" || ! -r "$workspace" ||
+                ! -w "$workspace" || ! -x "$workspace" ]] ||
+             ! canonical=$(/usr/bin/realpath -e -- "$workspace") ||
+             [[ "$canonical" != "$workspace" ]] ||
+             ! entries=$(/usr/bin/find -P "$workspace" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+             [[ -n "$entries" ]]; then
+            echo 'NO_WITNESS::pre_checkout::UNSAFE_OR_NONEMPTY_CHECKOUT_ROOT'
+            exit 77
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify reviewed source bytes and witness one signed release file
+        shell: bash
+        working-directory: scripts/rewrite/noble-inrelease-witness
+        env:
+          COMGU_ONE_WITNESS_APPROVED: '1'
+          COMGU_REVIEWED_COMMIT: ${{ inputs.v5_noble_inrelease_reviewed_sha }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict --status <<'REVIEWED'
+          ed26ffacbccddb1b6c0b3dd6026b89b9ce893eaf981b99eacf3216180cca888d  README.md
+          9e7e53a74a7108df5ca7c76fa5ac461e714c85742636c878b3019cc7fd2ebb9d  wrapper.sh
+          9eb297ebb44c7f7b98b289d8520db9932e092b200823c8c92fb26ad7a30361b3  witness.py
+          REVIEWED
+          /bin/bash ./wrapper.sh --approved-inrelease-witness-only
+
+  noble_base_updates_metadata_witness:
+    name: Ubuntu Noble base and updates signed InRelease pair (metadata only)
+    if: >-
+      ${{ !inputs.v5_windows_core_link_reviewed_sha && github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.run_attempt == '1' &&
+          github.workflow_sha == github.sha &&
+          inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_inrelease_witness &&
+          inputs.v5_noble_base_updates_reviewed_sha == github.sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify the exact stock runner before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != noble_base_updates_metadata_witness || "$(uname -m)" != x86_64 ]] ||
+             ! grep -Fxq 'ID=ubuntu' /etc/os-release || ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release; then
+            echo 'NO_ENVELOPE_PAIR::pre_checkout::UNREVIEWED_RUNNER_OR_ATTEMPT'
+            exit 77
+          fi
+          # The action defaults to the runner workspace. Admit only the known
+          # initially empty real directory; do not clean or create it.
+          workspace="${GITHUB_WORKSPACE:-}"
+          if [[ "$workspace" != /home/runner/work/Com-gu/Com-gu || ! -d "$workspace" ||
+                -L "$workspace" || ! -O "$workspace" || ! -r "$workspace" ||
+                ! -w "$workspace" || ! -x "$workspace" ]] ||
+             ! canonical=$(/usr/bin/realpath -e -- "$workspace") ||
+             [[ "$canonical" != "$workspace" ]] ||
+             ! entries=$(/usr/bin/find -P "$workspace" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+             [[ -n "$entries" ]]; then
+            echo 'NO_ENVELOPE_PAIR::pre_checkout::UNSAFE_OR_NONEMPTY_CHECKOUT_ROOT'
+            exit 77
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify reviewed source bytes and witness the two signed envelopes
+        shell: bash
+        working-directory: scripts/rewrite/noble-base-updates-projection
+        env:
+          COMGU_NOBLE_PAIR_APPROVED: '1'
+          COMGU_NOBLE_PAIR_REVIEWED_COMMIT: ${{ inputs.v5_noble_base_updates_reviewed_sha }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict --status <<'REVIEWED'
+          305f0a0778ff66ae1858be6172f65842381b50cc8c39ca871a49421de56c77ca  caller.py
+          77453ffe288f68fbb121dc69dde7e9cb62cae5b0a8bfea9648d531e9a6c481cb  caller_wrapper.sh
+          c20d79cb71496123a3b879e9c12c8aa52c8ff765077f902cd5e5e0851c6d3b85  policy.py
+          REVIEWED
+          /bin/bash ./caller_wrapper.sh --approved-noble-base-updates-envelope-pair-only
+
+  noble_six_index_metadata_receipt:
+    name: Ubuntu Noble six pinned Packages indexes (metadata receipt only)
+    if: >-
+      ${{ !inputs.v5_windows_core_link_reviewed_sha && github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.run_attempt == '1' &&
+          github.workflow_sha == github.sha &&
+          inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_inrelease_witness &&
+          inputs.v5_noble_six_index_reviewed_sha == github.sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_ubuntu_home_link }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify the exact stock runner before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != noble_six_index_metadata_receipt || "$(uname -m)" != x86_64 ]] ||
+             ! grep -Fxq 'ID=ubuntu' /etc/os-release || ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release; then
+            echo 'NO_SIX_INDEX_RECEIPT::pre_checkout::UNREVIEWED_RUNNER_OR_ATTEMPT'
+            exit 77
+          fi
+          # The action defaults to the runner workspace. Admit only the known
+          # initially empty real directory; do not clean or create it.
+          workspace="${GITHUB_WORKSPACE:-}"
+          if [[ "$workspace" != /home/runner/work/Com-gu/Com-gu || ! -d "$workspace" ||
+                -L "$workspace" || ! -O "$workspace" || ! -r "$workspace" ||
+                ! -w "$workspace" || ! -x "$workspace" ]] ||
+             ! canonical=$(/usr/bin/realpath -e -- "$workspace") ||
+             [[ "$canonical" != "$workspace" ]] ||
+             ! entries=$(/usr/bin/find -P "$workspace" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+             [[ -n "$entries" ]]; then
+            echo 'NO_SIX_INDEX_RECEIPT::pre_checkout::UNSAFE_OR_NONEMPTY_CHECKOUT_ROOT'
+            exit 77
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+
+      - name: Verify reviewed source bytes and inspect only the six pinned indexes
+        shell: bash
+        working-directory: scripts/rewrite/noble-six-index-projection
+        env:
+          COMGU_NOBLE_SIX_APPROVED: '1'
+          COMGU_NOBLE_SIX_REVIEWED_COMMIT: ${{ inputs.v5_noble_six_index_reviewed_sha }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict --status <<'REVIEWED'
+          07b2c0d08ed46188a124ffdfd2984e98bc76e9efa7ec2a9e402953c697486490  ingress.py
+          32123091f6a8a70a070b4d3c3ec30039850263f8179bb1b27cd800c2a8e16a7b  ingress_wrapper.sh
+          b5889b6c1ce470b221220201376bf29413e91fd17f825974ab9767cf24940dcc  index_receipts.py
+          REVIEWED
+          /bin/bash ./ingress_wrapper.sh --approved-six-packages-index-metadata-only
+
+
+  v5-ubuntu-home-link:
+    name: ${{ inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha) && 'Linux x64 Home — private Noble Desktop/Core build and roles' || inputs.v5_ubuntu_home_private_layout_only && 'Linux x64 Home — private Noble build-input layout only' || inputs.v5_ubuntu_home_private_acquire_only && 'Linux x64 Home — signed Noble base packages (acquire only)' || inputs.v5_ubuntu_home_private_closure_only && 'Linux x64 Home — signed Noble base closure (no payload)' || inputs.v5_ubuntu_home_signed_record_only && 'Linux x64 Home — signed Noble base record (no payload)' || inputs.v5_ubuntu_home_binding_only && 'Linux x64 Home — stock APT binding (static only)' || 'Linux x64 Home — compile and link only' }}
+    if: >-
+      ${{ !inputs.v5_windows_core_link_reviewed_sha && github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha &&
+          inputs.v5_ubuntu_home_link &&
+          (!inputs.v5_ubuntu_home_signed_record_only || inputs.v5_ubuntu_home_binding_only) &&
+          (!inputs.v5_ubuntu_home_private_closure_only || (inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only)) &&
+          (!inputs.v5_ubuntu_home_private_acquire_only || inputs.v5_ubuntu_home_private_closure_only) &&
+          (!inputs.v5_ubuntu_home_private_layout_only || inputs.v5_ubuntu_home_private_acquire_only) &&
+          (inputs.v5_ubuntu_home_reviewed_sha == github.sha ||
+           inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha)) &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance &&
+          !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal &&
+          !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness &&
+          !inputs.v5_noble_six_index_metadata_receipt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Inspect the stock APT binding without import or downloads
+        if: ${{ inputs.v5_ubuntu_home_binding_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || "${RUNNER_OS:-}" != Linux ||
+                "${RUNNER_ARCH:-}" != X64 || "${ImageOS:-}" != ubuntu24 ||
+                "${ImageVersion:-}" != 20261129.29.1 || "${GITHUB_RUN_ATTEMPT:-}" != 1 ||
+                "${GITHUB_JOB:-}" != v5-ubuntu-home-link ]]; then
+            echo 'APT_BINDING_UNQUALIFIED::RUNNER_IDENTITY'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=2s 18s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S - <<'APT_BINDING_REVIEWED'
+          """Stock Noble APT extension inspection. Does not import apt_pkg."""
+          import hashlib
+          import importlib.machinery
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          import sys
+
+
+          class Refused(Exception):
+              pass
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          PYTHON = Path("/usr/bin/python3.12")
+          DPKG_QUERY = Path("/usr/bin/dpkg-query")
+          READELF = Path("/usr/bin/readelf")
+          SUFFIX = ".cpython-312-x86_64-linux-gnu.so"
+          MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg" + SUFFIX)
+          LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
+          FORMAT = "${Package}\t${Architecture}\t${db:Status-Abbrev}\t${Version}\n"
+          VERSION = re.compile(r"[0-9][0-9A-Za-z.+:~-]{0,127}")
+
+
+          def protected(path, reason):
+              link = path.lstat()
+              need(link.st_uid == 0, reason)
+              real = path.resolve(strict=True)
+              for item in (*path.parents, real, *real.parents):
+                  entry = item.lstat()
+                  need(entry.st_uid == 0 and not entry.st_mode & 0o022, reason)
+              need(stat.S_ISREG(real.lstat().st_mode), reason)
+              return real
+
+
+          def output(args, cap, reason, fds=()):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, pass_fds=fds) as process:
+                  data = process.stdout.read(cap + 1)
+                  if len(data) > cap:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=3) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def package(name):
+              reason = "BINDING_PACKAGE_QUERY" if name == "python3-apt" else "LIBAPT_PACKAGE_QUERY"
+              raw = output([DPKG_QUERY, "-W", "-f=" + FORMAT, name + ":amd64"], 1024, reason)
+              fields = raw.removesuffix("\n").split("\t")
+              need(len(fields) == 4 and fields[:2] == [name, "amd64"], "PACKAGE_IDENTITY")
+              need(fields[2] in ("ii ", "hi "), "PACKAGE_NOT_INSTALLED")
+              need(VERSION.fullmatch(fields[3]) is not None, "PACKAGE_VERSION")
+              return fields[3]
+
+
+          def owns(name, path):
+              raw = output([DPKG_QUERY, "-S", str(path)], 1024, "PACKAGE_FILE_QUERY")
+              need(raw in (f"{name}: {path}\n", f"{name}:amd64: {path}\n"), "PACKAGE_FILE_OWNER")
+
+
+          def identity(st):
+              return st.st_dev, st.st_ino, st.st_uid, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+          def inspect():
+              need(os.geteuid() != 0 and sys.executable == str(PYTHON) and
+                   sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12) and
+                   SUFFIX in importlib.machinery.EXTENSION_SUFFIXES, "CPYTHON_ABI")
+              for tool in (PYTHON, DPKG_QUERY, READELF):
+                  protected(tool, "STOCK_TOOL_OWNER")
+
+              version = package("python3-apt")
+              lib_version = package("libapt-pkg6.0t64")
+              try:
+                  module = protected(MODULE, "BINDING_FILE_OWNER")
+                  library = protected(LIBAPT, "LIBAPT_FILE_OWNER")
+              except FileNotFoundError:
+                  raise Refused("STOCK_NATIVE_LEAF_MISSING") from None
+              need(module == MODULE and library.parent == LIBAPT.parent, "STOCK_NATIVE_PATH")
+              owns("python3-apt", module)
+              owns("libapt-pkg6.0t64", library)
+              with os.fdopen(os.open(module, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+                  before = os.fstat(handle.fileno())
+                  need(stat.S_ISREG(before.st_mode) and before.st_uid == 0 and
+                       not before.st_mode & 0o022 and 0 < before.st_size <= 8 * 1024 * 1024,
+                       "BINDING_FILE_SHAPE")
+                  elf = output([READELF, "-h", "-d", "--dyn-syms", "-W", f"/proc/self/fd/{handle.fileno()}"],
+                               1024 * 1024, "READELF_STATIC", (handle.fileno(),))
+                  for field in (r"^ +Class: +ELF64$", r"^ +Data: .*little endian",
+                                r"^ +Machine: +Advanced Micro Devices X86-64$", r"^ +Type: +DYN\b"):
+                      need(re.search(field, elf, re.M) is not None, "BINDING_ELF_ABI")
+                  need(not re.search(r"\((?:RPATH|RUNPATH)\)", elf), "BINDING_LOADER_PATH")
+                  links = [line for line in elf.splitlines() if "(NEEDED)" in line]
+                  libs = [re.fullmatch(r".*\(NEEDED\) +Shared library: \[([A-Za-z0-9_.+-]+)\]", line)
+                          for line in links]
+                  need(0 < len(libs) <= 16 and all(libs) and
+                       len([match for match in libs if match[1] == "libapt-pkg.so.6.0"]) == 1, "BINDING_LIBAPT_ABI")
+                  need(re.search(r"^ *\d+: +[0-9a-f]+ +\d+ +FUNC +GLOBAL +DEFAULT +[0-9]+ +PyInit_apt_pkg$",
+                                 elf, re.M) is not None, "BINDING_INIT_SYMBOL")
+                  handle.seek(0)
+                  digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                  need(identity(os.fstat(handle.fileno())) == identity(before) == identity(MODULE.lstat()),
+                       "BINDING_FILE_DRIFT")
+              need(package("python3-apt") == version and package("libapt-pkg6.0t64") == lib_version,
+                   "PACKAGE_STATE_DRIFT")
+              print(f"APT_BINDING_STATIC package_version={version} libapt_version={lib_version} "
+                    f"binding_sha256={digest} import=NOT_RUN signed_index=NOT_RUN")
+
+
+          try:
+              inspect()
+          except Refused as error:
+              print(f"APT_BINDING_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError):
+              print("APT_BINDING_UNQUALIFIED::STATIC_INPUT_UNAVAILABLE")
+              raise SystemExit(77) from None
+          APT_BINDING_REVIEWED
+      - name: Read one authenticated Noble base package record
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The preceding static step has already inspected these exact rooted stock files.
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload ||
+                ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S - <<'APT_SIGNED_RECORD_REVIEWED'
+          """Read one signed Noble base/main package record, no archive payloads."""
+          import hashlib
+          import importlib.machinery
+          import importlib.util
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+
+
+          class Refused(Exception):
+              pass
+
+
+          MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-gnu.so")
+          MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
+          LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
+          KEY_SHA = "2a3cc57ab6b47626b496a101c29af6dfe54d54d03d613f2326b9f2a30a15c39b"
+          SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+          KEY = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+          mQINBFufwdoBEADv/Gxytx/LcSXYuM0MwKojbBye81s0G1nEx+lz6VAUpIUZnbkq
+          dXBHC+dwrGS/CeeLuAjPRLU8AoxE/jjvZVp8xFGEWHYdklqXGZ/gJfP5d3fIUBtZ
+          HZEJl8B8m9pMHf/AQQdsC+YzizSG5t5Mhnotw044LXtdEEkx2t6Jz0OGrh+5Ioxq
+          X7pZiq6Cv19BohaUioKMdp7ES6RYfN7ol6HSLFlrMXtVfh/ijpN9j3ZhVGVeRC8k
+          KHQsJ5PkIbmvxBiUh7SJmfZUx0IQhNMaDHXfdZAGNtnhzzNReb1FqNLSVkrS/Pns
+          AQzMhG1BDm2VOSF64jebKXffFqM5LXRQTeqTLsjUbbrqR6s/GCO8UF7jfUj6I7ta
+          LygmsHO/JD4jpKRC0gbpUBfaiJyLvuepx3kWoqL3sN0LhlMI80+fA7GTvoOx4tpq
+          VlzlE6TajYu+jfW3QpOFS5ewEMdL26hzxsZg/geZvTbArcP+OsJKRmhv4kNo6Ayd
+          yHQ/3ZV/f3X9mT3/SPLbJaumkgp3Yzd6t5PeBu+ZQk/mN5WNNuaihNEV7llb1Zhv
+          Y0Fxu9BVd/BNl0rzuxp3rIinB2TX2SCg7wE5xXkwXuQ/2eTDE0v0HlGntkuZjGow
+          DZkxHZQSxZVOzdZCRVaX/WEFLpKa2AQpw5RJrQ4oZ/OfifXyJzP27o03wQARAQAB
+          tEJVYnVudHUgQXJjaGl2ZSBBdXRvbWF0aWMgU2lnbmluZyBLZXkgKDIwMTgpIDxm
+          dHBtYXN0ZXJAdWJ1bnR1LmNvbT6JAjgEEwEKACIFAlufwdoCGwMGCwkIBwMCBhUI
+          AgkKCwQWAgMBAh4BAheAAAoJEIcZINGZG8k8LHMQAKS2cnxz/5WaoCOWArf5g6UH
+          beOCgc5DBm0hCuFDZWWv427aGei3CPuLw0DGLCXZdyc5dqE8mvjMlOmmAKKlj1uG
+          g3TYCbQWjWPeMnBPZbkFgkZoXJ7/6CB7bWRht1sHzpt1LTZ+SYDwOwJ68QRp7DRa
+          Zl9Y6QiUbeuhq2DUcTofVbBxbhrckN4ZteLvm+/nG9m/ciopc66LwRdkxqfJ32Cy
+          q+1TS5VaIJDG7DWziG+Kbu6qCDM4QNlg3LH7p14CrRxAbc4lvohRgsV4eQqsIcdF
+          kuVY5HPPj2K8TqpY6STe8Gh0aprG1RV8ZKay3KSMpnyV1fAKn4fM9byiLzQAovC0
+          LZ9MMMsrAS/45AvC3IEKSShjLFn1X1dRCiO6/7jmZEoZtAp53hkf8SMBsi78hVNr
+          BumZwfIdBA1v22+LY4xQK8q4XCoRcA9G+pvzU9YVW7cRnDZZGl0uwOw7z9PkQBF5
+          KFKjWDz4fCk+K6+YtGpovGKekGBb8I7EA6UpvPgqA/QdI0t1IBP0N06RQcs1fUaA
+          QEtz6DGy5zkRhR4pGSZn+dFET7PdAjEK84y7BdY4t+U1jcSIvBj0F2B7LwRL7xGp
+          SpIKi/ekAXLs117bvFHaCvmUYN7JVp1GMmVFxhIdx6CFm3fxG8QjNb5tere/YqK+
+          uOgcXny1UlwtCUzlrSaP
+          =9AdM
+          -----END PGP PUBLIC KEY BLOCK-----
+          """
+          NAME = "libgtk-3-dev"
+          INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_main_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
+          HEX = re.compile(r"[0-9a-f]{64}")
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          def protected(path):
+              real = path.resolve(strict=True)
+              need(path.lstat().st_uid == 0 and all(item.lstat().st_uid == 0 and
+                   not item.lstat().st_mode & 0o022 for item in (*path.parents, real, *real.parents))
+                   and stat.S_ISREG(real.lstat().st_mode), "STOCK_PATH")
+              return real
+
+
+          def sealed(path, cap):
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                  st = os.fstat(file.fileno())
+                  need(stat.S_ISREG(st.st_mode) and 0 <= st.st_size <= cap, "METADATA_FILE_PROFILE")
+                  hasher = hashlib.sha256()
+                  count = 0
+                  while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
+                      count += len(chunk)
+                      need(count <= cap, "METADATA_FILE_BOUND")
+                      hasher.update(chunk)
+                  need(count == st.st_size, "METADATA_FILE_DRIFT")
+                  digest = hasher.hexdigest()
+                  after = os.fstat(file.fileno())
+              identity = lambda item: (item.st_dev, item.st_ino, item.st_mode, item.st_size,
+                                       item.st_uid, item.st_mtime_ns, item.st_ctime_ns)
+              need(identity(st) == identity(after) == identity(path.lstat()), "METADATA_FILE_DRIFT")
+              return digest, identity(st)
+
+
+          def output(args, reason):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL) as process:
+                  data = process.stdout.read(128 * 1024 + 1)
+                  if len(data) > 128 * 1024:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=5) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def prepare(root):
+              for leaf in ("empty", "lists", "archives", "log"):
+                  (root / leaf).mkdir(mode=0o700)
+              for leaf in ("empty.conf", "status", "extended_states"):
+                  (root / leaf).touch(exist_ok=False)
+              key = root / "archive-2018.asc"
+              need(hashlib.sha256(KEY).hexdigest() == KEY_SHA, "ARCHIVE_PUBLIC_KEY")
+              key.write_bytes(KEY)
+              key.chmod(0o400)
+              sources = root / "official.sources"
+              sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\n"
+                                 "Components: main\nArchitectures: amd64\n"
+                                 f"Signed-By: {key} {SIGNER}\n", encoding="ascii")
+              config = root / "apt.conf"
+              config.write_text(f"""
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{sources}";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::State::status "{root}/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          APT::Architecture "amd64";
+          APT::Architectures {{ "amd64"; }};
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          """, encoding="ascii")
+              return config, sources, key
+
+
+          def index_files(root):
+              where = root / "lists"
+              owner = os.geteuid()
+              listing = where.lstat()
+              need(stat.S_ISDIR(listing.st_mode) and listing.st_uid == owner and
+                   stat.S_IMODE(listing.st_mode) == 0o700, "APT_LIST_ROOT")
+              book = set()
+              files = []
+              directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+              root_fd = os.open(where, directory_flags)
+              try:
+                  opened = os.fstat(root_fd)
+                  need((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode) ==
+                       (listing.st_dev, listing.st_ino, listing.st_uid, listing.st_mode), "APT_LIST_ROOT")
+                  with os.scandir(root_fd) as entries:
+                      for number, entry in enumerate(entries, 1):
+                          need(number <= 5, "BASE_MAIN_INDEX_SET")
+                          st = entry.stat(follow_symlinks=False)
+                          mode = stat.S_IMODE(st.st_mode)
+                          item = where / entry.name
+                          need(st.st_uid == owner, "APT_LIST_OWNER")
+                          if entry.name in ("partial", "auxfiles"):
+                              expected = 0o700 if entry.name == "partial" else 0o755
+                              need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
+                              inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
+                              try:
+                                  child = os.fstat(inner_fd)
+                                  need((child.st_dev, child.st_ino, child.st_uid, child.st_mode) ==
+                                       (st.st_dev, st.st_ino, st.st_uid, st.st_mode), "APT_LIST_BOOKKEEPING_DIR")
+                                  with os.scandir(inner_fd) as scratch:
+                                      need(next(scratch, None) is None, "APT_LIST_BOOKKEEPING_NOT_EMPTY")
+                              finally:
+                                  os.close(inner_fd)
+                              book.add(entry.name)
+                          elif entry.name == "lock":
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0 and
+                                   mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              book.add(entry.name)
+                          else:
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not mode & 0o022 and st.st_size > 0 and
+                                   (entry.name == INRELEASE or INDEX.fullmatch(entry.name) is not None), "APT_LIST_FILE")
+                              files.append(item)
+              finally:
+                  os.close(root_fd)
+              need(book == {"lock", "partial", "auxfiles"} and len(files) == 2 and
+                   sum(item.name == INRELEASE for item in files) == 1 and
+                   sum(INDEX.fullmatch(item.name) is not None for item in files) == 1, "BASE_MAIN_INDEX_SET")
+              return tuple(sorted(files))
+
+
+          def read_package(root, config, idx, module, library):
+              frozen_module = sealed(module, 8 * 1024 * 1024)
+              need(protected(MODULE) == module and protected(LIBAPT) == library and
+                   frozen_module[0] == MODULE_SHA, "STOCK_BINDING_DIGEST")
+              need("apt_pkg" not in sys.modules, "PRELOADED_APT_BINDING")
+              spec = importlib.util.spec_from_file_location("apt_pkg", module)
+              need(spec is not None and type(spec.loader) is importlib.machinery.ExtensionFileLoader and
+                   spec.origin == str(module), "STOCK_BINDING_LOADER")
+              api = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(api)
+              with open("/proc/self/maps", "rb") as maps:
+                  observed = maps.read(512 * 1024 + 1)
+              need(len(observed) <= 512 * 1024, "BINDING_LOADER_MAP_BOUND")
+              mapped = {row.split(None, 5)[5] for row in observed.splitlines() if len(row.split(None, 5)) == 6}
+              apt_libraries = {path for path in mapped if b"/libapt-pkg.so." in path}
+              need(os.fsencode(module) in mapped and apt_libraries == {os.fsencode(library)}, "BINDING_LOADED_PATH")
+              need(sealed(module, 8 * 1024 * 1024) == frozen_module and
+                   frozen_module[0] == MODULE_SHA, "STOCK_BINDING_DRIFT")
+              api.init_config()
+              need(api.config.find_file("Dir::Etc::sourcelist") == str(root / "official.sources") and
+                   api.config.find_file("Dir::State::status") == str(root / "status") and
+                   api.config.find_dir("Dir::State::lists").rstrip("/") == str(root / "lists") and
+                   api.config.find("APT::Architecture") == "amd64" and
+                   os.environ.get("APT_CONFIG") == str(config), "BINDING_FROZEN_CONFIG")
+              api.init_system()
+              cache = api.Cache()
+              selected = api.Policy(cache).get_candidate_ver(cache[NAME])
+              need(selected is not None and selected.parent_pkg.name == NAME and
+                   selected.arch == "amd64" and re.fullmatch(r"[0-9][0-9A-Za-z.+~-]{0,100}", selected.ver_str),
+                   "BASE_MAIN_CANDIDATE")
+              candidates = selected.file_list
+              need(len(candidates) == 1, "BASE_MAIN_INDEX_AMBIGUOUS")
+              file, _ = candidates[0]
+              need(file.filename == str(idx) and file.archive == "noble" and file.component == "main" and
+                   file.origin == "Ubuntu" and file.site == "archive.ubuntu.com", "BASE_MAIN_CANDIDATE_INDEX")
+              sl = api.SourceList()
+              need(sl.read_main_list(), "APT_SOURCE_LIST")
+              index = sl.find_index(file)
+              need(index is not None and index.is_trusted, "APT_INDEX_TRUST")
+              rec = api.PackageRecords(cache)
+              need(rec.lookup(candidates[0]), "APT_RECORD_LOOKUP")
+              raw = rec.record
+              need(type(raw) is str and 0 < len(raw) <= 64 * 1024, "APT_RECORD_BOUND")
+              fields = {}
+              required = {"package", "version", "architecture", "filename", "size", "sha256"}
+              for line in raw.splitlines():
+                  name, separator, value = line.partition(":")
+                  if separator and name.lower() in required:
+                      key = name.lower()
+                      need(key not in fields and value.startswith(" "), "APT_RECORD_FIELD_SHAPE")
+                      fields[key] = value[1:]
+              need(set(fields) == required and fields["package"] == NAME and
+                   fields["version"] == selected.ver_str and fields["architecture"] == "amd64" and
+                   rec.source_pkg == "gtk+3.0", "APT_RECORD_IDENTITY")
+              filename = f"pool/main/g/gtk+3.0/{NAME}_{selected.ver_str}_amd64.deb"
+              need(fields["filename"] == filename and HEX.fullmatch(fields["sha256"]) is not None and
+                   re.fullmatch(r"[1-9][0-9]{0,7}", fields["size"]) and int(fields["size"]) <= 32 * 1024 * 1024,
+                   "APT_RECORD_SIGNED_FIELDS")
+              literal = "https://archive.ubuntu.com/ubuntu/" + filename
+              uri = literal.replace("+", "%2b").replace("~", "%7e")
+              need(index.archive_uri(filename) in (literal, uri), "APT_INDEX_ARCHIVE_URI")
+              return selected.ver_str, fields["size"], fields["sha256"], hashlib.sha256(uri.encode("ascii")).hexdigest()
+
+
+          def inspect_index():
+              temp = Path("/home/runner/work/_temp")
+              st = temp.lstat()
+              preload = Path("/etc/ld.so.preload")
+              need(os.geteuid() != 0 and os.environ.get("RUNNER_TEMP") == str(temp) and
+                   sys.executable == "/usr/bin/python3.12" and sys.implementation.name == "cpython" and
+                   sys.version_info[:2] == (3, 12) and
+                   temp.resolve(strict=True) == temp and stat.S_ISDIR(st.st_mode) and
+                   st.st_uid == os.geteuid() and not st.st_mode & 0o022 and
+                   not preload.exists() and not preload.is_symlink(), "RUNNER_PRIVATE_SCRATCH")
+              interpreter = Path("/usr/bin/python3.12")
+              need(protected(interpreter) == interpreter, "STOCK_INTERPRETER")
+              loader_cache = Path("/etc/ld.so.cache")
+              if loader_cache.exists() or loader_cache.is_symlink():
+                  need(protected(loader_cache) == loader_cache, "STOCK_LOADER_CACHE")
+              module = protected(MODULE)
+              library = protected(LIBAPT)
+              need(module == MODULE and library.parent == LIBAPT.parent and
+                   sealed(module, 8 * 1024 * 1024)[0] == MODULE_SHA, "STOCK_BINDING_DIGEST")
+              for tool in ("/usr/bin/apt-get", "/usr/bin/apt-config", "/usr/bin/gpgv",
+                           "/usr/lib/apt/methods/https"):
+                  protected(Path(tool))
+              os.umask(0o077)
+              with tempfile.TemporaryDirectory(prefix="comgu-noble-base-record-", dir=temp) as private:
+                  root = Path(private)
+                  config, sources, key = prepare(root)
+                  os.environ.update(APT_CONFIG=str(config), HOME=str(root))
+                  bindings = (config, sources, key, root / "status", root / "empty.conf")
+                  bound = tuple(sealed(item, 8192) for item in bindings)
+                  dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
+                  need(not re.search(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::)", dump, re.I),
+                       "APT_UNREVIEWED_HOOKS")
+                  output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
+                  lists = index_files(root)
+                  frozen = tuple(sealed(item, 64 * 1024 * 1024) for item in lists)
+                  index = next(item for item in lists if INDEX.fullmatch(item.name))
+                  version, size, digest, uri_digest = read_package(root, config, index, module, library)
+                  need(index_files(root) == lists and
+                       tuple(sealed(item, 64 * 1024 * 1024) for item in lists) == frozen and
+                       tuple(sealed(item, 8192) for item in bindings) == bound and
+                       not any((root / "archives").glob("*.deb")), "APT_FROZEN_METADATA_DRIFT")
+                  release_sha = next(row[0] for item, row in zip(lists, frozen) if item.name == INRELEASE)
+                  index_sha = next(row[0] for item, row in zip(lists, frozen) if item == index)
+                  print(f"NOBLE_BASE_MAIN_RECORD package={NAME} version={version} arch=amd64 size={size} "
+                        f"package_sha256={digest} uri_sha256={uri_digest} "
+                        f"inrelease_sha256={release_sha} index_sha256={index_sha} "
+                        "payload=NOT_RUN resolver=NOT_RUN link=NOT_RUN")
+
+
+          try:
+              inspect_index()
+          except Refused as error:
+              print(f"NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError, ImportError, AttributeError, KeyError, RuntimeError, SystemError, TypeError, ValueError):
+              print("NOBLE_BASE_MAIN_RECORD_UNQUALIFIED::STOCK_API_OR_LOCAL_INPUT")
+              raise SystemExit(77) from None
+          APT_SIGNED_RECORD_REVIEWED
+      - name: Authenticate and freeze Noble base main and universe metadata; no package payload
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        id: noble_closure_inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S - <<'APT_CLOSURE_INPUTS_REVIEWED'
+          """Freeze only signed Noble base main+universe metadata, before project checkout."""
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+
+
+          class Refused(Exception):
+              pass
+
+
+          HOOK = re.compile(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::|AptCli::Hooks\b)", re.I)
+          KEY_SHA = "2a3cc57ab6b47626b496a101c29af6dfe54d54d03d613f2326b9f2a30a15c39b"
+          SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+          KEY = b"""-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+          mQINBFufwdoBEADv/Gxytx/LcSXYuM0MwKojbBye81s0G1nEx+lz6VAUpIUZnbkq
+          dXBHC+dwrGS/CeeLuAjPRLU8AoxE/jjvZVp8xFGEWHYdklqXGZ/gJfP5d3fIUBtZ
+          HZEJl8B8m9pMHf/AQQdsC+YzizSG5t5Mhnotw044LXtdEEkx2t6Jz0OGrh+5Ioxq
+          X7pZiq6Cv19BohaUioKMdp7ES6RYfN7ol6HSLFlrMXtVfh/ijpN9j3ZhVGVeRC8k
+          KHQsJ5PkIbmvxBiUh7SJmfZUx0IQhNMaDHXfdZAGNtnhzzNReb1FqNLSVkrS/Pns
+          AQzMhG1BDm2VOSF64jebKXffFqM5LXRQTeqTLsjUbbrqR6s/GCO8UF7jfUj6I7ta
+          LygmsHO/JD4jpKRC0gbpUBfaiJyLvuepx3kWoqL3sN0LhlMI80+fA7GTvoOx4tpq
+          VlzlE6TajYu+jfW3QpOFS5ewEMdL26hzxsZg/geZvTbArcP+OsJKRmhv4kNo6Ayd
+          yHQ/3ZV/f3X9mT3/SPLbJaumkgp3Yzd6t5PeBu+ZQk/mN5WNNuaihNEV7llb1Zhv
+          Y0Fxu9BVd/BNl0rzuxp3rIinB2TX2SCg7wE5xXkwXuQ/2eTDE0v0HlGntkuZjGow
+          DZkxHZQSxZVOzdZCRVaX/WEFLpKa2AQpw5RJrQ4oZ/OfifXyJzP27o03wQARAQAB
+          tEJVYnVudHUgQXJjaGl2ZSBBdXRvbWF0aWMgU2lnbmluZyBLZXkgKDIwMTgpIDxm
+          dHBtYXN0ZXJAdWJ1bnR1LmNvbT6JAjgEEwEKACIFAlufwdoCGwMGCwkIBwMCBhUI
+          AgkKCwQWAgMBAh4BAheAAAoJEIcZINGZG8k8LHMQAKS2cnxz/5WaoCOWArf5g6UH
+          beOCgc5DBm0hCuFDZWWv427aGei3CPuLw0DGLCXZdyc5dqE8mvjMlOmmAKKlj1uG
+          g3TYCbQWjWPeMnBPZbkFgkZoXJ7/6CB7bWRht1sHzpt1LTZ+SYDwOwJ68QRp7DRa
+          Zl9Y6QiUbeuhq2DUcTofVbBxbhrckN4ZteLvm+/nG9m/ciopc66LwRdkxqfJ32Cy
+          q+1TS5VaIJDG7DWziG+Kbu6qCDM4QNlg3LH7p14CrRxAbc4lvohRgsV4eQqsIcdF
+          kuVY5HPPj2K8TqpY6STe8Gh0aprG1RV8ZKay3KSMpnyV1fAKn4fM9byiLzQAovC0
+          LZ9MMMsrAS/45AvC3IEKSShjLFn1X1dRCiO6/7jmZEoZtAp53hkf8SMBsi78hVNr
+          BumZwfIdBA1v22+LY4xQK8q4XCoRcA9G+pvzU9YVW7cRnDZZGl0uwOw7z9PkQBF5
+          KFKjWDz4fCk+K6+YtGpovGKekGBb8I7EA6UpvPgqA/QdI0t1IBP0N06RQcs1fUaA
+          QEtz6DGy5zkRhR4pGSZn+dFET7PdAjEK84y7BdY4t+U1jcSIvBj0F2B7LwRL7xGp
+          SpIKi/ekAXLs117bvFHaCvmUYN7JVp1GMmVFxhIdx6CFm3fxG8QjNb5tere/YqK+
+          uOgcXny1UlwtCUzlrSaP
+          =9AdM
+          -----END PGP PUBLIC KEY BLOCK-----
+          """
+          INRELEASE = "archive.ubuntu.com_ubuntu_dists_noble_InRelease"
+          # Ubuntu Noble base SHA256 manifest; admit this raw Universe file only, not a wider index allowance.
+          NOBLE_BASE_INRELEASE_SHA = "cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0"
+          UNIVERSE_RAW = "archive.ubuntu.com_ubuntu_dists_noble_universe_binary-amd64_Packages"
+          UNIVERSE_RAW_BYTES = 73379142
+          UNIVERSE_RAW_SHA = "687ffc969e7700137677b9cfe2f614ee2d638052a91a7c9bf31f3f6a3040a99a"
+          INDEX = re.compile(r"archive\.ubuntu\.com_ubuntu_dists_noble_(main|universe)_binary-amd64_Packages(?:\.lz4|\.xz|\.gz|\.zst)?")
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+
+          def protected(path):
+              real = path.resolve(strict=True)
+              need(path.lstat().st_uid == 0 and all(item.lstat().st_uid == 0 and
+                   not item.lstat().st_mode & 0o022 for item in (*path.parents, real, *real.parents))
+                   and stat.S_ISREG(real.lstat().st_mode), "STOCK_PATH")
+              return real
+
+
+          def sealed(path, cap, label, *, exact_size=None):
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+                  st = os.fstat(file.fileno())
+                  need(stat.S_ISREG(st.st_mode), f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                  need(0 <= st.st_size <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
+                  need(exact_size is None or st.st_size == exact_size, f"METADATA_PROFILE_{label}_NOT_EXACT_LENGTH")
+                  hasher = hashlib.sha256()
+                  count = 0
+                  while chunk := file.read(min(1024 * 1024, cap + 1 - count)):
+                      count += len(chunk)
+                      need(count <= cap, f"METADATA_PROFILE_{label}_OUTSIDE_SIZE_CAP")
+                      hasher.update(chunk)
+                  need(count == st.st_size, "METADATA_FILE_DRIFT")
+                  digest = hasher.hexdigest()
+                  after = os.fstat(file.fileno())
+              identity = lambda item: (item.st_dev, item.st_ino, item.st_mode, item.st_size,
+                                       item.st_uid, item.st_mtime_ns, item.st_ctime_ns)
+              need(identity(st) == identity(after) == identity(path.lstat()), "METADATA_FILE_DRIFT")
+              return digest, identity(st)
+
+
+          def output(args, reason):
+              with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL) as process:
+                  data = process.stdout.read(128 * 1024 + 1)
+                  if len(data) > 128 * 1024:
+                      process.kill()
+                      raise Refused(reason)
+                  try:
+                      need(process.wait(timeout=5) == 0, reason)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      raise Refused(reason) from None
+              return data.decode("ascii", "strict")
+
+
+          def prepare(root):
+              for leaf in ("empty", "lists", "archives", "log"):
+                  (root / leaf).mkdir(mode=0o700)
+              for leaf in ("empty.conf", "status", "extended_states"):
+                  (root / leaf).touch(exist_ok=False)
+              key = root / "archive-2018.asc"
+              need(hashlib.sha256(KEY).hexdigest() == KEY_SHA, "ARCHIVE_PUBLIC_KEY")
+              key.write_bytes(KEY)
+              key.chmod(0o400)
+              sources = root / "official.sources"
+              sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\n"
+                                 "Components: main universe\nArchitectures: amd64\n"
+                                 f"Signed-By: {key} {SIGNER}\n", encoding="ascii")
+              config = root / "apt.conf"
+              config.write_text(f"""
+          #clear AptCli::Hooks;
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{sources}";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/empty.conf";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::State::status "{root}/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          APT::Architecture "amd64";
+          APT::Architectures {{ "amd64"; }};
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Install-Recommends "false";
+          APT::Install-Suggests "false";
+          """, encoding="ascii")
+              return config, sources, key
+
+
+          def overlay_identity(root):
+              # This leaf controls all five APT overlay namespaces. No overlay entries are admitted.
+              def root_id(st):
+                  return [st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid]
+
+              def leaf_id(st):
+                  return root_id(st) + [st.st_nlink, st.st_mtime_ns, st.st_ctime_ns]
+
+              def owned(st):
+                  return stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and st.st_uid == os.geteuid()
+
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+              top = root.lstat()
+              need(owned(top), "APT_OVERLAY_ROOT")
+              parent = os.open(root, flags)
+              try:
+                  need(root_id(top) == root_id(os.fstat(parent)), "APT_OVERLAY_ROOT")
+                  leaf = os.stat("empty", dir_fd=parent, follow_symlinks=False)
+                  need(owned(leaf), "APT_OVERLAY_SHAPE")
+                  child = os.open("empty", flags, dir_fd=parent)
+                  try:
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)), "APT_OVERLAY_DRIFT")
+                      with os.scandir(child) as entries:
+                          need(next(entries, None) is None, "APT_OVERLAY_NOT_EMPTY")
+                      need(leaf_id(leaf) == leaf_id(os.fstat(child)) ==
+                           leaf_id(os.stat("empty", dir_fd=parent, follow_symlinks=False)) and
+                           root_id(top) == root_id(os.fstat(parent)) == root_id(root.lstat()), "APT_OVERLAY_DRIFT")
+                  finally:
+                      os.close(child)
+              finally:
+                  os.close(parent)
+              return [root_id(top), leaf_id(leaf)]
+
+
+          def index_label(name):
+              if name == INRELEASE:
+                  return "INRELEASE"
+              match = INDEX.fullmatch(name)
+              need(match is not None, "APT_LIST_FILE")
+              kind = {"lz4": "LZ4", "xz": "XZ", "gz": "GZ", "zst": "ZST"}.get(name.rsplit(".", 1)[-1], "RAW")
+              return match[1].upper() + "_" + kind
+
+
+          def index_files(root):
+              where = root / "lists"
+              owner = os.geteuid()
+              listing = where.lstat()
+              need(stat.S_ISDIR(listing.st_mode) and listing.st_uid == owner and
+                   stat.S_IMODE(listing.st_mode) == 0o700, "APT_LIST_ROOT")
+              book = set()
+              files = []
+              directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+              root_fd = os.open(where, directory_flags)
+              try:
+                  opened = os.fstat(root_fd)
+                  need((opened.st_dev, opened.st_ino, opened.st_uid, opened.st_mode) ==
+                       (listing.st_dev, listing.st_ino, listing.st_uid, listing.st_mode), "APT_LIST_ROOT")
+                  with os.scandir(root_fd) as entries:
+                      for number, entry in enumerate(entries, 1):
+                          need(number <= 6, "BASE_CLOSURE_INDEX_SET")
+                          st = entry.stat(follow_symlinks=False)
+                          mode = stat.S_IMODE(st.st_mode)
+                          item = where / entry.name
+                          if entry.name in ("partial", "auxfiles"):
+                              need(st.st_uid == owner, "APT_LIST_BOOKKEEPING_OWNER")
+                              expected = 0o700 if entry.name == "partial" else 0o755
+                              need(stat.S_ISDIR(st.st_mode) and mode == expected, "APT_LIST_BOOKKEEPING_DIR")
+                              inner_fd = os.open(entry.name, directory_flags, dir_fd=root_fd)
+                              try:
+                                  child = os.fstat(inner_fd)
+                                  need((child.st_dev, child.st_ino, child.st_uid, child.st_mode) ==
+                                       (st.st_dev, st.st_ino, st.st_uid, st.st_mode), "APT_LIST_BOOKKEEPING_DIR")
+                                  with os.scandir(inner_fd) as scratch:
+                                      need(next(scratch, None) is None, "APT_LIST_BOOKKEEPING_NOT_EMPTY")
+                              finally:
+                                  os.close(inner_fd)
+                              book.add(entry.name)
+                          elif entry.name == "lock":
+                              need(st.st_uid == owner and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                                   st.st_size == 0 and mode in (0o600, 0o640), "APT_LIST_BOOKKEEPING_LOCK")
+                              book.add(entry.name)
+                          else:
+                              label = index_label(entry.name)
+                              need(st.st_uid == owner and not mode & 0o022, f"METADATA_PROFILE_{label}_OWNER_MODE")
+                              need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f"METADATA_PROFILE_{label}_NOT_REGULAR")
+                              need(st.st_size > 0, f"METADATA_PROFILE_{label}_EMPTY")
+                              files.append(item)
+              finally:
+                  os.close(root_fd)
+              components = {INDEX.fullmatch(item.name)[1]: item.name for item in files if item.name != INRELEASE}
+              need(book == {"lock", "partial", "auxfiles"} and len(files) == 3 and
+                   sum(item.name == INRELEASE for item in files) == 1 and set(components) == {"main", "universe"},
+                   "BASE_CLOSURE_INDEX_SET")
+              return tuple(sorted(files)), components
+
+
+          def main():
+              temp = Path("/home/runner/work/_temp")
+              st = temp.lstat()
+              need(os.geteuid() != 0 and os.environ.get("RUNNER_TEMP") == str(temp) and
+                   temp.resolve(strict=True) == temp and stat.S_ISDIR(st.st_mode) and
+                   st.st_uid == os.geteuid() and not st.st_mode & 0o022, "RUNNER_PRIVATE_SCRATCH")
+              for tool in ("/usr/bin/python3.12", "/usr/bin/apt-get", "/usr/bin/apt-config",
+                           "/usr/bin/gpgv", "/usr/lib/apt/methods/https"):
+                  protected(Path(tool))
+              os.umask(0o077)
+              root = temp / "comgu-noble-private-closure"
+              root.mkdir(mode=0o700)
+              cfg, sources, key = prepare(root)
+              os.environ.update(APT_CONFIG=str(cfg), HOME=str(root))
+              settings = ((cfg, "APT_CONFIG"), (sources, "SOURCES"), (key, "ARCHIVE_KEY"),
+                          (root / "status", "DPKG_STATUS"), (root / "empty.conf", "EMPTY_CONFIG"),
+                          (root / "extended_states", "EXTENDED_STATES"))
+
+              def seal_settings():
+                  return {item.name: sealed(item, 8192, label) for item, label in settings}
+
+              overlay = overlay_identity(root)
+              pinned = seal_settings()
+              cfg_dump = output(["/usr/bin/apt-config", "dump"], "APT_CONFIG")
+              need(HOOK.search(cfg_dump) is None, "APT_UNREVIEWED_HOOKS")
+              need(overlay_identity(root) == overlay and seal_settings() == pinned, "APT_PRE_UPDATE_FREEZE")
+              output(["/usr/bin/apt-get", "-o", "APT::Update::Error-Mode=any", "update"], "APT_SIGNED_METADATA_UPDATE")
+              need(overlay_identity(root) == overlay, "APT_POST_UPDATE_OVERLAY")
+              print("NOBLE_BASE_CLOSURE_STOCK_SIGNED_UPDATE_OK payload=NOT_RUN", flush=True)
+              lists, components = index_files(root)
+              frozen = {INRELEASE: sealed(root / "lists" / INRELEASE, 64 * 1024 * 1024, "INRELEASE")}
+              for item in lists:
+                  if item.name == INRELEASE:
+                      continue
+                  label = index_label(item.name)
+                  if item.name == UNIVERSE_RAW:
+                      need(frozen[INRELEASE][0] == NOBLE_BASE_INRELEASE_SHA, "METADATA_UNIVERSE_RAW_RELEASE")
+                      identity = sealed(item, UNIVERSE_RAW_BYTES, label, exact_size=UNIVERSE_RAW_BYTES)
+                      need(identity[0] == UNIVERSE_RAW_SHA, "METADATA_UNIVERSE_RAW_DIGEST")
+                  else:
+                      identity = sealed(item, 64 * 1024 * 1024, label)
+                  frozen[item.name] = identity
+              need(index_files(root) == (lists, components) and seal_settings() == pinned and
+                   not any((root / "archives").iterdir()) and overlay_identity(root) == overlay, "BASE_CLOSURE_FREEZE")
+              receipt = {"schema": "comgu-noble-base-private-closure-v1", "overlay": overlay,
+                         "lists": frozen, "settings": pinned, "indices": components}
+              with (root / "receipt.json").open("xb") as file:
+                  file.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii"))
+              print("NOBLE_BASE_CLOSURE_INPUTS_SIGNED payload=NOT_RUN")
+
+
+          try:
+              main()
+          except Refused as error:
+              print(f"NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::{error}")
+              raise SystemExit(77) from None
+          except (OSError, UnicodeError):
+              print("NOBLE_BASE_CLOSURE_INPUTS_UNQUALIFIED::LOCAL_INPUT")
+              raise SystemExit(77) from None
+          APT_CLOSURE_INPUTS_REVIEWED
+          receipt="$(/usr/bin/sha256sum -- "$RUNNER_TEMP/comgu-noble-private-closure/receipt.json")"
+          receipt="${receipt%% *}"
+          [[ "$receipt" =~ ^[0-9a-f]{64}$ ]]
+          printf 'receipt_sha256=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+      - name: Check out only the reviewed public closure source
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          clean: false
+          fetch-tags: false
+          submodules: false
+          persist-credentials: false
+      - name: Verify Noble base plan, payloads or read-only ABI layout in the reviewed mode
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only }}
+        shell: bash
+        env:
+          NOBLE_CLOSURE_RECEIPT_SHA: ${{ steps.noble_closure_inputs.outputs.receipt_sha256 }}
+          NOBLE_ACQUIRE_ONLY: ${{ inputs.v5_ubuntu_home_private_acquire_only }}
+          NOBLE_LAYOUT_ONLY: ${{ inputs.v5_ubuntu_home_private_layout_only }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          if [[ -e /etc/ld.so.preload || -L /etc/ld.so.preload || ! -f /usr/bin/python3.12 || -L /usr/bin/python3.12 ]]; then
+            echo 'NOBLE_BASE_CLOSURE_UNQUALIFIED::STOCK_LOADER_BOOTSTRAP'
+            exit 77
+          fi
+          /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
+          eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
+          a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          360adea99c5d8c3ebd8ac314b321b367756bfdd27b41a96c55614f5be9a2bbb9  apps/desktop-linux-home/sysroot_closure.py
+          1d01589aad64cd98c0bc3bdc7fa7d5c612fd87f0858aa0ea559f196621df28a4  apps/desktop-linux-home/sysroot_acquisition.py
+          ee893bee77ddc7eb3f985bd53f2cdd4cb2f886f52c7b5ac6d1dce179b689e7c1  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+          c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd  apps/desktop-linux-home/sysroot_layout.py
+          2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
+          51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
+          e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          CLOSURE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_manifest.py
+          if [[ "$NOBLE_ACQUIRE_ONLY" == true ]]; then
+            /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+            if [[ "$NOBLE_LAYOUT_ONLY" == true ]]; then
+              /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_layout.py
+              /usr/bin/timeout --kill-after=5s 1200s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py --layout-only
+            else
+              /usr/bin/timeout --kill-after=5s 480s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+                RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+                /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py --acquire-only
+            fi
+          else
+            /usr/bin/timeout --kill-after=3s 90s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+              RUNNER_TEMP="$RUNNER_TEMP" NOBLE_CLOSURE_RECEIPT_SHA="$NOBLE_CLOSURE_RECEIPT_SHA" \
+              /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_closure.py
+          fi
+      - name: Build and qualify the real Linux Desktop and Core roles against the verified private sysroot
+        if: ${{ inputs.v5_ubuntu_home_binding_only && inputs.v5_ubuntu_home_signed_record_only && inputs.v5_ubuntu_home_private_closure_only && inputs.v5_ubuntu_home_private_layout_only && inputs.v5_ubuntu_home_reviewed_sha == format('{0}:roles', github.sha) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
+          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
+          test "$(/usr/bin/id -u)" -ne 0
+          test "$HOME" = /home/runner && test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -d "$RUNNER_TEMP" && test -O "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test "$(/usr/bin/realpath -e -- "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test "$((8#$(/usr/bin/stat -c '%a' -- "$RUNNER_TEMP") & 8#022))" -eq 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          /usr/bin/sha256sum --check --strict --status <<'ROLE_REVIEWED_SOURCE'
+          51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
+          e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          e5ef8dacdce0632152cba27b827887b3f7ec73f1010d15d354ebb5fad54f61a7  scripts/rewrite/linux-roles/qualify.py
+          0bbaa12836bad4887dfd244a23ea904595ee2d873f77ccffb962fab74df74020  scripts/rewrite/linux-roles/test_qualify.py
+          be8b5f4617354231b7e885373abe39ed0d8dc0e05f78c5564b8d1bcc10ed0b28  apps/desktop-linux-v5/Cargo.toml
+          612ef7f45e2aa03d23db678cf93fd1fae304300ab345143b03c1dfda431ac811  apps/desktop-linux-v5/Cargo.lock
+          e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
+          7c4334c535ca2abb34e06a61352c3563039c2874bf792803faaf4fe94beb94e9  apps/desktop-linux-v5/tauri.conf.json
+          262eda6587fc9f373f69a68334e765f775e353512ab0843e0856f2e7b6e32a36  apps/desktop-linux-v5/src/main.rs
+          ebe59c9223ba4f5402bbce2400aa22488ac333d41ad4ab126ac1ae5b43fa2340  apps/desktop-linux-v5/src/status.rs
+          14e3cbe1a50f216502003e696b9acd2ac51bfb9c801eda4b5c0f02c15c8186f1  apps/desktop-linux-v5/src/activity.rs
+          1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08  apps/desktop-linux-v5/assets/index.html
+          dab1080531031b8e76c460115e0a0923e1881dd1b02bfbffc495528a8c26e62e  apps/desktop-linux-v5/assets/activity.js
+          c2cae1ac9113d852d56c5c3a704d32d2c5feef4acaeb303d1db22358c150b578  apps/desktop-linux-v5/assets/activity.css
+          3e2f5f73db65352f75b3837dd7b8ef5b2e909554907da06eca1ba7347d37d118  apps/desktop-linux-v5/tests/test_source.py
+          edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
+          86b47fdd9eb3df1da265e3540111bfb0387455949f7eff0d1c15fc9620253a5d  native/crates/comgu-linux-location/src/lib.rs
+          5fac7119732ed95a5929258a35efc44d0bae299f8cea5a17b4147676abe8bb6b  native/crates/comgu-linux-core-entry/Cargo.toml
+          be260d4926e1f89cc8202fda7e283f93e74db1394e3750784ab3291f3a60a486  native/crates/comgu-linux-core-entry/src/main.rs
+          490b093f0fe656ad15d890cee5fdf311977e29fa608849297d793605543d42e3  native/Cargo.toml
+          15bfd4c327d110a6f542dd8cbcbfdeb95135934a3d940fa3a08ceffdeaddd93c  native/Cargo.lock
+          4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
+          059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373  native/crates/comgu-local-control/src/status_client/reply.rs
+          baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
+          4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
+          f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
+          ROLE_REVIEWED_SOURCE
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/tests/test_sysroot_materialize.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/test_qualify.py
+          /usr/bin/timeout --kill-after=2s 15s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-v5/tests/test_source.py
+          /usr/bin/timeout --kill-after=5s 600s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S apps/desktop-linux-home/sysroot_materialize.py \
+            --root "$RUNNER_TEMP/comgu-noble-private-closure" \
+            --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --receipt "$RUNNER_TEMP/comgu-noble-layout-receipt.json"
+          tool=/home/runner/.cargo/bin/rustup
+          test -x "$tool" && test ! -L "$tool"
+          rusthome="$RUNNER_TEMP/comgu-linux-roles-rustup"
+          test ! -e "$rusthome" && test ! -L "$rusthome"
+          /usr/bin/install -d -m 0700 -- "$rusthome"
+          /usr/bin/timeout --kill-after=10s 8m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            HOME="$rusthome" RUSTUP_HOME="$rusthome" RUSTUP_DIST_SERVER=https://static.rust-lang.org \
+            "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
+          rustbin="$rusthome/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin"
+          test "$("$rustbin/rustc" --version | cut -d' ' -f2)" = 1.100.1
+          "$rustbin/cargo" --version | grep -Eq '^cargo 1\.100\.1 '
+          scratch="$RUNNER_TEMP/comgu-linux-roles-build"
+          test ! -e "$scratch" && test ! -L "$scratch"
+          /usr/bin/install -d -m 0700 -- "$scratch"
+          buildenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                    CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                    LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
+          "${buildenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path native/Cargo.toml
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path native/Cargo.toml -p comgu-linux-core-entry --bin comgu5-core
+          sysroot="$RUNNER_TEMP/comgu-noble-sysroot"
+          desktopenv=(/usr/bin/env -i PATH="$rustbin:/usr/bin:/bin" HOME="$scratch"
+                      CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                      LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+                      PKG_CONFIG_SYSROOT_DIR="$sysroot"
+                      PKG_CONFIG_LIBDIR="$sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:$sysroot/usr/share/pkgconfig:$sysroot/usr/lib/pkgconfig"
+                      PKG_CONFIG_PATH=""
+                      RUSTFLAGS="-C link-arg=-Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu"
+                      CFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      CXXFLAGS="-I$sysroot/usr/include -I$sysroot/usr/include/x86_64-linux-gnu"
+                      LDFLAGS="-L$sysroot/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,$sysroot/usr/lib/x86_64-linux-gnu")
+          "${desktopenv[@]}" "$rustbin/cargo" fetch --locked --manifest-path apps/desktop-linux-v5/Cargo.toml
+          "${desktopenv[@]}" "$rustbin/cargo" build --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml --bin comgu5-desktop
+          "${desktopenv[@]}" "$rustbin/cargo" test --release --locked --offline \
+            --manifest-path apps/desktop-linux-v5/Cargo.toml
+          /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
+            --desktop "$scratch/target/release/comgu5-desktop" \
+            --core "$scratch/target/release/comgu5-core" \
+            --sysroot "$sysroot" \
+            --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
+            --scratch "$RUNNER_TEMP/comgu-linux-roles-qualify"
+      - name: Provision only reviewed signed Ubuntu development dependencies
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "${RUNNER_OS:-}" = Linux && test "${RUNNER_ARCH:-}" = X64
+          test "${ImageOS:-}" = ubuntu24 && test "${ImageVersion:-}" = 20261129.29.1
+          test "$(/usr/bin/id -u)" -ne 0
+          /usr/bin/grep -Fxq ID=ubuntu /etc/os-release
+          /usr/bin/grep -Fxq 'VERSION_ID="24.04"' /etc/os-release
+          test "$(/usr/bin/dpkg --print-architecture)" = amd64
+          # Refuse ambient routing/trust instead of overriding provider controls.
+          for key in APT_CONFIG http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy SSL_CERT_FILE SSL_CERT_DIR LD_PRELOAD LD_LIBRARY_PATH RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; do
+            if [[ -v "$key" ]]; then echo 'NATIVE_HOME_NOT_RUN::AMBIENT_APT_OR_TRUST'; exit 77; fi
+          done
+          test "$HOME" = /home/runner && test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -d "$RUNNER_TEMP" && test -O "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          test "$(/usr/bin/realpath -e -- "$RUNNER_TEMP")" = "$RUNNER_TEMP"
+          test "$((8#$(/usr/bin/stat -c '%a' -- "$RUNNER_TEMP") & 8#022))" -eq 0
+          tool=/home/runner/.cargo/bin/rustup
+          test -x "$tool" && test ! -L "$tool"
+          rusthome="$RUNNER_TEMP/comgu-native-home-rustup"
+          test ! -e "$rusthome" && test ! -L "$rusthome"
+          /usr/bin/install -d -m 0700 -- "$rusthome"
+          /usr/bin/timeout --kill-after=10s 8m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            HOME="$rusthome" RUSTUP_HOME="$rusthome" RUSTUP_DIST_SERVER=https://static.rust-lang.org \
+            "$tool" toolchain install 1.100.1 --profile minimal --no-self-update
+          /usr/bin/timeout --kill-after=10s 12m /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -I -B -S - <<'APT_REVIEWED'
+          import contextlib, hashlib, http.client, os, pathlib, re, resource, stat, subprocess, tarfile, tempfile
+
+          class Refused(Exception):
+              pass
+
+          BASE_TOOL_PACKAGES = ("apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring", "sudo")
+          PREFERENCES_CAP = 64 * 1024
+
+          def expect(ok, reason):
+              if not ok:
+                  raise Refused(reason)
+
+          def checked(args, env, cap=8 * 1024 * 1024, reason="APT_COMMAND"):
+              with tempfile.TemporaryFile() as log:
+                  result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL,
+                                          stdout=log, stderr=subprocess.STDOUT, check=False)
+                  expect(result.returncode == 0 and log.tell() <= cap, reason)
+                  log.seek(0)
+                  return log.read(cap + 1).decode("ascii", "strict")
+
+          def digest(path, cap):
+              expect(path.is_file() and not path.is_symlink() and path.stat().st_size <= cap, "INPUT_IDENTITY")
+              with path.open("rb") as file:
+                  return hashlib.file_digest(file, "sha256").hexdigest()
+
+          def stock(command, ordinal):
+              path = pathlib.Path(command).resolve(strict=True)
+              expect(path.is_absolute(), "TOOL_PATH")
+              for depth, entry in enumerate((path, *path.parents)):
+                  st = entry.stat()
+                  if st.st_uid != 0 or st.st_mode & 0o022:
+                      faults = []
+                      if st.st_uid != 0:
+                          faults.append("NON_ROOT")
+                      if st.st_mode & 0o020:
+                          faults.append("GROUP_WRITE")
+                      if st.st_mode & 0o002:
+                          faults.append("OTHER_WRITE")
+                      level = str(depth) if depth < 9 else "9_PLUS"
+                      raise Refused(f"TOOL_OWNER::T{ordinal}:D{level}:" + "+".join(faults))
+              return digest(path, 16 * 1024 * 1024)
+
+          def stock_digests(commands):
+              results, refusals = [], []
+              for ordinal, command in enumerate(commands, 1):
+                  try:
+                      results.append(stock(command, ordinal))
+                  except Refused as error:
+                      reason = str(error)
+                      if not reason.startswith("TOOL_OWNER::"):
+                          raise
+                      refusals.append(reason.removeprefix("TOOL_OWNER::"))
+              if refusals:
+                  raise Refused("TOOL_OWNER::" + ",".join(refusals))
+              return tuple(results)
+
+          def packages(env):
+              data = checked(["/usr/bin/dpkg-query", "-W", "-f=${Package}\t${Architecture}\t${Version}\t${db:Status-Abbrev}\t${Essential}\t${Protected}\n"], env)
+              rows = {}
+              for row in data.splitlines():
+                  name, arch, version, status, essential, protected = row.split("\t")
+                  expect((name, arch) not in rows, "DUPLICATE_DPKG")
+                  expect(status in ("ii ", "hi ", "rc ", "un "), "INCOMPLETE_DPKG")
+                  if status in ("ii ", "hi "):
+                      rows[name, arch] = (version, status, essential, protected)
+              return rows
+
+          def immutable_baseline(baseline):
+              immutable, instances = {}, {}
+              for (name, arch), (version, status, essential, protected) in baseline.items():
+                  instances[name] = instances.get(name, 0) + 1
+                  expect(essential in ("", "no", "yes") and protected in ("", "no", "yes"),
+                         "BASELINE_FLAGS_UNKNOWN")
+                  reasons = "+".join(label for label, enabled in (
+                      ("HELD", status == "hi "), ("ESSENTIAL", essential == "yes"),
+                      ("PROTECTED", protected == "yes"), ("BASE_TOOL", name in BASE_TOOL_PACKAGES))
+                      if enabled)
+                  if not reasons:
+                      continue
+                  expect(arch in ("amd64", "all") and name not in immutable, "BASELINE_ARCH_AMBIGUOUS")
+                  expect(re.fullmatch(r"[a-z0-9][a-z0-9+.-]{1,63}", name) is not None and
+                         re.fullmatch(r"[0-9][0-9A-Za-z.+:~-]{0,127}", version) is not None,
+                         "BASELINE_PIN_IDENTITY")
+                  immutable[name] = (arch, version, reasons)
+              expect(0 < len(immutable) <= 128, "BASELINE_PIN_COUNT")
+              expect(all(instances[name] == 1 for name in immutable), "BASELINE_ARCH_AMBIGUOUS")
+
+              # Exact installed versions only, no hold changes or >=1000 forcing.
+              # :any covers architecture-independent binaries. For names with
+              # an unambiguous baseline, the plan still cannot contain any
+              # action, including under a different architecture.
+              rules = []
+              for name, (arch, version, _) in sorted(immutable.items()):
+                  selector = f"{name}:{'amd64' if arch == 'amd64' else 'any'}"
+                  rules.append(f"Package: {selector}\nPin: version {version}\nPin-Priority: 990\n\n")
+                  rules.append(f"Package: {name}:any\nPin: version *\nPin-Priority: -1\n\n")
+              encoded = "".join(rules).encode("ascii")
+              expect(len(encoded) <= PREFERENCES_CAP, "BASELINE_PIN_CAP")
+              return immutable, encoded
+
+          def refused_action_shape(line, ordinal):
+              # Only fixed shape categories. No raw package, version, origin,
+              # line text, locator or package-manager output is logged.
+              action = "INST" if line.startswith("Inst ") else "CONF"
+              mark = f"APT_ACTION_OR_ORIGIN::{action}:R{min(ordinal, 999)}"
+              if len(line) > 1024:
+                  return mark + ":OVERLONG"
+              if not re.fullmatch(r"[\x20-\x7e]+", line):
+                  return mark + ":NONPRINTABLE"
+              head = re.fullmatch(r"(?:Inst|Conf) ([a-z0-9][a-z0-9+.-]{1,127})(?::([a-z0-9-]{1,24}))? (.+)", line)
+              if not head:
+                  return mark + ":HEADER_SHAPE"
+              head_arch, rest = head[2], head[3]
+              if head_arch not in (None, "amd64", "all"):
+                  return mark + ":HEADER_ARCH_OTHER"
+              if rest == "broken":
+                  return mark + ":EXPLICIT_BROKEN"
+              if rest.startswith("["):
+                  previous = re.fullmatch(r"\[[^\[\]]{1,128}\] (.+)", rest)
+                  if not previous:
+                      return mark + ":PREVIOUS_SHAPE"
+                  rest = previous[1]
+              candidate = re.fullmatch(r"\(([0-9A-Za-z.+:~_-]+) (.*?)\[([a-z0-9-]{1,24})\]\)(.*)", rest)
+              if not candidate:
+                  return mark + ":CANDIDATE_SHAPE"
+              source, arch, trailer = candidate[2], candidate[3], candidate[4]
+              noble = r"Ubuntu:24\.04/(?:noble|noble-updates|noble-security)"
+              if re.fullmatch(noble + r"(?: *, *" + noble + r")* ", source):
+                  origin = "NOBLE_EXACT"
+              elif not source.strip():
+                  origin = "ORIGIN_MISSING"
+              elif "Ubuntu:24.04/" in source:
+                  origin = "NOBLE_DISPLAY_OTHER"
+              else:
+                  origin = "ORIGIN_OTHER"
+              arch = {"amd64": "AMD64", "all": "ALL"}.get(arch, "ARCH_OTHER")
+              if not trailer:
+                  tail = "NO_SUFFIX"
+              elif trailer == " []":
+                  tail = "EMPTY_BRACKETS"
+              elif re.fullmatch(r" \[[^\[\]]+\]", trailer):
+                  tail = "NONEMPTY_BRACKETS"
+              else:
+                  tail = "SUFFIX_OTHER"
+              return f"{mark}:{origin}:{arch}:{tail}"
+
+          def transaction(text, baseline, immutable, env):
+              adds = {}
+              configures = {}
+              ordinal = 0
+              for line in text.splitlines():
+                  if line.startswith(("Remv ", "Purg ")):
+                      raise Refused("REMOVAL")
+                  if not line.startswith(("Inst ", "Conf ")):
+                      continue
+                  # APT documents an empty trailing break list as inconsequential.
+                  # Accept only the observed Inst spelling; every other token stays strict.
+                  syntax = line.removesuffix(" []") if line.startswith("Inst ") else line
+                  match = re.fullmatch(r"(Inst|Conf) ([a-z0-9][a-z0-9+.-]+)(?::(?:amd64|all))?(?: \[([^\]]+)\])? \(([0-9A-Za-z.+:~_-]+) Ubuntu:24\.04/(?:noble|noble-updates|noble-security)(?: *, *Ubuntu:24\.04/(?:noble|noble-updates|noble-security))* \[(amd64|all)\]\)", syntax)
+                  ordinal += 1
+                  if match is None:
+                      raise Refused(refused_action_shape(line, ordinal))
+                  action, name, previous, version, arch = match.groups()
+                  key = (name, arch)
+                  table = adds if action == "Inst" else configures
+                  expect(key not in table, "DUPLICATE_ACTION")
+                  expect(name not in BASE_TOOL_PACKAGES, "BASE_TOOL_CHANGE")
+                  if name in immutable:
+                      # Output admission is independent of APT's pin interpretation.
+                      reason = immutable[name][2]
+                      raise Refused(f"PROTECTED_ACTION::{action.upper()}::{name}:{arch}::{reason}")
+                  if action == "Inst":
+                      before = baseline.get(key)
+                      expect((before[0] if before else None) == previous, "STALE_ACTION")
+                      if before:
+                          expect(before[1] == "ii " and all(v in ("", "no") for v in before[2:]),
+                                 "PROTECTED_ACTION")
+                          checked(["/usr/bin/dpkg", "--compare-versions", version, "gt", previous], env)
+                  table[key] = version
+              expect(adds == configures and 0 < len(adds) <= 192, "INCOMPLETE_PLAN")
+              return adds
+
+          @contextlib.contextmanager
+          def private_runner_scratch():
+              root = pathlib.Path(tempfile.mkdtemp(prefix="comgu-noble-link-", dir=os.environ["RUNNER_TEMP"]))
+              try:
+                  yield root
+              finally:
+                  # Stock APT may assign scratch children to _apt. No privileged
+                  # cleanup or chmod: the private parent stays until VM disposal.
+                  print("NOBLE_BUILD_DEPS_SCRATCH cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
+
+          def archive_public_key():
+              # Public verification data only: no install, control archive, or tar extract.
+              host = "archive.ubuntu.com"
+              path = "/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1_all.deb"
+              size = 11124
+              deb_sha256 = "36de43b15853ccae0028e9a767613770c704833f82586f28eb262f0311adb8a8"
+              tool = "/usr/bin/dpkg-deb"
+              stock(tool, 10)
+              conn = http.client.HTTPSConnection(host, timeout=20)
+              try:
+                  conn.request("GET", path, headers={"Accept-Encoding": "identity", "Connection": "close"})
+                  with conn.getresponse() as reply:
+                      lengths = [x for k, x in reply.getheaders() if k.lower() == "content-length"]
+                      encodings = [x.lower() for k, x in reply.getheaders() if k.lower() == "content-encoding"]
+                      expect(reply.status == 200 and not reply.chunked and lengths == [str(size)] and
+                             encodings in ([], ["identity"]) and reply.getheader("Transfer-Encoding") is None,
+                             "KEYRING_PACKAGE_HTTP")
+                      payload = reply.read(size + 1)
+              except (OSError, http.client.HTTPException):
+                  raise Refused("KEYRING_PACKAGE_FETCH") from None
+              finally:
+                  conn.close()
+              expect(len(payload) == size and hashlib.sha256(payload).hexdigest() == deb_sha256,
+                     "KEYRING_PACKAGE_BYTES")
+
+              def cap_tar():
+                  resource.setrlimit(resource.RLIMIT_FSIZE, (262144, 262144))
+
+              with tempfile.TemporaryFile() as tar_out:
+                  try:
+                      result = subprocess.run([tool, "--fsys-tarfile", "-"], input=payload,
+                                              stdout=tar_out, stderr=subprocess.DEVNULL, timeout=10,
+                                              preexec_fn=cap_tar, check=False,
+                                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                  except (OSError, subprocess.SubprocessError):
+                      raise Refused("KEYRING_PACKAGE_TAR") from None
+                  expect(result.returncode == 0 and 0 < tar_out.tell() <= 262144, "KEYRING_PACKAGE_TAR")
+                  tar_out.seek(0)
+                  wanted = "usr/share/keyrings/ubuntu-archive-keyring.gpg"
+                  public = None
+                  try:
+                      with tarfile.open(fileobj=tar_out, mode="r:") as entries:
+                          for ordinal, member in enumerate(entries, 1):
+                              expect(ordinal <= 64, "KEYRING_PACKAGE_ENTRIES")
+                              if member.name not in (wanted, "./" + wanted):
+                                  continue
+                              expect(public is None and member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                                     and not member.linkname and not member.sparse
+                                     and 0 < member.size <= 65536, "KEYRING_PACKAGE_MEMBER")
+                              with entries.extractfile(member) as handle:
+                                  public = handle.read(member.size + 1)
+                              expect(len(public) == member.size, "KEYRING_PACKAGE_MEMBER")
+                  except (OSError, tarfile.TarError):
+                      raise Refused("KEYRING_PACKAGE_TAR") from None
+              expect(public is not None, "KEYRING_PACKAGE_MEMBER_MISSING")
+              return public
+
+          @contextlib.contextmanager
+          def pinned_public_keyring():
+              expected = "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
+              cap = 65536
+              read_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+              public = archive_public_key()
+              expect(0 < len(public) <= cap and hashlib.sha256(public).hexdigest() == expected,
+                     "KEYRING_NOT_REVIEWED")
+
+              # _apt must be able to traverse to the read-only public key.
+              # Only this keyring (never APT state/config/credentials) lives here.
+              tmp = pathlib.Path("/tmp")
+              owner = os.geteuid()
+
+              def directory_id(path, uid, mode):
+                  st = path.lstat()
+                  expect(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and
+                         stat.S_IMODE(st.st_mode) == mode, "KEYRING_COPY_PARENT")
+                  return st.st_dev, st.st_ino
+
+              tmp_id = directory_id(tmp, 0, 0o1777)
+              public_dir = pathlib.Path(tempfile.mkdtemp(prefix="comgu-noble-public-key-", dir=tmp))
+              try:
+                  directory_id(public_dir, owner, 0o700)
+                  copy = public_dir / "archive.gpg"
+                  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
+                  with os.fdopen(os.open(copy, flags, 0o444), "wb") as handle:
+                      handle.write(public)
+                      st = os.fstat(handle.fileno())
+                      pinned_inode = st.st_dev, st.st_ino
+                  public_dir.chmod(0o711)
+                  dir_id = directory_id(public_dir, owner, 0o711)
+
+                  def verify_copy():
+                      expect(directory_id(tmp, 0, 0o1777) == tmp_id and
+                             directory_id(public_dir, owner, 0o711) == dir_id, "KEYRING_COPY_DRIFT")
+                      with os.fdopen(os.open(copy, read_flags), "rb") as handle:
+                          st = os.fstat(handle.fileno())
+                          expect(stat.S_ISREG(st.st_mode) and st.st_uid == owner and
+                                 stat.S_IMODE(st.st_mode) == 0o444 and st.st_nlink == 1 and
+                                 st.st_size == len(public) and (st.st_dev, st.st_ino) == pinned_inode,
+                                 "KEYRING_COPY_DRIFT")
+                          observed = handle.read(cap + 1)
+                      expect(hashlib.sha256(observed).hexdigest() == expected, "KEYRING_COPY_BYTES")
+
+                  verify_copy()
+                  yield str(copy), verify_copy
+              finally:
+                  print("NOBLE_ARCHIVE_PUBLIC_KEY cleanup=DEFERRED_TO_EPHEMERAL_RUNNER")
+
+          def provision():
+              resource.setrlimit(resource.RLIMIT_FSIZE, (134217728, 134217728))
+              apt = "/usr/bin/apt-get"
+              cfgtool = "/usr/bin/apt-config"
+              stock_tools = (apt, cfgtool, "/usr/bin/dpkg", "/usr/bin/dpkg-query", "/usr/bin/sudo", "/usr/bin/gpgv", "/usr/lib/apt/methods/https", "/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
+              identities = stock_digests(stock_tools)
+              baseenv = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+              version_record = checked(["/usr/bin/dpkg-query", "-W", "apt", "libapt-pkg6.0t64", "dpkg", "ubuntu-keyring"], baseenv, 4096)
+              with private_runner_scratch() as root, pinned_public_keyring() as (keyring, verify_keyring):
+                  temp = str(root)
+                  for child in ("empty", "lists", "archives", "log"):
+                      (root / child).mkdir(mode=0o700)
+                  (root / "sources").write_text(
+                      "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\n\n"
+                      "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\nSuites: noble-updates\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\nValid-Until-Max: 604800\n\n"
+                      "Types: deb\nURIs: https://security.ubuntu.com/ubuntu\nSuites: noble-security\nComponents: main universe\nArchitectures: amd64\nSigned-By: " + keyring + " F6ECB3762474EDA9D21B7022871920D1991BC93C\nValid-Until-Max: 604800\n", encoding="ascii")
+                  # APT treats sources as deb822 by filename.
+                  (root / "sources").rename(root / "official.sources")
+                  (root / "empty.conf").touch()
+                  preferences = root / "preferences"
+                  preferences.touch(exist_ok=False)
+                  (root / "apt.conf").write_text(f"""
+          Dir::Etc::main "{root}/empty.conf";
+          Dir::Etc::parts "{root}/empty";
+          Dir::Etc::sourcelist "{root}/official.sources";
+          Dir::Etc::sourceparts "{root}/empty";
+          Dir::Etc::preferences "{root}/preferences";
+          Dir::Etc::preferencesparts "{root}/empty";
+          Dir::Etc::netrc "{root}/empty.conf";
+          Dir::Etc::netrcparts "{root}/empty";
+          Dir::Etc::trusted "{root}/empty.conf";
+          Dir::Etc::trustedparts "{root}/empty";
+          Dir::State::status "/var/lib/dpkg/status";
+          Dir::State::lists "{root}/lists";
+          Dir::State::extended_states "{root}/extended_states";
+          Dir::Cache::archives "{root}/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Dir::Log "{root}/log";
+          Acquire::Languages "none";
+          Acquire::Retries "0";
+          Acquire::http::AllowRedirect "false";
+          Acquire::https::AllowRedirect "false";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Date "true";
+          Acquire::Check-Valid-Until "true";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Get::Never-Include-Phased-Updates "true";
+          APT::Get::Install-Recommends "false";
+          """, encoding="ascii")
+                  env = dict(baseenv, APT_CONFIG=str(root / "apt.conf"), HOME=temp)
+                  config = checked([cfgtool, "dump"], env)
+                  expect(not re.search(r"(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Solver::|Planner::)", config, re.I), "APT_HOOK")
+                  status = pathlib.Path("/var/lib/dpkg/status")
+                  before = digest(status, 16 * 1024 * 1024)
+                  baseline = packages(env)
+                  expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
+                  verify_keyring()
+                  checked([apt, "-o", "APT::Update::Error-Mode=any", "update"], env)
+                  lists = sorted(x for x in (root / "lists").iterdir() if x.is_file())
+                  expect(len(lists) <= 24 and sum(x.name.endswith("_InRelease") for x in lists) == 3, "SIGNED_LIST_SET")
+                  inputs = lists + [root / "apt.conf", root / "official.sources"]
+                  frozen = tuple(digest(x, 128 * 1024 * 1024) for x in inputs)
+                  list_set = hashlib.sha256("".join(frozen[:len(lists)]).encode("ascii")).hexdigest()
+                  print(f"NOBLE_SIGNED_LIST_SET inrelease=3 list_files={len(lists)} list_set_sha256={list_set}")
+                  seeds = ["libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev", "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev"]
+                  flags = ["--no-remove", "--no-install-recommends"]
+                  immutable, encoded = immutable_baseline(baseline)
+                  expect(frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
+                         before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline,
+                         "BASELINE_SOLVE_DRIFT")
+                  verify_keyring()
+                  preferences.write_bytes(encoded)
+                  prefs_hash = hashlib.sha256(encoded).hexdigest()
+                  expect(prefs_hash == digest(preferences, PREFERENCES_CAP), "BASELINE_PIN_WRITE")
+                  print(f"NOBLE_IMMUTABLE_BASELINE count={len(immutable)}")
+                  try:
+                      plan = transaction(checked([apt, "-s", *flags, "install", *seeds], env,
+                                                 reason="APT_BASELINE_SOLVE"), baseline, immutable, env)
+                  except Refused as error:
+                      raise Refused("NO_ADMITTED_BASELINE_PLAN::" + str(error)) from None
+                  names = [f"{name}={version}" for (name, _), version in sorted(plan.items())]
+                  expect(len({name for name, _ in plan}) == len(names), "AMBIGUOUS_ARCH")
+                  expect(immutable.keys().isdisjoint(name for name, _ in plan) and
+                         prefs_hash == digest(preferences, PREFERENCES_CAP), "BASELINE_CONSTRAINT_DRIFT")
+                  exact = transaction(checked([apt, "-s", *flags, "install", *names], env),
+                                      baseline, immutable, env)
+                  expect(plan == exact and prefs_hash == digest(preferences, PREFERENCES_CAP), "PLAN_DRIFT")
+                  status_copy = root / "status-copy"
+                  with status.open("rb") as source:
+                      snapshot = source.read(16 * 1024 * 1024 + 1)
+                  expect(len(snapshot) <= 16 * 1024 * 1024, "DPKG_SNAPSHOT_CAP")
+                  status_copy.write_bytes(snapshot)
+                  expect(digest(status_copy, 16 * 1024 * 1024) == before, "DPKG_SNAPSHOT")
+                  # Only the unprivileged download-only phase has a private dpkg lock anchor.
+                  checked([apt, "-o", f"Dir::State::status={status_copy}", "--download-only",
+                           "-y", *flags, "install", *names], env, 16 * 1024 * 1024)
+                  archives = sorted((root / "archives").glob("*.deb"))
+                  expect(len(archives) == len(plan), "ARCHIVE_SET")
+                  frozen_archives = tuple(digest(x, 128 * 1024 * 1024) for x in archives)
+                  expect(before == digest(status, 16 * 1024 * 1024) and packages(env) == baseline and
+                         frozen == tuple(digest(x, 128 * 1024 * 1024) for x in inputs) and
+                         prefs_hash == digest(preferences, PREFERENCES_CAP) and
+                         identities == stock_digests(stock_tools) and
+                         frozen_archives == tuple(digest(x, 128 * 1024 * 1024) for x in archives), "PREINSTALL_DRIFT")
+                  verify_keyring()
+                  checked(["/usr/bin/sudo", "-n", "APT_CONFIG=" + env["APT_CONFIG"], apt,
+                           "-y", "--no-download", *flags, "install", *names], env, 16 * 1024 * 1024)
+                  after = packages(env)
+                  observed = {key: value[0] for key, value in after.items()
+                              if key not in baseline or value[0] != baseline[key][0]}
+                  expect(observed == plan and baseline.keys() <= after.keys(), "INSTALLED_DELTA")
+                  expect(all(after.get((name, arch)) == baseline[name, arch]
+                             for name, (arch, _, _) in immutable.items()) and
+                         {(name, arch) for name, arch in after if name in immutable} ==
+                         {(name, saved[0]) for name, saved in immutable.items()}, "PROTECTED_BASELINE_DRIFT")
+                  expect(not checked(["/usr/bin/dpkg", "--audit"], env).strip(), "DPKG_AUDIT")
+                  checked(["/usr/bin/pkg-config", "--exists", "gtk+-3.0 >= 3.24", "gdk-3.0 >= 3.24",
+                           "glib-2.0 >= 2.70", "cairo >= 1.14", "libsoup-3.0",
+                           "javascriptcoregtk-4.1 >= 2.40", "webkit2gtk-4.1 >= 2.40"], baseenv)
+                  print("NOBLE_BUILD_DEPS count=" + str(len(plan)) + " plan_sha256=" +
+                        hashlib.sha256(("\n".join(names) + "\n").encode("ascii")).hexdigest() +
+                        " tool_versions_sha256=" + hashlib.sha256(version_record.encode("ascii")).hexdigest())
+
+          try:
+              provision()
+          except (Refused, OSError, UnicodeError, ValueError) as error:
+              reason = str(error) if isinstance(error, Refused) else "LOCAL_VALIDATION"
+              print("NATIVE_HOME_DEPENDENCIES_REFUSED::" + reason)
+              raise SystemExit(1)
+          APT_REVIEWED
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+      - name: Link the exact Linux Home and statically verify the ELF
+        if: ${{ !inputs.v5_ubuntu_home_binding_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          stage="$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/python3 -I -B -S apps/desktop-linux-home/stage.py)"
+          cd -- "$stage"
+          test "$(find . -type f | wc -l)" -eq 10
+          test "$(find . -type l -print -quit)" = ''
+          expected=d3872ba1c732c5d0aaf0df40e29d8596cf769db287ec96b1125787eea65cba33
+          manifest() {
+            LC_ALL=C find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1
+          }
+          test "$(manifest)" = "$expected"
+          printf '%s  Cargo.lock\n' 9edfea5e104d43d343ec160a83149fc8c0e62e1c407d5eb1d5445b773165dc17 | sha256sum --check --status
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          for dir in "$stage" /tmp /; do
+            test ! -e "$dir/.cargo" && test ! -L "$dir/.cargo"
+          done
+          tool=/home/runner/.cargo/bin/rustup
+          rusthome="$RUNNER_TEMP/comgu-native-home-rustup"
+          rustbin="$rusthome/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin"
+          rustenv=(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$rusthome" RUSTUP_HOME="$rusthome")
+          toolchain="$("${rustenv[@]}" "$tool" which --toolchain 1.100.1 rustc)"
+          test "$toolchain" = "$rustbin/rustc"
+          test "$("$toolchain" --version | cut -d' ' -f2)" = 1.100.1
+          cargo="$("${rustenv[@]}" "$tool" which --toolchain 1.100.1 cargo)"
+          test "$cargo" = "$rustbin/cargo"
+          "$cargo" --version | grep -Eq '^cargo 1\.100\.1 '
+          buildenv=(/usr/bin/env -i PATH="$(dirname "$toolchain"):/usr/bin:/bin"
+                    HOME="$scratch" CARGO_HOME="$scratch/cargo" CARGO_TARGET_DIR="$scratch/target"
+                    LC_ALL=C CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse)
+          "${buildenv[@]}" "$cargo" fetch --locked
+          test "$(manifest)" = "$expected"
+          "${buildenv[@]}" "$cargo" build --release --locked --offline
+          test "$(manifest)" = "$expected"
+          elf="$scratch/target/release/comgu-linux-home-link-dev"
+          test -f "$elf" && test ! -L "$elf"
+          bytes="$(stat -c '%s' "$elf")"
+          test "$bytes" -gt 0 && test "$bytes" -le 134217728
+          export LC_ALL=C
+          (ulimit -f 32768; /usr/bin/timeout 30 /usr/bin/readelf -h "$elf" > "$scratch/header"
+            /usr/bin/timeout 30 /usr/bin/readelf -dW "$elf" > "$scratch/dynamic"
+            /usr/bin/timeout 30 /usr/bin/readelf -SW "$elf" > "$scratch/sections"
+            /usr/bin/timeout 30 /usr/bin/readelf -sW --demangle=rust "$elf" > "$scratch/symbols")
+          grep -Eq '^ +Class: +ELF64$' "$scratch/header"
+          grep -Eq '^ +Data: .*little endian' "$scratch/header"
+          grep -Eq '^ +Machine: +Advanced Micro Devices X86-64$' "$scratch/header"
+          if ! grep -Eq '^ +Type: +EXEC' "$scratch/header"; then
+            grep -Eq '^ +Type: +DYN' "$scratch/header"
+            grep -Eq '\(FLAGS_1\).*Flags:.*\bPIE\b' "$scratch/dynamic"
+          fi
+          grep -Eq '\(NEEDED\).*\[libgtk-3\.so\.0\]$' "$scratch/dynamic"
+          grep -Eq '\(NEEDED\).*\[libwebkit2gtk-4\.1\.so\.0\]$' "$scratch/dynamic"
+          section="$(sed -nE 's/^ +\[ *([0-9]+)\] +\.text +PROGBITS .* [[:upper:]]*X[[:upper:]]* +[0-9]+ +[0-9]+ +[0-9]+ *$/\1/p' "$scratch/sections")"
+          [[ "$section" =~ ^[0-9]+$ ]]
+          awk -v sec="$section" '$4=="FUNC" && $7==sec && ($8=="comgu_linux_home_link_dev::configure_home" || ($8 ~ /^comgu_linux_home_link_dev::configure_home::h[0-9a-f]+$/ && length($8)==length("comgu_linux_home_link_dev::configure_home::h")+16)) { found++ } END { exit found!=1 }' "$scratch/symbols"
+          printf 'NATIVE_HOME_LINK_ONLY source=%s staged=%s elf_bytes=%s elf_sha256=%s\n' "$GITHUB_SHA" "$expected" "$bytes" "$(sha256sum "$elf" | cut -d' ' -f1)"
+
+  v5-windows-core-link-only:
+    name: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 'Windows x64 — Product Desktop link and static manifest only' || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 'Windows x64 — same-job product MSI prototype and ordinary-user Setup proof' || 'Windows x64 — dedicated Core link and static manifest only' }}
+    if: >-
+      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
+          toJSON(github.event.repository.private) == 'false' &&
+          github.ref == 'refs/heads/rewrite/v5-native' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.run_attempt == '1' && github.workflow_sha == github.sha &&
+          inputs.v5_windows_core_link_reviewed_sha &&
+          !inputs.windows_gemini_probe && !inputs.v5_native_probe &&
+          !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe &&
+          !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence &&
+          !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_reviewed_sha &&
+          !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link &&
+          !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness &&
+          !inputs.v5_noble_inrelease_reviewed_sha && !inputs.v5_noble_base_updates_metadata_witness &&
+          !inputs.v5_noble_base_updates_reviewed_sha && !inputs.v5_noble_six_index_metadata_receipt &&
+          !inputs.v5_noble_six_index_reviewed_sha && !inputs.v5_ubuntu_home_link &&
+          !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only &&
+          !inputs.v5_ubuntu_home_private_closure_only && !inputs.v5_ubuntu_home_private_acquire_only &&
+          !inputs.v5_ubuntu_home_private_layout_only && !inputs.v5_ubuntu_home_reviewed_sha }}
+    runs-on: windows-2025
+    timeout-minutes: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') && 30 || startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') && 40 || 20 }}
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse an unreviewed exact commit before checkout
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_CORE_LINK_SHA: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $sha = $env:GITHUB_SHA
+          $selector = $env:COMGU_CORE_LINK_SHA
+          $ordinal = [System.StringComparison]::Ordinal
+          if ($sha -cnotmatch '\A[a-f0-9]{40}\z' -or
+              (-not [string]::Equals($selector, $sha, $ordinal) -and
+               -not [string]::Equals($selector, ('home:' + $sha), $ordinal) -and
+               -not [string]::Equals($selector, ('product-msi:' + $sha), $ordinal))) {
+            throw 'NOT_RUN: an exact reviewed Core/Home link or product static MSI selector is required.'
+          }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # existing immutable pin
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Link reviewed Core and inspect its executable headers and manifest
+        if: ${{ inputs.v5_windows_core_link_reviewed_sha == github.sha }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_CORE_LINK_SHA: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '04954e65738cf2d2da549cb565914f381df318842572ade7e7f3b7526a817573') {
+            throw 'NOT_RUN: exact reviewed Core link helper is not present.'
+          }
+          & $path
+
+      - name: Link reviewed Product Desktop and inspect its executable headers and manifest
+        if: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'home:') }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_PRODUCT_DESKTOP_LINK_SHA: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'da876a1867b37ca66cc2b1fa7fb51b7f54b347fafe30fbc4a248eaf6cfb3de87') {
+            throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
+          }
+          & $path
+
+      - name: Co-build and inspect the reviewed Windows x64 product MSI prototype
+        if: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_PRODUCT_MSI_SELECTOR: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '0ca49ad761fc65c6cfd4c1739c689d3cb7ba6e1939f02a0b0d0599809ffd4f09') {
+            throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
+          }
+          & $path
+          exit $LASTEXITCODE
+
+      - name: Ordinary-user fresh Setup and Core/Home startup proof (same-job MSI)
+        if: ${{ startsWith(inputs.v5_windows_core_link_reviewed_sha, 'product-msi:') }}
+        shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
+        env:
+          COMGU_WINDOWS_PRODUCT_MSI_SELECTOR: ${{ inputs.v5_windows_core_link_reviewed_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
+          $item = Get-Item -LiteralPath $path -Force
+          if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '7de9e483cd77009013cbb276bbe69cd0f469ed86e724230e71a54d4fce3ed0be') {
+            throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
+          }
+          & $path
+          exit $LASTEXITCODE

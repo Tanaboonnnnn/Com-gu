@@ -1,0 +1,482 @@
+name: ComGu Windows Gemini Setup QA
+
+# Marked candidate pushes only. One-day installer handoff requires separate opt-in.
+# No tag, deployment or release.
+on:
+  push:
+    branches: ['candidate/gemini-setup-windows-qa', 'candidate/gemini-combined-windows-qa', 'candidate/gemini-upgrade-windows-qa', 'candidate/zrok-v413-windows-x64-qa']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      ((github.ref == 'refs/heads/candidate/gemini-setup-windows-qa' && contains(github.event.head_commit.message, '[gemini-native-qa]')) ||
+       (github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' && contains(github.event.head_commit.message, '[gemini-combined-qa]')) ||
+       (github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa' && contains(github.event.head_commit.message, '[gemini-upgrade-qa]')))
+    name: Gemini Setup Windows ${{ matrix.arch }} (${{ github.ref_name == 'candidate/gemini-combined-windows-qa' && 'pre-pair only, manual pending' || github.ref_name == 'candidate/gemini-upgrade-windows-qa' && '4.1.0 upgrade only' || 'native dialog' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # pinned 3.3.12, 4.0.0 and 4.1.0 updater sources
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Check candidate ancestry and native runner
+        shell: bash
+        run: |
+          git merge-base --is-ancestor fa664f789334d4cf447a2162d49a71ea99e15dc3 HEAD
+          node -e "if(process.platform!=='win32'||process.arch!=='${{ matrix.arch }}')throw new Error('Unexpected native target')"
+      - name: Require a descendant of the installed 4.1.0 release
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        run: git merge-base --is-ancestor 855c499efe894fee65d4534ab28f704daede83b3 HEAD
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - run: npm run verify:ci
+      - name: Exercise local Gemini pairing and recovery fixtures
+        shell: bash
+        run: node --test extras/gemini-preview/*.test.mjs
+      - run: node --test scripts/smoke-windows-update.test.mjs
+      - run: npm run dist:${{ matrix.arch }}
+      - name: Pin this job's installer before any upgrade smoke
+        id: upgrade_installer
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-${{ matrix.arch }}.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+      - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch ${{ matrix.arch }}
+      - name: Confirm packaged GPT shell and isolated scoped Gemini workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(Get-ChildItem -Path release -Filter 'win*-unpacked' -Directory |
+            ForEach-Object { Join-Path $_.FullName 'ComGu.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one packaged app' }
+          node scripts/smoke-packaged-core.mjs --exe $candidates[0] --timeout-ms 60000
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Core acceptance failed' }
+          $env:COMGU_TEST_PACKAGED_EXE = $candidates[0]
+          $report = Join-Path $env:RUNNER_TEMP 'comgu-gemini-local-result.json'
+          node node_modules/vitest/vitest.mjs run test/gemini-workspace-acceptance.test.ts --reporter=json --outputFile=$report
+          if ($LASTEXITCODE -ne 0) { throw 'Gemini local acceptance failed' }
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if ($result.numPassedTests -ne 1 -or $result.numTotalTests -ne 1 -or $result.numFailedTests -ne 0) {
+            throw 'Gemini local acceptance skipped or failed'
+          }
+      # Read-only QA, no capture or handoff. The hosted runner must not publish
+      # a route, open a real Google account, or treat this as installed consent.
+      - name: Update a configured 4.1.0 installation in place and restore its snapshot
+        if: github.ref == 'refs/heads/candidate/gemini-upgrade-windows-qa'
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.upgrade_installer.outputs.sha256 }}
+        run: node scripts/smoke-windows-update.mjs --gemini-upgrade-qa
+      - name: Open Setup on the installed candidate, exercise local OAuth and verify rollback
+        id: installed
+        if: github.ref == 'refs/heads/candidate/gemini-setup-windows-qa'
+        run: node scripts/smoke-windows-update.mjs --gemini-setup-qa
+      # Independent from the original native dialog job. Do not retry a blind
+      # consent click or represent a screenshot/loopback pass as installed OAuth.
+      - name: Check installed onboarding and rollback, stop before native consent
+        id: prepair
+        if: github.ref == 'refs/heads/candidate/gemini-combined-windows-qa'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'ComGu-Setup-${{ matrix.arch }}.exe'
+          $file = Join-Path 'release' $name
+          $before = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/smoke-windows-update.mjs --gemini-prepair-qa
+          if ($LASTEXITCODE -ne 0) { throw 'Installed pre-pair or rollback checks failed' }
+          $after = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($before -cne $after) { throw 'Candidate bytes changed during QA' }
+          $note = 'PENDING: human Windows cancel, approval, restart, revoke and live Gemini Web read. NOT release sign-off.'
+          Write-Host "::warning::$note"
+          "### Pre-pair only: $name" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA / SHA-256: $after" >> $env:GITHUB_STEP_SUMMARY
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          $test = if ($version -eq '4.0.0') { 'Direct same-version replacement only. Updater upgrade NOT tested.' } else { 'Synthetic updater feed and silent NSIS handoff.' }
+          "4.0.0 to $version and rollback: $test" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          $note >> $env:GITHUB_STEP_SUMMARY
+          "sha256=$before" >> $env:GITHUB_OUTPUT
+      - name: Save pre-pair screenshots of disposable profiles only
+        if: ${{ !cancelled() && github.ref != 'refs/heads/candidate/gemini-upgrade-windows-qa' && (steps.installed.outcome != 'skipped' || steps.prepair.outcome != 'skipped') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gemini-setup-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release/gemini-setup-fresh.png
+            release/gemini-setup-ready.png
+          if-no-files-found: error
+          retention-days: 3
+      # Normal combined runs retain only the existing screenshot evidence.
+      # With explicit opt-in, isolate just the exact tested bytes and receipt.
+      - name: Verify pre-smoke SHA-256 and stage the manual QA handoff
+        id: handoff
+        if: >-
+          success() && steps.prepair.outcome == 'success' &&
+          github.event_name == 'push' && github.repository == 'Tanaboonnnnn/Com-gu' &&
+          github.ref == 'refs/heads/candidate/gemini-combined-windows-qa' &&
+          contains(github.event.head_commit.message, '[gemini-combined-qa]') &&
+          contains(github.event.head_commit.message, '[gemini-installer-artifact]')
+        shell: bash
+        env:
+          PRE_SMOKE_SHA256: ${{ steps.prepair.outputs.sha256 }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { constants, copyFileSync, createReadStream, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+
+          const { TARGET_ARCH: arch, PRE_SMOKE_SHA256: expected, GITHUB_SHA: commit,
+            GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: runAttempt } = process.env;
+          assert.match(arch, /^(x64|arm64)$/);
+          assert.match(commit, /^[0-9a-f]{40}$/);
+          assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), commit);
+          assert.match(runId, /^[1-9][0-9]*$/);
+          assert.match(runAttempt, /^[1-9][0-9]*$/);
+          assert.match(expected, /^[0-9a-f]{64}$/);
+
+          const file = `ComGu-Setup-${arch}.exe`;
+          const source = `release/${file}`;
+          const staged = `gemini-handoff/${file}`;
+          assert(lstatSync('release').isDirectory() && lstatSync(source).isFile());
+          mkdirSync('gemini-handoff');
+          copyFileSync(source, staged, constants.COPYFILE_EXCL);
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(staged)) hash.update(chunk);
+          const sha256 = hash.digest('hex');
+          assert.equal(sha256, expected, 'Staged installer differs from the pre-smoke receipt');
+          const manifest = { scope: 'pre-pair-only-not-release', target: `win32-${arch}`, file, sha256, commit, runId, runAttempt };
+          writeFileSync('gemini-handoff/manifest.json', JSON.stringify(manifest) + '\n', { flag: 'wx' });
+          NODE
+      - name: Retain tested installer for manual QA only (NOT A RELEASE)
+        if: success() && steps.prepair.outcome == 'success' && steps.handoff.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOT-RELEASE-gemini-prepair-windows-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gemini-handoff/ComGu-Setup-${{ matrix.arch }}.exe
+            gemini-handoff/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+
+  zrok-windows-x64:
+    if: >-
+      github.repository == 'Tanaboonnnnn/Com-gu' &&
+      github.event_name == 'push' &&
+      github.run_attempt == '1' &&
+      github.ref == 'refs/heads/candidate/zrok-v413-windows-x64-qa' &&
+      contains(github.event.head_commit.message, '[zrok-v414-windows-x64-qa]')
+    name: Qualify ComGu v4.1.4 Windows x64 (synthetic, NOT A RELEASE)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      COMGU_TEST_LOCAL_FETCH: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          architecture: x64
+          cache: npm
+      - name: Verify the exact v4.1.3 ancestry and standard native x64 runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor cf6afe780dc0219a19cb134637aa5637022311ae HEAD
+          node -e "const p = require('./package.json'); if(process.platform!=='win32'||process.arch!=='x64'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||p.version!=='4.1.4') process.exit(1)"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+          check-latest: false
+      - name: Preflight the exact native Windows Go compiler before full QA
+        id: localapi_go
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or
+              ![IO.Path]::IsPathFullyQualified($env:RUNNER_TOOL_CACHE)) { throw 'Expected the standard hosted Windows x64 tool cache' }
+          $expected = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TOOL_CACHE 'go\1.27.5\x64\bin\go.exe'))
+          $selected = Get-Command -All -Name go.exe -CommandType Application | Select-Object -First 1
+          if (!$selected -or ![IO.Path]::IsPathFullyQualified($selected.Path) -or
+              [IO.Path]::GetFullPath($selected.Path) -ine $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) {
+            throw 'The first Go executable is not the exact official 1.27.5 x64 cache binary'
+          }
+          $version = & $expected version
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'go version go1.27.5 windows/amd64') {
+            throw 'Go version or native architecture differed from the required pin'
+          }
+          "executable=$expected" >> $env:GITHUB_OUTPUT
+      - run: npm ci
+      - run: node scripts/prepare-windows-command-sandbox-ci.mjs
+      - name: Verify with the previously qualified Windows Activity receipt fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = '.ci/comgu-zrok-windows-x64/device-activity-native-qa.ts'
+          $expected = '6fff0add6e485aec2701c3b9e240ad1724e05fc002735ac8db5d5d29b7130d58'
+          if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+            throw 'Unqualified Activity fixture; do not skip this test'
+          }
+          $pwsh = Join-Path $PSHOME 'pwsh.exe'
+          if ($PSVersionTable.PSEdition -cne 'Core' -or -not (Test-Path -LiteralPath $pwsh -PathType Leaf)) {
+            throw 'The expected Windows PowerShell Core host is unavailable'
+          }
+          $node = (& node -p 'process.execPath').Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $node -PathType Leaf)) {
+            throw 'The setup-node executable was not resolved'
+          }
+          $env:COMGU_QA_ACTIVITY_PWSH = $pwsh
+          $env:COMGU_QA_NODE = $node
+          # The fixture checks real child start, release, exit 4, the same Activity receipt and redaction.
+          $target = (Resolve-Path -LiteralPath 'test/device-activity.test.ts').Path
+          $baseHash = 'cbbe50099b987afd8b7ad763c43eea231eb18b10636489d5ede6b9a2387bffb7'
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $baseHash) {
+            throw 'The unmodified product Activity test does not match the reviewed base'
+          }
+          $original = [IO.File]::ReadAllBytes($target)
+          try {
+            [IO.File]::WriteAllBytes($target, [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $fixture).Path))
+            npm run verify:ci
+            if ($LASTEXITCODE -ne 0) { throw 'Full Windows verification failed' }
+          } finally { [IO.File]::WriteAllBytes($target, $original) }
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $baseHash) {
+            throw 'The original Activity test was not restored before packaging'
+          }
+      - name: Exercise nonce admission and OAuth with local fixtures only
+        shell: bash
+        run: node --test extras/gemini-preview/*.test.mjs
+      - name: Build Windows x64 from the authenticated, offline Go module cache
+        id: build_x64
+        shell: pwsh
+        env:
+          COMGU_LOCALAPI_GO: ${{ steps.localapi_go.outputs.executable }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $tool = $env:COMGU_LOCALAPI_GO
+          if (![IO.Path]::IsPathFullyQualified($tool) -or !(Test-Path -LiteralPath $tool -PathType Leaf)) {
+            throw 'The verified absolute Go executable is unavailable'
+          }
+          $module = Join-Path (Get-Location).Path 'packages/tailscale-localapi'
+          $scratch = Join-Path $env:RUNNER_TEMP 'comgu-zrok-localapi-go'
+          if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP) -or (Test-Path -LiteralPath $scratch) -or
+              (Get-Item -LiteralPath $env:RUNNER_TEMP).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw 'The disposable Go scratch path is not fresh and local'
+          }
+          $env:GOCACHE = Join-Path $scratch 'build'
+          $env:GOMODCACHE = Join-Path $scratch 'modules'
+          $download = Join-Path $scratch 'download'
+          foreach ($dir in @($env:GOCACHE, $env:GOMODCACHE, $download)) {
+            $null = [IO.Directory]::CreateDirectory($dir)
+          }
+          $env:GOENV = 'off'
+          $env:GOTOOLCHAIN = 'local'
+          $env:GOWORK = 'off'
+          $env:GOFLAGS = ''
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          $env:GOAMD64 = 'v1'
+          $env:GOARM64 = 'v8.0'
+          $env:GOEXPERIMENT = ''
+          $env:GOPRIVATE = ''
+          $env:GONOPROXY = 'none'
+          $env:GONOSUMDB = 'none'
+          $env:GOVCS = '*:off'
+          $env:GOAUTH = 'off'
+          $env:GOINSECURE = ''
+          $env:GOPROXY = 'https://proxy.golang.org'
+          $env:GOSUMDB = 'sum.golang.org'
+          function Assert-LocalAPILocks {
+            if ((Get-FileHash -LiteralPath (Join-Path $module 'go.mod') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e3768d0b75bb63c5c7d438775c898fa6cc9debe7a3e20b291f437b5704f29c6a' -or
+                (Get-FileHash -LiteralPath (Join-Path $module 'go.sum') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a34e538f77c86ca91fa757189c3a86fd3e742deb30561de538dc39f0184f0d71') {
+              throw 'The exact v4.1.3 LocalAPI locks changed'
+            }
+          }
+          Assert-LocalAPILocks
+          $rows = @(Get-Content -LiteralPath (Join-Path $module 'go.sum') -Encoding utf8)
+          $pins = [Collections.Generic.Dictionary[string,hashtable]]::new([StringComparer]::Ordinal)
+          if ($rows.Count -ne 172) { throw 'Unexpected exact Go lock inventory' }
+          foreach ($row in $rows) {
+            if ($row -cnotmatch '^([A-Za-z0-9][A-Za-z0-9._/-]*) (v[0-9][A-Za-z0-9.+-]*)(/go[.]mod)? (h1:[A-Za-z0-9+/]{43}=)$') {
+              throw 'Malformed Go module lock row'
+            }
+            $key = $Matches[1] + '@' + $Matches[2]
+            $kind = if ($Matches[3]) { 'GoModSum' } else { 'Sum' }
+            if (!$pins.ContainsKey($key)) { $pins.Add($key, @{}) }
+            if ($pins[$key].ContainsKey($kind)) { throw 'Duplicate Go module lock digest' }
+            $pins[$key].Add($kind, $Matches[4])
+          }
+          if ($pins.Count -ne 86 -or @($pins.Values | Where-Object { $_.Count -ne 2 }).Count) {
+            throw 'Incomplete Go module checksum pairs'
+          }
+          $specs = @($pins.Keys | Sort-Object -CaseSensitive)
+          Push-Location -LiteralPath $download
+          try {
+            $framed = & $tool mod download -json @specs 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'The pinned Go module download failed' }
+          } finally { Pop-Location }
+          $bounded = $framed -join [Environment]::NewLine
+          if ($bounded.Length -lt 100 -or $bounded.Length -gt 1MB) { throw 'Unexpected Go checksum receipt size' }
+          $objects = @(('[' + ($bounded -replace '(?m)^}\r?\n{', '},{') + ']') | ConvertFrom-Json -AsHashtable)
+          if ($objects.Count -ne $pins.Count) { throw 'Go checksum receipt count differs' }
+          $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($item in $objects) {
+            $key = [string]$item.Path + '@' + [string]$item.Version
+            if (!$seen.Add($key) -or !$pins.ContainsKey($key) -or $item.Contains('Error') -or
+                $item.Sum -cne $pins[$key].Sum -or $item.GoModSum -cne $pins[$key].GoModSum) {
+              throw 'A downloaded Go module does not match the exact checked-in lock'
+            }
+          }
+          $env:GOPROXY = 'off'
+          $env:GOSUMDB = 'off'
+          Push-Location -LiteralPath $module
+          try {
+            $answer = & $tool mod verify 2>$null
+            if ($LASTEXITCODE -ne 0 -or ($answer -join [Environment]::NewLine).Trim() -cne 'all modules verified') {
+              throw 'Authenticated offline Go module integrity check failed'
+            }
+          } finally { Pop-Location }
+          Assert-LocalAPILocks
+          Write-Output 'LocalAPI: verified 86 Go modules / 172 locked digests; offline Go build enabled'
+          npm run dist:x64
+          if ($LASTEXITCODE -ne 0) { throw 'Windows x64 packaging failed' }
+          Assert-LocalAPILocks
+          $hash = (Get-FileHash -LiteralPath 'release/ComGu-Setup-x64.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+      - run: node scripts/smoke-packaged-runtime.mjs --platform win32 --arch x64
+      - name: Install those bytes on the disposable runner; verify installed runtime and handoff bundle
+        shell: bash
+        env:
+          COMGU_BUILT_INSTALLER_SHA256: ${{ steps.build_x64.outputs.sha256 }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { constants } from 'node:fs';
+          import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+          import path from 'node:path';
+          import { extractFile } from '@electron/asar';
+          import { digest } from './scripts/smoke-windows-update.mjs';
+          import { readPackagedLocalAPIPin, verifyLocalAPIResources } from './scripts/tailscale-localapi-resource.mjs';
+
+          const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
+            GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_ENVIRONMENT, RUNNER_TEMP } = process.env;
+          assert.equal(GITHUB_ACTIONS, 'true');
+          assert.equal(GITHUB_REPOSITORY, 'Tanaboonnnnn/Com-gu');
+          assert.equal(GITHUB_EVENT_NAME, 'push');
+          assert.equal(GITHUB_REF, 'refs/heads/candidate/zrok-v413-windows-x64-qa');
+          assert.equal(RUNNER_ENVIRONMENT, 'github-hosted');
+          assert.equal(process.platform + '-' + process.arch, 'win32-x64');
+          assert(path.isAbsolute(RUNNER_TEMP || ''));
+          assert.match(GITHUB_SHA, /^[0-9a-f]{40}$/);
+          assert.match(GITHUB_RUN_ID, /^[1-9][0-9]*$/);
+          assert.match(GITHUB_RUN_ATTEMPT, /^[1-9][0-9]*$/);
+
+          const file = 'ComGu-Setup-x64.exe';
+          const source = path.resolve('release', file);
+          assert((await lstat(source)).isFile());
+          const sha256 = await digest(source);
+          const built = process.env.COMGU_BUILT_INSTALLER_SHA256;
+          assert.match(built ?? '', /^[0-9a-f]{64}$/);
+          assert.equal(sha256, built, 'Installer differs from the same-job build receipt');
+          const expectedHelper = 'a0fcb4e4bf83b23c7986b4495ffb9388e7fcb909fd12598ebf1229f81a52e731';
+          const expectedPin = '6d153e2edba64f302b92e20d29f46ff939c4407143003b61d1a173054ba52186';
+          const verifyQualifiedHelper = async res => {
+            const asar = path.join(res, 'app.asar');
+            const pin = readPackagedLocalAPIPin(asar);
+            const helper = verifyLocalAPIResources(path.join(res, 'tailscale-localapi'), 'x64', pin);
+            assert.equal(await digest(helper), expectedHelper, 'LocalAPI helper differs from the qualified Windows x64 baseline');
+            assert.equal(createHash('sha256').update(pin).digest('hex'), expectedPin, 'LocalAPI ASAR pin differs from the qualified baseline');
+            return asar;
+          };
+          const candidates = (await readdir('release', { withFileTypes: true }))
+            .filter(item => item.isDirectory() && ['win-unpacked', 'win-x64-unpacked'].includes(item.name));
+          assert.equal(candidates.length, 1, 'Expected one exact unpacked Windows x64 package');
+          await verifyQualifiedHelper(path.resolve('release', candidates[0].name, 'resources'));
+          assert.equal(await digest(source), built, 'Installer changed before first execution');
+          const root = await mkdtemp(path.join(RUNNER_TEMP, 'comgu-zrok-x64-'));
+          const install = path.join(root, 'app');
+          execFileSync(source, ['/S', '/currentuser', '/D=' + install],
+            { stdio: 'ignore', timeout: 180_000, windowsHide: true, windowsVerbatimArguments: true });
+          const exe = path.join(install, 'ComGu.exe');
+          assert((await lstat(exe)).isFile());
+          const asar = await verifyQualifiedHelper(path.join(install, 'resources'));
+          assert.equal(JSON.parse(extractFile(asar, 'package.json').toString('utf8')).version, '4.1.4');
+          const main = extractFile(asar, path.join('out', 'main', 'index.js')).toString('utf8');
+          assert(main.includes('public-link verifier') && main.includes('Open zrok page'));
+          assert(!main.includes('Mozilla/5.0 (ComGu public-link verification)'));
+
+          execFileSync(process.execPath, ['scripts/smoke-packaged-core.mjs', '--exe', exe, '--timeout-ms', '60000'],
+            { stdio: 'inherit', timeout: 240_000, windowsHide: true });
+          const report = path.join(root, 'gemini-local-result.json');
+          execFileSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', 'test/gemini-workspace-acceptance.test.ts',
+            '--reporter=json', '--outputFile=' + report], { env: { ...process.env, COMGU_TEST_PACKAGED_EXE: exe },
+            stdio: 'ignore', timeout: 120_000, windowsHide: true });
+          const result = JSON.parse(await readFile(report, 'utf8'));
+          assert.equal(result.numTotalTests, 1, 'The installed local workspace fixture must run');
+          assert.equal(result.numPassedTests, 1, 'The installed local workspace fixture must pass');
+          assert.equal(result.numFailedTests, 0);
+
+          assert.equal(await digest(source), sha256, 'Installer changed during qualification');
+          const output = path.resolve('zrok-win64-qa-handoff');
+          await mkdir(output);
+          const outputFile = path.join(output, file);
+          await copyFile(source, outputFile, constants.COPYFILE_EXCL);
+          assert.equal(await digest(outputFile), sha256, 'Artifact must match these tested bytes');
+          const receipt = {
+            scope: 'comgu-v4.1.4-windows-x64-candidate-not-release', version: '4.1.4', target: 'win32-x64', file, sha256,
+            base: 'cf6afe780dc0219a19cb134637aa5637022311ae', commit: GITHUB_SHA,
+            runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
+            localapiHelperSha256: expectedHelper, localapiPinSha256: expectedPin,
+            limits: 'No real hosted share, browser Visit Share, or live Google/Gemini OAuth.'
+          };
+          await writeFile(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+          console.log('Installed Windows x64 local smoke passed; installer SHA-256 ' + sha256);
+          NODE
+      - name: Retain only the tested installer and receipt for 24 hours (NOT A RELEASE)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOT-RELEASE-comgu-v414-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            zrok-win64-qa-handoff/ComGu-Setup-x64.exe
+            zrok-win64-qa-handoff/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

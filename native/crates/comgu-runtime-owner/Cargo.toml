@@ -1,0 +1,25 @@
+[package]
+name = "comgu-runtime-owner"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[features]
+tokio-status-notification = ["dep:tokio"]
+
+[dependencies]
+comgu-profile = { path = "../comgu-profile" }
+comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
+comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["event", "pipe"] }
+tokio = { version = "=1.55.0", optional = true, default-features = false, features = ["net", "rt"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-gemini-receipt-rules = { path = "../comgu-gemini-receipts" }
+rustix = { version = "=1.1.6", features = ["process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

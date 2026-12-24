@@ -1,0 +1,21 @@
+[package]
+name = "comgu-mcp-readonly-wire-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+comgu-core-mcp-admission = { path = "../../../../crates/comgu-mcp-admission" }
+comgu-core-mcp-envelope = { path = "../../../../crates/comgu-mcp-envelope" }
+comgu-mcp-discovery-cache = { path = "../../../../crates/comgu-mcp-discovery" }
+httparse = "=1.10.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

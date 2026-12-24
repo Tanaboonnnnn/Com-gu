@@ -1,0 +1,31 @@
+[package]
+name = "comgu-core-runtime"
+version = "5.0.0-dev.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+comgu-activity = { path = "../comgu-activity" }
+comgu-core-backend = { path = "../comgu-core-backend" }
+comgu-exec = { path = "../comgu-exec" }
+comgu-files = { path = "../comgu-files" }
+comgu-gemini-gateway = { path = "../comgu-gemini-gateway" }
+comgu-jobs = { path = "../comgu-jobs" }
+comgu-local-control = { path = "../comgu-local-control" }
+comgu-mcp-server = { path = "../comgu-mcp-server" }
+comgu-profile = { path = "../comgu-profile" }
+comgu-tunnel = { path = "../comgu-tunnel" }
+getrandom = "=0.3.4"
+serde_json = "=1.0.157"
+tokio = { version = "=1.55.0", features = ["rt"] }
+
+[dev-dependencies]
+comgu-provider-mocks = { path = "../comgu-provider-mocks" }
+url = { version = "=2.5.9", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

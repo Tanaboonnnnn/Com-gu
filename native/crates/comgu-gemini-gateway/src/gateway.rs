@@ -1,0 +1,1787 @@
+//! Loopback Gemini OAuth 2.1 gateway.
+//!
+//! One listener bound to `127.0.0.1` serves the OAuth metadata, dynamic
+//! client registration (public routes only), pairing consent, token exchange
+//! and refresh, and the bearer-protected `/mcp` proxy seam. Pairing state is
+//! bound to the exact route issuer and route kind; tokens are persisted as
+//! digests with expiries and restored on startup with the listener.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::future::Future;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use comgu_tunnel::{
+    IssuerKind, ZROK_LOOPBACK_PORT, ZrokAdmission, ZrokAdmissionError, ZrokRequest,
+    ZrokResumeIntent, ZrokResumeRecord, ZrokSavedRoute, ZrokServeDecision, classify_issuer,
+};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use url::Url;
+
+use crate::crypto::{base64_standard_decode, base64url_encode, ct_eq, hmac_sha256, random_bytes};
+use crate::http::{self, BodyError, HeadError, RequestHead, Response};
+use crate::issuer::{
+    ROUTE_RECORD_MAX_BYTES, RouteInfo, RouteKind, RouteRecord, RouteSpec,
+    encode_zrok_resume_active, encode_zrok_resume_stopped, encode_zrok_route, google_callback,
+    is_manual_issuer, parse_zrok_resume, parse_zrok_route, route_identity, scope_digest,
+    valid_selected_root,
+};
+use crate::state::{
+    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairingStatus, PairingStore, PinStyle,
+    RefreshRequest, Rejection, StateError, VerifyStatus, ensure_private_dir, read_bounded,
+    system_clock, write_private_atomic,
+};
+use crate::status::HandshakeLog;
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+const CONFIRMATION_TTL_MS: u64 = 120_000;
+const MAX_TARGET_BYTES: usize = 4096;
+
+const FORM_POLICY: &[(&str, &str)] = &[
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; form-action 'self' https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com https://oauth-redirect-test.googleusercontent.com; base-uri 'none'; frame-ancestors 'none'",
+    ),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "same-origin"),
+];
+
+const APPROVED_POLICY: &[(&str, &str)] = &[
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; form-action 'self' https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com https://oauth-redirect-test.googleusercontent.com; base-uri 'none'; frame-ancestors 'none'",
+    ),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+];
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Request forwarded to the Core MCP proxy after bearer validation. The raw
+/// bearer token and cookies are stripped; the stable principal is supplied.
+#[derive(Clone, Debug)]
+pub struct ProxyRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub principal: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProxyResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl ProxyResponse {
+    #[must_use]
+    pub fn json(status: u16, value: &Value) -> Self {
+        Self {
+            status,
+            content_type: Some("application/json".to_owned()),
+            headers: Vec::new(),
+            body: serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()),
+        }
+    }
+
+    #[must_use]
+    pub fn text(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            content_type: Some("text/plain; charset=utf-8".to_owned()),
+            headers: Vec::new(),
+            body: body.into().into_bytes(),
+        }
+    }
+}
+
+/// The Core MCP forwarding seam. Production wiring forwards to the native
+/// Core MCP server; tests supply a stub.
+pub trait McpProxy: Send + Sync {
+    fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse>;
+}
+
+#[derive(Clone)]
+pub struct GatewayConfig {
+    pub route: RouteSpec,
+    pub port: u16,
+    pub state_dir: PathBuf,
+    pub pin_style: PinStyle,
+    pub clock: Option<Clock>,
+}
+
+impl fmt::Debug for GatewayConfig {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("GatewayConfig")
+            .field("route", &self.route)
+            .field("port", &self.port)
+            .field("pin_style", &self.pin_style)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayConfig {
+    #[must_use]
+    pub fn new(route: RouteSpec, port: u16, state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            route,
+            port,
+            state_dir: state_dir.into(),
+            pin_style: PinStyle::Opaque,
+            clock: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_pin_style(mut self, pin_style: PinStyle) -> Self {
+        self.pin_style = pin_style;
+        self
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct RestoreOptions {
+    pub port_override: Option<u16>,
+    pub pin_style: PinStyle,
+    pub clock: Option<Clock>,
+}
+
+impl Default for RestoreOptions {
+    fn default() -> Self {
+        Self {
+            port_override: None,
+            pin_style: PinStyle::Opaque,
+            clock: None,
+        }
+    }
+}
+
+impl fmt::Debug for RestoreOptions {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("RestoreOptions")
+            .field("port_override", &self.port_override)
+            .field("pin_style", &self.pin_style)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GatewayError {
+    InvalidRoute,
+    InvalidPort,
+    State(StateError),
+    Rejected(Rejection),
+    Stopped,
+    NoRoute,
+    RouteMismatch,
+    StaleIntent,
+    NotZrok,
+    Zrok(ZrokAdmissionError),
+    Bind,
+    Runtime,
+    Thread,
+    Crypto,
+    Io,
+}
+
+impl fmt::Display for GatewayError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRoute => out.write_str("invalid Gemini route"),
+            Self::InvalidPort => out.write_str("invalid Gemini loopback port"),
+            Self::State(error) => write!(out, "{error}"),
+            Self::Rejected(rejection) => write!(out, "pairing rejected: {}", rejection.reason()),
+            Self::Stopped => out.write_str("Gemini route is stopped"),
+            Self::NoRoute => out.write_str("no saved Gemini route"),
+            Self::RouteMismatch => out.write_str("saved Gemini route does not match"),
+            Self::StaleIntent => out.write_str("saved zrok2 resume intent is stale"),
+            Self::NotZrok => out.write_str("route is not zrok2"),
+            Self::Zrok(error) => write!(out, "zrok admission refused: {error:?}"),
+            Self::Bind => out.write_str("could not bind the loopback gateway listener"),
+            Self::Runtime => out.write_str("could not start the gateway runtime"),
+            Self::Thread => out.write_str("could not start the gateway thread"),
+            Self::Crypto => out.write_str("operating system randomness unavailable"),
+            Self::Io => out.write_str("gateway I/O failed"),
+        }
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+impl From<StateError> for GatewayError {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+impl From<Failure> for GatewayError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Rejected(rejection) => Self::Rejected(rejection),
+            Failure::State(error) => Self::State(error),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZrokProof {
+    pub path: String,
+    pub response: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GatewayStatus {
+    pub listening: bool,
+    pub paired: bool,
+    pub has_tokens: bool,
+    pub resumable: bool,
+    pub access_active: bool,
+    pub refresh_active: bool,
+    pub zrok_ready: Option<bool>,
+}
+
+struct GatewayContext {
+    port: u16,
+    info: RouteInfo,
+    store: Arc<PairingStore>,
+    log: Arc<HandshakeLog>,
+    proxy: Arc<dyn McpProxy>,
+    clock: Clock,
+    form_key: [u8; 32],
+    pin_style: PinStyle,
+    zrok: Option<Arc<Mutex<ZrokAdmission>>>,
+}
+
+/// A bound, running Gemini gateway. Dropping it stops the listener and joins
+/// its thread.
+pub struct RunningGateway {
+    port: u16,
+    route: RouteInfo,
+    state_dir: PathBuf,
+    store: Arc<PairingStore>,
+    log: Arc<HandshakeLog>,
+    zrok: Option<Arc<Mutex<ZrokAdmission>>>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stopped: bool,
+}
+
+impl fmt::Debug for RunningGateway {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("RunningGateway")
+            .field("port", &self.port)
+            .field("route", &self.route)
+            .field("stopped", &self.stopped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunningGateway {
+    /// Starts a gateway for `config.route`, restoring any pairing state bound
+    /// to the same issuer and route kind. A state file for another issuer or
+    /// route is refused rather than adopted.
+    pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
+        let info = config
+            .route
+            .info()
+            .map_err(|_| GatewayError::InvalidRoute)?;
+        info.validate_port(config.port)
+            .map_err(|_| GatewayError::InvalidPort)?;
+        ensure_private_dir(&config.state_dir)?;
+        let clock = config.clock.unwrap_or_else(system_clock);
+        let store = Arc::new(PairingStore::new(
+            config.state_dir.join("pairing.json"),
+            info.issuer(),
+            info.kind(),
+            config.pin_style,
+            Arc::clone(&clock),
+        ));
+        let log = Arc::new(HandshakeLog::new(&config.state_dir));
+        let existed = store.exists();
+        let paired = store.paired().map_err(GatewayError::State)?;
+        let status = store.status().map_err(GatewayError::State)?;
+        log.record(
+            "startup",
+            &[
+                ("routeKind", json!(info.kind().as_str())),
+                ("restored", json!(existed)),
+                ("paired", json!(paired)),
+                ("hasTokens", json!(status.has_tokens)),
+                ("resumable", json!(status.resumable)),
+                ("accessActive", json!(status.access_active)),
+                ("refreshActive", json!(status.refresh_active)),
+            ],
+        );
+        let zrok = if info.is_zrok() {
+            Some(Arc::new(Mutex::new(
+                ZrokAdmission::new(info.issuer()).map_err(GatewayError::Zrok)?,
+            )))
+        } else {
+            None
+        };
+        let mut form_key = [0_u8; 32];
+        random_bytes(&mut form_key).map_err(|_| GatewayError::Crypto)?;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, GatewayError>>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread_info = info.clone();
+        let thread_store = Arc::clone(&store);
+        let thread_log = Arc::clone(&log);
+        let thread_zrok = zrok.clone();
+        let thread_clock = Arc::clone(&clock);
+        let thread_proxy = Arc::clone(&proxy);
+        let pin_style = config.pin_style;
+        let bind_port = config.port;
+        let thread = std::thread::Builder::new()
+            .name("comgu-gemini-gateway".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(GatewayError::Runtime));
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, bind_port)).await {
+                        Ok(listener) => listener,
+                        Err(_) => {
+                            let _ = ready_tx.send(Err(GatewayError::Bind));
+                            return;
+                        }
+                    };
+                    let port = match listener.local_addr() {
+                        Ok(address) => address.port(),
+                        Err(_) => {
+                            let _ = ready_tx.send(Err(GatewayError::Bind));
+                            return;
+                        }
+                    };
+                    let _ = ready_tx.send(Ok(port));
+                    let context = Arc::new(GatewayContext {
+                        port,
+                        info: thread_info,
+                        store: thread_store,
+                        log: thread_log,
+                        proxy: thread_proxy,
+                        clock: thread_clock,
+                        form_key,
+                        pin_style,
+                        zrok: thread_zrok,
+                    });
+                    serve(listener, context, shutdown_rx).await;
+                });
+            })
+            .map_err(|_| GatewayError::Thread)?;
+        let port = match ready_rx.recv() {
+            Ok(Ok(port)) => port,
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err(GatewayError::Thread);
+            }
+        };
+        Ok(Self {
+            port,
+            route: info,
+            state_dir: config.state_dir,
+            store,
+            log,
+            zrok,
+            shutdown: Some(shutdown_tx),
+            thread: Some(thread),
+            stopped: false,
+        })
+    }
+
+    /// Restores the saved route, resume intent and pairing state from
+    /// `state_dir` and starts the listener without re-pairing. zrok2 requires
+    /// an active resume intent whose route identity matches the saved route
+    /// file; an explicit Stop or stale intent refuses to start.
+    pub fn restore(
+        state_dir: impl AsRef<Path>,
+        proxy: Arc<dyn McpProxy>,
+        options: RestoreOptions,
+    ) -> Result<Self, GatewayError> {
+        let state_dir = state_dir.as_ref().to_path_buf();
+        let zrok_route_path = state_dir.join("gemini-zrok-route.json");
+        let zrok_resume_path = state_dir.join("gemini-zrok-resume.json");
+        let route_path = state_dir.join("gemini-route.json");
+        let zrok_route_exists = zrok_route_path.is_file();
+        let route_exists = route_path.is_file();
+        if zrok_route_exists && route_exists {
+            return Err(GatewayError::RouteMismatch);
+        }
+        if zrok_route_exists {
+            let bytes = read_bounded(&zrok_route_path, ROUTE_RECORD_MAX_BYTES)?
+                .ok_or(GatewayError::NoRoute)?;
+            let saved = parse_zrok_route(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
+            let resume_bytes = read_bounded(&zrok_resume_path, ROUTE_RECORD_MAX_BYTES)?
+                .ok_or(GatewayError::StaleIntent)?;
+            let intent = parse_zrok_resume(&resume_bytes).map_err(|_| GatewayError::StaleIntent)?;
+            let ZrokResumeIntent::Active(record) = intent else {
+                return Err(GatewayError::Stopped);
+            };
+            if record.route().canonical_issuer() != saved.canonical_issuer()
+                || record.route().selected_root() != saved.selected_root()
+                || crate::crypto::hex(record.route_identity()) != route_identity(&bytes)
+            {
+                return Err(GatewayError::StaleIntent);
+            }
+            let port = options.port_override.unwrap_or(ZROK_LOOPBACK_PORT);
+            let config = GatewayConfig {
+                route: RouteSpec::Zrok2 {
+                    issuer: saved.canonical_issuer().to_owned(),
+                },
+                port,
+                state_dir,
+                pin_style: options.pin_style,
+                clock: options.clock,
+            };
+            return Self::start(config, proxy);
+        }
+        if route_exists {
+            let bytes =
+                read_bounded(&route_path, ROUTE_RECORD_MAX_BYTES)?.ok_or(GatewayError::NoRoute)?;
+            let record = RouteRecord::parse(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
+            let route = match classify_issuer(&record.issuer) {
+                Some(classified) if classified.kind() != IssuerKind::Zrok2Reserved => {
+                    RouteSpec::Tailscale {
+                        issuer: record.issuer.clone(),
+                    }
+                }
+                Some(_) => return Err(GatewayError::RouteMismatch),
+                None if is_manual_issuer(&record.issuer) => RouteSpec::Manual {
+                    issuer: record.issuer.clone(),
+                },
+                None => return Err(GatewayError::RouteMismatch),
+            };
+            let port = options.port_override.unwrap_or(record.port);
+            let config = GatewayConfig {
+                route,
+                port,
+                state_dir,
+                pin_style: options.pin_style,
+                clock: options.clock,
+            };
+            return Self::start(config, proxy);
+        }
+        Err(GatewayError::NoRoute)
+    }
+
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[must_use]
+    pub fn route(&self) -> &RouteInfo {
+        &self.route
+    }
+
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
+    #[must_use]
+    pub fn log_path(&self) -> &Path {
+        self.log.path()
+    }
+
+    #[must_use]
+    pub fn store(&self) -> &PairingStore {
+        &self.store
+    }
+
+    pub fn arm(&self) -> Result<Armed, GatewayError> {
+        self.store.arm(false).map_err(GatewayError::from)
+    }
+
+    pub fn arm_manual(&self) -> Result<Armed, GatewayError> {
+        self.store.arm(true).map_err(GatewayError::from)
+    }
+
+    pub fn can_resume(&self) -> Result<bool, GatewayError> {
+        self.store.can_resume().map_err(GatewayError::State)
+    }
+
+    pub fn status(&self) -> Result<GatewayStatus, GatewayError> {
+        let pairing: PairingStatus = self.store.status().map_err(GatewayError::State)?;
+        Ok(GatewayStatus {
+            listening: !self.stopped,
+            paired: pairing.paired,
+            has_tokens: pairing.has_tokens,
+            resumable: pairing.resumable,
+            access_active: pairing.access_active,
+            refresh_active: pairing.refresh_active,
+            zrok_ready: self.zrok.as_ref().map(|_| self.zrok_ready()),
+        })
+    }
+
+    pub fn revoke(&self) -> Result<(), GatewayError> {
+        self.store.revoke().map_err(GatewayError::State)
+    }
+
+    /// Persists the saved route record for Tailscale/manual routes, or the
+    /// zrok2 route record without an active resume intent.
+    pub fn save_route(&self, selected_root: &str) -> Result<(), GatewayError> {
+        if !valid_selected_root(selected_root) {
+            return Err(GatewayError::InvalidRoute);
+        }
+        match self.route.kind() {
+            RouteKind::Tailscale | RouteKind::Manual => {
+                let record = RouteRecord {
+                    selected_root: selected_root.to_owned(),
+                    issuer: self.route.issuer().to_owned(),
+                    port: self.port,
+                };
+                write_private_atomic(&self.state_dir.join("gemini-route.json"), &record.encode())
+                    .map_err(GatewayError::State)
+            }
+            RouteKind::Zrok2 => {
+                let saved = ZrokSavedRoute::parse(self.route.issuer(), selected_root)
+                    .map_err(|_| GatewayError::InvalidRoute)?;
+                write_private_atomic(
+                    &self.state_dir.join("gemini-zrok-route.json"),
+                    &encode_zrok_route(&saved),
+                )
+                .map_err(GatewayError::State)
+            }
+        }
+    }
+
+    /// Persists the zrok2 route file and an active resume intent bound to the
+    /// exact route-file bytes and caller-supplied scope material.
+    pub fn connect_zrok(
+        &self,
+        selected_root: &str,
+        scope_material: &str,
+        capabilities: u8,
+    ) -> Result<(), GatewayError> {
+        if self.route.kind() != RouteKind::Zrok2 {
+            return Err(GatewayError::NotZrok);
+        }
+        if !valid_selected_root(selected_root)
+            || scope_material.is_empty()
+            || !(1..=7).contains(&capabilities)
+            || capabilities & 3 == 0
+        {
+            return Err(GatewayError::InvalidRoute);
+        }
+        let saved = ZrokSavedRoute::parse(self.route.issuer(), selected_root)
+            .map_err(|_| GatewayError::InvalidRoute)?;
+        let route_bytes = encode_zrok_route(&saved);
+        write_private_atomic(&self.state_dir.join("gemini-zrok-route.json"), &route_bytes)
+            .map_err(GatewayError::State)?;
+        let identity = route_identity(&route_bytes);
+        let scope = scope_digest(scope_material);
+        let record = ZrokResumeRecord::parse(
+            self.route.issuer(),
+            selected_root,
+            &identity,
+            &scope,
+            capabilities,
+        )
+        .map_err(|_| GatewayError::InvalidRoute)?;
+        write_private_atomic(
+            &self.state_dir.join("gemini-zrok-resume.json"),
+            &encode_zrok_resume_active(&record),
+        )
+        .map_err(GatewayError::State)
+    }
+
+    /// Persists the explicit zrok2 Stop intent and stops the listener.
+    pub fn stop_zrok(&mut self) -> Result<(), GatewayError> {
+        if self.route.kind() != RouteKind::Zrok2 {
+            return Err(GatewayError::NotZrok);
+        }
+        if self.stopped {
+            return Err(GatewayError::Stopped);
+        }
+        write_private_atomic(
+            &self.state_dir.join("gemini-zrok-resume.json"),
+            &encode_zrok_resume_stopped(),
+        )
+        .map_err(GatewayError::State)?;
+        self.shutdown_inner();
+        self.stopped = true;
+        Ok(())
+    }
+
+    /// Begins the one-time zrok2 route proof. The caller performs the outbound
+    /// check against the public issuer and then calls `zrok_complete_proof`.
+    pub fn zrok_begin_proof(&self) -> Result<ZrokProof, GatewayError> {
+        let Some(zrok) = &self.zrok else {
+            return Err(GatewayError::NotZrok);
+        };
+        let mut path_bytes = [0_u8; 24];
+        random_bytes(&mut path_bytes).map_err(|_| GatewayError::Crypto)?;
+        let mut response_bytes = [0_u8; 32];
+        random_bytes(&mut response_bytes).map_err(|_| GatewayError::Crypto)?;
+        let path = format!(
+            "{}{}",
+            comgu_tunnel::ZROK_PROOF_PREFIX,
+            base64url_encode(&path_bytes)
+        );
+        let response = base64url_encode(&response_bytes);
+        let mut admission = zrok
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
+        admission
+            .begin_proof(&path, &response)
+            .map_err(GatewayError::Zrok)?;
+        Ok(ZrokProof { path, response })
+    }
+
+    pub fn zrok_complete_proof(&self, still_current: bool) -> Result<(), GatewayError> {
+        let Some(zrok) = &self.zrok else {
+            return Err(GatewayError::NotZrok);
+        };
+        let mut admission = zrok
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
+        admission
+            .complete_proof(still_current)
+            .map_err(GatewayError::Zrok)
+    }
+
+    #[must_use]
+    pub fn zrok_ready(&self) -> bool {
+        self.zrok
+            .as_ref()
+            .and_then(|zrok| zrok.lock().ok().map(|admission| admission.ready()))
+            .unwrap_or(false)
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown_inner();
+        self.stopped = true;
+    }
+
+    fn shutdown_inner(&mut self) {
+        if let Some(sender) = self.shutdown.take() {
+            let _ = sender.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for RunningGateway {
+    fn drop(&mut self) {
+        self.shutdown_inner();
+    }
+}
+
+async fn serve(
+    listener: TcpListener,
+    context: Arc<GatewayContext>,
+    mut shutdown: tokio::sync::oneshot::Receiver<()>,
+) {
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        while tasks.try_join_next().is_some() {}
+        let stop = match shutdown.try_recv() {
+            Ok(()) => true,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => true,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
+        };
+        if stop {
+            break;
+        }
+        match tokio::time::timeout(ACCEPT_POLL, listener.accept()).await {
+            Ok(Ok((stream, peer))) => {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let context = Arc::clone(&context);
+                tasks.spawn(async move {
+                    handle_connection(stream, context).await;
+                });
+            }
+            Ok(Err(_)) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(_) => {}
+        }
+    }
+    drop(listener);
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(SHUTDOWN_DRAIN, drain).await.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
+async fn handle_connection(mut stream: TcpStream, context: Arc<GatewayContext>) {
+    let _ = stream.set_nodelay(true);
+    let head_result = tokio::time::timeout(
+        HEADER_TIMEOUT,
+        http::read_head(&mut stream, http::HEAD_LIMIT),
+    )
+    .await;
+    let (head_bytes, leftover) = match head_result {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(HeadError::TooLarge)) => {
+            let response = Response::json_error(431, "headers_too_large");
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+        Ok(Err(_)) => return,
+        Err(_) => {
+            let response = Response::json_error(408, "timeout");
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+    };
+    let head = match http::parse_head(&head_bytes) {
+        Ok(head) => head,
+        Err(_) => {
+            let response = Response::json_error(400, "invalid_request");
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+    };
+    let path_only = head.target.split('?').next().unwrap_or("");
+    let limit = if path_only == "/mcp" {
+        http::MCP_BODY_LIMIT
+    } else {
+        http::OAUTH_BODY_LIMIT
+    };
+    let body_result = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        http::read_body(&mut stream, leftover, &head.headers, limit),
+    )
+    .await;
+    let body = match body_result {
+        Ok(Ok(body)) => body,
+        Ok(Err(BodyError::TooLarge)) => {
+            let response = if path_only == "/mcp" {
+                Response::json_error(413, "payload_too_large")
+            } else {
+                Response::json_error(400, "invalid_request")
+            };
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+        Ok(Err(_)) => {
+            let response = Response::json_error(400, "invalid_request");
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+        Err(_) => {
+            let response = Response::json_error(408, "timeout");
+            let _ = http::write_response(&mut stream, &response).await;
+            return;
+        }
+    };
+    let response = handle_request(&context, &head, body).await;
+    let _ = http::write_response(&mut stream, &response).await;
+}
+
+fn not_found() -> Response {
+    Response::json_error(404, "not_found")
+}
+
+fn media_type(value: &str) -> &str {
+    value.split(';').next().unwrap_or("").trim()
+}
+
+fn parse_form_params(input: &str) -> Result<Vec<(String, String)>, Rejection> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (key, value) in url::form_urlencoded::parse(input.as_bytes()) {
+        let key = key.into_owned();
+        if !seen.insert(key.clone()) {
+            return Err(Rejection::DuplicateParameter);
+        }
+        out.push((key, value.into_owned()));
+    }
+    Ok(out)
+}
+
+fn param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    params
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn auth_request_from(params: &[(String, String)]) -> AuthRequest {
+    AuthRequest {
+        response_type: param(params, "response_type").unwrap_or("").to_owned(),
+        client_id: param(params, "client_id").unwrap_or("").to_owned(),
+        redirect_uri: param(params, "redirect_uri").unwrap_or("").to_owned(),
+        code_challenge: param(params, "code_challenge").unwrap_or("").to_owned(),
+        code_challenge_method: param(params, "code_challenge_method")
+            .unwrap_or("")
+            .to_owned(),
+        state: param(params, "state").unwrap_or("").to_owned(),
+        resource: param(params, "resource").map(str::to_owned),
+    }
+}
+
+fn log_reject(context: &GatewayContext, phase: &str, rejection: Rejection) {
+    context.log.record(
+        phase,
+        &[
+            ("accepted", json!(false)),
+            ("reason", json!(rejection.reason())),
+        ],
+    );
+}
+
+fn log_failure(context: &GatewayContext, phase: &str, failure: Failure) {
+    context.log.record(
+        phase,
+        &[
+            ("accepted", json!(false)),
+            ("reason", json!(failure.reason())),
+        ],
+    );
+}
+
+async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<u8>) -> Response {
+    let info = &context.info;
+    if let Some(guarded) = info.guarded_host() {
+        let hosts = head.headers.all("host");
+        let host = hosts.first().map(|value| value.to_ascii_lowercase());
+        let local = format!("127.0.0.1:{}", context.port);
+        let host_ok = hosts.len() == 1
+            && host.as_deref().is_some_and(|value| {
+                value == guarded
+                    || value == format!("{guarded}:443")
+                    || (info.is_mounted() && value == local)
+            });
+        if !host_ok {
+            return Response::json_error(403, "invalid_host");
+        }
+        if head.headers.count("authorization") > 1 || head.headers.count("origin") > 1 {
+            return Response::json_error(403, "invalid_headers");
+        }
+        let endpoint = head.target.split('?').next().unwrap_or("");
+        if (endpoint == "/mcp" || endpoint == "/token") && head.headers.count("origin") > 0 {
+            return Response::json_error(403, "browser_origin");
+        }
+    }
+    if !head.target.starts_with('/')
+        || head.target.starts_with("//")
+        || head.target.len() > MAX_TARGET_BYTES
+    {
+        return not_found();
+    }
+    let Ok(base) = Url::parse(info.issuer()) else {
+        return not_found();
+    };
+    let Ok(url) = base.join(&head.target) else {
+        return not_found();
+    };
+    let raw_path = head.target.split('?').next().unwrap_or("");
+    if url.origin().ascii_serialization() != info.public_origin()
+        || url.path() != raw_path
+        || head.target.contains('#')
+    {
+        return not_found();
+    }
+    let path = url.path().to_owned();
+    let query = url.query().map(str::to_owned);
+    if let Some(zrok) = &context.zrok {
+        let request = ZrokRequest {
+            method: &head.method,
+            path: &path,
+            has_authorization: head.headers.count("authorization") > 0,
+            has_cookie: head.headers.count("cookie") > 0,
+            has_origin: head.headers.count("origin") > 0,
+        };
+        let decision = match zrok.lock() {
+            Ok(mut admission) => admission.serve(&request),
+            Err(_) => ZrokServeDecision::NotFound,
+        };
+        match decision {
+            ZrokServeDecision::ChallengeServed { response } => {
+                return Response::text(200, response)
+                    .with_header("Cache-Control", "no-store")
+                    .with_header("X-Content-Type-Options", "nosniff")
+                    .with_header("Referrer-Policy", "no-referrer");
+            }
+            ZrokServeDecision::NotFound => {
+                return Response::empty(404)
+                    .with_header("Cache-Control", "no-store")
+                    .with_header("X-Content-Type-Options", "nosniff");
+            }
+            ZrokServeDecision::Forward => {}
+        }
+    }
+    let phase = match (head.method.as_str(), path.as_str()) {
+        ("GET", "/authorize")
+        | ("POST", "/authorize")
+        | ("POST", "/register")
+        | ("POST", "/token") => {
+            format!("{} {}", head.method, path)
+        }
+        _ => "unknown".to_owned(),
+    };
+    if head.method == "GET" && query.is_none() && info.resource_paths().contains(&path.as_str()) {
+        return Response::json(
+            200,
+            &json!({
+                "resource": info.resource(),
+                "authorization_servers": [info.issuer()],
+                "scopes_supported": ["mcp"],
+                "bearer_methods_supported": ["header"],
+            }),
+        );
+    }
+    if head.method == "GET"
+        && query.is_none()
+        && info.authorization_server_paths().contains(&path.as_str())
+    {
+        let mut metadata = json!({
+            "issuer": info.issuer(),
+            "authorization_endpoint": format!("{}/authorize", info.issuer()),
+            "token_endpoint": format!("{}/token", info.issuer()),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": info.methods(),
+            "scopes_supported": ["mcp"],
+        });
+        if !info.confidential() {
+            metadata["registration_endpoint"] = json!(format!("{}/register", info.issuer()));
+        }
+        return Response::json(200, &metadata);
+    }
+    if head.method == "POST" && path == "/register" && query.is_none() {
+        if info.confidential() {
+            return not_found();
+        }
+        return handle_register(context, head, &body, &phase);
+    }
+    if head.method == "GET" && path == "/authorize" {
+        return handle_authorize_get(context, query.as_deref(), &phase);
+    }
+    if head.method == "POST" && path == "/authorize" && query.is_none() {
+        return handle_authorize_post(context, head, &body, &phase);
+    }
+    if head.method == "POST" && path == "/token" && query.is_none() {
+        return handle_token(context, head, &body, &phase);
+    }
+    if path == "/mcp" {
+        return handle_mcp(context, head, body).await;
+    }
+    not_found()
+}
+
+fn handle_register(
+    context: &GatewayContext,
+    head: &RequestHead,
+    body: &[u8],
+    phase: &str,
+) -> Response {
+    let content_type = head.headers.get("content-type").unwrap_or("");
+    if !media_type(content_type).eq_ignore_ascii_case("application/json") {
+        log_reject(context, phase, Rejection::MetadataInvalid);
+        return Response::json_error(400, "invalid_request");
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        log_reject(context, phase, Rejection::MetadataInvalid);
+        return Response::json_error(400, "invalid_request");
+    };
+    let redirects_valid = value
+        .get("redirect_uris")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().all(Value::is_string));
+    let redirects: Vec<String> = if redirects_valid {
+        value
+            .get("redirect_uris")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let auth_method = value
+        .get("token_endpoint_auth_method")
+        .and_then(Value::as_str)
+        .unwrap_or("client_secret_basic");
+    context.log.record(
+        phase,
+        &[
+            ("redirectCount", json!(redirects.len().min(10))),
+            (
+                "allowedCount",
+                json!(
+                    redirects
+                        .iter()
+                        .take(10)
+                        .filter(|value| google_callback(value))
+                        .count()
+                ),
+            ),
+            (
+                "authMethodSupported",
+                json!(context.info.supports_method(auth_method)),
+            ),
+        ],
+    );
+    if !redirects_valid
+        || redirects.is_empty()
+        || redirects.len() > 10
+        || !context.info.supports_method(auth_method)
+    {
+        log_reject(context, phase, Rejection::MetadataInvalid);
+        return Response::json_error(400, "invalid_request");
+    }
+    match context.store.register(&redirects, auth_method) {
+        Ok(client) => {
+            context.log.record(phase, &[("accepted", json!(true))]);
+            let mut response = json!({
+                "client_id": client.client_id,
+                "redirect_uris": redirects,
+                "token_endpoint_auth_method": client.auth_method,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            });
+            if !client.client_secret.is_empty() {
+                response["client_secret"] = json!(client.client_secret);
+                response["client_secret_expires_at"] = json!(0);
+            }
+            Response::json(201, &response)
+        }
+        Err(failure) => {
+            log_failure(context, phase, failure);
+            Response::json_error(400, "invalid_request")
+        }
+    }
+}
+
+fn handle_authorize_get(context: &GatewayContext, query: Option<&str>, phase: &str) -> Response {
+    let Some(query) = query else {
+        log_reject(context, phase, Rejection::AuthorizationInvalid);
+        return Response::json_error(400, "invalid_request");
+    };
+    let params = match parse_form_params(query) {
+        Ok(params) => params,
+        Err(rejection) => {
+            log_reject(context, phase, rejection);
+            return Response::json_error(400, "invalid_request");
+        }
+    };
+    let request = auth_request_from(&params);
+    let checks = match context.store.inspect_authorization(&request) {
+        Ok(checks) => checks,
+        Err(error) => {
+            log_failure(context, phase, Failure::State(error));
+            return Response::json_error(400, "invalid_request");
+        }
+    };
+    context.log.record(
+        phase,
+        &[
+            ("hasClient", json!(!request.client_id.is_empty())),
+            ("hasState", json!(!request.state.is_empty())),
+            ("hasChallenge", json!(!request.code_challenge.is_empty())),
+            (
+                "callbackAllowed",
+                json!(google_callback(&request.redirect_uri)),
+            ),
+            ("hasResource", json!(request.resource.is_some())),
+            ("pkceS256", json!(request.code_challenge_method == "S256")),
+            ("responseCode", json!(request.response_type == "code")),
+            ("windowActive", json!(checks.window_active)),
+            ("clientMatches", json!(checks.client_matches)),
+            ("callbackMatches", json!(checks.callback_matches)),
+            ("pkceShape", json!(checks.pkce_shape)),
+            (
+                "resourceMatches",
+                json!(request.resource.is_some() && checks.resource_matches),
+            ),
+            ("stateValid", json!(checks.state_valid)),
+        ],
+    );
+    let rejection = if request.response_type != "code" {
+        Some(Rejection::ResponseTypeInvalid)
+    } else if !google_callback(&request.redirect_uri) {
+        Some(Rejection::CallbackNotAllowed)
+    } else if !checks.window_active {
+        Some(Rejection::WindowInactive)
+    } else if !checks.client_matches {
+        Some(Rejection::ClientMismatch)
+    } else if !checks.callback_matches {
+        Some(Rejection::CallbackMismatch)
+    } else if !checks.pkce_shape {
+        Some(Rejection::PkceShape)
+    } else if !checks.resource_matches {
+        Some(Rejection::ResourceMismatch)
+    } else if !checks.state_valid {
+        Some(Rejection::StateInvalid)
+    } else {
+        None
+    };
+    if let Some(rejection) = rejection {
+        log_reject(context, phase, rejection);
+        return Response::json_error(400, "invalid_request");
+    }
+    let now = (context.clock)();
+    let confirmation = make_confirmation(&context.form_key, &request, now);
+    context.log.record(phase, &[("accepted", json!(true))]);
+    Response::html(
+        200,
+        approval_form(&context.info, &request, &confirmation, false),
+        FORM_POLICY,
+    )
+}
+
+fn handle_authorize_post(
+    context: &GatewayContext,
+    head: &RequestHead,
+    body: &[u8],
+    phase: &str,
+) -> Response {
+    let origins = head.headers.all("origin");
+    let origin_mode = match origins.first() {
+        None => "absent",
+        Some(value) if *value == "null" => "null",
+        Some(value) if *value == context.info.public_origin() => "same",
+        Some(_) => "other",
+    };
+    context
+        .log
+        .record(phase, &[("originMode", json!(origin_mode))]);
+    let origin_ok = origins.len() <= 1
+        && if context.info.is_zrok() {
+            origins.len() == 1 && origins[0] == context.info.public_origin()
+        } else {
+            origins.is_empty() || origins[0] == context.info.public_origin() || origins[0] == "null"
+        };
+    if !origin_ok {
+        log_reject(context, phase, Rejection::OriginInvalid);
+        return Response::json_error(400, "invalid_request");
+    }
+    let Ok(body_text) = std::str::from_utf8(body) else {
+        log_reject(context, phase, Rejection::InvalidRequest);
+        return Response::json_error(400, "invalid_request");
+    };
+    let params = match parse_form_params(body_text) {
+        Ok(params) => params,
+        Err(rejection) => {
+            log_reject(context, phase, rejection);
+            return Response::json_error(400, "invalid_request");
+        }
+    };
+    let request = auth_request_from(&params);
+    let now = (context.clock)();
+    let confirmation_present = param(&params, "confirmation").is_some();
+    let confirmation_valid = verify_confirmation(
+        &context.form_key,
+        &request,
+        param(&params, "confirmation"),
+        now,
+    );
+    let checks = match context.store.inspect_authorization(&request) {
+        Ok(checks) => checks,
+        Err(error) => {
+            log_failure(context, phase, Failure::State(error));
+            return Response::json_error(400, "invalid_request");
+        }
+    };
+    context.log.record(
+        phase,
+        &[
+            ("hasClient", json!(!request.client_id.is_empty())),
+            ("hasState", json!(!request.state.is_empty())),
+            ("hasChallenge", json!(!request.code_challenge.is_empty())),
+            (
+                "callbackAllowed",
+                json!(google_callback(&request.redirect_uri)),
+            ),
+            (
+                "hasPin",
+                json!(param(&params, "pin").is_some_and(|pin| !pin.is_empty())),
+            ),
+            ("confirmationPresent", json!(confirmation_present)),
+            ("confirmationValid", json!(confirmation_valid)),
+            ("responseCode", json!(request.response_type == "code")),
+            ("windowActive", json!(checks.window_active)),
+            ("clientMatches", json!(checks.client_matches)),
+            ("callbackMatches", json!(checks.callback_matches)),
+            ("pkceShape", json!(checks.pkce_shape)),
+            (
+                "resourceMatches",
+                json!(request.resource.is_some() && checks.resource_matches),
+            ),
+            ("stateValid", json!(checks.state_valid)),
+        ],
+    );
+    if !confirmation_valid
+        || request.response_type != "code"
+        || !google_callback(&request.redirect_uri)
+    {
+        let rejection = if !confirmation_valid {
+            Rejection::ConfirmationInvalid
+        } else if request.response_type != "code" {
+            Rejection::ResponseTypeInvalid
+        } else {
+            Rejection::CallbackNotAllowed
+        };
+        log_reject(context, phase, rejection);
+        return Response::json_error(400, "invalid_request");
+    }
+    let pin = param(&params, "pin").unwrap_or("");
+    match context.store.authorize(&request, pin) {
+        Ok(code) => {
+            context.log.record(phase, &[("accepted", json!(true))]);
+            let Ok(mut next) = Url::parse(&request.redirect_uri) else {
+                return Response::json_error(400, "invalid_request");
+            };
+            next.query_pairs_mut()
+                .append_pair("code", &code)
+                .append_pair("state", &request.state);
+            Response::html(200, approved_page(next.as_str()), APPROVED_POLICY)
+        }
+        Err(failure) => {
+            log_failure(context, phase, failure);
+            if context.pin_style == PinStyle::Grouped
+                && matches!(
+                    failure,
+                    Failure::Rejected(Rejection::PinInvalid | Rejection::PinLocked)
+                )
+            {
+                let confirmation = make_confirmation(&context.form_key, &request, now);
+                return Response::html(
+                    400,
+                    approval_form(&context.info, &request, &confirmation, true),
+                    FORM_POLICY,
+                );
+            }
+            Response::json_error(400, "invalid_request")
+        }
+    }
+}
+
+fn valid_basic_header(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() > 6
+        && bytes[..6].eq_ignore_ascii_case(b"Basic ")
+        && bytes[6..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[index + 1] as char).to_digit(16)?;
+            let lo = (bytes[index + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn token_log(
+    context: &GatewayContext,
+    phase: &str,
+    fields: &[(&str, Value)],
+    accepted: bool,
+    reason: Option<&str>,
+) {
+    let mut all: Vec<(&str, Value)> = fields.to_vec();
+    all.push(("accepted", json!(accepted)));
+    if let Some(reason) = reason {
+        all.push(("reason", json!(reason)));
+    }
+    context.log.record(phase, &all);
+}
+
+fn token_failure(
+    context: &GatewayContext,
+    phase: &str,
+    fields: &[(&str, Value)],
+    failure: Failure,
+) -> Response {
+    token_log(context, phase, fields, false, Some(failure.reason()));
+    match failure {
+        Failure::Rejected(Rejection::AuthInvalid) => Response::json_error(401, "invalid_client"),
+        Failure::Rejected(Rejection::GrantUnsupported) => {
+            Response::json_error(400, "unsupported_grant_type")
+        }
+        Failure::Rejected(_) => Response::json_error(400, "invalid_grant"),
+        Failure::State(_) => Response::json_error(400, "invalid_request"),
+    }
+}
+
+fn handle_token(
+    context: &GatewayContext,
+    head: &RequestHead,
+    body: &[u8],
+    phase: &str,
+) -> Response {
+    let Ok(body_text) = std::str::from_utf8(body) else {
+        log_reject(context, phase, Rejection::InvalidRequest);
+        return Response::json_error(400, "invalid_request");
+    };
+    let params = match parse_form_params(body_text) {
+        Ok(params) => params,
+        Err(rejection) => {
+            log_reject(context, phase, rejection);
+            return Response::json_error(400, "invalid_request");
+        }
+    };
+    let grant_code = param(&params, "grant_type") == Some("authorization_code");
+    let grant_refresh = param(&params, "grant_type") == Some("refresh_token");
+    let fields: Vec<(&str, Value)> = vec![
+        ("codeGrant", json!(grant_code)),
+        ("refreshGrant", json!(grant_refresh)),
+        (
+            "hasVerifier",
+            json!(param(&params, "code_verifier").is_some()),
+        ),
+        ("hasClient", json!(param(&params, "client_id").is_some())),
+        ("basic", json!(head.headers.get("authorization").is_some())),
+    ];
+    let mut mode = if param(&params, "client_secret").is_some() {
+        "client_secret_post"
+    } else {
+        "none"
+    };
+    let mut client = param(&params, "client_id").unwrap_or("").to_owned();
+    let mut secret = param(&params, "client_secret").unwrap_or("").to_owned();
+    if let Some(authorization) = head.headers.get("authorization") {
+        if param(&params, "client_secret").is_some()
+            || param(&params, "client_id").is_some()
+            || !valid_basic_header(authorization)
+        {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        }
+        let Some(decoded) = base64_standard_decode(authorization[6..].trim()) else {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        };
+        let Ok(text) = String::from_utf8(decoded) else {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        };
+        let Some((raw_client, raw_secret)) = text.split_once(':') else {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        };
+        if raw_client.is_empty() {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        }
+        let (Some(decoded_client), Some(decoded_secret)) =
+            (percent_decode(raw_client), percent_decode(raw_secret))
+        else {
+            token_log(
+                context,
+                phase,
+                &fields,
+                false,
+                Some(Rejection::AuthInvalid.reason()),
+            );
+            return Response::json_error(401, "invalid_client");
+        };
+        client = decoded_client;
+        secret = decoded_secret;
+        mode = "client_secret_basic";
+    }
+    if !context.info.supports_method(mode) || (context.info.is_zrok() && secret.is_empty()) {
+        token_log(
+            context,
+            phase,
+            &fields,
+            false,
+            Some(Rejection::AuthInvalid.reason()),
+        );
+        return Response::json_error(401, "invalid_client");
+    }
+    if grant_code {
+        let request = ExchangeRequest {
+            client_id: client,
+            client_secret: secret,
+            auth_method: mode.to_owned(),
+            code: param(&params, "code").unwrap_or("").to_owned(),
+            verifier: param(&params, "code_verifier").unwrap_or("").to_owned(),
+            redirect_uri: param(&params, "redirect_uri").unwrap_or("").to_owned(),
+            resource: param(&params, "resource").map(str::to_owned),
+        };
+        return match context.store.exchange(&request) {
+            Ok(tokens) => {
+                token_log(context, phase, &fields, true, None);
+                Response::json(200, &serde_json::to_value(&tokens).unwrap_or(Value::Null))
+            }
+            Err(failure) => token_failure(context, phase, &fields, failure),
+        };
+    }
+    if grant_refresh {
+        let request = RefreshRequest {
+            client_id: client,
+            client_secret: secret,
+            auth_method: mode.to_owned(),
+            token: param(&params, "refresh_token").unwrap_or("").to_owned(),
+            resource: param(&params, "resource").map(str::to_owned),
+        };
+        return match context.store.refresh(&request) {
+            Ok(tokens) => {
+                token_log(context, phase, &fields, true, None);
+                Response::json(200, &serde_json::to_value(&tokens).unwrap_or(Value::Null))
+            }
+            Err(failure) => token_failure(context, phase, &fields, failure),
+        };
+    }
+    token_log(
+        context,
+        phase,
+        &fields,
+        false,
+        Some(Rejection::GrantUnsupported.reason()),
+    );
+    Response::json_error(400, "unsupported_grant_type")
+}
+
+fn parse_bearer(value: &str) -> Option<&str> {
+    let bytes = value.as_bytes();
+    if bytes.len() <= 7 || !bytes[..7].eq_ignore_ascii_case(b"Bearer ") {
+        return None;
+    }
+    let token = &value[7..];
+    if (43..=256).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>) -> Response {
+    let authorization = head.headers.get("authorization");
+    let token = authorization.and_then(parse_bearer);
+    let (status, principal) = match token {
+        Some(token) => match context.store.authenticate(token) {
+            Ok((status, principal)) => (status, principal),
+            Err(_) => (VerifyStatus::Invalid, None),
+        },
+        None => (VerifyStatus::Invalid, None),
+    };
+    if status != VerifyStatus::Valid {
+        if authorization.is_some() {
+            let reason = match status {
+                VerifyStatus::AccessExpired => "accessExpired",
+                VerifyStatus::RefreshExpired => "refreshExpired",
+                _ => "invalidToken",
+            };
+            context.log.record(
+                "POST /mcp",
+                &[("accepted", json!(false)), ("reason", json!(reason))],
+            );
+        }
+        let challenge = format!(
+            "Bearer resource_metadata=\"{}\", error=\"invalid_token\"",
+            context.info.resource_metadata_url()
+        );
+        return Response::json_error(401, "invalid_token")
+            .with_header("WWW-Authenticate", challenge);
+    }
+    let Some(principal) = principal else {
+        return Response::json_error(401, "invalid_token");
+    };
+    if head.method != "POST" {
+        return Response::empty(405).with_header("Allow", "POST");
+    }
+    let content_type = head.headers.get("content-type").unwrap_or("");
+    if !media_type(content_type).eq_ignore_ascii_case("application/json") {
+        return Response::json_error(415, "unsupported_media_type");
+    }
+    if serde_json::from_slice::<Value>(&body).is_err() {
+        return Response::json_error(400, "invalid_body");
+    }
+    let headers: Vec<(String, String)> = head
+        .headers
+        .entries()
+        .iter()
+        .filter(|(name, _)| name != "authorization" && name != "cookie")
+        .cloned()
+        .collect();
+    let request = ProxyRequest {
+        method: head.method.clone(),
+        path: "/mcp".to_owned(),
+        headers,
+        body,
+        principal,
+    };
+    let response = context.proxy.forward(request).await;
+    let mut out = Response {
+        status: response.status,
+        headers: Vec::new(),
+        body: response.body,
+    };
+    if let Some(content_type) = response.content_type {
+        out.headers.push(("Content-Type".to_owned(), content_type));
+    }
+    for (name, value) in response.headers {
+        if !out
+            .headers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(&name))
+        {
+            out.headers.push((name, value));
+        }
+    }
+    out
+}
+
+fn confirmation_mac(key: &[u8; 32], request: &AuthRequest, expires: &str) -> String {
+    let payload = serde_json::to_string(&[
+        expires,
+        request.response_type.as_str(),
+        request.client_id.as_str(),
+        request.redirect_uri.as_str(),
+        request.code_challenge.as_str(),
+        request.code_challenge_method.as_str(),
+        request.state.as_str(),
+        request.resource.as_deref().unwrap_or(""),
+    ])
+    .unwrap_or_default();
+    base64url_encode(&hmac_sha256(key, payload.as_bytes()))
+}
+
+fn make_confirmation(key: &[u8; 32], request: &AuthRequest, now: u64) -> String {
+    let expires = (now + CONFIRMATION_TTL_MS).to_string();
+    format!("{expires}.{}", confirmation_mac(key, request, &expires))
+}
+
+fn verify_confirmation(
+    key: &[u8; 32],
+    request: &AuthRequest,
+    value: Option<&str>,
+    now: u64,
+) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let Some((expires, mac)) = value.split_once('.') else {
+        return false;
+    };
+    if expires.len() != 13 || !expires.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(expires_at) = expires.parse::<u64>() else {
+        return false;
+    };
+    if now >= expires_at {
+        return false;
+    }
+    let expected = confirmation_mac(key, request, expires);
+    ct_eq(mac.as_bytes(), expected.as_bytes())
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn approval_form(
+    info: &RouteInfo,
+    request: &AuthRequest,
+    confirmation: &str,
+    retry: bool,
+) -> String {
+    let mut hidden = String::new();
+    let fields = [
+        ("response_type", Some(request.response_type.as_str())),
+        ("client_id", Some(request.client_id.as_str())),
+        ("redirect_uri", Some(request.redirect_uri.as_str())),
+        ("code_challenge", Some(request.code_challenge.as_str())),
+        (
+            "code_challenge_method",
+            Some(request.code_challenge_method.as_str()),
+        ),
+        ("state", Some(request.state.as_str())),
+        ("resource", request.resource.as_deref()),
+    ];
+    for (name, value) in fields {
+        if let Some(value) = value {
+            hidden.push_str(&format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                escape_html(value)
+            ));
+        }
+    }
+    let hint = if retry {
+        "<p role=\"alert\">ComGu could not approve this request. Paste the Pairing code, not the Client Secret. If the code expired, start again in Setup.</p>"
+    } else {
+        ""
+    };
+    format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ComGu pairing</title><h1>Connect Gemini to your approved ComGu workspace</h1><p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>{hint}<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method=\"post\" action=\"{}\">{hidden}<input type=\"hidden\" name=\"confirmation\" value=\"{}\"><label>Pairing code <input type=\"password\" name=\"pin\" autocomplete=\"off\" required></label><button>Approve once</button></form></html>",
+        escape_html(&info.form_action()),
+        escape_html(confirmation)
+    )
+}
+
+fn approved_page(next_href: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ComGu approved</title><h1>ComGu approval accepted</h1><p>Return to Gemini to complete the connection. Do not submit the pairing code again.</p><p><a id=\"continue\" href=\"{}\" rel=\"noreferrer\">Continue to Gemini</a></p></html>",
+        escape_html(next_href)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_parser_is_strict() {
+        let token = "A".repeat(43);
+        assert_eq!(
+            parse_bearer(&format!("Bearer {token}")),
+            Some(token.as_str())
+        );
+        assert_eq!(
+            parse_bearer(&format!("bearer {token}")),
+            Some(token.as_str())
+        );
+        assert_eq!(parse_bearer(&format!("Bearer {}", "A".repeat(42))), None);
+        assert_eq!(parse_bearer(&format!("Bearer {token} extra")), None);
+        assert_eq!(parse_bearer("Basic abc"), None);
+    }
+
+    #[test]
+    fn basic_header_and_percent_decode() {
+        assert!(valid_basic_header("Basic dXNlcjpwYXNz"));
+        assert!(!valid_basic_header("Basic"));
+        assert!(!valid_basic_header("Basic abc def"));
+        assert_eq!(percent_decode("a%20b%2Fc"), Some("a b/c".to_owned()));
+        assert_eq!(percent_decode("bad%2"), None);
+    }
+
+    #[test]
+    fn confirmation_binds_fields_and_expiry() {
+        let key = [7_u8; 32];
+        let request = AuthRequest {
+            response_type: "code".to_owned(),
+            client_id: "client".to_owned(),
+            redirect_uri: "https://oauth-redirect.googleusercontent.com/r/test".to_owned(),
+            code_challenge: "A".repeat(43),
+            code_challenge_method: "S256".to_owned(),
+            state: "state".to_owned(),
+            resource: Some("https://bridge.example.test/mcp".to_owned()),
+        };
+        let now = 1_700_000_000_000;
+        let confirmation = make_confirmation(&key, &request, now);
+        assert!(verify_confirmation(
+            &key,
+            &request,
+            Some(&confirmation),
+            now
+        ));
+        assert!(!verify_confirmation(
+            &key,
+            &request,
+            Some(&confirmation),
+            now + 120_001
+        ));
+        let mut changed = request.clone();
+        changed.state = "other".to_owned();
+        assert!(!verify_confirmation(
+            &key,
+            &changed,
+            Some(&confirmation),
+            now
+        ));
+        assert!(!verify_confirmation(&key, &request, None, now));
+    }
+
+    #[test]
+    fn html_escaping_covers_attributes() {
+        assert_eq!(
+            escape_html("<a href=\"x\" data='y'>&"),
+            "&lt;a href=&quot;x&quot; data=&#39;y&#39;&gt;&amp;"
+        );
+    }
+}

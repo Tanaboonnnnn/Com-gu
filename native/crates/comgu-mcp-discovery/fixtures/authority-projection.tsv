@@ -1,0 +1,13 @@
+coreDiscovery	list	read,view_image,find
+desktopDiscovery	list	observe
+cachedCoreDiscovery	list	read,view_image,find
+cachedDesktopDiscovery	list	observe
+freshCoreDiscovery	list	
+freshDesktopDiscovery	list	
+coreRead	prerequisite	NeedsDispatchAuthorization
+desktopObserve	prerequisite	NeedsDispatchAuthorization
+desktopRead	prerequisite	NotRegistered
+coreObserve	prerequisite	NotRegistered
+cachedCoreRead	prerequisite	DisabledByLiveCapability
+desktopUnaffectedByCoreRevocation	prerequisite	NeedsDispatchAuthorization
+cachedDesktopObserve	prerequisite	DisabledByLiveCapability

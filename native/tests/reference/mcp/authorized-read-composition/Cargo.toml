@@ -1,0 +1,19 @@
+[package]
+name = "comgu-authorized-read-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-core-mcp-admission = { path = "../../../../crates/comgu-mcp-admission" }
+comgu-core-mcp-envelope = { path = "../../../../crates/comgu-mcp-envelope" }
+comgu-mcp-discovery-cache = { path = "../../../../crates/comgu-mcp-discovery" }
+comgu-approved-read-text = { path = "../../approved-read-text" }
+comgu-approved-read = { path = "../../../../crates/comgu-approved-read" }
+httparse = "=1.10.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"

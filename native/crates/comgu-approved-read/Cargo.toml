@@ -1,0 +1,12 @@
+[package]
+name = "comgu-approved-read"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

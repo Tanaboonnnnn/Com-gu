@@ -1,0 +1,13 @@
+[package]
+name = "comgu-activity"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+comgu-jobs = { path = "../comgu-jobs" }
+comgu-local-control = { path = "../comgu-local-control" }
+
+[lints.rust]
+unsafe_code = "forbid"

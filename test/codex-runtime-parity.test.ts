@@ -397,6 +397,59 @@ describe('Codex unified exec runtime parity', () => {
     expect(output.rawOutput.toString('utf8')).toContain(marker);
   });
 
+  it.each([false, true])('drains a launch still resolving during shutdown (reuse id: %s)', async reuse => {
+    const instance = manager();
+    managers.push(instance);
+    const allocate = () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0);
+      try { return instance.allocateProcessId(); }
+      finally { random.mockRestore(); }
+    };
+    // Real Windows tree cleanup can spend 12 s enumerating descendants.
+    // Neither child may exit merely because the other child's drain is slow.
+    // A file handshake controls normal exit; the unref'ed timer only prevents
+    // a stray process if the test worker itself is forcibly stopped.
+    const root = await mkdtemp(path.join(tmpdir(), 'comgu-id-reuse-'));
+    tempRoots.push(root);
+    const marker = path.join(root, 'release');
+    const script = [
+      "const fs = require('node:fs')",
+      "const poll = setInterval(() => { if (fs.existsSync(process.argv[1])) { clearInterval(poll); console.log('released-' + process.argv[2]); } }, 40)",
+      'setTimeout(() => process.exit(2), 90000).unref()'
+    ].join(';');
+    const launch = (processId: number, hookCommand: string) => instance.execCommand({
+      command: [process.execPath, '-e', script, marker, hookCommand],
+      shellType: 'bash', hookCommand, processId, yieldTimeMs: 250,
+      maxOutputTokens: undefined, truncationPolicy, cwd: process.cwd(), displayCwd: '/workspace',
+      env: applyUnifiedExecEnv(process.env), tty: false
+    });
+    const processId = allocate();
+    const pending = launch(processId, 'pending');
+    // No microtask between launch and shutdown: spawn has not handed off ownership.
+    const shutdown = instance.terminateAllProcesses();
+    const replacement = reuse ? launch(allocate(), 'replacement') : null;
+    try {
+      const [old, fresh, drained] = await Promise.allSettled([pending, replacement, shutdown]);
+      expect(drained.status).toBe('fulfilled');
+      expect(old).toMatchObject({ status: 'fulfilled', value: { processId: null } });
+      if (replacement) {
+        expect(fresh).toMatchObject({ status: 'fulfilled', value: { processId } });
+        const live = instance.listProcesses();
+        expect(live).toMatchObject([{ processId, command: 'replacement' }]);
+        await writeFile(marker, 'release');
+        const response = await instance.writeStdin({
+          processId, input: '', yieldTimeMs: 5_000, maxOutputTokens: undefined, truncationPolicy
+        });
+        expect(response.rawOutput.toString()).toContain('released-replacement');
+        expect(await waitForProcessExit(live[0]!.pid)).toBe(true);
+      } else {
+        expect(instance.listProcesses()).toEqual([]);
+      }
+    } finally {
+      await writeFile(marker, 'release');
+    }
+  });
+
   it('lets the initial exec response observe concurrent termination, matching Codex', async () => {
     const instance = manager();
     managers.push(instance);

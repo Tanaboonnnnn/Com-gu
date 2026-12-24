@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_GOAL_SYSTEM_PROMPT } from '../src/shared/goal.js';
 import { t } from '../src/shared/i18n/index.js';
+import type { LogEntry } from '../src/shared/types.js';
 
 let dom: JSDOM | null = null;
 afterEach(() => {
@@ -86,34 +87,7 @@ it('does not overwrite a focused dirty settings field on an unsolicited state pu
   expect(w.document.activeElement).toBe(field);
   expect(field.value).toBe('tunnel_USER_IS_STILL_TYPING');
 
-  const multiAgent = w.document.getElementById('homeMaEnabled') as HTMLInputElement;
-  multiAgent.focus();
-  multiAgent.checked = true;
-  stateListener(structuredClone(state));
-  expect(w.document.activeElement).toBe(multiAgent);
-  expect(multiAgent.checked).toBe(true);
-
-  // The settings sheet used to bypass the dirty-field guard used by Home. An unrelated
-  // status push therefore erased this value while the user was still typing it.
-  const compactionThreshold = w.document.getElementById('autoCompactTokens') as HTMLInputElement;
-  compactionThreshold.focus();
-  compactionThreshold.value = '355000';
-  stateListener(structuredClone(state));
-  expect(w.document.activeElement).toBe(compactionThreshold);
-  expect(compactionThreshold.value).toBe('355000');
-
-  compactionThreshold.blur();
-  const updatedThreshold = structuredClone(state) as any;
-  updatedThreshold.config.compaction.autoTokens = 320000;
-  stateListener(updatedThreshold);
-  expect(compactionThreshold.value).toBe('320000');
-
-  const goalPrompt = w.document.getElementById('goalPrompt') as HTMLTextAreaElement;
-  goalPrompt.focus();
-  goalPrompt.value = 'USER IS STILL EDITING THIS PROMPT';
-  stateListener(structuredClone(state));
-  expect(w.document.activeElement).toBe(goalPrompt);
-  expect(goalPrompt.value).toBe('USER IS STILL EDITING THIS PROMPT');
+  expect(w.document.querySelector('#homeMaEnabled, #autoCompactTokens, #goalPrompt')).toBeNull();
 
   // Locale is a normal persisted UI setting. A focused select is user intent just like a
   // focused text field: an unrelated state push must not snap it back underneath the user.
@@ -136,7 +110,7 @@ it('does not overwrite a focused dirty settings field on an unsolicited state pu
   expect(w.document.getElementById('liveState')!.textContent).toBe(t('th', 'status.connected'));
   expect(w.document.querySelector('[data-panel="home"] h2')!.textContent).toContain(t('th', 'home.permissions'));
   expect(w.document.querySelector('[data-step="folder"] h3')!.textContent).toBe(t('th', 'setup.pickFolder'));
-  expect(w.document.querySelector('[data-panel="chat"] h2')!.textContent).toContain(t('th', 'chat.sessions'));
+  expect(w.document.querySelector('[data-panel="chat"]')).toBeNull();
   expect(w.document.querySelector('[data-panel="activity"] h2')!.textContent).toContain(t('th', 'activity.title'));
   const readGroup = w.document.querySelector('[data-group="read"]')!;
   const runGroup = w.document.querySelector('[data-group="run"]')!;
@@ -147,10 +121,6 @@ it('does not overwrite a focused dirty settings field on an unsolicited state pu
   expect(readGroup.querySelector('.group-count')!.textContent).toBe(t('th', 'permissions.enabledCount', { count: 4 }));
   expect(w.document.getElementById('connectLabel')!.textContent).toBe(t('th', 'common.disconnect'));
   expect(w.document.getElementById('wizFolders')!.textContent).toContain('/repo');
-  expect(w.document.getElementById('goalHint')!.textContent).toContain(t('th', 'goal.keyRequired'));
-  expect(w.document.getElementById('sessionsEmpty')!.textContent).toContain(t('th', 'chat.nothingRecorded'));
-  expect(w.document.querySelector('#chatBody [data-view="settings"] .setting b')!.textContent).toBe(t('th', 'chat.keepRecordings'));
-  expect(w.document.getElementById('swarmReset')!.textContent).toBe(t('th', 'chat.clearSwarm'));
 
   const englishState = structuredClone(state) as any;
   englishState.config.ui.locale = 'en';
@@ -185,19 +155,14 @@ it('does not overwrite a focused dirty settings field on an unsolicited state pu
     { id: 'desktop', state: 'healthy', detail: 'Desktop runtime is running.' },
     { id: 'mcp-core', state: 'healthy', detail: 'Core live.' },
     { id: 'tunnel', state: 'degraded', detail: 'Offline.' },
-    { id: 'browser-bridge', state: 'healthy', detail: 'Bridge listening.' },
-    { id: 'extension', state: 'recovering', detail: 'Reconnecting.' },
-    { id: 'prime', state: 'disconnected', detail: 'No active Prime.' },
-    { id: 'workers', state: 'failed', detail: 'Worker failed.' }
   ];
   stateListener(withCanonicalHealth);
   const healthFacts = w.document.getElementById('facts')!.textContent!;
   expect(healthFacts).toContain('Desktop');
   expect(healthFacts).toContain('healthy');
-  expect(healthFacts).toContain('Extension');
-  expect(healthFacts).toContain('recovering');
-  expect(healthFacts).toContain('Workers');
-  expect(healthFacts).toContain('failed');
+  expect(healthFacts).toContain('degraded');
+  expect(healthFacts).not.toContain('Extension');
+  expect(healthFacts).not.toContain('Workers');
 });
 
 it('serializes settings intent so rapid toggles and later UI changes cannot undo each other', async () => {
@@ -331,28 +296,18 @@ it('serializes settings intent so rapid toggles and later UI changes cannot undo
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-/**
- * The goal loop's settings panel.
- *
- * Three things are worth pinning here and the rest is layout: the key never travels with the
- * settings, the catalogue is only fetched when somebody asks for it, and an install with no
- * key says so in the words the extension says it in.
- */
-
-interface GoalMount {
+interface DesktopMount {
   window: JSDOM['window'];
   calls: any[];
   keys: Array<{ method: string; value: string }>;
-  modelPages: any[];
   push(state: any): void;
   state: any;
 }
 
-async function mountChat(
+async function mountDesktop(
   overrides: Record<string, unknown> = {},
-  models: any[] = [],
   apiOverrides: Record<string, (...args: any[]) => any> = {}
-): Promise<GoalMount> {
+): Promise<DesktopMount> {
   const html = await fs.readFile(path.join(process.cwd(), 'src', 'renderer', 'index.html'), 'utf8');
   dom = new JSDOM(html, { url: 'https://local.test/', pretendToBeVisual: true });
   const w = dom.window;
@@ -405,21 +360,16 @@ async function mountChat(
   let listener: (next: any) => void = () => undefined;
   const calls: any[] = [];
   const keys: Array<{ method: string; value: string }> = [];
-  const modelPages: any[] = [];
   const ok = (data: any) => Promise.resolve({ ok: true as const, data });
   const api: any = new Proxy(
     {
       getState: () => ok(state),
       getLog: () => ok([]),
-      getSwarm: () => ok({ running: false, runId: null, agents: [], maxWorkers: 2, pendingReports: 0 }),
       onStateChanged: (fn: any) => {
         listener = fn;
         return () => undefined;
       },
       onLogEntry: () => () => undefined,
-      onSwarmChanged: () => () => undefined,
-      onSessionChanged: () => () => undefined,
-      listSessions: () => ok({ sessions: [], activeId: null, pressure: [] }),
       // Answers with the config it just stored, the way the real handler does. The panel
       // paints from the app's answer rather than from what it just clicked, so a fake that
       // replied with the old config would be testing a revert.
@@ -428,18 +378,9 @@ async function mountChat(
         state.config = { ...state.config, ...structuredClone(patch) };
         return ok(state);
       },
-      setGoalKey: (value: string) => {
-        keys.push({ method: 'setGoalKey', value });
-        return ok({ ...state, hasGoalKey: value !== '' });
-      },
       setApiKey: (value: string) => {
         keys.push({ method: 'setApiKey', value });
         return ok(state);
-      },
-      listGoalModels: (offset: number) => {
-        const page = { models: models.slice(offset, offset + 20), total: models.length, offset };
-        modelPages.push(page);
-        return ok(page);
       },
       ...apiOverrides
     },
@@ -453,180 +394,61 @@ async function mountChat(
   Object.defineProperty(w, 'api', { value: api, configurable: true });
   await import('../src/renderer/main.js');
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { window: w, calls, keys, modelPages, state, push: (next) => listener(next) };
+  return { window: w, calls, keys, state, push: (next) => listener(next) };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const sessionFixture = (id: string, title: string, lastHandoffId: string | null = null) => ({
-  id, title, lastHandoffId, conversationId: id, chatIds: [id], agents: [],
-  updatedAt: 10, startedAt: 1, endedAt: 10, userMessages: 1, toolCalls: 0,
-  errors: 0, events: 1, estimatedTokens: 100, lastTurnOutcome: null
-});
-
-const testReply = <T>(data: T) => Promise.resolve({ ok: true as const, data });
-
-it('clears the previous timeline while a different session loads and if it fails', async () => {
-  const a = sessionFixture('session-a', 'First chat');
-  const b = sessionFixture('session-b', 'Second chat');
-  let failSecond!: (reply: { ok: false; error: string }) => void;
-  const pendingSecond = new Promise<{ ok: false; error: string }>((resolve) => { failSecond = resolve; });
-  const mounted = await mountChat({}, [], {
-    listSessions: () => testReply({ sessions: [a, b], activeId: null, pressure: [], total: 2, nextCursor: null }),
-    getSession: (id: string) => id === b.id ? pendingSecond : testReply({
-      summary: a, total: 1, nextFrom: 2,
-      events: [{
-        kind: 'user_message', time: 1, seq: 1, source: 'extension',
-        message: { text: 'First chat transcript', truncated: false, chars: 21 }
-      }]
-    })
+it('does not request history, pairing or workers when restoring old settings', async () => {
+  const removed = vi.fn(() => Promise.resolve({ ok: true, data: null }));
+  const mounted = await mountDesktop({}, {
+    getExtensionPairing: removed,
+    getSwarm: removed,
+    listSessions: removed,
+    getBrowserFamilies: removed,
+    getPendingChatWorkspaces: removed
   });
+  const legacy = structuredClone(mounted.state);
+  legacy.config.sessions.record = true;
+  legacy.config.multiAgent.enabled = true;
+  legacy.config.goal.enabled = true;
+  mounted.push(legacy);
   const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
+  for (const tab of doc.querySelectorAll<HTMLButtonElement>('[data-tab]')) tab.click();
   await settle();
-  expect(doc.getElementById('timeline')!.textContent).toContain('First chat transcript');
-  (doc.querySelector('[data-id="session-b"]') as HTMLElement).click();
-  expect(doc.getElementById('chatTitle')!.textContent).toBe('Second chat');
-  expect(doc.getElementById('timeline')!.textContent).not.toContain('First chat transcript');
-  failSecond({ ok: false, error: 'Session not found' });
-  await settle();
-  expect(doc.getElementById('timeline')!.textContent).not.toContain('First chat transcript');
+  expect(removed).not.toHaveBeenCalled();
+  expect(doc.querySelector('[data-tab="chat"], [data-step="browser"], #chatWorkspaceFallback, #bridgeDownload, #goalKey, #homeMaEnabled')).toBeNull();
+  expect(doc.getElementById('geminiCandidateSetup')).not.toBeNull();
+  expect(doc.getElementById('commandSandboxPrepare')).not.toBeNull();
 });
 
-it('retries a failed handoff read when the same session is refreshed', async () => {
-  const a = sessionFixture('session-a', 'First chat', 'handoff-a');
-  let handoffReady = false;
-  const mounted = await mountChat({}, [], {
-    listSessions: () => testReply({ sessions: [a], activeId: null, pressure: [], total: 1, nextCursor: null }),
-    getSession: () => testReply({ summary: a, total: 0, nextFrom: 0, events: [] }),
-    getHandoff: () => handoffReady
-      ? testReply({ text: 'Recovered handoff', sourceEvents: 1, sourceTokens: 10, createdAt: 1, notes: [] })
-      : Promise.resolve({ ok: false, error: 'Temporary handoff error' })
-  });
+it('keeps the ordinary shell warning visible regardless of sandbox readiness or locale', async () => {
+  const mounted = await mountDesktop();
   const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
-  await settle();
-  expect(doc.getElementById('handoffBox')!.textContent).not.toContain('Recovered handoff');
-  handoffReady = true;
-  doc.getElementById('chatRefresh')!.click();
-  await settle();
-  expect(doc.getElementById('handoffBox')!.textContent).toContain('Recovered handoff');
-});
-
-it('discards stale older pages when refreshed after retention removes a session', async () => {
-  const a = sessionFixture('session-a', 'Retained chat');
-  const b = sessionFixture('session-b', 'Expired chat');
-  let expired = false;
-  const mounted = await mountChat({}, [], {
-    listSessions: (options: { cursor?: { id: string } }) => testReply({
-      sessions: options.cursor ? [b] : [a], activeId: null, pressure: [],
-      total: expired ? 1 : 2,
-      nextCursor: options.cursor || expired ? null : { updatedAt: a.updatedAt, id: a.id }
-    }),
-    getSession: (id: string) => testReply({ summary: id === b.id ? b : a, total: 0, nextFrom: 0, events: [] })
-  });
-  const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
-  await settle();
-  doc.getElementById('sessionList')!.closest('.scroll')!.dispatchEvent(new mounted.window.Event('scroll'));
-  await settle();
-  const oldRow = doc.querySelector<HTMLElement>('[data-id="session-b"]')!;
-  expect(oldRow).not.toBeNull();
-  oldRow.click();
-  expired = true;
-  doc.getElementById('chatRefresh')!.click();
-  await settle();
-  expect(doc.querySelector('[data-id="session-b"]')).toBeNull();
-  expect(doc.getElementById('chatTitle')!.textContent).toBe('Retained chat');
-});
-
-it('does not expose or poll the retired chat-bound workspace picker', async () => {
-  let fallbackCalls = 0;
-  const mounted = await mountChat({}, [], {
-    getPendingChatWorkspaces: () => {
-      fallbackCalls += 1;
-      return Promise.resolve({ ok: true, data: { roots: ['repo'], pending: [{ conversationId: 'obsolete' }], manual: { pending: true, scope: null } } });
+  for (const locale of ['en', 'th'] as const) {
+    const next = structuredClone(mounted.state);
+    next.config.ui.locale = locale;
+    for (const status of [
+      undefined,
+      { available: true, backend: 'MXC', hostPreparation: { required: false } },
+      { available: false, reason: 'unsupported_platform', hostPreparation: { required: false } }
+    ]) {
+      next.commandSandbox = status;
+      mounted.push(next);
+      const scope = doc.querySelector('.command-sandbox #commandSandboxScope')?.textContent;
+      expect(scope).toMatch(locale === 'en' ? /local user.*outside approved folders/i : /สิทธิ์บัญชี.*นอกโฟลเดอร์ที่อนุญาต/);
+      expect(scope).toContain('ChatGPT');
+      expect(scope).toContain('WorkspaceScope');
+      expect(doc.querySelector('[data-group="run"] .tool em')?.textContent).toBe(scope);
+      expect(doc.getElementById('commandSandboxState')?.textContent).toContain('Run');
+      expect((doc.getElementById('commandSandboxPrepare') as HTMLButtonElement).hidden).toBe(true);
     }
-  });
-  const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
-  await settle(); await settle();
-
-  expect(fallbackCalls).toBe(0);
-  expect(doc.getElementById('chatWorkspaceFallback')).toBeNull();
-  expect(doc.getElementById('pendingWorkspacePrimary')).toBeNull();
-  expect(doc.getElementById('pendingWorkspaceSave')).toBeNull();
-});
-it('shows the active Run id and name-only effective scopes for prime and workers', async () => {
-  const activeSwarm = {
-    enabled: true,
-    running: true,
-    runId: '12345678-90ab-cdef-1234-567890abcdef',
-    workspaceScope: { primaryRoot: 'repo', sharedRoots: ['shared'] },
-    selectedWorkspaceScope: { primaryRoot: 'repo', sharedRoots: ['shared'] },
-    retainedHistory: false,
-    agents: [
-      {
-        id: 'prime', role: 'prime', label: 'Prime', task: 'Coordinates the workers', state: 'active',
-        createdAt: 1, activatedAt: 1, finishedAt: null, result: null, pending: 0, awaitingAck: 0,
-        delivered: 0, conversationId: 'prime-chat', detachedAt: null, lastSeenAt: 1, revivable: false,
-        sleptAt: null, contextTokens: 0,
-        workspaceScope: { primaryRoot: 'repo', sharedRoots: ['shared'] }
-      },
-      {
-        id: 'worker-1', role: 'worker', label: 'Worker one', task: 'Scoped work', state: 'active',
-        createdAt: 1, activatedAt: 1, finishedAt: null, result: null, pending: 0, awaitingAck: 0,
-        delivered: 0, conversationId: 'worker-chat', detachedAt: null, lastSeenAt: 1, revivable: false,
-        sleptAt: null, contextTokens: 0,
-        workspaceScope: { primaryRoot: 'shared', sharedRoots: [] }
-      }
-    ]
-  };
-  const mounted = await mountChat({}, [], {
-    getSwarm: () => Promise.resolve({ ok: true, data: activeSwarm })
-  });
-  const doc = mounted.window.document;
-
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
-  await settle();
-  await settle();
-
-  expect(doc.getElementById('runWorkspace')!.textContent).toContain('12345678');
-  expect(doc.getElementById('runWorkspace')!.textContent).toContain('/repo');
-  expect(doc.getElementById('runWorkspace')!.textContent).toContain('/shared');
-  const rows = [...doc.querySelectorAll<HTMLElement>('#swarmList .agent')];
-  expect(rows.find((row) => row.textContent?.includes('Prime'))?.textContent).toContain('/repo');
-  expect(rows.find((row) => row.textContent?.includes('Worker one'))?.textContent).toContain('/shared');
-  expect(`${doc.getElementById('runWorkspace')!.textContent}${doc.getElementById('swarmList')!.textContent}`).not.toContain('C:\\repo');
-});
-
-it('shows an active scope-less Run as diagnostics without exposing a scope picker', async () => {
-  const mounted = await mountChat({}, [], {
-    getSwarm: () => Promise.resolve({
-      ok: true,
-      data: {
-        enabled: true,
-        running: true,
-        runId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-        workspaceScope: null,
-        selectedWorkspaceScope: null,
-        retainedHistory: false,
-        agents: []
-      }
-    })
-  });
-  const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
-  await settle();
-  await settle();
-
-  expect(doc.getElementById('runWorkspacePicker')).toBeNull();
-  expect(doc.getElementById('runWorkspaceSummary')!.textContent).toMatch(/No workspace scope/i);
+  }
 });
 
 it('keeps Run scope selection out of the UI and exposes explicit sandbox preparation', async () => {
   let prepares = 0;
-  const mounted = await mountChat(
+  const mounted = await mountDesktop(
     {
       commandSandbox: {
         available: false,
@@ -636,20 +458,7 @@ it('keeps Run scope selection out of the UI and exposes explicit sandbox prepara
         hostPreparation: { required: true, steps: ['prepare-system-drive'] }
       }
     },
-    [],
     {
-      getSwarm: () => Promise.resolve({
-        ok: true,
-        data: {
-          enabled: true,
-          running: false,
-          runId: null,
-          workspaceScope: null,
-          selectedWorkspaceScope: { primaryRoot: 'repo', sharedRoots: [] },
-          retainedHistory: false,
-          agents: []
-        }
-      }),
       prepareCommandSandbox: () => {
         prepares += 1;
         return Promise.resolve({ ok: true, data: mounted.state });
@@ -657,7 +466,7 @@ it('keeps Run scope selection out of the UI and exposes explicit sandbox prepara
     }
   );
   const doc = mounted.window.document;
-  (doc.querySelector('[data-tab="chat"]') as HTMLButtonElement).click();
+  (doc.querySelector('[data-tab="setup"]') as HTMLButtonElement).click();
   await settle();
   await settle();
 
@@ -667,6 +476,7 @@ it('keeps Run scope selection out of the UI and exposes explicit sandbox prepara
   expect(doc.getElementById('commandSandboxState')!.textContent).not.toContain('windows_host_preparation_required');
   const prepare = doc.getElementById('commandSandboxPrepare') as HTMLButtonElement;
   expect(prepare.hidden).toBe(false);
+  expect(prepare.getAttribute('aria-describedby')).toContain('commandSandboxScope');
 
   prepare.click();
   await settle();
@@ -674,7 +484,7 @@ it('keeps Run scope selection out of the UI and exposes explicit sandbox prepara
 });
 
 it('preserves Windows-only Desktop permissions when saving unrelated settings on Linux', async () => {
-  const mounted = await mountChat({
+  const mounted = await mountDesktop({
     platform: { family: 'linux', name: 'Linux', desktopAutomation: false }
   });
   const w = mounted.window;
@@ -698,7 +508,7 @@ it('preserves Windows-only Desktop permissions when saving unrelated settings on
 });
 
 it('uses native menu-bar/Dock wording on macOS instead of Windows tray copy', async () => {
-  const mounted = await mountChat({
+  const mounted = await mountDesktop({
     platform: { family: 'macos', name: 'macOS', desktopAutomation: false }
   });
   const doc = mounted.window.document;
@@ -710,7 +520,7 @@ it('uses native menu-bar/Dock wording on macOS instead of Windows tray copy', as
 
 it('surfaces the existing root rename API in the folder row', async () => {
   const renames: Array<[string, string]> = [];
-  const mounted = await mountChat({}, [], {
+  const mounted = await mountDesktop({}, {
     renameRoot: (name: string, newName: string) => {
       renames.push([name, newName]);
       return Promise.resolve({ ok: false, error: 'test stops before mutation' });
@@ -732,7 +542,7 @@ it('surfaces the existing root rename API in the folder row', async () => {
 it('toggles folder authority from the Home row and repaints only from the main-process reply', async () => {
   const writes: Array<[string, boolean]> = [];
   let mountedState: any;
-  const mounted = await mountChat(
+  const mounted = await mountDesktop(
     {
       config: {
         roots: [{ name: 'repo', path: 'C:\\repo', enabled: true }],
@@ -746,7 +556,6 @@ it('toggles folder authority from the Home row and repaints only from the main-p
         goal: { enabled: false, model: 'deepseek/deepseek-v4-flash', reasoning: 'default', prompt: DEFAULT_GOAL_SYSTEM_PROMPT }
       }
     },
-    [],
     {
       setRootEnabled: (name: string, enabled: boolean) => {
         writes.push([name, enabled]);
@@ -772,9 +581,52 @@ it('toggles folder authority from the Home row and repaints only from the main-p
   expect(doc.querySelector<HTMLInputElement>('.root .sw input.root-enabled-toggle')!.checked).toBe(false);
 });
 
+it('offers Gemini read first, explicit edit and independent GPT control only on Windows', async () => {
+  const writes: object[] = [];
+  let remote: any;
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } }, {
+    getGeminiCandidateSetup: async () => ({ ok: true, data: { state: 'missing', configPath: 'fixture' } }),
+    setRootProviders: async (root: object, patch: object) => {
+      writes.push(patch);
+      remote.config.roots = [{ ...root, ...patch }];
+      return { ok: true, data: structuredClone(remote) };
+    }
+  });
+  remote = structuredClone(mounted.state);
+  const doc = mounted.window.document;
+  const control = (name: string) => doc.querySelector<HTMLInputElement>('.root-' + name)!;
+  expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(false);
+  expect(control('enabled-toggle').checked).toBe(true);
+  expect(control('gemini-toggle').checked).toBe(false);
+  expect(control('gemini-edit-toggle').disabled).toBe(true);
+  control('gemini-toggle').click();
+  await settle();
+  expect(writes).toEqual([{ gemini: 'read' }]);
+  expect(control('gemini-edit-toggle').checked).toBe(false);
+  control('gemini-edit-toggle').click();
+  await settle();
+  expect(writes.at(-1)).toEqual({ gemini: 'edit' });
+  control('enabled-toggle').click();
+  await settle();
+  expect(writes.at(-1)).toEqual({ enabled: false });
+  expect(control('gemini-edit-toggle').checked).toBe(true);
+  expect(doc.getElementById('wizFolders')!.textContent).not.toContain('/repo');
+  control('gemini-toggle').click();
+  await settle();
+  expect(writes.at(-1)).toEqual({ gemini: 'off' });
+  control('use-both').click();
+  await settle();
+  expect(writes.at(-1)).toEqual({ enabled: true, gemini: 'read' });
+  expect(control('gemini-edit-toggle').checked).toBe(false);
+  remote.platform.family = 'linux';
+  mounted.push(structuredClone(remote));
+  expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(true);
+  expect(control('gemini-toggle')).toBeNull();
+});
+
 it('preserves an in-progress root rename across unrelated state pushes and cancels it if the root disappears', async () => {
   const renames: Array<[string, string]> = [];
-  const mounted = await mountChat({}, [], {
+  const mounted = await mountDesktop({}, {
     renameRoot: (name: string, newName: string) => {
       renames.push([name, newName]);
       return Promise.resolve({ ok: false, error: 'rename failed for retry test' });
@@ -821,17 +673,8 @@ it('preserves an in-progress root rename across unrelated state pushes and cance
   expect(doc.querySelector('.root')).toBeNull();
 });
 
-/** Fake OpenRouter catalogue, already in the order the app is expected to keep. */
-const catalogue = (count: number) =>
-  Array.from({ length: count }, (_, index) => ({
-    id: `vendor${index}/model-${index}`,
-    name: `Model ${index}`,
-    created: 1_800_000_000 - index * 86_400,
-    contextLength: 128_000
-  }));
-
 it('guides rootless setup from the capabilities that actually need a filesystem root', async () => {
-  const mounted = await mountChat({ hasApiKey: true });
+  const mounted = await mountDesktop({ hasApiKey: true });
   const mixed = structuredClone(mounted.state) as any;
   mixed.hasApiKey = true;
   mixed.config.roots = [];
@@ -879,137 +722,14 @@ it('guides rootless setup from the capabilities that actually need a filesystem 
   expect(connect.disabled).toBe(false);
 });
 
-it('shows the pending extension id and requires an explicit Desktop approval before pairing', async () => {
-  const origin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
-  let pairing = { approvedOrigin: null as string | null, pendingOrigin: origin as string | null };
-  const mounted = await mountChat({}, [], {
-    getExtensionPairing: () => Promise.resolve({ ok: true, data: structuredClone(pairing) }),
-    approveExtensionPairing: () => {
-      pairing = { approvedOrigin: origin, pendingOrigin: null };
-      return Promise.resolve({ ok: true, data: structuredClone(pairing) });
-    },
-    revokeExtensionPairing: () => {
-      pairing = { approvedOrigin: null, pendingOrigin: null };
-      return Promise.resolve({ ok: true, data: structuredClone(pairing) });
-    }
-  });
-  const doc = mounted.window.document;
-  await settle();
-
-  const box = doc.getElementById('extensionApproval') as HTMLElement;
-  expect(box.hidden).toBe(false);
-  expect(box.textContent).toContain('abcdefghijklmnopabcdefghijklmnop');
-  expect(box.textContent).not.toContain('bridgeToken');
-
-  (doc.getElementById('approveExtension') as HTMLButtonElement).click();
-  await settle();
-  expect(box.hidden).toBe(true);
-  expect((doc.getElementById('revokeExtension') as HTMLButtonElement).hidden).toBe(false);
-});
-
-it('requires a live browser only when a browser-backed feature is actually enabled', async () => {
-  const mounted = await mountChat({
-    hasApiKey: true,
-    status: {
-      state: 'connected',
-      detail: 'Connected.',
-      publicUrl: null,
-      localUrl: 'http://127.0.0.1:1234',
-      handshakeAt: Date.now(),
-      lastRequestAt: Date.now(),
-      lastToolCallAt: Date.now(),
-      health: null,
-      surfaces: [
-        {
-          id: 'core', connectorName: 'Core', description: '', cardSummary: '', optional: false,
-          available: true, localUrl: 'http://127.0.0.1:1234', publicUrl: null, tools: ['read', 'session'],
-          state: 'live', detail: '', lastRequestAt: Date.now(), lastToolCallAt: Date.now()
-        }
-      ]
-    },
-    // The token survived, but this process has not heard from the extension. This is the
-    // disabled/uninstalled-extension-after-app-restart repro.
-    bridge: { running: true, port: 8765, paired: true, present: false, lastSeenAt: null }
-  });
-  const doc = mounted.window.document;
-  const browserStep = doc.querySelector<HTMLElement>('[data-step="browser"]')!;
-
-  expect(browserStep.classList.contains('is-done')).toBe(false);
-  expect(browserStep.classList.contains('is-current')).toBe(true);
-  expect(doc.getElementById('wizard')!.classList.contains('is-tidy')).toBe(false);
-  expect(doc.getElementById('bridgeState')!.textContent).toContain('Authorized');
-  expect(doc.getElementById('bridgeState')!.textContent).not.toContain('Connected.');
-
-  const live = structuredClone(mounted.state) as any;
-  live.hasApiKey = true;
-  live.status = (mounted.state as any).status;
-  live.bridge = { running: true, port: 8765, paired: true, present: true, lastSeenAt: Date.now() };
-  mounted.push(live);
-  expect(browserStep.classList.contains('is-done')).toBe(true);
-  expect(doc.getElementById('bridgeState')!.textContent).toContain('Connected.');
-
-  // Recording and multi-agent are the two independently viable bridge features. Goal is
-  // browser-driven too, but it requires a recorded session and cannot run by itself when
-  // recording is off, so goal.enabled alone must not keep setup blocked on an inert bridge.
-  const browserFree = structuredClone(live) as any;
-  browserFree.config.sessions.record = false;
-  browserFree.config.multiAgent.enabled = false;
-  browserFree.config.goal.enabled = true;
-  browserFree.bridge = { running: false, port: null, paired: true, present: false, lastSeenAt: Date.now() };
-  mounted.push(browserFree);
-  expect(browserStep.hidden).toBe(true);
-  expect(doc.getElementById('wizard')!.classList.contains('is-tidy')).toBe(true);
-  expect(doc.getElementById('bridgeState')!.textContent).toContain('not needed');
-  expect((doc.getElementById('goalEnabled') as HTMLInputElement).disabled).toBe(true);
-  expect(doc.getElementById('goalHint')!.textContent).toMatch(/recording first/i);
-});
-
-/**
- * The exact sentence, because it is the same sentence the composer's settings sheet shows
- * and the two are meant to be recognisably one message rather than two paraphrases.
- */
-it('says an OpenRouter key is needed before the goal loop can do anything', async () => {
-  const mounted = await mountChat();
-  const hint = mounted.window.document.getElementById('goalHint')!;
-  expect(hint.textContent).toBe('OpenRouter API key essential for goal feature.');
-  expect(hint.classList.contains('is-warn')).toBe(true);
-
-  mounted.push({ ...mounted.state, hasGoalKey: true });
-  await settle();
-  expect(mounted.window.document.getElementById('goalHint')!.classList.contains('is-warn')).toBe(false);
-});
-
-/**
- * The key goes to the one channel that encrypts it and never to the settings file. This is
- * the whole reason the goal request is made by the app and not by the extension, so it is
- * worth an assertion rather than a comment.
- */
-it('sends the key to the secret store and never into the settings patch', async () => {
-  const mounted = await mountChat();
-  const field = mounted.window.document.getElementById('goalKey') as HTMLInputElement;
-  field.value = 'sk-or-v1-not-a-real-key';
-  field.dispatchEvent(new mounted.window.Event('blur'));
-  await settle();
-
-  expect(mounted.keys).toEqual([{ method: 'setGoalKey', value: 'sk-or-v1-not-a-real-key' }]);
-  // Cleared from the input as well: a stored key has no reason to stay on screen.
-  expect(field.value).toBe('');
-  expect(JSON.stringify(mounted.calls)).not.toContain('sk-or-v1');
-});
-
 it('keeps secret-key input on secure-storage failure', async () => {
-  const failed = await mountChat({}, [], {
-    setGoalKey: () => Promise.resolve({ ok: false, error: 'safeStorage unavailable' }),
+  const failed = await mountDesktop({}, {
     setApiKey: () => Promise.resolve({ ok: false, error: 'safeStorage unavailable' })
   });
-  const goalFailed = failed.window.document.getElementById('goalKey') as HTMLInputElement;
-  goalFailed.value = 'sk-or-v1-retry-me';
-  goalFailed.dispatchEvent(new failed.window.Event('blur'));
   const apiFailed = failed.window.document.getElementById('apiKey') as HTMLInputElement;
   apiFailed.value = 'sk-retry-me';
   apiFailed.dispatchEvent(new failed.window.Event('blur'));
   await settle();
-  expect(goalFailed.value).toBe('sk-or-v1-retry-me');
   expect(apiFailed.value).toBe('sk-retry-me');
 
   const thai = structuredClone(failed.state);
@@ -1030,14 +750,11 @@ it('keeps secret-key input on secure-storage failure', async () => {
 });
 
 it('explains provider, insecure-fallback, and retryable credential failures precisely', async () => {
-  const provider = await mountChat({
+  const provider = await mountDesktop({
     secureStorage: { available: false, reason: 'provider_unavailable', detail: 'provider unavailable' }
   });
   const doc = provider.window.document;
   expect(doc.getElementById('apiKeyState')!.textContent).toBe(
-    t('en', 'setup.secureStorageProviderUnavailable')
-  );
-  expect(doc.getElementById('goalKeyState')!.textContent).toBe(
     t('en', 'setup.secureStorageProviderUnavailable')
   );
 
@@ -1047,9 +764,6 @@ it('explains provider, insecure-fallback, and retryable credential failures prec
   });
   await settle();
   expect(doc.getElementById('apiKeyState')!.textContent).toBe(
-    t('en', 'setup.secureStorageInsecureFallback')
-  );
-  expect(doc.getElementById('goalKeyState')!.textContent).toBe(
     t('en', 'setup.secureStorageInsecureFallback')
   );
 
@@ -1062,19 +776,15 @@ it('explains provider, insecure-fallback, and retryable credential failures prec
   expect(doc.getElementById('apiKeyState')!.textContent).toBe(
     t('en', 'setup.secureStorageRetryable')
   );
-  expect(doc.getElementById('goalKeyState')!.textContent).toBe(
-    t('en', 'setup.secureStorageRetryable')
-  );
 });
 
 it('offers explicit recovery for an unreadable cross-platform credential store before accepting a replacement key', async () => {
   let recoverCalls = 0;
-  const mounted = await mountChat(
+  const mounted = await mountDesktop(
     {
       secureStorage: { available: true, reason: 'available', detail: null },
       storedCredentialsUnreadable: true
     },
-    [],
     {
       resetUnreadableSecrets: () => {
         recoverCalls += 1;
@@ -1087,12 +797,9 @@ it('offers explicit recovery for an unreadable cross-platform credential store b
   );
   const doc = mounted.window.document;
   const apiKey = doc.getElementById('apiKey') as HTMLInputElement;
-  const goalKey = doc.getElementById('goalKey') as HTMLInputElement;
   const recover = doc.getElementById('recoverStoredCredentials') as HTMLButtonElement;
 
   expect(apiKey.disabled).toBe(true);
-  expect(goalKey.disabled).toBe(true);
-  expect(doc.getElementById('goalKeyState')!.textContent).toBe(t('en', 'setup.secureStorageUnreadable'));
   expect(recover.hidden).toBe(false);
   expect(doc.getElementById('apiKeyState')!.textContent).toBe(t('en', 'setup.secureStorageUnreadable'));
 
@@ -1101,195 +808,711 @@ it('offers explicit recovery for an unreadable cross-platform credential store b
   await settle();
   expect(recoverCalls).toBe(1);
   expect(apiKey.disabled).toBe(false);
-  expect(goalKey.disabled).toBe(false);
   expect(recover.hidden).toBe(true);
 });
 
 it('never lets an older secret save erase a newer value typed while IPC is in flight', async () => {
-  let releaseGoal!: (value: any) => void;
   let releaseApi!: (value: any) => void;
-  const deferred = await mountChat({}, [], {
-    setGoalKey: () => new Promise((resolve) => (releaseGoal = resolve)),
+  const deferred = await mountDesktop({}, {
     setApiKey: () => new Promise((resolve) => (releaseApi = resolve))
   });
-  const goal = deferred.window.document.getElementById('goalKey') as HTMLInputElement;
-  goal.value = 'sk-or-v1-old';
-  goal.dispatchEvent(new deferred.window.Event('blur'));
-  goal.value = 'sk-or-v1-new';
   const api = deferred.window.document.getElementById('apiKey') as HTMLInputElement;
   api.value = 'sk-old';
   api.dispatchEvent(new deferred.window.Event('blur'));
   api.value = 'sk-new';
 
-  releaseGoal({ ok: true, data: { ...deferred.state, hasGoalKey: true } });
   releaseApi({ ok: true, data: { ...deferred.state, hasApiKey: true } });
   await settle();
   await settle();
-  expect(goal.value).toBe('sk-or-v1-new');
   expect(api.value).toBe('sk-new');
 });
 
-it('does not turn whitespace in the OpenRouter key field into a remove-key request', async () => {
-  const mounted = await mountChat({ hasGoalKey: true });
-  const field = mounted.window.document.getElementById('goalKey') as HTMLInputElement;
-  field.value = '   ';
-  field.dispatchEvent(new mounted.window.Event('blur'));
+it('keeps the Windows Gemini card outside the GPT wizard, actionable and disabled until locally ready', async () => {
+  const configPath = 'C:/Test/chat-on-steroids/gemini-route.json';
+  let status = 'missing';
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: { state: status, configPath, root: 'repo' } }));
+  const beginGeminiCandidateSetup = vi.fn().mockResolvedValueOnce({ ok: false, error: 'GEMINI_CANCELLED' })
+    .mockResolvedValue({ ok: true, data: { reused: true, workspaceLabel: 'repo', mcpUrl: 'synthetic' } });
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup, beginGeminiCandidateSetup });
+  const doc = mounted.window.document;
+  const card = doc.getElementById('geminiCandidateSetup')!;
+  const pair = doc.getElementById('geminiPair') as HTMLButtonElement;
+  const info = () => doc.getElementById('geminiStatus')!.textContent;
+  const check = doc.getElementById('geminiCheck') as HTMLButtonElement;
+  expect(card.hidden).toBe(false);
+  expect(card.closest('#wizard')).toBeNull();
+  expect(pair.disabled).toBe(true);
+  expect((doc.getElementById('geminiConfigPath') as HTMLInputElement).value).toBe(configPath);
+  expect(info()).toContain('gemini-route.json');
+  mounted.state.config.ui.locale = 'th';
+  mounted.push(mounted.state);
+  expect(info()).toContain('ไม่พบ');
+  for (status of ['invalid', 'unreadable', 'workspace', 'permissions', 'restart']) {
+    check.click();
+    await settle();
+    expect(pair.disabled).toBe(true);
+    expect(info()).toMatch(/[ก-๙]/);
+    doc.getElementById('geminiClear')!.click();
+    pair.click();
+    expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  }
+  status = 'ready';
+  check.click();
   await settle();
-  expect(mounted.keys).toEqual([]);
-  expect(field.value).toBe('   ');
+  expect(pair.disabled).toBe(false);
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  pair.click();
+  pair.click();
+  await settle();
+  expect(beginGeminiCandidateSetup).toHaveBeenCalledOnce();
+  expect(pair.disabled).toBe(false);
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  pair.click();
+  await settle();
+  expect(doc.getElementById('geminiReuseHint')!.hidden).toBe(false);
+  expect(doc.getElementById('geminiPin')).toBeNull();
+  status = 'workspace';
+  mounted.state.config.roots[0].enabled = false;
+  mounted.push(mounted.state);
+  expect(pair.disabled).toBe(true);
+  await settle();
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  expect(doc.getElementById('geminiMcpUrl')).toBeNull();
+  expect(info()).toContain('repo');
+  expect(mounted.calls).toHaveLength(0);
 });
 
-it('opens, saves and restores the editable goal prompt', async () => {
-  const mounted = await mountChat({ hasGoalKey: true });
+it('fails closed on status errors and ignores a slow Gemini status after permissions change', async () => {
+  let finish!: (reply: unknown) => void;
+  const getGeminiCandidateSetup = vi.fn().mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error('raw socket details'));
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup });
   const doc = mounted.window.document;
-  const panel = doc.getElementById('goalPromptPanel')!;
-  const edit = doc.getElementById('goalPromptEdit') as HTMLButtonElement;
-  const prompt = doc.getElementById('goalPrompt') as HTMLTextAreaElement;
-
-  expect(panel.hidden).toBe(true);
-  edit.click();
-  expect(panel.hidden).toBe(false);
-  expect(prompt.value).toBe(DEFAULT_GOAL_SYSTEM_PROMPT);
-
-  prompt.value = 'custom gate: continue only explicit missing work. otherwise NO_REPLY.';
-  prompt.dispatchEvent(new mounted.window.Event('change'));
+  const card = doc.getElementById('geminiCandidateSetup')!;
+  expect(card.hidden).toBe(false);
+  mounted.state.config.capabilities.read = false;
+  mounted.state.config.capabilities.search = false;
+  mounted.push(structuredClone(mounted.state));
   await settle();
+  finish({ ok: true, data: { state: 'ready', configPath: 'outdated' } });
   await settle();
-  expect(mounted.calls.at(-1)?.goal.prompt).toBe(prompt.value);
-
-  (doc.getElementById('goalPromptReset') as HTMLButtonElement).click();
-  await settle();
-  await settle();
-  expect(prompt.value).toBe(DEFAULT_GOAL_SYSTEM_PROMPT);
-  expect(mounted.calls.at(-1)?.goal.prompt).toBe(DEFAULT_GOAL_SYSTEM_PROMPT);
+  expect(card.hidden).toBe(false);
+  expect(card.textContent).not.toContain('raw socket details');
+  expect((doc.getElementById('geminiPair') as HTMLButtonElement).disabled).toBe(true);
+  expect((doc.getElementById('geminiCheck') as HTMLButtonElement).disabled).toBe(false);
 });
 
-/**
- * The catalogue is a network request to somebody else's service, so it happens when a person
- * asks for it and not when the settings tab is opened.
- */
-it('loads the model catalogue only when the picker is opened, twenty at a time', async () => {
-  const mounted = await mountChat({ hasGoalKey: true }, catalogue(45));
-  const doc = mounted.window.document;
-  expect(mounted.modelPages).toEqual([]);
-
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
-  await settle();
-  expect(mounted.modelPages).toHaveLength(1);
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(20);
-  // Newest first, which is the whole point of the ordering.
-  expect((doc.querySelector('.goal-model .goal-model-name') as HTMLElement).textContent).toBe('Model 0');
-  expect(doc.getElementById('goalModelsState')!.textContent).toContain('45');
-
-  (doc.getElementById('goalMore') as HTMLButtonElement).click();
-  await settle();
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(40);
-  (doc.getElementById('goalMore') as HTMLButtonElement).click();
-  await settle();
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(45);
-  // Nothing left to page, so the control stops offering.
-  expect((doc.getElementById('goalMore') as HTMLButtonElement).hidden).toBe(true);
+it.each(['linux', 'macos'])('does not offer or inspect Windows Gemini pairing on %s', async family => {
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: true }));
+  const mounted = await mountDesktop({ platform: { family, desktopAutomation: family === 'linux' } },
+    { getGeminiCandidateSetup });
+  expect(mounted.window.document.getElementById('geminiCandidateSetup')!.hidden).toBe(true);
+  expect(getGeminiCandidateSetup).not.toHaveBeenCalled();
 });
 
-/**
- * "Load 20 more" is the deliberate way to ask for the next page. Scrolling to the bottom of
- * the list is the way people actually ask, and it did nothing at all: the list simply ended
- * at twenty with four hundred still to come and no sign that there was a button below it.
- *
- * The repaint is the other half. The list is rebuilt whole on every page, and emptying an
- * element scrolls it back to the top — so even once it paged, the reader was thrown back to
- * the newest model, which is the one they had just scrolled away from.
- */
-it('pages the catalogue in as the list is scrolled, without losing the reader\'s place', async () => {
-  const mounted = await mountChat({ hasGoalKey: true }, catalogue(45));
+it('drops a late pairing reply if the approved folder changed while waiting', async () => {
+  let finish!: (reply: unknown) => void;
+  const reply = new Promise(resolve => { finish = resolve; });
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: { state: 'ready', root: 'repo', configPath: 'fixture' } }));
+  const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } },
+    { getGeminiCandidateSetup, beginGeminiCandidateSetup: () => reply });
   const doc = mounted.window.document;
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
+  const pair = doc.getElementById('geminiPair') as HTMLButtonElement;
+  pair.click();
+  const changed = structuredClone(mounted.state);
+  changed.config.roots[0].path = 'C:/changed';
+  mounted.push(changed);
   await settle();
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(20);
+  expect(pair.disabled).toBe(true);
+  finish({ ok: true, data: { workspaceLabel: 'repo', mcpUrl: 'old', clientSecret: 'synthetic', pin: 'synthetic' } });
+  await settle();
+  expect(doc.getElementById('geminiCandidateDetails')!.hidden).toBe(true);
+  expect(doc.getElementById('geminiClientSecret')).toBeNull();
+  expect(pair.disabled).toBe(false);
+});
 
-  // jsdom does no layout, so the box has to be described: a 260px window onto a list whose
-  // height follows the number of rows actually in it, the way the real one does.
-  const list = doc.getElementById('goalModelList')!;
-  Object.defineProperty(list, 'clientHeight', { value: 260, configurable: true });
-  Object.defineProperty(list, 'scrollHeight', {
-    get: () => list.querySelectorAll('.goal-model').length * 50,
-    configurable: true
+const windowsSetup = { platform: { family: 'windows', desktopAutomation: true } };
+const sampleRoute = { selectedRoot: 'sample', issuer: 'https://machine.example.ts.net:8443', port: 43827 };
+const validRoute = { state: 'ready', configPath: 'fixture/gemini-route.json', root: sampleRoute.selectedRoot,
+  issuer: sampleRoute.issuer, port: sampleRoute.port };
+const okRoute = (data: unknown) => Promise.resolve({ ok: true, data });
+async function setupCard(api: Record<string, (...args: any[]) => any>) {
+  const app = await mountDesktop(windowsSetup, api);
+  app.state.config.roots.push(
+    { name: 'sample', path: 'C:/sample', gemini: 'read', enabled: false },
+    { name: 'off', path: 'C:/off', gemini: 'off' }
+  );
+  app.push(app.state);
+  await settle();
+  const get = (id: string) => app.window.document.getElementById(id) as HTMLInputElement;
+  return { ...app, get };
+}
+
+it('guides Gemini first setup using explicit folders, read-only checks, and an exact local save', async () => {
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: 'available', issuer: sampleRoute.issuer }));
+  const saveGeminiRoute = vi.fn(async () => okRoute(validRoute));
+  const beginGeminiCandidateSetup = vi.fn();
+  const { get, state, push, window } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ state: 'missing', configPath: validRoute.configPath }),
+    checkGeminiRoute, saveGeminiRoute, beginGeminiCandidateSetup
   });
-  Object.defineProperty(list, 'scrollTop', { value: 0, writable: true, configurable: true });
-  const scroll = (top: number): void => {
-    (list as unknown as { scrollTop: number }).scrollTop = top;
-    list.dispatchEvent(new mounted.window.Event('scroll'));
+  expect(get('geminiFolder')).toBeTruthy();
+  expect(Array.from(get('geminiFolder').querySelectorAll('option'), o => o.value).filter(Boolean)).toEqual(['sample']);
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(checkGeminiRoute).toHaveBeenCalledExactlyOnceWith({ ...sampleRoute, issuer: '' });
+  expect(get('geminiIssuer').value).toBe(sampleRoute.issuer);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(get('geminiRouteSave').disabled).toBe(false);
+  get('geminiPort').value = '43830';
+  get('geminiPort').dispatchEvent(new window.Event('input'));
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiPort').value).toBe('43830');
+  get('geminiPort').value = '43827';
+  get('geminiPort').dispatchEvent(new window.Event('input'));
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(get('geminiRouteFeedback').textContent).toMatch(/[ก-๙]/);
+  get('geminiRouteSave').click();
+  get('geminiRouteSave').click();
+  await settle();
+  expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith(sampleRoute);
+  expect(get('geminiPair').disabled).toBe(false);
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+});
+
+it('never submits a stale Gemini check after permission or local-configuration changes', async () => {
+  let complete!: (result: unknown) => void;
+  const checkGeminiRoute = vi.fn().mockReturnValueOnce(new Promise(resolve => { complete = resolve; }))
+    .mockResolvedValue({ ok: true, data: { state: 'conflict', issuer: sampleRoute.issuer } });
+  const saveGeminiRoute = vi.fn();
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ state: 'missing', configPath: validRoute.configPath }),
+    checkGeminiRoute, saveGeminiRoute
+  });
+  expect(get('geminiRouteCheck')).toBeTruthy();
+  get('geminiRouteCheck').click();
+  state.config.roots[1].gemini = 'off';
+  push(state);
+  await settle();
+  complete({ ok: true, data: { state: 'available', issuer: sampleRoute.issuer } });
+  await settle();
+  expect(get('geminiIssuer').value).toBe('');
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  state.config.roots[1].gemini = 'read';
+  push(state);
+  await settle();
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(get('geminiRouteFeedback').textContent).toMatch(/route|port/i);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  get('geminiRouteSave').click();
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('keeps Gemini registration details private and distinguishes local, mapping, OAuth, read and disconnect', async () => {
+  const route = { ...validRoute, listening: false, paired: false, readSucceeded: false };
+  const beginGeminiCandidateSetup = vi.fn(async () => {
+    route.listening = true;
+    return okRoute({ mcpUrl: sampleRoute.issuer + '/mcp', workspaceLabel: 'sample', clientId: 'fixture',
+      clientSecret: 'private-example', pin: 'sample-pin' });
+  });
+  const disconnectGemini = vi.fn(async () => {
+    route.listening = false;
+    route.paired = false;
+    route.readSucceeded = false;
+    return okRoute(undefined);
+  });
+  const saveGeminiRoute = vi.fn();
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...route }), beginGeminiCandidateSetup, disconnectGemini,
+    checkGeminiRoute: () => okRoute({ state: 'mapped', issuer: sampleRoute.issuer }), saveGeminiRoute
+  });
+  expect(get('geminiStages')).toBeTruthy();
+  expect(get('geminiFirstRead').hidden).toBe(true);
+  get('geminiPair').click();
+  await settle();
+  expect(get('geminiClientSecret').type).toBe('password');
+  expect(get('geminiPin').type).toBe('password');
+  expect(get('geminiClientId').type).toBe('password');
+  expect(get('geminiNewClientHint').textContent).toContain('Show more');
+  expect(get('geminiNewPinHint').textContent).toContain('5');
+  expect(get('geminiStages').textContent).not.toContain('private-example');
+  expect(get('geminiStages').textContent).not.toContain('sample-pin');
+  expect(get('geminiDisconnect').hidden).toBe(false);
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiClientSecret')).toBeTruthy();
+  expect(get('geminiOAuthStage').dataset.complete).toBe('false');
+  expect(get('geminiReadStage').dataset.complete).toBe('false');
+  expect(get('geminiHttpsStage').textContent).toContain('Checked locally');
+  expect(get('geminiFirstRead').textContent).toMatch(/authorize.+Gemini/i);
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
+  route.paired = true;
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiOAuthStage').dataset.complete).toBe('true');
+  expect(get('geminiReadStage').dataset.complete).toBe('false');
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiFirstRead').textContent).toContain('/sample/hello.txt');
+  state.config.capabilities.read = false;
+  push(state);
+  await settle();
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiFirstRead').textContent).toContain('Read files');
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
+  state.config.capabilities.read = true;
+  push(state);
+  await settle();
+  route.readSucceeded = true;
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiReadStage').dataset.complete).toBe('true');
+  expect(get('geminiFirstRead').textContent).toMatch(/successful read was recorded/i);
+  expect(get('geminiFirstRead').textContent).not.toContain('hello.txt');
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiHttpsStage').textContent).toContain('ตรวจในเครื่อง');
+  expect(get('geminiFirstRead').textContent).toContain('อ่านไฟล์สำเร็จ');
+  get('geminiDisconnect').click();
+  get('geminiDisconnect').click();
+  await settle();
+  expect(disconnectGemini).toHaveBeenCalledTimes(1);
+  expect(get('geminiOAuthStage').dataset.complete).toBe('false');
+  expect(get('geminiReadStage').dataset.complete).toBe('false');
+  expect(beginGeminiCandidateSetup).toHaveBeenCalledTimes(1);
+});
+
+it('connects a dedicated Gemini origin without a shell handoff, and hides details if the mapping changes', async () => {
+  let listening = false;
+  let result = 'available';
+  const route = { ...validRoute, issuer: 'https://host.example.ts.net:10000', port: 43830 };
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: result, issuer: route.issuer }));
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...route, ...(listening ? { listening } : {}) }),
+    checkGeminiRoute,
+    beginGeminiCandidateSetup: () => {
+      listening = true;
+      return okRoute({ mcpUrl: route.issuer + '/mcp', workspaceLabel: 'sample',
+        clientId: 'client', clientSecret: 'fixture', pin: 'sample-pin' });
+    },
+    disconnectGemini: async () => ({ ok: false, error: 'GEMINI_CANCELLED' })
+  });
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(get('geminiManualRoute')).toBeNull();
+  expect(get('geminiPublication').hidden).toBe(false);
+  expect(get('geminiPublication').textContent).toMatch(/public Tailscale Funnel/i);
+  expect(get('geminiPair').disabled).toBe(false);
+  result = 'mapped';
+  get('geminiPair').click();
+  await settle();
+  expect(get('geminiCandidateSetup').textContent).not.toMatch(/PowerShell|tailscale funnel --|Ctrl\+C/i);
+  expect(get('geminiMcpUrl').value).toBe(route.issuer + '/mcp');
+  expect(get('geminiPublication').hidden).toBe(true);
+  expect(get('geminiHttpsStage').dataset.complete).toBe('true');
+  get('geminiDisconnect').click();
+  await settle();
+  expect(get('geminiStatus').textContent).toMatch(/cancelled/i);
+  expect(get('geminiClientSecret').type).toBe('password');
+  result = 'conflict';
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiHandoff')).toBeNull();
+  expect(get('geminiStatus').textContent).toMatch(/no longer verified/i);
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiHttpsStage').dataset.complete).toBe('false');
+  listening = false;
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiLocalStage').dataset.complete).toBe('false');
+});
+
+it('preserves a detected port conflict and requires a second explicit check before saving any alternative', async () => {
+  const alternative = sampleRoute.issuer.replace(':8443', ':10000');
+  const checkGeminiRoute = vi.fn()
+    .mockResolvedValueOnce({ ok: true, data: { state: 'conflict', issuer: sampleRoute.issuer } })
+    .mockResolvedValueOnce({ ok: true, data: { state: 'available', issuer: alternative } });
+  const saveGeminiRoute = vi.fn(async () => okRoute({ ...validRoute, issuer: alternative }));
+  const { get, window } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ state: 'missing', configPath: validRoute.configPath }),
+    checkGeminiRoute, saveGeminiRoute
+  });
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(get('geminiIssuer').value).toBe(sampleRoute.issuer);
+  expect(get('geminiRouteFeedback').textContent).toContain(':10000');
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(get('geminiManualRoute')).toBeNull();
+  get('geminiIssuer').value = alternative;
+  get('geminiIssuer').dispatchEvent(new window.Event('input'));
+  get('geminiRouteSave').click();
+  expect(checkGeminiRoute).toHaveBeenCalledTimes(1);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(checkGeminiRoute).toHaveBeenLastCalledWith({ ...sampleRoute, issuer: alternative });
+  expect(get('geminiRouteSave').disabled).toBe(false);
+  get('geminiRouteSave').click();
+  await settle();
+  expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ ...sampleRoute, issuer: alternative });
+  expect(get('geminiManualRoute')).toBeNull();
+});
+
+it('describes legacy HTTPS as unmanaged without a false conflict or proof of mapping', async () => {
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: 'conflict' }));
+  const saveGeminiRoute = vi.fn();
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...validRoute, issuer: 'https://machine.example.ts.net',
+      listening: true, paired: true }), checkGeminiRoute, saveGeminiRoute
+  });
+  get('geminiCheck').click();
+  await settle();
+  expect(get('geminiRouteFeedback').textContent).toMatch(/legacy.+443/i);
+  expect(get('geminiHttpsStage').dataset.complete).toBe('false');
+  expect(get('geminiFirstRead').textContent).toContain('/sample/hello.txt');
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(get('geminiManualRoute')).toBeNull();
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('explains how to re-grant a legacy Gemini folder without enabling it or saving an edited route', async () => {
+  const alternative = sampleRoute.issuer.replace(':8443', ':10000');
+  const saveGeminiRoute = vi.fn(async () => okRoute({ ...validRoute, issuer: alternative }));
+  const setRootProviders = vi.fn();
+  const disconnectGemini = vi.fn();
+  const { get, window, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute),
+    checkGeminiRoute: (input) => okRoute({ state: 'available', issuer: input.issuer }),
+    saveGeminiRoute, setRootProviders, disconnectGemini
+  });
+  // Upgraded profile: the primary is enabled without an explicit provider mode.
+  state.config.roots = [{ name: 'sample', path: 'C:/sample', enabled: true }];
+  push(state);
+  await settle();
+  expect(get('geminiFolder').disabled).toBe(true);
+  expect(get('geminiFolder').value).toBe('');
+  expect(get('geminiFolderHint').textContent).toMatch(/legacy.+\/sample/i);
+  get('geminiRouteCheck').click();
+  await settle();
+  expect(get('geminiPair').disabled).toBe(false);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  const edit = () => {
+    get('geminiIssuer').value = alternative;
+    get('geminiIssuer').dispatchEvent(new window.Event('input'));
+    get('geminiRouteCheck').click();
   };
-
-  // Halfway down twenty rows: nothing is asked for.
-  scroll(300);
+  edit();
   await settle();
-  expect(mounted.modelPages).toHaveLength(1);
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(20);
+  expect(get('geminiPair').disabled).toBe(true);
+  expect(get('geminiRouteFeedback').textContent).toMatch(/legacy.+turn Gemini off.+on.+read.+check/i);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiFolderHint').textContent).toContain('/sample');
+  expect(get('geminiRouteFeedback').textContent).toMatch(/ปิด Gemini.+เปิด.+อ่าน.+ตรวจ/);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(setRootProviders).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
 
-  // At the end of them: the next twenty arrive without the button being touched.
-  scroll(740);
+  state.config.roots[0].gemini = 'off';
+  push(state);
   await settle();
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(40);
-  // And the list is still where it was left, not back at the newest model.
-  expect(list.scrollTop).toBe(740);
-
-  // Forty rows is 2000px now, so arriving at the end again pages in the last five.
-  scroll(1740);
+  expect(get('geminiFolderHint').textContent).not.toContain('/sample');
+  state.config.roots[0].gemini = 'read';
+  push(state);
   await settle();
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(45);
-  expect((doc.getElementById('goalMore') as HTMLButtonElement).hidden).toBe(true);
-
-  // Nothing left to page: scrolling on does not ask OpenRouter again.
-  const spent = mounted.modelPages.length;
-  scroll(2200);
+  expect(get('geminiFolder').value).toBe('sample');
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  edit();
   await settle();
-  expect(mounted.modelPages).toHaveLength(spent);
+  expect(get('geminiRouteSave').disabled).toBe(false);
+  get('geminiRouteSave').click();
+  await settle();
+  expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ ...sampleRoute, issuer: alternative });
 });
 
-/**
- * A closed picker measures zero in every direction, which reads as "scrolled to the end".
- * Left unguarded, every repaint of the settings sheet would page the whole catalogue in
- * behind a panel nobody has open — hundreds of models, on somebody else's service.
- */
-it('never pages the catalogue while the picker is closed', async () => {
-  const mounted = await mountChat({ hasGoalKey: true }, catalogue(45));
-  const doc = mounted.window.document;
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
-  await settle();
-  expect(mounted.modelPages).toHaveLength(1);
 
-  // Close it again, then push a fresh state through: applyGoal repaints the list.
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
-  expect(doc.getElementById('goalModels')!.hidden).toBe(true);
-  mounted.push({ ...mounted.state, hasGoalKey: true });
+it('explains an existing external foreground session without taking control or issuing a replacement command', async () => {
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute),
+    beginGeminiCandidateSetup: async () => ({ ok: false, error: 'GEMINI_EXTERNAL_FUNNEL' })
+  });
+  get('geminiPair').click();
   await settle();
-
-  expect(mounted.modelPages).toHaveLength(1);
-  expect(doc.querySelectorAll('.goal-model')).toHaveLength(20);
+  expect(get('geminiStatus').textContent).toMatch(/another process.+old ComGu command/i);
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiMcpUrl')).toBeNull();
+  expect(get('geminiPair').disabled).toBe(false);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(get('geminiStatus').textContent).toContain('หยุดเฉพาะคำสั่งนั้น');
+  expect(get('geminiPublication').textContent).toContain('ไม่ต้องเปิดเทอร์มินัล');
+  expect(get('geminiCandidateSetup').textContent).not.toMatch(/PowerShell|tailscale funnel --/i);
 });
 
-/** Choosing one stores it verbatim: the id is what OpenRouter wants, not a display name. */
-it('saves the chosen model id', async () => {
-  const mounted = await mountChat({ hasGoalKey: true }, catalogue(3));
-  const doc = mounted.window.document;
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
+it.each([8443, 10000])('offers explicit migration from :%i to /comgu, never disconnects, and copies only the approved URL', async oldPort => {
+  const old = { ...validRoute, issuer: sampleRoute.issuer.replace('8443', String(oldPort)) };
+  const next = { ...old, issuer: sampleRoute.issuer.replace(':8443', '/comgu'), port: 43828 };
+  let current = old;
+  let listening = false;
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: listening ? 'mapped' : 'available', issuer: next.issuer }));
+  const saveGeminiRoute = vi.fn(async () => okRoute(current = next));
+  const disconnectGemini = vi.fn();
+  const beginGeminiCandidateSetup = vi.fn(async () => {
+    listening = true;
+    return okRoute({ workspaceLabel: 'sample', mcpUrl: current.issuer + '/mcp',
+      clientId: 'fixture', clientSecret: 'fixture', pin: 'synthetic' });
+  });
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...current, listening }),
+    checkGeminiRoute, saveGeminiRoute, beginGeminiCandidateSetup, disconnectGemini
+  });
+  expect(get('geminiMigration').hidden).toBe(false);
+  expect(get('geminiIssuer').value).toBe(old.issuer);
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  get('geminiUsePath').click();
+  get('geminiUsePath').click();
   await settle();
-  (doc.querySelectorAll('.goal-model')[1] as HTMLButtonElement).click();
+  expect(checkGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: '', port: 43828 });
+  expect(saveGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: next.issuer, port: next.port });
+  expect(get('geminiMigration').hidden).toBe(true);
+  expect(get('geminiIssuer').value).toBe(next.issuer);
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(get('geminiPair').disabled).toBe(false);
+  get('geminiPair').click();
   await settle();
-
-  expect(doc.getElementById('goalModelName')!.textContent).toBe('vendor1/model-1');
-  expect(mounted.calls.at(-1)?.goal).toMatchObject({ model: 'vendor1/model-1' });
+  expect(get('geminiMcpUrl').value).toBe('https://machine.example.ts.net/comgu/mcp');
+  expect(get('geminiHttpsStage').dataset.complete).toBe('true');
+  expect(disconnectGemini).not.toHaveBeenCalled();
 });
 
-/** A provider that cannot be reached says so and changes nothing about what is in use. */
-it('keeps the model in use when OpenRouter cannot be reached', async () => {
-  const mounted = await mountChat({ hasGoalKey: true }, catalogue(2));
-  const doc = mounted.window.document;
-  (mounted.window as any).api.listGoalModels = () => Promise.resolve({ ok: false, error: 'offline' });
-
-  (doc.getElementById('goalPick') as HTMLButtonElement).click();
+it('never auto-switches or publishes over a private 443 and requires an inactive listener to switch', async () => {
+  const saveGeminiRoute = vi.fn();
+  const checkGeminiRoute = vi.fn(async () => okRoute({ state: 'conflict', issuer: 'https://machine.example.ts.net/comgu' }));
+  let listening = true;
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute({ ...validRoute, listening }),
+    checkGeminiRoute, saveGeminiRoute
+  });
+  expect(get('geminiUsePath').disabled).toBe(true);
+  get('geminiUsePath').click();
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+  expect(get('geminiMigrationHint').textContent).toMatch(/Quit/i);
+  listening = false;
+  get('geminiCheck').click();
   await settle();
-  expect(doc.getElementById('goalModelsState')!.textContent).toContain('unchanged');
-  expect(doc.getElementById('goalModelName')!.textContent).toBe('deepseek/deepseek-v4-flash');
+  get('geminiUsePath').click();
+  await settle();
+  expect(get('geminiRouteFeedback').textContent).toMatch(/conflict/i);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('diagnostic Check explains the blocked switch by Connect and can restore the saved route without IPC', async () => {
+  const saveGeminiRoute = vi.fn();
+  const beginGeminiCandidateSetup = vi.fn();
+  const disconnectGemini = vi.fn();
+  const checkGeminiRoute = vi.fn(async () => okRoute({
+    state: 'conflict', issuer: 'https://machine.example.ts.net/comgu', reason: 'root-fallback'
+  }));
+  const { get, state, push, window } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute), checkGeminiRoute,
+    saveGeminiRoute, disconnectGemini, beginGeminiCandidateSetup
+  });
+  get('geminiPort').value = '443';
+  get('geminiPort').dispatchEvent(new window.Event('input'));
+  expect(get('geminiMigration').hidden).toBe(false);
+  expect(get('geminiUsePath').disabled).toBe(true);
+  expect(get('geminiMigrationHint').textContent).toMatch(/unsaved/i);
+  expect(get('geminiDiscardDraft').hidden).toBe(false);
+  get('geminiDiscardDraft').click();
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiUsePath').disabled).toBe(false);
+  expect(checkGeminiRoute).not.toHaveBeenCalled();
+
+  get('geminiUsePath').click();
+  await settle();
+  expect(checkGeminiRoute).toHaveBeenCalledExactlyOnceWith({ selectedRoot: 'sample', issuer: '', port: 43828 });
+  const feedback = get('geminiRouteFeedback');
+  expect(feedback.hidden).toBe(false);
+  expect(feedback.textContent).toMatch(/route at \/ could already use/i);
+  expect(feedback.textContent).not.toMatch(/\.ts\.net|43828|root-fallback/);
+  expect(get('geminiPair').getAttribute('aria-describedby')?.split(' ')).toContain('geminiRouteFeedback');
+  expect(get('geminiPair').parentElement?.nextElementSibling).toBe(feedback);
+  expect(get('geminiPair').disabled).toBe(true);
+  expect(get('geminiRouteSave').disabled).toBe(true);
+  expect(get('geminiMigration').hidden).toBe(false);
+  state.config.ui.locale = 'th';
+  push(state);
+  expect(feedback.textContent).toMatch(/เส้นทาง \/.+อาจใช้/);
+  get('geminiDiscardDraft').click();
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiPair').disabled).toBe(false);
+  expect(get('geminiRouteFeedback').hidden).toBe(true);
+  expect(get('geminiDiscardDraft').hidden).toBe(true);
+  expect(checkGeminiRoute).toHaveBeenCalledTimes(1);
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+});
+
+it.each(['__proto__', 'constructor', 'private-looking-fixture', 'funnel-policy'])(
+  'diagnostic Check renders only a recognized reason for its own state (%s)', async reason => {
+    const checkGeminiRoute = vi.fn(async () => okRoute({
+      state: 'conflict', issuer: 'https://machine.example.ts.net/comgu', reason
+    }));
+    const { get } = await setupCard({ getGeminiCandidateSetup: () => okRoute(validRoute), checkGeminiRoute });
+    get('geminiUsePath').click();
+    await settle();
+    const feedback = get('geminiRouteFeedback').textContent ?? '';
+    expect(feedback).toMatch(/conflicts with another service or a private port/i);
+    expect(feedback).not.toContain(reason);
+  }
+);
+
+it('stages a public-root reservation for Connect instead of saving or replacing the legacy route', async () => {
+  const staged = { selectedRoot: 'sample', issuer: 'https://machine.example.ts.net/comgu', port: 43828 };
+  const next = { ...validRoute, root: staged.selectedRoot, issuer: staged.issuer, port: staged.port, listening: true };
+  let settings = validRoute;
+  const beginGeminiCandidateSetup = vi.fn();
+  const saveGeminiRoute = vi.fn();
+  const disconnectGemini = vi.fn();
+  const connectGeminiDraft = vi.fn().mockResolvedValueOnce({ ok: false, error: 'GEMINI_CANCELLED' })
+    .mockImplementationOnce(() => {
+      settings = next;
+      return okRoute({ setup: next, mcpUrl: staged.issuer + '/mcp', workspaceLabel: 'sample',
+        clientId: 'synthetic-client', clientSecret: 'synthetic-secret', pin: 'sample-pin' });
+    });
+  const { get } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(settings),
+    checkGeminiRoute: () => okRoute({ state: settings === next ? 'mapped' : 'available',
+      issuer: staged.issuer, reservationRequired: true }),
+    beginGeminiCandidateSetup, saveGeminiRoute, disconnectGemini, connectGeminiDraft
+  });
+  const stage = async () => {
+    get('geminiUsePath').click();
+    await settle();
+    expect(get('geminiRouteFeedback').textContent).toMatch(/existing public app.+reserve the paths/i);
+    expect(get('geminiRouteSave').disabled).toBe(true);
+    expect(get('geminiPair').disabled).toBe(false);
+    expect(get('geminiIssuer').value).toBe(staged.issuer);
+    expect(get('geminiPort').value).toBe('43828');
+    expect(get('geminiClientSecret')).toBeNull();
+    expect(saveGeminiRoute).not.toHaveBeenCalled();
+  };
+  await stage();
+  expect(connectGeminiDraft).not.toHaveBeenCalled();
+  get('geminiPair').click();
+  await settle();
+  expect(connectGeminiDraft).toHaveBeenCalledExactlyOnceWith(staged);
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+  expect(get('geminiPort').value).toBe(String(validRoute.port));
+  expect(get('geminiStatus').textContent).toMatch(/cancelled/i);
+  expect(get('geminiClientSecret')).toBeNull();
+
+  await stage();
+  get('geminiPair').click();
+  await settle();
+  expect(connectGeminiDraft).toHaveBeenCalledTimes(2);
+  expect(connectGeminiDraft).toHaveBeenLastCalledWith(staged);
+  expect(get('geminiClientSecret').type).toBe('password');
+  expect(get('geminiMcpUrl').value).toBe(staged.issuer + '/mcp');
+  expect(get('geminiHttpsStage').textContent).toContain('Checked locally');
+  expect(get('geminiOAuthStage').dataset.complete).toBe('false');
+  expect(beginGeminiCandidateSetup).not.toHaveBeenCalled();
+  expect(disconnectGemini).not.toHaveBeenCalled();
+  expect(saveGeminiRoute).not.toHaveBeenCalled();
+});
+
+it('ignores a late successful reservation reply after the approved folder selection changes', async () => {
+  const draft = { selectedRoot: 'sample', issuer: 'https://machine.example.ts.net/comgu', port: 43828 };
+  const next = { ...validRoute, root: draft.selectedRoot, issuer: draft.issuer, port: draft.port, listening: true };
+  let resolve!: (value: unknown) => void;
+  const connectGeminiDraft = vi.fn(() => new Promise(resolveReply => { resolve = resolveReply; }));
+  const { get, state, push } = await setupCard({
+    getGeminiCandidateSetup: () => okRoute(validRoute),
+    checkGeminiRoute: () => okRoute({ state: 'available', issuer: draft.issuer, reservationRequired: true }),
+    connectGeminiDraft
+  });
+  get('geminiUsePath').click();
+  await settle();
+  get('geminiPair').click();
+  expect(connectGeminiDraft).toHaveBeenCalledExactlyOnceWith(draft);
+  state.config.roots[0].gemini = 'off';
+  push(state);
+  await settle();
+  resolve(await okRoute({ setup: next, mcpUrl: draft.issuer + '/mcp', workspaceLabel: 'sample',
+    clientId: 'new-client', clientSecret: 'late-synthetic-secret', pin: 'late-synthetic-pin' }));
+  await settle();
+  expect(get('geminiClientSecret')).toBeNull();
+  expect(get('geminiPin')).toBeNull();
+  expect(get('geminiMcpUrl')).toBeNull();
+  expect(get('geminiIssuer').value).toBe(validRoute.issuer);
+});
+
+
+it.each(['en', 'th'] as const)('shows the same %s command run and exact outcome first in Activity, with no Chat or duplicate row', async locale => {
+  let deliver: (entry: LogEntry) => void = () => undefined;
+  const surface = await mountDesktop({}, {
+    onLogEntry: (listener: (entry: LogEntry) => void) => {
+      deliver = listener;
+      return () => undefined;
+    }
+  });
+  const next = structuredClone(surface.state);
+  next.config.ui.locale = locale;
+  surface.push(next);
+  const doc = surface.window.document;
+  doc.querySelector<HTMLButtonElement>('[data-tab="activity"]')!.click();
+  const active = doc.getElementById('activeDeviceRows')!;
+  const history = doc.getElementById('fullFeed')!;
+  const start: LogEntry = {
+    time: 100, sequence: 10, level: 'info', message: 'private-output-fixture-not-for-activity',
+    deviceAction: { id: 314, source: 'core', action: 'exec_command', phase: 'running',
+      requested: 'git status', shell: 'powershell', launcher: 'shell', startedAt: 100 }
+  };
+  deliver(start);
+  const row = active.querySelector('[data-device-action="314"]')!;
+  const shown = () => row.querySelector('.rest')!.textContent!.split(' · ');
+  const safePreview = t(locale, 'activity.commandPreview', { command: 'git status' });
+  expect(shown().slice(0, 2)).toEqual([t(locale, 'activity.running'), safePreview]);
+  expect(shown()).toContain('ComGu Core');
+  expect(row.textContent).not.toContain(start.message);
+  expect(doc.querySelector('[data-panel="chat"]')).toBeNull();
+
+  deliver({
+    ...start, time: 150, sequence: 11, level: 'warn',
+    deviceAction: { ...start.deviceAction!, phase: 'exited', exitCode: 7, elapsedMs: 50 }
+  });
+  expect(history.querySelector('[data-device-action="314"]')).toBe(row);
+  expect(active.querySelector('[data-device-action="314"]')).toBeNull();
+  expect(shown().slice(0, 3)).toEqual([
+    t(locale, 'activity.exited'), t(locale, 'activity.exitCode', { code: 7 }), safePreview
+  ]);
+  // A stale push cannot roll the same row back or expose its raw log message.
+  deliver(start);
+  expect(doc.querySelectorAll('[data-device-action="314"]')).toHaveLength(1);
+  expect(shown()[1]).toBe(t(locale, 'activity.exitCode', { code: 7 }));
+
+  deliver({
+    ...start, time: 151, sequence: 12,
+    deviceAction: { id: 315, source: 'desktop', action: 'observe', phase: 'completed' }
+  });
+  const desktop = history.querySelector('[data-device-action="315"] .rest')!.textContent;
+  expect(desktop).toContain(t(locale, 'activity.completed'));
+  expect(desktop).toContain('ComGu Desktop');
 });

@@ -1,0 +1,23 @@
+[package]
+name = "comgu-status-composition"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+[workspace]
+default-members = ["."]
+resolver = "3"
+[dependencies]
+comgu-local-control = { path = "../../../native/crates/comgu-local-control" }
+comgu-status-host-candidate = { path = "../../../native/tests/reference/local-control/status-host" }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util","time"] }
+# Both the executable and these dependencies are synthetic fixture scope only.
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-profile = { path = "../../../native/crates/comgu-profile" }
+comgu-runtime-owner = { path = "../../../native/crates/comgu-runtime-owner", features = ["tokio-status-notification"] }
+rustix = { version = "=1.1.6", features = ["fs","process"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["net","rt","macros"] }
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }
+[lints.rust]
+unsafe_code = "forbid"

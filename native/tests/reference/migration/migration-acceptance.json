@@ -1,0 +1,15 @@
+{
+  "kind": "future-v5-importer-expectations-not-executed",
+  "target": "same OS account, disposable profile, v4.1.7 to v5",
+  "status": "NOT_RUN",
+  "runForExistingProfileRows": [
+    {"stage":"discovery","expect":["no writes before exclusive profile ownership","existing credentials or route evidence is not a clean install when config.json is absent"]},
+    {"stage":"pre-promotion","expect":["private complete backup with verified source inventory and bytes","old files unchanged","no secrets or host paths in public diagnostics","journal contains no secret values","no network or driver startup during import"]},
+    {"stage":"first-launch","expect":["preserve stored roots, provider grants, and effective ceilings separately","preserve valid credentials as independent endpoint identities","do not mint replacements after damaged/missing credentials","preserve original stopped routes; copied active route is not fresh authority","degraded credential provider is scoped to affected providers; no false connected state"]},
+    {"stage":"interrupted-before-promotion","expect":["no partially promoted profile","recover using durable journal","no duplicated job/activity, tunnel, browser or side effect","old profile and backup remain available"]},
+    {"stage":"second-launch","expect":["one completed import","identical logical settings and identity","no duplicate records or unnecessary provider actions"]},
+    {"stage":"failed-import-and-rollback","expect":["v4.1.7 reopens its intact original settings and published identity","no discarded original data","report failure rather than claiming a clean install or replacing credentials"]}
+  ],
+  "cleanControl":"Treat a genuinely new profile separately; don't invoke a credential creator in an existing-profile damage path.",
+  "platformTests":"Use host-specific permissions, locking, installer identity and secret store tests on the matching OS. A Linux projection of a Windows mask does not validate Windows, macOS or a platform keyring."
+}

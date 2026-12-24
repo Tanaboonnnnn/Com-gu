@@ -1,0 +1,3 @@
+/.cargo-test-home/
+/target/
+/harness/staging-acceptance/.comgu-acceptance-*

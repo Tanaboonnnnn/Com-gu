@@ -79,24 +79,7 @@ export interface SurfaceDefinition {
   tools: readonly string[];
 }
 
-/**
- * Core — the coding loop.
- *
- * `session` and `agents` live here rather than on surfaces of their own, and that is a
- * decision with a concrete reason rather than a tidiness preference:
- *
- *  - `session` is how a chat discovers and reads local recordings of past or concurrently
- *    running work — including exact authored messages and the arguments/result of one call.
- *    That is part of the coding loop rather than an extra connector.
- *  - `agents` is one flat tool and is registered only while multi-agent mode is on.
- *    Fresh installs enable it; an existing config that keeps it off still pays nothing for
- *    it here. A dedicated connector for one conditional schema is pure setup overhead with
- *    no discovery benefit.
- *
- * Core declares 8 possible tool names below, but at most 7 schemas are live at once. `find`
- * and the exec pair are mutually exclusive — `find` exists only when command execution is
- * off — so no runtime tools/list reaches all 8 declarations.
- */
+/** Core is file and terminal access. No browser-backed schema is part of discovery. */
 const CORE: SurfaceDefinition = {
   id: 'core',
   serverName: 'chat-on-steroids-core',
@@ -104,12 +87,10 @@ const CORE: SurfaceDefinition = {
   description:
     'Read and edit code and text files on this computer, and run commands in a real terminal. ' +
     'Use for: opening and reading files, searching a repository, applying patches, creating, renaming and deleting files, ' +
-    'running builds, tests, linters, git, npm and shell commands, and continuing long-running or interactive terminal sessions. ' +
-    'Also searches and reads local recordings of previous or concurrently running ChatGPT work, and — when the user has ' +
-    'enabled it — spawns and coordinates worker agents, subagents or a parallel swarm across several ChatGPT conversations.',
+    'running builds, tests, linters, git, npm and shell commands, and continuing long-running or interactive terminal sessions.',
   cardSummary: 'Files, patches and the terminal. Required — this is the coding connector.',
   required: true,
-  tools: ['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin', 'session', 'agents']
+  tools: ['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin']
 };
 
 /**

@@ -1,0 +1,17 @@
+[package]
+name = "comgu-legacy-dry-run-candidate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-approved-read = { path = "../comgu-approved-read" }
+
+[lints.rust]
+unsafe_code = "forbid"

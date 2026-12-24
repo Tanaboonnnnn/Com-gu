@@ -1,0 +1,15 @@
+[package]
+name = "comgu-provider-mocks"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+comgu-tunnel = { path = "../comgu-tunnel" }
+
+[lints.rust]
+unsafe_code = "forbid"

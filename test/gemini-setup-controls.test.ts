@@ -1,12 +1,13 @@
 import { promises as fs } from 'node:fs';
 import { expect, it } from 'vitest';
 
-it('provides a separate Gemini setup button that is hidden until the main process has a candidate', async () => {
+it('provides a separate Gemini setup card gated by platform, with pairing initially disabled', async () => {
   const [html, renderer, preload, ipc] = await Promise.all([
     'src/renderer/index.html', 'src/renderer/main.ts', 'src/preload/index.ts', 'src/main/ipc.ts'
   ].map(file => fs.readFile(file, 'utf8')));
   expect(html).toMatch(/id="geminiCandidateSetup"[^>]*hidden/);
-  expect(html).toContain('id="geminiPair"');
+  expect(html).toMatch(/id="geminiPair"[^>]*disabled/);
+  expect(html).toContain('id="geminiCheck"');
   expect(renderer).toContain('api.getGeminiCandidateSetup()');
   expect(renderer).toContain('api.beginGeminiCandidateSetup()');
   expect(preload).toContain("'gemini-candidate:begin'");

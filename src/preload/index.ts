@@ -7,8 +7,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppState, BrowserFamily, Capabilities, Config, Diagnosis, ExtensionPairingView, LaunchAtLoginState, LogEntry } from '../shared/types.js';
-import type { Handoff, SessionEvent, SessionSummary, ClearAgentResult, SwarmState, TokenPressure } from '../shared/session.js';
+import type { AppState, Capabilities, Config, Diagnosis, GeminiRouteCheck, GeminiRouteInput, GeminiSetupStatus, GeminiZrokInput, GeminiZrokStatus, LaunchAtLoginState, LogEntry } from '../shared/types.js';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string; errorCode?: string };
 
@@ -18,41 +17,8 @@ const call = <T>(channel: string, payload?: unknown): Promise<Reply<T>> =>
 export interface SettingsPatch {
   capabilities: Capabilities;
   readOnly: boolean;
-  browser: Config['browser'];
   tunnel: Config['tunnel'];
   ui: Config['ui'];
-  sessions: Config['sessions'];
-  compaction: Config['compaction'];
-  multiAgent: Config['multiAgent'];
-  goal: Config['goal'];
-}
-
-/** One page of the OpenRouter catalogue, as the model picker asks for it. */
-export interface GoalModelPage {
-  models: Array<{ id: string; name: string; created: number; contextLength: number }>;
-  total: number;
-}
-
-export interface SessionList {
-  sessions: SessionSummary[];
-  activeId: string | null;
-  pressure: Array<TokenPressure & { id: string }>;
-  /** Total retained sessions, not merely the current IPC page. */
-  total: number;
-  nextCursor: SessionListCursor | null;
-}
-
-export interface SessionListCursor {
-  updatedAt: number;
-  id: string;
-}
-
-export interface SessionDetail {
-  summary: SessionSummary | null;
-  events: SessionEvent[];
-  total: number;
-  /** First sequence not represented by this response; pass back as `from` for live deltas. */
-  nextFrom: number;
 }
 
 export type UpdateUiState =
@@ -62,7 +28,7 @@ export type UpdateUiState =
   | { status: 'downloading' | 'launched'; currentVersion: string; latestVersion: string }
   | { status: 'error'; currentVersion: string; message: string };
 
-export type RecoveryOperation = 'reconnect-bridge' | 'restart-tunnel' | 'reopen-browser' | 'wake-prime';
+export type RecoveryOperation = 'restart-tunnel';
 export interface RecoveryUiResult {
   operation: RecoveryOperation;
   outcome: 'recovered' | 'degraded' | 'failed' | 'requires-user';
@@ -74,60 +40,50 @@ const api = {
   getState: () => call<AppState>('state:get'),
   getLaunchAtLogin: () => call<LaunchAtLoginState>('startup:get'),
   setLaunchAtLogin: (enabled: boolean) => call<LaunchAtLoginState>('startup:set', { enabled }),
-  getBrowserFamilies: () => call<BrowserFamily[]>('browser:list'),
   getUpdateState: () => call<UpdateUiState>('update:get'),
   checkForUpdate: () => call<UpdateUiState>('update:check'),
   installUpdate: () => call<UpdateUiState>('update:install'),
   saveSettings: (patch: SettingsPatch, base: SettingsPatch) => call<AppState>('settings:save', { patch, base }),
   addRoot: () => call<AppState>('roots:add'),
+  addGeminiRoot: () => call<AppState>('roots:addGemini'),
+  setRootProviders: (
+    root: Config['roots'][number], patch: { enabled?: boolean; gemini?: 'off' | 'read' | 'edit' }
+  ) => call<AppState>('roots:setProviders', { root, patch }),
   removeRoot: (name: string) => call<AppState>('roots:remove', { name }),
   renameRoot: (name: string, newName: string) => call<AppState>('roots:rename', { name, newName }),
   setRootEnabled: (name: string, enabled: boolean) => call<AppState>('roots:setEnabled', { name, enabled }),
   setApiKey: (value: string) => call<AppState>('secret:set', { value }),
   resetUnreadableSecrets: () => call<AppState>('secret:resetUnreadable'),
-  // The goal loop's own credential. Same channel, named slot; the value only ever goes in.
-  setGoalKey: (value: string) => call<AppState>('secret:set', { value, key: 'openRouterApiKey' }),
-  listGoalModels: (offset: number) => call<GoalModelPage>('goal:models', { offset }),
   pickBinary: () => call<AppState>('binary:pick'),
   connect: () => call<AppState>('connection:connect'),
   disconnect: () => call<AppState>('connection:disconnect'),
   runDiagnostics: () => call<Diagnosis>('diagnostics:run'),
   recoverSystem: (operation: RecoveryOperation) => call<RecoveryUiResult>('recovery:run', operation),
   getLog: () => call<LogEntry[]>('log:get'),
-  getLogText: () => call<string>('log:text'),
-  getLogJson: () => call<string>('log:json'),
+  getLogText: (scope?: 'all' | 'device') => call<string>('log:text', scope),
+  getLogJson: (scope?: 'all' | 'device') => call<string>('log:json', scope),
   writeClipboard: (text: string) => call<boolean>('clipboard:write', { text }),
   openLink: (url: string) => call<boolean>('link:open', { url }),
-  getGeminiCandidateSetup: () => call<boolean>('gemini-candidate:status'),
+  getGeminiCandidateSetup: () => call<GeminiSetupStatus | null>('gemini-candidate:status'),
+  checkGeminiRoute: (route: GeminiRouteInput) => call<GeminiRouteCheck>('gemini-candidate:check-route', route),
+  saveGeminiRoute: (route: GeminiRouteInput) => call<GeminiSetupStatus>('gemini-candidate:save-route', route),
+  disconnectGemini: () => call<void>('gemini-candidate:disconnect'),
+  connectGeminiDraft: (route: GeminiRouteInput) => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiSetupStatus;
+  }>('gemini-candidate:connect-draft', route),
   beginGeminiCandidateSetup: () => call<{
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup?: never;
   }>('gemini-candidate:begin'),
 
-  // Sessions, compaction and the browser bridge. Everything here is read-only or a
-  // named action; there is still no channel that takes a path or a command.
-  listSessions: (options?: { cursor?: SessionListCursor; limit?: number }) =>
-    call<SessionList>('sessions:list', options ?? {}),
-  getSession: (id: string, options?: { from?: number; limit?: number }) =>
-    call<SessionDetail>('sessions:events', { id, ...options }),
-  deleteSession: (id: string) => call<boolean>('sessions:delete', { id }),
-  getHandoff: (id: string, handoffId?: string) => call<Handoff | null>('handoff:get', { id, handoffId }),
+  getGeminiZrokStatus: () => call<GeminiZrokStatus | null>('gemini-zrok:status'),
+  connectGeminiZrok: (route: GeminiZrokInput) => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiZrokStatus;
+  }>('gemini-zrok:connect', route),
+  stopGeminiZrok: () => call<void>('gemini-zrok:stop'),
 
-  unpairExtension: () => call<AppState>('bridge:unpair'),
-  getExtensionPairing: () => call<ExtensionPairingView>('bridge:getExtensionPairing'),
-  approveExtensionPairing: (expectedOrigin: string) => call<ExtensionPairingView>('bridge:approveExtensionPairing', { expectedOrigin }),
-  revokeExtensionPairing: () => call<ExtensionPairingView>('bridge:revokeExtensionPairing'),
-  downloadExtension: () => call<boolean>('bridge:downloadExtension'),
-  // The renderer can ask where the extension is and ask for it to be opened, but the
-  // path it gets back is only ever displayed: the open happens in the main process
-  // against a folder the renderer never chose.
-  extensionPath: () => call<string | null>('bridge:extensionPath'),
-  openExtensionFolder: () => call<string>('bridge:openExtensionFolder'),
-
-  getSwarm: () => call<SwarmState>('swarm:get'),
-  resetSwarm: () => call<SwarmState>('swarm:reset'),
-  // Clearing the prime ends the run; clearing a worker frees that slot. Which of the two
-  // happened comes back in the result — the renderer does not decide it.
-  clearAgent: (id: string) => call<ClearAgentResult>('swarm:clearAgent', id),
   prepareCommandSandbox: () => call<AppState>('commandSandbox:prepare'),
 
   onStateChanged: (listener: (state: AppState) => void): (() => void) => {
@@ -144,16 +100,6 @@ const api = {
     const wrapped = (_event: unknown, entry: LogEntry): void => listener(entry);
     ipcRenderer.on('log:entry', wrapped);
     return () => ipcRenderer.removeListener('log:entry', wrapped);
-  },
-  onSessionChanged: (listener: () => void): (() => void) => {
-    const wrapped = (): void => listener();
-    ipcRenderer.on('session:changed', wrapped);
-    return () => ipcRenderer.removeListener('session:changed', wrapped);
-  },
-  onSwarmChanged: (listener: (state: SwarmState) => void): (() => void) => {
-    const wrapped = (_event: unknown, state: SwarmState): void => listener(state);
-    ipcRenderer.on('swarm:changed', wrapped);
-    return () => ipcRenderer.removeListener('swarm:changed', wrapped);
   }
 };
 

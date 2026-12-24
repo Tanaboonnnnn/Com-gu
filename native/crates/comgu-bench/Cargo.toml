@@ -1,0 +1,23 @@
+[package]
+name = "comgu-bench"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "comgu-bench"
+path = "src/main.rs"
+bench = false
+doc = false
+
+[dependencies]
+comgu-core-backend = { path = "../comgu-core-backend" }
+comgu-files = { path = "../comgu-files" }
+comgu-jobs = { path = "../comgu-jobs" }
+comgu-local-control = { path = "../comgu-local-control" }
+comgu-mcp-server = { path = "../comgu-mcp-server" }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"

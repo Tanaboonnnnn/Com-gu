@@ -209,7 +209,7 @@ function describeSurfaces(): SurfaceStatus[] {
 
 function desktopUnavailableDetail(id: SurfaceId): string {
   if (id === 'desktop' && !runtimeDependencies.desktopSupported()) {
-    return 'Desktop automation is unavailable on this platform or graphical session. Core files, terminal, sessions and sub-agents remain available.';
+    return 'Desktop automation is unavailable on this platform or graphical session. Core files and terminal remain available.';
   }
   return id === 'desktop'
     ? 'Turn on "See the screen", "Control mouse and keyboard" or a clipboard permission to use this connector.'
@@ -230,8 +230,6 @@ function toolsFor(id: SurfaceId): string[] {
   if (!caps.command && caps.search) tools.push('find');
   if (caps.create || caps.edit || caps.move || caps.deleteFile) tools.push('apply_patch');
   if (caps.command) tools.push('exec_command', 'write_stdin');
-  if (config.sessions.record) tools.push('session');
-  if (config.multiAgent.enabled) tools.push('agents');
   if (desktopUsesCore(config.tunnel)) tools.push(...toolsFor('desktop'));
   return tools;
 }
@@ -327,7 +325,7 @@ async function connectImpl(): Promise<void> {
   // A root is required by the capabilities that actually cross the filesystem boundary,
   // not by the mere presence or absence of Desktop. Otherwise enabling screen/clipboard
   // could accidentally waive the root needed by Core's file or command semantics.
-  if (config.roots.length === 0 && requiresApprovedFilesystemRoot(config)) {
+  if (!config.roots.some(root => root.enabled !== false) && requiresApprovedFilesystemRoot(config)) {
     await candidateDesktopDriver?.dispose().catch(() => undefined);
     candidateDesktopDriver = null;
     activeDesktopCapabilities = undefined;
@@ -343,6 +341,10 @@ async function connectImpl(): Promise<void> {
         roots: live.roots,
         caps: runtimeCapabilities(live),
         readOnly: live.readOnly,
+        // The UI projection above and the endpoint must agree even after an upgrade
+        // with legacy recording/worker settings still present in config.json.
+        sessionTools: false,
+        agentTools: false,
         privacyScreenshots: live.ui.privacyScreenshots
       };
     }, currentMachineProfile(), runtimeDependencies.profile, candidateDesktopDriver, activeDesktopOnCore);

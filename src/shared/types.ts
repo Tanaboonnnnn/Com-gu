@@ -102,8 +102,66 @@ export interface Root {
   name: string;
   /** Absolute host path. Never sent to the model. */
   path: string;
-  /** Persisted user authority. Missing means enabled for pre-3.3 configs. */
+  /** GPT authority. Missing means enabled for pre-3.3 configs. */
   enabled?: boolean;
+  /** Missing only on legacy roots; only the old route's one selection qualifies. */
+  gemini?: 'off' | 'read' | 'edit';
+  /** Local grant generations. Off/on between two requests cannot revive the old client. */
+  geminiGrantId?: string;
+  geminiEditId?: string;
+}
+
+// Local Setup only: a non-secret HTTPS origin and port may be shown to the trusted
+// main window. Never include OAuth credentials, raw CLI output or filesystem errors.
+export interface GeminiRouteInput {
+  selectedRoot: string;
+  issuer: string;
+  port: number;
+}
+
+// These labels identify the first cause found by the read-only check, not raw Serve data.
+export type GeminiRouteReason = 'foreground-443' | 'other-host-443' | 'incompatible-443' | 'private-443' |
+  'root-fallback' | 'ambiguous-mount' | 'namespace-conflict' | 'partial-namespace' |
+  'local-port-reserved' | 'unsupported-config' | 'funnel-policy';
+
+export interface GeminiRouteCheck {
+  state: 'available' | 'mapped' | 'conflict' | 'not-installed' | 'not-running' |
+    'wrong-host' | 'port-busy' | 'invalid' | 'unavailable';
+  reason?: GeminiRouteReason;
+  issuer?: string;
+  /** An exact match owned by a foreground process, not a persistent mapping. */
+  foreground?: true;
+  /** Advisory only. Main must attest and bind a same-origin reservation before writing. */
+  reservationRequired?: true;
+}
+
+export interface GeminiSetupStatus {
+  state: 'missing' | 'unreadable' | 'invalid' | 'workspace' | 'permissions' | 'ready' | 'restart';
+  configPath: string;
+  root?: string;
+  issuer?: string;
+  port?: number;
+  listening?: boolean;
+  paired?: boolean;
+  readSucceeded?: boolean;
+}
+
+/** A managed zrok share is independent of the saved Tailscale setup. */
+export interface GeminiZrokInput {
+  selectedRoot: string;
+  issuer: string;
+}
+
+export interface GeminiZrokStatus {
+  saved?: GeminiZrokInput;
+  listening: boolean;
+  autoResume?: boolean;
+  resumePending?: boolean;
+  paired?: boolean;
+  readSucceeded?: boolean;
+  unavailable?: boolean;
+  tailscaleActive?: boolean;
+  scopeChanged?: boolean;
 }
 
 export type TunnelKind = 'openai' | 'cloudflared' | 'manual';
@@ -377,8 +435,32 @@ export interface Diagnosis {
   summary: string;
 }
 
+/** A local display receipt, intentionally incapable of carrying argv, paths, I/O or handles. */
+export interface DeviceAction {
+  id: number;
+  source: 'core' | 'desktop' | 'gemini';
+  action: 'exec_command' | 'write_stdin' | 'apply_patch' | 'files_patch_v1' | 'read' | 'find' | 'view_image' | 'observe' | 'computer';
+  phase: 'launch_unconfirmed' | 'running' | 'exited' | 'completed' | 'not_started' | 'failed' | 'unknown';
+  actor?: string;
+  requested?: string;
+  batchSize?: number;
+  shell?: 'zsh' | 'bash' | 'powershell' | 'sh' | 'cmd';
+  launcher?: 'shell' | 'sandbox';
+  startedAt?: number;
+  elapsedMs?: number;
+  exitCode?: number;
+  signal?: string | number;
+  /** Only the patch implementation can supply a positive observed count. Omitted is unknown. */
+  changedFiles?: number;
+}
+
+export const ACTIVITY_LIMIT = 500;
+
 export interface LogEntry {
   time: number;
+  /** Monotonic within this main process, to merge a snapshot with concurrent live entries. */
+  sequence?: number;
+  deviceAction?: DeviceAction;
   level: 'info' | 'warn' | 'error';
   message: string;
   /** Agent that caused this line, in multi-agent mode only. Absent otherwise. */
@@ -456,20 +538,13 @@ export type UpdateDownloadResult =
   | { status: 'downloaded'; version: string; installerPath: string; sha256: string }
   | { status: 'error'; message: string };
 
-/**
- * Whether the enabled product surface currently needs the companion browser extension.
- *
- * Recording consumes browser observations, and multi-agent uses the browser to open/bind
- * worker chats. Goal and compaction also execute through that bridge, but both depend on a
- * recorded session, so they are not independently viable reasons to require a browser when
- * recording itself is off.
- */
-export function browserExtensionRequired(config: Pick<Config, 'sessions' | 'multiAgent'>): boolean {
-  return config.sessions.record || config.multiAgent.enabled;
+/** Compatibility helper: legacy settings cannot enable a retired companion. */
+export function browserExtensionRequired(_config: Pick<Config, 'sessions' | 'multiAgent'>): boolean {
+  return false;
 }
 
 export interface AppState {
-  config: Config;
+  config: Pick<Config, 'roots' | 'capabilities' | 'readOnly' | 'tunnel' | 'ui'>;
   status: ConnectionStatus;
   platform: PlatformInfo;
   secureStorage: SecureStorageInfo;
@@ -479,14 +554,11 @@ export interface AppState {
   storedCredentialsAccessFailed: boolean;
   /** True when an OpenAI control-plane API key is stored. The key itself never leaves the main process. */
   hasApiKey: boolean;
-  /** True when an OpenRouter key is stored, which is what the goal loop spends. Same rule: the key stays here. */
-  hasGoalKey: boolean;
   /** Resolved path of the tunnel binary we would run, or null if we cannot find one. */
   resolvedBinary: string | null;
   /** Version of the tunnel-client copy shipped inside the app, for diagnostics. */
   bundledTunnelVersion: string | null;
-  bridge: BridgeStatus;
-  /** Canonical v1 component health projection; detailed transport state stays in status/bridge. */
+  /** Canonical component health projection; transport details stay in status. */
   systemHealth: SystemHealthComponent[];
   /** Renderer-safe OS command-confinement readiness; never includes native helper/root paths. */
   commandSandbox?: CommandSandboxRuntimeStatus;
@@ -559,7 +631,7 @@ export const CAPABILITY_DETAILS: Record<Capability, string> = {
   edit: 'Exact edits, applied atomically across files.',
   move: 'Move or rename, both ends inside approved folders.',
   deleteFile: 'Permanent — there is no Recycle Bin.',
-  command: 'Run commands as you, OS-confined to the active WorkspaceScope.',
+  command: 'Ordinary ChatGPT shell commands run as your local user and can access files outside approved folders. Only Run-scoped commands are confined by the OS to WorkspaceScope.',
   screen: 'Screenshots, open windows, and the controls on them.',
   control: 'Moves the pointer, clicks, types and presses keys, as you.',
   clipboardRead: 'Read the current clipboard text.',

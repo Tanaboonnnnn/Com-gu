@@ -50,6 +50,8 @@ export interface Rect {
 
 export interface WindowInfo {
   id: number;
+  /** Native process instance identity; never returned by ordinary public observations. */
+  identity?: string;
   title: string;
   process: string;
   x: number;
@@ -409,10 +411,14 @@ export async function stopComputerHelper(): Promise<void> {
   await Promise.allSettled([...helperRetirements]);
 }
 
-async function sendHelperRequest(request: Record<string, unknown>): Promise<Record<string, any>> {
+async function sendHelperRequest(request: Record<string, unknown>, revalidate?: () => void): Promise<Record<string, any>> {
+  const wire = `${JSON.stringify(request)}\n`;
   const runtime = await startHelper();
   if (runtime.pending) throw new ComputerError('Desktop helper received overlapping requests.');
 
+  // Do not check before awaiting the helper: an expired queued grant must never
+  // reach the pipe. There is no await between this trusted local check and write.
+  revalidate?.();
   return new Promise<Record<string, any>>((resolve, reject) => {
     let pending: PendingHelperRequest;
     const timer = setTimeout(() => {
@@ -421,7 +427,7 @@ async function sendHelperRequest(request: Record<string, unknown>): Promise<Reco
     }, helperTimeoutMs(request) + (runtime.ready ? 0 : HELPER_STARTUP_GRACE_MS));
     pending = { resolve, reject, timer };
     runtime.pending = pending;
-    runtime.child.stdin.write(`${JSON.stringify(request)}\n`, 'utf8', (error) => {
+    runtime.child.stdin.write(wire, 'utf8', (error) => {
       if (!error) return;
       if (runtime.pending !== pending) return;
       rejectAfterHelperRetirement(
@@ -433,13 +439,13 @@ async function sendHelperRequest(request: Record<string, unknown>): Promise<Reco
   });
 }
 
-function runHelper(request: Record<string, unknown>): Promise<Record<string, any>> {
+function runHelper(request: Record<string, unknown>, revalidate?: () => void): Promise<Record<string, any>> {
   const queuedAt = Date.now();
   const operation = typeof request['op'] === 'string' ? request['op'] : 'unknown';
   const result = helperQueue.then(async () => {
     const startedAt = Date.now();
     try {
-      return await sendHelperRequest(request);
+      return await sendHelperRequest(request, revalidate);
     } finally {
       logInfo(
         `desktop timing op=${operation} helper_queue_ms=${startedAt - queuedAt} helper_ms=${Date.now() - startedAt}`
@@ -466,6 +472,7 @@ interface Frame {
   width: number;
   height: number;
   windowId: number | null;
+  windowIdentity?: string;
   windowGeometry: Rect | null;
   captureMode: Screenshot['captureMode'];
 }
@@ -563,8 +570,8 @@ export async function focusWindow(id: number): Promise<boolean> {
   return reply['focused'] === true;
 }
 
-export async function activeWindow(): Promise<{ window: WindowInfo | null; screen: Rect }> {
-  const reply = await runHelper({ op: 'active' });
+export async function activeWindow(withIdentity = false): Promise<{ window: WindowInfo | null; screen: Rect }> {
+  const reply = await runHelper({ op: 'active', ...(withIdentity ? { withIdentity } : {}) });
   const value = reply['window'];
   const window = value && typeof value === 'object' ? (value as WindowInfo) : null;
   return { window, screen: reply['screen'] as Rect };
@@ -656,6 +663,7 @@ export async function getWindowState(opts: {
   maxElements?: number;
   includeScreenshot?: boolean;
   includeUi?: boolean;
+  withIdentity?: boolean;
 }): Promise<{ window: WindowInfo; snapshotId: number | null; screenshot: Screenshot | null; elements: UiElementInfo[] }> {
   return exclusive(async () => {
     const includeScreenshot = opts.includeScreenshot !== false;
@@ -670,6 +678,7 @@ export async function getWindowState(opts: {
       const reply = await runHelper({
         op: 'snapshot',
         ...(opts.window === undefined ? {} : { id: opts.window }),
+        ...(opts.withIdentity ? { withIdentity: true } : {}),
         includeScreenshot,
         includeUi,
         maxWidth: limit,
@@ -679,7 +688,7 @@ export async function getWindowState(opts: {
       const value = reply['window'];
       const window = value && typeof value === 'object' ? (value as WindowInfo) : null;
       if (!window) throw new ComputerError('WINDOW_NOT_FOUND: no matching visible window is available');
-      const shot = file ? await screenshotFromReply(reply, file, window.id) : null;
+      const shot = file ? await screenshotFromReply(reply, file, window.id, undefined, window.identity) : null;
       const frame = shot ? frameById(shot.frameId) : null;
       const found = includeUi
         ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply)
@@ -751,7 +760,8 @@ async function screenshotFromReply(
   reply: Record<string, any>,
   file: string,
   requestedWindow: number | null,
-  inheritedWindowGeometry?: Rect | null
+  inheritedWindowGeometry?: Rect | null,
+  windowIdentity?: string
 ): Promise<Screenshot> {
   const region = reply['region'] as Rect;
   const size = reply['image'] as { width: number; height: number };
@@ -789,6 +799,7 @@ async function screenshotFromReply(
     width: size.width,
     height: size.height,
     windowId: requestedWindow,
+    windowIdentity,
     windowGeometry:
       inheritedWindowGeometry === undefined
         ? requestedWindow === null
@@ -933,6 +944,9 @@ export async function actAndCapture(
   actions: Action[],
   opts: {
     frameId?: number;
+    strictWindowId?: number;
+    strictWindowIdentity?: string;
+    revalidate?: () => void;
     capture?: {
       window?: number;
       full?: boolean;
@@ -945,6 +959,9 @@ export async function actAndCapture(
   } = {}
 ): Promise<ActionResult & { screenshot: Screenshot | null; verification: VerificationResult | null }> {
   return exclusive(async () => {
+    if ((opts.strictWindowId !== undefined || opts.strictWindowIdentity !== undefined) && (opts.capture || opts.verify)) {
+      throw new ComputerError('WINDOW_SCOPE: a restricted input request cannot capture or verify additional targets.');
+    }
     const before = opts.frameId === undefined ? lastFrame : frameById(opts.frameId);
     // capture.crop is expressed in pixels of the screenshot the caller saw, exactly like a
     // coordinate action. Another chat/agent can replace the app-global lastFrame between that
@@ -1067,8 +1084,24 @@ async function verifyDesktopLocked(spec: VerificationSpec): Promise<Verification
 
 async function actLocked(
   actions: Action[],
-  opts: { frameId?: number }
+  opts: { frameId?: number; strictWindowId?: number; strictWindowIdentity?: string; revalidate?: () => void }
 ): Promise<ActionResult> {
+  const { strictWindowId, strictWindowIdentity } = opts;
+  const requestedFrame = frameById(opts.frameId);
+  if (strictWindowId !== undefined || strictWindowIdentity !== undefined) {
+    if (strictWindowId === undefined || !Number.isSafeInteger(strictWindowId) || strictWindowId <= 0 ||
+        !strictWindowIdentity || !/^\d{1,10}:\d{1,19}:\d{1,10}$/.test(strictWindowIdentity) || actions.length !== 1 ||
+        typeof opts.revalidate !== 'function' ||
+        !actions.every(a => a.type === 'click' || a.type === 'double_click' || a.type === 'scroll' ||
+          a.type === 'click_ref' || a.type === 'set_value')) {
+      throw new ComputerError('WINDOW_SCOPE: unsupported action for a restricted window.');
+    }
+    if (!requestedFrame || requestedFrame.captureMode !== 'window' ||
+        requestedFrame.windowId !== strictWindowId || requestedFrame.windowIdentity !== strictWindowIdentity ||
+        !requestedFrame.windowGeometry) {
+      throw new ComputerError('WINDOW_SCOPE: restricted input requires a direct frame of the exact window.');
+    }
+  }
   const pointing = new Set(['move', 'click', 'double_click', 'scroll', 'drag']);
   const needsFrame = actions.some((a) => pointing.has(a.type));
   if (needsFrame && frames.size === 0) {
@@ -1083,7 +1116,6 @@ async function actLocked(
       'FRAME_REQUIRED: coordinate actions must include the frameId returned with the screenshot they came from.'
     );
   }
-  const requestedFrame = frameById(opts.frameId);
   // Keep a small immutable history so an unrelated observation does not invalidate a
   // caller's coordinates. The helper revalidates a window-bound frame's exact geometry
   // immediately before input, so retaining it does not turn old pixels into blind clicks.
@@ -1139,6 +1171,9 @@ async function actLocked(
   for (const action of actions) {
     if (action.type !== 'click_ref' && action.type !== 'set_value') continue;
     if (!uiTargets.has(action.ref)) uiTargets.set(action.ref, uiTarget(action.ref));
+    if (strictWindowId !== undefined && uiTargets.get(action.ref)?.window !== strictWindowId) {
+      throw new ComputerError('WINDOW_SCOPE: semantic ref does not belong to the authorized window.');
+    }
   }
 
   const mapOne = (action: Action): Record<string, unknown> => {
@@ -1220,18 +1255,20 @@ async function actLocked(
       reply = await runHelper({
         op: 'act',
         actions: sending,
-        ...(needsFrame
+        ...(strictWindowId === undefined ? {} : { strictWindowId, strictWindowIdentity }),
+        ...(needsFrame || strictWindowId !== undefined
           ? {
               frame: {
                 id: frame.id,
                 window: frame.windowId,
+                ...(strictWindowId === undefined ? {} : { windowIdentity: frame.windowIdentity }),
                 region: frame.region,
                 windowGeometry: frame.windowGeometry,
                 captureMode: frame.captureMode
               }
             }
           : {})
-      });
+      }, opts.revalidate);
       helperUsed = true;
       const helperRoutes = Array.isArray(reply['routes']) ? reply['routes'].map(String) : [];
       for (let index = 0; index < sending.length; index++) {

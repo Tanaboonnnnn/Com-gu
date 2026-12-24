@@ -15,6 +15,8 @@ import {
   verifySha256
 } from '../packages/comgu-cli/lib/install.mjs';
 import { resolveCliTarget } from '../packages/comgu-cli/lib/platform.mjs';
+// @ts-expect-error Packaging-only ESM script.
+import { verifiedWindowsArchiveTool } from '../scripts/windows-packaging-archive.mjs';
 
 describe('ComGu CLI installer core', () => {
   it('reports the npm bootstrap version without preparing an install root', async () => {
@@ -155,7 +157,11 @@ describe('ComGu CLI installer core', () => {
     const asset = assetNameForTarget(target);
     if (process.platform === 'win32') {
       await fs.writeFile(path.join(fixture, 'comgu.cmd'), '@echo off\r\necho fixture\r\n', 'utf8');
-      execFileSync('tar.exe', ['-a', '-cf', path.join(releaseRoot, asset), '-C', path.dirname(fixture), 'ComGu-CLI']);
+      const { executable, systemRoot } = verifiedWindowsArchiveTool();
+      execFileSync(executable, ['-a', '-cf', path.relative(dir, path.join(releaseRoot, asset)),
+        '-C', 'fixture', 'ComGu-CLI'], {
+        cwd: dir, env: { SystemRoot: systemRoot, windir: systemRoot }, shell: false
+      });
     } else {
       const launcher = path.join(fixture, 'comgu');
       await fs.writeFile(launcher, '#!/bin/sh\necho fixture\n', { encoding: 'utf8', mode: 0o755 });

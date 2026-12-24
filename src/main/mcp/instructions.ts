@@ -10,7 +10,7 @@
  * that server does not have, which is exactly the confusion the split exists to end.
  */
 
-import { enabledRoots, getConfig } from '../config.js';
+import { enabledRoots } from '../config.js';
 import { isGitRepository } from '../toolchain.js';
 import type { ToolContext } from './kernel.js';
 import { surfaceDefinition, type SurfaceId } from './surfaces.js';
@@ -26,9 +26,6 @@ export function serverInstructions(
 }
 
 function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, machine?: MachineIdentity | null): string {
-  const config = getConfig();
-  const sessionTools = ctx.sessionTools ?? config.sessions.record;
-  const agentTools = ctx.agentTools ?? config.multiAgent.enabled;
   const windows = platform === 'win32';
   const hostName = platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : windows ? 'Windows' : 'local';
   // Marked here rather than discovered by the model: `git status` in a folder that is not a
@@ -60,7 +57,7 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, machine?:
     // Taught once here rather than in every tool description: it is one rule that holds
     // across read, find, exec_command and apply_patch alike, and repeating it per tool would
     // cost more context than the shorthand saves.
-    'Once you use a full path this chat remembers that project, so later paths may be relative to it; use a full path again to move to another project. If a relative path is refused, this chat has no folder yet — use a full one.',
+    'Use a full virtual path for each edit, and set an explicit workdir for subproject commands. No chat working directory is retained.',
     // Reading is three milliseconds of work behind a multi-second round trip, so the expensive
     // mistake is splitting one file across calls, not asking for too much in one. The default
     // per-file budget already covers an ordinary source file whole.
@@ -81,8 +78,8 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, machine?:
           'The bundled ripgrep directory is placed first on PATH; name an explicit executable path when you intentionally want another rg.'
         ]),
     'Never send read’s line-number prefixes to apply_patch; they are display metadata, not file content.',
-    'apply_patch is the only way to change files: it adds, updates, moves and deletes, and it is atomic across files.',
-    'exec_command runs git, npm, builds, tests and anything else; a long-running one gives you a session_id to continue with write_stdin.',
+    'Use apply_patch for workspace edits. Check the returned status and diff; do not assume an all-or-nothing commit across files.',
+    'exec_command runs git, npm, builds and tests. Continue a running process with write_stdin using session_id plus the private terminal_handle from structuredContent if returned. Never print or share this handle. A missing response is not evidence of failure; do not repeat commands blindly.',
     // The recorded sessions show this done by hand — several checks glued together with
     // Write-Output banners inside one cmd — whenever the model happened to think of it, and
     // split across separate calls whenever it did not. `cmds` is that habit made explicit, and
@@ -115,36 +112,6 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, machine?:
     'Report findings, changes, failures and plan changes immediately, and name the paths you modified.',
     'Do not narrate every trivial call.'
   );
-
-  if (sessionTools) {
-    lines.push(
-      '',
-      // A chat continuing compacted work is *opened* with the brief already in it, so there
-      // is nothing to fetch and nothing to call first. What it may not know is that the
-      // detail behind the brief is still on disk and can be asked for.
-      'This app records chats locally. When the user refers to previous or concurrent work, call session action=search',
-      'to find its recording, then session action=read with the explicit session_id instead of reconstructing it from files.',
-      'Keep the returned update_cursor when following concurrent work and pass it on the next read so already-read context',
-      'is not inserted twice. Use the short session-local T… reference to expand one exact tool call.'
-    );
-  }
-
-  if (agentTools) {
-    lines.push(
-      '',
-      'Multi-agent mode is on. As the prime agent you may use agents action=spawn, then keep working; worker',
-      'messages are appended to your tool results as they arrive. A worker sees only what you send it, never this',
-      'conversation, so spawn carries both halves: put the standing instructions every worker needs — repository',
-      'and folder, conventions file, what not to touch, how to validate, what to report — in "context" once, and',
-      'give each worker the objective, files and constraints that are its own in its "task". Do not repeat the',
-      'context inside the tasks, and do not preface a task with boilerplate like “you have zero prior context”.',
-      'Workers write code as readily as they investigate, so say which files each one may change. Steer an active',
-      'worker with action=message, and send several at once with "messages" rather than one call per worker. A',
-      'finished worker is finished: give remaining work to a new one. As a worker, message the prime with',
-      'findings/decisions/blockers, keep working while replies are pending, and call action=finish only when done,',
-      'under RESULT / CHANGES / VALIDATION / BLOCKERS. Workers talk only to the prime agent, never to each other.'
-    );
-  }
 
   return lines.join('\n');
 }

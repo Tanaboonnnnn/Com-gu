@@ -1,0 +1,18 @@
+[package]
+name = "comgu-connector-arrival-fixture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-profile = { path = "../../../../crates/comgu-profile" }
+comgu-core-mcp-admission = { path = "../../../../crates/comgu-mcp-admission" }
+comgu-local-control = { path = "../../../../crates/comgu-local-control" }
+
+rustix = { version = "=1.1.6", features = ["process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

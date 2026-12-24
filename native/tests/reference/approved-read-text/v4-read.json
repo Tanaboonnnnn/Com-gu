@@ -1,0 +1,76 @@
+{
+  "defaultMaxBytes": 262144,
+  "maxBytes": 524288,
+  "found": [
+    {
+      "label": "ascii_no_final_newline",
+      "virtualPath": "/fixture/nested/plain.txt",
+      "dataHex": "616c7068610a62657461",
+      "fileBytes": 10,
+      "chargedTextBytes": 11,
+      "firstLine": 1,
+      "lastLine": 2,
+      "totalLines": 2
+    },
+    {
+      "label": "crlf_and_trailing_cr",
+      "virtualPath": "/fixture/nested/windows.txt",
+      "dataHex": "66697273740a7365636f6e64",
+      "fileBytes": 14,
+      "chargedTextBytes": 13,
+      "firstLine": 1,
+      "lastLine": 2,
+      "totalLines": 2
+    },
+    {
+      "label": "interior_and_final_blank_line",
+      "virtualPath": "/fixture/blanks.txt",
+      "dataHex": "6f6e650a0a656e640a",
+      "fileBytes": 10,
+      "chargedTextBytes": 10,
+      "firstLine": 1,
+      "lastLine": 4,
+      "totalLines": 4
+    },
+    {
+      "label": "single_newline",
+      "virtualPath": "/fixture/one-empty-line.txt",
+      "dataHex": "",
+      "fileBytes": 1,
+      "chargedTextBytes": 1,
+      "firstLine": 1,
+      "lastLine": 1,
+      "totalLines": 1
+    },
+    {
+      "label": "utf8_bom_thai",
+      "virtualPath": "/fixture/unicode.txt",
+      "dataHex": "e0b8aae0b8a7e0b8b1e0b8aae0b894e0b8b520f09fa7aa0ae0b888e0b89a",
+      "fileBytes": 34,
+      "chargedTextBytes": 31,
+      "firstLine": 1,
+      "lastLine": 2,
+      "totalLines": 2
+    },
+    {
+      "label": "empty",
+      "virtualPath": "/fixture/empty.txt",
+      "dataHex": "",
+      "fileBytes": 0,
+      "chargedTextBytes": 0,
+      "firstLine": 1,
+      "lastLine": 0,
+      "totalLines": 0
+    },
+    {
+      "label": "bom_only",
+      "virtualPath": "/fixture/bom-only.txt",
+      "dataHex": "",
+      "fileBytes": 3,
+      "chargedTextBytes": 0,
+      "firstLine": 1,
+      "lastLine": 0,
+      "totalLines": 0
+    }
+  ]
+}

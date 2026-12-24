@@ -1,0 +1,15 @@
+[package]
+name = "comgu-dev-headless-owner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+[target.'cfg(target_os = "linux")'.dependencies]
+comgu-status-composition = { path = "../status-composition" }
+comgu-status-host-candidate = { path = "../../../native/tests/reference/local-control/status-host" }
+comgu-profile = { path = "../../../native/crates/comgu-profile" }
+comgu-local-control = { path = "../../../native/crates/comgu-local-control" }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt","macros","net","io-util","time"] }
+rustix = { version = "=1.1.6", features = ["fs","process","rand","net","event"] }
+[lints.rust]
+unsafe_code = "forbid"

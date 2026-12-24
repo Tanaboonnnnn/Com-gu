@@ -1,0 +1,224 @@
+{
+  "format": 1,
+  "reference": "11bcbf23d30b2332483e78bbcd29b3be6cebdbb6",
+  "fixtureProfile": "read-only; default capabilities; no desktop driver; no machine identity",
+  "observations": [
+    {
+      "id": "chatgpt.core.initialize",
+      "source": "local-core-wire",
+      "role": "core",
+      "operation": "initialize",
+      "requestVersion": "2025-06-18",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": 1,
+        "protocolVersion": "2025-06-18",
+        "name": "chat-on-steroids-core",
+        "path": "/mcp/core/{core-secret}"
+      }
+    },
+    {
+      "id": "chatgpt.desktop.initialize",
+      "source": "local-core-wire",
+      "role": "desktop",
+      "operation": "initialize",
+      "requestVersion": "2025-06-18",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": 1,
+        "protocolVersion": "2025-06-18",
+        "name": "chat-on-steroids-desktop",
+        "path": "/mcp/desktop/{desktop-secret}"
+      }
+    },
+    {
+      "id": "dotmai.generic-core.initialize",
+      "source": "local-core-wire",
+      "role": "core",
+      "operation": "initialize",
+      "requestVersion": "2025-06-18",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": 1,
+        "protocolVersion": "2025-06-18",
+        "name": "chat-on-steroids-core",
+        "path": "/mcp/core/{core-secret}"
+      }
+    },
+    {
+      "id": "chatgpt.core.modern-list",
+      "source": "local-core-wire",
+      "role": "core",
+      "operation": "tools/list",
+      "requestVersion": "2026-07-28",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": 1,
+        "names": [
+          "find",
+          "read",
+          "view_image"
+        ],
+        "descriptors": {
+          "order": [
+            "read",
+            "view_image",
+            "find"
+          ],
+          "byName": {
+            "read": "0d898f8d64ecb8c0d80fbf531448f0592e1dc345d4c5166f3fb3e59130ab4be4",
+            "view_image": "416e5fac682ec25b46d8a6c6fc4d24d8560d391228d5965efa7026852fb4fef7",
+            "find": "f3a1adc9fb299ae50931ce64c1cbbb24070c0101d36476ac6dd8dc6e30564688"
+          }
+        }
+      }
+    },
+    {
+      "id": "core-and-desktop.path-distinction",
+      "source": "local-core-wire",
+      "expect": {
+        "distinct": true,
+        "oneLoopbackOrigin": true
+      }
+    },
+    {
+      "id": "core.provider-kinds",
+      "source": "declared",
+      "expect": {
+        "config": [
+          "openai",
+          "cloudflared",
+          "manual"
+        ],
+        "dispatch": [
+          "openai",
+          "cloudflared",
+          "manual"
+        ],
+        "type": [
+          "openai",
+          "cloudflared",
+          "manual"
+        ]
+      }
+    },
+    {
+      "id": "gemini.workspace.initialize.2025-03-26",
+      "source": "local-gemini-handler",
+      "method": "initialize",
+      "version": "2025-03-26",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": "fixture",
+        "protocolVersion": "2025-03-26",
+        "name": "comgu-workspace"
+      }
+    },
+    {
+      "id": "gemini.workspace.initialize.2025-06-18",
+      "source": "local-gemini-handler",
+      "method": "initialize",
+      "version": "2025-06-18",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": "fixture",
+        "protocolVersion": "2025-06-18",
+        "name": "comgu-workspace"
+      }
+    },
+    {
+      "id": "gemini.workspace.initialize.2025-11-25",
+      "source": "local-gemini-handler",
+      "method": "initialize",
+      "version": "2025-11-25",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": "fixture",
+        "protocolVersion": "2025-11-25",
+        "name": "comgu-workspace"
+      }
+    },
+    {
+      "id": "gemini.workspace.initialize.synthetic-unknown",
+      "source": "local-gemini-handler",
+      "method": "initialize",
+      "version": "synthetic-unknown",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": "fixture",
+        "protocolVersion": "2025-11-25",
+        "name": "comgu-workspace"
+      }
+    },
+    {
+      "id": "gemini.workspace.notification",
+      "source": "local-gemini-handler",
+      "method": "notifications/initialized",
+      "expect": {
+        "status": 202,
+        "noBody": true
+      }
+    },
+    {
+      "id": "gemini.workspace.no-authorization",
+      "source": "local-gemini-handler",
+      "method": "ping",
+      "expect": {
+        "status": 401,
+        "error": "invalid_token"
+      }
+    },
+    {
+      "id": "gemini.workspace.path",
+      "source": "local-gemini-handler",
+      "method": "ping",
+      "expect": {
+        "status": 200,
+        "jsonrpc": "2.0",
+        "id": "fixture",
+        "result": {}
+      }
+    },
+    {
+      "id": "gemini.tailscale.shared443",
+      "source": "local-route-function",
+      "expect": {
+        "mounts": [
+          "/comgu",
+          "/.well-known/oauth-protected-resource/comgu/mcp",
+          "/.well-known/oauth-authorization-server/comgu"
+        ],
+        "complete": {
+          "state": "mapped"
+        },
+        "partial": {
+          "state": "conflict",
+          "reason": "partial-namespace"
+        },
+        "private": {
+          "state": "conflict",
+          "reason": "private-443"
+        }
+      }
+    },
+    {
+      "id": "gemini.zrok2.reserved-origin",
+      "source": "local-route-function",
+      "expect": {
+        "reserved": true,
+        "subpath": false,
+        "tailnet": false,
+        "loopbackPort": 43829,
+        "readyBeforeProof": false
+      }
+    }
+  ]
+}

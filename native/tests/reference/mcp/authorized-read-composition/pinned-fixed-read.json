@@ -1,0 +1,97 @@
+{
+  "dataHex": "efbbbf73746172740d0ae0b984e0b897e0b8a20d0a0d0a656e640d0a",
+  "legacy": {
+    "status": 200,
+    "media": "text/event-stream",
+    "frameCount": 1,
+    "event": [
+      "message"
+    ],
+    "projection": {
+      "jsonrpc": "2.0",
+      "id": "fixed-owned-read",
+      "topKeys": [
+        "id",
+        "jsonrpc",
+        "result"
+      ],
+      "resultKeys": [
+        "content"
+      ],
+      "contentType": "text",
+      "contentKeys": [
+        "text",
+        "type"
+      ],
+      "virtualPath": "/fixture/owned.txt",
+      "firstLine": 2,
+      "lastLine": 3,
+      "totalLines": 4,
+      "more": true,
+      "numberedText": "2\tไทย\n3\t"
+    }
+  },
+  "current": {
+    "status": 200,
+    "media": "application/json",
+    "frameCount": 0,
+    "event": [],
+    "projection": {
+      "jsonrpc": "2.0",
+      "id": "fixed-owned-read",
+      "topKeys": [
+        "id",
+        "jsonrpc",
+        "result"
+      ],
+      "resultKeys": [
+        "_meta",
+        "content",
+        "resultType"
+      ],
+      "contentType": "text",
+      "contentKeys": [
+        "text",
+        "type"
+      ],
+      "resultType": "complete",
+      "metaKeys": [
+        "io.modelcontextprotocol/serverInfo"
+      ],
+      "virtualPath": "/fixture/owned.txt",
+      "firstLine": 2,
+      "lastLine": 3,
+      "totalLines": 4,
+      "more": true,
+      "numberedText": "2\tไทย\n3\t"
+    }
+  },
+  "revoked": {
+    "status": 200,
+    "media": "text/event-stream",
+    "frameCount": 1,
+    "event": [
+      "message"
+    ],
+    "projection": {
+      "jsonrpc": "2.0",
+      "id": "fixed-owned-read",
+      "topKeys": [
+        "id",
+        "jsonrpc",
+        "result"
+      ],
+      "resultKeys": [
+        "content",
+        "isError"
+      ],
+      "contentType": "text",
+      "contentKeys": [
+        "text",
+        "type"
+      ],
+      "isError": true,
+      "hasBody": false
+    }
+  }
+}

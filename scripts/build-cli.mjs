@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { cliArtifactName } from './cli-package.mjs';
+import { leanRuntimeBoundary } from './lean-runtime-boundary.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -64,7 +65,7 @@ const runtimeBoundaryPlugin = {
 await build({
   configFile: false,
   logLevel: 'warn',
-  plugins: [runtimeBoundaryPlugin],
+  plugins: [runtimeBoundaryPlugin, leanRuntimeBoundary()],
   build: {
     ssr: path.join(root, 'src/cli/bin.ts'),
     target: 'node22',

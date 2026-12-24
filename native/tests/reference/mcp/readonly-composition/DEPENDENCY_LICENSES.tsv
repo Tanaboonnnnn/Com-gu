@@ -1,0 +1,14 @@
+package	version	manifest_license	registry_archive_sha256
+httparse	1.10.1	MIT OR Apache-2.0	6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87
+itoa	1.0.19	MIT OR Apache-2.0	3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4
+memchr	2.8.4	Unlicense OR MIT	4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36
+proc-macro2	1.0.107	MIT OR Apache-2.0	985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9
+quote	1.0.47	MIT OR Apache-2.0	1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001
+serde	1.0.228	MIT OR Apache-2.0	9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e
+serde_core	1.0.228	MIT OR Apache-2.0	41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad
+serde_derive	1.0.228	MIT OR Apache-2.0	d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79
+serde_json	1.0.157	MIT OR Apache-2.0	debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc
+subtle	2.6.1	BSD-3-Clause	13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292
+syn	2.0.119	MIT OR Apache-2.0	872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297
+unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0	a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563
+zmij	1.0.23	MIT	29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b

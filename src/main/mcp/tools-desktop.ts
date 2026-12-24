@@ -283,7 +283,7 @@ export function registerDesktopTools(
             };
           }
           noteCount(state.elements.length);
-          logInfo(`tool observe ${what} window=${state.window.id} (${state.elements.length} controls)`);
+          logInfo(`tool observe ${what} (${state.elements.length} controls)`);
 
           const lines = [
             `window: ${state.window.id}  ${state.window.process}  ${state.window.state}  ${state.window.title}`,

@@ -1,5 +1,58 @@
 # Changelog
 
+## [4.1.7]
+
+- On Windows, one Gemini MCP adds separately approved window-scoped Computer Use and confined project tasks, while preserving the existing pairing and scoped file tools.
+- Project jobs return durable IDs, status and exit codes. Repeating the same request ID cannot cause another launch.
+- Read-only Gemini profiles retain their file-only discovery and deny stale Computer Use or job calls.
+
+## [4.1.6]
+
+- Run each local control request once and report incomplete replies instead of leaving the client waiting.
+- Drain accepted Desktop and CLI control work before releasing profile ownership during shutdown, and keep ownership while timed-out cleanup is still running.
+
+## [4.1.5]
+
+- Restore a previously verified and paired Gemini zrok v2 connection across ComGu restarts. A previously stopped or unverified route does not reopen.
+- Keep the verified route available when global tool capabilities are narrowed without changing the workspace grant. A changed grant, unapproved capability increase or failed proof remains blocked.
+
+## [4.1.4]
+
+- Verify the zrok v2 route to this ComGu listener independently from browser access and Gemini authorization.
+- When the independent check receives a zrok warning, offer to open the original share for manual review. No pairing values are shown until a new verification passes.
+
+## [4.1.3]
+
+- Explain why a Windows Gemini HTTPS route was blocked and show the next step only after each setup milestone is reached.
+- Let an eligible already-public HTTPS root coexist with the three scoped ComGu routes only after explicit Windows approval. Keep unrelated mappings, earlier pairings, and previous settings on cancellation.
+- Allow an optional existing zrok v2 Reserved Name on Windows after explicit approval and a public HTTPS check. Keep Tailscale settings and pairings separate.
+- Show supported local connector actions and live command status in Activity. Device receipts and their copy formats do not include command arguments, output, or credentials.
+
+## [4.1.2] - Unreleased
+
+- Offer a standard HTTPS Gemini MCP URL on Windows at `/comgu/mcp`. Detect it for new setups and offer existing dedicated-port profiles an explicit switch without revoking old credentials.
+- Publish scoped MCP and OAuth routes together after consent. Keep named Tesseract and Creative routes, private ports, and GPT access unchanged. Do not silently replace conflicting mounts.
+
+## [4.1.1]
+
+- Connect a dedicated Windows Gemini route from Setup without a terminal. Require native approval, bind the authenticated gateway first and verify Funnel before offering credentials.
+- Keep existing folder grants, profile, credentials, addresses and valid pairings. Never take over another process's Funnel. Leave legacy and shared port 443 routes unchanged.
+
+## [4.1.0]
+
+- Add guided Gemini setup on Windows with explicit folder selection and reusable pairing.
+- Let GPT and Gemini use the same folder by choice while keeping each connector's permissions separate.
+- Preserve GPT Shell and existing permissions, and improve route restart and legacy re-grant handling.
+
+## [4.0.0] - 2026-12-14
+
+- **Breaking:** replace Gemini `apply_patch` with `files_patch_v1`; refresh cached MCP tool definitions. ChatGPT keeps `apply_patch` and its shell.
+- **Breaking:** remove the Chrome extension and chat recording, resumption, agent and OpenRouter-based Goal/Compact controls. Leave existing local records in place. Use an explicit workspace for multi-folder changes.
+- Keep ChatGPT shell commands and scoped interactive continuations. Stop waiting for browser evidence, retain undelivered replies on interrupted writes and drain pending shell launches on shutdown.
+- Keep the Windows Gemini connector separate and opt-in. Limit edits to hash-checked single-file text patches; revalidate the approved workspace and current permissions before writing.
+- Restore native ESM CLI lookup of ripgrep and tunnel tools.
+- Reuse fresh update offers, revalidate stale ones, prevent duplicate installer launches and show more specific update errors.
+
 ## [3.3.12] - Unreleased
 
 - Restore the Linux Core connection on the next settings save after a failed Desktop reconnect. An explicit Disconnect stays disconnected.

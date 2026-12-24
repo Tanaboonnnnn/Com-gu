@@ -366,6 +366,15 @@ describe('connection surface state', () => {
     });
   });
 
+  it('does not count a Gemini-only folder towards GPT file or command setup', async () => {
+    const geminiFolder = { name: 'docs', path: 'C:/docs', enabled: false, gemini: 'read' };
+    mocks.config.roots = [geminiFolder];
+    const connection = await import('../src/main/connection.js');
+    await connection.connect();
+    expect(mocks.starts).toBe(0);
+    expect(connection.getStatus().detail).toBe('Add a folder before connecting.');
+  });
+
   it('still requires a root for command even though command execution itself is not root-confined', async () => {
     mocks.config.roots = [];
     mocks.config.readOnly = false;

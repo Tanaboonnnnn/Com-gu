@@ -1,0 +1,1306 @@
+//! Loopback Core MCP listener.
+//!
+//! One listener bound to `127.0.0.1` on an ephemeral port serves the Core,
+//! Desktop and Gemini combined tokenized paths. Every request passes the
+//! v4.1.7 admission order: exact raw path credential, loopback Host, loopback
+//! Origin (when present), bounded body, JSON media checks, then JSON-RPC
+//! negotiation. Discovery exposure is monotonic for the lifetime of this
+//! listener and live guards are evaluated per call.
+//!
+//! ChatGPT keeps the separate Core and Desktop surfaces. The Gemini combined
+//! path registers the Core capability tools plus the Desktop tools on one
+//! server and reports `serverInfo.name` `chat-on-steroids-gemini`.
+
+use crate::http::{self, BodyError, DEFAULT_BODY_LIMIT, HeadError, Headers, RequestHead, Response};
+use crate::request_id::normalize_request_id;
+use crate::strict_json;
+use crate::surface::{
+    PROFILES, PROTECTED_RESOURCE_PREFIX, ResolvedTool, SurfaceEndpoint, SurfaceProfile,
+};
+use crate::tools::{
+    CoreBackend, DesktopBackend, DesktopToolCall, LiveContext, SurfaceStateProjection, ToolCall,
+    ToolContent, ToolOutcome, UnavailableDesktopBackend, assess_desktop_live, assess_live,
+    desktop_disabled_message, disabled_message,
+};
+use comgu_core_mcp_admission::{InvalidCredentialSet, Purpose, RouteCredentials, Surface};
+use comgu_core_mcp_envelope::{
+    Body, Claim, Decision, Era, Id, InitParams, LEGACY_VERSIONS, MODERN_VERSION, MODERN_VERSIONS,
+    Method, Rejection, Reply, Request, negotiate,
+};
+use comgu_mcp_discovery_cache::{
+    EffectiveCapabilities, ExposureCache, ExposureSnapshot, Prerequisite,
+};
+use serde_json::{Value, json};
+use std::fmt;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const DRAIN_LIMIT: usize = 64 * 1024 * 1024;
+const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(30);
+
+const META_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+/// Configuration for one MCP listener. The three tokens are the persisted
+/// per-surface route credentials (Core, Desktop and the Gemini combined
+/// route); they are validated by the admission crate and never logged.
+pub struct McpServerConfig {
+    credentials: RouteCredentials,
+    routes: [String; 3],
+    server_version: String,
+    body_limit: usize,
+}
+
+impl fmt::Debug for McpServerConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("McpServerConfig")
+            .field("credentials", &"[redacted]")
+            .field("server_version", &self.server_version)
+            .field("body_limit", &self.body_limit)
+            .finish()
+    }
+}
+
+impl McpServerConfig {
+    /// Validates the three independent 43-byte base64url route tokens.
+    pub fn new(
+        core_token: &str,
+        desktop_token: &str,
+        gemini_token: &str,
+        server_version: impl Into<String>,
+    ) -> Result<Self, InvalidCredentialSet> {
+        let credentials = RouteCredentials::new(
+            core_token.as_bytes(),
+            desktop_token.as_bytes(),
+            gemini_token.as_bytes(),
+        )?;
+        Ok(Self {
+            credentials,
+            routes: [
+                SurfaceProfile::of(Surface::Core).route_path(core_token),
+                SurfaceProfile::of(Surface::Desktop).route_path(desktop_token),
+                SurfaceProfile::of(Surface::Gemini).route_path(gemini_token),
+            ],
+            server_version: server_version.into(),
+            body_limit: DEFAULT_BODY_LIMIT,
+        })
+    }
+
+    #[must_use]
+    pub fn with_body_limit(mut self, body_limit: usize) -> Self {
+        self.body_limit = body_limit;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServerError {
+    Bind,
+    Runtime,
+    Thread,
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Bind => "could not bind the loopback MCP listener",
+            Self::Runtime => "could not start the MCP listener runtime",
+            Self::Thread => "could not start the MCP listener thread",
+        })
+    }
+}
+
+impl std::error::Error for ServerError {}
+
+/// A bound, running loopback listener. Dropping it stops the listener and
+/// joins its thread.
+pub struct RunningServer {
+    port: u16,
+    endpoints: [SurfaceEndpoint; 3],
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Cloneable read-only handle to the listener's per-surface exposure caches.
+/// Projecting never widens exposure; it only reads the current snapshots.
+#[derive(Clone)]
+pub struct SurfaceProjectionHandle {
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
+}
+
+impl SurfaceProjectionHandle {
+    /// Project every surface's current exposure and live guard state for the
+    /// supplied capabilities.
+    #[must_use]
+    pub fn project(&self, capabilities: EffectiveCapabilities) -> Vec<SurfaceStateProjection> {
+        PROFILES
+            .iter()
+            .map(|profile| {
+                let snapshot = self.caches[profile.cache_surface().index()]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .snapshot(profile.cache_surface());
+                profile.project(snapshot, capabilities)
+            })
+            .collect()
+    }
+}
+
+impl RunningServer {
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[must_use]
+    pub fn core_url(&self) -> &str {
+        self.endpoint(Surface::Core).url.as_str()
+    }
+
+    #[must_use]
+    pub fn desktop_url(&self) -> &str {
+        self.endpoint(Surface::Desktop).url.as_str()
+    }
+
+    #[must_use]
+    pub fn gemini_url(&self) -> &str {
+        self.endpoint(Surface::Gemini).url.as_str()
+    }
+
+    #[must_use]
+    pub fn core_metadata_url(&self) -> &str {
+        self.endpoint(Surface::Core).metadata_url.as_str()
+    }
+
+    #[must_use]
+    pub fn desktop_metadata_url(&self) -> &str {
+        self.endpoint(Surface::Desktop).metadata_url.as_str()
+    }
+
+    #[must_use]
+    pub fn gemini_metadata_url(&self) -> &str {
+        self.endpoint(Surface::Gemini).metadata_url.as_str()
+    }
+
+    fn endpoint(&self, surface: Surface) -> &SurfaceEndpoint {
+        &self.endpoints[surface.index()]
+    }
+
+    /// Project every surface's current exposure and live guard state for the
+    /// supplied capabilities.
+    #[must_use]
+    pub fn surface_projections(
+        &self,
+        capabilities: EffectiveCapabilities,
+    ) -> Vec<SurfaceStateProjection> {
+        self.projection_handle().project(capabilities)
+    }
+
+    /// Cloneable read-only handle to this listener's exposure caches.
+    #[must_use]
+    pub fn projection_handle(&self) -> SurfaceProjectionHandle {
+        SurfaceProjectionHandle {
+            caches: Arc::clone(&self.caches),
+        }
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown_inner();
+    }
+
+    fn shutdown_inner(&mut self) {
+        if let Some(sender) = self.shutdown.take() {
+            let _ = sender.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.shutdown_inner();
+    }
+}
+
+/// The MCP server: one listener, per-surface exposure caches, one Core
+/// backend and one Desktop backend seam.
+pub struct McpServer {
+    config: McpServerConfig,
+    live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
+    backend: Arc<dyn CoreBackend>,
+    desktop_backend: Arc<dyn DesktopBackend>,
+}
+
+impl McpServer {
+    pub fn new(
+        config: McpServerConfig,
+        live: impl Fn() -> LiveContext + Send + Sync + 'static,
+        backend: impl CoreBackend,
+    ) -> Self {
+        Self {
+            config,
+            live: Arc::new(live),
+            backend: Arc::new(backend),
+            desktop_backend: Arc::new(UnavailableDesktopBackend),
+        }
+    }
+
+    /// Replaces the default `TOOL_UNAVAILABLE` Desktop seam. The CUA adapter
+    /// is not wired here; this exists so a future adapter (and tests) can
+    /// supply the Desktop tool implementation.
+    #[must_use]
+    pub fn with_desktop_backend(mut self, backend: impl DesktopBackend) -> Self {
+        self.desktop_backend = Arc::new(backend);
+        self
+    }
+
+    /// Starts the listener on `127.0.0.1:0` on a dedicated thread with a
+    /// current-thread Tokio runtime.
+    pub fn start(self) -> Result<RunningServer, ServerError> {
+        let routes = self.config.routes.clone();
+        let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
+            Mutex::new(ExposureCache::new(PROFILES[index].placement()))
+        }));
+        let thread_caches = Arc::clone(&caches);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, ServerError>>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("comgu-mcp-server".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(ServerError::Runtime));
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    let listener = match bind_loopback().await {
+                        Ok(listener) => listener,
+                        Err(error) => {
+                            let _ = ready_tx.send(Err(error));
+                            return;
+                        }
+                    };
+                    let port = match listener.local_addr() {
+                        Ok(address) => address.port(),
+                        Err(_) => {
+                            let _ = ready_tx.send(Err(ServerError::Bind));
+                            return;
+                        }
+                    };
+                    let _ = ready_tx.send(Ok(port));
+                    let server_version = self.config.server_version.clone();
+                    let context = Arc::new(ConnectionContext {
+                        port,
+                        config: self.config,
+                        live: self.live,
+                        backend: self.backend,
+                        desktop_backend: self.desktop_backend,
+                        caches: thread_caches,
+                        responses: Mutex::new(ResponseCache::default()),
+                        infos: std::array::from_fn(|index| {
+                            PROFILES[index].server_info(&server_version)
+                        }),
+                    });
+                    serve(listener, context, shutdown_rx).await;
+                });
+            })
+            .map_err(|_| ServerError::Thread)?;
+        let port = match ready_rx.recv() {
+            Ok(Ok(port)) => port,
+            Ok(Err(error)) => {
+                let _ = thread.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err(ServerError::Thread);
+            }
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let endpoints =
+            std::array::from_fn(|index| PROFILES[index].endpoint(&base, &routes[index]));
+        Ok(RunningServer {
+            port,
+            endpoints,
+            caches,
+            shutdown: Some(shutdown_tx),
+            thread: Some(thread),
+        })
+    }
+}
+
+async fn bind_loopback() -> Result<TcpListener, ServerError> {
+    for attempt in 0..5u64 {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) => {
+                let retryable = matches!(
+                    error.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AddrInUse
+                );
+                if !retryable || attempt == 4 {
+                    return Err(ServerError::Bind);
+                }
+                tokio::time::sleep(Duration::from_millis(50 * (attempt + 1))).await;
+            }
+        }
+    }
+    Err(ServerError::Bind)
+}
+
+struct ConnectionContext {
+    port: u16,
+    config: McpServerConfig,
+    live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
+    backend: Arc<dyn CoreBackend>,
+    desktop_backend: Arc<dyn DesktopBackend>,
+    caches: Arc<[Mutex<ExposureCache>; 3]>,
+    responses: Mutex<ResponseCache>,
+    infos: [Value; 3],
+}
+
+#[derive(Default)]
+struct ResponseCache {
+    lists: Vec<ListCacheEntry>,
+    inits: Vec<InitCacheEntry>,
+}
+
+struct ListCacheEntry {
+    surface: Surface,
+    snapshot: ExposureSnapshot,
+    modern: bool,
+    result: Arc<str>,
+}
+
+struct InitCacheEntry {
+    surface: Surface,
+    version: &'static str,
+    result: Arc<str>,
+}
+
+impl ConnectionContext {
+    fn snapshot(&self, surface: Surface, live: LiveContext) -> ExposureSnapshot {
+        let profile = SurfaceProfile::of(surface);
+        self.caches[profile.cache_surface().index()]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .build_for_request(profile.cache_surface(), live.capabilities)
+    }
+
+    fn server_info(&self, surface: Surface) -> &Value {
+        &self.infos[surface.index()]
+    }
+
+    fn list_result_json(
+        &self,
+        surface: Surface,
+        snapshot: ExposureSnapshot,
+        modern: bool,
+    ) -> Arc<str> {
+        let mut cache = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.lists.iter().find(|entry| {
+            entry.surface == surface && entry.snapshot == snapshot && entry.modern == modern
+        }) {
+            return Arc::clone(&entry.result);
+        }
+        let tools = SurfaceProfile::of(surface).descriptors(snapshot);
+        let mut result = json!({ "tools": tools });
+        if modern {
+            result["resultType"] = json!("complete");
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+            result["_meta"] = json!({ SERVER_INFO_META_KEY: self.server_info(surface) });
+        }
+        let serialized: Arc<str> =
+            Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
+        cache.lists.push(ListCacheEntry {
+            surface,
+            snapshot,
+            modern,
+            result: Arc::clone(&serialized),
+        });
+        serialized
+    }
+
+    fn init_result_json(&self, surface: Surface, version: &'static str) -> Arc<str> {
+        let mut cache = self
+            .responses
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache
+            .inits
+            .iter()
+            .find(|entry| entry.surface == surface && entry.version == version)
+        {
+            return Arc::clone(&entry.result);
+        }
+        let result = json!({
+            "protocolVersion": version,
+            "serverInfo": self.server_info(surface),
+            "capabilities": { "tools": { "listChanged": true } },
+            "instructions": SurfaceProfile::of(surface).instructions(),
+        });
+        let serialized: Arc<str> =
+            Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
+        cache.inits.push(InitCacheEntry {
+            surface,
+            version,
+            result: Arc::clone(&serialized),
+        });
+        serialized
+    }
+}
+
+async fn serve(
+    listener: TcpListener,
+    context: Arc<ConnectionContext>,
+    mut shutdown: tokio::sync::oneshot::Receiver<()>,
+) {
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        while tasks.try_join_next().is_some() {}
+        let stop = match shutdown.try_recv() {
+            Ok(()) => true,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => true,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
+        };
+        if stop {
+            break;
+        }
+        match tokio::time::timeout(ACCEPT_POLL, listener.accept()).await {
+            Ok(Ok((stream, peer))) => {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let context = Arc::clone(&context);
+                tasks.spawn(async move {
+                    handle_connection(stream, context).await;
+                });
+            }
+            Ok(Err(_)) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(_) => {}
+        }
+    }
+    drop(listener);
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(SHUTDOWN_DRAIN, drain).await.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
+async fn handle_connection(mut stream: TcpStream, context: Arc<ConnectionContext>) {
+    let _ = stream.set_nodelay(true);
+    let mut pending: Vec<u8> = Vec::new();
+    let mut first = true;
+    loop {
+        let head_result = if first {
+            tokio::time::timeout(
+                HEADER_TIMEOUT,
+                http::read_head_with(
+                    &mut stream,
+                    std::mem::take(&mut pending),
+                    http::HEADER_LIMIT,
+                ),
+            )
+            .await
+        } else {
+            tokio::time::timeout(
+                KEEP_ALIVE_IDLE,
+                http::read_head_with(
+                    &mut stream,
+                    std::mem::take(&mut pending),
+                    http::HEADER_LIMIT,
+                ),
+            )
+            .await
+        };
+        let (head_bytes, leftover) = match head_result {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(HeadError::TooLarge)) => {
+                let response = Response::json_error(431, "headers_too_large").draining();
+                let _ = write_and_close(&mut stream, &response).await;
+                return;
+            }
+            Ok(Err(_)) => return,
+            Err(_) => {
+                if first {
+                    let response = Response::json_error(408, "timeout").draining();
+                    let _ = write_and_close(&mut stream, &response).await;
+                }
+                return;
+            }
+        };
+        let head = match http::parse_head(&head_bytes) {
+            Ok(head) => head,
+            Err(_) => {
+                let response = Response::json_error(400, "bad_request");
+                let _ = write_and_close(&mut stream, &response).await;
+                return;
+            }
+        };
+        let (response, next_pending) = match tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            handle_request(&context, &mut stream, &head, leftover),
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(_) => (Response::json_error(408, "timeout").draining(), Vec::new()),
+        };
+        if response.keep_alive {
+            if http::write_response(&mut stream, &response).await.is_err() {
+                return;
+            }
+            pending = next_pending;
+            first = false;
+            continue;
+        }
+        let _ = write_and_close(&mut stream, &response).await;
+        return;
+    }
+}
+
+async fn write_and_close(stream: &mut TcpStream, response: &Response) -> std::io::Result<()> {
+    http::write_response(stream, response).await?;
+    let _ = stream.shutdown().await;
+    if response.drain {
+        let _ = tokio::time::timeout(DRAIN_TIMEOUT, http::drain(stream, DRAIN_LIMIT)).await;
+    }
+    Ok(())
+}
+
+async fn handle_request(
+    context: &ConnectionContext,
+    stream: &mut TcpStream,
+    head: &RequestHead,
+    leftover: Vec<u8>,
+) -> (Response, Vec<u8>) {
+    let path = match head.target.split_once('?') {
+        Some((path, _)) => path,
+        None => head.target.as_str(),
+    };
+    let admitted = match context.config.credentials.admit_path(path.as_bytes()) {
+        Ok(admitted) => admitted,
+        Err(_) => return (Response::json_error(404, "not_found"), Vec::new()),
+    };
+    if let Some(response) = ambiguous_headers(&head.headers) {
+        return (response, Vec::new());
+    }
+    if let Err(response) = check_host_origin(context.port, &head.headers) {
+        return (response, Vec::new());
+    }
+    if admitted.purpose() == Purpose::ProtectedResourceMetadata {
+        let base_path = path.strip_prefix(PROTECTED_RESOURCE_PREFIX).unwrap_or(path);
+        let resource_name = SurfaceProfile::of(admitted.surface()).resource_name();
+        let body = json!({
+            "resource": format!("http://127.0.0.1:{}{}", context.port, base_path),
+            "resource_name": resource_name,
+            "authorization_servers": [],
+            "scopes_supported": [],
+        });
+        return (
+            Response::json(200, &body).with_header("Cache-Control", "no-store"),
+            Vec::new(),
+        );
+    }
+    if head.method != "POST" {
+        return (
+            Response::json_error(405, "method_not_allowed").with_header("Allow", "POST"),
+            Vec::new(),
+        );
+    }
+    if head.headers.get("transfer-encoding").is_none() {
+        if let Some(raw) = head.headers.get("content-length") {
+            if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+                return (Response::json_error(400, "bad_request"), Vec::new());
+            }
+            match raw.parse::<usize>() {
+                Ok(length) if length <= context.config.body_limit => {}
+                _ => {
+                    return (
+                        Response::json_error(413, "payload_too_large").draining(),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(expect) = head.headers.get("expect") {
+        if expect.eq_ignore_ascii_case("100-continue") {
+            if stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await
+                .is_err()
+                || stream.flush().await.is_err()
+            {
+                return (Response::empty(400), Vec::new());
+            }
+        } else {
+            return (Response::json_error(417, "expectation_failed"), Vec::new());
+        }
+    }
+    let wants_keep_alive = request_wants_keep_alive(&head.headers);
+    let (body, remaining) = match tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        http::read_body_with_leftover(stream, leftover, &head.headers, context.config.body_limit),
+    )
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(BodyError::TooLarge)) => {
+            return (
+                Response::json_error(413, "payload_too_large").draining(),
+                Vec::new(),
+            );
+        }
+        Ok(Err(_)) => return (Response::json_error(400, "bad_request"), Vec::new()),
+        Err(_) => return (Response::json_error(408, "timeout").draining(), Vec::new()),
+    };
+    let content_type = match single_header(&head.headers, "content-type") {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return (
+                Response::json_error(415, "unsupported_media_type"),
+                Vec::new(),
+            );
+        }
+        Err(()) => return (Response::json_error(400, "bad_request"), Vec::new()),
+    };
+    if !is_json_content_type(content_type) {
+        return (
+            Response::json_error(415, "unsupported_media_type"),
+            Vec::new(),
+        );
+    }
+    let accept = match single_header(&head.headers, "accept") {
+        Ok(Some(value)) => value,
+        Ok(None) => return (Response::json_error(406, "not_acceptable"), Vec::new()),
+        Err(()) => return (Response::json_error(400, "bad_request"), Vec::new()),
+    };
+    if !accepts_mcp(accept) {
+        return (Response::json_error(406, "not_acceptable"), Vec::new());
+    }
+    let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body).await;
+    if wants_keep_alive && !response.drain {
+        response.keep_alive = true;
+        (response, remaining)
+    } else {
+        (response, Vec::new())
+    }
+}
+
+fn request_wants_keep_alive(headers: &Headers) -> bool {
+    headers.count("connection") == 1
+        && headers.get("connection").is_some_and(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("keep-alive"))
+        })
+}
+
+fn ambiguous_headers(headers: &Headers) -> Option<Response> {
+    for name in [
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "content-type",
+        "accept",
+        "origin",
+        "mcp-protocol-version",
+        "mcp-method",
+        "mcp-name",
+        "expect",
+    ] {
+        if headers.count(name) > 1 {
+            return Some(Response::json_error(400, "bad_request"));
+        }
+    }
+    None
+}
+
+fn single_header<'a>(headers: &'a Headers, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.all(name).into_iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+fn check_host_origin(port: u16, headers: &Headers) -> Result<(), Response> {
+    let host = match single_header(headers, "host") {
+        Ok(Some(host)) => host,
+        _ => return Err(Response::json_error(400, "bad_request")),
+    };
+    if !host_is_loopback(host, port) {
+        return Err(Response::json_error(403, "forbidden_host"));
+    }
+    match single_header(headers, "origin") {
+        Ok(None) => Ok(()),
+        Ok(Some(origin)) => {
+            if origin_is_loopback(origin) {
+                Ok(())
+            } else {
+                Err(Response::json_error(403, "forbidden_origin"))
+            }
+        }
+        Err(()) => Err(Response::json_error(400, "bad_request")),
+    }
+}
+
+fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(rest) = value.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        if after.is_empty() {
+            return Some((host, None));
+        }
+        let port = after.strip_prefix(':')?;
+        return Some((host, Some(port)));
+    }
+    match value.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => Some((host, Some(port))),
+        Some(_) => None,
+        None => Some((value, None)),
+    }
+}
+
+fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn host_is_loopback(value: &str, port: u16) -> bool {
+    let value = value.trim();
+    let Some((host, port_part)) = split_host_port(value) else {
+        return false;
+    };
+    if !loopback_host(host) {
+        return false;
+    }
+    match port_part {
+        None => true,
+        Some(port_text) => port_text.parse::<u16>().ok() == Some(port),
+    }
+}
+
+fn origin_is_loopback(value: &str) -> bool {
+    let value = value.trim();
+    let rest = match value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+    {
+        return false;
+    }
+    let Some((host, port_part)) = split_host_port(rest) else {
+        return false;
+    };
+    if !loopback_host(host) {
+        return false;
+    }
+    match port_part {
+        None => true,
+        Some(port_text) => port_text.parse::<u16>().is_ok(),
+    }
+}
+
+fn is_json_content_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .map(str::trim)
+        .is_some_and(|media| media.eq_ignore_ascii_case("application/json"))
+}
+
+fn accepts_mcp(value: &str) -> bool {
+    let mut json = false;
+    let mut sse = false;
+    for part in value.split(',') {
+        let media = part.split(';').next().unwrap_or("").trim();
+        if media.eq_ignore_ascii_case("application/json") {
+            json = true;
+        }
+        if media.eq_ignore_ascii_case("text/event-stream") {
+            sse = true;
+        }
+    }
+    json && sse
+}
+
+fn encode_id(id: Id<'_>) -> Value {
+    match id {
+        Id::Integer(value) => json!(value),
+        Id::String(value) => json!(value),
+    }
+}
+
+fn encode_id_json(id: Id<'_>) -> String {
+    match id {
+        Id::Integer(value) => value.to_string(),
+        Id::String(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned()),
+    }
+}
+
+fn rpc_success(id: Id<'_>, result: Value, modern: bool) -> Response {
+    let result_json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned());
+    rpc_success_cached(id, &result_json, modern)
+}
+
+fn rpc_success_cached(id: Id<'_>, result: &str, modern: bool) -> Response {
+    let id_json = encode_id_json(id);
+    let mut body = Vec::with_capacity(result.len() + id_json.len() + 48);
+    if !modern {
+        body.extend_from_slice(b"event: message\ndata: ");
+    }
+    body.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    body.extend_from_slice(id_json.as_bytes());
+    body.extend_from_slice(b",\"result\":");
+    body.extend_from_slice(result.as_bytes());
+    body.push(b'}');
+    if modern {
+        Response::json_bytes(200, body)
+    } else {
+        body.extend_from_slice(b"\n\n");
+        Response::sse_framed(200, body)
+    }
+}
+
+fn rpc_success_outcome(
+    id: Id<'_>,
+    outcome: &ToolOutcome,
+    modern: bool,
+    server_info: &Value,
+) -> Response {
+    let id_json = encode_id_json(id);
+    let content_len: usize = outcome
+        .content
+        .iter()
+        .map(|content| match content {
+            ToolContent::Text(text) => text.len() + 64,
+            ToolContent::Image { data, mime_type } => data.len() + mime_type.len() + 96,
+        })
+        .sum();
+    let mut body = Vec::with_capacity(content_len + id_json.len() + 256);
+    if !modern {
+        body.extend_from_slice(b"event: message\ndata: ");
+    }
+    body.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    body.extend_from_slice(id_json.as_bytes());
+    body.extend_from_slice(b",\"result\":");
+    write_outcome_result(&mut body, outcome, modern, server_info);
+    body.push(b'}');
+    if modern {
+        Response::json_bytes(200, body)
+    } else {
+        body.extend_from_slice(b"\n\n");
+        Response::sse_framed(200, body)
+    }
+}
+
+fn write_outcome_result(
+    body: &mut Vec<u8>,
+    outcome: &ToolOutcome,
+    modern: bool,
+    server_info: &Value,
+) {
+    body.extend_from_slice(b"{\"content\":[");
+    for (index, content) in outcome.content.iter().enumerate() {
+        if index > 0 {
+            body.push(b',');
+        }
+        match content {
+            ToolContent::Text(text) => {
+                body.extend_from_slice(b"{\"type\":\"text\",\"text\":");
+                let _ = serde_json::to_writer(&mut *body, text);
+                body.push(b'}');
+            }
+            ToolContent::Image { data, mime_type } => {
+                body.extend_from_slice(b"{\"type\":\"image\",\"data\":");
+                let _ = serde_json::to_writer(&mut *body, data);
+                body.extend_from_slice(b",\"mimeType\":");
+                let _ = serde_json::to_writer(&mut *body, mime_type);
+                body.push(b'}');
+            }
+        }
+    }
+    body.extend_from_slice(b"]");
+    if outcome.is_error {
+        body.extend_from_slice(b",\"isError\":true");
+    }
+    if let Some(structured) = &outcome.structured_content {
+        body.extend_from_slice(b",\"structuredContent\":");
+        let _ = serde_json::to_writer(&mut *body, structured);
+    }
+    if modern {
+        body.extend_from_slice(
+            b",\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":",
+        );
+        let _ = serde_json::to_writer(&mut *body, server_info);
+        body.push(b'}');
+    }
+    body.push(b'}');
+}
+
+fn rpc_error(id: Id<'_>, code: i32, message: &str, modern: bool) -> Response {
+    let value = json!({
+        "jsonrpc": "2.0",
+        "id": encode_id(id),
+        "error": { "code": code, "message": message },
+    });
+    if modern {
+        Response::json(200, &value)
+    } else {
+        Response::sse(200, &value)
+    }
+}
+
+fn protocol_error(status: u16, id: Option<Id<'_>>, code: i32, message: &str) -> Response {
+    let value = json!({
+        "jsonrpc": "2.0",
+        "id": id.map_or(Value::Null, encode_id),
+        "error": { "code": code, "message": message },
+    });
+    Response::json(status, &value)
+}
+
+fn rejection_message(reason: Rejection) -> &'static str {
+    match reason {
+        Rejection::InvalidRpc => "Invalid Request",
+        Rejection::HeaderMismatch => "Header mismatch",
+        Rejection::InvalidEnvelope => "Invalid envelope",
+        Rejection::UnsupportedRevision => "Unsupported protocol revision",
+        Rejection::InvalidLegacyHeader => "Invalid legacy protocol header",
+        Rejection::BadLegacyInitializeParams => "Invalid initialize params",
+        Rejection::UnknownLegacyMethod | Rejection::UnknownModernMethod => "Method not found",
+    }
+}
+
+fn claim_from_params(params: Option<&serde_json::Map<String, Value>>) -> Claim<'_> {
+    let Some(params) = params else {
+        return Claim::Absent;
+    };
+    let Some(meta) = params.get("_meta") else {
+        return Claim::Absent;
+    };
+    let Value::Object(meta) = meta else {
+        return Claim::Invalid;
+    };
+    match meta.get(META_VERSION_KEY) {
+        None => Claim::Absent,
+        Some(Value::String(version)) => {
+            if matches!(meta.get(META_CAPABILITIES_KEY), Some(Value::Object(_))) {
+                Claim::Version(version.as_str())
+            } else {
+                Claim::Invalid
+            }
+        }
+        Some(_) => Claim::Invalid,
+    }
+}
+
+fn init_params(params: Option<&serde_json::Map<String, Value>>) -> InitParams<'_> {
+    let Some(params) = params else {
+        return InitParams::Malformed;
+    };
+    let Some(Value::String(version)) = params.get("protocolVersion") else {
+        return InitParams::Malformed;
+    };
+    let Some(Value::Object(_)) = params.get("capabilities") else {
+        return InitParams::Malformed;
+    };
+    let Some(Value::Object(client)) = params.get("clientInfo") else {
+        return InitParams::Malformed;
+    };
+    let name_ok = client
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.is_empty());
+    let version_ok = client
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(|version| !version.is_empty());
+    if name_ok && version_ok {
+        InitParams::Valid {
+            requested_version: version,
+        }
+    } else {
+        InitParams::Malformed
+    }
+}
+
+async fn handle_mcp(
+    context: &ConnectionContext,
+    surface: Surface,
+    headers: &Headers,
+    body: &[u8],
+) -> Response {
+    let value = match strict_json::parse(body) {
+        Ok(value) => value,
+        Err(_) => return Response::json_error(400, "invalid_json"),
+    };
+    let Some(object) = value.as_object() else {
+        return protocol_error(400, None, -32600, "Invalid Request");
+    };
+    let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+    let id: Option<Id<'_>> = match object.get("id") {
+        None => None,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(integer) => Some(Id::Integer(integer)),
+            None => return protocol_error(400, None, -32600, "Invalid Request"),
+        },
+        Some(Value::String(text)) => Some(Id::String(text.as_str())),
+        Some(_) => return protocol_error(400, None, -32600, "Invalid Request"),
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return protocol_error(400, id, -32600, "Invalid Request");
+    };
+    if !jsonrpc_ok {
+        return protocol_error(400, id, -32600, "Invalid Request");
+    }
+    let params = object.get("params").and_then(Value::as_object);
+    if method == "tools/call" {
+        return handle_tools_call(context, surface, headers, id, params).await;
+    }
+    if object
+        .get("params")
+        .is_some_and(|value| !value.is_object() && !value.is_null())
+    {
+        return protocol_error(400, id, -32602, "Invalid params");
+    }
+    let claim = claim_from_params(params);
+    let envelope_method = match method {
+        "initialize" => Method::Initialize(init_params(params)),
+        "tools/list" => Method::ListTools,
+        "server/discover" => Method::Discover,
+        "ping" => Method::Ping,
+        "notifications/initialized" => Method::LegacyInitialized,
+        other => Method::Unsupported(other),
+    };
+    let protocol_header = headers.get("mcp-protocol-version");
+    let method_header = headers.get("mcp-method");
+    let body = match id {
+        Some(id) => Body::Request {
+            id,
+            method: envelope_method,
+        },
+        None => Body::Notification {
+            method: envelope_method,
+        },
+    };
+    let decision = negotiate(Request {
+        body,
+        claim,
+        protocol_header,
+        method_header,
+    });
+    match decision {
+        Decision::Reply { id, reply } => {
+            let profile = SurfaceProfile::of(surface);
+            let live = (context.live)();
+            let snapshot = context.snapshot(surface, live);
+            match reply {
+                Reply::Initialized { version } => {
+                    let result = context.init_result_json(surface, version);
+                    rpc_success_cached(id, &result, false)
+                }
+                Reply::ListTools(era) => {
+                    let modern = matches!(era, Era::Modern);
+                    let result = context.list_result_json(surface, snapshot, modern);
+                    rpc_success_cached(id, &result, modern)
+                }
+                Reply::Discover { supported_versions } => {
+                    let server_info = context.server_info(surface);
+                    let result = json!({
+                        "supportedVersions": supported_versions,
+                        "capabilities": { "tools": { "listChanged": true } },
+                        "instructions": profile.instructions(),
+                        "resultType": "complete",
+                        "ttlMs": 0,
+                        "cacheScope": "private",
+                        "_meta": { SERVER_INFO_META_KEY: server_info },
+                    });
+                    rpc_success(id, result, true)
+                }
+                Reply::Pong => rpc_success(id, json!({}), false),
+            }
+        }
+        Decision::Reject { id, reason } => protocol_error(
+            reason.http_status(),
+            id,
+            reason.code(),
+            rejection_message(reason),
+        ),
+        Decision::NoBody202 => Response::empty(202),
+        Decision::OutsideSlice => {
+            if id.is_none() {
+                Response::empty(202)
+            } else {
+                protocol_error(400, id, -32600, "Invalid Request")
+            }
+        }
+    }
+}
+
+async fn handle_tools_call(
+    context: &ConnectionContext,
+    surface: Surface,
+    headers: &Headers,
+    id: Option<Id<'_>>,
+    params: Option<&serde_json::Map<String, Value>>,
+) -> Response {
+    let Some(id) = id else {
+        return Response::empty(202);
+    };
+    let Some(params) = params else {
+        return protocol_error(400, Some(id), -32602, "Invalid params");
+    };
+    if params
+        .keys()
+        .any(|key| !matches!(key.as_str(), "name" | "arguments" | "_meta"))
+    {
+        return protocol_error(400, Some(id), -32602, "Invalid params");
+    }
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return protocol_error(400, Some(id), -32602, "Invalid params");
+    };
+    let arguments = match params.get("arguments") {
+        None => &Value::Null,
+        Some(value @ Value::Object(_)) => value,
+        Some(_) => return protocol_error(400, Some(id), -32602, "Invalid params"),
+    };
+    let claim = claim_from_params(Some(params));
+    let protocol_header = headers.get("mcp-protocol-version");
+    let method_header = headers.get("mcp-method");
+    let name_header = headers.get("mcp-name");
+    let modern = match claim {
+        Claim::Invalid => return protocol_error(400, Some(id), -32602, "Invalid envelope"),
+        Claim::Absent => {
+            if protocol_header
+                .map(|header| header.trim_matches([' ', '\t']))
+                .is_some_and(|header| header >= MODERN_VERSION)
+            {
+                return protocol_error(400, Some(id), -32602, "Invalid envelope");
+            }
+            if let Some(header) = protocol_header {
+                let header = header.trim_matches([' ', '\t']);
+                if !LEGACY_VERSIONS.contains(&header) {
+                    return protocol_error(400, None, -32000, "Invalid legacy protocol header");
+                }
+            }
+            false
+        }
+        Claim::Version(version) => {
+            let header = protocol_header.map(|value| value.trim_matches([' ', '\t']));
+            let method_header = method_header.map(|value| value.trim_matches([' ', '\t']));
+            let name_header = name_header.map(|value| value.trim_matches([' ', '\t']));
+            if header.is_some_and(|value| value != version)
+                || method_header.is_some_and(|value| value != "tools/call")
+                || name_header.is_some_and(|value| value != name)
+            {
+                return protocol_error(400, Some(id), -32020, "Header mismatch");
+            }
+            if !MODERN_VERSIONS.contains(&version) {
+                return protocol_error(400, Some(id), -32022, "Unsupported protocol revision");
+            }
+            if header.is_none() || method_header.is_none() || name_header.is_none() {
+                return protocol_error(400, Some(id), -32020, "Header mismatch");
+            }
+            true
+        }
+    };
+    let live = (context.live)();
+    let snapshot = context.snapshot(surface, live);
+    let profile = SurfaceProfile::of(surface);
+    let Some(resolved) = profile.resolve(name) else {
+        return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
+    };
+    let server_info = context.server_info(surface);
+    match resolved {
+        ResolvedTool::Core(tool) => match assess_live(snapshot, tool, live) {
+            Prerequisite::NotRegistered => {
+                rpc_error(id, -32602, &format!("Tool {name} not found"), modern)
+            }
+            Prerequisite::DisabledByLiveCapability => {
+                let outcome = ToolOutcome::error(disabled_message(tool));
+                rpc_success_outcome(id, &outcome, modern, server_info)
+            }
+            Prerequisite::NeedsDispatchAuthorization => {
+                let request_id = request_id_header(headers);
+                let outcome = context
+                    .backend
+                    .call(ToolCall {
+                        tool,
+                        arguments,
+                        request_id: request_id.as_deref(),
+                        live,
+                    })
+                    .await;
+                rpc_success_outcome(id, &outcome, modern, server_info)
+            }
+        },
+        ResolvedTool::Desktop(tool) => match assess_desktop_live(snapshot, tool, live) {
+            Prerequisite::NotRegistered => {
+                rpc_error(id, -32602, &format!("Tool {name} not found"), modern)
+            }
+            Prerequisite::DisabledByLiveCapability => {
+                let outcome = ToolOutcome::error(desktop_disabled_message(tool));
+                rpc_success_outcome(id, &outcome, modern, server_info)
+            }
+            Prerequisite::NeedsDispatchAuthorization => {
+                let request_id = request_id_header(headers);
+                let outcome = context
+                    .desktop_backend
+                    .call(DesktopToolCall {
+                        tool,
+                        arguments,
+                        request_id: request_id.as_deref(),
+                        live,
+                    })
+                    .await;
+                rpc_success_outcome(id, &outcome, modern, server_info)
+            }
+        },
+    }
+}
+
+fn request_id_header(headers: &Headers) -> Option<String> {
+    if headers.count("x-request-id") == 1 {
+        headers
+            .get("x-request-id")
+            .and_then(|value| normalize_request_id(&[value]))
+    } else {
+        None
+    }
+}

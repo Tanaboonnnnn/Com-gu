@@ -17,7 +17,7 @@
  * protected-resource metadata request properly and never emits a non-JSON body.
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { requestIdFromHeader, withInboundRequestId } from './inbound.js';
 import http from 'node:http';
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -30,7 +30,7 @@ import { logError, logInfo, logWarn } from '../logger.js';
 import { buildServer, resetToolClock, type ToolContext } from './tools.js';
 import { SURFACE_IDS, surfaceDefinition, type SurfaceId } from './surfaces.js';
 import type { MachineIdentity } from '../machine/profile.js';
-import type { RuntimeProfileName } from '../runtime/profile.js';
+import { runtimeProfile, type RuntimeProfileName } from '../runtime/profile.js';
 import type { DesktopDriver } from '../desktop/driver.js';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -269,13 +269,9 @@ export async function startMcpServer(
   desktopDriver?: DesktopDriver | null,
   desktopOnCore = false
 ): Promise<McpEndpoint> {
-  if (profile === 'desktop-app') {
-    const { installDesktopAppMcpRuntime } = await import('./desktop-app-runtime.js');
-    installDesktopAppMcpRuntime();
-  } else {
-    const { resetOptionalMcpRuntime } = await import('./optional-runtime.js');
-    resetOptionalMcpRuntime();
-  }
+  const policy = runtimeProfile(profile);
+  // Starting or restarting a listener must not load the retired browser runtime
+  // or reset any active process-wide ownership guards.
   const registerDesktopTools = desktopDriver ? (await import('./tools-desktop.js')).registerDesktopTools : undefined;
   const registerDesktop = registerDesktopTools && desktopDriver
     ? (registrar: Parameters<typeof registerDesktopTools>[0]) =>
@@ -319,14 +315,17 @@ export async function startMcpServer(
       }
     }
     const config = getConfig();
-    const sessionTools = live.sessionTools ?? config.sessions.record;
-    const agentTools = live.agentTools ?? config.multiAgent.enabled;
+    // A persisted legacy setting must not opt a browser-free endpoint into chat tools.
+    const sessionTools = policy.sessions && (live.sessionTools ?? config.sessions.record);
+    const agentTools = policy.agents && (live.agentTools ?? config.multiAgent.enabled);
     exposed.sessionTools = exposed.sessionTools || sessionTools;
     exposed.agentTools = exposed.agentTools || agentTools;
     return {
       ...live,
       machine,
       runtimeProfile: profile,
+      terminalGrant: createHash('sha256').update(persistentSecrets[surface]).digest('hex'),
+      commandStillEnabled: () => getContext().caps.command,
       sessionTools,
       agentTools,
       exposedCaps: { ...exposed.caps },
@@ -428,6 +427,11 @@ export async function startMcpServer(
     // The tool dispatch reads this back to join the call to the page request that issued
     // it; see inbound.ts for why it cannot be taken from the MCP call context.
     const requestId = requestIdFromHeader(req.headers['x-request-id']);
+    const disconnect = new AbortController();
+    res.once('close', () => {
+      if (!res.writableFinished) disconnect.abort();
+    });
+    if (res.destroyed) disconnect.abort();
     if (req.method === 'POST' && declaredHeader === undefined) {
       void readBoundedJsonBody(req).then((parsed) => {
         if (parsed.error === 'payload_too_large') {
@@ -438,11 +442,11 @@ export async function startMcpServer(
           jsonError(res, 400, 'invalid_json');
           return;
         }
-        withInboundRequestId(requestId, () => void route.handler(req, res, parsed.body));
+        withInboundRequestId(requestId, () => void route.handler(req, res, parsed.body), disconnect.signal);
       });
       return;
     }
-    withInboundRequestId(requestId, () => void route.handler(req, res));
+    withInboundRequestId(requestId, () => void route.handler(req, res), disconnect.signal);
   });
 
   // Reject slow or oversized bodies rather than holding sockets open indefinitely.

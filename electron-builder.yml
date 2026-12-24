@@ -33,11 +33,6 @@ files:
 extraResources:
   - from: LICENSE
     to: LICENSE
-  - from: extension
-    to: extension
-    filter:
-      - '**/*'
-      - '!**/*.map'
 
 npmRebuild: false
 
@@ -69,10 +64,14 @@ win:
     - from: resources/packaging/native/win32/${arch}/node_modules
       to: node_modules
       filter: ['**/*']
+    # The executable's expected digest is packed with the executing app, not next to the loose helper.
+    - from: resources/packaging/tailscale-localapi/win32/${arch}
+      to: out/main/tailscale-localapi
+      filter: ['build.json']
   extraResources:
     - from: extras/gemini-preview
       to: gemini-preview
-      filter: ['boundary.mjs', 'gateway.mjs', 'pairing.mjs', 'run-gateway.mjs', 'pair-local.mjs', 'Setup-Gemini.ps1', 'README.md']
+      filter: ['boundary.mjs', 'gateway.mjs', 'pairing.mjs', 'run-gateway.mjs', 'pair-local.mjs', 'Setup-Gemini.ps1', 'README.md', 'zrok-ingress.mjs']
     - from: resources/packaging/native/win32/${arch}/node_modules/@img/sharp-win32-${arch}/README.md
       to: THIRD-PARTY-NOTICES-sharp-win32-${arch}.md
     - from: resources/packaging/tunnel/win32/${arch}
@@ -81,6 +80,9 @@ win:
     - from: resources/packaging/rg/win32/${arch}
       to: rg
       filter: ['**/*']
+    - from: resources/packaging/tailscale-localapi/win32/${arch}
+      to: tailscale-localapi
+      filter: ['comgu-tailscale-localapi.exe', 'THIRD-PARTY-NOTICES.txt']
 
 nsis:
   # Preserve the v2.x installer identity so Windows upgrades the existing installation instead

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ComGu 5
+Comment=ComGu 5 native desktop
+Exec=/usr/bin/comgu5-desktop
+TryExec=/usr/bin/comgu5-desktop
+Terminal=false
+DBusActivatable=false
+Categories=Utility;

@@ -1,0 +1,19 @@
+[package]
+name = "comgu-status-host-candidate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+comgu-runtime-owner = { path = "../../../../crates/comgu-runtime-owner" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+comgu-profile = { path = "../../../../crates/comgu-profile" }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"

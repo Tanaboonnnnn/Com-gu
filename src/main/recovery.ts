@@ -120,8 +120,7 @@ let runtimeManager: RecoveryManager | null = null;
 
 /**
  * Concrete app integration, kept lazy so importing the recovery policy itself has no startup
- * side effects. Recovery happens only when a main-process caller explicitly asks for one of the
- * four allow-listed operations; there is no timer or automatic elevation/restart loop here.
+ * side effects. Only explicit tunnel restart remains available to the lean renderer.
  */
 function appRecoveryManager(): RecoveryManager {
   if (runtimeManager) return runtimeManager;
@@ -129,17 +128,8 @@ function appRecoveryManager(): RecoveryManager {
     // Synchronous authority snapshot is required before an action can even start.
     guard: currentRunAuthorityGuard,
     actions: {
-      reconnectBridge: async () => {
-        const bridge = await import('./bridge.js');
-        // A listening loopback port is not proof that the browser identity path survived.
-        // Force the already-approved extension to mint a fresh bearer on its next local
-        // request, without turning recovery into the user's durable Disconnect action.
-        await bridge.resetBrowserCredentialForRecovery();
-        await bridge.stopBridge();
-        const port = await bridge.startBridge();
-        const state = await bridge.bridgeStatus();
-        return port !== null && state.running ? 'recovered' : 'retry';
-      },
+      // Retain legacy operation names for old callers, but never load or revive the browser.
+      reconnectBridge: async () => 'requires-user',
       restartTunnel: async () => {
         const connection = await import('./connection.js');
         await connection.disconnect();
@@ -149,17 +139,8 @@ function appRecoveryManager(): RecoveryManager {
         if (state === 'auth-failed' || state === 'tunnel-unavailable') return 'requires-user';
         return 'retry';
       },
-      reopenBrowser: async () => {
-        const [bridge, browser] = await Promise.all([import('./bridge.js'), import('./browser.js')]);
-        const family = bridge.provenPrimeBrowserFamily();
-        if (!family) return 'requires-user';
-        const opened = await browser.openInPreferredBrowser('https://chatgpt.com/', { preference: family });
-        return opened ? 'recovered' : 'requires-user';
-      },
-      wakePrime: async () => {
-        const agents = await import('./agents.js');
-        return agents.requestPrimeWakeForPendingReports() ? 'recovered' : 'requires-user';
-      }
+      reopenBrowser: async () => 'requires-user',
+      wakePrime: async () => 'requires-user'
     }
   });
   return runtimeManager;

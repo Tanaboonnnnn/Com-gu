@@ -1,0 +1,139 @@
+{
+  "read": {
+    "name": "read",
+    "title": "Read files and folders",
+    "description": "Read what is at one or more paths. A folder is listed one level deep, a text file comes back as numbered lines, a PNG/JPEG/GIF/WebP comes back as an image, and anything else returns its metadata and why it was not decoded. Paths may contain * ? and ** and are expanded here. Every result starts with a header giving size, timestamps and line count. The line-number prefix is display metadata, not file content — strip it before quoting text into apply_patch. A line range applies to every file the call resolves to. A typical 1,500-line source file fits in the default read: do not pre-paginate it. Batch related paths in one call; only continue from a line when the returned header says more lines follow. The aggregate payload remains bounded at about 512.0 KB.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "paths": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Paths inside approved roots. Use virtual paths such as /project/src/main.ts, or paste an absolute native path from command output that is inside an approved root; native paths are normalized to the same virtual sandbox. Globs are supported in either spelling."
+        },
+        "start_line": {
+          "description": "First line, 1-based. Applied to every file the call reads, so prefer one path when the range is file-specific.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "end_line": {
+          "description": "Last line, inclusive. Applied to every file the call reads, so prefer one path when the range is file-specific.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "max_bytes": {
+          "description": "Per-text-file payload cap. Default 256.0 KB; maximum 512.0 KB. Omit it for ordinary source files.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  "view_image": {
+    "name": "view_image",
+    "description": "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Local filesystem path to an image file."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "find": {
+    "name": "find",
+    "title": "Find files or text",
+    "description": "Find files by name, or find text inside files, without running a command. Content matches come back as path:line: text; files over 2.0 MB are skipped rather than loaded into search. Build and dependency folders are skipped unless you pass your own exclude list.",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Text to look for"
+        },
+        "path": {
+          "description": "File or folder to search. Virtual paths and absolute native paths inside approved roots are accepted. Defaults to every approved root.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mode": {
+          "description": "Default name.",
+          "type": "string",
+          "enum": [
+            "name",
+            "content"
+          ]
+        },
+        "include": {
+          "description": "Glob filter such as **/*.ts",
+          "type": "string",
+          "maxLength": 200
+        },
+        "exclude": {
+          "description": "Folder names to skip; trailing * is a prefix match. Replaces the defaults — pass [] to search everywhere.",
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "case_sensitive": {
+          "description": "Default false.",
+          "type": "boolean"
+        },
+        "regex": {
+          "description": "Content mode only: treat query as a regex. Default false.",
+          "type": "boolean"
+        },
+        "max_results": {
+          "description": "Default 50.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+}

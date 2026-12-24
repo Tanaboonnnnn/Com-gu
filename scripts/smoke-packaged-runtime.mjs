@@ -5,6 +5,7 @@ import process from 'node:process';
 import { extractFile } from '@electron/asar';
 import { RIPGREP, TUNNEL_CLIENT } from './packaging-versions.mjs';
 import { normalizeArch, normalizePlatform, PLATFORM_INFO } from './packaging-targets.mjs';
+import { LOCALAPI_MANIFEST, readPackagedLocalAPIPin, verifyLocalAPIResources } from './tailscale-localapi-resource.mjs';
 
 const repository = path.resolve(import.meta.dirname, '..');
 const releaseDir = path.join(repository, 'release');
@@ -67,6 +68,14 @@ function required(relative) {
 }
 
 const appAsar = path.join(resourcesDir, 'app.asar');
+const localAPIDirectory = path.join(resourcesDir, 'tailscale-localapi');
+if (targetPlatform !== 'win32' && existsSync(localAPIDirectory))
+  throw new Error('Windows LocalAPI helper leaked into another platform');
+if (targetPlatform === 'win32' && existsSync(path.join(localAPIDirectory, LOCALAPI_MANIFEST)))
+  throw new Error('Windows LocalAPI pin must not ship next to the loose helper');
+const localAPIExecutable = targetPlatform === 'win32'
+  ? verifyLocalAPIResources(localAPIDirectory, targetArch, readPackagedLocalAPIPin(appAsar)) : null;
+
 function requiredAsar(relative) {
   try {
     // @electron/asar expects archive-internal separators in the host platform's spelling.
@@ -81,19 +90,6 @@ function requiredAsar(relative) {
 for (const relative of [
   'app.asar',
   'LICENSE',
-  'extension/manifest.json',
-  'extension/background.js',
-  'extension/chatgpt-dom.js',
-  'extension/content.js',
-  'extension/fiber.js',
-  'extension/overlay.css',
-  'extension/popup.html',
-  'extension/popup.css',
-  'extension/popup.js',
-  'extension/icons/icon16.png',
-  'extension/icons/icon32.png',
-  'extension/icons/icon48.png',
-  'extension/icons/icon128.png',
   `tunnel/tunnel-client${suffix}`,
   `tunnel/cloudflared${suffix}`,
   'tunnel/VERSION',
@@ -137,9 +133,8 @@ if (targetPlatform === 'win32') {
   if (targetPlatform === 'darwin') required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/spawn-helper`);
 }
 
-const extensionManifest = JSON.parse(readFileSync(path.join(resourcesDir, 'extension', 'manifest.json'), 'utf8'));
-if (extensionManifest.version !== expectedVersion) {
-  throw new Error(`Packaged extension ${extensionManifest.version} does not match app ${expectedVersion}`);
+if (existsSync(path.join(resourcesDir, 'extension'))) {
+  throw new Error('Retired companion extension found in the packaged resources');
 }
 const tunnelVersion = readFileSync(path.join(resourcesDir, 'tunnel', 'VERSION'), 'utf8').trim();
 const rgVersion = readFileSync(path.join(resourcesDir, 'rg', 'VERSION'), 'utf8').trim();
@@ -185,6 +180,12 @@ function runExecutable(executable, args, expectedText) {
 if (process.platform !== targetPlatform || process.arch !== targetArch) {
   process.stdout.write(`Packaged ${targetPlatform}-${targetArch} resources verified for ${expectedVersion}; native execution skipped on ${process.platform}-${process.arch}.\n`);
   process.exit(0);
+}
+
+if (localAPIExecutable) {
+  // With no operation the helper exits before reading input or contacting the daemon.
+  const rejected = spawnSync(localAPIExecutable, [], { stdio: 'ignore', timeout: 8_000, windowsHide: true });
+  if (rejected.error || rejected.status !== 2) throw new Error('Packaged LocalAPI helper did not start safely');
 }
 
 runExecutable(path.join(resourcesDir, 'rg', `rg${suffix}`), ['--version'], RIPGREP.version);

@@ -1,0 +1,21 @@
+[package]
+name = "comgu-linux-core-entry"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.89"
+publish = false
+
+[[bin]]
+name = "comgu5-core"
+path = "src/main.rs"
+
+[dependencies]
+comgu-core-runtime = { path = "../comgu-core-runtime" }
+comgu-linux-location = { path = "../comgu-linux-location" }
+comgu-profile = { path = "../comgu-profile" }
+
+[dev-dependencies]
+comgu-local-control = { path = "../comgu-local-control" }
+
+[lints.rust]
+unsafe_code = "forbid"

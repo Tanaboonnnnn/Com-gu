@@ -35,6 +35,7 @@ import {
   type Resolved
 } from '../sandbox.js';
 import { currentWorkspace, learnWorkspace } from '../workspace.js';
+import { effectiveManualWorkspaceRoots, manualWorkspaceScopeView } from '../chat-workspace-scope.js';
 import { ExecError } from '../exec.js';
 import { enabledRoots, getConfig } from '../config.js';
 import {
@@ -68,7 +69,7 @@ import {
 import { effectiveWorkspaceRoots } from '../run/scope.js';
 import type { SurfaceId } from './surfaces.js';
 import type { MachineIdentity } from '../machine/profile.js';
-import type { RuntimeProfileName } from '../runtime/profile.js';
+import { runtimeProfile, type RuntimeProfileName } from '../runtime/profile.js';
 import {
   currentCall,
   emptyEvidence,
@@ -80,6 +81,7 @@ import {
   type CallContext
 } from './call-context.js';
 import type { StoredText } from '../../shared/session.js';
+import { createDeviceAction, isDeviceTool } from '../device-activity.js';
 
 export interface ToolContext {
   roots: Root[];
@@ -118,10 +120,21 @@ export interface ToolContext {
    * ever added to. Defaults to the live answer when the caller does not track it.
    */
   exposedFind?: boolean;
+  /** Re-check the live permission after a terminal queue wait. */
+  commandStillEnabled?: () => boolean;
   /** Stable identity of the local machine that will execute this call. */
   machine?: MachineIdentity | null;
   /** Frontend/runtime policy that owns this MCP endpoint. */
   runtimeProfile?: RuntimeProfileName;
+  /** One-way digest of the authenticated local route, never a client-chosen chat identifier. */
+  terminalGrant?: string;
+  /** Main-process authority, not model input. Only the dedicated Gemini Core supplies it. */
+  workspaceGrant?: {
+    readonly root: Root;
+    readonly configuredPath: string;
+    requireTool(name: string): Promise<Root>;
+    assertStillEnabled(name: string): void;
+  };
 }
 
 export type ToolContent =
@@ -196,14 +209,13 @@ export function resetToolClock(): void {
 
 /**
  * Turns any thrown error into a tool execution error the model can act on, and keeps
- * unexpected internals out of the response. Error results are logged with only their
- * first line, so Activity stays useful without copying command output or file contents.
+ * unexpected internals out of the response. Device-tool log lines say what
+ * failed without copying error payloads that can contain paths, argv or terminal IDs.
  */
 export async function guard(name: string, fn: () => Promise<ToolResult>): Promise<ToolResult> {
   const started = Date.now();
-  // Counted before the work, and counted even when the tool is disabled or fails:
-  // the question this answers is whether the model may call us at all.
-  toolCallSeenAt = started;
+  const hidePayload = currentCall()?.workspaceOnly || isDeviceTool(name);
+  const detail = (message?: string) => message && !hidePayload ? ': ' + message : '';
   try {
     const result = await fn();
     const elapsed = Date.now() - started;
@@ -215,7 +227,7 @@ export async function guard(name: string, fn: () => Promise<ToolResult>): Promis
       // A rejected edit, disabled permission, stale cursor, etc. is a normal tool
       // outcome, not evidence that the connector itself is unhealthy.
       noteOutcomeSafely('rejected');
-      logInfo(`tool ${name} rejected in ${elapsed} ms${summary ? `: ${summary}` : ''}`);
+      logInfo(`tool ${name} rejected in ${elapsed} ms${detail(summary)}`);
     } else {
       noteOutcomeSafely('ok');
       logInfo(`tool ${name} ok in ${elapsed} ms`);
@@ -232,10 +244,10 @@ export async function guard(name: string, fn: () => Promise<ToolResult>): Promis
       isOptionalRejectedError(err)
     ) {
       noteOutcomeSafely('rejected');
-      logInfo(`tool ${name} rejected in ${elapsed} ms: ${message}`);
+      logInfo(`tool ${name} rejected in ${elapsed} ms${detail(message)}`);
     } else {
       noteOutcomeSafely('error');
-      logWarn(`tool ${name} failed in ${elapsed} ms: ${message}`);
+      logWarn(`tool ${name} failed in ${elapsed} ms${detail(message)}`);
     }
     return fail(message);
   }
@@ -383,7 +395,7 @@ async function dispatch(
   transportKey: string | null,
   requestId: string | null,
   surface: SurfaceId,
-  machine: MachineIdentity | null | undefined,
+  ctx: ToolContext,
   run: () => Promise<ToolResult>
 ): Promise<ToolResult> {
   // The context is built here, one layer out from where the work happens, because the
@@ -394,6 +406,8 @@ async function dispatch(
   // opens with the request and closes with it.
   const context: CallContext = {
     startedAt: Date.now(),
+    canAwaitBrowser: runtimeProfile(ctx.runtimeProfile ?? 'desktop-app').browser &&
+      (getConfig().sessions.record || getConfig().multiAgent.enabled),
     transportKey,
     agent: null,
     caller: { transportKey, requestId, conversationId: null },
@@ -401,7 +415,7 @@ async function dispatch(
     evidence: emptyEvidence()
   };
   return trackMcpRequest(() =>
-    trackInFlight(context, () => dispatchTracked(context, name, args, transportKey, requestId, surface, machine, run))
+    trackInFlight(context, () => dispatchTracked(context, name, args, transportKey, requestId, surface, ctx.machine, ctx.runtimeProfile !== 'cli', run))
   );
 }
 
@@ -413,13 +427,15 @@ async function dispatchTracked(
   requestId: string | null,
   surface: SurfaceId,
   machine: MachineIdentity | null | undefined,
+  auditLocally: boolean,
   run: () => Promise<ToolResult>
 ): Promise<ToolResult> {
   noteTransportIdentity(transportKey);
   // Recorded here rather than in `guard` because only this layer knows which server
   // answered, and "was this connector ever actually used from ChatGPT" is a per-connector
   // question the setup screen has to answer honestly.
-  surfaceToolCallAt.set(surface, Date.now());
+  toolCallSeenAt = Date.now();
+  surfaceToolCallAt.set(surface, toolCallSeenAt);
   const isFinish = isFinishCall(name, args);
   const startedAt = context.startedAt;
   // Prefer exact evidence when it is already available. A standalone absolute read or
@@ -430,22 +446,11 @@ async function dispatchTracked(
   // retired/dormant checks below independent so a stale worker cannot use the fast path.
   const needsIngressIdentity = identitySensitive &&
     (swarmRunning() || !isStandaloneAttributionOptional(name, args));
-  if (!context.caller.conversationId && needsIngressIdentity && requestId) {
-    context.caller.conversationId = await awaitFreshCallOrigin(name, startedAt, IDENTITY_EVIDENCE_MS, { requestId });
-  }
-  // A run that ended leaves an explicit short-lived lease tombstone for each open worker
-  // chat. Resolve exact request identity before ordinary tools too while such leases exist;
-  // otherwise an explicit-workdir exec could keep mutating after its worker was retired.
-  if (!context.caller.conversationId && hasRetiredWorkerLeases() && requestId) {
-    context.caller.conversationId = await awaitFreshCallOrigin(name, startedAt, IDENTITY_EVIDENCE_MS, { requestId });
-  }
-  // Dormant histories are long-lived identity fences, not active slot claims. An old worker tab
-  // may still issue a stale server-side call after its run parked, and without exact request-id
-  // attribution an absolute read/exec would otherwise look like an unrelated ordinary chat and
-  // run successfully. Resolve the exact mate for every call while such worker conversations
-  // exist, just as we do for short-lived retired worker leases.
-  if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
-    context.caller.conversationId = await awaitFreshCallOrigin(name, startedAt, IDENTITY_EVIDENCE_MS, { requestId });
+  // A retired or dormant worker is still fenced even on an explicit absolute path.
+  // The guards below fail closed without evidence. Repeating a failed wait for each
+  // reason, then again inside write_stdin, added 15 s per layer to a single request.
+  if (context.canAwaitBrowser && (needsIngressIdentity || hasRetiredWorkerLeases() || hasDormantWorkerLeases())) {
+    await awaitCallerOnce(name, context);
   }
   // Two things about liveness, both before the agent is resolved so that the answer this
   // call gets is the state this call itself established.
@@ -507,6 +512,10 @@ async function dispatchTracked(
   // exact caller lookup timed out: its workspace is part of the requested operation. Falling
   // back to the first approved root turns an attribution outage into wrong-project mutation.
   // Refuse and let the model retry once page evidence is healthy instead.
+  if (auditLocally) {
+    context.deviceActivity = createDeviceAction(surface, name, args,
+      context.caller.conversationId && context.caller.requestId ? context.agent : null);
+  }
   const result = await runInCallContext(context, () =>
       dormantWorker
         ? Promise.resolve(fail(dormantWorker))
@@ -521,23 +530,29 @@ async function dispatchTracked(
         : retiredLeaseAmbiguous
         ? Promise.resolve(
             fail(
-              'CALLER_IDENTITY_REQUIRED: a recently retired worker tab may still be open, and the connector could not prove this call belongs to a different chat. No local tool was run. Reload the extension evidence path or wait for the retired lease to expire.'
+              'CALLER_IDENTITY_REQUIRED: a recently retired worker tab may still be open, and the connector could not prove this call belongs to a different chat. No local tool was run. Wait for the retired lease to expire.'
             )
           )
         : dormantLeaseAmbiguous
         ? Promise.resolve(
             fail(
-              'CALLER_IDENTITY_REQUIRED: a dormant worker chat still belongs to its prime history, and the connector could not prove this call belongs to a different conversation. No local tool was run. Restore the browser-extension identity path and retry.'
+              'CALLER_IDENTITY_REQUIRED: a dormant worker chat still belongs to its prime history, and the connector could not prove this call belongs to a different conversation. No local tool was run. Resolve the existing Run before retrying.'
             )
           )
         : identitySensitive && !context.caller.conversationId && swarmRunning()
         ? Promise.resolve(
             fail(
-              'WORKSPACE_SCOPE_REQUIRED: an active Run requires the exact ChatGPT conversation before its workspace can be resolved. Restore extension identity and retry; no file or command was changed.'
+              'WORKSPACE_SCOPE_REQUIRED: an active Run requires the exact ChatGPT conversation before its workspace can be resolved. No file or command was changed.'
             )
           )
         : run()
-  );
+  ).then(result => {
+    context.deviceActivity?.finish(result.isError === true);
+    return result;
+  }, error => {
+    context.deviceActivity?.finish(true);
+    throw error;
+  });
   // Identity, once, from this call's own evidence — see callerConversation. `agents` has
   // already established its own inside the call and adopted it, and re-reading here would
   // only be able to disagree with the stronger answer it waited for.
@@ -584,7 +599,9 @@ async function dispatchTracked(
   const recorderStartedAt = Date.now();
   const recording = recordToolCall({
     tool: name,
-    args,
+    // A stateless terminal continuation is a capability, not history or log material.
+    args: name === 'write_stdin' && args && typeof args === 'object' && 'terminal_handle' in args
+      ? { ...args, terminal_handle: '[redacted]' } : args,
     content: delivered.content,
     outcome: context.outcome ?? (result.isError ? 'rejected' : 'ok'),
     durationMs,
@@ -617,6 +634,17 @@ async function dispatchTracked(
   // the run halfway through identifying itself; here the handler and result are already done.
   releaseQuiescentRun();
   return delivered;
+}
+
+/** A request id is a correlation key, not authority and not proof a browser is listening. */
+export async function awaitCallerOnce(name: string, context: CallContext): Promise<string | null> {
+  const { caller } = context;
+  if (caller.conversationId || !caller.requestId || !context.canAwaitBrowser) return caller.conversationId;
+  context.canAwaitBrowser = false;
+  caller.conversationId = await awaitFreshCallOrigin(name, context.startedAt, IDENTITY_EVIDENCE_MS, {
+    requestId: caller.requestId
+  });
+  return caller.conversationId;
 }
 
 /** Whether an active Run requires the exact caller for this tool, even on absolute paths. */
@@ -711,9 +739,23 @@ export async function resolveIn(
 }
 
 /** Effective filesystem authority for the call currently running. */
-export function effectiveRootsForCall(_ctx: ToolContext): readonly Root[] {
+export function effectiveRootsForCall(ctx: ToolContext): readonly Root[] {
   const caller = currentCall()?.caller;
   const enabled = enabledRoots(getConfig().roots);
+  if (ctx.workspaceGrant) {
+    // Never substitute the complete host config for a narrower grant. requireTool has
+    // just checked the configured directory's canonical identity and live permissions.
+    const pinned = ctx.workspaceGrant.root;
+    // GPT's checkbox does not govern an explicit Gemini-only folder. The
+    // grant has already validated its own name, capability and approval epoch.
+    const current = getConfig().roots.filter(root => root.name === pinned.name &&
+      (root.gemini === 'read' || root.gemini === 'edit' ||
+        (root.gemini === undefined && root.enabled !== false)));
+    if (current.length !== 1 || current[0]?.path !== ctx.workspaceGrant.configuredPath) {
+      throw new SandboxError('The approved workspace is no longer enabled.');
+    }
+    return [pinned];
+  }
   if (!swarmRunning()) return enabled;
   if (!caller?.conversationId) {
     throw new SandboxError(
@@ -723,6 +765,22 @@ export function effectiveRootsForCall(_ctx: ToolContext): readonly Root[] {
   // Run/worker scope is an additional narrowing layer, never a way to resurrect a folder
   // whose Home toggle is now OFF. Passing only enabled roots makes stale snapshots fail closed.
   return effectiveWorkspaceRoots(workspaceScopeForCaller(caller), enabled);
+}
+
+/** Never treat root order as an implicit choice between multiple mutation targets. */
+export function defaultMutationBase(roots: readonly Root[]): string | null {
+  if (!currentCall()?.caller.conversationId && manualWorkspaceScopeView()) {
+    try {
+      const primary = effectiveManualWorkspaceRoots(roots)[0];
+      if (primary) return `/${primary.name}`;
+    } catch {
+      throw new SandboxError('WORKSPACE_SCOPE_REQUIRED: the selected workspace changed. Supply an explicit approved path.');
+    }
+  }
+  if (roots.length > 1) {
+    throw new SandboxError('WORKSPACE_SCOPE_REQUIRED: multiple folders are enabled. Supply an absolute workdir or absolute patch paths.');
+  }
+  return roots[0] ? `/${roots[0].name}` : null;
 }
 
 export interface ResolvedCwd {
@@ -753,7 +811,7 @@ export async function resolveCwd(ctx: ToolContext, virtualPath: string | undefin
       'WORKSPACE_REQUIRED: this multi-agent chat has no proven workspace. Supply an explicit approved workdir before running a command.'
     );
   }
-  const target = provided ? virtualPath : (workspace?.virtual ?? (roots[0] ? `/${roots[0].name}` : ''));
+  const target = provided ? virtualPath : (workspace?.virtual ?? defaultMutationBase(roots));
   if (!target) throw new SandboxError('No folder is approved, so there is nowhere to run');
   const resolved = await resolveIn(roots, target);
   const stat = await fs.stat(resolved.real);
@@ -827,6 +885,47 @@ export interface SurfaceRegistrar {
   registered(): string[];
 }
 
+export const GEMINI_CORE_TOOLS: readonly string[] = ['read', 'find', 'files_patch_v1'];
+
+// A scoped OAuth workspace is not a ChatGPT conversation. Preserve the actual file
+// handlers and in-flight accounting but never publish its calls to GPT health/recording.
+async function dispatchGranted(
+  grant: NonNullable<ToolContext['workspaceGrant']>, name: string, run: () => Promise<ToolResult>
+): Promise<ToolResult> {
+  const context: CallContext = {
+    startedAt: Date.now(), transportKey: null, agent: null, workspaceOnly: true,
+    caller: { transportKey: null, requestId: null, conversationId: null },
+    outcome: null, evidence: emptyEvidence(), deviceActivity: createDeviceAction('gemini', name, undefined)
+  };
+  return trackMcpRequest(() => trackInFlight(context, async () => {
+    try { await grant.requireTool(name); }
+    catch {
+      context.deviceActivity?.finish(true);
+      return fail('TOOL_DISABLED: workspace or permission is no longer available.');
+    }
+    const result = await runInCallContext(context, run).then(outcome => {
+      context.deviceActivity?.finish(outcome.isError === true);
+      return outcome;
+    }, error => {
+      context.deviceActivity?.finish(true);
+      throw error;
+    });
+    // Read/search can be slow: do not publish data after its grant was revoked.
+    if (name === 'read' || name === 'find') {
+      try { await grant.requireTool(name); }
+      catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+    }
+    // The private MCP client caps the JSON/SSE envelope at 128 KiB. Content may
+    // expand when escaped. Never substitute a transport failure for a useful limit.
+    if ((name === 'read' || name === 'find') && Buffer.byteLength(JSON.stringify(result)) > 120 * 1024) {
+      return fail(name === 'find'
+        ? 'RESULT_LIMIT: narrow query or reduce max_results.'
+        : 'RESULT_LIMIT: read fewer paths or a smaller start_line/end_line range.');
+    }
+    return result;
+  }));
+}
+
 export function createRegistrar(server: McpServer, ctx: ToolContext, surface: SurfaceId): SurfaceRegistrar {
   const caps = ctx.caps;
   const exposedCaps = ctx.exposedCaps ?? caps;
@@ -852,12 +951,20 @@ export function createRegistrar(server: McpServer, ctx: ToolContext, surface: Su
     findExposed,
     registered: () => [...names],
     register(name, config, handler) {
+      const grant = ctx.workspaceGrant;
+      if (grant) {
+        if (surface !== 'core' || !GEMINI_CORE_TOOLS.includes(name)) return;
+        names.push(name);
+        server.registerTool(name, config, ((args: never) =>
+          dispatchGranted(grant, name, () => handler(args))) as never);
+        return;
+      }
       names.push(name);
       // No identity field is ever added here. Every tool's schema is exactly what its
       // surface declared: who is calling is a fact about the conversation, established from
       // page evidence in `dispatch`, and never something the model is asked to carry.
       server.registerTool(name, config, ((args: never, mcpCtx?: McpCallContext) =>
-        dispatch(name, args, mcpCtx?.sessionId ?? null, requestIdOf(mcpCtx), surface, ctx.machine, () =>
+        dispatch(name, args, mcpCtx?.sessionId ?? null, requestIdOf(mcpCtx), surface, ctx, () =>
           handler(args)
         )) as never);
     },

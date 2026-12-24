@@ -1,0 +1,16 @@
+{
+  "productName": "ComGu Linux Home Link Dev",
+  "version": "0.1.0",
+  "identifier": "dev.comgu.native.linux.link",
+  "build": { "frontendDist": "assets" },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "capabilities": [],
+      "assetProtocol": { "enable": false, "scope": [] },
+      "csp": "default-src 'none'; connect-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src tauri://localhost; img-src tauri://localhost"
+    }
+  },
+  "bundle": { "active": false, "resources": [], "externalBin": [], "icon": ["icons/icon.png"] }
+}

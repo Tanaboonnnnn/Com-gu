@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TUNNEL_CLIENT } from './packaging-versions.mjs';
 import { parseTarget, PLATFORM_INFO } from './packaging-targets.mjs';
+import { extractWindowsPackagingArchive } from './windows-packaging-archive.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stagingRoot = path.join(root, 'resources', 'packaging', 'tunnel');
@@ -26,14 +27,6 @@ async function download(url, target) {
   const res = await fetch(url, { headers: { 'user-agent': 'chat-on-steroids-build' } });
   if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`);
   await writeFile(target, Buffer.from(await res.arrayBuffer()));
-}
-
-function extractZip(zipPath, outDir) {
-  if (process.platform === 'win32') {
-    execFileSync('tar.exe', ['-xf', zipPath, '-C', outDir], { stdio: 'inherit' });
-  } else {
-    execFileSync('unzip', ['-q', '-o', zipPath, '-d', outDir], { stdio: 'inherit' });
-  }
 }
 
 async function flattenSingleDirectory(outDir) {
@@ -60,7 +53,8 @@ async function main() {
   const url = `https://github.com/openai/tunnel-client/releases/download/${tag}/${assetName}`;
   await download(url, zipPath);
 
-  const actual = createHash('sha256').update(await readFile(zipPath)).digest('hex');
+  const archiveBytes = await readFile(zipPath);
+  const actual = createHash('sha256').update(archiveBytes).digest('hex');
   if (actual !== target.sha256) {
     await rm(zipPath, { force: true });
     throw new Error(`Checksum mismatch for ${assetName}\n  expected ${target.sha256}\n  got      ${actual}`);
@@ -69,7 +63,8 @@ async function main() {
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
-  extractZip(zipPath, outDir);
+  if (process.platform === 'win32') await extractWindowsPackagingArchive(archiveBytes, outDir, 'sha256', target.sha256);
+  else execFileSync('unzip', ['-q', '-o', zipPath, '-d', outDir], { stdio: 'inherit' });
   await flattenSingleDirectory(outDir);
 
   const suffix = PLATFORM_INFO[platform].executableSuffix;

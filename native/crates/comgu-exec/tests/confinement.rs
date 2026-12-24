@@ -1,0 +1,202 @@
+#![forbid(unsafe_code)]
+#[path = "support/mod.rs"]
+mod support;
+
+use comgu_confinement::ConfinementPolicy;
+use comgu_exec::{ExecConfig, ExecManager};
+use comgu_files::ApprovedRoots;
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use support::*;
+
+fn policy_for(root: &Path) -> ConfinementPolicy {
+    #[cfg(target_os = "linux")]
+    let policy = {
+        let mut policy = ConfinementPolicy::new();
+        for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
+            let path = std::path::PathBuf::from(candidate);
+            if path.exists() {
+                policy = policy.read_root(path).unwrap();
+            }
+        }
+        if let Some(parent) = fixture_binary().parent() {
+            policy = policy.read_root(parent).unwrap();
+        }
+        policy
+    };
+    #[cfg(not(target_os = "linux"))]
+    let policy = ConfinementPolicy::new();
+    policy.write_root(root).unwrap()
+}
+
+fn manager(roots: Arc<ApprovedRoots>, config: ExecConfig) -> Arc<ExecManager> {
+    Arc::new(
+        ExecManager::from_owner_proof(roots, FixtureLease::new().proof(), config)
+            .expect("exec manager"),
+    )
+}
+
+fn command(program: &Path, args: &str) -> String {
+    if args.is_empty() {
+        format!("\"{}\"", program.display())
+    } else {
+        format!("\"{}\" {args}", program.display())
+    }
+}
+
+#[test]
+fn invalid_confinement_policy_is_rejected_at_construction() {
+    let scratch = Scratch::new("confinement-invalid");
+    let root = scratch.dir("project");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    let config = ExecConfig::default().with_confinement(ConfinementPolicy::new());
+    let error = ExecManager::from_owner_proof(roots, FixtureLease::new().proof(), config)
+        .err()
+        .expect("empty policy must be rejected");
+    assert_eq!(error, "invalid exec configuration: confinement");
+}
+
+#[test]
+fn invalid_exec_config_bounds_are_rejected_at_construction() {
+    let scratch = Scratch::new("exec-config-bounds");
+    let root = scratch.dir("project");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    for (config, expected) in [
+        (
+            ExecConfig {
+                max_sessions: 0,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: max_sessions",
+        ),
+        (
+            ExecConfig {
+                max_sessions: 65,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: max_sessions",
+        ),
+        (
+            ExecConfig {
+                output_limit: 4095,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: output_limit",
+        ),
+        (
+            ExecConfig {
+                output_limit: 4 * 1024 * 1024 + 1,
+                ..ExecConfig::default()
+            },
+            "invalid exec configuration: output_limit",
+        ),
+    ] {
+        let error =
+            ExecManager::from_owner_proof(Arc::clone(&roots), FixtureLease::new().proof(), config)
+                .err()
+                .expect("invalid config must be rejected");
+        assert_eq!(error, expected);
+    }
+    let valid = ExecManager::from_owner_proof(
+        roots,
+        FixtureLease::new().proof(),
+        ExecConfig {
+            max_sessions: 1,
+            output_limit: 4096,
+            ..ExecConfig::default()
+        },
+    )
+    .expect("boundary config is accepted");
+    valid.shutdown();
+}
+
+#[test]
+fn confinement_is_opt_in_and_enforced_for_exec_command() {
+    let scratch = Scratch::new("confinement");
+    let root = scratch.dir("project");
+    let outside = scratch.dir("outside");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    let fixture = fixture_binary();
+
+    let unconfined = manager(Arc::clone(&roots), ExecConfig::default());
+    let outside_file = outside.join("unconfined.txt");
+    let response = unconfined
+        .exec_command(&json!({
+            "cmd": command(&fixture, &format!("write \"{}\" ok", outside_file.display())),
+            "workdir": "/project",
+        }))
+        .unwrap();
+    assert_eq!(response.structured["exit_code"], 0, "{}", response.text);
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "ok");
+    unconfined.shutdown();
+
+    let policy = policy_for(&root);
+    let confined = manager(
+        Arc::clone(&roots),
+        ExecConfig::default().with_confinement(policy),
+    );
+    let inside_file = root.join("inside.txt");
+    #[cfg(target_os = "macos")]
+    {
+        let error = confined
+            .exec_command(&json!({
+                "cmd": command(&fixture, &format!("write \"{}\" ok", inside_file.display())),
+                "workdir": "/project",
+            }))
+            .expect_err("macOS confinement must fail closed");
+        assert!(
+            error.contains("confinement policy could not be enforced"),
+            "{error}"
+        );
+        assert!(!inside_file.exists());
+        confined.shutdown();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let escape_file = outside.join("escape.txt");
+        let response = confined
+            .exec_command(&json!({
+                "cmd": command(&fixture, &format!("write \"{}\" ok", inside_file.display())),
+                "workdir": "/project",
+            }))
+            .unwrap();
+        assert_eq!(response.structured["exit_code"], 0, "{}", response.text);
+        assert_eq!(fs::read_to_string(&inside_file).unwrap(), "ok");
+
+        let response = confined
+            .exec_command(&json!({
+                "cmd": command(&fixture, &format!("write \"{}\" no", escape_file.display())),
+                "workdir": "/project",
+            }))
+            .unwrap();
+        assert_eq!(response.structured["exit_code"], 3, "{}", response.text);
+        assert!(!escape_file.exists());
+
+        #[cfg(target_os = "linux")]
+        {
+            let secret = outside.join("secret.txt");
+            fs::write(&secret, "secret").unwrap();
+            let response = confined
+                .exec_command(&json!({
+                    "cmd": command(&fixture, &format!("read \"{}\"", secret.display())),
+                    "workdir": "/project",
+                }))
+                .unwrap();
+            assert_eq!(response.structured["exit_code"], 3, "{}", response.text);
+
+            let response = confined
+                .exec_command(&json!({
+                    "cmd": command(&fixture, "socket"),
+                    "workdir": "/project",
+                }))
+                .unwrap();
+            assert_eq!(response.structured["exit_code"], 3, "{}", response.text);
+        }
+        confined.shutdown();
+    }
+}

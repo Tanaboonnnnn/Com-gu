@@ -1,0 +1,9 @@
+[package]
+name = "comgu-cua-driver-lifecycle"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"

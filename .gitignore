@@ -39,3 +39,7 @@ docs/android-mcp-brainstorm/
 # Smoke-test scratch fixtures.
 smoke/
 smoke-switch.txt
+
+# Exact manifest resource compiled by scripts/build-tailscale-localapi.mjs.
+/packages/tailscale-localapi/execution_windows_amd64.syso
+/packages/tailscale-localapi/execution_windows_arm64.syso

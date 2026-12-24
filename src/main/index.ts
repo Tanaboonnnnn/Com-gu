@@ -3,37 +3,22 @@
  */
 
 import path from 'node:path';
-import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session } from 'electron';
+import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session, shell } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
-import { loadGeminiSetup } from './gemini-setup.js';
+import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
+import { isPathIssuer } from './gemini-route.js';
+import { GEMINI_SHARED_MOUNTS } from './gemini-path.js';
+import { createGeminiSetup } from './gemini-setup.js';
+import { offerZrokBrowserHandoff } from './gemini-zrok-handoff.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { initSecretsPath } from './secrets.js';
-import { recoverDurableGoalRuns, setBrowserOpener, shutdownBridge, startBridge } from './bridge.js';
-import { flushSessions, initSessionStore, pruneSessions } from './session/store.js';
-import {
-  flushRecorder,
-  queueDeterministicAttributionRepair,
-  setAgentBinder,
-  setAgentConversationLookup
-} from './session/recorder.js';
-import type { RetiredWorkersSnapshot, SwarmSnapshot } from './agents.js';
-import { flushDurable, initDurableStore, readDurable, writeDurableNow } from './durable.js';
-import { restoreRequestCorrelations } from './session/correlation.js';
+import { flushDurable, initDurableStore } from './durable.js';
 import { configureComputerClipboard, stopComputerHelper } from './computer/index.js';
-import type { GoalObjectivesSnapshot } from './goal.js';
-import {
-  CONTINUATIONS_STATE,
-  restoreContinuations,
-  setContinuationRecoveryHooks,
-  type ContinuationSnapshot
-} from './session/continuation.js';
-import { startSessionRetentionMaintenance } from './session/retention.js';
 import { runShutdownSequence } from './shutdown.js';
 import { windowLayoutForWorkArea } from './window-layout.js';
-import { openInPreferredBrowser } from './browser.js';
 import {
   createWindowActivationGate,
   ownsAppRuntime,
@@ -45,21 +30,9 @@ import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { migrateLegacyUserData, resolveCompatibleUserDataPath } from './migration.js';
 import { t, type MessageKey } from '../shared/i18n/index.js';
-import {
-  CHAT_WORKSPACE_SCOPES_STATE,
-  restoreChatWorkspaceScopes,
-  type ChatWorkspaceScopesSnapshot
-} from './chat-workspace-scope.js';
-import { extensionDir } from './extension-path.js';
 import { passwordStoreForDesktop } from './linux-password-store.js';
 import { runtimeProfile } from './runtime/profile.js';
 import { createComGuRuntime } from './runtime/runtime.js';
-import { createRuntimeFeatureLoader } from './runtime/features.js';
-import {
-  desktopFeatureFactories,
-  loadedDesktopAgentsModule,
-  loadedDesktopGoalModule
-} from './runtime/desktop-features.js';
 import { currentMachineProfile, initMachineProfile } from './machine/profile.js';
 import { createRuntimeControlServer } from './runtime/control.js';
 import {
@@ -71,31 +44,25 @@ import {
   shutdownConnection
 } from './connection.js';
 
-/** Durable state file holding the multi-agent run. Hashes only, never credentials. */
-const SWARM_STATE = 'swarm';
-const RETIRED_WORKERS_STATE = 'retired-workers';
-const GOAL_OBJECTIVES_STATE = 'goal-objectives';
 const ACTIVE_RUNTIME_PROFILE = runtimeProfile('desktop-app');
-const desktopFeatures = createRuntimeFeatureLoader(ACTIVE_RUNTIME_PROFILE, desktopFeatureFactories());
 const desktopRuntime = createComGuRuntime(ACTIVE_RUNTIME_PROFILE, {
   connect: connectConnection,
   disconnect: disconnectConnection,
   status: connectionStatus,
   subscribe: onConnectionStatusChange,
   shutdown: shutdownConnection
-}, undefined, desktopFeatures);
+});
 configureComputerClipboard({
   readText: () => clipboard.readText(),
   writeText: (text) => clipboard.writeText(text)
 });
 
 let window: BrowserWindow | null = null;
-let geminiSetup: Awaited<ReturnType<typeof loadGeminiSetup>> = null;
+let geminiSetup: ReturnType<typeof createGeminiSetup> | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 let shutdownStarted = false;
 let shutdownComplete = false;
-let stopSessionRetention: (() => void) | null = null;
 let desktopControlReady = false;
 
 // Ask Electron for GNOME Secret Service explicitly before safeStorage/OSCrypt initialises. A
@@ -306,7 +273,8 @@ function refreshTray(): void {
 
 app.on('second-instance', windowActivation.request);
 
-void app.whenReady().then(async () => {
+let startupConnection: Promise<void> = Promise.resolve();
+const desktopBootstrap = app.whenReady().then(async () => {
   // This guard is intentionally before even app.getPath/init* calls. A secondary instance, or a
   // primary that was told to quit before ready, must never touch the primary's shared userData.
   if (!shouldBeginAppBootstrap(hasSingleInstanceLock, quitting)) return;
@@ -334,101 +302,18 @@ void app.whenReady().then(async () => {
   }
   initConfigPath(userData);
   initSecretsPath(userData);
-  initSessionStore(userData);
   initDurableStore(userData);
   await loadConfig();
   if (windowActivation.isDisabled()) return;
   await desktopRuntime.start();
-  desktopControlReady = true;
   if (windowActivation.isDisabled()) return;
-  // Keep Chrome's stable unpacked folder synchronized with the installed ComGu release before
-  // the bridge can tell an older running service worker which app version it is talking to.
-  // The extension itself verifies the on-disk manifest before reloading, so a failed copy cannot
-  // turn an app/extension mismatch into a reload loop.
-  if (app.isPackaged && !extensionDir()) {
-    logWarn('packaged extension could not be refreshed; keeping any last-known-good copy');
-  }
+  desktopControlReady = true;
   // The renderer has its own explicit light/dark palette, so native chrome must follow the same
   // user choice instead of Electron's default `system` theme. On macOS this controls the window
   // frame, application menus and OS dialogs; on Linux/Windows it covers Electron-native UI.
   nativeTheme.themeSource = getConfig().ui.theme;
-  const savedChatWorkspaceScopes = await readDurable<ChatWorkspaceScopesSnapshot>(CHAT_WORKSPACE_SCOPES_STATE);
-  if (windowActivation.isDisabled()) return;
-  restoreChatWorkspaceScopes(savedChatWorkspaceScopes);
-  const savedGoalObjectives = await readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE);
-  if (windowActivation.isDisabled()) return;
-  if (getConfig().goal.enabled || (savedGoalObjectives?.objectives.length ?? 0) > 0) {
-    await desktopFeatures.ensure('goal');
-    loadedDesktopGoalModule()?.restoreGoalObjectives(savedGoalObjectives);
-  }
-  // Request ownership must exist before either side of the bridge can race in. A request id
-  // that was proved yesterday remains the same workflow today even if its ChatGPT tab closed.
-  await restoreRequestCorrelations();
-  if (windowActivation.isDisabled()) return;
-  setAgentConversationLookup((agent) => loadedDesktopAgentsModule()?.agentConversation(agent) ?? null);
-  // The prime's chat is the user's own, so no extension report can name it. It is bound
-  // when the recorder manages to place the prime's first call. See recordToolCall.
-  setAgentBinder((agent, conversationId) => {
-    loadedDesktopAgentsModule()?.bindConversation(agent, conversationId);
-  });
-  // Before anything can call an agent tool, and before a run is restored: the broker
-  // decides whether a previous run has been abandoned partly from which ChatGPT tabs are
-  // open, and without this it can only answer "I cannot see" — which it treats, on
-  // purpose, as a reason to leave the existing run alone.
-  // How a fresh chat actually opens. The app asks the OS to open the ChatGPT URL, which
-  // launches the browser if it is closed and creates the tab if there is none — the two
-  // cases the old "wait for a ChatGPT tab to poll us" delivery could never handle. Wired
-  // before any restored command is delivered, so a resume queued yesterday opens as soon
-  // as the bridge starts rather than waiting for the user to visit ChatGPT.
-  setBrowserOpener(async (url, family) => {
-    const preference = getConfig().browser.preference;
-    const browser = await openInPreferredBrowser(url, { preference, primeFamily: family });
-    if (browser) return;
-    throw new Error(
-      preference === 'prime'
-        ? 'the prime browser family is not proven or no matching installed browser was found'
-        : `no installed ${preference} browser was found`
-    );
-  });
-
-  // Persistence is a process-lifetime dependency of the broker, not a feature-toggle
-  // dependency. Multi-agent can be enabled from Settings without restarting the process;
-  // keeping both sinks wired from startup guarantees the first spawn can cross its durable
-  // acceptance barrier even when this launch began with multi-agent disabled.
-  const retiredWorkers = await readDurable<RetiredWorkersSnapshot>(RETIRED_WORKERS_STATE);
-  if (windowActivation.isDisabled()) return;
-  const savedSwarm = await readDurable<SwarmSnapshot>(SWARM_STATE);
-  if (windowActivation.isDisabled()) return;
-  const hasAgentRecoveryState =
-    (retiredWorkers?.workers.length ?? 0) > 0 ||
-    Boolean(savedSwarm && (savedSwarm as { agents?: unknown[] }).agents?.length);
-  if (getConfig().multiAgent.enabled || hasAgentRecoveryState) {
-    await desktopFeatures.ensure('agents');
-    const agents = loadedDesktopAgentsModule();
-    if (agents) {
-      agents.restoreRetiredWorkers(retiredWorkers);
-      agents.restoreSwarm(savedSwarm);
-      if (!getConfig().multiAgent.enabled) {
-        agents.pauseSwarmForDisable('multi-agent mode is disabled');
-        await writeDurableNow(SWARM_STATE, agents.snapshotSwarm());
-        if (windowActivation.isDisabled()) return;
-      }
-    }
-  }
-  // Continuation recovery is after swarm restore because an interrupted durable rebind may
-  // have to finish publishing the prime transfer that was frozen in that snapshot.
-  setContinuationRecoveryHooks({
-    repairPrimeTransfer: (from, to) => loadedDesktopAgentsModule()?.repairPrimeConversationAfterRecovery(from, to) ?? false
-  });
-  // Durable Run control state is restored before Compact & Resume can deliver anything. An
-  // ambiguous Goal send therefore blocks redraft after restart instead of being mistaken for a
-  // fresh turn merely because the browser process disappeared.
-  await recoverDurableGoalRuns();
-  if (windowActivation.isDisabled()) return;
-  const savedContinuations = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
-  if (windowActivation.isDisabled()) return;
-  await restoreContinuations(savedContinuations);
-  if (windowActivation.isDisabled()) return;
+  // Legacy recordings, browser pairing and worker journals stay untouched for rollback.
+  // No restoration, repair, retention or extension mirroring belongs in the lean runtime.
 
   // Strict CSP for our own page. There is no remote content and no inline script.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -448,20 +333,90 @@ void app.whenReady().then(async () => {
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
   if (process.platform === 'win32') {
-    geminiSetup = await loadGeminiSetup(app.getPath('userData'), async (route) => {
-      const root = getConfig().roots.find(item => item.name === route.selectedRoot && item.enabled !== false);
-      if (!root || !window || window.isDestroyed()) return false;
-      const result = await dialog.showMessageBox(window, {
-        type: 'warning', buttons: ['Cancel', 'Allow Gemini'], defaultId: 0, cancelId: 0,
-        message: 'Allow Gemini to use this workspace?',
-        detail: root.path + '\n\nPublic HTTPS endpoint: ' + route.issuer + '\nGemini can read text, search, and apply patches only if permitted for this folder. No image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
+    geminiSetup = createGeminiSetup(userData, async (route, purpose, reservation) => {
+      if (!window || window.isDestroyed()) return false;
+      const owner = window;
+      const { roots, capabilities, readOnly, ui } = getConfig();
+      const selected = geminiRoots(roots, route.selectedRoot);
+      if (!purpose && !selected.length) return false;
+      const endpoint = 'Public HTTPS endpoint: ' + route.issuer +
+        '\nGemini only: 127.0.0.1:' + route.port;
+      const thai = ui.locale === 'th';
+      const reserveButton = thai ? 'ยืนยันและสงวนพาธ' : 'Trust and reserve paths';
+      const reservationText = reservation === 'shared-root' ? (thai
+        ? '\nคุณต้องควบคุม HTTPS สาธารณะนี้และเชื่อถือแอป สคริปต์ และ Service Worker ทั้งหมดบนโดเมนเดียวกัน รวมถึงแอปที่ /. ยืนยันว่าพาธต่อไปนี้และพาธย่อยยังไม่ถูกใช้และสงวนไว้ให้ ComGu เท่านั้น:\n'
+        : '\nYou must control this public HTTPS origin and trust all apps, scripts and service workers on it, including the app at /. Confirm these paths and their subpaths are unused and reserved for ComGu only:\n')
+        + GEMINI_SHARED_MOUNTS.join('\n') + (thai
+          ? '\nComGu ไม่เปลี่ยนแอปที่ / หรือเส้นทางอื่น การสงวนพาธไม่ใช่การอนุญาต OAuth ใน Gemini'
+          : '\nComGu does not change the / app or other routes. Reserving paths does not authorize OAuth in Gemini.') : '';
+      const publication = reservation === 'zrok' ? (thai
+        ? '\nยืนยันว่าคุณควบคุม Reserved Name นี้และใช้แชร์นี้กับ ComGu เท่านั้น ผู้ให้บริการ zrok จัดการ HTTPS และอาจประมวลผลข้อมูลระหว่างส่ง\nเมื่อยืนยัน ComGu จะตรวจผ่าน HTTPS หนึ่งครั้งว่าชื่อนี้ชี้มาที่ ComGu เครื่องนี้ โดยไม่ส่งรหัสหรือข้อมูลโฟลเดอร์ ผลตรวจไม่ได้ยืนยันว่าเบราว์เซอร์เข้าได้หรือ Gemini อนุญาตแล้ว หากตรวจผ่าน หน้าลงชื่อเข้าใช้จะเปิดผ่านอินเทอร์เน็ต แต่การเข้าถึงโฟลเดอร์ยังต้องขออนุญาตผ่าน Gemini\nหากการตรวจเจอหน้าเตือนหรือไม่ผ่าน จะไม่เปิด Gemini หรือบันทึกการตั้งค่าใหม่ ComGu ไม่เปลี่ยน zrok หรือ Tailscale\nหากจับคู่สำเร็จ ComGu จะตรวจที่อยู่เดิมอีกครั้งเมื่อเปิดแอปและใช้การจับคู่เดิมโดยไม่ขอรหัสใหม่ กดหยุดการเชื่อม zrok เพื่อปิดการเชื่อมใหม่อัตโนมัติ'
+        : '\nConfirm that you control this Reserved Name and that this share is only for ComGu. The zrok service terminates HTTPS and may process traffic.\nApproval allows one anonymous HTTPS check that this exact name routes to this ComGu listener. That does not verify browser access or Gemini authorization. If it passes, the sign-in endpoint is public; workspace access still requires Gemini authorization.\nIf this check fails or receives a warning, Gemini stays closed and your saved setup stays unchanged. ComGu does not configure zrok or Tailscale.\nAfter pairing, ComGu will check this same address when it starts and reuse the pairing without new credentials. Stop this zrok connection turns off automatic reconnect.')
+        : isPathIssuer(route.issuer)
+        ? '\nAllow Gemini opens a PUBLIC Tailscale Funnel at /comgu/mcp and two scoped OAuth discovery paths on port 443. Anyone online can reach sign-in. Existing public routes share this origin. Quit or Disconnect removes only routes added by this session. An unexpected exit can leave mappings in Tailscale.'
+        : selected[0]?.gemini && new URL(route.issuer).port
+        ? '\nAllow Gemini starts its authenticated local listener, then opens a PUBLIC Tailscale Funnel at this exact address or uses an existing matching background route. Anyone online can reach the sign-in endpoint. ComGu stops only its own Funnel on Disconnect or Quit.'
+        : '\nThis legacy setup starts only a local listener. An existing public route to this port may expose it. ComGu will not change Tailscale.';
+      const list = selected.map(root => {
+        const permissions = [
+          capabilities.read && 'read', capabilities.search && 'find',
+          capabilities.read && capabilities.edit && !readOnly && geminiMode(root, route.selectedRoot) === 'edit' && 'edit'
+        ].filter(Boolean).join(', ');
+        return '/' + root.name + ' (' + permissions + '): ' + root.path;
       });
-      return result.response === 1 && getConfig().roots.some(item =>
-        item.name === root.name && item.path === root.path && item.enabled !== false
-      );
+      // Keep every folder and access level visible, even for a long selection.
+      // A partial sequence of native confirmations never authorizes any folder.
+      const pages: string[][] = [[]];
+      if (!purpose) {
+        for (const line of list) {
+          const last = pages[pages.length - 1]!;
+          if (last.length && (last.length >= 6 || last.join('\n').length + line.length > 900)) pages.push([line]);
+          else last.push(line);
+        }
+      }
+      for (const [i, page] of pages.entries()) {
+        const step = pages.length > 1 ? 'Folders (' + (i + 1) + '/' + pages.length + ')\n' : '';
+        const result = await dialog.showMessageBox(owner, {
+          type: 'warning', defaultId: 0, cancelId: 0,
+          buttons: ['Cancel', purpose === 'disconnect' ? 'Disconnect Gemini' :
+            purpose === 'repair' ? 'Repair configuration' : i + 1 < pages.length ? 'Next' :
+            reservation === 'shared-root' ? reserveButton :
+            reservation === 'zrok' ? (thai ? 'อนุญาตตรวจลิงก์และเชื่อม' : 'Allow public-link check and connect') : 'Allow Gemini'],
+          message: purpose === 'disconnect' ? 'Revoke this Gemini pairing?' :
+            purpose === 'repair' ? 'Replace the invalid Gemini setup file?' :
+            reservation === 'shared-root' ? (thai ? 'สงวนเส้นทาง Gemini บน HTTPS เดิมหรือไม่?' : 'Reserve Gemini paths on this public HTTPS origin?') :
+            reservation === 'zrok' ? (thai ? 'อนุญาตให้ตรวจลิงก์ zrok และเปิด Gemini หรือไม่?' : 'Check this public zrok link and allow Gemini?') :
+            selected.length === 1 ? 'Allow Gemini to use this workspace?' : 'Allow Gemini to use these workspaces?',
+          detail: purpose === 'disconnect' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
+            '\nThis revokes Gemini and stops only the Funnel started by ComGu. Other routes and ChatGPT stay unchanged.' :
+            purpose === 'repair' ? endpoint + '\nPrimary folder: /' + route.selectedRoot +
+            '\nThe previous local file will be preserved as a .bak file. This does not start a listener or create a public route.' :
+            step + page.join('\n') + '\n\n' + endpoint + reservationText + publication +
+            '\nNo image viewing, terminal, or computer control. ChatGPT permissions stay unchanged.'
+        });
+        if (result.response !== 1 || window !== owner || owner.isDestroyed()) return false;
+      }
+      return true;
+    }, getConfig, undefined, undefined, undefined, undefined, async (issuer, stillCurrent) => {
+      const owner = window;
+      if (!owner || owner.isDestroyed()) return;
+      const thai = getConfig().ui.locale === 'th';
+      await offerZrokBrowserHandoff(issuer,
+        async () => await stillCurrent() && window === owner && !owner.isDestroyed(),
+        async origin => {
+          const { response } = await dialog.showMessageBox(owner, {
+            type: 'warning', defaultId: 0, cancelId: 0,
+            buttons: thai ? ['ยกเลิก', 'เปิดหน้า zrok'] : ['Cancel', 'Open zrok page'],
+            message: thai ? 'zrok แสดงหน้าเตือน ลิงก์นี้ยังไม่ผ่านการตรวจ' : 'zrok showed a warning. The link is not verified.',
+            detail: origin + (thai
+              ? '\n\nถ้าเป็นแชร์ของคุณและคุณรู้จัก ให้เปิดในเบราว์เซอร์แล้วกด Visit Share บนหน้าของ zrok เอง ห้ามใส่รหัส Gemini บนหน้าเตือน จากนั้นกลับมากดตรวจลิงก์อีกครั้ง การเปิดเบราว์เซอร์ไม่ใช่การยืนยันลิงก์'
+              : '\n\nIf you recognize this as your own share, open it in your browser and choose Visit Share on zrok’s own page. Do not enter Gemini credentials on the warning page. Return to ComGu and run Verify again. Opening the browser does not verify the link.')
+          });
+          return response === 1;
+        }, origin => shell.openExternal(origin));
     });
-    if (windowActivation.isDisabled()) return;
-    setGeminiCandidateSetup(geminiSetup?.begin ?? null);
+    setGeminiCandidateSetup(geminiSetup);
+    void geminiSetup.restoreZrok();
   }
   registerIpc(() => window);
   windowActivation.enable();
@@ -485,29 +440,13 @@ void app.whenReady().then(async () => {
   // for GitHub and never download or launch an installer without a later explicit user action.
   void checkForUpdatesInBackground();
 
-  // Historical Unattributed repair may legitimately scan and rewrite a large legacy bucket.
-  // It is maintenance, not a prerequisite for showing the app or accepting new exact-id
-  // traffic, so never make startup/reload wait behind years of old session history.
-  queueDeterministicAttributionRepair();
-
-  // The bridge serves recording and multi-agent mode both: recording needs the
-  // extension to observe the chat, and multi-agent mode needs it to open worker tabs.
-  // Either switch being on starts it. ipc.ts applies the same rule on a settings save.
-  if (ACTIVE_RUNTIME_PROFILE.browser && (getConfig().sessions.record || getConfig().multiAgent.enabled)) {
-    void startBridge();
+  if (getConfig().ui.autoConnect) {
+    startupConnection = desktopRuntime.connect();
+    void startupConnection.catch(() => logError('desktop startup connection failed'));
   }
-  // Retention governs recordings already stored on disk, independent of whether recording is
-  // currently enabled. The tray app can stay alive for days, so run once now and keep a coarse
-  // maintenance timer rather than making expiry depend on the next process restart.
-  stopSessionRetention = startSessionRetentionMaintenance({
-    retainDays: () => getConfig().sessions.retainDays,
-    prune: pruneSessions,
-    onRemoved: (removed) => logInfo(`removed ${removed} session(s) past the retention window`),
-    onError: (err) => logError(`session pruning failed: ${err.message}`)
-  });
-
-  if (getConfig().ui.autoConnect) void desktopRuntime.connect();
 });
+// The shutdown fence also observes this result. Handle a boot failure during normal use.
+void desktopBootstrap.catch(() => logError('desktop startup failed'));
 
 app.on('before-quit', () => {
   if (!ownsAppRuntime(hasSingleInstanceLock)) return;
@@ -535,31 +474,50 @@ app.on('will-quit', (event) => {
   event.preventDefault();
   if (shutdownStarted) return;
   shutdownStarted = true;
-  stopSessionRetention?.();
-  stopSessionRetention = null;
   tray?.destroy();
   tray = null;
 
+  // Stop local control admission now, but retain the owner lease through all cleanup.
+  const controlDrained = Promise.all([
+    desktopBootstrap.catch(() => undefined),
+    desktopControlServer.quiesce()
+  ]);
+  void controlDrained.catch(() => undefined);
+  const writers: Promise<unknown>[] = [];
+  const afterControl = (...work: Array<() => Promise<unknown>>): Promise<unknown>[] => {
+    // Preserve ordering even if the shutdown budget stopped waiting for an earlier phase.
+    const preceding = Promise.allSettled(writers);
+    const tasks = work.map((operation) => controlDrained.then(() => preceding).then(operation));
+    writers.push(...tasks);
+    return tasks;
+  };
+
   void runShutdownSequence(
     [
-      // Phase 1: stop both listeners from admitting work and let accepted requests drain.
-      // The budget has to clear the drains it contains, or it would silently defeat them:
-      // the bridge force-closes wedged localhost sockets at 15s and the MCP endpoint forces
-      // its own drain at 30s. This is the outer bound on both, not a competing one.
-      { name: 'admission/drain', budgetMs: 40_000, run: () => [desktopRuntime.shutdown(), shutdownBridge(), geminiSetup?.close() ?? Promise.resolve()] },
+      // Stop admission and allow the MCP endpoint's 30s drain before process cleanup.
+      { name: 'admission/drain', budgetMs: 40_000, run: () => afterControl(
+        () => desktopRuntime.shutdown(), () => geminiSetup?.close() ?? Promise.resolve()
+      ) },
       // Phase 2: only after request handlers are done may their owned child processes go.
       {
         name: 'process cleanup',
         budgetMs: 15_000,
-        run: () => [unifiedExecManager.terminateAllProcesses(), stopComputerHelper()]
+        run: () => afterControl(() => unifiedExecManager.terminateAllProcesses(), () => stopComputerHelper())
       },
-      // Phase 3: recorder work can enqueue both session projections and named durable state.
-      { name: 'recorder flush', budgetMs: 10_000, run: () => [flushRecorder()] },
-      // These are independent writers. One rejection must never skip the other flush.
-      { name: 'durable flush', budgetMs: 10_000, run: () => [flushSessions(), flushDurable()] },
+      { name: 'durable flush', budgetMs: 10_000, run: () => afterControl(() => flushDurable()) },
       // Release frontend-independent profile ownership only after every mutable writer is done.
       // Otherwise a CLI could acquire the same profile while Desktop is still flushing state.
-      { name: 'profile ownership release', budgetMs: 5_000, run: () => [desktopControlServer.close()] }
+      {
+        name: 'profile ownership release',
+        budgetMs: 5_000,
+        run: () => [controlDrained.then(async () => {
+          // Timed-out phases may still be active. If they outlast the final budget,
+          // forced process exit keeps the generation held until the owner is dead.
+          await Promise.allSettled([startupConnection, ...writers]);
+          if (shutdownComplete) return;
+          await desktopControlServer.close();
+        })]
+      }
     ],
     {
       info: logInfo,

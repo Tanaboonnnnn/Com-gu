@@ -77,8 +77,11 @@ describe('cross-platform packaging targets', () => {
     expect(unpackedDirectoryPattern('linux').test('mac-arm64')).toBe(false);
   });
 
-  it('uses the host archive command spelling on every CI operating system', () => {
-    expect(tarExecutableForPlatform('win32')).toBe('tar.exe');
+  it('pins Windows extraction to the OS System32 archive executable, not the current PATH', () => {
+    expect(tarExecutableForPlatform('win32', 'D:\\Windows Folder')).toBe('D:\\Windows Folder\\System32\\tar.exe');
+    expect(() => tarExecutableForPlatform('win32', '')).toThrow(/SystemRoot/);
+    expect(() => tarExecutableForPlatform('win32', 'D:Windows')).toThrow(/SystemRoot/);
+    expect(() => tarExecutableForPlatform('win32', '\\\\server\\share')).toThrow(/SystemRoot/);
     expect(tarExecutableForPlatform('darwin')).toBe('tar');
     expect(tarExecutableForPlatform('linux')).toBe('tar');
   });
@@ -119,19 +122,15 @@ describe('cross-platform packaging targets', () => {
     expect(smoke).toContain('runtime.electron !== expectedElectronVersion');
   });
 
-  it('assembles the five current native release targets and skips Intel macOS', () => {
+  it('assembles the four qualified native release targets without Windows ARM64 or Intel macOS', () => {
     const workflow = readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
     const parsed = yamlFile('.github/workflows/release.yml');
     const matrix = parsed.jobs.package.strategy.matrix.include;
-    expect(matrix).toHaveLength(5);
+    expect(matrix).toHaveLength(4);
     expect(matrix).toEqual([
       {
         name: 'Windows x64', platform: 'win32', arch: 'x64', runner: 'windows-2025',
         script: 'dist:x64', artifact: 'package-windows-x64', files: 'release/ComGu-Setup-x64.exe'
-      },
-      {
-        name: 'Windows arm64', platform: 'win32', arch: 'arm64', runner: 'windows-11-arm',
-        script: 'dist:arm64', artifact: 'package-windows-arm64', files: 'release/ComGu-Setup-arm64.exe'
       },
       {
         name: 'macOS arm64', platform: 'darwin', arch: 'arm64', runner: 'macos-15',
@@ -253,7 +252,7 @@ describe('cross-platform packaging targets', () => {
     const lock = main.indexOf('const hasSingleInstanceLock = app.requestSingleInstanceLock();');
     const losingBranch = main.indexOf('if (!hasSingleInstanceLock) {', lock);
     const markQuitting = main.indexOf('quitting = true;', losingBranch);
-    const ready = main.indexOf('void app.whenReady().then(async () => {', losingBranch);
+    const ready = main.indexOf('const desktopBootstrap = app.whenReady().then(async () => {', losingBranch);
     const readyGuard = main.indexOf('if (!shouldBeginAppBootstrap(hasSingleInstanceLock, quitting)) return;', ready);
     const firstSharedStateRead = main.indexOf("const userData = app.getPath('userData');", ready);
 
@@ -284,7 +283,7 @@ describe('cross-platform packaging targets', () => {
 
   it('applies the persisted native theme before the first packaged BrowserWindow can be created', () => {
     const main = readFileSync(path.join(root, 'src', 'main', 'index.ts'), 'utf8');
-    const ready = main.indexOf('void app.whenReady().then(async () => {');
+    const ready = main.indexOf('const desktopBootstrap = app.whenReady().then(async () => {');
     const loadConfig = main.indexOf('await loadConfig();', ready);
     const theme = main.indexOf('nativeTheme.themeSource = getConfig().ui.theme;', loadConfig);
     const enableActivation = main.indexOf('windowActivation.enable();', theme);
@@ -624,7 +623,6 @@ Load command 11
   it('keeps the current changelog and reviewed release notes aligned with every published artifact', () => {
     const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
     const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-    const manifest = JSON.parse(readFileSync(path.join(root, 'extension', 'manifest.json'), 'utf8'));
     const versionSource = readFileSync(path.join(root, 'src', 'main', 'version.ts'), 'utf8');
     const tag = `v${pkg.version}`;
     const changelog = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
@@ -634,7 +632,8 @@ Load command 11
 
     expect(lock.version).toBe(pkg.version);
     expect(lock.packages?.['']?.version).toBe(pkg.version);
-    expect(manifest.version).toBe(pkg.version);
+    expect(release).not.toContain('ComGu-Extension.zip');
+    expect(publish).not.toContain('ComGu-Extension.zip');
     expect(versionSource.match(/APP_VERSION = '([^']+)'/)?.[1]).toBe(pkg.version);
     expect(changelog.match(/^## \[(\d+\.\d+\.\d+)\]/m)?.[1]).toBe(pkg.version);
     expect(notes).toContain(`## ${pkg.version}`);
@@ -643,14 +642,15 @@ Load command 11
 
     const artifacts = [
       'ComGu-Setup-x64.exe',
-      'ComGu-Setup-arm64.exe',
       'ComGu-macOS-arm64.dmg',
       'ComGu-macOS-arm64.zip',
       'ComGu-Linux-x64.AppImage',
       'ComGu-Linux-x64.deb',
       'ComGu-Linux-arm64.AppImage',
       'ComGu-Linux-arm64.deb',
-      'ComGu-Extension.zip',
+      'ComGu-CLI-windows-x64.zip',
+      'ComGu-CLI-linux-x64.tar.gz',
+      'ComGu-CLI-linux-arm64.tar.gz',
       'install.sh',
       'install.ps1',
       'SHA256SUMS.txt'
@@ -671,7 +671,9 @@ Load command 11
     }
     expect(publish).toContain('npm publish ./packages/comgu-cli --access public --provenance');
     expect(publish).toContain('id-token: write');
-    for (const retiredArtifact of ['ComGu-macOS-x64.dmg', 'ComGu-macOS-x64.zip']) {
+    expect(publishStep).toContain('gh release create "$TAG" --verify-tag');
+    expect(publishStep).toContain('test "$tag_sha" = "$GITHUB_SHA"');
+    for (const retiredArtifact of ['ComGu-Setup-arm64.exe', 'ComGu-CLI-windows-arm64.zip', 'ComGu-macOS-x64.dmg', 'ComGu-macOS-x64.zip']) {
       expect(notes).not.toContain(`\`${retiredArtifact}\``);
       expect(checksumStep).not.toContain(retiredArtifact);
       expect(candidateUpload).not.toContain(retiredArtifact);

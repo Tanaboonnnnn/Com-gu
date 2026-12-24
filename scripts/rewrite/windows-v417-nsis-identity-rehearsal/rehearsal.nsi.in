@@ -1,0 +1,30 @@
+Unicode true
+Name "ComGu v4 identity rehearsal - NON-INSTALLABLE"
+OutFile "ComGu-v4-identity-rehearsal.NON-INSTALLABLE.exe"
+RequestExecutionLevel user
+SilentInstall silent
+CRCCheck force
+SetCompressor /FINAL zlib
+VIProductVersion "0.0.0.1"
+VIAddVersionKey /LANG=1033 "ProductName" "ComGu v4 identity rehearsal - NON-INSTALLABLE"
+VIAddVersionKey /LANG=1033 "FileDescription" "Build-only identity metadata. Do not run or distribute."
+VIAddVersionKey /LANG=1033 "FileVersion" "0.0.0.1"
+VIAddVersionKey /LANG=1033 "ProductVersion" "0.0.0.1"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "Internal rehearsal; not for distribution."
+VIAddVersionKey /LANG=1033 "ComGuReferenceVersion" "4.1.7"
+VIAddVersionKey /LANG=1033 "ComGuReferenceSource" "11bcbf23d30b2332483e78bbcd29b3be6cebdbb6"
+VIAddVersionKey /LANG=1033 "ComGuReferenceScope" "HKCU64"
+VIAddVersionKey /LANG=1033 "ComGuReferenceGuid" "9015b47f-b2d6-5ad6-97a3-d1b4a5e93850"
+VIAddVersionKey /LANG=1033 "ComGuLocationRole" "Software\9015b47f-b2d6-5ad6-97a3-d1b4a5e93850"
+VIAddVersionKey /LANG=1033 "ComGuLocationField" "InstallLocation"
+VIAddVersionKey /LANG=1033 "ComGuVersionRole" "Software\Microsoft\Windows\CurrentVersion\Uninstall\9015b47f-b2d6-5ad6-97a3-d1b4a5e93850"
+VIAddVersionKey /LANG=1033 "ComGuVersionField" "DisplayVersion"
+VIAddVersionKey /LANG=1033 "ComGuCompetitorRole" "Software\Microsoft\Windows\CurrentVersion\Uninstall\91a49385-f194-54ae-8bf4-449ec245a7d0"
+
+Function .onInit
+  Abort
+FunctionEnd
+
+Section
+  Abort
+SectionEnd
