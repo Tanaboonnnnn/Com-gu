@@ -9,7 +9,7 @@
     "coexistence": "fresh separate setup; no legacy ownership or data changes",
     "controlVersion": "5.0.0",
     "publicMaintainer": "REQUIRED_BUILD_INPUT",
-    "depends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
+    "depends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
   },
   "archive": {
     "directories": {
@@ -83,20 +83,20 @@
   },
   "qualifiedRoles": {
     "state": "STATIC_QUALIFIED",
-    "ciRun": 51289359112,
-    "job": 158436349880,
-    "head": "c0f7bc5b312b745b358ea2027c85dc98d7143ccb",
+    "ciRun": 51574602940,
+    "job": 159401392082,
+    "head": "f3055b859dbf4b6cc242ea80cf6d6a461e564fc6",
     "desktop": {
-      "bytes": 4494832,
-      "sha256": "a7096248cf41d9ceef5014a43680dce2fc90c150bcf5bf4836a879910de2877c",
+      "bytes": 4771960,
+      "sha256": "46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee",
       "depends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
     },
     "core": {
-      "bytes": 782632,
-      "sha256": "1c418476745679fb57608d24edcc27482ecfbafcea2902f37102708d6af3d3a1",
-      "depends": "libc6 (>= 2.34), libgcc-s1 (>= 4.2)"
+      "bytes": 7486616,
+      "sha256": "96ac52e437826a4750cc13a3c4a744ccdc3ad02f5db396c93528e36fb82f74f1",
+      "depends": "libc6 (>= 2.39), libgcc-s1 (>= 4.2)"
     },
-    "mergedDepends": "libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)",
+    "mergedDepends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)",
     "note": "ELF hashes are historical evidence for that build; build_deb.py re-qualifies the actual ELFs and refuses Depends drift against control.in."
   },
   "dependencyEvidence": {

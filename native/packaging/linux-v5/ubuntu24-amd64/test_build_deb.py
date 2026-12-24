@@ -90,7 +90,7 @@ class ControlChecks(unittest.TestCase):
                     CONTROL_TEMPLATE, "5.0.0", MAINTAINER, MERGED, size, QUALIFY
                 )
 
-    def test_merge_depends_dedupes_sorts_and_refuses_conflicts(self):
+    def test_merge_depends_dedupes_sorts_and_keeps_strongest_minimum(self):
         self.assertEqual(build_deb.merge_depends(QUALIFY, DESKTOP_DEPENDS, CORE_DEPENDS), MERGED)
         self.assertEqual(
             build_deb.merge_depends(
@@ -104,9 +104,35 @@ class ControlChecks(unittest.TestCase):
             build_deb.merge_depends(QUALIFY, "libc6", "libc6 (>= 2.38)"),
             "libc6 (>= 2.38)",
         )
-        with self.assertRaises(build_deb.Refused) as caught:
-            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.38)", "libc6 (>= 2.39)")
-        self.assertEqual(str(caught.exception), "DEPENDS_CONFLICT")
+        self.assertEqual(
+            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.38)", "libc6 (>= 2.39)"),
+            "libc6 (>= 2.39)",
+        )
+        self.assertEqual(
+            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.39)", "libc6 (>= 2.38)"),
+            "libc6 (>= 2.39)",
+        )
+        self.assertEqual(
+            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.39)", "libc6 (>= 2.39)"),
+            "libc6 (>= 2.39)",
+        )
+        self.assertEqual(
+            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.39~rc1)", "libc6 (>= 2.39)"),
+            "libc6 (>= 2.39)",
+        )
+        self.assertEqual(
+            build_deb.merge_depends(QUALIFY, "libc6 (>= 2.39)", "libc6 (>= 1:2.34)"),
+            "libc6 (>= 1:2.34)",
+        )
+        for left, right in (
+            ("libc6 (>= 2.38)", "libc6 (<= 2.39)"),
+            ("libc6 (>= 2.38)", "libc6 (= 2.39)"),
+            ("libc6 (>= 2.38)", "libc6 (<< 2.39)"),
+            ("libc6 (>= 2.38)", "libc6 (>= 2.39:bad)"),
+        ):
+            with self.assertRaises(build_deb.Refused) as caught:
+                build_deb.merge_depends(QUALIFY, left, right)
+            self.assertEqual(str(caught.exception), "DEPENDS_CONFLICT")
         for bad in (
             "",
             "libc6 (>= 2.38) | libc6.1",
@@ -116,6 +142,26 @@ class ControlChecks(unittest.TestCase):
         ):
             with self.assertRaises(build_deb.Refused):
                 build_deb.merge_depends(QUALIFY, bad)
+
+    def test_compare_versions_orders_debian_versions(self):
+        for left, right, expected in (
+            ("2.34", "2.39", -1),
+            ("2.39", "2.34", 1),
+            ("2.39", "2.39", 0),
+            ("2.39", "2.39-0", 0),
+            ("2.39~rc1", "2.39", -1),
+            ("2.39+dfsg", "2.39", 1),
+            ("2.39-1", "2.39", 1),
+            ("1:2.34", "2.39", 1),
+            ("2.39", "1:2.34", -1),
+            ("1:2.34", "1:2.39", -1),
+            ("2.39.0", "2.39", 1),
+        ):
+            self.assertEqual(build_deb.compare_versions(left, right), expected, (left, right))
+        for bad in ("", "v2.39", "2.39:bad", "2.39-", "-2.39"):
+            with self.assertRaises(build_deb.Refused) as caught:
+                build_deb.compare_versions(bad, "2.39")
+            self.assertEqual(str(caught.exception), "DEPENDS_CONFLICT")
 
     def test_installed_size_is_kib_sum(self):
         self.assertEqual(build_deb.installed_size_kib([1, 1024, 1025]), 4)

@@ -318,7 +318,7 @@ try {
     assert.equal(properties.get('comgu:linux:architecture'), 'amd64');
     assert.equal(properties.get('comgu:linux:roles'), 'core,desktop');
     assert.equal(properties.get('comgu:linux:desktop-entry'), 'com.comgu.v5.desktop');
-    assert.match(properties.get('comgu:linux:depends'), /^libc6 \(>= 2\.34\), .*libwebkit2gtk-4\.1-0 \(>= 2\.39\.91\)$/);
+    assert.match(properties.get('comgu:linux:depends'), /^libc6 \(>= 2\.39\), .*libwebkit2gtk-4\.1-0 \(>= 2\.39\.91\)$/);
     assert.equal(properties.get('comgu:windows:msi:product'), 'ComGu 5');
     assert.equal(properties.get('comgu:windows:msi:upgrade-code'), '{710B4979-2448-49B2-80FB-CC89287DA7C6}');
     assert.equal(properties.get('comgu:windows:msi:payloads'), 'ComGu5Core.exe,ComGu5Desktop.exe');

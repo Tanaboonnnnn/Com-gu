@@ -138,6 +138,94 @@ def format_depends_item(name, op, version):
     return name if op is None else f"{name} ({op} {version})"
 
 
+DEB_VERSION_RE = re.compile(r"^(?:[0-9]+:)?[0-9][0-9A-Za-z.+~:-]*$")
+
+
+def _version_order(char):
+    if char == "~":
+        return -1
+    if char == "":
+        return 0
+    if "0" <= char <= "9":
+        return 0
+    if ("a" <= char <= "z") or ("A" <= char <= "Z"):
+        return ord(char)
+    return ord(char) + 256
+
+
+def _verrevcmp(left, right):
+    i = j = 0
+    while i < len(left) or j < len(right):
+        first_diff = 0
+        while (i < len(left) and not ("0" <= left[i] <= "9")) or (
+            j < len(right) and not ("0" <= right[j] <= "9")
+        ):
+            ac = _version_order(left[i]) if i < len(left) else 0
+            bc = _version_order(right[j]) if j < len(right) else 0
+            if ac != bc:
+                return ac - bc
+            i += 1
+            j += 1
+        while i < len(left) and left[i] == "0":
+            i += 1
+        while j < len(right) and right[j] == "0":
+            j += 1
+        while (
+            i < len(left)
+            and "0" <= left[i] <= "9"
+            and j < len(right)
+            and "0" <= right[j] <= "9"
+        ):
+            if first_diff == 0:
+                first_diff = ord(left[i]) - ord(right[j])
+            i += 1
+            j += 1
+        if i < len(left) and "0" <= left[i] <= "9":
+            return 1
+        if j < len(right) and "0" <= right[j] <= "9":
+            return -1
+        if first_diff != 0:
+            return first_diff
+    return 0
+
+
+def _split_version(version):
+    need(
+        isinstance(version, str) and DEB_VERSION_RE.fullmatch(version) is not None,
+        "DEPENDS_CONFLICT",
+    )
+    epoch = 0
+    rest = version
+    if ":" in rest:
+        head, rest = rest.split(":", 1)
+        need(
+            head != "" and all("0" <= char <= "9" for char in head) and rest != "",
+            "DEPENDS_CONFLICT",
+        )
+        epoch = int(head)
+    if "-" in rest:
+        upstream, revision = rest.rsplit("-", 1)
+        need(upstream != "" and revision != "" and ":" not in revision, "DEPENDS_CONFLICT")
+    else:
+        upstream, revision = rest, "0"
+    need(upstream != "", "DEPENDS_CONFLICT")
+    return epoch, upstream, revision
+
+
+def compare_versions(left, right):
+    left_epoch, left_upstream, left_revision = _split_version(left)
+    right_epoch, right_upstream, right_revision = _split_version(right)
+    if left_epoch != right_epoch:
+        return -1 if left_epoch < right_epoch else 1
+    result = _verrevcmp(left_upstream, right_upstream)
+    if result != 0:
+        return -1 if result < 0 else 1
+    result = _verrevcmp(left_revision, right_revision)
+    if result != 0:
+        return -1 if result < 0 else 1
+    return 0
+
+
 def merge_depends(qualify, *values):
     merged = {}
     for value in values:
@@ -151,6 +239,9 @@ def merge_depends(qualify, *values):
                 merged[name] = (op, version)
             elif op is None:
                 continue
+            elif existing[0] == ">=" and op == ">=":
+                if compare_versions(version, existing[1]) > 0:
+                    merged[name] = (op, version)
             else:
                 raise Refused("DEPENDS_CONFLICT")
     return ", ".join(

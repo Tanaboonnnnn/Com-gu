@@ -10,13 +10,13 @@ automatic startup or required release gate.
 
 - The real Linux product roles are `apps/desktop-linux-v5` (`comgu5-desktop`)
   and `native/crates/comgu-linux-core-entry` (`comgu5-core`). They were
-  statically qualified in CI run
-  [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112)
-  (job `158436349880`) at head `c0f7bc5b312b745b358ea2027c85dc98d7143ccb`:
-  Desktop 4,494,832 bytes / SHA-256
-  `a7096248cf41d9ceef5014a43680dce2fc90c150bcf5bf4836a879910de2877c`;
-  Core 782,632 bytes / SHA-256
-  `1c418476745679fb57608d24edcc27482ecfbafcea2902f37102708d6af3d3a1`.
+  statically qualified in hosted run
+  [51574602940](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51574602940)
+  (job `159401392082`) at head `f3055b859dbf4b6cc242ea80cf6d6a461e564fc6`:
+  Desktop 4,771,960 bytes / SHA-256
+  `46c833e2e318f20e701a2639ccaeb8f98d14ede43810c2fef60fb5e5774752ee`;
+  Core 7,486,616 bytes / SHA-256
+  `96ac52e437826a4750cc13a3c4a744ccdc3ad02f5db396c93528e36fb82f74f1`.
   Those ELF hashes are historical evidence for that build; the build script
   re-qualifies the actual ELFs it packages.
 - `scripts/rewrite/linux-roles/qualify.py` performs the static qualification:
@@ -68,15 +68,16 @@ variables.
 ## Control file and Depends
 
 `control.in` records the exact runtime `Depends` derived from the two qualified
-roles at `c0f7bc5b`:
+roles at `f3055b85`:
 
 ```
-libc6 (>= 2.34), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)
+libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)
 ```
 
 - `build_deb.py` re-runs `qualify.inspect_elf` and `qualify.derive` on the
   actual ELFs against the verified Noble sysroot/admindir, merges the two
-  `shlibs:Depends` lists (refusing conflicting constraints), and refuses
+  `shlibs:Depends` lists (keeping the strongest minimum version for the same
+  package and refusing incompatible constraints), and refuses
   `DEPENDS_DRIFT` if the freshly derived value differs from `control.in`.
 - The version is derived from `apps/desktop-linux-v5/Cargo.toml` and
   `tauri.conf.json` and must match the Windows desktop manifests (`5.0.0`).
@@ -173,7 +174,10 @@ v4 data.
 
 ## References and evidence limits
 
-- Role qualification: CI run
+- Role qualification: hosted run
+  [51574602940](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51574602940),
+  job `159401392082`, head `f3055b859dbf4b6cc242ea80cf6d6a461e564fc6`; the
+  earlier CI run
   [51289359112](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51289359112),
   job `158436349880`, head `c0f7bc5b312b745b358ea2027c85dc98d7143ccb`; the
   earlier signed Noble input run
