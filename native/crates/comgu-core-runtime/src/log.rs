@@ -18,6 +18,7 @@ const MAX_LOG_LIMIT_BYTES: usize = 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 48;
 const MAX_DETAIL_BYTES: usize = 160;
 
+#[derive(Clone)]
 pub struct BoundedLog {
     path: PathBuf,
     limit: usize,

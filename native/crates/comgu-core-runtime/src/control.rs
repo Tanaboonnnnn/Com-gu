@@ -3,9 +3,12 @@
 //! Wire frames are unchanged from the status-only owner: `status` answers the
 //! bounded health receipt or refusal, `shutdown` answers the health receipt
 //! and stops the host loop, `activity.list` / `activity.detail` map the
-//! read-only job store, and every other method is refused.
+//! read-only job store, and every other method is refused. The connection
+//! state accessor is ready for a future `connections.state` method; until
+//! that wire method lands, `RuntimeDispatch::connections` is the seam it can
+//! read.
 
-use crate::{HealthState, RuntimeHealth};
+use crate::{ConnectionsHandle, ConnectionsState, HealthState, RuntimeHealth};
 use comgu_local_control::host::{Dispatch, HostReply};
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::{Method, Request};
@@ -16,15 +19,30 @@ use std::sync::Arc;
 pub struct RuntimeDispatch {
     profile: PathBuf,
     health: Arc<HealthState>,
+    connections: ConnectionsHandle,
 }
 
 impl RuntimeDispatch {
-    pub(crate) fn new(profile: PathBuf, health: Arc<HealthState>) -> Self {
-        Self { profile, health }
+    pub(crate) fn new(
+        profile: PathBuf,
+        health: Arc<HealthState>,
+        connections: ConnectionsHandle,
+    ) -> Self {
+        Self {
+            profile,
+            health,
+            connections,
+        }
     }
 
     pub fn health(&self) -> RuntimeHealth {
         self.health.snapshot()
+    }
+
+    /// Live connection state (Tailscale, zrok2, OpenAI tunnel and the Gemini
+    /// gateway) for the control dispatch to expose.
+    pub fn connections(&self) -> ConnectionsState {
+        self.connections.state()
     }
 }
 
@@ -88,7 +106,11 @@ mod tests {
     #[test]
     fn status_health_and_shutdown_keep_the_existing_wire_frames() {
         let profile = scratch("status");
-        let mut dispatch = RuntimeDispatch::new(profile.clone(), healthy_state());
+        let mut dispatch = RuntimeDispatch::new(
+            profile.clone(),
+            healthy_state(),
+            ConnectionsHandle::default(),
+        );
         let status = dispatch.handle(Request::new(Method::Status));
         assert_eq!(status.body(), HEALTH);
         assert!(!status.stops());
@@ -99,9 +121,14 @@ mod tests {
             decode_status_reply(shutdown.body()),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        assert_eq!(
+            dispatch.connections(),
+            ConnectionsState::all_not_configured()
+        );
 
         let unhealthy = Arc::new(HealthState::new());
-        let mut dispatch = RuntimeDispatch::new(profile.clone(), unhealthy);
+        let mut dispatch =
+            RuntimeDispatch::new(profile.clone(), unhealthy, ConnectionsHandle::default());
         let status = dispatch.handle(Request::new(Method::Status));
         assert_eq!(status.body(), REFUSAL);
         assert!(!status.stops());
@@ -111,7 +138,11 @@ mod tests {
     #[test]
     fn activity_and_unserved_methods_map_to_the_existing_replies() {
         let profile = scratch("activity");
-        let mut dispatch = RuntimeDispatch::new(profile.clone(), healthy_state());
+        let mut dispatch = RuntimeDispatch::new(
+            profile.clone(),
+            healthy_state(),
+            ConnectionsHandle::default(),
+        );
         let list = dispatch.handle(Request::new(Method::ActivityList));
         assert_eq!(
             list.body(),

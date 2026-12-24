@@ -311,13 +311,18 @@ dependencies = [
  "comgu-core-backend",
  "comgu-exec",
  "comgu-files",
+ "comgu-gemini-gateway",
  "comgu-jobs",
  "comgu-local-control",
  "comgu-mcp-server",
  "comgu-profile",
+ "comgu-provider-mocks",
+ "comgu-tunnel",
  "getrandom",
  "rustix",
  "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

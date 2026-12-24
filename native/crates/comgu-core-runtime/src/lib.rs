@@ -4,21 +4,33 @@
 //! [`CoreRuntime`] composes the reviewed native pieces into one running Core:
 //! the durable job store and runtime, the read-only Activity feed, the
 //! approved-root File engine, the terminal process manager, the native Core
-//! backend, the loopback MCP listener (Core and Gemini combined surfaces) and
-//! the authenticated local-control dispatch. Startup is ordered and every
-//! failure unwinds in reverse; [`CoreRuntime::shutdown`] stops the MCP
-//! listener, the process manager, the job runtime and finally releases the
-//! profile lease, returning the recorded step order.
+//! backend, the loopback MCP listener (Core and Gemini combined surfaces), the
+//! connection layer (tunnel providers and the Gemini OAuth gateway) and the
+//! authenticated local-control dispatch. Startup is ordered and every failure
+//! unwinds in reverse; [`CoreRuntime::shutdown`] stops the connection layer,
+//! the MCP listener, the process manager, the job runtime and finally releases
+//! the profile lease, returning the recorded step order.
 //!
 //! Persistent state lives under the approved profile directory:
 //! `v5-jobs.sqlite3` (durable jobs), `control.token` (local-control secret),
-//! `mcp-routes.json` (three independent MCP route tokens) and `core.log`
-//! (bounded, secret-free lifecycle log).
+//! `mcp-routes.json` (three independent MCP route tokens), `gemini/` (gateway
+//! pairing digests, expiries, route/resume records and the bounded handshake
+//! log), `openai-tunnel-health.url` (loopback health URL while the tunnel
+//! child runs) and `core.log` (bounded, secret-free lifecycle log).
 
+mod connections;
 mod control;
+mod gateway;
 mod log;
+mod providers;
 mod tokens;
 
+pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
+pub use connections::{
+    ConnectionConfig, ConnectionManager, ConnectionState, ConnectionStatus, ConnectionsHandle,
+    ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface, OPENAI_HEALTH_FILE,
+    OpenAiConfig, TailscaleConfig, ZrokConfig,
+};
 pub use control::RuntimeDispatch;
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
@@ -100,6 +112,7 @@ pub struct CoreRuntimeConfig {
     pub exec: ExecConfig,
     pub log_limit_bytes: usize,
     pub desktop_backend: Option<Arc<dyn DesktopBackend>>,
+    pub connections: ConnectionConfig,
 }
 
 impl CoreRuntimeConfig {
@@ -112,6 +125,7 @@ impl CoreRuntimeConfig {
             exec: ExecConfig::default(),
             log_limit_bytes: DEFAULT_LOG_LIMIT_BYTES,
             desktop_backend: None,
+            connections: ConnectionConfig::new(),
         }
     }
 
@@ -142,6 +156,11 @@ impl CoreRuntimeConfig {
 
     pub fn with_desktop_backend(mut self, backend: Arc<dyn DesktopBackend>) -> Self {
         self.desktop_backend = Some(backend);
+        self
+    }
+
+    pub fn with_connections(mut self, connections: ConnectionConfig) -> Self {
+        self.connections = connections;
         self
     }
 }
@@ -201,11 +220,29 @@ impl HealthState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownStep {
+    OpenAiTunnelStopped,
+    ZrokStopped,
+    TailscaleStopped,
+    GatewayStopped,
     McpServerStopped,
     ExecStopped,
     JobsStopped,
     LeaseReleased,
 }
+
+const CORE_SHUTDOWN_STEPS: [ShutdownStep; 4] = [
+    ShutdownStep::McpServerStopped,
+    ShutdownStep::ExecStopped,
+    ShutdownStep::JobsStopped,
+    ShutdownStep::LeaseReleased,
+];
+
+const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 4] = [
+    ShutdownStep::OpenAiTunnelStopped,
+    ShutdownStep::ZrokStopped,
+    ShutdownStep::TailscaleStopped,
+    ShutdownStep::GatewayStopped,
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShutdownReport {
@@ -214,14 +251,26 @@ pub struct ShutdownReport {
 }
 
 impl ShutdownReport {
+    /// True when the core steps appear exactly once in order at the end and
+    /// the connection steps before them follow the reverse startup order.
     pub fn completed(&self) -> bool {
-        self.steps
-            == [
-                ShutdownStep::McpServerStopped,
-                ShutdownStep::ExecStopped,
-                ShutdownStep::JobsStopped,
-                ShutdownStep::LeaseReleased,
-            ]
+        let Some(split) = self.steps.len().checked_sub(CORE_SHUTDOWN_STEPS.len()) else {
+            return false;
+        };
+        if self.steps[split..] != CORE_SHUTDOWN_STEPS {
+            return false;
+        }
+        let mut next = 0;
+        for step in &self.steps[..split] {
+            let Some(offset) = CONNECTION_SHUTDOWN_ORDER[next..]
+                .iter()
+                .position(|candidate| candidate == step)
+            else {
+                return false;
+            };
+            next += offset + 1;
+        }
+        true
     }
 }
 
@@ -240,6 +289,7 @@ pub struct CoreRuntime {
     exec: Option<Arc<ExecManager>>,
     backend: Option<NativeCoreBackend>,
     mcp: Option<RunningServer>,
+    connections: ConnectionManager,
     control_token: ControlToken,
     tokens: RouteTokens,
     capabilities: EffectiveCapabilities,
@@ -252,9 +302,12 @@ impl CoreRuntime {
     /// Compose and start the in-process Core for one leased profile.
     ///
     /// Startup order: local-control token, MCP route tokens, durable job
-    /// runtime, approved roots, terminal process manager, native backend and
-    /// loopback MCP listener. Any failure unwinds the already started pieces
-    /// in reverse order and releases the lease.
+    /// runtime, approved roots, terminal process manager, native backend,
+    /// loopback MCP listener and the connection layer (gateway, Tailscale,
+    /// zrok2, OpenAI tunnel). Any failure unwinds the already started pieces
+    /// in reverse order and releases the lease. A connection component that
+    /// is unconfigured or refused reports its state instead of failing the
+    /// Core.
     pub fn start(config: CoreRuntimeConfig, lease: ProfileLease) -> Result<Self, RuntimeError> {
         validate_profile(&config.profile)?;
         let control_token = load_control_token(&config.profile)?;
@@ -345,6 +398,7 @@ impl CoreRuntime {
             }
         };
         health.mcp_running.store(true, Ordering::Release);
+        let connections = ConnectionManager::start(config.connections, &config.profile, &mcp, &log);
         log.event(
             "core_started",
             &format!(
@@ -363,6 +417,7 @@ impl CoreRuntime {
             exec: Some(exec),
             backend: Some(backend),
             mcp: Some(mcp),
+            connections,
             control_token,
             tokens,
             capabilities,
@@ -412,8 +467,33 @@ impl CoreRuntime {
         &self.log
     }
 
+    /// Current state of the four connection components (Tailscale, zrok2,
+    /// OpenAI tunnel and the Gemini gateway).
+    pub fn connections(&self) -> ConnectionsState {
+        self.connections.state()
+    }
+
+    /// Cheap cloneable reader for the live connection state.
+    pub fn connections_handle(&self) -> ConnectionsHandle {
+        self.connections.handle()
+    }
+
+    /// The running Gemini gateway, when configured and started.
+    pub fn gateway(&self) -> Option<&RunningGateway> {
+        self.connections.gateway()
+    }
+
+    /// Loopback port of the running Gemini gateway, when configured.
+    pub fn gateway_port(&self) -> Option<u16> {
+        self.connections.gateway_port()
+    }
+
     pub fn dispatch(&self) -> RuntimeDispatch {
-        RuntimeDispatch::new(self.profile.clone(), Arc::clone(&self.health))
+        RuntimeDispatch::new(
+            self.profile.clone(),
+            Arc::clone(&self.health),
+            self.connections.handle(),
+        )
     }
 
     /// Serve authenticated local-control requests on an already bound private
@@ -427,9 +507,10 @@ impl CoreRuntime {
             .serve_unix(listener)
     }
 
-    /// Stop the MCP listener, the process manager, the job runtime and release
-    /// the profile lease, in that order. Every step is bounded by the
-    /// configured shutdown grace and the listener/terminal shutdown waits.
+    /// Stop the connection layer, the MCP listener, the process manager, the
+    /// job runtime and release the profile lease, in that order. Every step
+    /// is bounded by the configured shutdown grace, the adapter timeouts and
+    /// the listener/terminal shutdown waits.
     pub fn shutdown(mut self) -> ShutdownReport {
         self.shutdown_inner()
     }
@@ -438,6 +519,8 @@ impl CoreRuntime {
         let started = Instant::now();
         let mut steps = Vec::new();
         self.health.shutting_down.store(true, Ordering::Release);
+
+        steps.extend(self.connections.shutdown());
 
         if let Some(server) = self.mcp.take() {
             server.stop();
@@ -609,5 +692,66 @@ mod tests {
             ..report
         };
         assert!(!reordered.completed());
+        let with_connections = ShutdownReport {
+            steps: vec![
+                ShutdownStep::OpenAiTunnelStopped,
+                ShutdownStep::ZrokStopped,
+                ShutdownStep::TailscaleStopped,
+                ShutdownStep::GatewayStopped,
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            elapsed: Duration::from_millis(1),
+        };
+        assert!(with_connections.completed());
+        let partial = ShutdownReport {
+            steps: vec![
+                ShutdownStep::ZrokStopped,
+                ShutdownStep::GatewayStopped,
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            ..report
+        };
+        assert!(partial.completed());
+        let wrong_order = ShutdownReport {
+            steps: vec![
+                ShutdownStep::GatewayStopped,
+                ShutdownStep::OpenAiTunnelStopped,
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            ..report
+        };
+        assert!(!wrong_order.completed());
+        let duplicate = ShutdownReport {
+            steps: vec![
+                ShutdownStep::ZrokStopped,
+                ShutdownStep::ZrokStopped,
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+            ],
+            ..report
+        };
+        assert!(!duplicate.completed());
+        let connection_after_core = ShutdownReport {
+            steps: vec![
+                ShutdownStep::McpServerStopped,
+                ShutdownStep::ExecStopped,
+                ShutdownStep::JobsStopped,
+                ShutdownStep::LeaseReleased,
+                ShutdownStep::GatewayStopped,
+            ],
+            ..report
+        };
+        assert!(!connection_after_core.completed());
     }
 }
