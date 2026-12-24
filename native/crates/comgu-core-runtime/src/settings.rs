@@ -13,7 +13,9 @@
 //! `selected_root`, `local_port`, `endpoint`) and `zrok2` (`api_base_url`,
 //! `account_token`, `reserved_name`, `surface`, `proof_base_url`,
 //! `proof_path`, `proof_response`). Stored secrets are redacted from Debug
-//! output and never logged.
+//! output and never logged. On Unix, a settings file that stores any channel
+//! configuration must be owner-only (mode `& 0o077 == 0`); a group- or
+//! world-accessible file is refused with [`SettingsError::InsecurePermissions`].
 
 use crate::connections::{ConnectionConfig, ConnectionEnablement};
 use comgu_files::valid_alias;
@@ -37,6 +39,7 @@ pub enum SettingsError {
     UnknownField,
     InvalidValue,
     InvalidRoot,
+    InsecurePermissions,
     Unavailable,
 }
 
@@ -49,6 +52,9 @@ impl fmt::Display for SettingsError {
             Self::UnknownField => "the settings file contains an unknown field",
             Self::InvalidValue => "the settings file contains an invalid value",
             Self::InvalidRoot => "an approved root is invalid",
+            Self::InsecurePermissions => {
+                "the settings file stores channel configuration and is accessible to other users"
+            }
             Self::Unavailable => "the settings file could not be read",
         })
     }
@@ -198,12 +204,28 @@ pub struct Settings {
 
 impl Settings {
     /// Load `<profile>/settings.json`. A missing file is an unconfigured
-    /// profile; any present file is validated strictly and fails closed.
+    /// profile; any present file is validated strictly and fails closed. On
+    /// Unix, a file that stores any channel configuration must be owner-only.
     pub fn load(profile: &Path) -> Result<Self, SettingsError> {
-        let Some(bytes) = read_bounded(&profile.join(SETTINGS_FILE))? else {
+        let Some(file) = read_bounded(&profile.join(SETTINGS_FILE))? else {
             return Ok(Self::default());
         };
-        Self::parse(&bytes)
+        let settings = Self::parse(&file.bytes)?;
+        #[cfg(unix)]
+        if settings.contains_channel_config() && file.mode & 0o077 != 0 {
+            return Err(SettingsError::InsecurePermissions);
+        }
+        Ok(settings)
+    }
+
+    /// True when any channel configuration is stored. Such a file may carry
+    /// credentials, tunnel IDs, endpoints or an issuer, so on Unix it must be
+    /// owner-only.
+    #[cfg(unix)]
+    fn contains_channel_config(&self) -> bool {
+        !self.connection_settings.openai_tunnel.is_empty()
+            || !self.connection_settings.tailscale.is_empty()
+            || !self.connection_settings.zrok2.is_empty()
     }
 
     /// Approved roots as `(alias, canonical path)` pairs for the File engine.
@@ -541,8 +563,14 @@ fn component_eq(left: &Component<'_>, right: &Component<'_>) -> bool {
     }
 }
 
+struct SettingsFile {
+    bytes: Vec<u8>,
+    #[cfg(unix)]
+    mode: u64,
+}
+
 #[cfg(unix)]
-fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     use rustix::fs::{FileType, Mode, OFlags, fstat, open};
     use rustix::io::Errno;
     use rustix::process::geteuid;
@@ -596,11 +624,14 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsError::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(Some(SettingsFile {
+        bytes,
+        mode: u64::from(before.st_mode) & 0o7777,
+    }))
 }
 
 #[cfg(windows)]
-fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let meta = match fs::symlink_metadata(path) {
@@ -621,11 +652,11 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsError::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(Some(SettingsFile { bytes }))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn read_bounded(_path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(_path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     Err(SettingsError::Unavailable)
 }
 
@@ -913,6 +944,35 @@ mod tests {
             std::os::unix::fs::symlink(&target, profile.join(SETTINGS_FILE)).unwrap();
             assert_eq!(Settings::load(&profile), Err(SettingsError::Unsafe));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn channel_config_requires_owner_only_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("mode");
+        let profile = scratch.dir("profile");
+        let path = profile.join(SETTINGS_FILE);
+        let secrets = b"{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":{\"enabled\":true,\"api_key\":\"sk-test\"}},\"read_only\":false}";
+        fs::write(&path, secrets).unwrap();
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o601] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                Settings::load(&profile),
+                Err(SettingsError::InsecurePermissions),
+                "mode {mode:o}"
+            );
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let plain = valid_json(&[], [false; 4], false);
+        fs::write(&path, &plain).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
     }
 
     #[test]

@@ -585,6 +585,10 @@ fn tailscale_from_settings(stored: &TailscaleSettings) -> Result<TailscaleConfig
     ))
 }
 
+/// Resolves the Tailscale LocalAPI endpoint from trusted user configuration
+/// in the owner-only profile settings file. A Unix socket path is accepted as
+/// given (any absolute path, not only the production default); loopback TCP
+/// is restricted to numeric loopback addresses.
 fn tailscale_endpoint(stored: Option<&str>) -> Result<LocalApiEndpoint, &'static str> {
     match stored {
         Some(value) if value.starts_with("http://") => {
@@ -598,6 +602,8 @@ fn tailscale_endpoint(stored: Option<&str>) -> Result<LocalApiEndpoint, &'static
     }
 }
 
+/// The Unix socket path is trusted user configuration from the owner-only
+/// settings file; it is not restricted to the production default.
 #[cfg(unix)]
 fn unix_tailscale_endpoint(value: &str) -> Result<LocalApiEndpoint, &'static str> {
     if value.is_empty()
@@ -701,8 +707,24 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
         return Err("openai api key invalid");
     }
     let api_key = OpenAiApiKey::new(api_key).ok_or("openai api key missing")?;
-    if binary_path.bytes().any(|b| b.is_ascii_control()) || !Path::new(binary_path).is_absolute() {
+    if binary_path.bytes().any(|b| b.is_ascii_control())
+        || binary_path.starts_with(r"\\")
+        || binary_path.starts_with("//")
+        || !Path::new(binary_path).is_absolute()
+    {
         return Err("openai tunnel client binary invalid");
+    }
+    let metadata =
+        std::fs::metadata(binary_path).map_err(|_| "openai tunnel client binary unavailable")?;
+    if !metadata.is_file() {
+        return Err("openai tunnel client binary is not a regular file");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err("openai tunnel client binary owner refused");
+        }
     }
     let binary =
         LocatedBinary::new(binary_path).ok_or("openai tunnel client binary is not configured")?;

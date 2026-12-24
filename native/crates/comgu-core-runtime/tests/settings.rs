@@ -367,6 +367,15 @@ fn write_connections(profile: &Path, connections: serde_json::Value) {
         "read_only": false,
     });
     write_settings(profile, &serde_json::to_vec(&settings).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            profile.join(SETTINGS_FILE),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
 }
 
 fn wait_for_state(
@@ -505,6 +514,13 @@ fn incomplete_or_invalid_channel_configs_report_refused() {
     } else {
         "/opt/comgu/tunnel-client"
     };
+    let missing_binary = if cfg!(windows) {
+        r"C:\comgu\missing-tunnel-client.exe"
+    } else {
+        "/opt/comgu/missing-tunnel-client"
+    };
+    let directory_binary = scratch.dir("not-a-binary");
+    let directory_binary = directory_binary.to_string_lossy().into_owned();
     let cases: Vec<(serde_json::Value, &str, &str)> = vec![
         (
             serde_json::json!({"gemini_gateway": false, "tailscale": {"enabled": true, "selected_root": "comgu-root", "local_port": LOCAL_PORT}, "zrok2": false, "openai_tunnel": false}),
@@ -577,6 +593,21 @@ fn incomplete_or_invalid_channel_configs_report_refused() {
             "openai tunnel client binary invalid",
         ),
         (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": r"\\server\share\tunnel-client.exe"}}),
+            "openai_tunnel",
+            "openai tunnel client binary invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": missing_binary}}),
+            "openai_tunnel",
+            "openai tunnel client binary unavailable",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": directory_binary}}),
+            "openai_tunnel",
+            "openai tunnel client binary is not a regular file",
+        ),
+        (
             serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary, "surface": "desktop"}}),
             "openai_tunnel",
             "openai tunnel surface is invalid",
@@ -647,4 +678,37 @@ fn disabled_channels_with_stored_config_stay_not_configured() {
         assert_eq!(status.state, ConnectionState::NotConfigured);
     }
     assert!(manager.shutdown().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn secrets_settings_file_with_group_or_world_access_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-channels-mode");
+    let profile = scratch.profile();
+    let settings = serde_json::json!({
+        "version": 1,
+        "approved_roots": [],
+        "connections": {
+            "gemini_gateway": false,
+            "tailscale": false,
+            "zrok2": false,
+            "openai_tunnel": {
+                "enabled": true,
+                "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": support::mock_tunnel_client_binary().to_string_lossy(),
+            },
+        },
+        "read_only": false,
+    });
+    let path = profile.join(SETTINGS_FILE);
+    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        Settings::load(&profile),
+        Err(SettingsError::InsecurePermissions)
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Settings::load(&profile).is_ok());
 }
