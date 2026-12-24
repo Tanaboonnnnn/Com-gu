@@ -5,15 +5,28 @@ mod support;
 use comgu_core_backend::NativeCoreBackend;
 use comgu_core_runtime::{
     ApprovedRoot, BoundedLog, ConnectionConfig, ConnectionEnablement, ConnectionManager,
-    ConnectionState, ConnectionStatus, DEFAULT_LOG_LIMIT_BYTES, GeminiGatewayConfig,
-    MAX_APPROVED_ROOTS, MAX_SETTINGS_BYTES, RouteSpec, SETTINGS_FILE, Settings, SettingsError,
+    ConnectionState, ConnectionStatus, ConnectionsState, DEFAULT_LOG_LIMIT_BYTES,
+    GeminiGatewayConfig, MAX_APPROVED_ROOTS, MAX_SETTINGS_BYTES, OPENAI_HEALTH_FILE, RouteSpec,
+    SETTINGS_FILE, Settings, SettingsError, ShutdownStep,
 };
 use comgu_files::ApprovedRoots;
 use comgu_mcp_server::{LiveContext, McpServer, McpServerConfig, RunningServer};
+use comgu_provider_mocks::{
+    DUMMY_OPENAI_API_KEY, DUMMY_TUNNEL_ID, DUMMY_ZROK_TOKEN, RESERVED_NAME, TailscaleMock,
+    ZrokMock, shared_serve_config,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 use support::Scratch;
+
+const TAILSCALE_HOST: &str = "node.fixture.ts.net";
+const TAILSCALE_SHARED: &str = "https://node.fixture.ts.net/comgu";
+const LOCAL_PORT: u16 = 43_827;
+const PROOF_PATH: &str = "/.well-known/comgu-route-check/abcdefghijklmnopqrstuvwxyz012345";
+const PROOF_RESPONSE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
 
 fn settings_json(roots: &[(&str, &Path)], flags: [bool; 4], read_only: bool) -> Vec<u8> {
     let roots: Vec<String> = roots
@@ -318,6 +331,7 @@ fn enabled_connections_without_credentials_report_refused() {
             openai_tunnel: true,
         },
         read_only: false,
+        ..Settings::default()
     };
     let mut manager = ConnectionManager::start(
         ConnectionConfig::from_settings(&enabled),
@@ -343,4 +357,358 @@ fn enabled_connections_without_credentials_report_refused() {
         ConnectionStatus::refused("openai tunnel credentials are not configured")
     );
     assert!(manager.shutdown().is_empty());
+}
+
+fn write_connections(profile: &Path, connections: serde_json::Value) {
+    let settings = serde_json::json!({
+        "version": 1,
+        "approved_roots": [],
+        "connections": connections,
+        "read_only": false,
+    });
+    write_settings(profile, &serde_json::to_vec(&settings).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            profile.join(SETTINGS_FILE),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+}
+
+fn wait_for_state(
+    manager: &ConnectionManager,
+    predicate: impl Fn(ConnectionsState) -> bool,
+) -> ConnectionsState {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = manager.state();
+        if predicate(state) {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "connection state condition not reached: {state:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn channel_status(state: ConnectionsState, channel: &str) -> ConnectionStatus {
+    match channel {
+        "tailscale" => state.tailscale,
+        "zrok2" => state.zrok,
+        "openai_tunnel" => state.openai,
+        "gemini_gateway" => state.gateway,
+        _ => panic!("unknown channel {channel}"),
+    }
+}
+
+#[test]
+fn stored_channel_configs_start_from_settings() {
+    let scratch = Scratch::new("settings-channels-start");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let tailscale = TailscaleMock::start_tcp().unwrap();
+    tailscale.set_serve_config(shared_serve_config(TAILSCALE_HOST, LOCAL_PORT));
+    let zrok = ZrokMock::start().unwrap();
+    zrok.set_proof(PROOF_PATH, PROOF_RESPONSE);
+    let binary = support::mock_tunnel_client_binary();
+    let binary_text = binary.to_string_lossy().into_owned();
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway": false,
+            "tailscale": {
+                "enabled": true,
+                "issuer": TAILSCALE_SHARED,
+                "selected_root": "comgu-root",
+                "local_port": LOCAL_PORT,
+                "endpoint": format!("http://127.0.0.1:{}", tailscale.addr().port()),
+            },
+            "zrok2": {
+                "enabled": true,
+                "api_base_url": zrok.base_url(),
+                "account_token": DUMMY_ZROK_TOKEN,
+                "reserved_name": RESERVED_NAME,
+                "surface": "core",
+                "proof_base_url": zrok.base_url(),
+                "proof_path": PROOF_PATH,
+                "proof_response": PROOF_RESPONSE,
+            },
+            "openai_tunnel": {
+                "enabled": true,
+                "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": binary_text,
+                "surface": "core",
+            },
+        }),
+    );
+    let settings = Settings::load(&profile).unwrap();
+    let config = settings.connection_config();
+    assert!(config.tailscale.is_some());
+    assert!(config.zrok.is_some());
+    assert!(config.openai.is_some());
+    assert!(config.gateway.is_none());
+    let mut manager = ConnectionManager::start(config, &profile, &server, &log);
+    let state = wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    assert_eq!(
+        state.tailscale,
+        ConnectionStatus::running("tailscale serve mapping matches")
+    );
+    assert_eq!(state.zrok, ConnectionStatus::running("zrok route proven"));
+    assert_eq!(state.gateway.state, ConnectionState::NotConfigured);
+    assert_eq!(zrok.reservations(), vec![RESERVED_NAME.to_owned()]);
+    assert!(profile.join(OPENAI_HEALTH_FILE).is_file());
+
+    let debug = format!("{settings:?}");
+    for secret in [
+        DUMMY_OPENAI_API_KEY,
+        DUMMY_TUNNEL_ID,
+        DUMMY_ZROK_TOKEN,
+        PROOF_PATH,
+        PROOF_RESPONSE,
+        TAILSCALE_SHARED,
+        binary_text.as_str(),
+    ] {
+        assert!(!debug.contains(secret), "settings Debug leaked {secret}");
+    }
+
+    let steps = manager.shutdown();
+    assert_eq!(
+        steps,
+        vec![
+            ShutdownStep::OpenAiTunnelStopped,
+            ShutdownStep::ZrokStopped,
+            ShutdownStep::TailscaleStopped,
+        ]
+    );
+    assert!(zrok.reservations().is_empty());
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    let log_text = fs::read_to_string(profile.join("core.log")).unwrap();
+    for secret in [
+        DUMMY_OPENAI_API_KEY,
+        DUMMY_TUNNEL_ID,
+        DUMMY_ZROK_TOKEN,
+        PROOF_PATH,
+        PROOF_RESPONSE,
+    ] {
+        assert!(!log_text.contains(secret), "core.log leaked {secret}");
+    }
+}
+
+#[test]
+fn incomplete_or_invalid_channel_configs_report_refused() {
+    let scratch = Scratch::new("settings-channels-refused");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let binary = if cfg!(windows) {
+        r"C:\comgu\tunnel-client.exe"
+    } else {
+        "/opt/comgu/tunnel-client"
+    };
+    let missing_binary = if cfg!(windows) {
+        r"C:\comgu\missing-tunnel-client.exe"
+    } else {
+        "/opt/comgu/missing-tunnel-client"
+    };
+    let directory_binary = scratch.dir("not-a-binary");
+    let directory_binary = directory_binary.to_string_lossy().into_owned();
+    let cases: Vec<(serde_json::Value, &str, &str)> = vec![
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": {"enabled": true, "selected_root": "comgu-root", "local_port": LOCAL_PORT}, "zrok2": false, "openai_tunnel": false}),
+            "tailscale",
+            "tailscale route issuer is not configured",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": {"enabled": true, "issuer": "https://example.test/comgu", "selected_root": "comgu-root", "local_port": LOCAL_PORT}, "zrok2": false, "openai_tunnel": false}),
+            "tailscale",
+            "tailscale route issuer is invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": {"enabled": true, "issuer": TAILSCALE_SHARED, "selected_root": "comgu-root", "local_port": 80}, "zrok2": false, "openai_tunnel": false}),
+            "tailscale",
+            "tailscale local port is invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": {"enabled": true, "issuer": TAILSCALE_SHARED, "selected_root": "comgu-root", "local_port": LOCAL_PORT, "endpoint": "http://10.0.0.1:41112"}, "zrok2": false, "openai_tunnel": false}),
+            "tailscale",
+            "tailscale localapi endpoint refused",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": {"enabled": true, "api_base_url": "http://127.0.0.1:43829", "reserved_name": RESERVED_NAME, "proof_base_url": "http://127.0.0.1:43829", "proof_path": PROOF_PATH, "proof_response": PROOF_RESPONSE}, "openai_tunnel": false}),
+            "zrok2",
+            "zrok account token is not configured",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": {"enabled": true, "api_base_url": "https://api.zrok.io", "account_token": DUMMY_ZROK_TOKEN, "reserved_name": RESERVED_NAME, "proof_base_url": "http://127.0.0.1:43829", "proof_path": PROOF_PATH, "proof_response": PROOF_RESPONSE}, "openai_tunnel": false}),
+            "zrok2",
+            "zrok api endpoint refused",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": {"enabled": true, "api_base_url": "http://127.0.0.1:43829", "account_token": DUMMY_ZROK_TOKEN, "reserved_name": "Bad Name", "proof_base_url": "http://127.0.0.1:43829", "proof_path": PROOF_PATH, "proof_response": PROOF_RESPONSE}, "openai_tunnel": false}),
+            "zrok2",
+            "zrok reserved name refused",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": {"enabled": true, "api_base_url": "http://127.0.0.1:43829", "account_token": DUMMY_ZROK_TOKEN, "reserved_name": RESERVED_NAME, "proof_base_url": "http://127.0.0.1:43829", "proof_path": "/.well-known/comgu-route-check/short", "proof_response": PROOF_RESPONSE}, "openai_tunnel": false}),
+            "zrok2",
+            "zrok proof refused",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": {"enabled": true, "api_base_url": "http://127.0.0.1:43829", "account_token": DUMMY_ZROK_TOKEN, "reserved_name": RESERVED_NAME, "proof_base_url": "https://tan-comgu-mcp.shares.zrok.io", "proof_path": PROOF_PATH, "proof_response": PROOF_RESPONSE}, "openai_tunnel": false}),
+            "zrok2",
+            "zrok proof invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary}}),
+            "openai_tunnel",
+            "openai tunnel id is not configured",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": "tunnel_xyz", "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary}}),
+            "openai_tunnel",
+            "openai tunnel id invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "binary_path": binary}}),
+            "openai_tunnel",
+            "openai api key is not configured",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY}}),
+            "openai_tunnel",
+            "openai tunnel client binary is not configured",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": "tunnel-client.exe"}}),
+            "openai_tunnel",
+            "openai tunnel client binary invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": r"\\server\share\tunnel-client.exe"}}),
+            "openai_tunnel",
+            "openai tunnel client binary invalid",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": missing_binary}}),
+            "openai_tunnel",
+            "openai tunnel client binary unavailable",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": directory_binary}}),
+            "openai_tunnel",
+            "openai tunnel client binary is not a regular file",
+        ),
+        (
+            serde_json::json!({"gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": {"enabled": true, "tunnel_id": DUMMY_TUNNEL_ID, "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary, "surface": "desktop"}}),
+            "openai_tunnel",
+            "openai tunnel surface is invalid",
+        ),
+    ];
+    for (connections, channel, reason) in cases {
+        write_connections(&profile, connections);
+        let settings = Settings::load(&profile).unwrap();
+        let mut manager =
+            ConnectionManager::start(settings.connection_config(), &profile, &server, &log);
+        let status = channel_status(manager.state(), channel);
+        assert_eq!(
+            status,
+            ConnectionStatus::refused(reason),
+            "channel {channel}"
+        );
+        assert!(manager.shutdown().is_empty());
+    }
+}
+
+#[test]
+fn disabled_channels_with_stored_config_stay_not_configured() {
+    let scratch = Scratch::new("settings-channels-disabled");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let binary = support::mock_tunnel_client_binary();
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway": false,
+            "tailscale": {
+                "enabled": false,
+                "issuer": TAILSCALE_SHARED,
+                "selected_root": "comgu-root",
+                "local_port": LOCAL_PORT,
+            },
+            "zrok2": {
+                "enabled": false,
+                "api_base_url": "http://127.0.0.1:43829",
+                "account_token": DUMMY_ZROK_TOKEN,
+                "reserved_name": RESERVED_NAME,
+                "proof_base_url": "http://127.0.0.1:43829",
+                "proof_path": PROOF_PATH,
+                "proof_response": PROOF_RESPONSE,
+            },
+            "openai_tunnel": {
+                "enabled": false,
+                "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": binary.to_string_lossy(),
+            },
+        }),
+    );
+    let settings = Settings::load(&profile).unwrap();
+    assert_eq!(settings.connections, ConnectionEnablement::default());
+    let config = settings.connection_config();
+    assert!(config.tailscale.is_none());
+    assert!(config.zrok.is_none());
+    assert!(config.openai.is_none());
+    let mut manager = ConnectionManager::start(config, &profile, &server, &log);
+    for status in [
+        manager.state().tailscale,
+        manager.state().zrok,
+        manager.state().openai,
+        manager.state().gateway,
+    ] {
+        assert_eq!(status.state, ConnectionState::NotConfigured);
+    }
+    assert!(manager.shutdown().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn secrets_settings_file_with_group_or_world_access_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-channels-mode");
+    let profile = scratch.profile();
+    let settings = serde_json::json!({
+        "version": 1,
+        "approved_roots": [],
+        "connections": {
+            "gemini_gateway": false,
+            "tailscale": false,
+            "zrok2": false,
+            "openai_tunnel": {
+                "enabled": true,
+                "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": support::mock_tunnel_client_binary().to_string_lossy(),
+            },
+        },
+        "read_only": false,
+    });
+    let path = profile.join(SETTINGS_FILE);
+    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        Settings::load(&profile),
+        Err(SettingsError::InsecurePermissions)
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Settings::load(&profile).is_ok());
 }

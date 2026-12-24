@@ -1,16 +1,26 @@
 //! Bounded, strictly validated v5 profile settings.
 //!
 //! `<profile>/settings.json` is the v5-owned settings source for approved
-//! roots, connection enablement flags and the read-only switch. It never
-//! carries credentials, tokens or keys and never imports v4 settings. A
-//! missing file means an unconfigured profile (no roots, no connections,
-//! read-write); a present file is validated strictly and any malformed,
-//! oversized, unknown or invalid content refuses startup.
+//! roots, connection enablement and channel configuration, and the read-only
+//! switch. It never imports v4 settings. A missing file means an unconfigured
+//! profile (no roots, no connections, read-write); a present file is validated
+//! strictly and any malformed, oversized, unknown or invalid content refuses
+//! startup.
+//!
+//! Each connection entry is either a bare enablement boolean or an object
+//! with an explicit `enabled` flag plus channel fields: `openai_tunnel`
+//! (`tunnel_id`, `api_key`, `binary_path`, `surface`), `tailscale` (`issuer`,
+//! `selected_root`, `local_port`, `endpoint`) and `zrok2` (`api_base_url`,
+//! `account_token`, `reserved_name`, `surface`, `proof_base_url`,
+//! `proof_path`, `proof_response`). Stored secrets are redacted from Debug
+//! output and never logged. On Unix, a settings file that stores any channel
+//! configuration must be owner-only (mode `& 0o077 == 0`); a group- or
+//! world-accessible file is refused with [`SettingsError::InsecurePermissions`].
 
 use crate::connections::{ConnectionConfig, ConnectionEnablement};
 use comgu_files::valid_alias;
 use comgu_mcp_server::strict_json;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -29,6 +39,7 @@ pub enum SettingsError {
     UnknownField,
     InvalidValue,
     InvalidRoot,
+    InsecurePermissions,
     Unavailable,
 }
 
@@ -41,6 +52,9 @@ impl fmt::Display for SettingsError {
             Self::UnknownField => "the settings file contains an unknown field",
             Self::InvalidValue => "the settings file contains an invalid value",
             Self::InvalidRoot => "an approved root is invalid",
+            Self::InsecurePermissions => {
+                "the settings file stores channel configuration and is accessible to other users"
+            }
             Self::Unavailable => "the settings file could not be read",
         })
     }
@@ -55,22 +69,163 @@ pub struct ApprovedRoot {
     pub path: PathBuf,
 }
 
+/// Stored OpenAI Secure MCP Tunnel configuration. The tunnel ID, API key and
+/// executable path are redacted from Debug output.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct OpenAiTunnelSettings {
+    pub tunnel_id: Option<String>,
+    pub api_key: Option<String>,
+    pub binary_path: Option<String>,
+    pub surface: Option<String>,
+}
+
+impl OpenAiTunnelSettings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tunnel_id.is_none()
+            && self.api_key.is_none()
+            && self.binary_path.is_none()
+            && self.surface.is_none()
+    }
+}
+
+impl fmt::Debug for OpenAiTunnelSettings {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("OpenAiTunnelSettings")
+            .field("tunnel_id", &self.tunnel_id.as_ref().map(|_| "[redacted]"))
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field(
+                "binary_path",
+                &self.binary_path.as_ref().map(|_| "[redacted]"),
+            )
+            .field("surface", &self.surface)
+            .finish()
+    }
+}
+
+/// Stored Tailscale route configuration. The issuer host is redacted from
+/// Debug output.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TailscaleSettings {
+    pub issuer: Option<String>,
+    pub selected_root: Option<String>,
+    pub local_port: Option<u64>,
+    pub endpoint: Option<String>,
+}
+
+impl TailscaleSettings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.issuer.is_none()
+            && self.selected_root.is_none()
+            && self.local_port.is_none()
+            && self.endpoint.is_none()
+    }
+}
+
+impl fmt::Debug for TailscaleSettings {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("TailscaleSettings")
+            .field("issuer", &self.issuer.as_ref().map(|_| "[redacted]"))
+            .field("selected_root", &self.selected_root)
+            .field("local_port", &self.local_port)
+            .field("endpoint", &self.endpoint)
+            .finish()
+    }
+}
+
+/// Stored zrok2 reserved-route configuration. The account token and proof
+/// values are redacted from Debug output.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ZrokSettings {
+    pub api_base_url: Option<String>,
+    pub account_token: Option<String>,
+    pub reserved_name: Option<String>,
+    pub surface: Option<String>,
+    pub proof_base_url: Option<String>,
+    pub proof_path: Option<String>,
+    pub proof_response: Option<String>,
+}
+
+impl ZrokSettings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.api_base_url.is_none()
+            && self.account_token.is_none()
+            && self.reserved_name.is_none()
+            && self.surface.is_none()
+            && self.proof_base_url.is_none()
+            && self.proof_path.is_none()
+            && self.proof_response.is_none()
+    }
+}
+
+impl fmt::Debug for ZrokSettings {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ZrokSettings")
+            .field("api_base_url", &self.api_base_url)
+            .field(
+                "account_token",
+                &self.account_token.as_ref().map(|_| "[redacted]"),
+            )
+            .field("reserved_name", &self.reserved_name)
+            .field("surface", &self.surface)
+            .field("proof_base_url", &self.proof_base_url)
+            .field(
+                "proof_path",
+                &self.proof_path.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "proof_response",
+                &self.proof_response.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+/// Stored per-channel configuration parsed from `settings.json`. A channel
+/// with no stored fields keeps its enablement flag only and reports refused
+/// when enabled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    pub openai_tunnel: OpenAiTunnelSettings,
+    pub tailscale: TailscaleSettings,
+    pub zrok2: ZrokSettings,
+}
+
 /// Validated v5 profile settings. The default is an unconfigured profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub approved_roots: Vec<ApprovedRoot>,
     pub connections: ConnectionEnablement,
+    pub connection_settings: ConnectionSettings,
     pub read_only: bool,
 }
 
 impl Settings {
     /// Load `<profile>/settings.json`. A missing file is an unconfigured
-    /// profile; any present file is validated strictly and fails closed.
+    /// profile; any present file is validated strictly and fails closed. On
+    /// Unix, a file that stores any channel configuration must be owner-only.
     pub fn load(profile: &Path) -> Result<Self, SettingsError> {
-        let Some(bytes) = read_bounded(&profile.join(SETTINGS_FILE))? else {
+        let Some(file) = read_bounded(&profile.join(SETTINGS_FILE))? else {
             return Ok(Self::default());
         };
-        Self::parse(&bytes)
+        let settings = Self::parse(&file.bytes)?;
+        #[cfg(unix)]
+        if settings.contains_channel_config() && file.mode & 0o077 != 0 {
+            return Err(SettingsError::InsecurePermissions);
+        }
+        Ok(settings)
+    }
+
+    /// True when any channel configuration is stored. Such a file may carry
+    /// credentials, tunnel IDs, endpoints or an issuer, so on Unix it must be
+    /// owner-only.
+    #[cfg(unix)]
+    fn contains_channel_config(&self) -> bool {
+        !self.connection_settings.openai_tunnel.is_empty()
+            || !self.connection_settings.tailscale.is_empty()
+            || !self.connection_settings.zrok2.is_empty()
     }
 
     /// Approved roots as `(alias, canonical path)` pairs for the File engine.
@@ -82,7 +237,8 @@ impl Settings {
             .collect()
     }
 
-    /// Connection configuration derived from the enablement flags.
+    /// Connection configuration derived from the enablement flags and stored
+    /// channel configuration.
     #[must_use]
     pub fn connection_config(&self) -> ConnectionConfig {
         ConnectionConfig::from_settings(self)
@@ -146,17 +302,35 @@ impl Settings {
         }) {
             return Err(SettingsError::UnknownField);
         }
-        let flag = |name: &str| -> Result<bool, SettingsError> {
+        let gemini_gateway = connections_object
+            .get("gemini_gateway")
+            .and_then(Value::as_bool)
+            .ok_or(SettingsError::InvalidValue)?;
+        let (tailscale, tailscale_settings) = parse_tailscale(
             connections_object
-                .get(name)
-                .and_then(Value::as_bool)
-                .ok_or(SettingsError::InvalidValue)
-        };
+                .get("tailscale")
+                .ok_or(SettingsError::InvalidValue)?,
+        )?;
+        let (zrok2, zrok_settings) = parse_zrok(
+            connections_object
+                .get("zrok2")
+                .ok_or(SettingsError::InvalidValue)?,
+        )?;
+        let (openai_tunnel, openai_settings) = parse_openai(
+            connections_object
+                .get("openai_tunnel")
+                .ok_or(SettingsError::InvalidValue)?,
+        )?;
         let connections = ConnectionEnablement {
-            gemini_gateway: flag("gemini_gateway")?,
-            tailscale: flag("tailscale")?,
-            zrok2: flag("zrok2")?,
-            openai_tunnel: flag("openai_tunnel")?,
+            gemini_gateway,
+            tailscale,
+            zrok2,
+            openai_tunnel,
+        };
+        let connection_settings = ConnectionSettings {
+            openai_tunnel: openai_settings,
+            tailscale: tailscale_settings,
+            zrok2: zrok_settings,
         };
         let read_only = object
             .get("read_only")
@@ -165,9 +339,122 @@ impl Settings {
         Ok(Self {
             approved_roots,
             connections,
+            connection_settings,
             read_only,
         })
     }
+}
+
+type ChannelFields<'a> = Option<&'a Map<String, Value>>;
+
+/// A channel entry is either a bare enablement boolean or an object with an
+/// explicit `enabled` flag plus channel-specific fields.
+fn channel_object<'a>(
+    value: &'a Value,
+    fields: &[&str],
+) -> Result<(bool, ChannelFields<'a>), SettingsError> {
+    match value {
+        Value::Bool(enabled) => Ok((*enabled, None)),
+        Value::Object(object) => {
+            if object
+                .keys()
+                .any(|key| key != "enabled" && !fields.contains(&key.as_str()))
+            {
+                return Err(SettingsError::UnknownField);
+            }
+            let enabled = object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or(SettingsError::InvalidValue)?;
+            Ok((enabled, Some(object)))
+        }
+        _ => Err(SettingsError::InvalidValue),
+    }
+}
+
+fn optional_string(
+    object: Option<&Map<String, Value>>,
+    key: &str,
+) -> Result<Option<String>, SettingsError> {
+    let Some(object) = object else {
+        return Ok(None);
+    };
+    match object.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) if value.is_empty() => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(SettingsError::InvalidValue),
+    }
+}
+
+fn optional_u64(
+    object: Option<&Map<String, Value>>,
+    key: &str,
+) -> Result<Option<u64>, SettingsError> {
+    let Some(object) = object else {
+        return Ok(None);
+    };
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(SettingsError::InvalidValue),
+    }
+}
+
+fn parse_openai(value: &Value) -> Result<(bool, OpenAiTunnelSettings), SettingsError> {
+    let (enabled, object) =
+        channel_object(value, &["tunnel_id", "api_key", "binary_path", "surface"])?;
+    Ok((
+        enabled,
+        OpenAiTunnelSettings {
+            tunnel_id: optional_string(object, "tunnel_id")?,
+            api_key: optional_string(object, "api_key")?,
+            binary_path: optional_string(object, "binary_path")?,
+            surface: optional_string(object, "surface")?,
+        },
+    ))
+}
+
+fn parse_tailscale(value: &Value) -> Result<(bool, TailscaleSettings), SettingsError> {
+    let (enabled, object) = channel_object(
+        value,
+        &["issuer", "selected_root", "local_port", "endpoint"],
+    )?;
+    Ok((
+        enabled,
+        TailscaleSettings {
+            issuer: optional_string(object, "issuer")?,
+            selected_root: optional_string(object, "selected_root")?,
+            local_port: optional_u64(object, "local_port")?,
+            endpoint: optional_string(object, "endpoint")?,
+        },
+    ))
+}
+
+fn parse_zrok(value: &Value) -> Result<(bool, ZrokSettings), SettingsError> {
+    let (enabled, object) = channel_object(
+        value,
+        &[
+            "api_base_url",
+            "account_token",
+            "reserved_name",
+            "surface",
+            "proof_base_url",
+            "proof_path",
+            "proof_response",
+        ],
+    )?;
+    Ok((
+        enabled,
+        ZrokSettings {
+            api_base_url: optional_string(object, "api_base_url")?,
+            account_token: optional_string(object, "account_token")?,
+            reserved_name: optional_string(object, "reserved_name")?,
+            surface: optional_string(object, "surface")?,
+            proof_base_url: optional_string(object, "proof_base_url")?,
+            proof_path: optional_string(object, "proof_path")?,
+            proof_response: optional_string(object, "proof_response")?,
+        },
+    ))
 }
 
 fn validate_root(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError> {
@@ -276,8 +563,14 @@ fn component_eq(left: &Component<'_>, right: &Component<'_>) -> bool {
     }
 }
 
+struct SettingsFile {
+    bytes: Vec<u8>,
+    #[cfg(unix)]
+    mode: u64,
+}
+
 #[cfg(unix)]
-fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     use rustix::fs::{FileType, Mode, OFlags, fstat, open};
     use rustix::io::Errno;
     use rustix::process::geteuid;
@@ -331,11 +624,14 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsError::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(Some(SettingsFile {
+        bytes,
+        mode: u64::from(before.st_mode) & 0o7777,
+    }))
 }
 
 #[cfg(windows)]
-fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let meta = match fs::symlink_metadata(path) {
@@ -356,11 +652,11 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsError::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(Some(SettingsFile { bytes }))
 }
 
 #[cfg(not(any(unix, windows)))]
-fn read_bounded(_path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+fn read_bounded(_path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
     Err(SettingsError::Unavailable)
 }
 
@@ -650,6 +946,35 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn channel_config_requires_owner_only_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("mode");
+        let profile = scratch.dir("profile");
+        let path = profile.join(SETTINGS_FILE);
+        let secrets = b"{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":{\"enabled\":true,\"api_key\":\"sk-test\"}},\"read_only\":false}";
+        fs::write(&path, secrets).unwrap();
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o601] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                Settings::load(&profile),
+                Err(SettingsError::InsecurePermissions),
+                "mode {mode:o}"
+            );
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let plain = valid_json(&[], [false; 4], false);
+        fs::write(&path, &plain).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Settings::load(&profile).is_ok());
+    }
+
     #[test]
     fn connection_config_maps_enablement_flags() {
         let scratch = Scratch::new("connections");
@@ -681,5 +1006,181 @@ mod tests {
                 openai_tunnel: true,
             }
         );
+    }
+
+    #[test]
+    fn channel_objects_parse_and_redact_secrets() {
+        let scratch = Scratch::new("channel-objects");
+        let root = scratch.dir("root");
+        let json = format!(
+            "{{\"version\":1,\"approved_roots\":[{{\"alias\":\"project\",\"path\":{}}}],\"connections\":{{\"gemini_gateway\":true,\"tailscale\":{{\"enabled\":true,\"issuer\":\"https://node.fixture.ts.net/comgu\",\"selected_root\":\"comgu-root\",\"local_port\":43827,\"endpoint\":\"/var/run/tailscale/tailscaled.sock\"}},\"zrok2\":{{\"enabled\":true,\"api_base_url\":\"http://127.0.0.1:43829\",\"account_token\":\"zrok_test_token\",\"reserved_name\":\"tan-comgu-mcp\",\"surface\":\"gemini\",\"proof_base_url\":\"http://127.0.0.1:43829\",\"proof_path\":\"/.well-known/comgu-route-check/abcdefghijklmnopqrstuvwxyz012345\",\"proof_response\":\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq\"}},\"openai_tunnel\":{{\"enabled\":true,\"tunnel_id\":\"tunnel_0123456789abcdef0123456789abcdef\",\"api_key\":\"sk-test\",\"binary_path\":\"/opt/comgu/tunnel-client\",\"surface\":\"core\"}}}},\"read_only\":false}}",
+            serde_json::to_string(root.to_string_lossy().as_ref()).unwrap()
+        );
+        let settings = Settings::parse(json.as_bytes()).unwrap();
+        assert_eq!(
+            settings.connections,
+            ConnectionEnablement {
+                gemini_gateway: true,
+                tailscale: true,
+                zrok2: true,
+                openai_tunnel: true,
+            }
+        );
+        assert_eq!(
+            settings.connection_settings.tailscale.issuer.as_deref(),
+            Some("https://node.fixture.ts.net/comgu")
+        );
+        assert_eq!(
+            settings
+                .connection_settings
+                .tailscale
+                .selected_root
+                .as_deref(),
+            Some("comgu-root")
+        );
+        assert_eq!(
+            settings.connection_settings.tailscale.local_port,
+            Some(43_827)
+        );
+        assert_eq!(
+            settings.connection_settings.tailscale.endpoint.as_deref(),
+            Some("/var/run/tailscale/tailscaled.sock")
+        );
+        assert_eq!(
+            settings.connection_settings.zrok2.surface.as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(
+            settings.connection_settings.zrok2.account_token.as_deref(),
+            Some("zrok_test_token")
+        );
+        assert_eq!(
+            settings
+                .connection_settings
+                .openai_tunnel
+                .tunnel_id
+                .as_deref(),
+            Some("tunnel_0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            settings
+                .connection_settings
+                .openai_tunnel
+                .api_key
+                .as_deref(),
+            Some("sk-test")
+        );
+        assert_eq!(
+            settings
+                .connection_settings
+                .openai_tunnel
+                .binary_path
+                .as_deref(),
+            Some("/opt/comgu/tunnel-client")
+        );
+        assert_eq!(
+            settings
+                .connection_settings
+                .openai_tunnel
+                .surface
+                .as_deref(),
+            Some("core")
+        );
+
+        let debug = format!("{settings:?}");
+        for secret in [
+            "sk-test",
+            "tunnel_0123456789abcdef0123456789abcdef",
+            "zrok_test_token",
+            "/.well-known/comgu-route-check/abcdefghijklmnopqrstuvwxyz012345",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq",
+            "node.fixture.ts.net",
+            "/opt/comgu/tunnel-client",
+        ] {
+            assert!(!debug.contains(secret), "settings Debug leaked {secret}");
+        }
+
+        let empty = Settings::parse(
+            b"{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":false,\"issuer\":\"\"},\"zrok2\":{\"enabled\":false,\"account_token\":\"\"},\"openai_tunnel\":{\"enabled\":false,\"api_key\":\"\"}},\"read_only\":false}",
+        )
+        .unwrap();
+        assert!(empty.connection_settings.tailscale.issuer.is_none());
+        assert!(empty.connection_settings.zrok2.account_token.is_none());
+        assert!(empty.connection_settings.openai_tunnel.api_key.is_none());
+        assert_eq!(empty.connections, ConnectionEnablement::default());
+    }
+
+    #[test]
+    fn channel_objects_refuse_unknown_and_mistyped_fields() {
+        let base = |connections: &str| {
+            format!(
+                "{{\"version\":1,\"approved_roots\":[],\"connections\":{connections},\"read_only\":false}}"
+            )
+        };
+        let cases: Vec<(String, SettingsError)> = vec![
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":true,\"extra\":true},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::UnknownField,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":true,\"issuer\":5},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"issuer\":\"https://node.fixture.ts.net/comgu\"},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":\"yes\"},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":true,\"local_port\":-1},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":{\"enabled\":true,\"local_port\":1.5},\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":{\"enabled\":true,\"account_token\":false},\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":{\"enabled\":true,\"api_key\":[]}}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":{\"enabled\":true},\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+            (
+                base(
+                    "{\"gemini_gateway\":false,\"tailscale\":[],\"zrok2\":false,\"openai_tunnel\":false}",
+                ),
+                SettingsError::InvalidValue,
+            ),
+        ];
+        for (json, expected) in cases {
+            assert_eq!(Settings::parse(json.as_bytes()), Err(expected), "{json}");
+        }
     }
 }

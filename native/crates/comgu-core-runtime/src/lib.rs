@@ -13,7 +13,11 @@
 //!
 //! Persistent state lives under the approved profile directory:
 //! `settings.json` (bounded v5 settings: approved roots, connection
-//! enablement flags and the read-only switch; no secrets),
+//! enablement and channel configuration including credentials for
+//! `openai_tunnel`, `tailscale` and `zrok2`, and the read-only switch; on
+//! Unix a file that stores any channel configuration must be owner-only,
+//! `mode & 0o077 == 0`; stored secrets are redacted from `Debug` output and
+//! never appear in `core.log` or `settings.summary`),
 //! `v5-jobs.sqlite3` (durable jobs), `control.token` (local-control secret),
 //! `mcp-routes.json` (three independent MCP route tokens), `gemini/` (gateway
 //! pairing digests, expiries, route/resume records and the bounded handshake
