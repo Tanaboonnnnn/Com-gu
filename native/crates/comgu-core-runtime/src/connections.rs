@@ -13,11 +13,13 @@ use crate::ShutdownStep;
 use crate::gateway::GatewayProvider;
 use crate::log::BoundedLog;
 use crate::providers::{OpenAiProvider, TailscaleProvider, ZrokProvider};
+use crate::settings::{OpenAiTunnelSettings, TailscaleSettings, ZrokSettings};
 use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
 use comgu_mcp_server::RunningServer;
 use comgu_tunnel::{
-    LocalApiEndpoint, LocalListener, LocatedBinary, LoopbackTarget, OpenAiApiKey, TailscaleRoute,
-    TunnelId,
+    IssuerKind, LocalApiEndpoint, LocalListener, LocatedBinary, LoopbackHttpBase, LoopbackTarget,
+    OpenAiApiKey, TailscaleRoute, TailscaleRouteError, TunnelId, ZrokApiClient, ZrokApiError,
+    ZrokProof, classify_issuer,
 };
 use std::fmt;
 use std::path::Path;
@@ -397,6 +399,16 @@ pub struct ConnectionEnablement {
     pub openai_tunnel: bool,
 }
 
+/// Fixed, secret-free refusal reasons for enabled components whose stored
+/// configuration is missing or invalid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ConnectionRefusals {
+    gemini_gateway: Option<&'static str>,
+    tailscale: Option<&'static str>,
+    zrok2: Option<&'static str>,
+    openai_tunnel: Option<&'static str>,
+}
+
 /// Connection components the Core starts with the runtime. Every component
 /// config is optional; an unset component reports `NotConfigured` and never
 /// starts, unless its enablement flag requests it without configuration, in
@@ -408,6 +420,7 @@ pub struct ConnectionConfig {
     pub openai: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
     pub enablement: ConnectionEnablement,
+    refusals: ConnectionRefusals,
 }
 
 impl ConnectionConfig {
@@ -446,17 +459,37 @@ impl ConnectionConfig {
         self
     }
 
-    /// Build the runtime connection configuration from v5 settings. Only the
-    /// Gemini gateway can be restored from profile-owned pairing state without
-    /// credentials; the other enabled components are marked enabled and are
-    /// reported as refused until their configuration and credentials are
-    /// supplied by a later slice.
+    /// Build the runtime connection configuration from v5 settings. The Gemini
+    /// gateway restores saved profile-owned pairing state without credentials.
+    /// Tailscale, zrok2 and the OpenAI tunnel start from the channel
+    /// configuration stored in `settings.json`; an enabled channel with
+    /// missing or invalid configuration reports a fixed refusal reason
+    /// instead of starting or faking a connection.
     #[must_use]
     pub fn from_settings(settings: &crate::settings::Settings) -> Self {
         let enablement = settings.connections;
+        let stored = &settings.connection_settings;
         let mut config = Self::new().with_enablement(enablement);
         if enablement.gemini_gateway {
             config = config.with_gateway(GeminiGatewayConfig::restore(0));
+        }
+        if enablement.tailscale {
+            match tailscale_from_settings(&stored.tailscale) {
+                Ok(tailscale) => config = config.with_tailscale(tailscale),
+                Err(reason) => config.refusals.tailscale = Some(reason),
+            }
+        }
+        if enablement.zrok2 {
+            match zrok_from_settings(&stored.zrok2) {
+                Ok(zrok) => config = config.with_zrok(zrok),
+                Err(reason) => config.refusals.zrok2 = Some(reason),
+            }
+        }
+        if enablement.openai_tunnel {
+            match openai_from_settings(&stored.openai_tunnel) {
+                Ok(openai) => config = config.with_openai(openai),
+                Err(reason) => config.refusals.openai_tunnel = Some(reason),
+            }
         }
         config
     }
@@ -490,8 +523,190 @@ impl ConnectionConfig {
                 zrok2: self.enablement.zrok2 || fallback.enablement.zrok2,
                 openai_tunnel: self.enablement.openai_tunnel || fallback.enablement.openai_tunnel,
             },
+            refusals: ConnectionRefusals {
+                gemini_gateway: self
+                    .refusals
+                    .gemini_gateway
+                    .or(fallback.refusals.gemini_gateway),
+                tailscale: self.refusals.tailscale.or(fallback.refusals.tailscale),
+                zrok2: self.refusals.zrok2.or(fallback.refusals.zrok2),
+                openai_tunnel: self
+                    .refusals
+                    .openai_tunnel
+                    .or(fallback.refusals.openai_tunnel),
+            },
         }
     }
+}
+
+fn channel_surface(
+    stored: Option<&str>,
+    invalid: &'static str,
+) -> Result<McpSurface, &'static str> {
+    match stored {
+        None | Some("") | Some("core") => Ok(McpSurface::Core),
+        Some("gemini") => Ok(McpSurface::Gemini),
+        Some(_) => Err(invalid),
+    }
+}
+
+fn tailscale_from_settings(stored: &TailscaleSettings) -> Result<TailscaleConfig, &'static str> {
+    if stored.is_empty() {
+        return Err("tailscale route is not configured");
+    }
+    let issuer = stored
+        .issuer
+        .as_deref()
+        .ok_or("tailscale route issuer is not configured")?;
+    let selected_root = stored
+        .selected_root
+        .as_deref()
+        .ok_or("tailscale route root is not configured")?;
+    let port = stored
+        .local_port
+        .ok_or("tailscale route port is not configured")?;
+    let port = u16::try_from(port)
+        .ok()
+        .filter(|port| (1024..=65535).contains(port))
+        .ok_or("tailscale local port is invalid")?;
+    let route =
+        TailscaleRoute::parse(selected_root, issuer, port).map_err(|error| match error {
+            TailscaleRouteError::InvalidRoot => "tailscale route root is invalid",
+            TailscaleRouteError::InvalidPort => "tailscale local port is invalid",
+            TailscaleRouteError::InvalidIssuer => "tailscale route issuer is invalid",
+            TailscaleRouteError::NotGuided => "tailscale route issuer is not guided",
+            TailscaleRouteError::WrongProvider => "tailscale route is not a tailscale issuer",
+        })?;
+    let endpoint = tailscale_endpoint(stored.endpoint.as_deref())?;
+    Ok(TailscaleConfig::new(
+        endpoint,
+        route,
+        LocalListener::NoOwnerPortFree,
+    ))
+}
+
+fn tailscale_endpoint(stored: Option<&str>) -> Result<LocalApiEndpoint, &'static str> {
+    match stored {
+        Some(value) if value.starts_with("http://") => {
+            let base = LoopbackHttpBase::parse(value)
+                .map_err(|_| "tailscale localapi endpoint refused")?;
+            LocalApiEndpoint::loopback_tcp(base.addr())
+                .map_err(|_| "tailscale localapi endpoint refused")
+        }
+        Some(value) => unix_tailscale_endpoint(value),
+        None => default_tailscale_endpoint(),
+    }
+}
+
+#[cfg(unix)]
+fn unix_tailscale_endpoint(value: &str) -> Result<LocalApiEndpoint, &'static str> {
+    if value.is_empty()
+        || value.bytes().any(|b| b.is_ascii_control() || b == b' ')
+        || !value.starts_with('/')
+    {
+        return Err("tailscale localapi endpoint refused");
+    }
+    Ok(LocalApiEndpoint::unix(value))
+}
+
+#[cfg(not(unix))]
+fn unix_tailscale_endpoint(_value: &str) -> Result<LocalApiEndpoint, &'static str> {
+    Err("tailscale localapi endpoint refused")
+}
+
+#[cfg(unix)]
+fn default_tailscale_endpoint() -> Result<LocalApiEndpoint, &'static str> {
+    Ok(LocalApiEndpoint::production_default())
+}
+
+#[cfg(not(unix))]
+fn default_tailscale_endpoint() -> Result<LocalApiEndpoint, &'static str> {
+    Err("tailscale localapi endpoint is not configured")
+}
+
+fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str> {
+    if stored.is_empty() {
+        return Err("zrok credentials are not configured");
+    }
+    let api_base_url = stored
+        .api_base_url
+        .as_deref()
+        .ok_or("zrok api endpoint is not configured")?;
+    let account_token = stored
+        .account_token
+        .as_deref()
+        .ok_or("zrok account token is not configured")?;
+    let reserved_name = stored
+        .reserved_name
+        .as_deref()
+        .ok_or("zrok reserved name is not configured")?;
+    let proof_base_url = stored
+        .proof_base_url
+        .as_deref()
+        .ok_or("zrok proof is not configured")?;
+    let proof_path = stored
+        .proof_path
+        .as_deref()
+        .ok_or("zrok proof is not configured")?;
+    let proof_response = stored
+        .proof_response
+        .as_deref()
+        .ok_or("zrok proof is not configured")?;
+    let surface = channel_surface(stored.surface.as_deref(), "zrok surface is invalid")?;
+    ZrokApiClient::new(api_base_url, account_token).map_err(|error| match error {
+        ZrokApiError::InvalidEndpoint => "zrok api endpoint refused",
+        ZrokApiError::InvalidToken => "zrok account token refused",
+        _ => "zrok api configuration refused",
+    })?;
+    let issuer = format!("https://{reserved_name}.shares.zrok.io");
+    if !matches!(
+        classify_issuer(&issuer),
+        Some(issuer) if issuer.kind() == IssuerKind::Zrok2Reserved
+    ) {
+        return Err("zrok reserved name refused");
+    }
+    ZrokProof::new(&issuer, proof_path, proof_response).map_err(|_| "zrok proof refused")?;
+    LoopbackHttpBase::parse(proof_base_url).map_err(|_| "zrok proof invalid")?;
+    Ok(
+        ZrokConfig::new(api_base_url, account_token, reserved_name, surface).with_proof(
+            proof_base_url,
+            proof_path,
+            proof_response,
+        ),
+    )
+}
+
+fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &'static str> {
+    if stored.is_empty() {
+        return Err("openai tunnel credentials are not configured");
+    }
+    let tunnel_id = stored
+        .tunnel_id
+        .as_deref()
+        .ok_or("openai tunnel id is not configured")?;
+    let api_key = stored
+        .api_key
+        .as_deref()
+        .ok_or("openai api key is not configured")?;
+    let binary_path = stored
+        .binary_path
+        .as_deref()
+        .ok_or("openai tunnel client binary is not configured")?;
+    let surface = channel_surface(
+        stored.surface.as_deref(),
+        "openai tunnel surface is invalid",
+    )?;
+    let tunnel_id = TunnelId::parse(tunnel_id).map_err(|_| "openai tunnel id invalid")?;
+    if api_key.bytes().any(|b| b.is_ascii_control()) {
+        return Err("openai api key invalid");
+    }
+    let api_key = OpenAiApiKey::new(api_key).ok_or("openai api key missing")?;
+    if binary_path.bytes().any(|b| b.is_ascii_control()) || !Path::new(binary_path).is_absolute() {
+        return Err("openai tunnel client binary invalid");
+    }
+    let binary =
+        LocatedBinary::new(binary_path).ok_or("openai tunnel client binary is not configured")?;
+    Ok(OpenAiConfig::new(binary, tunnel_id, api_key, surface))
 }
 
 /// Owns the started connection components for one Core runtime.
@@ -518,12 +733,16 @@ impl ConnectionManager {
     ) -> Self {
         let state = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
         let enablement = config.enablement;
+        let refusals = config.refusals;
         let gateway = match config.gateway {
             Some(config) => GatewayProvider::start(config, profile, server, &state, log),
             None => {
                 if enablement.gemini_gateway {
-                    let status =
-                        ConnectionStatus::refused("gemini gateway configuration is unavailable");
+                    let status = ConnectionStatus::refused(
+                        refusals
+                            .gemini_gateway
+                            .unwrap_or("gemini gateway configuration is unavailable"),
+                    );
                     if set_gateway(&state, status) {
                         log.event("gateway_refused", &format!("reason={}", status.reason));
                     }
@@ -535,7 +754,11 @@ impl ConnectionManager {
             Some(config) => Some(TailscaleProvider::start(config, &state, log)),
             None => {
                 if enablement.tailscale {
-                    let status = ConnectionStatus::refused("tailscale route is not configured");
+                    let status = ConnectionStatus::refused(
+                        refusals
+                            .tailscale
+                            .unwrap_or("tailscale route is not configured"),
+                    );
                     if set_tailscale(&state, status) {
                         log.event(
                             "tailscale_observed",
@@ -550,7 +773,11 @@ impl ConnectionManager {
             Some(config) => ZrokProvider::start(config, server, &state, log),
             None => {
                 if enablement.zrok2 {
-                    let status = ConnectionStatus::refused("zrok credentials are not configured");
+                    let status = ConnectionStatus::refused(
+                        refusals
+                            .zrok2
+                            .unwrap_or("zrok credentials are not configured"),
+                    );
                     if set_zrok(&state, status) {
                         log.event(
                             "zrok_state",
@@ -565,8 +792,11 @@ impl ConnectionManager {
             Some(config) => OpenAiProvider::start(config, profile, server, &state, log),
             None => {
                 if enablement.openai_tunnel {
-                    let status =
-                        ConnectionStatus::refused("openai tunnel credentials are not configured");
+                    let status = ConnectionStatus::refused(
+                        refusals
+                            .openai_tunnel
+                            .unwrap_or("openai tunnel credentials are not configured"),
+                    );
                     if set_openai(&state, status) {
                         log.event(
                             "openai_state",
