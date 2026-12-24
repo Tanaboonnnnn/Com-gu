@@ -4,7 +4,7 @@ Source-level cross-compilation checks for the native Rust workspace on
 `aarch64-unknown-linux-gnu` and `aarch64-pc-windows-msvc`. This is a
 compile/type-check record only; no ARM64 binary was linked, installed or run.
 
-Code source checked: `600afdace06bb0acca4ff2bcb0a4167fd0cb90bd`. The commits
+Code source checked: `672d95c06e0711a59180273ecff08c77a9ea222c`. The commits
 adding this document change only `docs/rewrite/`. Host: Windows x86_64
 device, Rust 1.97.1 `x86_64-pc-windows-gnu` toolchain, with
 `rustup target add --toolchain 1.97.1-x86_64-pc-windows-gnu
