@@ -214,13 +214,14 @@ class SourceChecks(unittest.TestCase):
                     "home.perms", "home.folders", "home.health", "home.activity",
                     "cn.setup", "cn.channels", "act.running", "act.history", "act.detail",
                     "act.all", "act.problems", "tl.title", "tl.capabilities",
-                    "st.core", "st.settings", "surface.core", "surface.desktop",
-                    "surface.gemini"):
+                    "st.core", "st.settings", "up.title", "surface.core",
+                    "surface.desktop", "surface.gemini"):
             self.assertIn(key, page.i18n_keys)
         for item in ("Home", "Connections", "Activity", "Tools", "Status",
                      "Permissions", "Folders", "Health", "Set up", "Channels",
                      "Running", "History", "Job detail", "All", "Problems",
-                     "Capabilities", "Core", "Settings", "EN", "ไทย", "not reported",
+                     "Capabilities", "Core", "Settings", "Updates", "EN", "ไทย",
+                     "not reported",
                      'data-theme="dark"', "comgu-logo.jpg",
                      "subtitle", "version", "locale-select", "theme-toggle", "theme-icon",
                      "live", "live-state", "live-note", "power", "power-label",
@@ -233,7 +234,8 @@ class SourceChecks(unittest.TestCase):
                      "tools-error", "server-name", "tools-count", "tools-list",
                      "caps-count", "caps-list",
                      "status-error", "core-tag", "core-body", "settings-tag",
-                     "settings-body", "toast", "filter-seg", "surface-seg"):
+                     "settings-body", "update-tag", "update-body",
+                     "toast", "filter-seg", "surface-seg"):
             self.assertIn(item, html)
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
@@ -276,6 +278,13 @@ class SourceChecks(unittest.TestCase):
             "data-i18n", "data-theme", "locale-select", "theme-toggle",
             "theme-icon", "power-label", "live-state", "live-note",
             "not reported",
+            "invoke('update_status')", "invoke('update_check')",
+            "invoke('update_install')", "renderUpdate", "renderUpdateView",
+            "refreshUpdateStatus", "updateCheck", "updateInstall",
+            "scheduleUpdatePoll", "update-tag", "update-body",
+            "current_version", "latest_version", "downloaded_bytes",
+            "total_bytes", "restart_required", "asset_name",
+            "up.state.", "up.title", "up.note", "up.restart",
         ):
             self.assertIn(item, js)
         for item in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function",
@@ -309,6 +318,7 @@ class SourceChecks(unittest.TestCase):
                      ".conn-reason", ".conn-reason.is-bad", ".tag", ".tag.is-live",
                      ".tag.is-bad", ".tag.is-mono", ".toast", ".activity-error",
                      ".info-note", ".info-note.is-bad", ".nav-btn", "nav .nav-btn.is-sel",
+                     ".card.updates",
                      "[data-theme='dark']", "@media (max-width: 900px)",
                      "@media (max-width: 640px)"):
             self.assertIn(item, css)

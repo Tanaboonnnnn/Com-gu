@@ -191,9 +191,10 @@ main { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-te
 .detail-out { margin: 0 14px 14px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--sunk); border: 1px solid var(--line); font-family: var(--mono); font-size: 11px; line-height: 1.55; color: var(--soft); white-space: pre-wrap; word-break: break-word; overflow: auto; min-height: 0; }
 
 /* ------------------------------------------------------------------ status */
-[data-panel='status'] .panel-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "core settings"; }
+[data-panel='status'] .panel-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); grid-template-rows: minmax(0, 1.15fr) minmax(0, 0.85fr); grid-template-areas: "core settings" "core updates"; }
 [data-panel='status'] .card.core { grid-area: core; }
 [data-panel='status'] .card.settings { grid-area: settings; }
+[data-panel='status'] .card.updates { grid-area: updates; }
 
 .state-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
 .state-line .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--track); flex: none; }
@@ -293,7 +294,7 @@ nav .nav-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
   [data-panel='connections'] .panel-grid { grid-template-areas: "setup" "channels"; }
   [data-panel='activity'] .panel-grid { grid-template-areas: "running" "history" "detail"; }
   [data-panel='tools'] .panel-grid { grid-template-areas: "toolbar" "tools" "caps"; }
-  [data-panel='status'] .panel-grid { grid-template-areas: "core" "settings"; }
+  [data-panel='status'] .panel-grid { grid-template-areas: "core" "settings" "updates"; }
   .card { grid-template-rows: auto auto; }
   .detail-body { grid-template-rows: auto auto; }
   .detail-out { max-height: 320px; }

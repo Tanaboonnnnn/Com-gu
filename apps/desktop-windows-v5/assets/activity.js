@@ -185,6 +185,26 @@
       'st.coreUnavailable': 'Core status unavailable.',
       'st.stateUnavailable': 'Core state unavailable.',
       'st.settingsUnavailable': 'Settings summary unavailable.',
+      'up.title': 'Updates',
+      'up.state.idle': 'Not checked yet',
+      'up.state.checking': 'Checking…',
+      'up.state.up_to_date': 'Up to date',
+      'up.state.available': 'Update available',
+      'up.state.downloading': 'Downloading…',
+      'up.state.installing': 'Installing…',
+      'up.state.installed': 'Installed',
+      'up.state.error': 'Update failed',
+      'up.current': 'Current version',
+      'up.latest': 'Latest version',
+      'up.progress': 'Progress',
+      'up.asset': 'Asset',
+      'up.check': 'Check for updates',
+      'up.install': 'Install update',
+      'up.restart': 'Restart ComGu 5 to finish the update.',
+      'up.note': 'Updates replace ComGu 5 with a newer ComGu 5 only (5.x → 5.x).',
+      'up.unavailable': 'Update status unavailable.',
+      'up.checkFailed': 'Update check failed.',
+      'up.installFailed': 'Update install failed.',
     },
     th: {
       'nav.home': 'หน้าแรก',
@@ -361,6 +381,26 @@
       'st.coreUnavailable': 'สถานะ Core ไม่พร้อม',
       'st.stateUnavailable': 'สถานะ Core ไม่พร้อม',
       'st.settingsUnavailable': 'สรุปการตั้งค่าไม่พร้อม',
+      'up.title': 'อัปเดต',
+      'up.state.idle': 'ยังไม่ได้ตรวจสอบ',
+      'up.state.checking': 'กำลังตรวจสอบ…',
+      'up.state.up_to_date': 'เป็นเวอร์ชันล่าสุด',
+      'up.state.available': 'มีอัปเดตใหม่',
+      'up.state.downloading': 'กำลังดาวน์โหลด…',
+      'up.state.installing': 'กำลังติดตั้ง…',
+      'up.state.installed': 'ติดตั้งแล้ว',
+      'up.state.error': 'อัปเดตล้มเหลว',
+      'up.current': 'เวอร์ชันปัจจุบัน',
+      'up.latest': 'เวอร์ชันล่าสุด',
+      'up.progress': 'ความคืบหน้า',
+      'up.asset': 'ไฟล์ติดตั้ง',
+      'up.check': 'ตรวจสอบอัปเดต',
+      'up.install': 'ติดตั้งอัปเดต',
+      'up.restart': 'รีสตาร์ท ComGu 5 เพื่อให้การอัปเดตเสร็จสมบูรณ์',
+      'up.note': 'การอัปเดตแทนที่ ComGu 5 ด้วย ComGu 5 รุ่นใหม่เท่านั้น (5.x → 5.x)',
+      'up.unavailable': 'สถานะอัปเดตไม่พร้อมใช้งาน',
+      'up.checkFailed': 'ตรวจสอบอัปเดตล้มเหลว',
+      'up.installFailed': 'ติดตั้งอัปเดตล้มเหลว',
     },
   };
 
@@ -488,6 +528,8 @@
     coreBody: document.getElementById('core-body'),
     settingsTag: document.getElementById('settings-tag'),
     settingsBody: document.getElementById('settings-body'),
+    updateTag: document.getElementById('update-tag'),
+    updateBody: document.getElementById('update-body'),
     toast: document.getElementById('toast'),
     filterSeg: document.getElementById('filter-seg'),
     surfaceSeg: document.getElementById('surface-seg'),
@@ -521,10 +563,23 @@
     actionMessage: '',
     actionError: null,
     lastStatusAt: null,
+    update: null,
+    updateError: null,
+    updateAction: null,
+    updateAutoChecked: false,
   };
 
-  const busy = { core: false, tools: false, connections: false, settings: false, activity: false };
+  const busy = {
+    core: false,
+    tools: false,
+    connections: false,
+    settings: false,
+    activity: false,
+    update: false,
+    updateAction: false,
+  };
   let detailRequest = 0;
+  let updatePollTimer = null;
   const rendered = {};
   let toastTimer = null;
 
@@ -1548,6 +1603,121 @@
     renderStatusView();
   }
 
+  function updateStateLabel(value) {
+    return t('up.state.' + value);
+  }
+
+  function updateProgressText(update) {
+    const done = typeof update.downloaded_bytes === 'number' && Number.isFinite(update.downloaded_bytes)
+      ? update.downloaded_bytes
+      : 0;
+    const total = typeof update.total_bytes === 'number' && Number.isFinite(update.total_bytes)
+      && update.total_bytes > 0
+      ? update.total_bytes
+      : null;
+    if (total) {
+      const percent = Math.max(0, Math.min(100, Math.floor((done / total) * 100)));
+      return done + ' / ' + total + ' B (' + percent + '%)';
+    }
+    return done + ' B';
+  }
+
+  function renderUpdateView() {
+    const update = state.update;
+    let displayState = update ? update.state : null;
+    if (state.updateAction === 'check') displayState = 'checking';
+    else if (state.updateAction === 'install') displayState = 'installing';
+    if (state.updateError && !state.updateAction) displayState = 'error';
+
+    const tagElement = elements.updateTag;
+    if (displayState) {
+      tagElement.textContent = updateStateLabel(displayState);
+      tagElement.className = 'tag'
+        + (displayState === 'error' ? ' is-bad' : '')
+        + (displayState === 'up_to_date' || displayState === 'available'
+          || displayState === 'installed' ? ' is-live' : '');
+    } else {
+      tagElement.textContent = '—';
+      tagElement.className = 'tag';
+    }
+
+    elements.updateBody.replaceChildren();
+    const pad = document.createElement('div');
+    pad.className = 'pad';
+
+    const kv = document.createElement('div');
+    kv.className = 'kv';
+    kv.append(kvRow(
+      t('up.current'),
+      update && update.current_version ? update.current_version : t('st.notReported'),
+    ));
+    kv.append(kvRow(
+      t('up.latest'),
+      update && update.latest_version ? update.latest_version : t('st.notReported'),
+    ));
+    if (update && update.asset_name) {
+      kv.append(kvRow(t('up.asset'), update.asset_name));
+    }
+    const busyState = displayState === 'downloading' || displayState === 'installing';
+    const downloaded = update && typeof update.downloaded_bytes === 'number'
+      ? update.downloaded_bytes
+      : 0;
+    if (busyState || downloaded > 0) {
+      kv.append(kvRow(t('up.progress'), updateProgressText(update || {})));
+    }
+    pad.append(kv);
+
+    const message = state.updateError || (update && update.message ? update.message : '');
+    if (message) {
+      const note = document.createElement('p');
+      note.className = 'info-note' + (displayState === 'error' ? ' is-bad' : '');
+      note.textContent = message;
+      pad.append(note);
+    }
+    if (update && update.state === 'installed' && update.restart_required) {
+      const restart = document.createElement('p');
+      restart.className = 'info-note';
+      restart.textContent = t('up.restart');
+      pad.append(restart);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    const check = document.createElement('button');
+    check.type = 'button';
+    check.className = 'btn btn-solid';
+    check.disabled = busy.updateAction || displayState === 'checking'
+      || displayState === 'downloading' || displayState === 'installing';
+    check.textContent = displayState === 'checking' ? t('up.state.checking') : t('up.check');
+    check.addEventListener('click', () => { updateCheck(); });
+    actions.append(check);
+    if (displayState === 'available') {
+      const install = document.createElement('button');
+      install.type = 'button';
+      install.className = 'btn btn-solid';
+      install.disabled = busy.updateAction;
+      install.textContent = t('up.install');
+      install.addEventListener('click', () => { updateInstall(); });
+      actions.append(install);
+    }
+    pad.append(actions);
+
+    const note = document.createElement('p');
+    note.className = 'info-note';
+    note.textContent = t('up.note');
+    pad.append(note);
+
+    elements.updateBody.append(pad);
+  }
+
+  function renderUpdate() {
+    const key = lang + '|' + JSON.stringify([
+      state.update, state.updateError, state.updateAction,
+    ]);
+    if (!changed('update', key)) return;
+    renderUpdateView();
+  }
+
   function renderBanners() {
     setBanner(elements.homeError, [
       state.coreError, state.toolsError, state.settingsError,
@@ -1568,6 +1738,7 @@
     renderActivity();
     renderTools();
     renderStatus();
+    renderUpdate();
     renderBanners();
   }
 
@@ -1631,6 +1802,81 @@
       busy.settings = false;
     }
     render();
+  }
+
+  function scheduleUpdatePoll() {
+    if (updatePollTimer) {
+      window.clearTimeout(updatePollTimer);
+      updatePollTimer = null;
+    }
+    if (state.update && (state.update.state === 'downloading' || state.update.state === 'installing')) {
+      updatePollTimer = window.setTimeout(() => {
+        updatePollTimer = null;
+        refreshUpdateStatus(true);
+      }, 500);
+    }
+  }
+
+  async function refreshUpdateStatus(fromPoll) {
+    if (busy.update) return;
+    busy.update = true;
+    try {
+      const data = await invoke('update_status');
+      state.update = data;
+      state.updateError = null;
+    } catch (error) {
+      state.update = null;
+      state.updateError = typeof error === 'string' ? error : t('up.unavailable');
+    } finally {
+      busy.update = false;
+    }
+    render();
+    scheduleUpdatePoll();
+    if (!fromPoll && state.update && state.update.state === 'idle' && !state.updateAutoChecked) {
+      state.updateAutoChecked = true;
+      updateCheck();
+    }
+  }
+
+  async function updateCheck() {
+    if (busy.updateAction) return;
+    busy.updateAction = true;
+    state.updateAction = 'check';
+    state.updateError = null;
+    render();
+    try {
+      const data = await invoke('update_check');
+      state.update = data;
+      state.updateError = null;
+    } catch (error) {
+      state.updateError = typeof error === 'string' ? error : t('up.checkFailed');
+    } finally {
+      busy.updateAction = false;
+      state.updateAction = null;
+    }
+    render();
+    scheduleUpdatePoll();
+  }
+
+  async function updateInstall() {
+    if (busy.updateAction) return;
+    if (!state.update || state.update.state !== 'available') return;
+    busy.updateAction = true;
+    state.updateAction = 'install';
+    state.updateError = null;
+    render();
+    try {
+      const data = await invoke('update_install');
+      state.update = data;
+      state.updateError = null;
+    } catch (error) {
+      state.updateError = typeof error === 'string' ? error : t('up.installFailed');
+    } finally {
+      busy.updateAction = false;
+      state.updateAction = null;
+    }
+    render();
+    scheduleUpdatePoll();
   }
 
   function findJob(id) {
@@ -1753,6 +1999,7 @@
       refreshTools();
     } else if (state.page === 'status') {
       refreshSettings();
+      refreshUpdateStatus(false);
     }
   }
 
