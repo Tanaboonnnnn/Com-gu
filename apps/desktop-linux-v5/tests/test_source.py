@@ -75,7 +75,9 @@ class ActivityPage(HTMLParser):
 class SourceChecks(unittest.TestCase):
     def test_main_admits_v5_location_before_tauri_and_passes_data_directory(self):
         rust = (APP / "src/main.rs").read_text(encoding="utf-8")
-        self.assertLess(rust.index("admit_data_home()"), rust.index("tauri::Builder::default()"))
+        admit = "admit_from_env()" if "admit_from_env()" in rust else "admit_data_home()"
+        self.assertIn(admit, rust)
+        self.assertLess(rust.index(admit), rust.index("tauri::Builder::default()"))
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
         self.assertIn(
