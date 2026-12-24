@@ -5,13 +5,13 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   const desktop = ["ComGu5Desktop.exe", 101, "a".repeat(64), "amd64", "pe32+"];
   const core = ["ComGu5Core.exe", 202, "b".repeat(64), "amd64", "pe32+"];
   const code = "{AFE249E0-A551-445A-8EF2-FF5C097B4342}";
-  const build = () => ({ productCode: code, version: "5.0.0", payloads: [desktop.slice(), core.slice()] });
+  const build = () => ({ productCode: code, version: "5.0.1", payloads: [desktop.slice(), core.slice()] });
   const snapshot = () => ({
     summary: ["x64;1033", 10],
     tables: ["Property", "Directory", "Feature", "FeatureComponents", "Component", "File", "Registry", "Media", "RemoveFile"],
     properties: [
       ["ProductName", "ComGu 5"], ["Manufacturer", "ComGu"], ["ProductCode", code],
-      ["ProductVersion", "5.0.0"], ["ProductLanguage", "1033"],
+      ["ProductVersion", "5.0.1"], ["ProductLanguage", "1033"],
       ["UpgradeCode", "{710B4979-2448-49B2-80FB-CC89287DA7C6}"],
     ],
     directories: [

@@ -10,8 +10,8 @@ and never discover, create or fall back to a default or legacy v4 location.
 ## Invocation contract
 
 - `version`, `--version`, `-v`: off a terminal stdout is only the package
-  version and one LF (currently `5.0.0-dev.0`); on a terminal it is the short
-  ComGu-CLI banner `ComGu-CLI 5.0.0-dev.0`. Exits 0 and stderr is empty.
+  version and one LF (currently `5.0.1-dev.0`); on a terminal it is the short
+  ComGu-CLI banner `ComGu-CLI 5.0.1-dev.0`. Exits 0 and stderr is empty.
   `--json`, `--no-color` and `--profile VALUE` are consumed anywhere in argv
   but do not change version.
 - `status --profile <path> [--json] [--no-color]`: admits the explicit
@@ -94,7 +94,7 @@ wordmark teal, healthy states teal/green, secondary text dim and errors red):
 
 ```text
 $ comgu version
-ComGu-CLI 5.0.0-dev.0
+ComGu-CLI 5.0.1-dev.0
 
 $ comgu status --profile <path>
 ComGu-CLI · Core status
@@ -125,7 +125,7 @@ $ comgu status --profile <path>
 ✗ No ComGu Core owns this profile.
 ```
 
-Non-TTY output is unchanged from the original plain contract: `5.0.0-dev.0\n`,
+Non-TTY output is unchanged from the original plain contract: `5.0.1-dev.0\n`,
 the three status lines, the exact `--json` line, `Stop requested.\n`, plain
 error sentences on stderr and the single-line plain usage. Exit codes are
 unchanged. Pure render functions in `src/style.rs` take the colour depth

@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-v5-desktop"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "comgu-linux-location",
  "rustix",

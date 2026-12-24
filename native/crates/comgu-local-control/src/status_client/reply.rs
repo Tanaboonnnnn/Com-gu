@@ -163,10 +163,10 @@ mod tests {
 
     #[test]
     fn versioned_health_round_trips_and_keeps_existing_decoders_working() {
-        let encoded = encode_status_version_reply("5.0.0-dev.0");
+        let encoded = encode_status_version_reply("5.0.1-dev.0");
         assert_eq!(
             encoded,
-            b"{\"ok\":true,\"data\":{\"lease\":\"held\",\"storage\":\"not_opened\",\"version\":\"5.0.0-dev.0\"}}\n"
+            b"{\"ok\":true,\"data\":{\"lease\":\"held\",\"storage\":\"not_opened\",\"version\":\"5.0.1-dev.0\"}}\n"
         );
         assert_eq!(
             decode_status_reply(&encoded),
@@ -176,12 +176,12 @@ mod tests {
             decode_status_report(&encoded),
             Ok(StatusReport {
                 reply: StatusReply::LeaseHeldStorageNotOpened,
-                version: Some("5.0.0-dev.0".to_owned()),
+                version: Some("5.0.1-dev.0".to_owned()),
             })
         );
         let report = StatusReport {
             reply: StatusReply::LeaseHeldStorageNotOpened,
-            version: Some("5.0.0-dev.0".to_owned()),
+            version: Some("5.0.1-dev.0".to_owned()),
         };
         assert_eq!(report.wire_bytes(), encoded);
     }
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn truncated_trailing_and_over_limit_versioned_replies_are_refused() {
-        let encoded = encode_status_version_reply("5.0.0-dev.0");
+        let encoded = encode_status_version_reply("5.0.1-dev.0");
         assert_eq!(
             decode_status_report(&encoded[..encoded.len() - 1]),
             Err(StatusDecodeError::Truncated)

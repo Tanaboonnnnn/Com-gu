@@ -16,7 +16,7 @@ pub const CORE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 pub const DESKTOP: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 pub const GEMINI: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 pub const VERSION: &str = "2026-07-28";
-pub const SERVER_VERSION: &str = "5.0.0-dev.0";
+pub const SERVER_VERSION: &str = "5.0.1-dev.0";
 
 pub struct Scratch {
     pub path: PathBuf,

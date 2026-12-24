@@ -194,13 +194,13 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-core-link-only.ps1' = '04954e65738cf2d2da549cb565914f381df318842572ade7e7f3b7526a817573'
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'da876a1867b37ca66cc2b1fa7fb51b7f54b347fafe30fbc4a248eaf6cfb3de87'
+        'scripts/rewrite/windows-core-link-only.ps1' = 'b64aafd0c41428301e10149c1c81639fd8c9253f98adfe135552d51d42b575e0'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'b4e1ceadcaa3ea3d6a389fc1614ee63d57d8acc8c2085668fae7ae5c9817df6c'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '8524c05960b1829fe2c90413f0e8155cea9fcd4fea72481b3d3fc60a18f07a7b'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '66a316dbdfb7e4f192a3d02514c76c8d4727c643da4121f0c2e5d71e6b07bcbd'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '06260479bf1aa2e2c866a3fa4e741545475eb8560a2eb99c6d32da6079cc7379'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '45bff679b52ff4fe4d9ee23ba503367ec0e4daf74d62080a694d0f702f35a08f'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '4eaaab13d6a34642ef6b49e7c579b356d4d0f79b3f1880b2f1bf219580f8dadb'
         'native/packaging/windows-v5/ComGu5.wxs' = 'ffd63fd23bb2f74ac1809d4987c737f74f4b96c8e39eb56625fa14aa59f9fac2'
         'native/packaging/windows-v5/verify_static_evidence.mjs' = 'dd6712465785c4236eae5652f3dec0064bb3f32465fca33af68bc89cb436b414'
     }
@@ -264,7 +264,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.0')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.1')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress

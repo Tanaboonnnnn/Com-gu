@@ -216,7 +216,7 @@ class ControlChecks(unittest.TestCase):
                 build_deb.parse_control_fields(bad)
 
     def test_product_version_matches_desktop_manifests(self):
-        self.assertEqual(build_deb.product_version(REPO), "5.0.0")
+        self.assertEqual(build_deb.product_version(REPO), "5.0.1")
 
 
 class LayoutChecks(unittest.TestCase):
@@ -257,7 +257,7 @@ class LayoutChecks(unittest.TestCase):
     def test_role_contract_matches_recipe_layout(self):
         build_deb.validate_role_contract(CONTRACT)
         self.assertEqual(CONTRACT["package"]["depends"], MERGED)
-        self.assertEqual(CONTRACT["package"]["controlVersion"], "5.0.0")
+        self.assertEqual(CONTRACT["package"]["controlVersion"], "5.0.1")
         self.assertEqual(CONTRACT["package"]["publicMaintainer"], "REQUIRED_BUILD_INPUT")
         self.assertEqual(CONTRACT["effects"]["packageBuild"], "NOT_RUN")
         self.assertEqual(CONTRACT["effects"]["install"], "NOT_RUN")

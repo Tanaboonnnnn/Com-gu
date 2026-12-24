@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-v5-desktop"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "base64 0.23.1",
  "comgu-windows-owner-fs",

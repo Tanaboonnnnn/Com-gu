@@ -728,7 +728,7 @@ fn run_cli_cases(cli: Option<&Path>, fixture: &Fixture, options: &Options) -> Ve
     for index in 0..(options.warmup + options.runs) {
         match run_cli(cli, &["version"]) {
             Ok(run) => {
-                if run.code != Some(0) || run.stdout != b"5.0.0-dev.0\n" || !run.stderr.is_empty() {
+                if run.code != Some(0) || run.stdout != b"5.0.1-dev.0\n" || !run.stderr.is_empty() {
                     failure = Some(format!(
                         "unexpected version output: code={:?} stdout={:?} stderr={:?}",
                         run.code,

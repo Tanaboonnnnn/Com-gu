@@ -85,7 +85,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("workflow_dispatch", on)
         inputs = on["workflow_dispatch"]["inputs"]
         self.assertEqual(set(inputs), {"release_tag", "create_draft_release", "deb_maintainer"})
-        self.assertEqual(inputs["release_tag"]["default"], "comgu5-5.0.0")
+        self.assertEqual(inputs["release_tag"]["default"], "comgu5-5.0.1")
         self.assertFalse(inputs["release_tag"]["default"].startswith("v"))
         self.assertIs(inputs["create_draft_release"]["default"], True)
         self.assertEqual(
@@ -184,7 +184,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "--core \"$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-core\"",
             "--sysroot \"$RUNNER_TEMP/comgu-noble-sysroot\"",
             "--admindir \"$RUNNER_TEMP/comgu-noble-dpkg\"",
-            "--out \"$out/comgu5_5.0.0_amd64.deb\"",
+            "--out \"$out/comgu5_5.0.1_amd64.deb\"",
             "--sbom \"$out/comgu5-linux-x64.cdx.json\"",
             "DEB_RECEIPT_CHECK",
             "SHA256SUMS.linux-x64",
@@ -391,7 +391,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("DRAFT_RELEASE_SKIPPED", scripts)
         self.assertIn("DRAFT_RELEASE_READY", scripts)
         self.assertIn(
-            "title='ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'",
+            "title='ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'",
             scripts,
         )
         self.assertNotIn("(draft —", scripts)
@@ -460,15 +460,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
         text = raw.decode("utf-8")
         for token in (
-            "# ComGu 5.0.0 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb",
+            "# ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb",
             "ComGu5.msi",
-            "comgu5_5.0.0_amd64.deb",
+            "comgu5_5.0.1_amd64.deb",
             "SHA256SUMS.txt",
             "NOT_RUN",
             "macOS",
             "unsigned",
             "v4.1.7",
-            "sudo apt install ./comgu5_5.0.0_amd64.deb",
+            "sudo apt install ./comgu5_5.0.1_amd64.deb",
         ):
             self.assertIn(token, text)
         self.assertNotIn("draft", text.lower())

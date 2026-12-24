@@ -246,7 +246,7 @@ function Assert-ProductDesktopManifest {
     $root = $document.DocumentElement
     Assert-ManifestElement $root $v1 'assembly' @{ manifestVersion = '1.0' } 3
     Assert-ManifestElement ($root.ChildNodes.Item(0)) $v1 'assemblyIdentity' @{
-        type = 'win32'; name = 'ComGu.Native.Desktop'; version = '5.0.0.0'; processorArchitecture = 'amd64'
+        type = 'win32'; name = 'ComGu.Native.Desktop'; version = '5.0.1.0'; processorArchitecture = 'amd64'
     } 0
     $dependency = $root.ChildNodes.Item(1)
     Assert-ManifestElement $dependency $v1 'dependency' @{} 1
@@ -297,11 +297,11 @@ if ($productMode) { [void](Get-ProductDesktopRoleParents $PairedProductNonce) }
 $checkout = & git -C $env:GITHUB_WORKSPACE rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'NOT_RUN: Product Desktop checkout differs.' }
 $inputFiles = [ordered]@{
-    'apps/desktop-windows-v5/Cargo.toml' = @(1154, 'b8940aa002774e2dffaec09f114f9cef67ed671ce99ac45efbe90f410f1601c4')
-    'apps/desktop-windows-v5/Cargo.lock' = @(93585, '42553e3afad90e6cefc1c53cca8b05d61406d4cbc382b3f5697e8768f32283fa')
+    'apps/desktop-windows-v5/Cargo.toml' = @(1154, '42ab7f7439aa7c542c2fba67e5ba42a80ffdaa82179484e1c02c31d3d075cb5d')
+    'apps/desktop-windows-v5/Cargo.lock' = @(93585, '77a762fe038b4bc622291f0d6208aa712e5bdec77dc2e2538ccdb373e1ea9771')
     'apps/desktop-windows-v5/build.rs' = @(1412, 'bbfe98b7079afa784e19ed217a5952fdab9046a4eafbf0753b4c92a99cb637d7')
-    'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '7dea5fe4d65252ee416dc9b6fa35c0f78463247fb3cbcda83083c6a538687ffe')
-    'apps/desktop-windows-v5/tauri.conf.json' = @(785, 'dd158ca311d1112341b25b1eabbd4e9ebdfa0d779d9be4947f50e9f02b75e680')
+    'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '879d94302579ce0c94341354d10c8b4a5adceea79eb2c966007bf4cee75bce43')
+    'apps/desktop-windows-v5/tauri.conf.json' = @(785, '2612c8000ba7b5aa50aa5f38c4c898434b899246c57a5a6ffaa30ac788cd3120')
     'apps/desktop-windows-v5/src/main.rs' = @(3180, '06327724375a860abbd72186ba20de41b4d98a58f5a1b8dcc38732b031bf0b34')
     'apps/desktop-windows-v5/assets/index.html' = @(13845, '1922fb0a14bc071bcd97e964b9ab5e8e8270277d32eeee7be59c1ece6c298c08')
     'apps/desktop-windows-home/src/origin.rs' = @(4495, '0873c3c6d804b53beb7db4bbca7e50d841622a58d535f81864b974d9ec308ff4')
@@ -316,7 +316,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-local-control/src/activity.rs' = @(11627, 'baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8')
     'native/crates/comgu-local-control/src/state.rs' = @(23358, 'd60c52410a3d88897b1a62ce7feb1dfcbd31dd8ab02aaa8f5259095efdc8f566')
     'native/crates/comgu-local-control/src/windows_client.rs' = @(7914, 'e2b4ed1ee648e5fee7e82e1fb2a5ab46f56d6619ec6d0066258e7b0387928ca8')
-    'native/crates/comgu-local-control/src/status_client/reply.rs' = @(7966, '059e66a0a87fe8d5a15f65d49a5813db97722f6447e9da12010f5b46da038373')
+    'native/crates/comgu-local-control/src/status_client/reply.rs' = @(7966, '8c59c44363a023c320aa20441b9e616f17c48d5ba5b8288a2d44e00d36fc3ae8')
     'native/crates/comgu-windows-owner-fs/Cargo.toml' = @(806, '18d56563c35a885a86cf3420131f33e091ea0cf236bfdd980a86dc790e77a08e')
     'native/crates/comgu-windows-owner-fs/src/lib.rs' = @(3206, 'e2f99bdb12f138cc5a6387cbf4bc5b1a19bd763f08535daf6023ea9f88d4a721')
     'native/crates/comgu-windows-owner-fs/src/policy.rs' = @(15647, '02d9f858185ee48e50a1de46e121f9ef55135e28e0fae01f60b28782c73c0704')
