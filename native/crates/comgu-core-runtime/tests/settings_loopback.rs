@@ -51,6 +51,34 @@ fn runtime_config(profile: &Path) -> CoreRuntimeConfig {
         .with_runtime_config(RuntimeConfig::new(2).with_poll_interval_ms(10))
 }
 
+struct ShutdownGuard<'a> {
+    profile: &'a Path,
+    token: &'a str,
+    armed: bool,
+}
+
+impl<'a> ShutdownGuard<'a> {
+    fn new(profile: &'a Path, token: &'a str) -> Self {
+        Self {
+            profile,
+            token,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ShutdownGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = transport::request(self.profile, self.token, Method::Shutdown);
+        }
+    }
+}
+
 fn wait_for_summary(profile: &Path, token: &str) -> SettingsSummaryData {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -87,6 +115,7 @@ fn configured_root_serves_read_and_refuses_outside_paths() {
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
+        let mut shutdown = ShutdownGuard::new(&profile, token.as_str());
         let summary = wait_for_summary(&profile, token.as_str());
         assert_eq!(summary.approved_roots.len(), 1);
         assert_eq!(summary.approved_roots[0].alias, "project");
@@ -169,6 +198,7 @@ fn configured_root_serves_read_and_refuses_outside_paths() {
             transport::request(&profile, token.as_str(), Method::Shutdown),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        shutdown.disarm();
         server.join().expect("control thread")
     });
     assert!(served, "control loop stopped by shutdown");
@@ -220,29 +250,30 @@ fn read_only_settings_disable_mutating_tools() {
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
+        let mut shutdown = ShutdownGuard::new(&profile, token.as_str());
         let summary = wait_for_summary(&profile, token.as_str());
         assert!(summary.read_only);
         let list = post_json(port, &core_path, &list_body(false));
         assert_eq!(list.status, 200);
+        assert_eq!(tool_names(&list), ["read", "view_image", "find"]);
         let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
         let core = &tools.surfaces[0];
         assert!(core.capabilities.read);
+        assert!(core.capabilities.search);
         assert!(!core.capabilities.create);
         assert!(!core.capabilities.edit);
         assert!(!core.capabilities.move_file);
         assert!(!core.capabilities.delete_file);
         assert!(!core.capabilities.command);
-        let live = |name: &str| {
-            core.tools
-                .iter()
-                .find(|tool| tool.name == name)
-                .map(|tool| tool.live)
-        };
-        assert_eq!(live("read"), Some(true));
-        assert_eq!(live("view_image"), Some(true));
-        assert_eq!(live("apply_patch"), Some(false));
-        assert_eq!(live("exec_command"), Some(false));
-        assert_eq!(live("write_stdin"), Some(false));
+        let core_tools: Vec<(&str, bool)> = core
+            .tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.live))
+            .collect();
+        assert_eq!(
+            core_tools,
+            [("read", true), ("view_image", true), ("find", true)]
+        );
 
         let patch = post_json(
             port,
@@ -255,14 +286,12 @@ fn read_only_settings_disable_mutating_tools() {
         );
         assert_eq!(patch.status, 200);
         let rpc = patch.sse_json();
-        assert_eq!(rpc["result"]["isError"], true, "{rpc}");
-        let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.starts_with(
-                "TOOL_DISABLED: apply_patch is disabled by the current ComGu permissions."
-            ),
-            "{text}"
+        assert_eq!(rpc["error"]["code"], -32602, "{rpc}");
+        assert_eq!(
+            rpc["error"]["message"], "Tool apply_patch not found",
+            "{rpc}"
         );
+        assert!(rpc.get("result").is_none(), "{rpc}");
         assert!(!root.join("new.txt").exists());
 
         let exec = post_json(
@@ -276,14 +305,12 @@ fn read_only_settings_disable_mutating_tools() {
         );
         assert_eq!(exec.status, 200);
         let rpc = exec.sse_json();
-        assert_eq!(rpc["result"]["isError"], true, "{rpc}");
-        let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.starts_with(
-                "TOOL_DISABLED: exec_command is disabled by the current ComGu permissions."
-            ),
-            "{text}"
+        assert_eq!(rpc["error"]["code"], -32602, "{rpc}");
+        assert_eq!(
+            rpc["error"]["message"], "Tool exec_command not found",
+            "{rpc}"
         );
+        assert!(rpc.get("result").is_none(), "{rpc}");
 
         let read = post_json(
             port,
@@ -300,6 +327,7 @@ fn read_only_settings_disable_mutating_tools() {
             transport::request(&profile, token.as_str(), Method::Shutdown),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        shutdown.disarm();
         server.join().expect("control thread")
     });
     assert!(served, "control loop stopped by shutdown");
@@ -341,6 +369,7 @@ fn enabled_connections_without_credentials_report_refused() {
     let listener = transport::unix::bind_private(&profile).unwrap();
     let served = thread::scope(|scope| {
         let server = scope.spawn(|| runtime.serve_control_unix(&listener));
+        let mut shutdown = ShutdownGuard::new(&profile, token.as_str());
         let summary = wait_for_summary(&profile, token.as_str());
         assert!(summary.connections.gemini_gateway);
         assert!(summary.connections.tailscale);
@@ -383,6 +412,7 @@ fn enabled_connections_without_credentials_report_refused() {
             transport::request(&profile, token.as_str(), Method::Shutdown),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
+        shutdown.disarm();
         server.join().expect("control thread")
     });
     assert!(served, "control loop stopped by shutdown");
