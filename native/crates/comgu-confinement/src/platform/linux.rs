@@ -94,6 +94,25 @@ const SECCOMP_DATA_NR_OFFSET: u32 = 0;
 const SECCOMP_DATA_ARCH_OFFSET: u32 = 4;
 const SECCOMP_DATA_ARG0_OFFSET: u32 = 16;
 
+const DENIED_SOCKET_DOMAINS: [u32; 16] = [
+    2,  // AF_INET
+    10, // AF_INET6
+    16, // AF_NETLINK
+    17, // AF_PACKET
+    21, // AF_RDS
+    26, // AF_LLC
+    29, // AF_CAN
+    30, // AF_TIPC
+    31, // AF_BLUETOOTH
+    36, // AF_IEEE802154
+    37, // AF_CAIF
+    39, // AF_NFC
+    40, // AF_VSOCK
+    41, // AF_KCM
+    42, // AF_QIPCRTR
+    44, // AF_XDP
+];
+
 #[cfg(target_arch = "x86_64")]
 const AUDIT_ARCH: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
@@ -419,27 +438,6 @@ fn denied_syscalls() -> Vec<u32> {
     }
 }
 
-fn denied_socket_domains() -> Vec<u32> {
-    vec![
-        libc::AF_INET as u32,
-        libc::AF_INET6 as u32,
-        libc::AF_PACKET as u32,
-        libc::AF_NETLINK as u32,
-        libc::AF_VSOCK as u32,
-        libc::AF_BLUETOOTH as u32,
-        libc::AF_XDP as u32,
-        libc::AF_RDS as u32,
-        libc::AF_TIPC as u32,
-        libc::AF_LLC as u32,
-        libc::AF_CAN as u32,
-        libc::AF_IEEE802154 as u32,
-        libc::AF_CAIF as u32,
-        libc::AF_NFC as u32,
-        libc::AF_QIPCRTR as u32,
-        libc::AF_KCM as u32,
-    ]
-}
-
 fn build_filter() -> Vec<libc::sock_filter> {
     let deny = SECCOMP_RET_ERRNO | (libc::EPERM as u32 & SECCOMP_RET_DATA);
     let mut filter = Vec::new();
@@ -451,11 +449,10 @@ fn build_filter() -> Vec<libc::sock_filter> {
         filter.push(jump(BPF_JMP_JEQ_K, syscall, 0, 1));
         filter.push(stmt(BPF_RET_K, deny));
     }
-    let domains = denied_socket_domains();
-    let block_len = (1 + domains.len() * 2 + 1) as u8;
+    let block_len = (1 + DENIED_SOCKET_DOMAINS.len() * 2 + 1) as u8;
     filter.push(jump(BPF_JMP_JEQ_K, libc::SYS_socket as u32, 0, block_len));
     filter.push(stmt(BPF_LD_W_ABS, SECCOMP_DATA_ARG0_OFFSET));
-    for domain in domains {
+    for domain in DENIED_SOCKET_DOMAINS {
         filter.push(jump(BPF_JMP_JEQ_K, domain, 0, 1));
         filter.push(stmt(BPF_RET_K, deny));
     }
