@@ -830,9 +830,9 @@ fn resize_input_limits_and_wait_timeouts() {
 }
 
 fn confinement_policy(root: &std::path::Path) -> ConfinementPolicy {
-    let mut policy = ConfinementPolicy::new();
     #[cfg(target_os = "linux")]
-    {
+    let policy = {
+        let mut policy = ConfinementPolicy::new();
         for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
             let path = PathBuf::from(candidate);
             if path.exists() {
@@ -842,7 +842,10 @@ fn confinement_policy(root: &std::path::Path) -> ConfinementPolicy {
         if let Some(parent) = fixture_path().parent() {
             policy = policy.read_root(parent).unwrap();
         }
-    }
+        policy
+    };
+    #[cfg(not(target_os = "linux"))]
+    let policy = ConfinementPolicy::new();
     policy.write_root(root).unwrap()
 }
 

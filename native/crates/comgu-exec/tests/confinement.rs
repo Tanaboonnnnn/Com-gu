@@ -7,16 +7,16 @@ use comgu_exec::{ExecConfig, ExecManager};
 use comgu_files::ApprovedRoots;
 use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use support::*;
 
 fn policy_for(root: &Path) -> ConfinementPolicy {
-    let mut policy = ConfinementPolicy::new();
     #[cfg(target_os = "linux")]
-    {
+    let policy = {
+        let mut policy = ConfinementPolicy::new();
         for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
-            let path = PathBuf::from(candidate);
+            let path = std::path::PathBuf::from(candidate);
             if path.exists() {
                 policy = policy.read_root(path).unwrap();
             }
@@ -24,7 +24,10 @@ fn policy_for(root: &Path) -> ConfinementPolicy {
         if let Some(parent) = fixture_binary().parent() {
             policy = policy.read_root(parent).unwrap();
         }
-    }
+        policy
+    };
+    #[cfg(not(target_os = "linux"))]
+    let policy = ConfinementPolicy::new();
     policy.write_root(root).unwrap()
 }
 
