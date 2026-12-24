@@ -926,7 +926,8 @@ mod unix {
         assert_eq!(summary.admission, "admitted");
         assert_eq!(summary.lease, "held");
         assert!(summary.approved_roots.is_empty());
-        assert!(!summary.desktop_backend);
+        let driver = Path::new(BIN).parent().unwrap().join("comgu-cua-driver");
+        assert_eq!(summary.desktop_backend, driver.is_file());
         assert_eq!(summary.max_concurrent_jobs, 2);
         assert_eq!(summary.exec_max_sessions, 64);
         assert_eq!(summary.exec_output_limit, 1024 * 1024);
