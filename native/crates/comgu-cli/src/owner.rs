@@ -64,7 +64,12 @@ mod unix {
             Ok(settings) => settings,
             Err(_) => return refuse(depth, "ComGu settings refused."),
         };
-        let config = CoreRuntimeConfig::new(admitted.clone()).with_settings(settings);
+        let mut config = CoreRuntimeConfig::new(admitted.clone())
+            .with_settings(settings)
+            .with_capabilities(comgu_core_runtime::desktop_capabilities());
+        if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+            config = config.with_desktop_backend(backend);
+        }
         let runtime = match CoreRuntime::start(config, lease) {
             Ok(runtime) => runtime,
             Err(RuntimeError::ControlToken) => {

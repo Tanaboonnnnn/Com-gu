@@ -46,10 +46,14 @@ byte-stable output and a `--json` machine-readable form.
   manager, loopback MCP listener and authenticated local control) and serves
   `status`/`shutdown`/`connect`/`disconnect`/`activity.*`/`tools.state`/
   `connections.state`/`settings.summary` until `stop`, then shuts down in
-  reverse order and releases the lease. It is never started by install or
-  Desktop launch. On Windows the path-based profile lease is unsupported and
-  `start` fails closed (exit 78); the Windows Core entry remains the Home/Core
-  activation flow.
+  reverse order and releases the lease. When the sibling `comgu-cua-driver`
+  binary exists next to the CLI executable, `start` wires the CUA desktop
+  backend (`desktop_capabilities()` + `cua_desktop_backend()`) so the Desktop
+  surface tools are live; without the driver the Desktop surface stays
+  unavailable (fail-closed). It is never started by install or Desktop launch.
+  On Windows the path-based profile lease is unsupported and `start` fails
+  closed (exit 78); the Windows Core entry remains the Home/Core activation
+  flow.
 - `stop --profile <path> [--no-color]`: sends the authenticated `shutdown`
   frame and prints `Stop requested.` (on a terminal `✓ Stop requested.`) after
   the Core accepts it.

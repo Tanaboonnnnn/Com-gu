@@ -919,12 +919,12 @@ mod unix {
                 .iter()
                 .all(|surface| surface.capabilities.command)
         );
-        assert!(
-            tools
-                .surfaces
-                .iter()
-                .all(|surface| !surface.capabilities.screen)
-        );
+        assert!(tools.surfaces.iter().all(|surface| {
+            surface.capabilities.screen
+                && surface.capabilities.control
+                && surface.capabilities.clipboard_read
+                && surface.capabilities.clipboard_write
+        }));
 
         let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(connections.channels.len(), 7);
