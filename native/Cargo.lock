@@ -309,6 +309,7 @@ version = "5.0.0-dev.0"
 dependencies = [
  "comgu-activity",
  "comgu-core-backend",
+ "comgu-cua-adapter",
  "comgu-exec",
  "comgu-files",
  "comgu-gemini-gateway",
