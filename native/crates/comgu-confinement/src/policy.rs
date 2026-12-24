@@ -6,7 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-pub const MAX_ROOTS: usize = 16;
+pub const MAX_ROOTS: usize = 32;
 pub const MAX_ROOT_BYTES: usize = 1024;
 pub const MIN_PROCESSES: u32 = 1;
 pub const MAX_PROCESSES: u32 = 1024;
@@ -81,24 +81,26 @@ impl ConfinementPolicy {
     pub fn read_root(mut self, path: impl Into<PathBuf>) -> Result<Self, PolicyError> {
         let path = path.into();
         validate_root(&path)?;
+        if self.read_roots.iter().any(|root| root_eq(root, &path)) {
+            return Ok(self);
+        }
         if self.read_roots.len() >= MAX_ROOTS {
             return Err(PolicyError::TooManyRoots);
         }
-        if !self.read_roots.iter().any(|root| root_eq(root, &path)) {
-            self.read_roots.push(path);
-        }
+        self.read_roots.push(path);
         Ok(self)
     }
 
     pub fn write_root(mut self, path: impl Into<PathBuf>) -> Result<Self, PolicyError> {
         let path = path.into();
         validate_root(&path)?;
+        if self.write_roots.iter().any(|root| root_eq(root, &path)) {
+            return Ok(self);
+        }
         if self.write_roots.len() >= MAX_ROOTS {
             return Err(PolicyError::TooManyRoots);
         }
-        if !self.write_roots.iter().any(|root| root_eq(root, &path)) {
-            self.write_roots.push(path);
-        }
+        self.write_roots.push(path);
         Ok(self)
     }
 
@@ -148,10 +150,14 @@ impl ConfinementPolicy {
             policy = policy.write_root(root)?;
         }
         for root in exec_device_write_roots() {
-            policy = policy.write_root(root)?;
+            if policy.write_roots().len() < MAX_ROOTS {
+                policy = policy.write_root(root)?;
+            }
         }
         for root in exec_read_roots(write_roots, program) {
-            policy = policy.read_root(root)?;
+            if policy.read_roots().len() < MAX_ROOTS {
+                policy = policy.read_root(root)?;
+            }
         }
         policy.validate()?;
         Ok(policy)
@@ -174,26 +180,38 @@ fn exec_device_write_roots() -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+const EXEC_READ_ROOT_CANDIDATES: &[&str] = &[
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/bin",
+    "/sbin",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/nsswitch.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/hosts",
+    "/etc/resolv.conf",
+    "/etc/ssl/certs",
+    "/etc/ca-certificates",
+    "/dev/urandom",
+    "/dev/zero",
+];
+
+#[cfg(target_os = "linux")]
 fn exec_read_roots(write_roots: &[PathBuf], program: &Path) -> Vec<PathBuf> {
+    exec_read_roots_from(EXEC_READ_ROOT_CANDIDATES, write_roots, program)
+}
+
+#[cfg(target_os = "linux")]
+fn exec_read_roots_from(
+    candidates: &[&str],
+    write_roots: &[PathBuf],
+    program: &Path,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    for candidate in [
-        "/usr",
-        "/lib",
-        "/lib64",
-        "/bin",
-        "/sbin",
-        "/etc/ld.so.cache",
-        "/etc/ld.so.conf",
-        "/etc/nsswitch.conf",
-        "/etc/passwd",
-        "/etc/group",
-        "/etc/hosts",
-        "/etc/resolv.conf",
-        "/etc/ssl/certs",
-        "/etc/ca-certificates",
-        "/dev/urandom",
-        "/dev/zero",
-    ] {
+    for candidate in candidates {
         push_read_root(&mut roots, candidate);
     }
     if let Ok(canonical) = std::fs::canonicalize(program) {
@@ -559,10 +577,82 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(policy.read_roots().len(), MAX_ROOTS);
+        let first = policy.read_roots()[0].clone();
         assert_eq!(
-            policy.read_root(absolute(&["overflow"])),
+            policy.clone().read_root(absolute(&["overflow"])),
             Err(PolicyError::TooManyRoots)
         );
+        assert_eq!(
+            policy.read_root(first).unwrap().read_roots().len(),
+            MAX_ROOTS
+        );
+    }
+
+    #[test]
+    fn exec_session_policy_accepts_sixteen_approved_roots_and_device_roots() {
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("comgu-confinement-roots-{}", std::process::id()));
+        let mut roots = Vec::new();
+        for index in 0..16 {
+            let root = base.join(format!("r{index}"));
+            std::fs::create_dir_all(&root).unwrap();
+            roots.push(root);
+        }
+        let program = roots[0].join("prog");
+        std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+        let policy = ConfinementPolicy::for_exec_session(&roots, &program).unwrap();
+        assert!(policy.write_roots().len() <= MAX_ROOTS);
+        assert!(policy.read_roots().len() <= MAX_ROOTS);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(policy.write_roots().len(), 17);
+            assert!(
+                policy
+                    .write_roots()
+                    .iter()
+                    .any(|path| path == Path::new("/dev/null"))
+            );
+            assert!(policy.read_roots().iter().any(|path| path == &roots[0]));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(policy.write_roots().len(), 16);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exec_read_roots_fit_sixteen_system_roots_and_program_parent() {
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!(
+                "comgu-confinement-nonmerged-{}",
+                std::process::id()
+            ));
+        let mut candidates = Vec::new();
+        let mut paths = Vec::new();
+        for index in 0..16 {
+            let path = base.join(format!("sys{index}"));
+            std::fs::create_dir_all(&path).unwrap();
+            candidates.push(path.to_str().unwrap().to_owned());
+            paths.push(path);
+        }
+        let approved = base.join("approved");
+        std::fs::create_dir_all(&approved).unwrap();
+        let program = approved.join("prog");
+        std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+        let candidate_refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        let roots =
+            exec_read_roots_from(&candidate_refs, std::slice::from_ref(&approved), &program);
+        assert_eq!(roots.len(), 17);
+        assert!(roots.contains(&approved));
+        let mut policy = ConfinementPolicy::new();
+        for root in &roots {
+            policy = policy.read_root(root).unwrap();
+        }
+        assert_eq!(policy.read_roots().len(), 17);
+        assert!(policy.read_roots().len() <= MAX_ROOTS);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

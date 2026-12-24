@@ -33,7 +33,7 @@ child process. Every backend fails closed when it cannot enforce the policy.
 
 | Platform | Mechanism | Enforced | Best-effort / not enforced |
 | --- | --- | --- | --- |
-| Windows | `CreateRestrictedToken` (`DISABLE_MAX_PRIVILEGE \| WRITE_RESTRICTED`, per-instance capability SID + Everyone + logon SID in the restricting list; capability + logon SID in the token default DACL) + Job Object + inheritable write-root ACEs | write roots, process count, job/process memory, privilege stripping, UI restrictions, kill-on-close | read roots (reads follow the caller token), network denial |
+| Windows | `CreateRestrictedToken` (`DISABLE_MAX_PRIVILEGE \| WRITE_RESTRICTED`, per-instance capability SID + Everyone + logon SID in the restricting list; capability + logon SID in the token default DACL) + Job Object + inheritable write-root ACEs | write roots, process count, job/process memory, privilege stripping, UI restrictions, kill-on-close | read roots (reads follow the caller token), network denial; objects outside approved roots whose DACL grants Everyone write (for example legacy `Everyone: Full Control` directories) remain writable because Everyone is in the restricting list |
 | Linux | Landlock filesystem rules + seccomp-BPF + `RLIMIT_AS` / `RLIMIT_NPROC` + `PR_SET_NO_NEW_PRIVS` | read roots, write roots, network socket families and dangerous syscalls, memory, process count (per-UID, not root), no-new-privs | device `ioctl` (`IOCTL_DEV` not handled) |
 | macOS | fail closed (`UnsupportedPlatform`); Seatbelt is the available mechanism but not implemented in this slice | — | all |
 | Other | fail closed (`UnsupportedPlatform`) | — | all |
