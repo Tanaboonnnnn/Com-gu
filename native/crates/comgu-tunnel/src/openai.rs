@@ -91,6 +91,7 @@ impl fmt::Debug for OpenAiApiKey {
 pub enum SurfaceLabel {
     Core,
     Desktop,
+    Gemini,
 }
 
 /// Launch plan for one `tunnel-client` process. The API key and the secret

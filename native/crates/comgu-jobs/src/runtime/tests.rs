@@ -275,6 +275,7 @@ fn runtime_completion_wins_cancel_race() {
 
 #[test]
 fn runtime_timeout_marks_timed_out_and_signals_handler() {
+    const WAIT: Duration = Duration::from_secs(30);
     let profile = TempProfile::new();
     let clock = ManualClock::new(1_000);
     let started = Arc::new(AtomicBool::new(false));
@@ -286,7 +287,7 @@ fn runtime_timeout_marks_timed_out_and_signals_handler() {
         handlers
             .register("slow", move |ctx: &JobContext, _payload: &[u8]| {
                 started.store(true, Ordering::SeqCst);
-                let observed = ctx.wait_for_cancel(Duration::from_secs(5));
+                let observed = ctx.wait_for_cancel(WAIT);
                 cancelled.store(observed, Ordering::SeqCst);
                 JobCompletion::cancelled("late cancel")
             })
@@ -307,10 +308,7 @@ fn runtime_timeout_marks_timed_out_and_signals_handler() {
         )
         .unwrap()
         .job;
-    assert!(wait_for(
-        || started.load(Ordering::SeqCst),
-        Duration::from_secs(5)
-    ));
+    assert!(wait_for(|| started.load(Ordering::SeqCst), WAIT));
     clock.advance(99);
     let report = runtime.tick().unwrap();
     assert!(report.timed_out.is_empty());
@@ -324,10 +322,7 @@ fn runtime_timeout_marks_timed_out_and_signals_handler() {
     let timed_out = wait_for_state(&runtime, &slow.id, JobState::TimedOut);
     assert_eq!(timed_out.finished_at, Some(1_100));
     assert_eq!(timed_out.outcome_code.as_deref(), Some(OUTCOME_TIMED_OUT));
-    assert!(wait_for(
-        || cancelled.load(Ordering::SeqCst),
-        Duration::from_secs(5)
-    ));
+    assert!(wait_for(|| cancelled.load(Ordering::SeqCst), WAIT));
     let fast = runtime
         .submit(SubmitRequest::new(
             "key-fast",

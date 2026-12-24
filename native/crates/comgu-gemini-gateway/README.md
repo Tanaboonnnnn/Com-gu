@@ -1,10 +1,15 @@
 # ComGu v5 native Gemini OAuth gateway
 
 **Status:** native workspace crate (`comgu-gemini-gateway`), pure Rust (no
-Node), loopback listener with a pluggable Core MCP proxy seam. It is not yet
-wired to the CLI, Desktop or the native Core MCP server; tests use a stub
-proxy and synthetic OAuth clients. No real Google account, Tailscale node,
-zrok2 reservation or v4 credential is touched.
+Node), loopback listener with a pluggable Core MCP proxy seam. Wired into the
+in-process Core runtime (`comgu-core-runtime`): `GatewayProvider` starts or
+restores the gateway and `CoreMcpProxy` forwards authenticated `/mcp` requests
+to the Core MCP server's Gemini combined surface over loopback HTTP, started
+and stopped by `ConnectionManager`. The crate's own tests use a stub proxy and
+synthetic OAuth clients; `comgu-core-runtime/tests/gateway_flow.rs` covers the
+loopback flow through the real Core MCP server. CLI and Desktop do not yet
+configure or launch the gateway. No real Google account, Tailscale node, zrok2
+reservation or v4 credential is touched.
 
 ## Why this crate exists
 
@@ -107,7 +112,10 @@ confirmation refused; tokens never appear in logs or state plaintext.
 - A live Gemini/Google OAuth client, real Google callback, or real account.
 - Real Tailscale Serve/Funnel or zrok2 reservation/route proof against the
   public internet; only loopback Host/Origin/proof simulation.
-- Wiring `McpProxy` to the native Core MCP server or Desktop extended tools.
+- Desktop extended tools through the gateway: the Core runtime proxy forwards
+  to the Core MCP server's Gemini combined surface, but the Desktop tools
+  (`observe`/`computer`) still use the default `UnavailableDesktopBackend`
+  seam until a desktop backend is wired.
 - Windows ACL verification on a second user account; macOS/Linux local runs
   (covered only by the hosted probe).
 - v4 profile import or migration (cut by owner decision; v5 is a clean

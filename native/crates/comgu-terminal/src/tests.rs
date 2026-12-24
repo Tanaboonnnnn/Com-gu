@@ -800,15 +800,21 @@ fn resize_input_limits_and_wait_timeouts() {
     engine.close_session(owner, id).unwrap();
 
     let id = engine
-        .create_session(owner, spec(&dir, &["sleep", "3000"]))
+        .create_session(owner, spec(&dir, &["sleep", "15000"]))
         .unwrap();
     let mut cursor = OutputCursor::start();
+    let drain_deadline = Instant::now() + Duration::from_secs(5);
+    let mut quiet_since = Instant::now();
     loop {
         let chunk = engine
             .wait_output(owner, id, cursor, 1024, Duration::from_millis(100))
             .unwrap();
         cursor = chunk.next;
-        if chunk.data.is_empty() {
+        if !chunk.data.is_empty() {
+            quiet_since = Instant::now();
+        } else if quiet_since.elapsed() >= Duration::from_millis(500)
+            || Instant::now() >= drain_deadline
+        {
             break;
         }
     }

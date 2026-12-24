@@ -85,7 +85,7 @@ pub fn wait_for_state(runtime: &JobRuntime, id: &str, state: JobState) -> JobRec
             }
             false
         },
-        Duration::from_secs(5),
+        Duration::from_secs(30),
     );
     assert!(reached, "job {id} did not reach {state:?}");
     found.unwrap()

@@ -6,8 +6,8 @@
 //! executable path.
 
 use crate::connections::{
-    ConnectionStatus, ConnectionsState, OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig,
-    ZrokConfig, set_openai, set_tailscale, set_zrok,
+    ConnectionStatus, ConnectionsState, McpSurface, OPENAI_HEALTH_FILE, OpenAiConfig,
+    TailscaleConfig, ZrokConfig, set_openai, set_tailscale, set_zrok,
 };
 use crate::log::BoundedLog;
 use comgu_mcp_server::RunningServer;
@@ -345,6 +345,10 @@ impl OpenAiProvider {
         };
         let health_file = profile.join(OPENAI_HEALTH_FILE);
         let health_file_text = health_file.to_string_lossy().into_owned();
+        let label = match config.surface {
+            McpSurface::Core => SurfaceLabel::Core,
+            McpSurface::Gemini => SurfaceLabel::Gemini,
+        };
         let plan = match plan_openai_tunnel(
             config.binary,
             config.tunnel_id,
@@ -352,7 +356,7 @@ impl OpenAiProvider {
             target,
             &config.discovery_headers,
             &health_file_text,
-            SurfaceLabel::Core,
+            label,
         ) {
             Ok(plan) => plan,
             Err(refusal) => {

@@ -86,9 +86,13 @@ seam, the CUA driver crate, dropping the v4.1.7 `session` and `agents` feature
 tools from the v5 Core surface (8 tools down to 6), the Gemini combined surface
 and OAuth gateway, the one-table surface policy refactor, the read-only
 Activity feed, the CLI TTY presentation, and the `view_image` and `apply_patch`
-engines. `exec_command` and `write_stdin` still have no process engine
-(`TOOL_UNAVAILABLE`). The `engine_*` scenarios were added to the harness after
-the baseline capture and have no baseline column.
+engines. `exec_command` and `write_stdin` had no process engine wired in the
+bench fixture at the recorded head (`TOOL_UNAVAILABLE`); COMG-24 later wired
+`ExecManager` into `comgu-core-runtime` and `NativeCoreBackend::with_exec`,
+but the bench fixture still builds the backend with jobs only, so the
+`exec_command_echo` scenario still reports `not_wired`. The `engine_*`
+scenarios were added to the harness after the baseline capture and have no
+baseline column.
 
 The harness client sends `Connection: keep-alive`; the baseline server always
 closed after one response, while the optimized server reuses the connection.
@@ -119,10 +123,13 @@ server-side hot paths alone.
 | cli_version | 36.059 | 92.834 | 25.166 | 30.812 | 20.510 | 47.452 |
 | cli_status | 36.629 | 60.517 | 28.983 | 33.482 | 24.814 | 41.100 |
 
-`exec_command` remains honestly `not_wired`: `NativeCoreBackend` answers
-`TOOL_UNAVAILABLE` because no process engine is wired on this head (`write_stdin`
-likewise has no engine and no bench scenario). So `exec start < 50 ms` is
-NOT_RUN, not met or missed. `view_image` (1x1 PNG) and `apply_patch` now
+`exec_command` remains honestly `not_wired` in this harness: the bench fixture
+builds `NativeCoreBackend` with `.with_jobs(...)` only and does not wire
+`ExecManager`, so the backend answers `TOOL_UNAVAILABLE` (`write_stdin` has no
+bench scenario). The product Core runtime now wires `ExecManager` through
+`NativeCoreBackend::with_exec` (COMG-24), so the bench fixture needs the same
+wiring before exec numbers can be recorded. `exec start < 50 ms` is NOT_RUN,
+not met or missed. `view_image` (1x1 PNG) and `apply_patch` now
 complete and are measured; larger images and multi-file patches are not covered
 by this fixture. Both `apply_patch` and `job_submit` are HDD-fsync dominated and
 swing with other lanes' disk activity: across runs on the same code
@@ -213,8 +220,11 @@ target. No CLI code path was responsibly removable to close the gap.
 
 ### Remaining gaps
 
-- `exec_command` and `write_stdin` still have no process engine wired on this
-  head (`TOOL_UNAVAILABLE`), so no exec-start latency claim is possible yet.
+- `exec_command` and `write_stdin` are wired in the Core runtime
+  (`comgu-core-runtime` builds `NativeCoreBackend::with_exec` with
+  `ExecManager`; `comgu-core-backend` routes both tools), but the bench fixture
+  does not wire `ExecManager` yet, so the harness still reports `not_wired`
+  and no exec-start latency claim is possible.
 - Desktop tools `observe`/`computer` still use the `UnavailableDesktopBackend`
   seam in the MCP server even though the `comgu-cua-driver` crate has landed.
 - A clean, quiet reference machine is still needed to confirm the `< 2 ms` read

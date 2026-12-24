@@ -12,6 +12,14 @@ use comgu_cua_adapter::{
 use serde_json::Value;
 use serde_json::json;
 
+static GUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gui_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    GUI_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn driver_command() -> SidecarCommand {
     SidecarCommand::new(env!("CARGO_BIN_EXE_comgu-cua-driver"))
 }
@@ -56,6 +64,22 @@ fn control(adapter: &CuaAdapter, payload: Value) -> Value {
 }
 
 #[cfg(windows)]
+fn control_retrying_focus(adapter: &CuaAdapter, payload: Value) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match adapter.execute(GuiRequest::new(Operation::Control, payload.clone())) {
+            Ok(response) => return response.payload,
+            Err(CuaError::DriverRejected { code, .. })
+                if code == "FOCUS_FAILED" && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => panic!("control: {error:?}"),
+        }
+    }
+}
+
+#[cfg(windows)]
 fn clipboard_read(adapter: &CuaAdapter) -> Value {
     adapter
         .execute(GuiRequest::new(Operation::ClipboardRead, json!({})))
@@ -92,6 +116,7 @@ fn assert_png_payload(payload: &Value) {
 
 #[test]
 fn adapter_handshake_with_real_driver() {
+    let _guard = gui_test_guard();
     let adapter = adapter();
     let result = adapter.execute(GuiRequest::new(
         Operation::Observe,
@@ -146,6 +171,7 @@ fn adapter_handshake_with_real_driver() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_host_non_gui_ops_and_permission_gate() {
+    let _guard = gui_test_guard();
     let adapter = adapter();
     let waited = adapter
         .execute(GuiRequest::new(
@@ -264,6 +290,7 @@ fn macos_host_non_gui_ops_and_permission_gate() {
 fn windows_observe_control_clipboard_and_sessions() {
     use common::win::{TestWindow, cursor_position, window_pid};
 
+    let _guard = gui_test_guard();
     let window = TestWindow::create("ComGu CUA Driver Test Window", 120, 120, 420, 260);
     let hwnd = window.hwnd();
     let pid = window.pid();
@@ -349,7 +376,8 @@ fn windows_observe_control_clipboard_and_sessions() {
     assert_png_payload(state_shot);
 
     // ---- control: focus, move, click, double click, background click, scroll
-    let focused = control(&adapter, json!({"action": "focus_window", "window": hwnd}));
+    let focused =
+        control_retrying_focus(&adapter, json!({"action": "focus_window", "window": hwnd}));
     assert_eq!(focused["focused"], json!(true));
     assert!(common::wait_until(Duration::from_secs(1), || window.foreground()));
 
@@ -417,7 +445,7 @@ fn windows_observe_control_clipboard_and_sessions() {
 
     // ---- control: type_text, press_key, hotkey
     let text = format!("comgu-{}", pid);
-    let typed = control(
+    let typed = control_retrying_focus(
         &adapter,
         json!({"action": "type_text", "text": text, "target": {"window": hwnd}}),
     );
