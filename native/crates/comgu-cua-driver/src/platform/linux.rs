@@ -31,8 +31,9 @@ use std::sync::atomic::AtomicBool;
 use serde_json::Value;
 
 use super::{
-    AppInfo, CursorPosition, DesktopState, Platform, RawCapture, ScreenSize, WindowInfo,
-    WindowState, WindowStateQuery,
+    AppInfo, CaptureRequest, CaptureResponse, ClipboardRequest, ClipboardResponse, CursorPosition,
+    DesktopState, FrameRequest, InputBatch, Platform, RawCapture, ScreenSize, WindowInfo,
+    WindowState, WindowStateQuery, WindowsRequest, WindowsResponse,
 };
 use crate::DriverError;
 use crate::linux_guard::LockScope;
@@ -294,7 +295,7 @@ impl LinuxPlatform {
         operation(client)
     }
 
-    fn clipboard(
+    fn clipboard_handle(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Option<x11::ClipboardHandle>>, DriverError> {
         let mut guard = self
@@ -315,7 +316,7 @@ fn wayland_window_unavailable() -> DriverError {
     )
 }
 
-impl Platform for LinuxPlatform {
+impl LinuxPlatform {
     fn screenshot(
         &self,
         target: &Target,
@@ -535,7 +536,7 @@ impl Platform for LinuxPlatform {
     fn clipboard_read(&self, limit_chars: usize) -> Result<String, DriverError> {
         match self.backend()? {
             Backend::X11 => {
-                let guard = self.clipboard()?;
+                let guard = self.clipboard_handle()?;
                 let handle = guard.as_ref().ok_or_else(|| {
                     rejected("CLIPBOARD_FAILED", "the clipboard service is unavailable")
                 })?;
@@ -552,7 +553,7 @@ impl Platform for LinuxPlatform {
     fn clipboard_write(&self, text: &str) -> Result<(), DriverError> {
         match self.backend()? {
             Backend::X11 => {
-                let guard = self.clipboard()?;
+                let guard = self.clipboard_handle()?;
                 let handle = guard.as_ref().ok_or_else(|| {
                     rejected("CLIPBOARD_FAILED", "the clipboard service is unavailable")
                 })?;
@@ -563,6 +564,80 @@ impl Platform for LinuxPlatform {
                 "the Wayland clipboard is not exposed through xdg-desktop-portal in this build",
             )),
             Backend::None => unreachable!("backend() rejects none"),
+        }
+    }
+}
+
+impl Platform for LinuxPlatform {
+    fn capture(
+        &self,
+        request: &CaptureRequest,
+        cancel: &AtomicBool,
+    ) -> Result<CaptureResponse, DriverError> {
+        match request {
+            CaptureRequest::Screenshot { target } => self
+                .screenshot(target, None, cancel)
+                .map(CaptureResponse::Screenshot),
+            CaptureRequest::DesktopState => self
+                .get_desktop_state(None, cancel)
+                .map(CaptureResponse::DesktopState),
+        }
+    }
+
+    fn windows(
+        &self,
+        request: &WindowsRequest,
+        cancel: &AtomicBool,
+    ) -> Result<WindowsResponse, DriverError> {
+        match request {
+            WindowsRequest::List {
+                pid,
+                on_screen_only,
+            } => self
+                .list_windows(*pid, *on_screen_only)
+                .map(WindowsResponse::List),
+            WindowsRequest::State(query) => self
+                .get_window_state(query, cancel)
+                .map(WindowsResponse::State),
+            WindowsRequest::ScreenSize => self.get_screen_size().map(WindowsResponse::ScreenSize),
+            WindowsRequest::CursorPosition => self
+                .get_cursor_position()
+                .map(WindowsResponse::CursorPosition),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>, DriverError> {
+        self.list_apps()
+    }
+
+    fn input(&self, batch: &InputBatch, cancel: &AtomicBool) -> Result<Value, DriverError> {
+        match batch {
+            InputBatch::MoveCursor(request) => self.move_cursor(request),
+            InputBatch::Click(request) => self.click(request),
+            InputBatch::Drag(request) => self.drag(request, cancel),
+            InputBatch::Scroll(request) => self.scroll(request),
+            InputBatch::TypeText(request) => self.type_text(request, cancel),
+            InputBatch::PressKey(request) => self.press_key(request),
+            InputBatch::Hotkey(request) => self.hotkey(request),
+            InputBatch::InvokeMenu(request) => self.invoke_menu(request),
+        }
+    }
+
+    fn frame(&self, request: &FrameRequest) -> Result<Value, DriverError> {
+        match request {
+            FrameRequest::SetWindowFrame(request) => self.set_window_frame(request),
+            FrameRequest::FocusWindow { window_id } => self.focus_window(*window_id),
+        }
+    }
+
+    fn clipboard(&self, request: &ClipboardRequest) -> Result<ClipboardResponse, DriverError> {
+        match request {
+            ClipboardRequest::Read { limit_chars } => self
+                .clipboard_read(*limit_chars)
+                .map(ClipboardResponse::Text),
+            ClipboardRequest::Write { text } => self
+                .clipboard_write(text)
+                .map(|()| ClipboardResponse::Written),
         }
     }
 }

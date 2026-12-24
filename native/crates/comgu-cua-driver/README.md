@@ -262,10 +262,52 @@ Coordinates and delivery:
 | macOS arm64 | Implemented in `platform/macos.rs`: AX window listing (with the `CGWindowID` bridge) and bounded AX tree walk, ScreenCaptureKit display/window capture, CGEvent input, CGDisplay screen geometry, NSPasteboard clipboard, `NSWorkspace` app listing, AX focus/menu/frame control. TCC gates fail closed (`ACCESSIBILITY_PERMISSION_DENIED`, `SCREEN_RECORDING_PERMISSION_DENIED`) without prompting. Compiles with `--locked` and passes the non-GUI tests on the hosted macOS arm64 runner; live GUI/TCC behavior on a signed Mac is NOT_RUN. |
 
 The shared crate (protocol, strict payload parsing, validation, capture
-scaling/PNG/base64, sessions, snapshot tokens, `Platform` trait) is
-OS-independent; the platform backends live in `platform/windows.rs`,
-`platform/linux.rs` (with `platform/linux/`) and `platform/macos.rs`, wired in
-`platform::current()`.
+scaling/PNG/base64, `Ops` action-level dispatch, sessions, snapshot tokens,
+six-primitive `Platform` trait) is OS-independent; the platform backends live
+in `platform/windows.rs`, `platform/linux.rs` (with `platform/linux/`) and
+`platform/macos.rs`, wired in `platform::current()`.
+
+## Platform primitives and Ops
+
+`Platform` (`src/platform/mod.rs`) is narrowed to six OS primitives; each
+backend implements only these six entry points:
+
+| Primitive | Request | Response | Covers |
+| --- | --- | --- | --- |
+| `capture` | `CaptureRequest::{Screenshot{target}, DesktopState}` | `CaptureResponse::{Screenshot(RawCapture), DesktopState(DesktopState)}` | `screenshot`, `get_desktop_state` |
+| `windows` | `WindowsRequest::{List{pid,on_screen_only}, State(WindowStateQuery), ScreenSize, CursorPosition}` | `WindowsResponse::{List, State, ScreenSize, CursorPosition}` | `list_windows`, `get_window_state`, `get_screen_size`, `get_cursor_position` |
+| `apps` | — | `Vec<AppInfo>` | `list_apps` |
+| `input` | `InputBatch::{MoveCursor, Click, Drag, Scroll, TypeText, PressKey, Hotkey, InvokeMenu}` | `Value` | `move`/`move_cursor`, `click`/`double_click`, `drag`, `scroll`, `type`/`type_text`, `press_key`, `hotkey`/`keypress`, `invoke_menu` |
+| `frame` | `FrameRequest::{SetWindowFrame(SetWindowFrameRequest), FocusWindow{window_id}}` | `Value` | `set_window_frame`, `focus`/`focus_window` |
+| `clipboard` | `ClipboardRequest::{Read{limit_chars}, Write{text}}` | `ClipboardResponse::{Text(String), Written}` | `clipboard_read`, `clipboard_write` |
+
+`Ops` (`src/ops.rs`) is the shared action-level module between the stdio
+`Runtime` and the six primitives. It owns the rules that must be identical on
+every backend: strict payload validation (`payload::parse_action`), session
+lifecycle and the active-session check, coordinate-space mapping and
+element-token resolution, capture finalization (bounds, bilinear scaling,
+PNG/base64 encoding, frame ids) and per-(session, target) capture geometry,
+cancel checkpoints for `wait` and pass-through cancellation for the capture
+and input primitives, and `applied` semantics (validation and dispatch
+refusals are always `applied:false`; only an OS primitive can report
+`applied:true` when a side effect may have happened). `Runtime` delegates
+`execute` to `Ops::execute`; `Ops::execute_action` is the parsed-action entry
+point used by tests.
+
+Backend signature notes:
+
+- The old 18-method `Platform` trait is gone. Each backend keeps its
+  OS-specific action implementations as private helpers behind the six
+  primitives; the public backend surface is the six trait methods plus `new()`.
+- `capture` returns the native capture; `max_width`/`max_image_dimension`
+  scaling and PNG/base64 encoding are applied once in `Ops`, so the primitive
+  no longer carries the unused `max_image_dimension` argument.
+- `get_window_state` stays inside the `windows` primitive because it combines
+  window metadata, the bounded accessibility walk and the optional window
+  capture in one OS call with backend-specific degraded handling.
+- `input` takes an `InputBatch` carrying one action-level input request; the
+  backend expands it into the OS input events (for example a click is a
+  pointer move plus button down/up).
 
 ### Linux backend details
 
@@ -388,7 +430,8 @@ Test coverage:
 
 - Unit tests: base64 vectors, PNG round trip, bilinear scaling, payload
   parsing/validation bounds, strict unknown-field rejection, key names, role
-  mapping, session lifecycle, snapshot token expiry, wait/cancel.
+  mapping, session lifecycle, capture geometry mapping, snapshot token
+  expiry, wait/cancel.
 - Protocol tests (`tests/protocol.rs`): drive the real binary over stdio —
   ready handshake, ping/pong, unknown op/action, invalid payload, malformed
   line recovery, cancel of an in-flight wait, shutdown and stdin EOF.

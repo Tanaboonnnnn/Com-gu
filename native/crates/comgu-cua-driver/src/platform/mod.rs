@@ -1,8 +1,18 @@
 //! Platform boundary for the owned CUA driver.
 //!
-//! Shared protocol, validation, capture scaling/encoding, sessions and
-//! snapshots live in the crate root. Each operating system implements this
-//! trait in its own `cfg(target_os)` module:
+//! `Platform` is narrowed to six OS primitives:
+//!
+//! - `capture`: desktop/window pixel capture and desktop state;
+//! - `windows`: window listing/state, screen size and cursor position;
+//! - `apps`: running application listing;
+//! - `input`: pointer, keyboard, text and menu input;
+//! - `frame`: window frame changes and focus;
+//! - `clipboard`: clipboard read/write.
+//!
+//! Action-level validation, cancel checkpoints, target mapping and `applied`
+//! semantics live in `crate::ops::Ops`, which `Runtime` and every backend
+//! share. Each operating system implements the six primitives in its own
+//! `cfg(target_os)` module:
 //!
 //! - `windows.rs`: Win32 GDI/PrintWindow capture, SendInput, clipboard,
 //!   EnumWindows, MSAA accessibility walk with budgets, Win32 menus.
@@ -135,65 +145,96 @@ pub struct CursorPosition {
     pub y: f64,
 }
 
-pub trait Platform: Send + Sync {
-    fn screenshot(
-        &self,
-        target: &Target,
-        max_image_dimension: Option<u32>,
-        cancel: &AtomicBool,
-    ) -> Result<RawCapture, DriverError>;
+/// One of the six OS primitives: pixel capture and desktop state.
+#[derive(Clone, Debug)]
+pub enum CaptureRequest {
+    Screenshot { target: Target },
+    DesktopState,
+}
 
-    fn list_windows(
-        &self,
+pub enum CaptureResponse {
+    Screenshot(RawCapture),
+    DesktopState(DesktopState),
+}
+
+/// One of the six OS primitives: window and desktop observation.
+#[derive(Clone, Debug)]
+pub enum WindowsRequest {
+    List {
         pid: Option<u32>,
         on_screen_only: bool,
-    ) -> Result<Vec<WindowInfo>, DriverError>;
+    },
+    State(WindowStateQuery),
+    ScreenSize,
+    CursorPosition,
+}
 
-    fn list_apps(&self) -> Result<Vec<AppInfo>, DriverError>;
+pub enum WindowsResponse {
+    List(Vec<WindowInfo>),
+    State(WindowState),
+    ScreenSize(ScreenSize),
+    CursorPosition(CursorPosition),
+}
 
-    fn get_window_state(
+/// One of the six OS primitives: input delivery. The batch carries one
+/// action-level input request; a backend may expand it into several OS input
+/// events (for example a click is a pointer move plus button down/up).
+#[derive(Clone, Debug)]
+pub enum InputBatch {
+    MoveCursor(MoveCursorRequest),
+    Click(ClickRequest),
+    Drag(DragRequest),
+    Scroll(ScrollRequest),
+    TypeText(TypeTextRequest),
+    PressKey(PressKeyRequest),
+    Hotkey(HotkeyRequest),
+    InvokeMenu(InvokeMenuRequest),
+}
+
+/// One of the six OS primitives: window frame changes and focus.
+#[derive(Clone, Debug)]
+pub enum FrameRequest {
+    SetWindowFrame(SetWindowFrameRequest),
+    FocusWindow { window_id: u64 },
+}
+
+/// One of the six OS primitives: clipboard access.
+#[derive(Clone, Debug)]
+pub enum ClipboardRequest {
+    Read { limit_chars: usize },
+    Write { text: String },
+}
+
+pub enum ClipboardResponse {
+    Text(String),
+    Written,
+}
+
+/// The six OS primitives every platform backend implements.
+///
+/// Action-level validation, cancel checkpoints, target mapping and `applied`
+/// semantics live in `crate::ops::Ops`; backends only implement the
+/// operating-system mechanics behind these six entry points.
+pub trait Platform: Send + Sync {
+    fn capture(
         &self,
-        query: &WindowStateQuery,
+        request: &CaptureRequest,
         cancel: &AtomicBool,
-    ) -> Result<WindowState, DriverError>;
+    ) -> Result<CaptureResponse, DriverError>;
 
-    fn get_desktop_state(
+    fn windows(
         &self,
-        max_image_dimension: Option<u32>,
+        request: &WindowsRequest,
         cancel: &AtomicBool,
-    ) -> Result<DesktopState, DriverError>;
+    ) -> Result<WindowsResponse, DriverError>;
 
-    fn get_screen_size(&self) -> Result<ScreenSize, DriverError>;
+    fn apps(&self) -> Result<Vec<AppInfo>, DriverError>;
 
-    fn get_cursor_position(&self) -> Result<CursorPosition, DriverError>;
+    fn input(&self, batch: &InputBatch, cancel: &AtomicBool) -> Result<Value, DriverError>;
 
-    fn move_cursor(&self, request: &MoveCursorRequest) -> Result<Value, DriverError>;
+    fn frame(&self, request: &FrameRequest) -> Result<Value, DriverError>;
 
-    fn set_window_frame(&self, request: &SetWindowFrameRequest) -> Result<Value, DriverError>;
-
-    fn invoke_menu(&self, request: &InvokeMenuRequest) -> Result<Value, DriverError>;
-
-    fn click(&self, request: &ClickRequest) -> Result<Value, DriverError>;
-
-    fn drag(&self, request: &DragRequest, cancel: &AtomicBool) -> Result<Value, DriverError>;
-
-    fn scroll(&self, request: &ScrollRequest) -> Result<Value, DriverError>;
-
-    fn type_text(
-        &self,
-        request: &TypeTextRequest,
-        cancel: &AtomicBool,
-    ) -> Result<Value, DriverError>;
-
-    fn press_key(&self, request: &PressKeyRequest) -> Result<Value, DriverError>;
-
-    fn hotkey(&self, request: &HotkeyRequest) -> Result<Value, DriverError>;
-
-    fn focus_window(&self, window_id: u64) -> Result<Value, DriverError>;
-
-    fn clipboard_read(&self, limit_chars: usize) -> Result<String, DriverError>;
-
-    fn clipboard_write(&self, text: &str) -> Result<(), DriverError>;
+    fn clipboard(&self, request: &ClipboardRequest) -> Result<ClipboardResponse, DriverError>;
 }
 
 #[must_use]

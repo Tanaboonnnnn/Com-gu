@@ -73,8 +73,9 @@ use windows_sys::core::BOOL;
 use windows_sys::core::{GUID, HRESULT};
 
 use super::{
-    AppInfo, CursorPosition, DesktopState, ElementInfo, Platform, RawCapture, ScreenSize,
-    WindowInfo, WindowState, WindowStateQuery,
+    AppInfo, CaptureRequest, CaptureResponse, ClipboardRequest, ClipboardResponse, CursorPosition,
+    DesktopState, ElementInfo, FrameRequest, InputBatch, Platform, RawCapture, ScreenSize,
+    WindowInfo, WindowState, WindowStateQuery, WindowsRequest, WindowsResponse,
 };
 use crate::DriverError;
 use crate::payload::{
@@ -1616,10 +1617,10 @@ fn child_window_walk(hwnd: HWND, query: &str, max_elements: u32) -> (Vec<Element
 }
 
 // ---------------------------------------------------------------------------
-// Platform implementation
+// OS action implementations behind the six Platform primitives
 // ---------------------------------------------------------------------------
 
-impl Platform for WindowsPlatform {
+impl WindowsPlatform {
     fn screenshot(
         &self,
         target: &Target,
@@ -2367,6 +2368,80 @@ impl Platform for WindowsPlatform {
 
     fn clipboard_write(&self, text: &str) -> Result<(), DriverError> {
         clipboard_write_impl(text)
+    }
+}
+
+impl Platform for WindowsPlatform {
+    fn capture(
+        &self,
+        request: &CaptureRequest,
+        cancel: &AtomicBool,
+    ) -> Result<CaptureResponse, DriverError> {
+        match request {
+            CaptureRequest::Screenshot { target } => self
+                .screenshot(target, None, cancel)
+                .map(CaptureResponse::Screenshot),
+            CaptureRequest::DesktopState => self
+                .get_desktop_state(None, cancel)
+                .map(CaptureResponse::DesktopState),
+        }
+    }
+
+    fn windows(
+        &self,
+        request: &WindowsRequest,
+        cancel: &AtomicBool,
+    ) -> Result<WindowsResponse, DriverError> {
+        match request {
+            WindowsRequest::List {
+                pid,
+                on_screen_only,
+            } => self
+                .list_windows(*pid, *on_screen_only)
+                .map(WindowsResponse::List),
+            WindowsRequest::State(query) => self
+                .get_window_state(query, cancel)
+                .map(WindowsResponse::State),
+            WindowsRequest::ScreenSize => self.get_screen_size().map(WindowsResponse::ScreenSize),
+            WindowsRequest::CursorPosition => self
+                .get_cursor_position()
+                .map(WindowsResponse::CursorPosition),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<AppInfo>, DriverError> {
+        self.list_apps()
+    }
+
+    fn input(&self, batch: &InputBatch, cancel: &AtomicBool) -> Result<Value, DriverError> {
+        match batch {
+            InputBatch::MoveCursor(request) => self.move_cursor(request),
+            InputBatch::Click(request) => self.click(request),
+            InputBatch::Drag(request) => self.drag(request, cancel),
+            InputBatch::Scroll(request) => self.scroll(request),
+            InputBatch::TypeText(request) => self.type_text(request, cancel),
+            InputBatch::PressKey(request) => self.press_key(request),
+            InputBatch::Hotkey(request) => self.hotkey(request),
+            InputBatch::InvokeMenu(request) => self.invoke_menu(request),
+        }
+    }
+
+    fn frame(&self, request: &FrameRequest) -> Result<Value, DriverError> {
+        match request {
+            FrameRequest::SetWindowFrame(request) => self.set_window_frame(request),
+            FrameRequest::FocusWindow { window_id } => self.focus_window(*window_id),
+        }
+    }
+
+    fn clipboard(&self, request: &ClipboardRequest) -> Result<ClipboardResponse, DriverError> {
+        match request {
+            ClipboardRequest::Read { limit_chars } => self
+                .clipboard_read(*limit_chars)
+                .map(ClipboardResponse::Text),
+            ClipboardRequest::Write { text } => self
+                .clipboard_write(text)
+                .map(|()| ClipboardResponse::Written),
+        }
     }
 }
 
