@@ -158,6 +158,7 @@ mod unix {
             if !peer_is_owner(&stream) {
                 return false;
             }
+            let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
             let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
             let Ok(mut writer) = stream.try_clone() else {

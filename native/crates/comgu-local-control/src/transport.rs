@@ -725,6 +725,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn unix_accepted_stream_reads_a_frame_written_after_accept() {
+        use std::io::{Read, Write};
+        let scratch = Scratch::new();
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let listener = unix::bind_private(&scratch.0).unwrap();
+        let server = thread::spawn(move || unix::serve(&listener, &challenge, handler));
+        let mut stream = unix::connect(&scratch.0).unwrap();
+        // macOS/BSD accepted sockets inherit the listener's non-blocking mode;
+        // let the server accept and enter its read before the frame arrives.
+        thread::sleep(Duration::from_millis(200));
+        let mut frame = Vec::new();
+        crate::status_client::write_request(TOKEN, Method::Status, &mut frame).unwrap();
+        stream.write_all(&frame).unwrap();
+        stream.flush().unwrap();
+        let mut reply = Vec::new();
+        stream.take(128).read_to_end(&mut reply).unwrap();
+        assert_eq!(
+            crate::status_client::decode_status_reply(&reply),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert_eq!(
+            request(&scratch.0, TOKEN, Method::Shutdown),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert!(server.join().unwrap());
+        unix::remove_own(&scratch.0).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn unix_bind_replaces_only_an_own_stale_socket_and_refuses_other_paths() {
         use std::os::unix::fs::symlink;
         let scratch = Scratch::new();
