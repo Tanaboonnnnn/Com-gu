@@ -18,7 +18,7 @@ use comgu_mcp_server::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,9 @@ pub fn desktop_capabilities() -> EffectiveCapabilities {
 }
 
 /// Fixed sidecar location: `comgu-cua-driver[.exe]` next to the running Core
-/// executable. There is no `PATH` search and no environment override.
+/// executable. There is no `PATH` search and no environment override. The
+/// candidate must be a regular file (symlinks are rejected) and, on Unix,
+/// executable.
 #[must_use]
 pub fn cua_driver_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -60,10 +62,24 @@ pub fn cua_driver_path() -> Option<PathBuf> {
         "comgu-cua-driver"
     };
     let candidate = dir.join(name);
-    std::fs::metadata(&candidate)
-        .ok()
-        .filter(|meta| meta.is_file())
-        .map(|_| candidate)
+    is_regular_driver_file(&candidate).then_some(candidate)
+}
+
+fn is_regular_driver_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Constructs the CUA Desktop backend when the sibling driver binary exists.
@@ -103,6 +119,7 @@ impl CuaDesktopBackend {
                 adapter,
                 grants,
                 frames: Mutex::new(FrameStore::default()),
+                call_lock: Mutex::new(()),
             }),
         })
     }
@@ -145,10 +162,19 @@ struct CuaInner {
     adapter: CuaAdapter,
     grants: Arc<GrantTable>,
     frames: Mutex<FrameStore>,
+    call_lock: Mutex<()>,
 }
 
 impl CuaInner {
     fn call(&self, tool: DesktopTool, arguments: &Value, live: LiveContext) -> ToolOutcome {
+        let _call = match self.call_lock.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return ToolOutcome::error(
+                    "TOOL_UNAVAILABLE: the desktop worker lock was poisoned.",
+                );
+            }
+        };
         self.grants.set(capability_set(live.capabilities));
         match tool {
             DesktopTool::Observe => self.observe(arguments, live.capabilities),
@@ -2059,6 +2085,46 @@ mod tests {
         assert!(capabilities.command);
         assert!(!crate::core_capabilities().screen);
         assert!(!crate::core_capabilities().control);
+    }
+
+    #[test]
+    fn driver_path_rejects_symlinks_directories_and_non_executable_files() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::var_os("COMGU_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "comgu-cua-driver-path-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("comgu-cua-driver");
+        std::fs::write(&file, b"driver").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!is_regular_driver_file(&file));
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(is_regular_driver_file(&file));
+        assert!(!is_regular_driver_file(&dir));
+        assert!(!is_regular_driver_file(&dir.join("missing")));
+        #[cfg(unix)]
+        {
+            let link = dir.join("comgu-cua-driver-link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(!is_regular_driver_file(&link));
+        }
+        #[cfg(windows)]
+        {
+            let link = dir.join("comgu-cua-driver-link.exe");
+            if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+                assert!(!is_regular_driver_file(&link));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

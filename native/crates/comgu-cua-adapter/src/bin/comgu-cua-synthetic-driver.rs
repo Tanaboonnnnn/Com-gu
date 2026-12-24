@@ -5,6 +5,13 @@
 //! frames so the adapter's lifecycle, capability guard and fail-closed paths
 //! can be exercised against a real child process. It is a test fixture, not a
 //! production driver and it is never packaged.
+//!
+//! When a `<executable>.fixture.json` file sits next to the binary, execute
+//! results are read from that JSON object keyed by the request's `action` (or
+//! the operation name when the payload has no action) instead of echoing the
+//! request. The Core bridge integration tests copy the binary into a scratch
+//! directory with a fixture file to drive realistic observe, control and
+//! clipboard responses.
 
 #![forbid(unsafe_code)]
 
@@ -166,8 +173,32 @@ fn append_line(path: &Path, line: &str) {
     }
 }
 
+fn load_fixture() -> Result<Option<HashMap<String, Value>>, String> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(None);
+    };
+    let path = exe.with_extension("fixture.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read fixture {}: {error}", path.display()))?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("invalid fixture {}: {error}", path.display()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("fixture {} must be a JSON object", path.display()))?;
+    Ok(Some(
+        object
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
+}
+
 struct Shared {
     options: Options,
+    fixture: Option<HashMap<String, Value>>,
     out: Mutex<BufWriter<std::io::Stdout>>,
     settled: Mutex<HashSet<u64>>,
     in_flight: Mutex<HashMap<u64, Arc<AtomicBool>>>,
@@ -203,6 +234,19 @@ impl Shared {
         if let Ok(mut out) = self.out.lock() {
             let _ = out.flush();
         }
+    }
+
+    fn result_payload(&self, op: Operation, payload: &Value) -> Value {
+        if let Some(fixture) = &self.fixture {
+            let key = payload
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or(op.name());
+            if let Some(value) = fixture.get(key) {
+                return value.clone();
+            }
+        }
+        json!({"op": op.name(), "echo": payload})
     }
 
     fn handle(self: &Arc<Self>, frame: AdapterFrame) -> Option<ExitCode> {
@@ -308,6 +352,7 @@ impl Shared {
             }
             let shared = Arc::clone(self);
             let delay = self.options.slow_execute_ms;
+            let result = self.result_payload(op, &payload);
             thread::spawn(move || {
                 let mut waited = 0;
                 while waited < delay {
@@ -332,7 +377,7 @@ impl Shared {
                         cancelled: false,
                         code: None,
                         error: None,
-                        payload: Some(json!({"op": op.name(), "echo": payload})),
+                        payload: Some(result),
                     });
                 }
             });
@@ -346,7 +391,7 @@ impl Shared {
                 cancelled: false,
                 code: None,
                 error: None,
-                payload: Some(json!({"op": op.name(), "echo": payload})),
+                payload: Some(self.result_payload(op, &payload)),
             });
         }
     }
@@ -394,8 +439,16 @@ fn main() -> ExitCode {
     if options.fail_startup {
         return ExitCode::from(2);
     }
+    let fixture = match load_fixture() {
+        Ok(fixture) => fixture,
+        Err(message) => {
+            eprintln!("comgu-cua-synthetic-driver: {message}");
+            return ExitCode::from(2);
+        }
+    };
     let shared = Arc::new(Shared {
         options,
+        fixture,
         out: Mutex::new(BufWriter::new(std::io::stdout())),
         settled: Mutex::new(HashSet::new()),
         in_flight: Mutex::new(HashMap::new()),
