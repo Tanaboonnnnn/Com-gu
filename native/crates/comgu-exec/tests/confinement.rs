@@ -100,7 +100,6 @@ fn confinement_is_opt_in_and_enforced_for_exec_command() {
         );
         assert!(!inside_file.exists());
         confined.shutdown();
-        return;
     }
     #[cfg(not(target_os = "macos"))]
     {
