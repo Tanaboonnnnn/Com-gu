@@ -13,6 +13,7 @@ path = "src/main.rs"
 comgu-local-control = { path = "../comgu-local-control" }
 crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 comgu-profile = { path = "../comgu-profile" }
+serde_json = "=1.0.157"
 
 [target.'cfg(unix)'.dependencies]
 comgu-core-runtime = { path = "../comgu-core-runtime" }
@@ -20,7 +21,6 @@ comgu-linux-location = { path = "../comgu-linux-location" }
 
 [dev-dependencies]
 comgu-jobs = { path = "../comgu-jobs" }
-serde_json = "=1.0.157"
 
 [lints.rust]
 unsafe_code = "forbid"

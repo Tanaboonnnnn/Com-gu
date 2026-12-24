@@ -23,9 +23,23 @@ mod unix {
     #[cfg(not(target_os = "linux"))]
     use std::os::unix::fs::MetadataExt;
 
+    enum NativeStateFailure {
+        Refused,
+        Unavailable,
+    }
+
+    impl NativeStateFailure {
+        fn message(self) -> &'static str {
+            match self {
+                Self::Refused => "ComGu existing native state refused.",
+                Self::Unavailable => "ComGu native state could not be created.",
+            }
+        }
+    }
+
     pub(super) fn start(profile: &Path, no_color: bool) -> ExitCode {
         let depth = style::stderr_depth(no_color);
-        let admitted = match crate::profile::admit(profile) {
+        let admitted = match crate::profile::admit_or_create(profile) {
             Ok(admitted) => admitted,
             Err(()) => return refuse(depth, "ComGu profile location refused."),
         };
@@ -42,14 +56,19 @@ mod unix {
                 return refuse(depth, "ComGu profile ownership is unsupported.");
             }
         };
-        if !existing_state_present(&lease, &admitted) {
-            return refuse(depth, "ComGu existing native state refused.");
-        }
         let settings = match Settings::load(&admitted) {
             Ok(settings) => settings,
             Err(_) => return refuse(depth, "ComGu settings refused."),
         };
-        let config = CoreRuntimeConfig::new(admitted.clone()).with_settings(settings);
+        if let Err(failure) = ensure_native_state(&lease, &admitted) {
+            return refuse(depth, failure.message());
+        }
+        let mut config = CoreRuntimeConfig::new(admitted.clone())
+            .with_settings(settings)
+            .with_capabilities(comgu_core_runtime::desktop_capabilities());
+        if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+            config = config.with_desktop_backend(backend);
+        }
         let runtime = match CoreRuntime::start(config, lease) {
             Ok(runtime) => runtime,
             Err(RuntimeError::ControlToken) => {
@@ -76,26 +95,63 @@ mod unix {
         }
     }
 
-    fn existing_state_present(lease: &ProfileLease, profile: &Path) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = profile;
-            matches!(lease.open_existing_native_state(), Ok(Some(_)))
+    /// A fresh admitted profile has no `native-state-v5` directory yet; the
+    /// owner creates the private state directory and default settings through
+    /// `comgu-linux-location` under the held lease. An existing directory is
+    /// still verified strictly and never repaired or replaced.
+    #[cfg(target_os = "linux")]
+    fn ensure_native_state(lease: &ProfileLease, profile: &Path) -> Result<(), NativeStateFailure> {
+        match lease.open_existing_native_state() {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                comgu_linux_location::create_fresh_profile_state(profile)
+                    .map_err(|_| NativeStateFailure::Unavailable)?;
+                match lease.open_existing_native_state() {
+                    Ok(Some(_)) => Ok(()),
+                    _ => Err(NativeStateFailure::Refused),
+                }
+            }
+            Err(_) => Err(NativeStateFailure::Refused),
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = lease;
-            let Ok(meta) = fs::symlink_metadata(profile.join("native-state-v5")) else {
-                return false;
-            };
-            let Some(owner) = comgu_linux_location::effective_uid() else {
-                return false;
-            };
-            meta.is_dir()
-                && !meta.file_type().is_symlink()
-                && meta.uid() == owner
-                && meta.mode() & 0o7777 == 0o700
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn ensure_native_state(
+        _lease: &ProfileLease,
+        profile: &Path,
+    ) -> Result<(), NativeStateFailure> {
+        let path = profile.join(comgu_linux_location::NATIVE_STATE_DIR);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if valid_state_dir(&meta) {
+                    Ok(())
+                } else {
+                    Err(NativeStateFailure::Refused)
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                comgu_linux_location::create_fresh_profile_state(profile)
+                    .map_err(|_| NativeStateFailure::Unavailable)?;
+                let meta = fs::symlink_metadata(&path).map_err(|_| NativeStateFailure::Refused)?;
+                if valid_state_dir(&meta) {
+                    Ok(())
+                } else {
+                    Err(NativeStateFailure::Refused)
+                }
+            }
+            Err(_) => Err(NativeStateFailure::Refused),
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn valid_state_dir(meta: &fs::Metadata) -> bool {
+        let Some(owner) = comgu_linux_location::effective_uid() else {
+            return false;
+        };
+        meta.is_dir()
+            && !meta.file_type().is_symlink()
+            && meta.uid() == owner
+            && meta.mode() & 0o7777 == 0o700
     }
 }
 

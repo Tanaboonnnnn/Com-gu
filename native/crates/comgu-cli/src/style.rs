@@ -11,6 +11,8 @@
 //! teal accent `#1FC8A9`, near-white text `#F4F5F5`, dim grey `#8B949E` and
 //! error red `#F2555A`. No background fills are emitted.
 
+use comgu_local_control::activity::{ActivityJobDetail, ActivityListData};
+use comgu_local_control::state::{ConnectionsStateData, SettingsSummaryData, ToolsStateData};
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal};
@@ -18,7 +20,7 @@ use std::io::{self, IsTerminal};
 const RESET: &str = "\x1b[0m";
 
 const LABEL_WIDTH: usize = 7;
-const COMMAND_WIDTH: usize = 7;
+const COMMAND_WIDTH: usize = 10;
 const FLAG_WIDTH: usize = 16;
 const BADGE_WIDTH: usize = 24;
 
@@ -67,6 +69,8 @@ enum Tone {
     White,
     /// Grey `#8B949E`: secondary text, hints and unopened state.
     Dim,
+    /// Amber `#F5A524`: disabled or not-configured states.
+    Warn,
     /// Red `#F2555A`: error glyphs.
     Error,
 }
@@ -145,6 +149,9 @@ fn sgr(depth: ColorDepth, tone: Tone) -> Option<&'static str> {
         (ColorDepth::TrueColor, Tone::Dim) => Some("38;2;139;148;158"),
         (ColorDepth::Ansi256, Tone::Dim) => Some("38;5;245"),
         (ColorDepth::Ansi16, Tone::Dim) => Some("2"),
+        (ColorDepth::TrueColor, Tone::Warn) => Some("38;2;245;165;36"),
+        (ColorDepth::Ansi256, Tone::Warn) => Some("38;5;214"),
+        (ColorDepth::Ansi16, Tone::Warn) => Some("33"),
         (ColorDepth::TrueColor, Tone::Error) => Some("38;2;242;85;90"),
         (ColorDepth::Ansi256, Tone::Error) => Some("38;5;203"),
         (ColorDepth::Ansi16, Tone::Error) => Some("91"),
@@ -224,6 +231,439 @@ pub fn stop_requested(depth: ColorDepth) -> String {
     }
 }
 
+pub fn activity_usage(depth: ColorDepth) -> String {
+    let line = "Usage: comgu activity [list|show <id>] [--profile <path>] [--json]";
+    match depth {
+        ColorDepth::Plain => format!("{line}\n"),
+        _ => format!(
+            "{} {}\n",
+            paint(depth, Tone::Error, "✗"),
+            paint(depth, Tone::White, line)
+        ),
+    }
+}
+
+fn header(depth: ColorDepth, title: &str) -> String {
+    format!(
+        "{} {} {}\n",
+        paint(depth, Tone::Brand, "ComGu-CLI"),
+        paint(depth, Tone::Dim, "·"),
+        paint(depth, Tone::Title, title)
+    )
+}
+
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+fn clean_output(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch == '\n' || ch == '\t' || !ch.is_control() {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn grant_lists(grants: &comgu_local_control::state::CapabilityGrants) -> (String, String) {
+    let mut on = Vec::new();
+    let mut off = Vec::new();
+    for (name, granted) in [
+        ("browse", grants.browse),
+        ("search", grants.search),
+        ("read", grants.read),
+        ("metadata", grants.metadata),
+        ("create", grants.create),
+        ("edit", grants.edit),
+        ("move_file", grants.move_file),
+        ("delete_file", grants.delete_file),
+        ("command", grants.command),
+        ("screen", grants.screen),
+        ("control", grants.control),
+        ("clipboard_read", grants.clipboard_read),
+        ("clipboard_write", grants.clipboard_write),
+    ] {
+        if granted {
+            on.push(name);
+        } else {
+            off.push(name);
+        }
+    }
+    let on_text = if on.is_empty() {
+        "none".to_owned()
+    } else {
+        on.join(", ")
+    };
+    (on_text, off.join(", "))
+}
+
+pub fn tools(depth: ColorDepth, data: &ToolsStateData) -> String {
+    if depth == ColorDepth::Plain {
+        let mut out = String::new();
+        for surface in &data.surfaces {
+            out.push_str(&format!(
+                "Surface: {} ({})\n",
+                clean(&surface.surface),
+                clean(&surface.server_name)
+            ));
+            if surface.tools.is_empty() {
+                out.push_str("  no tools exposed yet\n");
+            } else {
+                for tool in &surface.tools {
+                    let state = if tool.live { "live" } else { "disabled" };
+                    out.push_str(&format!("  {}: {state}\n", clean(&tool.name)));
+                }
+            }
+            let (granted, not_granted) = grant_lists(&surface.capabilities);
+            out.push_str(&format!("  grants: {granted}\n"));
+            if !not_granted.is_empty() {
+                out.push_str(&format!("  not granted: {not_granted}\n"));
+            }
+        }
+        return out;
+    }
+    let mut out = header(depth, "Tools");
+    for surface in &data.surfaces {
+        out.push_str(&format!(
+            "  {} {} {}\n",
+            paint(depth, Tone::White, &clean(&surface.surface)),
+            paint(depth, Tone::Dim, "·"),
+            paint(depth, Tone::Dim, &clean(&surface.server_name))
+        ));
+        if surface.tools.is_empty() {
+            out.push_str(&format!(
+                "    {}\n",
+                paint(depth, Tone::Dim, "no tools exposed yet")
+            ));
+        } else {
+            for tool in &surface.tools {
+                let (state, tone) = if tool.live {
+                    ("live", Tone::Ok)
+                } else {
+                    ("disabled", Tone::Warn)
+                };
+                out.push_str(&format!(
+                    "    {} {} {}\n",
+                    paint(depth, Tone::White, &clean(&tool.name)),
+                    paint(depth, Tone::Dim, "·"),
+                    paint(depth, tone, state)
+                ));
+            }
+        }
+        let (granted, not_granted) = grant_lists(&surface.capabilities);
+        out.push_str(&format!(
+            "    {} {}\n",
+            paint(depth, Tone::Dim, "Grants:"),
+            paint(depth, Tone::White, &granted)
+        ));
+        if !not_granted.is_empty() {
+            out.push_str(&format!(
+                "    {} {}\n",
+                paint(depth, Tone::Dim, "Not granted:"),
+                paint(depth, Tone::Dim, &not_granted)
+            ));
+        }
+    }
+    out
+}
+
+pub fn channels(depth: ColorDepth, data: &ConnectionsStateData) -> String {
+    if depth == ColorDepth::Plain {
+        let mut out = String::new();
+        for channel in &data.channels {
+            let detail = clean(&channel.detail);
+            if detail.is_empty() {
+                out.push_str(&format!("{}: {}\n", clean(&channel.channel), channel.state));
+            } else {
+                out.push_str(&format!(
+                    "{}: {} - {detail}\n",
+                    clean(&channel.channel),
+                    channel.state
+                ));
+            }
+        }
+        return out;
+    }
+    let mut out = header(depth, "Channels");
+    for channel in &data.channels {
+        let tone = match channel.state.as_str() {
+            "listening" | "running" => Tone::Ok,
+            "refused" => Tone::Error,
+            "stopped" => Tone::Dim,
+            _ => Tone::Warn,
+        };
+        out.push_str(&format!(
+            "  {} {} {}\n",
+            paint(depth, Tone::White, &clean(&channel.channel)),
+            paint(depth, Tone::Dim, "·"),
+            paint(depth, tone, &channel.state)
+        ));
+        let detail = clean(&channel.detail);
+        if !detail.is_empty() {
+            out.push_str(&format!("    {}\n", paint(depth, Tone::Dim, &detail)));
+        }
+    }
+    out
+}
+
+fn job_state_tone(state: &str) -> Tone {
+    match state {
+        "succeeded" | "running" => Tone::Ok,
+        "failed" => Tone::Error,
+        "interrupted" | "timed_out" | "cancelled" => Tone::Warn,
+        _ => Tone::Dim,
+    }
+}
+
+pub fn activity_list(depth: ColorDepth, data: &ActivityListData) -> String {
+    if depth == ColorDepth::Plain {
+        if data.running.is_empty() && data.history.is_empty() {
+            return "No jobs.\n".to_owned();
+        }
+        let mut out = String::new();
+        for (title, jobs) in [("Running", &data.running), ("History", &data.history)] {
+            if jobs.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("{title}:\n"));
+            for job in jobs {
+                let preview = clean(&job.preview);
+                if preview.is_empty() {
+                    out.push_str(&format!("  {}: {}\n", clean(&job.id), job.state));
+                } else {
+                    out.push_str(&format!(
+                        "  {}: {} - {preview}\n",
+                        clean(&job.id),
+                        job.state
+                    ));
+                }
+            }
+        }
+        if data.truncated {
+            out.push_str("... more jobs not shown\n");
+        }
+        return out;
+    }
+    let mut out = header(depth, "Activity");
+    if data.running.is_empty() && data.history.is_empty() {
+        out.push_str(&format!("  {}\n", paint(depth, Tone::Dim, "No jobs.")));
+    }
+    for (title, jobs) in [("Running", &data.running), ("History", &data.history)] {
+        if jobs.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "  {}\n",
+            paint(depth, Tone::Title, &format!("{title} ({})", jobs.len()))
+        ));
+        for job in jobs {
+            out.push_str(&format!(
+                "    {} {} {} {} {}\n",
+                paint(depth, Tone::White, &clean(&job.id)),
+                paint(depth, Tone::Dim, "·"),
+                paint(depth, job_state_tone(&job.state), &job.state),
+                paint(depth, Tone::Dim, "·"),
+                paint(depth, Tone::White, &clean(&job.preview))
+            ));
+        }
+    }
+    if data.truncated {
+        out.push_str(&format!(
+            "  {}\n",
+            paint(depth, Tone::Dim, "... more jobs not shown")
+        ));
+    }
+    out
+}
+
+pub fn activity_detail(depth: ColorDepth, detail: &ActivityJobDetail) -> String {
+    let command = clean(&detail.command);
+    let command = if detail.command_truncated {
+        format!("{command} (truncated)")
+    } else {
+        command
+    };
+    let output = clean_output(&detail.output);
+    if depth == ColorDepth::Plain {
+        let mut out = String::new();
+        out.push_str(&format!("Job: {}\n", clean(&detail.id)));
+        out.push_str(&format!("Kind: {}\n", clean(&detail.kind)));
+        out.push_str(&format!("State: {}\n", detail.state));
+        if let Some(code) = &detail.outcome_code {
+            out.push_str(&format!("Outcome: {}\n", clean(code)));
+        }
+        out.push_str(&format!("Command: {command}\n"));
+        out.push_str("Output:\n");
+        out.push_str(&output);
+        if !output.is_empty() && !output.ends_with('\n') {
+            out.push('\n');
+        }
+        return out;
+    }
+    let mut out = header(depth, &format!("Job {}", clean(&detail.id)));
+    let row = |label: &str, value: &str, tone: Tone| {
+        format!(
+            "  {} {} {}\n",
+            paint(depth, Tone::Dim, &pad(label, 8)),
+            paint(depth, Tone::Dim, "·"),
+            paint(depth, tone, value)
+        )
+    };
+    out.push_str(&row("Kind", &clean(&detail.kind), Tone::White));
+    out.push_str(&row("State", &detail.state, job_state_tone(&detail.state)));
+    if let Some(code) = &detail.outcome_code {
+        out.push_str(&row("Outcome", &clean(code), Tone::White));
+    }
+    out.push_str(&row("Command", &command, Tone::White));
+    out.push_str(&format!(
+        "  {} {}\n",
+        paint(depth, Tone::Dim, &pad("Output", 8)),
+        paint(depth, Tone::Dim, "·")
+    ));
+    out.push_str(&output);
+    if !output.is_empty() && !output.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+pub fn profile(depth: ColorDepth, data: &SettingsSummaryData) -> String {
+    if depth == ColorDepth::Plain {
+        let mut out = String::new();
+        out.push_str(&format!("Profile: {}\n", clean(&data.profile)));
+        out.push_str(&format!("Admission: {}\n", clean(&data.admission)));
+        out.push_str(&format!("Lease: {}\n", clean(&data.lease)));
+        out.push_str(&format!("Read-only: {}\n", on_off(data.read_only)));
+        out.push_str(&format!(
+            "Desktop backend: {}\n",
+            on_off(data.desktop_backend)
+        ));
+        out.push_str(&format!(
+            "Max concurrent jobs: {}\n",
+            data.max_concurrent_jobs
+        ));
+        out.push_str(&format!("Exec max sessions: {}\n", data.exec_max_sessions));
+        out.push_str(&format!("Exec output limit: {}\n", data.exec_output_limit));
+        out.push_str(&format!("Log limit bytes: {}\n", data.log_limit_bytes));
+        if data.approved_roots.is_empty() {
+            out.push_str("Approved roots: none\n");
+        } else {
+            out.push_str("Approved roots:\n");
+            for root in &data.approved_roots {
+                out.push_str(&format!(
+                    "  {}: {}\n",
+                    clean(&root.alias),
+                    clean(&root.path)
+                ));
+            }
+        }
+        out.push_str("Connections:\n");
+        for (name, enabled) in [
+            ("gemini_gateway", data.connections.gemini_gateway),
+            ("tailscale", data.connections.tailscale),
+            ("zrok2", data.connections.zrok2),
+            ("openai_tunnel", data.connections.openai_tunnel),
+        ] {
+            out.push_str(&format!("  {name}: {}\n", on_off(enabled)));
+        }
+        return out;
+    }
+    let mut out = header(depth, "Profile and settings");
+    let row = |label: &str, value: &str, tone: Tone| {
+        format!(
+            "  {} {} {}\n",
+            paint(depth, Tone::Dim, &pad(label, 20)),
+            paint(depth, Tone::Dim, "·"),
+            paint(depth, tone, value)
+        )
+    };
+    out.push_str(&row("Profile", &clean(&data.profile), Tone::White));
+    out.push_str(&row("Admission", &clean(&data.admission), Tone::Ok));
+    out.push_str(&row("Lease", &clean(&data.lease), Tone::Ok));
+    out.push_str(&row(
+        "Read-only",
+        on_off(data.read_only),
+        if data.read_only { Tone::Warn } else { Tone::Ok },
+    ));
+    out.push_str(&row(
+        "Desktop backend",
+        on_off(data.desktop_backend),
+        if data.desktop_backend {
+            Tone::Ok
+        } else {
+            Tone::Dim
+        },
+    ));
+    out.push_str(&row(
+        "Max concurrent jobs",
+        &data.max_concurrent_jobs.to_string(),
+        Tone::White,
+    ));
+    out.push_str(&row(
+        "Exec max sessions",
+        &data.exec_max_sessions.to_string(),
+        Tone::White,
+    ));
+    out.push_str(&row(
+        "Exec output limit",
+        &data.exec_output_limit.to_string(),
+        Tone::White,
+    ));
+    out.push_str(&row(
+        "Log limit bytes",
+        &data.log_limit_bytes.to_string(),
+        Tone::White,
+    ));
+    if data.approved_roots.is_empty() {
+        out.push_str(&row("Approved roots", "none", Tone::Dim));
+    } else {
+        out.push_str(&format!(
+            "  {}\n",
+            paint(
+                depth,
+                Tone::Title,
+                &format!("Approved roots ({})", data.approved_roots.len())
+            )
+        ));
+        for root in &data.approved_roots {
+            out.push_str(&format!(
+                "    {} {} {}\n",
+                paint(depth, Tone::White, &clean(&root.alias)),
+                paint(depth, Tone::Dim, "·"),
+                paint(depth, Tone::Dim, &clean(&root.path))
+            ));
+        }
+    }
+    out.push_str(&format!("  {}\n", paint(depth, Tone::Title, "Connections")));
+    for (name, enabled) in [
+        ("gemini_gateway", data.connections.gemini_gateway),
+        ("tailscale", data.connections.tailscale),
+        ("zrok2", data.connections.zrok2),
+        ("openai_tunnel", data.connections.openai_tunnel),
+    ] {
+        out.push_str(&format!(
+            "    {} {} {}\n",
+            paint(depth, Tone::White, name),
+            paint(depth, Tone::Dim, "·"),
+            paint(
+                depth,
+                if enabled { Tone::Ok } else { Tone::Dim },
+                on_off(enabled)
+            )
+        ));
+    }
+    out
+}
+
 pub fn error(depth: ColorDepth, message: &str) -> String {
     match depth {
         ColorDepth::Plain => format!("{message}\n"),
@@ -271,7 +711,7 @@ fn banner(depth: ColorDepth) -> String {
 pub fn usage(depth: ColorDepth) -> String {
     match depth {
         ColorDepth::Plain => {
-            "Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n".to_owned()
+            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n".to_owned()
         }
         _ => {
             let mut out = banner(depth);
@@ -296,6 +736,12 @@ pub fn usage(depth: ColorDepth) -> String {
                 ("status", "Show Core status for a profile"),
                 ("start", "Start Core for a profile"),
                 ("stop", "Ask Core to stop"),
+                ("channels", "Show channel connection state"),
+                ("tools", "Show the MCP tool surface"),
+                ("activity", "List jobs or show one job (show <id>)"),
+                ("profile", "Show profile and settings summary"),
+                ("settings", "Show profile and settings summary"),
+                ("tui", "Open the interactive dashboard"),
             ] {
                 out.push_str(&format!(
                     "  {}  {}\n",
@@ -307,9 +753,9 @@ pub fn usage(depth: ColorDepth) -> String {
             for (flag, about) in [
                 (
                     "--profile <path>",
-                    "Explicit v5 profile path (required for status, start, stop)",
+                    "Explicit v5 profile path (required for runtime commands)",
                 ),
-                ("--json", "Machine-readable status output"),
+                ("--json", "Machine-readable output"),
                 ("--no-color", "Disable colour and symbols"),
             ] {
                 out.push_str(&format!(
@@ -383,14 +829,20 @@ mod tests {
             "  comgu <command> [--profile <path>] [--json] [--no-color]\n",
             "\n",
             "Commands\n",
-            "  version  Print the CLI version\n",
-            "  status   Show Core status for a profile\n",
-            "  start    Start Core for a profile\n",
-            "  stop     Ask Core to stop\n",
+            "  version     Print the CLI version\n",
+            "  status      Show Core status for a profile\n",
+            "  start       Start Core for a profile\n",
+            "  stop        Ask Core to stop\n",
+            "  channels    Show channel connection state\n",
+            "  tools       Show the MCP tool surface\n",
+            "  activity    List jobs or show one job (show <id>)\n",
+            "  profile     Show profile and settings summary\n",
+            "  settings    Show profile and settings summary\n",
+            "  tui         Open the interactive dashboard\n",
             "\n",
             "Flags\n",
-            "  --profile <path>  Explicit v5 profile path (required for status, start, stop)\n",
-            "  --json            Machine-readable status output\n",
+            "  --profile <path>  Explicit v5 profile path (required for runtime commands)\n",
+            "  --json            Machine-readable output\n",
             "  --no-color        Disable colour and symbols\n",
         ));
         out
@@ -519,7 +971,7 @@ mod tests {
         );
         assert_eq!(
             usage(ColorDepth::Plain),
-            "Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n"
+            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n"
         );
         let plain = [
             version(ColorDepth::Plain),
@@ -594,7 +1046,7 @@ mod tests {
         ));
         assert!(usage.contains("\x1b[1;38;2;31;200;169m▄▀▀▀▄"));
         assert!(usage.contains("\x1b[1;38;2;31;200;169mComGu-CLI\x1b[0m"));
-        assert!(usage.contains("\x1b[38;2;31;200;169mversion\x1b[0m"));
+        assert!(usage.contains("\x1b[38;2;31;200;169mversion   \x1b[0m"));
         assert!(usage.contains("\x1b[38;2;31;200;169mcomgu\x1b[0m"));
         assert!(
             !usage.contains("\x1b[48;") && !usage.contains(";48;"),
@@ -676,7 +1128,7 @@ mod tests {
         for depth in RICH {
             let visible = strip_sgr(&usage(depth));
             let lines: Vec<&str> = visible.lines().collect();
-            assert!(lines.len() <= 24, "{} lines", lines.len());
+            assert!(lines.len() <= 32, "{} lines", lines.len());
             let header = lines
                 .iter()
                 .position(|line| *line == "ComGu-CLI · Usage")
@@ -719,17 +1171,286 @@ mod tests {
             let visible = strip_sgr(&usage(depth));
             for needle in [
                 "Commands",
-                "  version  Print the CLI version",
-                "  status   Show Core status for a profile",
-                "  start    Start Core for a profile",
-                "  stop     Ask Core to stop",
+                "  version     Print the CLI version",
+                "  status      Show Core status for a profile",
+                "  start       Start Core for a profile",
+                "  stop        Ask Core to stop",
+                "  channels    Show channel connection state",
+                "  tools       Show the MCP tool surface",
+                "  activity    List jobs or show one job (show <id>)",
+                "  profile     Show profile and settings summary",
+                "  settings    Show profile and settings summary",
+                "  tui         Open the interactive dashboard",
                 "Flags",
-                "  --profile <path>  Explicit v5 profile path (required for status, start, stop)",
-                "  --json            Machine-readable status output",
+                "  --profile <path>  Explicit v5 profile path (required for runtime commands)",
+                "  --json            Machine-readable output",
                 "  --no-color        Disable colour and symbols",
             ] {
                 assert!(visible.contains(needle), "{depth:?} missing {needle:?}");
             }
+        }
+    }
+
+    fn sample_tools() -> ToolsStateData {
+        use comgu_local_control::state::{CapabilityGrants, SurfaceState, ToolState};
+        let grants = CapabilityGrants {
+            browse: true,
+            search: true,
+            read: true,
+            metadata: true,
+            create: true,
+            edit: true,
+            move_file: true,
+            delete_file: true,
+            command: true,
+            screen: false,
+            control: false,
+            clipboard_read: false,
+            clipboard_write: false,
+        };
+        ToolsStateData {
+            surfaces: vec![
+                SurfaceState {
+                    surface: "core".to_owned(),
+                    server_name: "chat-on-steroids-core".to_owned(),
+                    tools: vec![
+                        ToolState {
+                            name: "read".to_owned(),
+                            live: true,
+                        },
+                        ToolState {
+                            name: "find".to_owned(),
+                            live: false,
+                        },
+                    ],
+                    capabilities: grants,
+                },
+                SurfaceState {
+                    surface: "desktop".to_owned(),
+                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    tools: Vec::new(),
+                    capabilities: grants,
+                },
+            ],
+        }
+    }
+
+    fn sample_channels() -> ConnectionsStateData {
+        use comgu_local_control::state::ChannelState;
+        ConnectionsStateData {
+            channels: vec![
+                ChannelState {
+                    channel: "chatgpt_core".to_owned(),
+                    state: "listening".to_owned(),
+                    detail: "Loopback MCP listener is serving this surface.".to_owned(),
+                },
+                ChannelState {
+                    channel: "zrok2".to_owned(),
+                    state: "refused".to_owned(),
+                    detail: "zrok proof refused".to_owned(),
+                },
+                ChannelState {
+                    channel: "dotmai".to_owned(),
+                    state: "not_configured".to_owned(),
+                    detail: String::new(),
+                },
+            ],
+        }
+    }
+
+    fn sample_activity() -> ActivityListData {
+        use comgu_local_control::activity::ActivityJobSummary;
+        let job = |id: &str, state: &str, preview: &str| ActivityJobSummary {
+            id: id.to_owned(),
+            kind: "exec".to_owned(),
+            state: state.to_owned(),
+            created_at: 1_000,
+            started_at: Some(1_100),
+            finished_at: None,
+            outcome_code: None,
+            preview: preview.to_owned(),
+        };
+        ActivityListData {
+            running: vec![job("job-2", "running", "sleep 1")],
+            history: vec![job("job-1", "succeeded", "echo hello")],
+            limit: 100,
+            truncated: false,
+        }
+    }
+
+    fn sample_detail() -> ActivityJobDetail {
+        ActivityJobDetail {
+            id: "job-1".to_owned(),
+            kind: "exec".to_owned(),
+            state: "succeeded".to_owned(),
+            command: "echo hello".to_owned(),
+            command_truncated: false,
+            outcome_code: Some("succeeded".to_owned()),
+            output: "hello\n".to_owned(),
+            created_at: 1_000,
+            started_at: Some(1_100),
+            finished_at: Some(1_200),
+        }
+    }
+
+    fn sample_profile() -> SettingsSummaryData {
+        use comgu_local_control::state::{ApprovedRootSummary, ConnectionFlags};
+        SettingsSummaryData {
+            profile: "/synthetic/comgu5".to_owned(),
+            admission: "admitted".to_owned(),
+            lease: "held".to_owned(),
+            approved_roots: vec![ApprovedRootSummary {
+                alias: "project".to_owned(),
+                path: "/synthetic/project".to_owned(),
+            }],
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 64,
+            exec_output_limit: 1024 * 1024,
+            log_limit_bytes: 64 * 1024,
+            read_only: false,
+            connections: ConnectionFlags {
+                gemini_gateway: true,
+                tailscale: false,
+                zrok2: false,
+                openai_tunnel: false,
+            },
+        }
+    }
+
+    #[test]
+    fn new_plain_renderers_are_ascii_and_byte_stable() {
+        assert_eq!(
+            activity_usage(ColorDepth::Plain),
+            "Usage: comgu activity [list|show <id>] [--profile <path>] [--json]\n"
+        );
+        assert_eq!(
+            tools(ColorDepth::Plain, &sample_tools()),
+            concat!(
+                "Surface: core (chat-on-steroids-core)\n",
+                "  read: live\n",
+                "  find: disabled\n",
+                "  grants: browse, search, read, metadata, create, edit, move_file, delete_file, command\n",
+                "  not granted: screen, control, clipboard_read, clipboard_write\n",
+                "Surface: desktop (chat-on-steroids-desktop)\n",
+                "  no tools exposed yet\n",
+                "  grants: browse, search, read, metadata, create, edit, move_file, delete_file, command\n",
+                "  not granted: screen, control, clipboard_read, clipboard_write\n",
+            )
+        );
+        assert_eq!(
+            channels(ColorDepth::Plain, &sample_channels()),
+            concat!(
+                "chatgpt_core: listening - Loopback MCP listener is serving this surface.\n",
+                "zrok2: refused - zrok proof refused\n",
+                "dotmai: not_configured\n",
+            )
+        );
+        assert_eq!(
+            activity_list(ColorDepth::Plain, &sample_activity()),
+            concat!(
+                "Running:\n",
+                "  job-2: running - sleep 1\n",
+                "History:\n",
+                "  job-1: succeeded - echo hello\n",
+            )
+        );
+        assert_eq!(
+            activity_list(
+                ColorDepth::Plain,
+                &ActivityListData {
+                    running: Vec::new(),
+                    history: Vec::new(),
+                    limit: 100,
+                    truncated: false,
+                }
+            ),
+            "No jobs.\n"
+        );
+        assert_eq!(
+            activity_detail(ColorDepth::Plain, &sample_detail()),
+            concat!(
+                "Job: job-1\n",
+                "Kind: exec\n",
+                "State: succeeded\n",
+                "Outcome: succeeded\n",
+                "Command: echo hello\n",
+                "Output:\n",
+                "hello\n",
+            )
+        );
+        assert_eq!(
+            profile(ColorDepth::Plain, &sample_profile()),
+            concat!(
+                "Profile: /synthetic/comgu5\n",
+                "Admission: admitted\n",
+                "Lease: held\n",
+                "Read-only: off\n",
+                "Desktop backend: off\n",
+                "Max concurrent jobs: 2\n",
+                "Exec max sessions: 64\n",
+                "Exec output limit: 1048576\n",
+                "Log limit bytes: 65536\n",
+                "Approved roots:\n",
+                "  project: /synthetic/project\n",
+                "Connections:\n",
+                "  gemini_gateway: on\n",
+                "  tailscale: off\n",
+                "  zrok2: off\n",
+                "  openai_tunnel: off\n",
+            )
+        );
+        for rendered in [
+            tools(ColorDepth::Plain, &sample_tools()),
+            channels(ColorDepth::Plain, &sample_channels()),
+            activity_list(ColorDepth::Plain, &sample_activity()),
+            activity_detail(ColorDepth::Plain, &sample_detail()),
+            profile(ColorDepth::Plain, &sample_profile()),
+        ] {
+            assert!(rendered.is_ascii(), "{rendered:?}");
+            assert!(!rendered.contains('\x1b'), "{rendered:?}");
+        }
+    }
+
+    #[test]
+    fn new_rich_renderers_keep_visible_text_and_palette() {
+        for depth in RICH {
+            for rendered in [
+                activity_usage(depth),
+                tools(depth, &sample_tools()),
+                channels(depth, &sample_channels()),
+                activity_list(depth, &sample_activity()),
+                activity_detail(depth, &sample_detail()),
+                profile(depth, &sample_profile()),
+            ] {
+                assert!(!rendered.contains("38;2;") || depth == ColorDepth::TrueColor);
+                assert!(
+                    !rendered.contains("\x1b[48;") && !rendered.contains(";48;"),
+                    "no background fills: {rendered:?}"
+                );
+            }
+            let visible_tools = strip_sgr(&tools(depth, &sample_tools()));
+            assert!(visible_tools.starts_with("ComGu-CLI · Tools\n"));
+            assert!(visible_tools.contains("  core · chat-on-steroids-core\n"));
+            assert!(visible_tools.contains("    read · live\n"));
+            assert!(visible_tools.contains("    find · disabled\n"));
+            assert!(visible_tools.contains("    Grants: browse, search, read"));
+            let visible_channels = strip_sgr(&channels(depth, &sample_channels()));
+            assert!(visible_channels.starts_with("ComGu-CLI · Channels\n"));
+            assert!(visible_channels.contains("  zrok2 · refused\n"));
+            let visible_list = strip_sgr(&activity_list(depth, &sample_activity()));
+            assert!(visible_list.starts_with("ComGu-CLI · Activity\n"));
+            assert!(visible_list.contains("  Running (1)\n"));
+            assert!(visible_list.contains("    job-1 · succeeded · echo hello\n"));
+            let visible_detail = strip_sgr(&activity_detail(depth, &sample_detail()));
+            assert!(visible_detail.starts_with("ComGu-CLI · Job job-1\n"));
+            assert!(visible_detail.contains("  Command  · echo hello\n"));
+            assert!(visible_detail.ends_with("hello\n"));
+            let visible_profile = strip_sgr(&profile(depth, &sample_profile()));
+            assert!(visible_profile.starts_with("ComGu-CLI · Profile and settings\n"));
+            assert!(visible_profile.contains("  Profile "));
+            assert!(visible_profile.contains("· /synthetic/comgu5\n"));
+            assert!(visible_profile.contains("    gemini_gateway · on\n"));
         }
     }
 }

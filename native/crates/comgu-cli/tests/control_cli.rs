@@ -1,6 +1,7 @@
 #[cfg(any(unix, windows))]
 #[allow(dead_code)]
 mod state_fixtures {
+    use comgu_local_control::activity::{ActivityJobDetail, ActivityJobSummary, ActivityListData};
     use comgu_local_control::state::{
         ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionFlags,
         ConnectionsStateData, SettingsSummaryData, SurfaceState, ToolState, ToolsStateData,
@@ -88,6 +89,48 @@ mod state_fixtures {
             log_limit_bytes: 64 * 1024,
             read_only: false,
             connections: ConnectionFlags::default(),
+        }
+    }
+
+    pub fn activity_list() -> ActivityListData {
+        ActivityListData {
+            running: vec![ActivityJobSummary {
+                id: "job-2".to_owned(),
+                kind: "exec".to_owned(),
+                state: "running".to_owned(),
+                created_at: 2_000,
+                started_at: Some(2_100),
+                finished_at: None,
+                outcome_code: None,
+                preview: "sleep 1".to_owned(),
+            }],
+            history: vec![ActivityJobSummary {
+                id: "job-1".to_owned(),
+                kind: "exec".to_owned(),
+                state: "succeeded".to_owned(),
+                created_at: 1_000,
+                started_at: Some(1_100),
+                finished_at: Some(1_200),
+                outcome_code: Some("succeeded".to_owned()),
+                preview: "echo hello".to_owned(),
+            }],
+            limit: 100,
+            truncated: false,
+        }
+    }
+
+    pub fn activity_detail() -> ActivityJobDetail {
+        ActivityJobDetail {
+            id: "job-1".to_owned(),
+            kind: "exec".to_owned(),
+            state: "succeeded".to_owned(),
+            command: "echo hello".to_owned(),
+            command_truncated: false,
+            outcome_code: Some("succeeded".to_owned()),
+            output: "hello\n".to_owned(),
+            created_at: 1_000,
+            started_at: Some(1_100),
+            finished_at: Some(1_200),
         }
     }
 }
@@ -304,16 +347,163 @@ mod unix {
     }
 
     #[test]
-    fn start_requires_existing_state_and_creates_nothing_on_refusal() {
+    fn start_bootstraps_a_fresh_profile_and_serves_status() {
         let scratch = Scratch::new();
         fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
+        let mut owner = start_owner(&scratch);
+        let ready = wait_ready(&scratch, &mut owner);
+        assert_eq!(ready.status.code(), Some(0));
+        let state = fs::symlink_metadata(scratch.profile.join("native-state-v5")).unwrap();
+        assert!(state.is_dir() && !state.file_type().is_symlink());
+        assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let settings = fs::symlink_metadata(scratch.profile.join("settings.json")).unwrap();
+        assert!(settings.is_file());
+        assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            fs::read_to_string(scratch.profile.join("settings.json")).unwrap(),
+            "{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false},\"read_only\":false}\n"
+        );
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn start_creates_a_missing_profile_directory_and_bootstraps() {
+        let scratch = Scratch::new();
+        let profile = scratch.root.join("fresh").join("comgu5");
+        let profile_text = profile.to_str().unwrap().to_owned();
+        let mut owner = Command::new(BIN)
+            .env_clear()
+            .args(["start", "--profile", &profile_text])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn owner");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = run(&["status", "--profile", &profile_text, "--json"]);
+            if output.status.code() == Some(0) {
+                break;
+            }
+            if let Ok(Some(status)) = owner.try_wait() {
+                panic!("owner exited before readiness: {status:?}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owner did not become ready: {output:?}"
+            );
+            sleep(Duration::from_millis(25));
+        }
+        let dir = fs::symlink_metadata(&profile).unwrap();
+        assert!(dir.is_dir() && !dir.file_type().is_symlink());
+        assert_eq!(dir.permissions().mode() & 0o7777, 0o700);
+        let state = fs::symlink_metadata(profile.join("native-state-v5")).unwrap();
+        assert!(state.is_dir());
+        assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let settings = fs::symlink_metadata(profile.join("settings.json")).unwrap();
+        assert!(settings.is_file());
+        assert_eq!(settings.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            run(&["stop", "--profile", &profile_text]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn start_refuses_invalid_native_state_and_creates_nothing() {
+        let scratch = Scratch::new();
+        let state = scratch.profile.join("native-state-v5");
+        fs::remove_dir(&state).unwrap();
+        fs::write(&state, b"not a directory").unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
         let refused = run(&["start", "--profile", scratch.path()]);
         assert_eq!(refused.status.code(), Some(78));
         assert!(refused.stdout.is_empty());
         assert_eq!(refused.stderr, b"ComGu existing native state refused.\n");
         assert!(!scratch.profile.join("control.sock").exists());
         assert!(!scratch.profile.join("control.token").exists());
+        assert!(!scratch.profile.join("settings.json").exists());
+        assert_eq!(fs::read(&state).unwrap(), b"not a directory");
         assert!(ProfileLease::try_acquire(&scratch.profile).is_ok());
+    }
+
+    #[test]
+    fn owner_serves_full_app_commands_over_the_private_control_socket() {
+        let scratch = Scratch::new();
+        let mut owner = start_owner(&scratch);
+        wait_ready(&scratch, &mut owner);
+
+        let tools = run(&["tools", "--profile", scratch.path()]);
+        assert_eq!(tools.status.code(), Some(0));
+        let text = String::from_utf8(tools.stdout).unwrap();
+        assert!(text.contains("Surface: core (chat-on-steroids-core)"));
+        assert!(text.contains("Surface: desktop (chat-on-steroids-desktop)"));
+        assert!(text.contains("Surface: gemini (chat-on-steroids-gemini)"));
+        assert!(text.contains("  grants: browse, search, read"));
+        let tools_json = run(&["tools", "--profile", scratch.path(), "--json"]);
+        assert_eq!(tools_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&tools_json.stdout).unwrap();
+        assert_eq!(parsed["surfaces"].as_array().unwrap().len(), 3);
+
+        let channels = run(&["channels", "--profile", scratch.path()]);
+        assert_eq!(channels.status.code(), Some(0));
+        let text = String::from_utf8(channels.stdout).unwrap();
+        assert!(text.contains("chatgpt_core: listening - "));
+        assert!(text.contains("dotmai: not_configured - "));
+        let channels_json = run(&["channels", "--profile", scratch.path(), "--json"]);
+        assert_eq!(channels_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&channels_json.stdout).unwrap();
+        assert_eq!(parsed["channels"].as_array().unwrap().len(), 7);
+
+        let profile = run(&["profile", "--profile", scratch.path()]);
+        assert_eq!(profile.status.code(), Some(0));
+        let text = String::from_utf8(profile.stdout).unwrap();
+        assert!(text.contains(&format!("Profile: {}", scratch.profile.to_string_lossy())));
+        assert!(text.contains("Admission: admitted"));
+        assert!(text.contains("Lease: held"));
+        assert!(text.contains("Approved roots: none"));
+        assert!(text.contains("  gemini_gateway: off"));
+        let settings = run(&["settings", "--profile", scratch.path(), "--json"]);
+        assert_eq!(settings.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&settings.stdout).unwrap();
+        assert_eq!(parsed["admission"], "admitted");
+        assert_eq!(parsed["lease"], "held");
+
+        let activity = run(&["activity", "--profile", scratch.path()]);
+        assert_eq!(activity.status.code(), Some(0));
+        assert_eq!(activity.stdout, b"No jobs.\n");
+        let activity_json = run(&["activity", "--profile", scratch.path(), "--json"]);
+        assert_eq!(activity_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&activity_json.stdout).unwrap();
+        assert_eq!(parsed["running"].as_array().unwrap().len(), 0);
+        let missing = run(&["activity", "show", "job-1", "--profile", scratch.path()]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert_eq!(missing.stderr, b"job not found\n");
+        let bad = run(&["activity", "bogus", "--profile", scratch.path()]);
+        assert_eq!(bad.status.code(), Some(2));
+        assert_eq!(
+            bad.stderr,
+            b"Usage: comgu activity [list|show <id>] [--profile <path>] [--json]\n"
+        );
+
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(
+            wait_exit(&mut owner, Duration::from_secs(5)).code(),
+            Some(0)
+        );
     }
 
     #[test]
@@ -654,6 +844,7 @@ mod unix {
     #[test]
     fn invalid_settings_refuse_owner_start_without_creating_state() {
         let scratch = Scratch::new();
+        fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
         fs::write(
             scratch.profile.join("settings.json"),
             b"{\"version\":1,\"extra\":true}",
@@ -663,6 +854,7 @@ mod unix {
         assert_eq!(refused.status.code(), Some(78));
         assert!(refused.stdout.is_empty());
         assert_eq!(refused.stderr, b"ComGu settings refused.\n");
+        assert!(!scratch.profile.join("native-state-v5").exists());
         assert!(!scratch.profile.join("control.token").exists());
         assert!(!scratch.profile.join("control.sock").exists());
         assert!(!scratch.profile.join("v5-jobs.sqlite3").exists());
@@ -712,12 +904,12 @@ mod unix {
                 .iter()
                 .all(|surface| surface.capabilities.command)
         );
-        assert!(
-            tools
-                .surfaces
-                .iter()
-                .all(|surface| !surface.capabilities.screen)
-        );
+        assert!(tools.surfaces.iter().all(|surface| {
+            surface.capabilities.screen
+                && surface.capabilities.control
+                && surface.capabilities.clipboard_read
+                && surface.capabilities.clipboard_write
+        }));
 
         let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(connections.channels.len(), 7);
@@ -1038,6 +1230,185 @@ mod windows {
             request_tools_state(&scratch.profile, OTHER_TOKEN),
             Err(StateClientError::Refused(StateError::Denied))
         );
+        assert_eq!(
+            run(&["stop", "--profile", scratch.path()]).status.code(),
+            Some(0)
+        );
+        assert_eq!(server.join().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn full_app_commands_work_over_the_authenticated_local_pipe() {
+        use comgu_local_control::Reply;
+        use comgu_local_control::activity::ActivityError;
+        use comgu_local_control::state::StateError;
+        use comgu_local_control::status_client::StatusReply;
+
+        let scratch = Scratch::new();
+        write_token(&scratch.profile, TOKEN);
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let profile = scratch.profile.clone();
+        let server = thread::spawn(move || {
+            pipe::serve_requests(&profile, &challenge, |request| match request.method {
+                Method::Status => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), false),
+                Method::ToolsState => (Reply::ToolsState(crate::state_fixtures::tools()), false),
+                Method::ConnectionsState => (
+                    Reply::ConnectionsState(crate::state_fixtures::connections()),
+                    false,
+                ),
+                Method::SettingsSummary => (
+                    Reply::SettingsSummary(crate::state_fixtures::settings()),
+                    false,
+                ),
+                Method::ActivityList => (
+                    Reply::ActivityList(crate::state_fixtures::activity_list()),
+                    false,
+                ),
+                Method::ActivityDetail => match request.job_id.as_deref() {
+                    Some("job-1") => (
+                        Reply::ActivityDetail(crate::state_fixtures::activity_detail()),
+                        false,
+                    ),
+                    _ => (Reply::ActivityError(ActivityError::NotFound), false),
+                },
+                Method::Shutdown => (Reply::Status(StatusReply::LeaseHeldStorageNotOpened), true),
+                _ => (Reply::StateError(StateError::Denied), false),
+            })
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = run(&["status", "--profile", scratch.path(), "--json"]);
+            if output.status.code() == Some(0) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture pipe did not answer: {output:?}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        let tools = run(&["tools", "--profile", scratch.path()]);
+        assert_eq!(tools.status.code(), Some(0));
+        let text = String::from_utf8(tools.stdout).unwrap();
+        assert!(text.contains("Surface: core (chat-on-steroids-core)"));
+        assert!(text.contains("  read: live"));
+        assert!(text.contains("Surface: desktop (chat-on-steroids-desktop)"));
+        assert!(text.contains("  no tools exposed yet"));
+        let tools_json = run(&["tools", "--profile", scratch.path(), "--json"]);
+        assert_eq!(tools_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&tools_json.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::to_value(crate::state_fixtures::tools()).unwrap()
+        );
+
+        let channels = run(&["channels", "--profile", scratch.path()]);
+        assert_eq!(channels.status.code(), Some(0));
+        let text = String::from_utf8(channels.stdout).unwrap();
+        assert!(text.contains("chatgpt_core: listening - synthetic channel state"));
+        assert!(text.contains("zrok2: not_configured - synthetic channel state"));
+        let channels_json = run(&["channels", "--profile", scratch.path(), "--json"]);
+        assert_eq!(channels_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&channels_json.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::to_value(crate::state_fixtures::connections()).unwrap()
+        );
+
+        let profile_out = run(&["profile", "--profile", scratch.path()]);
+        assert_eq!(profile_out.status.code(), Some(0));
+        assert_eq!(
+            profile_out.stdout,
+            concat!(
+                "Profile: /synthetic/comgu5\n",
+                "Admission: admitted\n",
+                "Lease: held\n",
+                "Read-only: off\n",
+                "Desktop backend: off\n",
+                "Max concurrent jobs: 2\n",
+                "Exec max sessions: 64\n",
+                "Exec output limit: 1048576\n",
+                "Log limit bytes: 65536\n",
+                "Approved roots:\n",
+                "  project: /synthetic/project\n",
+                "Connections:\n",
+                "  gemini_gateway: off\n",
+                "  tailscale: off\n",
+                "  zrok2: off\n",
+                "  openai_tunnel: off\n",
+            )
+            .as_bytes()
+        );
+        let settings_json = run(&["settings", "--profile", scratch.path(), "--json"]);
+        assert_eq!(settings_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&settings_json.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::to_value(crate::state_fixtures::settings()).unwrap()
+        );
+
+        let activity = run(&["activity", "--profile", scratch.path()]);
+        assert_eq!(activity.status.code(), Some(0));
+        assert_eq!(
+            activity.stdout,
+            concat!(
+                "Running:\n",
+                "  job-2: running - sleep 1\n",
+                "History:\n",
+                "  job-1: succeeded - echo hello\n",
+            )
+            .as_bytes()
+        );
+        let activity_json = run(&["activity", "list", "--profile", scratch.path(), "--json"]);
+        assert_eq!(activity_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&activity_json.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::to_value(crate::state_fixtures::activity_list()).unwrap()
+        );
+
+        let detail = run(&["activity", "show", "job-1", "--profile", scratch.path()]);
+        assert_eq!(detail.status.code(), Some(0));
+        assert_eq!(
+            detail.stdout,
+            concat!(
+                "Job: job-1\n",
+                "Kind: exec\n",
+                "State: succeeded\n",
+                "Outcome: succeeded\n",
+                "Command: echo hello\n",
+                "Output:\n",
+                "hello\n",
+            )
+            .as_bytes()
+        );
+        let detail_json = run(&[
+            "activity",
+            "show",
+            "job-1",
+            "--profile",
+            scratch.path(),
+            "--json",
+        ]);
+        assert_eq!(detail_json.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&detail_json.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::to_value(crate::state_fixtures::activity_detail()).unwrap()
+        );
+
+        let missing = run(&["activity", "show", "job-9", "--profile", scratch.path()]);
+        assert_eq!(missing.status.code(), Some(1));
+        assert_eq!(missing.stderr, b"job not found\n");
+        let bad = run(&["activity", "bogus", "--profile", scratch.path()]);
+        assert_eq!(bad.status.code(), Some(2));
+        assert_eq!(
+            bad.stderr,
+            b"Usage: comgu activity [list|show <id>] [--profile <path>] [--json]\n"
+        );
+
         assert_eq!(
             run(&["stop", "--profile", scratch.path()]).status.code(),
             Some(0)

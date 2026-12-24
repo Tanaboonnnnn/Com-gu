@@ -19,6 +19,11 @@ enum PositionalCommand {
     Status,
     Start,
     Stop,
+    Channels,
+    Tools,
+    Activity,
+    Profile,
+    Settings,
     Tui,
     Other,
 }
@@ -42,6 +47,27 @@ enum Invocation {
     Stop {
         profile: OsString,
     },
+    Channels {
+        profile: OsString,
+        json: bool,
+    },
+    Tools {
+        profile: OsString,
+        json: bool,
+    },
+    Activity {
+        profile: OsString,
+        args: Vec<String>,
+        json: bool,
+    },
+    Profile {
+        profile: OsString,
+        json: bool,
+    },
+    Settings {
+        profile: OsString,
+        json: bool,
+    },
     /// Bare `comgu` with no arguments: the interactive dashboard on an
     /// interactive colour terminal, today's usage otherwise.
     Default,
@@ -58,7 +84,7 @@ struct Cli {
 }
 
 fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
-    let mut first = None;
+    let mut positionals: Vec<OsString> = Vec::new();
     let mut explicit_profile = None;
     let mut json = false;
     let mut no_color = false;
@@ -96,17 +122,21 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
             explicit_profile = Some(value);
             continue;
         }
-        if first.is_none() {
-            first = Some(match arg.to_str() {
-                Some("version" | "--version" | "-v") => PositionalCommand::Version,
-                Some("status") => PositionalCommand::Status,
-                Some("start") => PositionalCommand::Start,
-                Some("stop") => PositionalCommand::Stop,
-                Some("tui") => PositionalCommand::Tui,
-                _ => PositionalCommand::Other,
-            });
-        }
+        positionals.push(arg);
     }
+    let first = positionals.first().map(|arg| match arg.to_str() {
+        Some("version" | "--version" | "-v") => PositionalCommand::Version,
+        Some("status") => PositionalCommand::Status,
+        Some("start") => PositionalCommand::Start,
+        Some("stop") => PositionalCommand::Stop,
+        Some("channels") => PositionalCommand::Channels,
+        Some("tools") => PositionalCommand::Tools,
+        Some("activity") => PositionalCommand::Activity,
+        Some("profile") => PositionalCommand::Profile,
+        Some("settings") => PositionalCommand::Settings,
+        Some("tui") => PositionalCommand::Tui,
+        _ => PositionalCommand::Other,
+    });
     let invocation = match first {
         Some(PositionalCommand::Version) => Invocation::Version,
         Some(PositionalCommand::Status) => match explicit_profile {
@@ -119,6 +149,47 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         },
         Some(PositionalCommand::Stop) => match explicit_profile {
             Some(profile) => Invocation::Stop { profile },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Channels) => match explicit_profile {
+            Some(profile) => Invocation::Channels { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Tools) => match explicit_profile {
+            Some(profile) => Invocation::Tools { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Activity) => match explicit_profile {
+            Some(profile) => {
+                let mut activity_args = Vec::new();
+                let mut valid = true;
+                for arg in positionals.iter().skip(1) {
+                    match arg.to_str() {
+                        Some(value) => activity_args.push(value.to_owned()),
+                        None => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if valid {
+                    Invocation::Activity {
+                        profile,
+                        args: activity_args,
+                        json,
+                    }
+                } else {
+                    Invocation::Unavailable
+                }
+            }
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Profile) => match explicit_profile {
+            Some(profile) => Invocation::Profile { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Settings) => match explicit_profile {
+            Some(profile) => Invocation::Settings { profile, json },
             None => Invocation::MissingProfile,
         },
         Some(PositionalCommand::Tui) => Invocation::Tui(TuiFlags {
@@ -255,6 +326,21 @@ fn main() -> ExitCode {
         Invocation::Status { profile, json } => client::status(Path::new(&profile), json, no_color),
         Invocation::Stop { profile } => client::stop(Path::new(&profile), no_color),
         Invocation::Start { profile } => owner::start(Path::new(&profile), no_color),
+        Invocation::Channels { profile, json } => {
+            client::channels(Path::new(&profile), json, no_color)
+        }
+        Invocation::Tools { profile, json } => client::tools(Path::new(&profile), json, no_color),
+        Invocation::Activity {
+            profile,
+            args,
+            json,
+        } => client::activity(Path::new(&profile), &args, json, no_color),
+        Invocation::Profile { profile, json } => {
+            client::profile(Path::new(&profile), json, no_color)
+        }
+        Invocation::Settings { profile, json } => {
+            client::profile(Path::new(&profile), json, no_color)
+        }
         Invocation::Default => run_default(),
         Invocation::Tui(flags) => run_tui(flags, no_color),
     }
@@ -319,6 +405,12 @@ mod tests {
             &["status"],
             &["status", "--json"],
             &["stop"],
+            &["channels"],
+            &["tools"],
+            &["activity"],
+            &["activity", "show", "job-1"],
+            &["profile"],
+            &["settings", "--json"],
         ] {
             assert!(
                 matches!(parse(args), Invocation::MissingProfile),
@@ -332,6 +424,47 @@ mod tests {
         assert!(matches!(
             parse(&["stop", "--profile", "synthetic", "--json"]),
             Invocation::Stop { profile } if profile == "synthetic"
+        ));
+    }
+
+    #[test]
+    fn full_app_commands_are_classified_with_their_arguments() {
+        assert!(matches!(
+            parse(&["channels", "--profile", "synthetic", "--json"]),
+            Invocation::Channels { profile, json: true } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["tools", "--profile", "synthetic"]),
+            Invocation::Tools { profile, json: false } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["activity", "--profile", "synthetic"]),
+            Invocation::Activity { profile, args, json: false }
+                if profile == "synthetic" && args.is_empty()
+        ));
+        assert!(matches!(
+            parse(&["activity", "list", "--profile", "synthetic", "--json"]),
+            Invocation::Activity { profile, args, json: true }
+                if profile == "synthetic" && args == ["list"]
+        ));
+        assert!(matches!(
+            parse(&["activity", "show", "job-1", "--profile", "synthetic"]),
+            Invocation::Activity { profile, args, json: false }
+                if profile == "synthetic" && args == ["show", "job-1"]
+        ));
+        assert!(matches!(
+            parse(&["profile", "--profile", "synthetic", "--json"]),
+            Invocation::Profile { profile, json: true } if profile == "synthetic"
+        ));
+        assert!(matches!(
+            parse(&["settings", "--profile", "synthetic"]),
+            Invocation::Settings { profile, json: false } if profile == "synthetic"
+        ));
+        // Extra arguments after the command are ignored for commands that take
+        // none, matching the existing parser contract.
+        assert!(matches!(
+            parse(&["tools", "extra", "--profile", "synthetic"]),
+            Invocation::Tools { profile, json: false } if profile == "synthetic"
         ));
     }
 

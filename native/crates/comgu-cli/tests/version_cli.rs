@@ -5,7 +5,7 @@ use std::{
 
 const PREVIEW: &[u8] = b"5.0.0-dev.0\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop> [--profile <path>] [--json]\n";
+const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"))
@@ -79,6 +79,12 @@ fn runtime_commands_without_a_profile_fail_closed_without_echoing_arguments() {
         &["status", "--json"],
         &["start"],
         &["stop"],
+        &["channels"],
+        &["tools"],
+        &["activity"],
+        &["activity", "show", "job-1"],
+        &["profile"],
+        &["settings"],
     ];
     for args in groups {
         expect(run(args), 1, b"", BAD_PROFILE);
@@ -91,7 +97,6 @@ fn help_and_unknown_commands_are_unavailable_and_never_echo_arguments() {
         &[],
         &["help"],
         &["--help", "version"],
-        &["connect", "version"],
         &["--", "version"],
         &["", "-v"],
         &["UNKNOWN-SYNTHETIC-ARGUMENT-NEVER-ECHO"],

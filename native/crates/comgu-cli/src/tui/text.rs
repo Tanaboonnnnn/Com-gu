@@ -682,7 +682,7 @@ const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Channels",
-                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2, reported by Core through connections.state; state only, with no secrets or addresses.",
+                "ChatGPT Core and Desktop surfaces, Dotmai, Gemini combined gateway, OpenAI tunnel, Tailscale and zrok2, reported by Core through connections.state; state only, with no secrets or addresses. Channels are configured in the profile settings and started with Core; this screen is read-only.",
             ),
             (
                 "Profile",
@@ -1023,6 +1023,7 @@ pub fn channels_lines(
     let mut out = vec![
         InfoLine::new("ComGu-CLI · Channels", InfoKind::Title),
         InfoLine::new("Connections, gateways and tunnels", InfoKind::Subtitle),
+        InfoLine::new("Read-only channel state · r refresh", InfoKind::Dim),
         InfoLine::blank(),
         InfoLine::new("Core (live from local control)", InfoKind::Section),
     ];
@@ -1311,6 +1312,12 @@ pub fn profile_lines(
         "status --profile <path>",
         "start --profile <path>",
         "stop --profile <path>",
+        "channels --profile <path>",
+        "tools --profile <path>",
+        "activity [list|show <id>] --profile <path>",
+        "profile --profile <path>",
+        "settings --profile <path>",
+        "tui --profile <path>",
     ] {
         push_wrapped(&mut out, command, width, InfoKind::Body, 4);
     }
@@ -1320,7 +1327,7 @@ pub fn profile_lines(
     }
     push_wrapped(
         &mut out,
-        "--json prints the machine-readable status line and never opens the dashboard; non-TTY bytes and exit codes are unchanged.",
+        "--json prints the machine-readable reply and never opens the dashboard; non-TTY bytes and exit codes are unchanged.",
         width,
         InfoKind::Dim,
         4,
@@ -1657,13 +1664,19 @@ mod tests {
             "status --profile <path>",
             "start --profile <path>",
             "stop --profile <path>",
+            "channels --profile <path>",
+            "tools --profile <path>",
+            "activity [list|show <id>] --profile <path>",
+            "profile --profile <path>",
+            "settings --profile <path>",
+            "tui --profile <path>",
         ] {
             assert!(content.contains(command), "missing {command}");
         }
         for flag in ["--profile <path>", "--json", "--no-color", "--no-tui"] {
             assert!(content.contains(flag), "missing {flag}");
         }
-        assert!(content.contains("status · shutdown · activity.list · activity.detail"));
+        assert!(flat.contains("status · shutdown · activity.list · activity.detail"));
         assert!(running.iter().all(|line| text_width(&line.text) <= 60));
 
         let missing = joined(&profile_lines(

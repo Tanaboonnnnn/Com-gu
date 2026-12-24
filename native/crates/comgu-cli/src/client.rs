@@ -172,6 +172,100 @@ pub fn stop(profile: &Path, no_color: bool) -> ExitCode {
     }
 }
 
+macro_rules! write_json {
+    ($value:expr, $no_color:expr) => {{
+        match serde_json::to_string($value) {
+            Ok(text) => write_stdout(format!("{text}\n").as_bytes()),
+            Err(_) => fail($no_color, "ComGu output could not be encoded."),
+        }
+    }};
+}
+
+pub fn tools(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match tools_state_result(profile) {
+        Ok(data) => {
+            if json {
+                write_json!(&data, no_color)
+            } else {
+                let rendered = style::tools(style::stdout_depth(no_color), &data);
+                write_stdout(rendered.as_bytes())
+            }
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+pub fn channels(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match connections_state_result(profile) {
+        Ok(data) => {
+            if json {
+                write_json!(&data, no_color)
+            } else {
+                let rendered = style::channels(style::stdout_depth(no_color), &data);
+                write_stdout(rendered.as_bytes())
+            }
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+pub fn activity(profile: &Path, args: &[String], json: bool, no_color: bool) -> ExitCode {
+    match args {
+        [] => activity_list(profile, json, no_color),
+        [action] if action == "list" => activity_list(profile, json, no_color),
+        [action, id] if action == "show" || action == "detail" => {
+            activity_detail(profile, id, json, no_color)
+        }
+        _ => {
+            let rendered = style::activity_usage(style::stderr_depth(no_color));
+            let _ = io::stderr().lock().write_all(rendered.as_bytes());
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn activity_list(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match activity_list_result(profile) {
+        Ok(data) => {
+            if json {
+                write_json!(&data, no_color)
+            } else {
+                let rendered = style::activity_list(style::stdout_depth(no_color), &data);
+                write_stdout(rendered.as_bytes())
+            }
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+fn activity_detail(profile: &Path, id: &str, json: bool, no_color: bool) -> ExitCode {
+    match activity_detail_result(profile, id) {
+        Ok(detail) => {
+            if json {
+                write_json!(&detail, no_color)
+            } else {
+                let rendered = style::activity_detail(style::stdout_depth(no_color), &detail);
+                write_stdout(rendered.as_bytes())
+            }
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+pub fn profile(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match settings_summary_result(profile) {
+        Ok(data) => {
+            if json {
+                write_json!(&data, no_color)
+            } else {
+                let rendered = style::profile(style::stdout_depth(no_color), &data);
+                write_stdout(rendered.as_bytes())
+            }
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
 fn write_stdout(bytes: &[u8]) -> ExitCode {
     match io::stdout().lock().write_all(bytes) {
         Ok(()) => ExitCode::SUCCESS,
