@@ -77,13 +77,24 @@ runtime.
 
 ### Source pins (current working tree)
 
-The MSI authoring sources are pinned in the `$pin` table of
-`scripts/rewrite/windows-product-msi-prototype.ps1` and in
-`.github/workflows/ci.yml`; `node scripts/rewrite/refresh-source-pins.mjs --check`
-verifies every pin. The 5.0.1 two-payload and major-upgrade changes update
-`ComGu5.wxs`, the static-evidence and readback helpers and the prototype
-script, so the exact SHA-256 values are the ones recorded in those pin tables
-rather than fixed in this record.
+All eight `$pin` entries in `scripts/rewrite/windows-product-msi-prototype.ps1`
+match the current files, and `node scripts/rewrite/refresh-source-pins.mjs --check`
+passes (384 pins across 23 sites). SHA-256:
+
+| Source | SHA-256 |
+| --- | --- |
+| `native/packaging/windows-v5/ComGu5.wxs` | `54e022ab9f154d1ae9bb0624a412465e5901641b1fb283c49f5206a5dab4cbd9` |
+| `native/packaging/windows-v5/ComGu5Core.exe.manifest` | `3b7ff420cfb1585aebb2a8064c79ac61c0f03103a0a0e0e8247f3494f6d6b74c` |
+| `native/packaging/windows-v5/ProductCabinetMember.cs` | `cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a` |
+| `native/packaging/windows-v5/ProductMsiPrototypeTools.cs` | `e05f84d56717f048471ba8806d58e394dd7a3a37757ae18136161b0aacf4a682` |
+| `native/packaging/windows-v5/ReadProductMsiEvidence.cs` | `0cb28e17945f3c709b4bd8eb117a2da9005144476358e1854dfcf17a846137c9` |
+| `native/packaging/windows-v5/stage_product_payloads.psm1` | `5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991` |
+| `native/packaging/windows-v5/verify_product_msi_readback.mjs` | `02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815` |
+| `native/packaging/windows-v5/verify_static_evidence.mjs` | `1690b16f5e5853ef4fbaf6a4e9d8ab7bf36060539087bc1738b547d124a0979b` |
+| `native/packaging/windows-v5/test_static_evidence.mjs` | `76fb0af61bfe67b23b7edf82c2c22914baec36acfdd430de0e52275343f577c9` |
+| `scripts/rewrite/windows-product-msi-prototype.ps1` | `7ee6ea8663d62de10084c7467928ee8d9b6c216a7ac6b23c38574c9417690187` |
+| `scripts/rewrite/windows-core-link-only.ps1` | `65826e99b72cbf3a3dbfa1942e70531d1dcad6b7781307e3d4210ec9392b44e4` |
+| `scripts/rewrite/windows-product-desktop-link-only.ps1` | `e1048d802d53b97624f197a93bd7bc94f928a8dfc51cc3e0d6ed3b4d8cb6bb45` |
 
 ### Tool pins
 

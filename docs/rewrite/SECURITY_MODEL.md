@@ -154,6 +154,20 @@ Enforced by the OS:
   `ProcessMemoryLimit`, UI restrictions (handles, clipboard, system
   parameters, display settings, global atoms, desktop, exit windows) and
   kill-on-close. Breakaway is not enabled.
+- **Token tradeoff:** `Everyone` (`S-1-1-0`) and the logon SID are in the
+  restricting list so child-created kernel objects and per-session objects
+  remain accessible (for example CLR shared objects and PowerShell/.NET
+  startup); the user SID is not added, which would defeat write-root
+  confinement. As a consequence, any object whose DACL grants `Everyone`
+  write (for example a legacy application directory with
+  `Everyone: Full Control`) is writable by the confined child even outside
+  the approved write roots, and the logon SID in the restricting list and
+  token default DACL lets same-logon-session processes share access to
+  child-created objects. This is accepted because Windows read-root and
+  network confinement are not enforced in this slice; the approved write
+  roots are the enforced boundary, and removing `Everyone` from the
+  restricting list breaks PowerShell/.NET startup (`0xC0000142` /
+  `0x80070005`).
 
 Best-effort / not enforced on Windows in this slice (documented, not silently
 assumed):

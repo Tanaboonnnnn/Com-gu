@@ -1,6 +1,6 @@
 # Rewrite task state
 
-## Current handoff, 2026-12-25 00:47 ICT (UTC+7)
+## Current handoff, 2026-12-25 01:25 ICT (UTC+7)
 
 **PUBLISHED: ComGu 5.0.0; ComGu 5.0.1 in progress.** [ComGu 5.0.0](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.0) is the published v5 release (Latest) at [e8fd9b15](https://github.com/Tanaboonnnnn/Com-gu/commit/e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521): Windows x64 per-user MSI (`ComGu5.msi`, 4,845,568 bytes) and Ubuntu 24.04 amd64 `.deb` (`comgu5_5.0.0_amd64.deb`, 3,833,438 bytes), with `SHA256SUMS.txt`, the `.deb` build receipt, both SBOMs and `NOT_RUN-macos-arm64.txt`. macOS is Core-only in V1 (no installer). Artifacts are unsigned; there is no v4→v5 install-over, no v4→v5 migration and no auto-update in 5.0.0. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains available as the previous stable release.
 
@@ -20,7 +20,7 @@ Work on `main` (`a9488d45`):
 - `v5/version-5.0.1` — version 5.0.0 → 5.0.1 in code, config, packaging, tests and scripts.
 - `v5/docs-5.0.1` — README, CHANGELOG, RELEASE_NOTES_V5, RELEASE_READINESS, WINDOWS_MSI_FINAL, SECURITY_MODEL and this handoff.
 
-Branch heads at this handoff: `v5/desktop-ui` `6d509eeb`, `v5/single-app` `901c5c0d`, `v5/single-app-window` `96ca8698`, `v5/cua-wired` `40bb3fc3`, `v5/cua-packaging` `217651e4`, `v5/tunnels-wired` `db248fd3`, `v5/exec-confinement` `d345219d`, `v5/updater` `0411d2b1`, `v5/version-5.0.1` `32aa9a71`, `v5/cli-parity` `89c6d973`, `v5/linux-first-setup` `c0d3c400`, `v5/read-find-parity` `97928b68`.
+Branch heads at this handoff: `v5/desktop-ui` `6d509eeb`, `v5/single-app` `f5db4d8c`, `v5/single-app-window` `f173eadd`, `v5/cua-wired` `40bb3fc3`, `v5/cua-packaging` `217651e4`, `v5/tunnels-wired` `db248fd3`, `v5/exec-confinement` `32fc561f`, `v5/updater` `0411d2b1`, `v5/version-5.0.1` `32aa9a71`, `v5/cli-parity` `471cef8e`, `v5/linux-first-setup` `c0d3c400`, `v5/read-find-parity` `97928b68`.
 
 ### Verified checkpoints
 
