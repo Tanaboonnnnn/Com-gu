@@ -243,3 +243,31 @@ fn page_limit_is_clamped_to_the_activity_bound() {
     assert_eq!(reader.list(usize::MAX).unwrap().limit, ACTIVITY_PAGE_LIMIT);
     assert_eq!(reader.list(0).unwrap().limit, 1);
 }
+
+#[test]
+fn reader_waits_through_a_slow_writer_lock() {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let profile = TempProfile::new();
+    seed(&profile);
+    let reader = ActivityReader::open(&profile.0).unwrap().unwrap();
+    let timeout: i64 = reader
+        .connection
+        .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+        .unwrap();
+    assert_eq!(timeout, 500);
+    let blocker = Connection::open(profile.0.join(DB_NAME)).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        reader.list(ACTIVITY_PAGE_LIMIT)
+    });
+    started_rx.recv().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    blocker.execute_batch("COMMIT").unwrap();
+    let list = handle.join().unwrap().unwrap();
+    assert_eq!(list.history.len(), 3);
+}

@@ -8,13 +8,14 @@ use comgu_core_runtime::{
 };
 use comgu_jobs::RuntimeConfig;
 use comgu_local_control::Method;
+use comgu_local_control::activity::ActivityError;
 use comgu_local_control::state::{
     CHANNELS, StateError, encode_connections_state_reply, encode_settings_summary_reply,
     encode_tools_state_reply,
 };
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::token::read_token;
-use comgu_local_control::transport::{self, StateClientError};
+use comgu_local_control::transport::{self, ActivityClientError, StateClientError};
 use comgu_profile::ProfileLease;
 use serde_json::json;
 use std::fs;
@@ -135,7 +136,8 @@ fn wait_for_activity(
         match transport::request_activity_list(profile, token) {
             Ok(list) if predicate(&list) => return list,
             Ok(_) => {}
-            Err(comgu_local_control::transport::ActivityClientError::Connect) => {}
+            Err(ActivityClientError::Connect)
+            | Err(ActivityClientError::Refused(ActivityError::Unavailable)) => {}
             Err(error) => panic!("activity.list failed: {error:?}"),
         }
         assert!(Instant::now() < deadline, "activity condition not reached");

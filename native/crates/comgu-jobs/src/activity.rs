@@ -119,7 +119,7 @@ impl ActivityReader {
             .set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_ROW_BYTES)
             .map_err(|_| JobError::Unavailable)?;
         connection
-            .busy_timeout(Duration::from_millis(100))
+            .busy_timeout(Duration::from_millis(500))
             .map_err(|_| JobError::Unavailable)?;
         connection
             .pragma_update(None, "trusted_schema", false)
