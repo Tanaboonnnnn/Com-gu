@@ -71,6 +71,8 @@ fn main() -> ExitCode {
                 .get(1)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0);
+            // try_reserve_exact is fallible; vec![0; bytes] would abort on OOM.
+            #[allow(clippy::slow_vector_initialization)]
             let mut buffer: Vec<u8> = Vec::new();
             match buffer.try_reserve_exact(bytes) {
                 Ok(()) => {
