@@ -94,6 +94,7 @@ pub enum TerminalError {
     InputClosed,
     Unsupported,
     Unavailable,
+    ConfinementUnavailable,
 }
 
 /// Opaque, stable session identity bound to the engine owner. Serial values
@@ -340,6 +341,7 @@ impl<'lease> TerminalEngine<'lease> {
             cwd: spec.scope().cwd().to_path_buf(),
             env: EnvPolicy::child_environment(std::env::vars_os(), cfg!(windows), spec.env()),
             size,
+            confinement: spec.confinement().cloned(),
         };
         let (platform, reader) = PlatformSession::spawn(request)?;
         let platform = Arc::new(platform);

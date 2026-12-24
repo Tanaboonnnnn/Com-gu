@@ -3,6 +3,7 @@
 use crate::command::TerminalSize;
 use crate::platform::SpawnRequest;
 use crate::session::{ExitStatus, TerminalError};
+use comgu_confinement::PreparedConfinement;
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -22,11 +23,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 struct OwnedHandle(HANDLE);
@@ -89,6 +90,7 @@ impl Drop for HpcGuard {
 pub(crate) struct PlatformSession {
     process: OwnedHandle,
     job: Mutex<Option<OwnedHandle>>,
+    confinement: Mutex<Option<PreparedConfinement>>,
     pseudo_console: Mutex<Option<HPCON>>,
     input: Mutex<Option<File>>,
 }
@@ -97,6 +99,13 @@ impl PlatformSession {
     pub(crate) fn spawn(
         request: SpawnRequest,
     ) -> Result<(Self, Box<dyn Read + Send>), TerminalError> {
+        let prepared = match &request.confinement {
+            Some(policy) => Some(
+                PreparedConfinement::prepare(policy)
+                    .map_err(|_| TerminalError::ConfinementUnavailable)?,
+            ),
+            None => None,
+        };
         let (in_read, in_write) = create_pipe()?;
         let (out_read, out_write) = create_pipe()?;
         let mut hpc: HPCON = 0;
@@ -116,21 +125,26 @@ impl PlatformSession {
         }
         let hpc_guard = HpcGuard(hpc);
 
-        let job = OwnedHandle::new(unsafe { CreateJobObjectW(null(), null()) })
-            .ok_or(TerminalError::Unavailable)?;
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let set = unsafe {
-            SetInformationJobObject(
-                job.raw(),
-                JobObjectExtendedLimitInformation,
-                &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
+        let job = if prepared.is_none() {
+            let job = OwnedHandle::new(unsafe { CreateJobObjectW(null(), null()) })
+                .ok_or(TerminalError::Unavailable)?;
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = unsafe {
+                SetInformationJobObject(
+                    job.raw(),
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if set == 0 {
+                return Err(TerminalError::Unavailable);
+            }
+            Some(job)
+        } else {
+            None
         };
-        if set == 0 {
-            return Err(TerminalError::Unavailable);
-        }
 
         let mut attr_size = 0usize;
         unsafe {
@@ -177,19 +191,36 @@ impl PlatformSession {
         let cwd = wide_nul(request.cwd.as_os_str());
         let env_block = build_env_block(&request.env);
         let mut process_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let created = unsafe {
-            CreateProcessW(
-                app_name.as_ptr(),
-                command_line.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                env_block.as_ptr() as *const c_void,
-                cwd.as_ptr(),
-                &startup.StartupInfo,
-                &mut process_info,
-            )
+        let created = match &prepared {
+            Some(prepared) => unsafe {
+                CreateProcessAsUserW(
+                    prepared.token_handle(),
+                    app_name.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    env_block.as_ptr() as *const c_void,
+                    cwd.as_ptr(),
+                    &startup.StartupInfo,
+                    &mut process_info,
+                )
+            },
+            None => unsafe {
+                CreateProcessW(
+                    app_name.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    env_block.as_ptr() as *const c_void,
+                    cwd.as_ptr(),
+                    &startup.StartupInfo,
+                    &mut process_info,
+                )
+            },
         };
         unsafe {
             DeleteProcThreadAttributeList(attr_list);
@@ -199,15 +230,26 @@ impl PlatformSession {
         }
         let process = OwnedHandle(process_info.hProcess);
         let thread = OwnedHandle(process_info.hThread);
-        if unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } == 0 {
+        let assigned = match (&prepared, &job) {
+            (Some(prepared), _) => prepared.assign_process(process.raw()).is_ok(),
+            (None, Some(job)) => unsafe { AssignProcessToJobObject(job.raw(), process.raw()) != 0 },
+            (None, None) => false,
+        };
+        if !assigned {
             unsafe {
                 TerminateProcess(process.raw(), 1);
             }
             return Err(TerminalError::SpawnFailed);
         }
         if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
-            unsafe {
-                TerminateJobObject(job.raw(), 1);
+            match (&prepared, &job) {
+                (Some(prepared), _) => {
+                    prepared.terminate_tree();
+                }
+                (None, Some(job)) => unsafe {
+                    TerminateJobObject(job.raw(), 1);
+                },
+                (None, None) => {}
             }
             return Err(TerminalError::SpawnFailed);
         }
@@ -219,7 +261,8 @@ impl PlatformSession {
         Ok((
             Self {
                 process,
-                job: Mutex::new(Some(job)),
+                job: Mutex::new(job),
+                confinement: Mutex::new(prepared),
                 pseudo_console: Mutex::new(Some(hpc)),
                 input: Mutex::new(Some(writer)),
             },
@@ -263,6 +306,14 @@ impl PlatformSession {
     }
 
     pub(crate) fn terminate_tree(&self) -> bool {
+        let confinement = self
+            .confinement
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(prepared) = confinement.as_ref() {
+            return prepared.terminate_tree();
+        }
+        drop(confinement);
         let guard = self.job.lock().unwrap_or_else(|error| error.into_inner());
         let Some(job) = guard.as_ref() else {
             return false;
@@ -288,6 +339,12 @@ impl PlatformSession {
 
     pub(crate) fn close(&self) {
         self.close_input();
+        let confinement = self
+            .confinement
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        drop(confinement);
         let job = self
             .job
             .lock()

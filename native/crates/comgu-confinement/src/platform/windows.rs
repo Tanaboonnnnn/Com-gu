@@ -1,0 +1,529 @@
+#![allow(unsafe_code)]
+
+//! Windows backend: write-restricted token + Job Object.
+//!
+//! Enforced by the OS:
+//!
+//! - Privileges are stripped (`DISABLE_MAX_PRIVILEGE`).
+//! - Writes require a per-instance capability SID in the restricting list
+//!   (`WRITE_RESTRICTED`); the SID is granted an inheritable ACE on each write
+//!   root while the confinement is alive and is added to the token default
+//!   DACL so child-created kernel objects remain writable.
+//! - Process count, job/process memory, UI restrictions and kill-on-close are
+//!   enforced by the Job Object.
+//!
+//! Not enforced on Windows in this slice (documented, not silently assumed):
+//!
+//! - Read roots: reads follow the caller's own token, so a child can read any
+//!   file the caller can read.
+//! - Network denial: neither a restricted token nor a Job Object blocks
+//!   network access.
+
+use crate::platform::{ConfinementError, Enforcement, Platform};
+use crate::policy::{ConfinementPolicy, ResourceLimits};
+use std::collections::hash_map::RandomState;
+use std::ffi::{OsStr, c_void};
+use std::hash::{BuildHasher, Hasher};
+use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, GENERIC_ALL, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+};
+use windows_sys::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS,
+    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+    TRUSTEE_W,
+};
+use windows_sys::Win32::Security::{
+    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
+    DISABLE_MAX_PRIVILEGE, FreeSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_NULL_SID_AUTHORITY, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
+    TOKEN_DUPLICATE, TOKEN_QUERY, TokenDefaultDacl, WRITE_RESTRICTED,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_UILIMIT_DESKTOP,
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+const WRITE_ROOT_ACCESS: u32 =
+    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
+
+const UI_RESTRICTIONS: u32 = JOB_OBJECT_UILIMIT_HANDLES
+    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+    | JOB_OBJECT_UILIMIT_DESKTOP
+    | JOB_OBJECT_UILIMIT_EXITWINDOWS;
+
+static NEXT_SID: AtomicU64 = AtomicU64::new(1);
+static ACL_LOCK: Mutex<()> = Mutex::new(());
+
+struct OwnedHandle(HANDLE);
+
+// Win32 kernel handles are thread-safe to use and close; each handle here is
+// owned by exactly one wrapper.
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
+
+impl OwnedHandle {
+    fn new(handle: HANDLE) -> Option<Self> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedSid(PSID);
+
+unsafe impl Send for OwnedSid {}
+unsafe impl Sync for OwnedSid {}
+
+impl Drop for OwnedSid {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                FreeSid(self.0);
+            }
+        }
+    }
+}
+
+struct LocalMemory(*mut c_void);
+
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                LocalFree(self.0 as HLOCAL);
+            }
+        }
+    }
+}
+
+struct AclGrant {
+    path: PathBuf,
+}
+
+pub struct PreparedConfinement {
+    token: OwnedHandle,
+    job: OwnedHandle,
+    grants: Vec<AclGrant>,
+    sid: OwnedSid,
+    enforcement: Enforcement,
+}
+
+impl PreparedConfinement {
+    pub fn prepare(policy: &ConfinementPolicy) -> Result<Self, ConfinementError> {
+        policy
+            .validate()
+            .map_err(|_| ConfinementError::InvalidPolicy)?;
+        let sid = capability_sid()?;
+        let token = create_restricted_token(sid.0)?;
+        set_default_dacl(token.raw(), sid.0)?;
+        let job = create_job(policy.limits())?;
+        let mut grants: Vec<AclGrant> = Vec::new();
+        {
+            let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            for root in policy.write_roots() {
+                let canonical = canonical_root(root)?;
+                if grants.iter().any(|grant| grant.path == canonical) {
+                    continue;
+                }
+                if let Err(error) = grant_write_root(&canonical, sid.0) {
+                    for grant in &grants {
+                        let _ = revoke_write_root(&grant.path, sid.0);
+                    }
+                    return Err(error);
+                }
+                grants.push(AclGrant { path: canonical });
+            }
+        }
+        Ok(Self {
+            token,
+            job,
+            grants,
+            sid,
+            enforcement: Enforcement {
+                platform: Platform::Windows,
+                filesystem_read: false,
+                filesystem_write: true,
+                network_denied: false,
+                process_limit: true,
+                memory_limit: true,
+                privileges_stripped: true,
+                ui_restricted: true,
+            },
+        })
+    }
+
+    pub fn enforcement(&self) -> Enforcement {
+        self.enforcement
+    }
+
+    /// Restricted primary token handle for `CreateProcessAsUserW`.
+    pub fn token_handle(&self) -> HANDLE {
+        self.token.raw()
+    }
+
+    /// Job Object handle carrying the limits and UI restrictions.
+    pub fn job_handle(&self) -> HANDLE {
+        self.job.raw()
+    }
+
+    /// Assigns a suspended child process to the confinement Job Object.
+    pub fn assign_process(&self, process: HANDLE) -> Result<(), ConfinementError> {
+        let ok = unsafe { AssignProcessToJobObject(self.job.raw(), process) };
+        if ok == 0 {
+            Err(ConfinementError::JobUnavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn terminate_tree(&self) -> bool {
+        unsafe { TerminateJobObject(self.job.raw(), 1) != 0 }
+    }
+}
+
+impl Drop for PreparedConfinement {
+    fn drop(&mut self) {
+        unsafe {
+            TerminateJobObject(self.job.raw(), 1);
+        }
+        let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        for grant in &self.grants {
+            let _ = revoke_write_root(&grant.path, self.sid.0);
+        }
+    }
+}
+
+fn capability_sid() -> Result<OwnedSid, ConfinementError> {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u64(NEXT_SID.fetch_add(1, Ordering::Relaxed));
+    let value = hasher.finish();
+    let low = (value & 0xffff_ffff) as u32;
+    let high = (value >> 32) as u32;
+    let mut sid: PSID = null_mut();
+    let ok = unsafe {
+        AllocateAndInitializeSid(
+            &SECURITY_NULL_SID_AUTHORITY,
+            2,
+            low,
+            high,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut sid,
+        )
+    };
+    if ok == 0 || sid.is_null() {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    Ok(OwnedSid(sid))
+}
+
+fn create_restricted_token(sid: PSID) -> Result<OwnedHandle, ConfinementError> {
+    let mut primary: HANDLE = null_mut();
+    let ok = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            &mut primary,
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    let primary = OwnedHandle::new(primary).ok_or(ConfinementError::TokenUnavailable)?;
+    let restricting = SID_AND_ATTRIBUTES {
+        Sid: sid,
+        Attributes: 0,
+    };
+    let mut restricted: HANDLE = null_mut();
+    let ok = unsafe {
+        CreateRestrictedToken(
+            primary.raw(),
+            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            0,
+            null(),
+            0,
+            null(),
+            1,
+            &restricting,
+            &mut restricted,
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    OwnedHandle::new(restricted).ok_or(ConfinementError::TokenUnavailable)
+}
+
+fn set_default_dacl(token: HANDLE, sid: PSID) -> Result<(), ConfinementError> {
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TokenDefaultDacl, null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenDefaultDacl,
+            buffer.as_mut_ptr() as *mut c_void,
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    let old = unsafe { &*(buffer.as_ptr() as *const TOKEN_DEFAULT_DACL) };
+    let entry = explicit_access(sid, GENERIC_ALL, GRANT_ACCESS, 0);
+    let mut new_acl: *mut ACL = null_mut();
+    let error = unsafe { SetEntriesInAclW(1, &entry, old.DefaultDacl, &mut new_acl) };
+    if error != ERROR_SUCCESS || new_acl.is_null() {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    let new_default = TOKEN_DEFAULT_DACL {
+        DefaultDacl: new_acl,
+    };
+    let ok = unsafe {
+        SetTokenInformation(
+            token,
+            TokenDefaultDacl,
+            &new_default as *const TOKEN_DEFAULT_DACL as *const c_void,
+            size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        )
+    };
+    unsafe {
+        LocalFree(new_acl as HLOCAL);
+    }
+    if ok == 0 {
+        return Err(ConfinementError::TokenUnavailable);
+    }
+    Ok(())
+}
+
+fn create_job(limits: ResourceLimits) -> Result<OwnedHandle, ConfinementError> {
+    let job = OwnedHandle::new(unsafe { CreateJobObjectW(null(), null()) })
+        .ok_or(ConfinementError::JobUnavailable)?;
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_JOB_MEMORY
+        | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    info.BasicLimitInformation.ActiveProcessLimit = limits.max_processes;
+    info.JobMemoryLimit = limits.max_memory_bytes as usize;
+    info.ProcessMemoryLimit = limits.max_memory_bytes as usize;
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.raw(),
+            JobObjectExtendedLimitInformation,
+            &info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION as *const c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinementError::JobUnavailable);
+    }
+    let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: UI_RESTRICTIONS,
+    };
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.raw(),
+            JobObjectBasicUIRestrictions,
+            &ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS as *const c_void,
+            size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(ConfinementError::JobUnavailable);
+    }
+    Ok(job)
+}
+
+fn explicit_access(sid: PSID, mask: u32, mode: i32, inheritance: u32) -> EXPLICIT_ACCESS_W {
+    EXPLICIT_ACCESS_W {
+        grfAccessPermissions: mask,
+        grfAccessMode: mode,
+        grfInheritance: inheritance,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: null_mut(),
+            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_USER,
+            ptstrName: sid as *mut u16,
+        },
+    }
+}
+
+fn canonical_root(root: &Path) -> Result<PathBuf, ConfinementError> {
+    let canonical = std::fs::canonicalize(root).map_err(|_| ConfinementError::RootUnavailable)?;
+    let metadata = std::fs::metadata(&canonical).map_err(|_| ConfinementError::RootUnavailable)?;
+    if !metadata.is_dir() {
+        return Err(ConfinementError::RootUnavailable);
+    }
+    Ok(normalize_verbatim(canonical))
+}
+
+fn normalize_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+fn wide_nul(value: &OsStr) -> Vec<u16> {
+    let mut wide: Vec<u16> = value.encode_wide().collect();
+    wide.push(0);
+    wide
+}
+
+fn grant_write_root(path: &Path, sid: PSID) -> Result<(), ConfinementError> {
+    let wide = wide_nul(path.as_os_str());
+    let mut old_dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let error = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old_dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if error != ERROR_SUCCESS {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let _descriptor = LocalMemory(descriptor);
+    if old_dacl.is_null() {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let entry = explicit_access(
+        sid,
+        WRITE_ROOT_ACCESS,
+        GRANT_ACCESS,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    );
+    let mut new_dacl: *mut ACL = null_mut();
+    let error = unsafe { SetEntriesInAclW(1, &entry, old_dacl, &mut new_dacl) };
+    if error != ERROR_SUCCESS || new_dacl.is_null() {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let error = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr() as *mut u16,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            new_dacl,
+            null_mut(),
+        )
+    };
+    unsafe {
+        LocalFree(new_dacl as HLOCAL);
+    }
+    if error != ERROR_SUCCESS {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    Ok(())
+}
+
+fn revoke_write_root(path: &Path, sid: PSID) -> Result<(), ConfinementError> {
+    let wide = wide_nul(path.as_os_str());
+    let mut old_dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let error = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old_dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if error != ERROR_SUCCESS {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let _descriptor = LocalMemory(descriptor);
+    if old_dacl.is_null() {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let entry = explicit_access(sid, 0, REVOKE_ACCESS, 0);
+    let mut new_dacl: *mut ACL = null_mut();
+    let error = unsafe { SetEntriesInAclW(1, &entry, old_dacl, &mut new_dacl) };
+    if error != ERROR_SUCCESS || new_dacl.is_null() {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    let error = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr() as *mut u16,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            new_dacl,
+            null_mut(),
+        )
+    };
+    unsafe {
+        LocalFree(new_dacl as HLOCAL);
+    }
+    if error != ERROR_SUCCESS {
+        return Err(ConfinementError::AclUnavailable);
+    }
+    Ok(())
+}

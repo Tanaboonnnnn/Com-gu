@@ -266,6 +266,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comgu-confinement"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "comgu-core"
 version = "0.1.0"
 
@@ -350,6 +358,7 @@ version = "0.1.0"
 name = "comgu-exec"
 version = "0.1.0"
 dependencies = [
+ "comgu-confinement",
  "comgu-core-backend",
  "comgu-files",
  "comgu-jobs",
@@ -518,6 +527,7 @@ dependencies = [
 name = "comgu-terminal"
 version = "0.1.0"
 dependencies = [
+ "comgu-confinement",
  "comgu-profile",
  "rustix",
  "windows-sys 0.61.2",

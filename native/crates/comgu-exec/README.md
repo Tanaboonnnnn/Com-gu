@@ -89,9 +89,13 @@ When `ExecManager::with_jobs(runtime, recorder)` is wired:
 
 ## NOT_RUN
 
-- OS-enforced filesystem/network confinement (MXC ProcessContainer or
-  equivalent): the terminal engine is PTY + Job Object/process group ownership
-  only; `CommandScope` is lexical cwd containment, not a sandbox.
+- OS-enforced confinement is opt-in through `ExecConfig::with_confinement`
+  (`comgu-confinement`): Windows enforces write roots and process/memory/UI
+  limits via a write-restricted token and Job Object (read roots and network
+  denial are not enforced); Linux enforces Landlock + seccomp + rlimits;
+  macOS fails closed. Without a policy the manager keeps its existing
+  lifecycle-only behavior (`CommandScope` is lexical cwd containment, not a
+  sandbox).
 - Live Core/profile startup under a real `ProfileLease` (Windows path-based
   lease acquisition is unsupported by design; tests use the fixture proof).
 - Real installed-app checks, v4 data, credentials or providers.

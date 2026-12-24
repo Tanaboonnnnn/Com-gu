@@ -12,11 +12,13 @@
 //! accounting, input is bounded per write, and cancellation terminates the
 //! owned process tree (a Windows Job Object or a Unix process group).
 //!
-//! This crate is terminal transport and lifecycle ownership only. It is not
-//! OS filesystem or network confinement: a PTY, a Job Object or a process
-//! group does not enforce a scoped file policy. Scoped command execution still
-//! requires the separate OS confinement contract and must fail closed when
-//! that backend cannot be proven.
+//! This crate is terminal transport and lifecycle ownership. By default it is
+//! not OS filesystem or network confinement: a PTY, a Job Object or a process
+//! group does not enforce a scoped file policy. A caller may opt a command
+//! into OS-enforced confinement with [`CommandSpec::with_confinement`] and a
+//! `comgu_confinement::ConfinementPolicy`; the engine then prepares and
+//! applies the policy at spawn and fails closed when the backend cannot
+//! enforce it.
 //!
 //! Commands are structured (`program` plus `argv`) with a validated working
 //! directory inside approved roots and an allowlisted environment. The engine

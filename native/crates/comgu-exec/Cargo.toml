@@ -12,6 +12,7 @@ bench = false
 doc = false
 
 [dependencies]
+comgu-confinement = { path = "../comgu-confinement" }
 comgu-files = { path = "../comgu-files" }
 comgu-jobs = { path = "../comgu-jobs" }
 comgu-profile = { path = "../comgu-profile" }

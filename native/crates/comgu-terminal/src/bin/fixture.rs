@@ -53,6 +53,27 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        "write" => {
+            let path = args.get(1).cloned().unwrap_or_default();
+            let text = args.get(2).cloned().unwrap_or_default();
+            match std::fs::write(&path, text) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    ExitCode::from(3)
+                }
+                Err(_) => ExitCode::from(4),
+            }
+        }
+        "read" => {
+            let path = args.get(1).cloned().unwrap_or_default();
+            match std::fs::read(&path) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    ExitCode::from(3)
+                }
+                Err(_) => ExitCode::from(4),
+            }
+        }
         "flood" => {
             let bytes: usize = args
                 .get(1)

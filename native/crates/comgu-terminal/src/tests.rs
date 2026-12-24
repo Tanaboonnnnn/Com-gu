@@ -4,6 +4,7 @@ use crate::owner::{OwnerProof, SessionOwner};
 use crate::session::{
     CancelOutcome, ExitStatus, Limits, SessionId, SessionStatus, TerminalEngine, TerminalError,
 };
+use comgu_confinement::ConfinementPolicy;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -826,4 +827,80 @@ fn resize_input_limits_and_wait_timeouts() {
     assert_eq!(engine.cancel(owner, id).unwrap(), CancelOutcome::Requested);
     assert!(engine.wait_exit(owner, id, EXIT_WAIT).unwrap().is_some());
     engine.close_session(owner, id).unwrap();
+}
+
+fn confinement_policy(root: &std::path::Path) -> ConfinementPolicy {
+    let mut policy = ConfinementPolicy::new();
+    #[cfg(target_os = "linux")]
+    {
+        for candidate in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"] {
+            let path = PathBuf::from(candidate);
+            if path.exists() {
+                policy = policy.read_root(path).unwrap();
+            }
+        }
+        if let Some(parent) = fixture_path().parent() {
+            policy = policy.read_root(parent).unwrap();
+        }
+    }
+    policy.write_root(root).unwrap()
+}
+
+#[test]
+fn confinement_is_opt_in_and_fails_closed_when_unavailable() {
+    let dir = scratch_dir("confinement");
+    let root = dir.join("root");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let engine = make_engine(Limits::default());
+    let owner = engine.register_owner("conversation:confinement").unwrap();
+
+    let unconfined = outside.join("unconfined.txt");
+    let id = engine
+        .create_session(
+            owner,
+            spec(&dir, &["write", unconfined.to_str().unwrap(), "ok"]),
+        )
+        .unwrap();
+    assert_eq!(
+        engine.wait_exit(owner, id, EXIT_WAIT).unwrap(),
+        Some(ExitStatus::Exited(0))
+    );
+    assert_eq!(fs::read_to_string(&unconfined).unwrap(), "ok");
+    engine.close_session(owner, id).unwrap();
+
+    let policy = confinement_policy(&root);
+    let confined = |args: &[&str]| spec(&root, args).with_confinement(policy.clone());
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            engine.create_session(owner, confined(&["noop"])).err(),
+            Some(TerminalError::ConfinementUnavailable)
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let inside = root.join("inside.txt");
+        let id = engine
+            .create_session(owner, confined(&["write", inside.to_str().unwrap(), "ok"]))
+            .unwrap();
+        assert_eq!(
+            engine.wait_exit(owner, id, EXIT_WAIT).unwrap(),
+            Some(ExitStatus::Exited(0))
+        );
+        assert_eq!(fs::read_to_string(&inside).unwrap(), "ok");
+        engine.close_session(owner, id).unwrap();
+
+        let escape = outside.join("escape.txt");
+        let id = engine
+            .create_session(owner, confined(&["write", escape.to_str().unwrap(), "no"]))
+            .unwrap();
+        assert_eq!(
+            engine.wait_exit(owner, id, EXIT_WAIT).unwrap(),
+            Some(ExitStatus::Exited(3))
+        );
+        assert!(!escape.exists());
+        engine.close_session(owner, id).unwrap();
+    }
 }

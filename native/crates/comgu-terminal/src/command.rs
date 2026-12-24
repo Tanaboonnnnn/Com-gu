@@ -1,4 +1,5 @@
 use crate::session::TerminalError;
+use comgu_confinement::ConfinementPolicy;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
@@ -124,6 +125,7 @@ pub struct CommandSpec {
     scope: CommandScope,
     env: Vec<(OsString, OsString)>,
     size: TerminalSize,
+    confinement: Option<ConfinementPolicy>,
 }
 
 impl CommandSpec {
@@ -155,6 +157,7 @@ impl CommandSpec {
             scope,
             env: Vec::new(),
             size: TerminalSize::default(),
+            confinement: None,
         })
     }
 
@@ -178,6 +181,13 @@ impl CommandSpec {
         self
     }
 
+    /// Opts this command into OS-enforced confinement. Without a policy the
+    /// engine keeps its existing lifecycle-only behavior.
+    pub fn with_confinement(mut self, policy: ConfinementPolicy) -> Self {
+        self.confinement = Some(policy);
+        self
+    }
+
     pub fn program(&self) -> &Path {
         &self.program
     }
@@ -196,6 +206,10 @@ impl CommandSpec {
 
     pub fn size(&self) -> TerminalSize {
         self.size
+    }
+
+    pub fn confinement(&self) -> Option<&ConfinementPolicy> {
+        self.confinement.as_ref()
     }
 }
 

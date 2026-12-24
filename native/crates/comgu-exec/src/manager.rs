@@ -15,6 +15,7 @@ use crate::text::{
     ExecOutput, ExecStatus, HeadTailBuffer, OUTPUT_LIMIT_BYTES, approx_tokens_from_byte_count,
     status_response,
 };
+use comgu_confinement::ConfinementPolicy;
 use comgu_files::ApprovedRoots;
 use comgu_jobs::model::MAX_TIMEOUT_MS;
 use comgu_jobs::{EffectClass, JobCompletion, JobRuntime, SubmitRequest};
@@ -49,6 +50,7 @@ pub struct ExecConfig {
     pub max_sessions: usize,
     pub output_limit: usize,
     pub post_exit_grace_ms: u64,
+    pub confinement: Option<ConfinementPolicy>,
 }
 
 impl Default for ExecConfig {
@@ -57,7 +59,17 @@ impl Default for ExecConfig {
             max_sessions: DEFAULT_MAX_SESSIONS,
             output_limit: OUTPUT_LIMIT_BYTES,
             post_exit_grace_ms: POST_EXIT_GRACE_MS,
+            confinement: None,
         }
+    }
+}
+
+impl ExecConfig {
+    /// Opts every `exec_command` session into OS-enforced confinement.
+    /// Without a policy the manager keeps its existing behavior.
+    pub fn with_confinement(mut self, policy: ConfinementPolicy) -> Self {
+        self.confinement = Some(policy);
+        self
     }
 }
 
@@ -178,6 +190,11 @@ impl ExecManager {
         if config.output_limit < 4 * 1024 || config.output_limit > 4 * 1024 * 1024 {
             return Err("invalid exec configuration: output_limit".to_owned());
         }
+        if let Some(policy) = &config.confinement
+            && policy.validate().is_err()
+        {
+            return Err("invalid exec configuration: confinement".to_owned());
+        }
         let engine = TerminalEngine::new(proof, Limits::default()).map_err(|error| {
             format!(
                 "terminal engine unavailable: {}",
@@ -225,7 +242,11 @@ impl ExecManager {
                 "Invalid arguments for exec_command: ".to_owned()
             };
             let parsed = parse_command_line(raw).map_err(|error| format!("{prefix}{error}"))?;
-            let spec = build_spec(&parsed, &workdir).map_err(|error| format!("{prefix}{error}"))?;
+            let mut spec =
+                build_spec(&parsed, &workdir).map_err(|error| format!("{prefix}{error}"))?;
+            if let Some(policy) = &self.config.confinement {
+                spec = spec.with_confinement(policy.clone());
+            }
             specs.push(spec);
         }
         let yield_ms = clamp_exec_yield(args.yield_time_ms);
@@ -909,6 +930,7 @@ fn describe_terminal_error(error: TerminalError) -> &'static str {
         TerminalError::InputClosed => "stdin is closed for this session",
         TerminalError::Unsupported => "the terminal is not supported on this platform",
         TerminalError::Unavailable => "the terminal is unavailable",
+        TerminalError::ConfinementUnavailable => "the confinement policy could not be enforced",
     }
 }
 

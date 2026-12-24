@@ -1,4 +1,5 @@
 use crate::command::TerminalSize;
+use comgu_confinement::ConfinementPolicy;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -8,6 +9,7 @@ pub(crate) struct SpawnRequest {
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub size: TerminalSize,
+    pub confinement: Option<ConfinementPolicy>,
 }
 
 #[cfg(windows)]

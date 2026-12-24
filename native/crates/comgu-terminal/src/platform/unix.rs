@@ -3,6 +3,7 @@
 use crate::command::TerminalSize;
 use crate::platform::SpawnRequest;
 use crate::session::{ExitStatus, TerminalError};
+use comgu_confinement::PreparedConfinement;
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{
@@ -63,14 +64,31 @@ impl PlatformSession {
             .stdout(Stdio::from(stdout_fd))
             .stderr(Stdio::from(stderr_fd));
 
+        let prepared = match &request.confinement {
+            Some(policy) => Some(
+                PreparedConfinement::prepare(policy)
+                    .map_err(|_| TerminalError::ConfinementUnavailable)?,
+            ),
+            None => None,
+        };
+
         // SAFETY: the closure runs in the forked child before exec and only
-        // calls async-signal-safe rustix syscalls. The child becomes a session
+        // calls async-signal-safe rustix syscalls and the confinement apply
+        // step (raw syscalls, no allocation). The child becomes a session
         // leader with the PTY slave as its controlling terminal so cancellation
         // can signal the whole process group.
         unsafe {
             command.pre_exec(move || {
                 setsid().map_err(errno_to_io)?;
                 ioctl_tiocsctty(BorrowedFd::borrow_raw(slave_raw)).map_err(errno_to_io)?;
+                if let Some(prepared) = &prepared {
+                    prepared.apply_in_child().map_err(|error| match error {
+                        comgu_confinement::ConfinementError::ApplyFailed(errno) => {
+                            std::io::Error::from_raw_os_error(errno)
+                        }
+                        _ => std::io::Error::from_raw_os_error(1),
+                    })?;
+                }
                 Ok(())
             });
         }

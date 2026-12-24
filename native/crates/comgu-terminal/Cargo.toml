@@ -15,6 +15,7 @@ doc = false
 test-fixture = []
 
 [dependencies]
+comgu-confinement = { path = "../comgu-confinement" }
 comgu-profile = { path = "../comgu-profile" }
 
 [target.'cfg(windows)'.dependencies]

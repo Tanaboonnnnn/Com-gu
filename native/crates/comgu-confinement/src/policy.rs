@@ -1,0 +1,418 @@
+//! Confinement policy: filesystem roots, network denial and resource limits.
+//!
+//! A policy is a pure value: construction validates every root and limit so a
+//! backend never receives a malformed policy. The policy itself enforces
+//! nothing; [`crate::PreparedConfinement`] applies it at spawn time.
+
+use std::path::{Component, Path, PathBuf};
+
+pub const MAX_ROOTS: usize = 16;
+pub const MAX_ROOT_BYTES: usize = 1024;
+pub const MIN_PROCESSES: u32 = 1;
+pub const MAX_PROCESSES: u32 = 1024;
+pub const DEFAULT_MAX_PROCESSES: u32 = 64;
+pub const MIN_MEMORY_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+pub const DEFAULT_MAX_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PolicyError {
+    EmptyRoots,
+    TooManyRoots,
+    RootNotAbsolute,
+    RootTooLong,
+    RootHasNul,
+    RootHasDotComponent,
+    InvalidProcessLimit,
+    InvalidMemoryLimit,
+}
+
+/// Network policy. Denial is the only supported mode: there is no
+/// unrestricted fallback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetworkPolicy {
+    Deny,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResourceLimits {
+    pub max_processes: u32,
+    pub max_memory_bytes: u64,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_processes: DEFAULT_MAX_PROCESSES,
+            max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+        }
+    }
+}
+
+/// Filesystem roots, network denial and resource limits for one confined child.
+///
+/// Read roots are readable (and executable) but not writable. Write roots are
+/// readable and writable; a write root implies read access on that root.
+/// Duplicate roots are ignored. At least one root is required.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfinementPolicy {
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+    network: NetworkPolicy,
+    limits: ResourceLimits,
+}
+
+impl Default for ConfinementPolicy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConfinementPolicy {
+    pub fn new() -> Self {
+        Self {
+            read_roots: Vec::new(),
+            write_roots: Vec::new(),
+            network: NetworkPolicy::Deny,
+            limits: ResourceLimits::default(),
+        }
+    }
+
+    pub fn read_root(mut self, path: impl Into<PathBuf>) -> Result<Self, PolicyError> {
+        let path = path.into();
+        validate_root(&path)?;
+        if self.read_roots.len() >= MAX_ROOTS {
+            return Err(PolicyError::TooManyRoots);
+        }
+        if !self.read_roots.iter().any(|root| root_eq(root, &path)) {
+            self.read_roots.push(path);
+        }
+        Ok(self)
+    }
+
+    pub fn write_root(mut self, path: impl Into<PathBuf>) -> Result<Self, PolicyError> {
+        let path = path.into();
+        validate_root(&path)?;
+        if self.write_roots.len() >= MAX_ROOTS {
+            return Err(PolicyError::TooManyRoots);
+        }
+        if !self.write_roots.iter().any(|root| root_eq(root, &path)) {
+            self.write_roots.push(path);
+        }
+        Ok(self)
+    }
+
+    pub fn with_limits(mut self, limits: ResourceLimits) -> Result<Self, PolicyError> {
+        validate_limits(&limits)?;
+        self.limits = limits;
+        Ok(self)
+    }
+
+    pub fn validate(&self) -> Result<(), PolicyError> {
+        if self.read_roots.is_empty() && self.write_roots.is_empty() {
+            return Err(PolicyError::EmptyRoots);
+        }
+        if self.read_roots.len() > MAX_ROOTS || self.write_roots.len() > MAX_ROOTS {
+            return Err(PolicyError::TooManyRoots);
+        }
+        for root in self.read_roots.iter().chain(self.write_roots.iter()) {
+            validate_root(root)?;
+        }
+        validate_limits(&self.limits)
+    }
+
+    pub fn read_roots(&self) -> &[PathBuf] {
+        &self.read_roots
+    }
+
+    pub fn write_roots(&self) -> &[PathBuf] {
+        &self.write_roots
+    }
+
+    pub fn network(&self) -> NetworkPolicy {
+        self.network
+    }
+
+    pub fn limits(&self) -> ResourceLimits {
+        self.limits
+    }
+}
+
+fn validate_limits(limits: &ResourceLimits) -> Result<(), PolicyError> {
+    if !(MIN_PROCESSES..=MAX_PROCESSES).contains(&limits.max_processes) {
+        return Err(PolicyError::InvalidProcessLimit);
+    }
+    if !(MIN_MEMORY_BYTES..=MAX_MEMORY_BYTES).contains(&limits.max_memory_bytes) {
+        return Err(PolicyError::InvalidMemoryLimit);
+    }
+    Ok(())
+}
+
+fn validate_root(path: &Path) -> Result<(), PolicyError> {
+    if !path.is_absolute() {
+        return Err(PolicyError::RootNotAbsolute);
+    }
+    if os_len(path) > MAX_ROOT_BYTES {
+        return Err(PolicyError::RootTooLong);
+    }
+    if has_nul(path) {
+        return Err(PolicyError::RootHasNul);
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(PolicyError::RootHasDotComponent);
+    }
+    if has_dot_component(path) {
+        return Err(PolicyError::RootHasDotComponent);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn has_dot_component(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split(['\\', '/'])
+        .any(|part| part == "." || part == "..")
+}
+
+#[cfg(not(windows))]
+fn has_dot_component(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split('/')
+        .any(|part| part == "." || part == "..")
+}
+
+#[cfg(windows)]
+fn os_len(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().count() * 2
+}
+
+#[cfg(unix)]
+fn os_len(path: &Path) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().len()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn os_len(path: &Path) -> usize {
+    path.to_string_lossy().len()
+}
+
+#[cfg(windows)]
+fn has_nul(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().any(|unit| unit == 0)
+}
+
+#[cfg(unix)]
+fn has_nul(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().contains(&0)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn has_nul(path: &Path) -> bool {
+    path.to_string_lossy().contains('\0')
+}
+
+#[cfg(windows)]
+fn root_eq(left: &Path, right: &Path) -> bool {
+    let left = left.to_string_lossy().replace('/', "\\");
+    let right = right.to_string_lossy().replace('/', "\\");
+    let left = left.trim_end_matches('\\');
+    let right = right.trim_end_matches('\\');
+    left.eq_ignore_ascii_case(right)
+}
+
+#[cfg(unix)]
+fn root_eq(left: &Path, right: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let trim = |path: &Path| {
+        let mut bytes = path.as_os_str().as_bytes().to_vec();
+        while bytes.len() > 1 && bytes.ends_with(b"/") {
+            bytes.pop();
+        }
+        bytes
+    };
+    trim(left) == trim(right)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn root_eq(left: &Path, right: &Path) -> bool {
+    let mut left = left.to_string_lossy().into_owned();
+    let mut right = right.to_string_lossy().into_owned();
+    while left.len() > 1 && left.ends_with('/') {
+        left.pop();
+    }
+    while right.len() > 1 && right.ends_with('/') {
+        right.pop();
+    }
+    left == right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn absolute(parts: &[&str]) -> PathBuf {
+        let mut path = if cfg!(windows) {
+            PathBuf::from(r"C:\")
+        } else {
+            PathBuf::from("/")
+        };
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    #[test]
+    fn valid_policy_exposes_roots_network_and_limits() {
+        let read = absolute(&["read"]);
+        let write = absolute(&["write"]);
+        let limits = ResourceLimits {
+            max_processes: 8,
+            max_memory_bytes: 256 * 1024 * 1024,
+        };
+        let policy = ConfinementPolicy::new()
+            .read_root(&read)
+            .unwrap()
+            .write_root(&write)
+            .unwrap()
+            .with_limits(limits)
+            .unwrap();
+        policy.validate().unwrap();
+        assert_eq!(policy.read_roots(), &[read]);
+        assert_eq!(policy.write_roots(), &[write]);
+        assert_eq!(policy.network(), NetworkPolicy::Deny);
+        assert_eq!(policy.limits(), limits);
+    }
+
+    #[test]
+    fn defaults_are_valid_limits_and_deny_network() {
+        let policy = ConfinementPolicy::new()
+            .write_root(absolute(&["work"]))
+            .unwrap();
+        policy.validate().unwrap();
+        assert_eq!(policy.limits(), ResourceLimits::default());
+        assert_eq!(policy.network(), NetworkPolicy::Deny);
+    }
+
+    #[test]
+    fn empty_policy_is_rejected() {
+        assert_eq!(
+            ConfinementPolicy::new().validate(),
+            Err(PolicyError::EmptyRoots)
+        );
+    }
+
+    #[test]
+    fn relative_and_dot_roots_are_rejected() {
+        assert_eq!(
+            ConfinementPolicy::new().read_root("relative/path"),
+            Err(PolicyError::RootNotAbsolute)
+        );
+        let parent = if cfg!(windows) {
+            PathBuf::from(r"C:\work\..\escape")
+        } else {
+            PathBuf::from("/work/../escape")
+        };
+        assert_eq!(
+            ConfinementPolicy::new().write_root(parent),
+            Err(PolicyError::RootHasDotComponent)
+        );
+        let dot = if cfg!(windows) {
+            PathBuf::from(r"C:\work\.\inside")
+        } else {
+            PathBuf::from("/work/./inside")
+        };
+        assert_eq!(
+            ConfinementPolicy::new().read_root(dot),
+            Err(PolicyError::RootHasDotComponent)
+        );
+    }
+
+    #[test]
+    fn nul_and_oversized_roots_are_rejected() {
+        let nul = if cfg!(windows) {
+            PathBuf::from("C:\\work\0bad")
+        } else {
+            PathBuf::from("/work\0bad")
+        };
+        assert_eq!(
+            ConfinementPolicy::new().read_root(nul),
+            Err(PolicyError::RootHasNul)
+        );
+        let long = absolute(&["a".repeat(MAX_ROOT_BYTES).as_str()]);
+        assert_eq!(
+            ConfinementPolicy::new().read_root(long),
+            Err(PolicyError::RootTooLong)
+        );
+    }
+
+    #[test]
+    fn duplicate_roots_are_deduplicated_and_bounded() {
+        let root = absolute(&["work"]);
+        let policy = ConfinementPolicy::new()
+            .read_root(&root)
+            .unwrap()
+            .read_root(&root)
+            .unwrap();
+        assert_eq!(policy.read_roots().len(), 1);
+        let mut policy = ConfinementPolicy::new();
+        for index in 0..MAX_ROOTS {
+            policy = policy
+                .read_root(absolute(&[format!("r{index}").as_str()]))
+                .unwrap();
+        }
+        assert_eq!(policy.read_roots().len(), MAX_ROOTS);
+        assert_eq!(
+            policy.read_root(absolute(&["overflow"])),
+            Err(PolicyError::TooManyRoots)
+        );
+    }
+
+    #[test]
+    fn limits_are_bounded() {
+        let root = absolute(&["work"]);
+        let base = ConfinementPolicy::new().write_root(root).unwrap();
+        assert_eq!(
+            base.clone()
+                .with_limits(ResourceLimits {
+                    max_processes: 0,
+                    max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+                })
+                .unwrap_err(),
+            PolicyError::InvalidProcessLimit
+        );
+        assert_eq!(
+            base.clone()
+                .with_limits(ResourceLimits {
+                    max_processes: MAX_PROCESSES + 1,
+                    max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+                })
+                .unwrap_err(),
+            PolicyError::InvalidProcessLimit
+        );
+        assert_eq!(
+            base.clone()
+                .with_limits(ResourceLimits {
+                    max_processes: 1,
+                    max_memory_bytes: MIN_MEMORY_BYTES - 1,
+                })
+                .unwrap_err(),
+            PolicyError::InvalidMemoryLimit
+        );
+        assert_eq!(
+            base.with_limits(ResourceLimits {
+                max_processes: 1,
+                max_memory_bytes: MAX_MEMORY_BYTES + 1,
+            })
+            .unwrap_err(),
+            PolicyError::InvalidMemoryLimit
+        );
+    }
+}
