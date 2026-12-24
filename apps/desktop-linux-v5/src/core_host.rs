@@ -16,6 +16,8 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -26,6 +28,7 @@ const UNSERVED_WAIT: Duration = Duration::from_millis(500);
 
 pub(crate) struct CoreHost {
     profile: PathBuf,
+    acquired: Arc<AtomicBool>,
     finished: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
@@ -33,24 +36,30 @@ pub(crate) struct CoreHost {
 impl CoreHost {
     pub(crate) fn spawn(profile: PathBuf) -> Self {
         let (sender, finished) = mpsc::channel();
+        let acquired = Arc::new(AtomicBool::new(false));
         let thread_profile = profile.clone();
+        let thread_acquired = Arc::clone(&acquired);
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let _ = run_profile(&thread_profile);
+                let _ = run_profile(&thread_profile, &thread_acquired);
                 let _ = sender.send(());
             });
         Self {
             profile,
+            acquired,
             finished,
             thread: thread.ok(),
         }
     }
 
     /// Ask the in-process Core to stop over the authenticated local-control
-    /// socket and wait a bounded time for its reverse-order shutdown.
+    /// socket and wait a bounded time for its reverse-order shutdown. Only a
+    /// host that acquired the profile lease sends the authenticated stop, so a
+    /// host that failed to start never stops an externally owned Core.
     pub(crate) fn shutdown(mut self) {
-        let requested = crate::activity::stop(&self.profile).is_ok();
+        let requested =
+            self.acquired.load(Ordering::Acquire) && crate::activity::stop(&self.profile).is_ok();
         let wait = if requested {
             SHUTDOWN_WAIT
         } else {
@@ -64,9 +73,10 @@ impl CoreHost {
     }
 }
 
-fn run_profile(profile: &Path) -> Result<(), ()> {
+fn run_profile(profile: &Path, acquired: &AtomicBool) -> Result<(), ()> {
     let admitted = admit_profile(profile).map_err(|_| ())?;
     let lease = ProfileLease::try_acquire(admitted.path()).map_err(|_| ())?;
+    acquired.store(true, Ordering::Release);
     let settings = Settings::load(admitted.path()).map_err(|_| ())?;
     state_admitted(&lease, admitted.path())?;
     let mut config = CoreRuntimeConfig::new(admitted.path())
@@ -277,7 +287,7 @@ mod tests {
         let other = scratch.0.parent().unwrap().join("other");
         fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
         std::os::unix::fs::symlink(&other, scratch.0.join(STATE_NAME)).unwrap();
-        assert!(run_profile(&scratch.0).is_err());
+        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
         assert!(
             fs::symlink_metadata(scratch.0.join(STATE_NAME))
                 .unwrap()
@@ -299,12 +309,31 @@ mod tests {
             b"{\"version\":1,\"extra\":true}",
         )
         .unwrap();
-        assert!(run_profile(&scratch.0).is_err());
+        assert!(run_profile(&scratch.0, &AtomicBool::new(false)).is_err());
         assert!(!scratch.0.join(STATE_NAME).exists());
         assert!(!scratch.0.join(TOKEN_NAME).exists());
         assert!(!scratch.0.join(ROUTES_NAME).exists());
         assert!(!scratch.0.join(JOB_STORE_NAME).exists());
         assert!(!scratch.0.join(LOG_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
+    fn shutdown_does_not_stop_an_externally_owned_core() {
+        let scratch = Scratch::with_existing_state();
+        write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+        let host = CoreHost::spawn(scratch.0.clone());
+        wait_for_socket(&scratch.0);
+        let second = CoreHost::spawn(scratch.0.clone());
+        second.shutdown();
+        let mut status = Vec::new();
+        write_status_request(TOKEN, &mut status).unwrap();
+        assert_eq!(
+            decode_status_reply(&exchange(&scratch.0, &status)),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        host.shutdown();
+        assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }
 
