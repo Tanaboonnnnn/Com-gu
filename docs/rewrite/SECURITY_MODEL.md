@@ -11,55 +11,94 @@
 - Credentials belong to the approved profile and OS account. No credentials,
   internal addresses, screenshots or real profiles in tests, logs or public history.
 - Pin binaries and verify their provenance and notices before use. No automatic
-  provider, telemetry, browser, or update egress from the GUI adapter.
+  provider, telemetry or browser egress from the GUI adapter; update egress is
+  limited to GitHub Releases on an explicit check or install action.
 
 ## v5 profile settings source
 
 `<profile>/settings.json` is the only v5 settings source for approved roots,
-connection enablement and read-only mode. It never carries credentials,
-tokens, keys, routes or endpoints and never imports v4 settings.
+connection enablement, channel configuration and read-only mode; it never
+imports v4 settings. `settings.json` may store channel configuration and
+credentials for `openai_tunnel`, `tailscale` and `zrok2`; stored secrets (API
+key, tunnel ID, zrok account token, proof path/response, issuer host, binary
+path) are redacted from `Settings` Debug output and never appear in `core.log`
+or `settings.summary`.
 
 - **Bounded and strict:** at most 256 KiB; parsed as strict JSON (duplicate
   keys and trailing bytes refused); unknown, missing or mistyped fields
   refuse startup (`RuntimeError::Settings`). A missing file is an
   unconfigured profile; a present file must be a regular non-symlink file
   owned by the effective user (Unix) or a non-reparse regular file (Windows).
+  On Unix the profile directory is owner-only (`0700`), and a settings file
+  that stores any channel configuration must be owner-only
+  (`mode & 0o077 == 0`, e.g. `0600`/`0400`); a group- or world-accessible file
+  is refused at startup with the fixed reason `the settings file stores
+  channel configuration and is accessible to other users`
+  (`SettingsError::InsecurePermissions`). Boolean-only files keep the existing
+  rules. Any Core writer must create `settings.json` `0600` (the Linux
+  fresh-profile bootstrap writes a default `0600` file).
 - **Approved roots:** at most 32 entries with validated lowercase aliases and
   absolute existing directory paths (at most 4096 bytes, no control
   characters). Relative, UNC/`//`, filesystem-root, missing, non-directory,
   duplicate-alias, duplicate-path and overlapping (parent/child) roots are
   refused. Paths are canonicalized before use; the File engine still applies
   operation-time authorization and rechecks.
-- **Connection enablement:** four booleans only. Disabled components stay
-  `NotConfigured`. `gemini_gateway` restores saved profile pairing state
-  without re-pairing; enabled `tailscale`, `zrok2` and `openai_tunnel`
-  components have no credentials in this file and report `Refused` with fixed
-  reasons until a later slice supplies configuration and credentials.
+- **Connection enablement and channel configuration:** each connection
+  entry is either a bare enablement boolean or an object with an explicit
+  `enabled` flag plus channel fields: `openai_tunnel` (`tunnel_id`,
+  `api_key`, `binary_path`, optional `surface` `core`|`gemini`), `tailscale`
+  (`issuer`, `selected_root`, `local_port`, optional `endpoint`) and `zrok2`
+  (`api_base_url`, `account_token`, `reserved_name`, optional `surface`,
+  `proof_base_url`, `proof_path`, `proof_response`). `binary_path` must be an
+  absolute path to a regular file (on Unix owned by the effective user;
+  `\\`/`//` UNC paths and control characters are refused). A Tailscale
+  `endpoint` is trusted user configuration: any absolute Unix socket path, or
+  numeric loopback `http://127.0.0.1:<port>` / `http://[::1]:<port>`.
+  Disabled components stay `NotConfigured`. `gemini_gateway` restores saved
+  profile pairing state without re-pairing. Enabled `tailscale`, `zrok2` and
+  `openai_tunnel` start from stored channel config; an enabled channel with
+  missing or invalid config stays fail-closed and reports `Refused` with a
+  fixed, secret-free reason (e.g. `openai tunnel id invalid`, `openai api key
+  invalid`, `openai tunnel client binary invalid`, `openai tunnel client
+  binary unavailable`, `openai tunnel client binary is not a regular file`,
+  `openai tunnel client binary owner refused`, `tailscale route issuer is not
+  configured`, `tailscale localapi endpoint refused`, `zrok account token is
+  not configured`, `zrok api endpoint refused`, `zrok proof invalid`) and
+  nothing starts.
 - **Read-only:** `read_only: true` clears mutating effective capabilities
   (`create`, `edit`, `move_file`, `delete_file`, `command`, `control`,
-  `clipboard_write`) while keeping read, browse, search, metadata and screen
-  observation; mutating tools are reported disabled and refused.
+  `clipboard_write`) while keeping read, browse, search, metadata, screen
+  observation and `clipboard_read`; mutating tools are reported disabled and
+  refused.
 - **Summary:** `settings.summary` reports the loaded profile, lease, approved
   roots (alias and canonical path), limits, `read_only` and the four
   connection flags within the 16 KiB bounded reply; no secrets.
 
-## OS-enforced confinement (phase 4, first slice)
+## OS-enforced confinement (default-on)
 
 `comgu-confinement` defines a validated `ConfinementPolicy` (filesystem read
 roots, write roots, network denial, process and memory limits) and a
-`PreparedConfinement` apply step. `comgu-terminal` and `comgu-exec` expose it
-only as an opt-in seam: without a policy, existing PTY + Job Object/process
-group lifecycle behavior is unchanged and is still **not** confinement.
+`PreparedConfinement` apply step. `ExecConfig::default()` uses
+`ConfinementMode::Default`: confinement is enforced when the OS mechanism is
+available, and a command runs unconfined only when the mechanism is unsupported
+(`UnsupportedKernel` or `UnsupportedPlatform`), with a warning,
+`confinement: "unavailable"` in the tool response and a
+`confinement_unavailable` event in `core.log`. `with_confinement` selects an
+explicit fail-closed policy and `without_confinement()` opts out.
 
 ### Fail-closed rules
 
 - A policy is validated at construction (absolute roots, no `.`/`..`/NUL,
   bounded count/length, bounded process and memory limits, at least one root).
   An invalid policy is refused before any process work.
-- When a policy is set, preparation must succeed before the child is spawned.
-  Any preparation or child-apply failure refuses the spawn
+- In explicit `Policy` mode, preparation must succeed before the child is
+  spawned. Any preparation or child-apply failure refuses the spawn
   (`TerminalError::ConfinementUnavailable` or `SpawnFailed`); there is no
   fallback to an unconfined child.
+- In `Default` mode, only `UnsupportedKernel`/`UnsupportedPlatform` fall back
+  to an unconfined child (with the warning and log event above). Every other
+  preparation error (policy, root, token, Job Object, ACL or apply failure)
+  fails closed and refuses the spawn.
 - Linux refuses with `UnsupportedKernel` when the kernel lacks Landlock or
   seccomp (including the required seccomp actions), or on unsupported
   architectures.
@@ -76,7 +115,17 @@ Enforced by the kernel:
 
 - Landlock read roots (read + execute) and write roots (all handled filesystem
   rights, including truncate and cross-directory refer where the ABI supports
-  them). Write roots imply read access on that root. Device `ioctl` is not
+  them). Write roots imply read access on that root. The default exec policy
+  uses the approved roots as write roots plus `/dev/null` as a writable device
+  root; read roots are the system directories (`/usr`, `/lib`, `/lib64`,
+  `/bin`, `/sbin` that exist), specific system files/directories
+  (`/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/nsswitch.conf`,
+  `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/resolv.conf`,
+  `/etc/ssl/certs`, `/etc/ca-certificates`), `/dev/urandom`, `/dev/zero`, and
+  the program's directory only when the canonical program path is inside an
+  approved root or one of those system read roots. The confined process also
+  gets read access to its own `/proc/self` directory, added in the child
+  before enforcement so it resolves to the child's PID. Device `ioctl` is not
   restricted (`LANDLOCK_ACCESS_FS_IOCTL_DEV` is not handled).
 - seccomp-BPF denies network socket families (`AF_INET`, `AF_INET6`,
   `AF_PACKET`, `AF_NETLINK`, `AF_VSOCK`, `AF_BLUETOOTH`, `AF_XDP`, `AF_RDS`,
@@ -94,9 +143,9 @@ Enforced by the kernel:
 Enforced by the OS:
 
 - `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED` and a
-  per-instance capability SID in the restricting list. The capability SID is
-  added to the token default DACL so child-created kernel objects remain
-  writable.
+  per-instance capability SID, Everyone and the logon SID in the restricting
+  list. The capability and logon SIDs are added to the token default DACL so
+  child-created kernel objects remain writable.
 - Each write root receives an inheritable ACE for the capability SID while the
   confinement is alive; `SetNamedSecurityInfoW` propagates it to existing
   children and the ACE is revoked when the confinement is dropped. The child is
@@ -115,10 +164,29 @@ assumed):
   access. A caller that requires network denial must not rely on the Windows
   backend.
 
+### Desktop tools (CUA)
+
+The shipped Core wires the CUA desktop backend. `observe` and `computer` are
+live only when the sibling `comgu-cua-driver[.exe]` sidecar is present next to
+the app as a regular non-symlink file (executable on Unix); when it is absent
+the default `UnavailableDesktopBackend` stays in place and calls return
+`TOOL_UNAVAILABLE` (fail-closed). Per-action capability checks apply and
+desktop calls are serialized; read-only mode keeps screen observation and
+`clipboard_read`.
+
+### Auto-update
+
+The in-app updater checks GitHub Releases for `comgu5-x.y.z` tags only,
+downloads the platform installer over HTTPS, verifies its SHA-256 against
+`SHA256SUMS.txt`, and installs only on an explicit Install action
+(`msiexec /i ... /qn /norestart` on Windows, `pkexec dpkg -i` on Linux). It
+never detects or removes v4; artifacts remain unsigned.
+
 ### NOT_RUN
 
-- Linux Landlock/seccomp runtime enforcement and macOS fail-closed behavior are
-  verified by the hosted probe/CI, not on the local Windows device.
+- Linux Landlock/seccomp runtime enforcement and macOS default-fallback
+  behavior are verified by the hosted probe/CI, not on the local Windows
+  device.
 - Windows 10/ARM64, live Core/profile startup under a real `ProfileLease`,
   MCP tool exposure of confinement, and real installed-app checks are NOT_RUN.
 - Windows read-root and network confinement are not implemented; they are not

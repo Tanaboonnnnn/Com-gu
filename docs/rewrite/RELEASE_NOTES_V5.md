@@ -17,20 +17,57 @@ is built from the native workspace and is not included in these installers.
   (English/ไทย), theme toggle (dark by default, light optional), live status
   and power control. The layout is responsive and stacks below 900 px. The
   same UI ships on Windows and Linux. The Profile tab is removed; the settings
-  summary and profile path are shown in Status.
+  summary and profile path are shown in Status, and Status includes an Updates
+  card.
 - **Core and Desktop merged into one app**: `ComGu5Desktop.exe` on Windows
   and `comgu5-desktop` on Linux host Core in-process on the installed or
   admitted profile, so a separate Core start is no longer required. The
-  Windows MSI installs only `ComGu5Desktop.exe` and the Linux `.deb` installs
-  only `/usr/bin/comgu5-desktop`. Closing the app shuts down the hosted Core.
+  Windows MSI installs `ComGu5Desktop.exe` and the `comgu-cua-driver.exe`
+  sidecar; the Linux `.deb` installs `/usr/bin/comgu5-desktop` and
+  `/usr/bin/comgu-cua-driver`. Closing the app shuts down the hosted Core.
   Launching with an explicit `--profile` still attaches to an external Core.
+  On Windows the hosted Core runs headless so only the Tauri window is shown;
+  the native Core window appears only for first-run Setup consent.
+- **OS confinement on by default**: `exec_command` sessions use
+  `ConfinementMode::Default`. Confinement is enforced when the OS mechanism is
+  available; when the mechanism is unsupported (`UnsupportedKernel` or
+  `UnsupportedPlatform`) the command runs unconfined with a warning,
+  `confinement: "unavailable"` and a `confinement_unavailable` event in
+  `core.log`. Other preparation errors fail closed. `with_confinement`
+  selects an explicit fail-closed policy and `without_confinement()` opts out.
+  Linux uses Landlock + seccomp + rlimits with read roots narrowed to system
+  directories/files and the approved roots (`/dev/null` writable, child-only
+  `/proc/self`); Windows uses a restricted token,
+  Job Object and write-root ACLs (write roots, process/memory limits,
+  privilege stripping and UI restrictions; reads follow the caller token and
+  network denial is not enforced); macOS reports `UnsupportedPlatform`.
+- **CUA desktop tools wired**: the shipped Core wires the CUA desktop backend.
+  `observe` and `computer` are live when the sibling `comgu-cua-driver[.exe]`
+  sidecar is present and return `TOOL_UNAVAILABLE` when it is absent
+  (fail-closed). Read-only mode keeps screen observation and `clipboard_read`.
+- **Channel configuration in `settings.json`**: `openai_tunnel`, `tailscale`
+  and `zrok2` entries can carry their channel fields (tunnel ID, API key,
+  binary path, zrok account token/proof values, Tailscale issuer/root/port,
+  endpoints). Stored secrets are redacted from Debug output and never written
+  to `core.log` or `settings.summary`; on Unix a settings file that stores
+  channel configuration must be owner-only. Enabled channels with incomplete
+  or invalid configuration report `refused` with fixed reasons.
+- **v5→v5 auto-update**: the app checks GitHub Releases for `comgu5-x.y.z`
+  tags only, downloads the platform installer over HTTPS, verifies its SHA-256
+  against `SHA256SUMS.txt`, and installs only when the user chooses Install
+  (`msiexec /i ... /qn /norestart` on Windows, `pkexec dpkg -i` on Linux).
+  v4 releases are never detected or removed.
+- **Linux first setup**: when `COMGU_V5_DATA_HOME` is unset, the app uses the
+  documented default `$XDG_DATA_HOME/comgu5` (or `$HOME/.local/share/comgu5`)
+  and creates it privately (0700); a fresh profile bootstraps `native-state-v5`
+  and a default `settings.json` (0600).
 
 ## Release assets
 
 | Asset | Platform | What it is |
 | --- | --- | --- |
-| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs exactly `ComGu5Desktop.exe` into `%LOCALAPPDATA%\ComGu5NativeProgram`. No custom actions, services, shortcuts, elevation, launch or automatic upgrade. Unsigned. |
-| `comgu5_5.0.1_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop role ELF against the verified Noble sysroot. Unsigned. |
+| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. No custom actions, services, shortcuts, elevation or launch. Unsigned. |
+| `comgu5_5.0.1_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop and cua-driver role ELFs against the verified Noble sysroot. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
@@ -41,19 +78,19 @@ is built from the native workspace and is not included in these installers.
 
 - **Windows x64** (`windows-2025`, MSVC, Rust 1.100.1): the reviewed same-job
   product MSI prototype builds `comgu-v5-desktop.exe` (`apps/desktop-windows-v5`,
-  Tauri 2, release), stages the single payload, compiles
-  `native/packaging/windows-v5/ComGu5.wxs` with WiX 3.14.1 `candle.exe`, binds
-  with `light.exe -sval`, reads the MSI tables and the embedded cabinet back
-  through `msi.dll`, and prints
-  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=1 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
+  Tauri 2, release) and `comgu-cua-driver.exe` (`comgu-cua-driver`, release),
+  stages the two payloads, compiles `native/packaging/windows-v5/ComGu5.wxs`
+  with WiX 3.14.1 `candle.exe`, binds with `light.exe -sval`, reads the MSI
+  tables and both embedded cabinets back through `msi.dll`, and prints
+  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
   The workflow re-hashes the MSI on disk against that readback, writes
   `ComGu5.msi.sha256`, and generates and re-checks the SBOM with
   `--msi-sha256`/`--msi-bytes`.
 - **Linux x64** (`ubuntu-24.04`): the reviewed private Noble closure freezes
   signed Ubuntu 24.04 base `main`+`universe` metadata, acquires and verifies
   the signed base payloads, materializes the private sysroot and dpkg admindir,
-  builds `comgu5-desktop` (`apps/desktop-linux-v5`) with Rust 1.100.1,
-  qualifies the desktop ELF, then runs
+  builds `comgu5-desktop` (`apps/desktop-linux-v5`) and `comgu-cua-driver`
+  (`comgu-cua-driver`) with Rust 1.100.1, qualifies both ELFs, then runs
   `native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh` with stock
   `dpkg-deb`/`dpkg-shlibdeps`/`readelf`. The script re-derives `Depends`,
   refuses drift against `control.in`, builds the `.deb`, reads back control
@@ -79,13 +116,27 @@ recorded in the generated build record section of the release body.
   identity. Windows SmartScreen and Linux package tools may warn. Verify
   `SHA256SUMS.txt` before running anything.
 - **Windows MSI is per-user**: `InstallScope="perUser"`,
-  `InstallPrivileges="limited"`, `Platform="x64"`. It installs only
-  `ComGu5Desktop.exe` into `%LOCALAPPDATA%\ComGu5NativeProgram`, with no
-  shortcuts, services, elevation, launch or automatic upgrade.
-- **No install-over and no v4→v5 migration**: v5 is a separate clean install
-  with fresh setup. v4.1.7 remains untouched and v5 uses separate package,
-  executable and data names.
-- **No auto-update**: v5 has no updater or servicing; updates are manual.
+  `InstallPrivileges="limited"`, `Platform="x64"`. It installs
+  `ComGu5Desktop.exe` and `comgu-cua-driver.exe` into
+  `%LOCALAPPDATA%\ComGu5NativeProgram`, with no shortcuts, services, elevation
+  or launch. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed
+  UpgradeCode; downgrades and same-version reinstalls are refused; v4 is never
+  detected or removed.
+- **No v4→v5 install-over and no v4→v5 migration**: v5 is a separate clean
+  install with fresh setup. v4.1.7 remains untouched and v5 uses separate
+  package, executable and data names. v5→v5 updates are supported through the
+  in-app updater.
+- **Auto-update is v5→v5 only**: the in-app updater checks GitHub Releases for
+  `comgu5-x.y.z` tags only, verifies the installer SHA-256 against
+  `SHA256SUMS.txt`, and installs only on an explicit Install action. It never
+  detects or removes v4; artifacts remain unsigned.
+- **Confinement limits**: on Windows, reads follow the caller token and
+  network denial is not enforced; on Linux, device `ioctl` is not restricted;
+  on platforms without a supported mechanism (macOS) the default mode runs
+  unconfined with a warning and `confinement: "unavailable"`.
+- **Settings secrets**: `settings.json` may store channel credentials; on
+  Unix a file that stores channel configuration must be owner-only
+  (`mode & 0o077 == 0`) and is refused otherwise.
 - **macOS is Core-only in V1**: no macOS packaging exists and no macOS
   installer or artifact is attached; macOS runtime is NOT_RUN.
 - **Linux**: the Ubuntu 24.04 amd64 `.deb` is the only Linux package; Linux
@@ -103,12 +154,12 @@ recorded in the generated build record section of the release body.
   accounts.
 - **Linux**: installation on Ubuntu 24.04, Desktop launch/WebKit context, Core
   start/IPC, live providers and real accounts, Linux ARM64.
-- **Desktop automation (CUA)**: the driver/adapter source exists in the native
-  workspace, but the shipped Core keeps the default `UnavailableDesktopBackend`;
-  Desktop tool calls return `TOOL_UNAVAILABLE` until a driver is wired, and
-  live GUI sessions are NOT_RUN.
-- **Scope cut**: install-over and v4→v5 migration are cut; v5 is a clean
-  separate install with fresh setup.
+- **Desktop automation (CUA)**: the backend is wired and the driver sidecar
+  is packaged; live GUI sessions, real desktop capture/input on hosted runners
+  and per-capability settings remain NOT_RUN.
+- **Scope cut**: v4→v5 install-over and v4→v5 migration are cut; v5 is a clean
+  separate install with fresh setup. v5→v5 updates are supported through the
+  in-app updater.
 - **Publishing**: manual owner step; the workflow never publishes.
 
 ## Install and verify
@@ -124,19 +175,22 @@ recorded in the generated build record section of the release body.
    `sha256sum -c SHA256SUMS.txt` on Linux, or compare
    `Get-FileHash -Algorithm SHA256` on Windows.
 3. **Windows x64**: run `ComGu5.msi` as the ordinary user (per-user, no
-   elevation). It installs `ComGu5Desktop.exe` to
+   elevation). It installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` to
    `%LOCALAPPDATA%\ComGu5NativeProgram` and creates no shortcut and no launch.
    Start `ComGu5Desktop.exe` (do not use **Run as administrator**); it hosts
-   Core in-process on the installed profile and opens on Connections. The
-   artifacts are unsigned.
+   Core in-process on the installed profile, shows only the Tauri window (the
+   native Core window appears only for first-run Setup consent) and opens on
+   Connections. The artifacts are unsigned.
 4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.1_amd64.deb` (or
-   `sudo dpkg -i` followed by `sudo apt-get -f install`). Before launching
-   `comgu5-desktop`, pre-admit an explicit absolute, owned, non-symlink,
-   mode-0700 directory with a literal `comgu5` component as
-   `COMGU_V5_DATA_HOME`; there is no default, XDG or v4 fallback. Launch
-   `comgu5-desktop`; it hosts Core in-process on the admitted profile. To
-   attach to a separate Core that is already running instead, run
-   `comgu5-desktop --profile <path>`. The package is unsigned.
+   `sudo dpkg -i` followed by `sudo apt-get -f install`). When
+   `COMGU_V5_DATA_HOME` is set it must be an explicit absolute, owned,
+   non-symlink, mode-0700 directory with a literal `comgu5` component; when it
+   is unset the app uses `$XDG_DATA_HOME/comgu5` (or
+   `$HOME/.local/share/comgu5`) and creates it privately (0700). Launch
+   `comgu5-desktop`; it hosts Core in-process on the admitted profile and
+   bootstraps `native-state-v5` and a default `settings.json` (0600) on a
+   fresh profile. To attach to a separate Core that is already running
+   instead, run `comgu5-desktop --profile <path>`. The package is unsigned.
 5. Keep v4 installed and untouched if you still need it; v5 uses separate
    package, executable and data names.
 

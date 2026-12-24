@@ -6,19 +6,34 @@ ComGu 5.0.1 is the next v5 release with tag `comgu5-5.0.1` (Windows x64
 per-user MSI and Ubuntu 24.04 amd64 `.deb`). It adds the v4-style desktop UI
 (five tabs: Home, Connections, Activity, Tools, Status; the app opens on
 Connections, which leads through setup; dark theme by default with a light
-toggle; English/Thai; responsive) and merges Core and Desktop into one app
-(single `ComGu5Desktop.exe` on Windows and `comgu5-desktop` on Linux, Core
-hosted in-process). The Windows MSI installs only `ComGu5Desktop.exe` and the
-Linux `.deb` installs only `/usr/bin/comgu5-desktop`. The release notes are
-[RELEASE_NOTES_V5.md](RELEASE_NOTES_V5.md).
+toggle; English/Thai; responsive; Updates card in Status), merges Core and
+Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core
+in-process; the Windows hosted Core runs headless so only the Tauri window is
+shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` /
+`/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default
+for `exec_command` (unconfined fallback only when the OS mechanism is
+unsupported, with a warning, `confinement: "unavailable"` and a
+`confinement_unavailable` log event; other preparation errors fail closed),
+wires the CUA desktop backend (`observe`/`computer` live when the sidecar is
+present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and
+secrets in `settings.json` (owner-only on Unix when channel configuration is
+stored; redacted from Debug and never in `core.log`/`settings.summary`), adds
+v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified,
+`msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup
+(default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when
+`COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json`
+bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and
+`comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the
+Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`.
+The release notes are [RELEASE_NOTES_V5.md](RELEASE_NOTES_V5.md).
 
 Status: the 5.0.1 source changes are in review; the hosted v5 native probe,
 the `.github/workflows/v5-release.yml` build at tag `comgu5-5.0.1`, the
 install/launch checks and publishing are **NOT_RUN** at the time of this
 record. Publishing the release and tag `comgu5-5.0.1` is a manual owner step;
 the workflow never publishes. macOS is Core-only V1 (no macOS artifact;
-`NOT_RUN-macos-arm64.txt`). The artifacts are unsigned and there is no
-auto-update. Stable v4.1.7 is unaffected.
+`NOT_RUN-macos-arm64.txt`). The artifacts are unsigned; v5→v5 auto-update is
+in-app only. Stable v4.1.7 is unaffected.
 
 ## ComGu 5.0.0 (published 2026-12-24)
 
