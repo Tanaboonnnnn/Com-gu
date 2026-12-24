@@ -74,9 +74,7 @@ fn main() -> ExitCode {
             let mut buffer: Vec<u8> = Vec::new();
             match buffer.try_reserve_exact(bytes) {
                 Ok(()) => {
-                    for _ in (0..bytes).step_by(4096) {
-                        buffer.push(0);
-                    }
+                    buffer.resize(bytes, 0);
                     ExitCode::SUCCESS
                 }
                 Err(_) => ExitCode::from(ALLOC_DENIED),
