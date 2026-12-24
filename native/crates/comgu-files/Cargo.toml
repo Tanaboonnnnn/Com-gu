@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version = "1.85"
 publish = false
 
+[dependencies]
+regex = "=1.13.2"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 comgu-approved-read = { path = "../comgu-approved-read" }
 

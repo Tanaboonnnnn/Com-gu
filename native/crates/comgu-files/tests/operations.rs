@@ -3,10 +3,10 @@ mod common;
 use std::fs;
 
 use comgu_files::{
-    CreateRequest, DeleteRequest, EntryKind, ErrorKind, FileEngine, ListRequest,
-    MAX_CONTENT_FILE_BYTES, MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_WRITE_BYTES, MoveRequest,
-    ReadBytesRequest, ReadRequest, RenameRequest, SearchMode, SearchRequest, SearchStop,
-    WriteRequest,
+    CreateRequest, DeleteRequest, EntryKind, ErrorKind, FileEngine, GlobTruncation, ListRequest,
+    MAX_CONTENT_FILE_BYTES, MAX_GLOB_MATCHES, MAX_LIST_ENTRIES, MAX_READ_BYTES, MAX_WRITE_BYTES,
+    MoveRequest, ReadBytesRequest, ReadRequest, RenameRequest, SearchMode, SearchRequest,
+    SearchStop, WriteRequest,
 };
 use common::{Scratch, approved_root, assert_no_physical_leak, create_dir_link, native};
 
@@ -625,16 +625,72 @@ fn search_semantics_and_bounds() {
     assert!(oversized.truncated);
     assert_eq!(oversized.stopped_because, Some(SearchStop::Size));
 
-    assert_eq!(
-        engine
-            .search(SearchRequest {
-                regex: true,
-                ..SearchRequest::content("hello")
-            })
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidArgument
+    let regex = engine
+        .search(SearchRequest {
+            regex: true,
+            ..SearchRequest::content("h.llo")
+        })
+        .unwrap();
+    let mut regex_hits: Vec<(String, usize, String)> = regex
+        .hits
+        .iter()
+        .map(|hit| {
+            (
+                hit.path.clone(),
+                hit.line.unwrap(),
+                hit.text.clone().unwrap(),
+            )
+        })
+        .collect();
+    regex_hits.sort();
+    assert_eq!(regex_hits, hits);
+    assert!(!regex.truncated);
+
+    let regex_case_sensitive = engine
+        .search(SearchRequest {
+            regex: true,
+            case_sensitive: true,
+            ..SearchRequest::content("H.llo")
+        })
+        .unwrap();
+    assert_eq!(regex_case_sensitive.hits.len(), 1);
+    assert_eq!(regex_case_sensitive.hits[0].path, "/project/docs/readme.md");
+    assert_eq!(regex_case_sensitive.hits[0].line, Some(1));
+
+    let regex_anchored = engine
+        .search(SearchRequest {
+            regex: true,
+            ..SearchRequest::content("^pub fn ")
+        })
+        .unwrap();
+    assert_eq!(regex_anchored.hits.len(), 1);
+    assert_eq!(regex_anchored.hits[0].path, "/project/src/lib.rs");
+
+    let invalid_regex = engine
+        .search(SearchRequest {
+            regex: true,
+            ..SearchRequest::content("hello(")
+        })
+        .unwrap_err();
+    assert_eq!(invalid_regex.kind(), ErrorKind::InvalidArgument);
+    assert!(
+        invalid_regex
+            .message()
+            .starts_with("Invalid search regex: "),
+        "{}",
+        invalid_regex.message()
     );
+    assert_no_physical_leak(&invalid_regex, &root);
+
+    // Regex is a content-mode option; name mode keeps literal matching.
+    let name_with_regex = engine
+        .search(SearchRequest {
+            regex: true,
+            ..SearchRequest::name("main")
+        })
+        .unwrap();
+    assert_eq!(name_with_regex.hits, name_hits.hits);
+
     for query in ["", "   ", &"a".repeat(1001)] {
         assert_eq!(
             engine
@@ -690,6 +746,87 @@ fn search_semantics_and_bounds() {
             .iter()
             .any(|hit| hit.path == "/other/other.txt")
     );
+}
+
+#[test]
+fn glob_expansion_matches_v4_bounds_and_containment() {
+    let scratch = Scratch::new("ops-glob");
+    let root = scratch.dir("root");
+    scratch.file("root/src/main.rs", b"fn main() {}\n");
+    scratch.file("root/src/lib.rs", b"pub fn helper() {}\n");
+    scratch.file("root/src/deep/nested.ts", b"export const n = 1;\n");
+    scratch.file("root/docs/readme.md", b"# readme\n");
+    scratch.file("root/node_modules/pkg/index.ts", b"export const pkg = 1;\n");
+    scratch.file("root/top.ts", b"export const top = 1;\n");
+    let engine = FileEngine::new(approved_root("project", &root));
+
+    let top = engine.expand_glob("/project/*.ts").unwrap();
+    assert_eq!(top.matches, ["/project/top.ts"]);
+    assert_eq!(top.truncated, None);
+
+    let mut recursive = engine.expand_glob("/project/**/*.ts").unwrap();
+    recursive.matches.sort();
+    assert_eq!(
+        recursive.matches,
+        ["/project/src/deep/nested.ts", "/project/top.ts"]
+    );
+    assert_eq!(recursive.truncated, None);
+
+    let upper = engine.expand_glob("/project/*.TS").unwrap();
+    assert_eq!(upper.matches, ["/project/top.ts"]);
+
+    let single = engine.expand_glob("/project/???.ts").unwrap();
+    assert_eq!(single.matches, ["/project/top.ts"]);
+
+    // Without `**`, only the base folder's own files are candidates (v4 contract).
+    let one_level = engine.expand_glob("/project/*/*.rs").unwrap();
+    assert!(one_level.matches.is_empty());
+    let scoped = engine.expand_glob("/project/src/*.rs").unwrap();
+    assert_eq!(
+        scoped.matches,
+        ["/project/src/lib.rs", "/project/src/main.rs"]
+    );
+
+    let native_pattern = format!("{}/**/*.ts", native(&root.join("src")));
+    let native_matches = engine.expand_glob(&native_pattern).unwrap();
+    assert_eq!(native_matches.matches, ["/project/src/deep/nested.ts"]);
+
+    let none = engine.expand_glob("/project/**/*.nothing").unwrap();
+    assert!(none.matches.is_empty());
+    assert_eq!(none.truncated, None);
+
+    for pattern in [
+        "/project/../*.ts",
+        "/project/*/../*.ts",
+        "/project/**/../*.ts",
+        "/project/../secret/*.ts",
+        "/etc/*.ts",
+    ] {
+        let error = engine.expand_glob(pattern).unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::PathDenied | ErrorKind::UnknownRoot),
+            "{pattern}: {error:?}"
+        );
+        assert_no_physical_leak(&error, &root);
+    }
+
+    let file_base = engine.expand_glob("/project/top.ts/*.ts").unwrap_err();
+    assert_eq!(
+        file_base.message(),
+        "/project/top.ts is not a folder, so it cannot be globbed"
+    );
+
+    // Exactly MAX_GLOB_MATCHES matches are complete; a 21st marks the expansion truncated.
+    for index in 0..MAX_GLOB_MATCHES {
+        scratch.file(&format!("root/many/match-{index:02}.txt"), b"x");
+    }
+    let exact = engine.expand_glob("/project/many/*.txt").unwrap();
+    assert_eq!(exact.matches.len(), MAX_GLOB_MATCHES);
+    assert_eq!(exact.truncated, None);
+    scratch.file("root/many/match-20.txt", b"x");
+    let overflow = engine.expand_glob("/project/many/*.txt").unwrap();
+    assert_eq!(overflow.matches.len(), MAX_GLOB_MATCHES);
+    assert_eq!(overflow.truncated, Some(GlobTruncation::Matches));
 }
 
 #[test]

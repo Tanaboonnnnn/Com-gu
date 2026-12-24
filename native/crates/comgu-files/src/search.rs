@@ -14,6 +14,7 @@ use crate::engine::{
     DEFAULT_EXCLUDES, EntryKind, FileEngine, is_excluded_lower, lowercase_patterns,
 };
 use crate::error::{ErrorKind, FileError};
+use crate::glob::{GlobToken, glob_match, parse_glob};
 use crate::path::{live_root, map_io_error, resolve};
 
 pub const MAX_CONTENT_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -128,12 +129,6 @@ impl<A: RootAuthority> FileEngine<A> {
                 "query must contain 1 to 1000 bytes of non-whitespace text",
             ));
         }
-        if request.regex {
-            return Err(FileError::new(
-                ErrorKind::InvalidArgument,
-                "regex content search is not supported",
-            ));
-        }
         if let Some(include) = &request.include {
             if include.len() > MAX_INCLUDE_BYTES {
                 return Err(FileError::new(
@@ -162,6 +157,15 @@ impl<A: RootAuthority> FileEngine<A> {
             String::new()
         } else {
             query.to_lowercase()
+        };
+        let content_matcher = match request.mode {
+            SearchMode::Content => Some(ContentMatcher::new(
+                query,
+                &query_lower,
+                request.case_sensitive,
+                request.regex,
+            )?),
+            SearchMode::Name => None,
         };
         let max_results = request
             .max_results
@@ -249,19 +253,14 @@ impl<A: RootAuthority> FileEngine<A> {
                     }
                 }
                 SearchMode::Content => {
+                    let matcher = content_matcher.as_ref().expect("content matcher");
                     let meta = fs::metadata(&physical)
                         .map_err(|error| map_io_error(error, ErrorKind::ReadFailed))?;
                     if meta.len() > MAX_CONTENT_FILE_BYTES as u64 {
                         stopped = Some(SearchStop::Size);
                     } else {
                         files_scanned = 1;
-                        let found = scan_content_file(
-                            &physical,
-                            query,
-                            &query_lower,
-                            request.case_sensitive,
-                            max_results,
-                        )?;
+                        let found = scan_content_file(&physical, matcher, max_results)?;
                         for (line, text) in found {
                             hits.push(SearchHit {
                                 path: virtual_path.clone(),
@@ -392,17 +391,13 @@ impl<A: RootAuthority> FileEngine<A> {
             }
         }
 
-        if request.mode == SearchMode::Content && !content_files.is_empty() && stopped.is_none() {
-            let (found, content_stop) = scan_content_files(
-                &content_files,
-                query,
-                &query_lower,
-                request.case_sensitive,
-                max_results,
-                deadline,
-            );
-            hits.extend(found);
-            stopped = content_stop;
+        if let Some(matcher) = &content_matcher {
+            if !content_files.is_empty() && stopped.is_none() {
+                let (found, content_stop) =
+                    scan_content_files(&content_files, matcher, max_results, deadline);
+                hits.extend(found);
+                stopped = content_stop;
+            }
         }
 
         self.recheck_roots(&snapshot, &used_roots)?;
@@ -416,11 +411,64 @@ impl<A: RootAuthority> FileEngine<A> {
     }
 }
 
+enum ContentMatcher {
+    Literal {
+        query: String,
+        query_lower: String,
+        case_sensitive: bool,
+    },
+    Regex(regex::Regex),
+}
+
+impl ContentMatcher {
+    fn new(
+        query: &str,
+        query_lower: &str,
+        case_sensitive: bool,
+        regex: bool,
+    ) -> Result<Self, FileError> {
+        if regex {
+            let compiled = regex::RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|error| {
+                    FileError::new(
+                        ErrorKind::InvalidArgument,
+                        format!("Invalid search regex: {error}"),
+                    )
+                })?;
+            return Ok(Self::Regex(compiled));
+        }
+        Ok(Self::Literal {
+            query: query.to_owned(),
+            query_lower: query_lower.to_owned(),
+            case_sensitive,
+        })
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        match self {
+            Self::Literal {
+                query,
+                query_lower,
+                case_sensitive,
+            } => {
+                if *case_sensitive {
+                    line.contains(query.as_str())
+                } else if line.is_ascii() && query.is_ascii() {
+                    contains_ignore_ascii_case(line.as_bytes(), query.as_bytes())
+                } else {
+                    line.to_lowercase().contains(query_lower.as_str())
+                }
+            }
+            Self::Regex(regex) => regex.is_match(line),
+        }
+    }
+}
+
 fn scan_content_files(
     files: &[(PathBuf, String)],
-    query: &str,
-    query_lower: &str,
-    case_sensitive: bool,
+    matcher: &ContentMatcher,
     max_results: usize,
     deadline: Instant,
 ) -> (Vec<SearchHit>, Option<SearchStop>) {
@@ -437,13 +485,7 @@ fn scan_content_files(
                 stopped = Some(SearchStop::Time);
                 break;
             }
-            let Ok(found) = scan_content_file(
-                physical,
-                query,
-                query_lower,
-                case_sensitive,
-                max_results - hits.len(),
-            ) else {
+            let Ok(found) = scan_content_file(physical, matcher, max_results - hits.len()) else {
                 continue;
             };
             for (line, text) in found {
@@ -486,13 +528,7 @@ fn scan_content_files(
                         break;
                     }
                     let (physical, _) = &files[index];
-                    let Ok(found) = scan_content_file(
-                        physical,
-                        query,
-                        query_lower,
-                        case_sensitive,
-                        max_results,
-                    ) else {
+                    let Ok(found) = scan_content_file(physical, matcher, max_results) else {
                         continue;
                     };
                     if !found.is_empty() {
@@ -568,9 +604,7 @@ fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn scan_content_file(
     path: &Path,
-    query: &str,
-    query_lower: &str,
-    case_sensitive: bool,
+    matcher: &ContentMatcher,
     limit: usize,
 ) -> Result<ContentMatches, FileError> {
     if limit == 0 {
@@ -594,14 +628,7 @@ fn scan_content_file(
     let mut results = Vec::new();
     for (index, line) in text.split_terminator('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let matched = if case_sensitive {
-            line.contains(query)
-        } else if line.is_ascii() && query.is_ascii() {
-            contains_ignore_ascii_case(line.as_bytes(), query.as_bytes())
-        } else {
-            line.to_lowercase().contains(query_lower)
-        };
-        if !matched {
+        if !matcher.is_match(line) {
             continue;
         }
         let trimmed = line.trim();
@@ -690,121 +717,5 @@ impl IncludeMatcher {
             return glob_match(&self.tokens, base, self.case_sensitive);
         }
         false
-    }
-}
-
-#[derive(Clone, Copy)]
-enum GlobToken {
-    Literal(char),
-    Any,
-    Star,
-    DoubleStar,
-    DoubleStarSlash,
-}
-
-fn parse_glob(pattern: &str) -> Vec<GlobToken> {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut tokens = Vec::new();
-    let mut index = 0usize;
-    while index < chars.len() {
-        match chars[index] {
-            '*' => {
-                if index + 1 < chars.len() && chars[index + 1] == '*' {
-                    if index + 2 < chars.len() && chars[index + 2] == '/' {
-                        tokens.push(GlobToken::DoubleStarSlash);
-                        index += 3;
-                    } else {
-                        tokens.push(GlobToken::DoubleStar);
-                        index += 2;
-                    }
-                } else {
-                    tokens.push(GlobToken::Star);
-                    index += 1;
-                }
-            }
-            '?' => {
-                tokens.push(GlobToken::Any);
-                index += 1;
-            }
-            ch => {
-                tokens.push(GlobToken::Literal(ch));
-                index += 1;
-            }
-        }
-    }
-    tokens
-}
-
-fn glob_match(tokens: &[GlobToken], text: &str, case_sensitive: bool) -> bool {
-    let mut states = vec![false; tokens.len() + 1];
-    states[0] = true;
-    epsilon_closure(tokens, &mut states);
-    for ch in text.chars() {
-        let mut next = vec![false; tokens.len() + 1];
-        for (index, active) in states.iter().enumerate() {
-            if !active || index == tokens.len() {
-                continue;
-            }
-            match tokens[index] {
-                GlobToken::Literal(expected) => {
-                    if char_eq(expected, ch, case_sensitive) {
-                        next[index + 1] = true;
-                    }
-                }
-                GlobToken::Any => {
-                    if ch != '/' {
-                        next[index + 1] = true;
-                    }
-                }
-                GlobToken::Star => {
-                    if ch != '/' {
-                        next[index] = true;
-                    }
-                }
-                GlobToken::DoubleStar => {
-                    next[index] = true;
-                }
-                GlobToken::DoubleStarSlash => {
-                    next[index] = true;
-                    if ch == '/' {
-                        next[index + 1] = true;
-                    }
-                }
-            }
-        }
-        states = next;
-        epsilon_closure(tokens, &mut states);
-        if !states.iter().any(|active| *active) {
-            return false;
-        }
-    }
-    states[tokens.len()]
-}
-
-fn epsilon_closure(tokens: &[GlobToken], states: &mut [bool]) {
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for index in 0..tokens.len() {
-            if !states[index] {
-                continue;
-            }
-            let target = match tokens[index] {
-                GlobToken::Star | GlobToken::DoubleStar | GlobToken::DoubleStarSlash => index + 1,
-                _ => continue,
-            };
-            if !states[target] {
-                states[target] = true;
-                changed = true;
-            }
-        }
-    }
-}
-
-fn char_eq(left: char, right: char, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        left == right
-    } else {
-        left.to_lowercase().eq(right.to_lowercase())
     }
 }

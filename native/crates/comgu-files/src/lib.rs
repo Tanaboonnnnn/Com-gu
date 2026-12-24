@@ -14,6 +14,7 @@
 mod authority;
 mod engine;
 mod error;
+mod glob;
 mod path;
 mod search;
 mod text;
@@ -30,7 +31,8 @@ pub use engine::{
     WriteRequest, WriteResult,
 };
 pub use error::{ErrorKind, FileError};
+pub use glob::{GLOB_SCAN_LIMIT, GlobExpansion, GlobTruncation, MAX_GLOB_MATCHES, has_glob};
 pub use search::{
     MAX_CONTENT_FILE_BYTES, SearchHit, SearchMode, SearchRequest, SearchResult, SearchStop,
 };
-pub use text::{DEFAULT_MAX_BYTES, MAX_BYTES, MAX_LINE_NUMBER};
+pub use text::{DEFAULT_MAX_BYTES, MAX_BYTES, MAX_LINE_NUMBER, is_image_extension};

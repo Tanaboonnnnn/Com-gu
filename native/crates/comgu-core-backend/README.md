@@ -12,8 +12,8 @@ yet.
 
 | Core tool | Backend behaviour |
 | --- | --- |
-| `read` | `FileEngine::metadata` classifies the path, then `FileEngine::read` for text files, `FileEngine::list` (one level) for directories, and metadata-only answers when Read is off. Output matches the v4.1.7 `readOne` shapes: `--- /alias/path — lines X-Y of Z, size, modified ISO ---` header, `N\tline` numbered text, `(more lines follow — continue from line N)` note, `d`/`f`/`?` directory lines, `--- path — ERROR ---` sections. |
-| `find` | `FileEngine::search` with the pinned `find` schema: name/content mode, `path`, `include`, `exclude`, `case_sensitive`, `max_results`. Output matches the v4.1.7 `find` text (`path` or `path:line: text` hits, `No matches`, `files_scanned`/`elapsed_ms`/`results_returned` footer, `content_file_limit` for content mode, `truncated:` reason). Regex content search is refused by the engine itself. |
+| `read` | `FileEngine::metadata` classifies the path, then `FileEngine::read` for text files, `FileEngine::list` (one level) for directories, `comgu_image::view_image` for PNG/JPEG/GIF/WebP files (text header plus an `image` content block), and metadata-only answers when Read is off. Glob patterns (`*`, `?`, `**/`) are expanded by `FileEngine::expand_glob` inside their approved root before reading (20 matches per pattern, 5000-entry scan, 40 targets per call). Output matches the v4.1.7 `readOne` shapes: `--- /alias/path — lines X-Y of Z, size, modified ISO ---` header, `N\tline` numbered text, `(more lines follow — continue from line N)` note, `d`/`f`/`?` directory lines, `--- path — ERROR ---` sections. |
+| `find` | `FileEngine::search` with the pinned `find` schema: name/content mode, `path`, `include`, `exclude`, `case_sensitive`, `regex`, `max_results`. Output matches the v4.1.7 `find` text (`path` or `path:line: text` hits, `No matches`, `files_scanned`/`elapsed_ms`/`results_returned` footer, `content_file_limit` for content mode, `truncated:` reason). Regex content search compiles the query with the Rust `regex` crate under the same per-line, per-file and time bounds as literal search; an invalid pattern is refused with `Invalid search regex: ...`. |
 | `view_image` | `comgu_image::view_image` resolves the path through `FileEngine`, reads it under the 6,242,304-byte raw ceiling (8 MiB wire envelope), proves PNG/JPEG/GIF/WebP decode to pixels under the 16M-pixel / 64 MiB decoded limits, and returns one `ToolContent::Image { data: base64, mime_type }` block. Invalid bytes return `unable to process image: invalid or unsupported image data`; oversized files, missing paths, directories, outside-root and traversal paths return path-free errors. |
 | `apply_patch` | `comgu_patch::apply_patch` parses the V4A patch, checks per-hunk capabilities (`create`, `edit`, `move_file`, `delete_file`) and effect capabilities, resolves every path through `FileEngine`, dry-runs verification, then applies add/update/delete/move hunks over `read_bytes`/`write`/`create`/`delete`/`move_path`. Success and runtime failures use the v4 exec-style result text (`Exit code`, `Wall time`, `Output:`, `Success. Updated the following files:`); parse/verification/capability refusals use the v4 plain messages. |
 | `exec_command`, `write_stdin` | No process/PTY engine. `TOOL_UNAVAILABLE` (live guard `TOOL_DISABLED` first). |
@@ -66,10 +66,9 @@ backend never opens the job store itself and never replays an interrupted job.
 
 ## Deliberate differences from v4
 
-- **No glob expansion.** The File engine refuses `*`/`?` path segments
-  (`path contains a glob character`) instead of expanding them. The pinned
-  descriptor still advertises glob support; a caller using a glob gets an
-  explicit refusal, not a silently broadened read.
+- **Regex syntax.** Regex content search uses the Rust `regex` crate, the same
+  engine as the bundled ripgrep v4 uses, so JS-only regex features from v4's
+  no-ripgrep fallback are not available.
 - **No partial read truncation.** When the selected text exceeds `max_bytes`
   the engine refuses with `full text exceeds read budget` instead of returning
   a partial page. `has_more` only reflects a line range that ends before the
@@ -117,7 +116,7 @@ cargo +1.97.1-x86_64-pc-windows-gnu test --manifest-path native/Cargo.toml --loc
 cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
 ```
 
-`tests/loopback.rs` (9 tests) drives the real loopback socket with the real
+`tests/loopback.rs` (10 tests) drives the real loopback socket with the real
 `NativeCoreBackend`, `ApprovedRoots`/`FileEngine` and a disposable
 `JobRuntime`:
 
@@ -130,14 +129,15 @@ cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --l
    without content, re-grant works, metadata-only withholds content, Browse-off
    directory section, search-off `find` refusal.
 3. `find_tool_searches_approved_roots_and_refuses_unsupported_shapes` —
-   content/name hits, explicit file scope, regex refusal, invalid regex mode,
-   path-free missing path.
+   content/name hits, explicit file scope, regex content search (case
+   sensitivity and invalid pattern), invalid regex mode, path-free missing
+   path.
 4. `unsupported_tools_return_honest_unavailable_refusals` — every tool without
    an engine returns `TOOL_UNAVAILABLE`; `session` and `agents` are unknown
    tools; live guard `TOOL_DISABLED` still wins when the permission is off.
 5. `path_free_errors_never_disclose_physical_roots` — missing path, unknown
-   root, traversal, glob, native path outside roots, image and binary refusals;
-   raw/canonical physical root never appears.
+   root, traversal, glob expansion, native path outside roots, image content
+   block and binary refusal; raw/canonical physical root never appears.
 6. `read_argument_validation_partial_failures_and_budget_refusals` — strict
    schema validation, `max_bytes` refusal, range past end, partial multi-read,
    multi-file range note.
@@ -152,6 +152,11 @@ cargo +1.97.1-x86_64-pc-windows-gnu clippy --manifest-path native/Cargo.toml --l
    combined path lists Core + Desktop tools, `read` reaches the real File
    engine, `observe`/`computer` return `TOOL_UNAVAILABLE`, `session`/`agents`
    stay unknown, and the ChatGPT Core/Desktop paths keep their own tool sets.
+10. `read_globs_and_images_match_v4_shapes` — glob no-match note, glob with a
+    line range, glob matching images (valid block, invalid and over-budget
+    error sections), glob traversal and non-folder base refusals, metadata-only
+    image with Read off, 21-match and 40-target notes, and the 5000-entry scan
+    cap note.
 
 `tests/tools.rs` (3 tests) drives the real loopback socket for the new tools:
 

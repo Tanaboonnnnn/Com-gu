@@ -2,7 +2,7 @@
 //!
 //! Mirrors the v4.1.7 `find` result text: `path` for name hits,
 //! `path:line: text` for content hits, then the scanned/elapsed/returned
-//! footer. Regex content search is refused by the engine itself.
+//! footer. Regex content search is compiled and bounded by the engine itself.
 
 use std::sync::Arc;
 
