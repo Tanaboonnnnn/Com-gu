@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 comgu-activity = { path = "../comgu-activity" }
 comgu-core-backend = { path = "../comgu-core-backend" }
+comgu-cua-adapter = { path = "../comgu-cua-adapter" }
 comgu-exec = { path = "../comgu-exec" }
 comgu-files = { path = "../comgu-files" }
 comgu-gemini-gateway = { path = "../comgu-gemini-gateway" }

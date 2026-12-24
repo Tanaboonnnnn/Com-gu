@@ -68,10 +68,13 @@ mod linux {
             Ok(settings) => settings,
             Err(_) => return ExitCode::from(78),
         };
-        let runtime = match CoreRuntime::start(
-            CoreRuntimeConfig::new(admitted.path()).with_settings(settings),
-            lease,
-        ) {
+        let mut config = CoreRuntimeConfig::new(admitted.path())
+            .with_settings(settings)
+            .with_capabilities(comgu_core_runtime::desktop_capabilities());
+        if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
+            config = config.with_desktop_backend(backend);
+        }
+        let runtime = match CoreRuntime::start(config, lease) {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::from(78),
         };
