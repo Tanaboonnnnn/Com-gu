@@ -1,17 +1,43 @@
 # Release readiness
 
-ComGu 5.0.0 is publish-ready as a separate release with tag `comgu5-5.0.0`
+## ComGu 5.0.1 (release pending)
+
+ComGu 5.0.1 is the next v5 release with tag `comgu5-5.0.1` (Windows x64
+per-user MSI and Ubuntu 24.04 amd64 `.deb`). It adds the v4-style desktop UI
+(five tabs: Home, Connections, Activity, Tools, Status; the app opens on
+Connections, which leads through setup; dark theme by default with a light
+toggle; English/Thai; responsive) and merges Core and Desktop into one app
+(single `ComGu5Desktop.exe` on Windows and `comgu5-desktop` on Linux, Core
+hosted in-process). The Windows MSI installs only `ComGu5Desktop.exe` and the
+Linux `.deb` installs only `/usr/bin/comgu5-desktop`. The release notes are
+[RELEASE_NOTES_V5.md](RELEASE_NOTES_V5.md).
+
+Status: the 5.0.1 source changes are in review; the hosted v5 native probe,
+the `.github/workflows/v5-release.yml` build at tag `comgu5-5.0.1`, the
+install/launch checks and publishing are **NOT_RUN** at the time of this
+record. Publishing the release and tag `comgu5-5.0.1` is a manual owner step;
+the workflow never publishes. macOS is Core-only V1 (no macOS artifact;
+`NOT_RUN-macos-arm64.txt`). The artifacts are unsigned and there is no
+auto-update. Stable v4.1.7 is unaffected.
+
+## ComGu 5.0.0 (published 2026-12-24)
+
+ComGu 5.0.0 was published as a separate release with tag `comgu5-5.0.0`
 (Windows x64 per-user MSI and Ubuntu 24.04 amd64 `.deb`). The artifacts were
 built and verified by `.github/workflows/v5-release.yml` run
-[51581521023](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51581521023)
-at `98a7b9a4` and attached to the draft release `comgu5-5.0.0-draft`
-(`isDraft=true`): `ComGu5.msi` (4,845,568 B), `comgu5_5.0.0_amd64.deb`
-(3,833,234 B), `SHA256SUMS.txt`, `comgu5_5.0.0_amd64.receipt.json`,
+[51600369939](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51600369939)
+at `e8fd9b15` and published manually with the owner's approval:
+`ComGu5.msi` (4,845,568 B), `comgu5_5.0.0_amd64.deb` (3,833,438 B),
+`SHA256SUMS.txt`, `comgu5_5.0.0_amd64.receipt.json`,
 `comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json` and
-`NOT_RUN-macos-arm64.txt`. Publishing the release and tag `comgu5-5.0.0` is a
-manual owner step; the workflow never publishes. macOS is Core-only V1 (no
-macOS artifact; `NOT_RUN-macos-arm64.txt`). The artifacts are unsigned and
-there is no auto-update. Stable v4.1.7 is unaffected.
+`NOT_RUN-macos-arm64.txt`. The hosted v5 native probe
+[51599286443](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51599286443)
+at `e8fd9b15` was green on Windows x64, Linux x64 and macOS arm64. macOS is
+Core-only V1 (no macOS artifact; `NOT_RUN-macos-arm64.txt`). The artifacts are
+unsigned and there is no auto-update. Stable v4.1.7 is unaffected.
+
+The sections below record the 5.0.0 release-candidate review, packaging
+readiness, release pipeline and cross-platform checks.
 
 ## Independent release-candidate review, 2026-12-24
 
@@ -48,11 +74,8 @@ automatic v4→v5 migration) are unchanged.
   - The attempt at `8a20a862` reached 88 test binaries (all passed except the
     terminal test); the first `017d51e` attempt reached 65 test binaries
     (failed at `comgu-jobs`); the next two `017d51e` attempts reached 36 test
-    binaries (failed at the `comgu-cua-driver` integration binary). The full
-    per-crate results are in
-    `D:/comgu_v5/.capy-build/COMG-48-tmp/ws-test*.log`.
-- Cross-target checks at `017d51e` (native tree unchanged at `e0e37ad`; whole workspace `--all-targets`, see
-  `D:/comgu_v5/.capy-build/COMG-48-tmp/verify.log`):
+    binaries (failed at the `comgu-cua-driver` integration binary).
+- Cross-target checks at `017d51e` (native tree unchanged at `e0e37ad`; whole workspace `--all-targets`):
   - Linux x64 `check` — **PASS**; Linux x64 `clippy -D warnings` — **PASS**.
   - macOS arm64 `check` — **PASS**; macOS arm64 `clippy -D warnings` —
     **FAIL** (exit 101): `clippy::needless_return` at

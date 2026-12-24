@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.0.1]
+
+- Add the v4-style desktop UI with five tabs (Home, Connections, Activity, Tools, Status). The app opens on Connections, which leads through setup; the theme defaults to dark with a light toggle, the interface switches between English and Thai, and the layout is responsive. The same UI ships on Windows and Linux.
+- Merge Core and Desktop into one app: `ComGu5Desktop.exe` on Windows and `comgu5-desktop` on Linux host Core in-process on the installed or admitted profile, so a separate Core start is no longer required. The Windows MSI installs only `ComGu5Desktop.exe` and the Linux `.deb` installs only `/usr/bin/comgu5-desktop`; launching with `--profile` still attaches to an external Core.
+- Remove the Profile tab; the settings summary and profile path are shown in Status.
+
 ## [4.1.7]
 
 - On Windows, one Gemini MCP adds separately approved window-scoped Computer Use and confined project tasks, while preserving the existing pairing and scoped file tools.
