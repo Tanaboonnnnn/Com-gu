@@ -306,18 +306,46 @@ fn find_tool_searches_approved_roots_and_refuses_unsupported_shapes() {
         "{text}"
     );
 
-    // Regex content search is refused by the engine, not faked.
+    // Regex content search matches per line with the same bounds as literal search.
     let regex = server.call(
         json!(5),
         "find",
         json!({ "query": "b.*a", "mode": "content", "regex": true }),
     );
     let rpc = regex.sse_json();
-    assert_eq!(rpc["result"]["isError"], true);
-    assert_eq!(
-        rpc["result"]["content"][0]["text"],
-        "regex content search is not supported"
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("1 matches\n/project/a.txt:2: beta\n\nfiles_scanned: "),
+        "{text}"
     );
+    assert!(
+        text.contains("\nresults_returned: 1\ncontent_file_limit: 2.0 MB"),
+        "{text}"
+    );
+    assert_no_physical_leak(text, &fixture.root);
+
+    let regex_case_sensitive = server.call(
+        json!(8),
+        "find",
+        json!({ "query": "B.*A", "mode": "content", "regex": true, "case_sensitive": true }),
+    );
+    let text = regex_case_sensitive.sse_json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.starts_with("No matches\n\nfiles_scanned: "), "{text}");
+
+    let invalid_regex = server.call(
+        json!(9),
+        "find",
+        json!({ "query": "b(", "mode": "content", "regex": true }),
+    );
+    let rpc = invalid_regex.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Invalid search regex: "), "{text}");
+    assert_no_physical_leak(text, &fixture.root);
 
     // regex=true is only valid with mode=content.
     let bad_regex = server.call(json!(6), "find", json!({ "query": "beta", "regex": true }));
@@ -551,12 +579,13 @@ fn path_free_errors_never_disclose_physical_roots() {
 
     let glob = server.call(json!(4), "read", json!({ "paths": ["/project/*.txt"] }));
     let rpc = glob.sse_json();
-    assert_eq!(rpc["result"]["isError"], true);
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
     let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        text,
-        "--- /project/*.txt — ERROR ---\npath contains a glob character"
+    assert!(
+        text.starts_with("--- /project/a.txt — lines 1-3 of 3, 17 B, modified "),
+        "{text}"
     );
+    assert!(text.contains("\n1\talpha\n2\tbeta\n3\tgamma"), "{text}");
     assert_no_physical_leak(text, &fixture.root);
 
     // A native path outside every approved root is refused without echoing
@@ -576,15 +605,23 @@ fn path_free_errors_never_disclose_physical_roots() {
     );
     assert_no_physical_leak(text, &fixture.root);
 
-    // Image and binary reads are refused by the engine, not decoded or faked.
+    // An image read returns the same validated image block view_image produces.
     let image = server.call(json!(6), "read", json!({ "paths": ["/project/pic.png"] }));
     let rpc = image.sse_json();
-    assert_eq!(rpc["result"]["isError"], true);
-    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let content = rpc["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{rpc}");
+    assert_eq!(content[0]["type"], "text");
     assert_eq!(
-        text,
-        "--- /project/pic.png — ERROR ---\nfile is outside the supported UTF-8 text subset"
+        content[0]["text"],
+        "--- /project/pic.png — 68 B image/png ---"
     );
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_eq!(content[1]["data"], tiny_png_base64());
+    assert_no_physical_leak(&image.text(), &fixture.root);
+
+    // Binary reads are still refused by the engine, not decoded or faked.
     let binary = server.call(json!(7), "read", json!({ "paths": ["/project/bin.dat"] }));
     let rpc = binary.sse_json();
     assert_eq!(rpc["result"]["isError"], true);
@@ -593,6 +630,234 @@ fn path_free_errors_never_disclose_physical_roots() {
         text,
         "--- /project/bin.dat — ERROR ---\nfile is outside the supported UTF-8 text subset"
     );
+}
+
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                0xedb8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc ^ 0xffff_ffff
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut chunk = Vec::with_capacity(12 + data.len());
+    chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    chunk.extend_from_slice(kind);
+    chunk.extend_from_slice(data);
+    let crc = png_crc32(&chunk[4..]);
+    chunk.extend_from_slice(&crc.to_be_bytes());
+    chunk
+}
+
+fn png_with_ancillary_payload(payload_len: usize) -> Vec<u8> {
+    let valid = tiny_png();
+    let mut out = valid[..8].to_vec();
+    let mut offset = 8;
+    let mut inserted = false;
+    while offset + 12 <= valid.len() {
+        let length = u32::from_be_bytes(valid[offset..offset + 4].try_into().unwrap()) as usize;
+        let end = offset + 12 + length;
+        if !inserted && &valid[offset + 4..offset + 8] == b"IDAT" {
+            out.extend_from_slice(&png_chunk(b"prVt", &vec![b'a'; payload_len]));
+            inserted = true;
+        }
+        out.extend_from_slice(&valid[offset..end]);
+        offset = end;
+    }
+    out
+}
+
+#[test]
+fn read_globs_and_images_match_v4_shapes() {
+    let fixture = Fixture::new("read-glob-image");
+    std::fs::write(
+        fixture.root.join("broken.png"),
+        b"\x89PNG\r\n\x1a\nnot really",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.root.join("large.png"),
+        png_with_ancillary_payload(400_000),
+    )
+    .unwrap();
+    let server = TestServer::start(fixture.backend.clone(), read_browse_live());
+
+    // A glob with no matches is a note, not a failed call.
+    let none = server.call(
+        json!(1),
+        "read",
+        json!({ "paths": ["/project/**/*.nothing"] }),
+    );
+    let rpc = none.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text, "/project/**/*.nothing: no matches");
+    assert_no_physical_leak(text, &fixture.root);
+
+    // A glob expands inside its approved root and a range applies to every match.
+    let ranged = server.call(
+        json!(2),
+        "read",
+        json!({ "paths": ["/project/**/*.txt"], "start_line": 1, "end_line": 1 }),
+    );
+    let rpc = ranged.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("--- /project/a.txt — lines 1-1 of 3, 17 B, modified "),
+        "{text}"
+    );
+    assert!(
+        text.contains("--- /project/sub/b.txt — lines 1-1 of 1, 7 B, modified "),
+        "{text}"
+    );
+    assert!(
+        text.contains("(start_line/end_line applied to each of the 2 files this call resolved to; every header states the lines actually returned)"),
+        "{text}"
+    );
+    assert_no_physical_leak(text, &fixture.root);
+
+    // A glob that matches images returns image blocks alongside the text headers;
+    // invalid and over-budget images stay per-path error sections.
+    let image_glob = server.call(json!(3), "read", json!({ "paths": ["/project/*.png"] }));
+    let rpc = image_glob.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let content = rpc["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{rpc}");
+    assert_eq!(content[0]["type"], "text");
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("--- /project/broken.png — ERROR ---\nunable to process image: invalid or unsupported image data"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--- /project/large.png — ERROR ---\nImage response would exceed read's 512.0 KB aggregate output cap; use view_image for this file."),
+        "{text}"
+    );
+    assert!(
+        text.contains("--- /project/pic.png — 68 B image/png ---"),
+        "{text}"
+    );
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_eq!(content[1]["data"], tiny_png_base64());
+    assert_no_physical_leak(&image_glob.text(), &fixture.root);
+
+    // Glob traversal and non-folder bases fail closed without leaking physical roots.
+    for (id, pattern) in [
+        (json!(4), "/project/../*.txt"),
+        (json!(5), "/project/*/../*.txt"),
+        (json!(6), "/project/**/../*.txt"),
+    ] {
+        let traversal = server.call(id, "read", json!({ "paths": [pattern] }));
+        let rpc = traversal.sse_json();
+        assert_eq!(rpc["result"]["isError"], true, "{pattern}: {rpc}");
+        let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, "path traversal (\"..\") is not allowed", "{pattern}");
+        assert_no_physical_leak(text, &fixture.root);
+    }
+    let file_base = server.call(
+        json!(7),
+        "read",
+        json!({ "paths": ["/project/a.txt/*.txt"] }),
+    );
+    let rpc = file_base.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    assert_eq!(
+        rpc["result"]["content"][0]["text"],
+        "/project/a.txt is not a folder, so it cannot be globbed"
+    );
+
+    // With Read off, an image path returns metadata only, like any other file.
+    server.set_live(metadata_only_live());
+    let meta = server.call(json!(8), "read", json!({ "paths": ["/project/pic.png"] }));
+    let rpc = meta.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let content = rpc["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "--- /project/pic.png ---\npath: /project/pic.png\ntype: file\nsize: 68 B\nmodified: "
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n(file contents need the Read files permission)"),
+        "{text}"
+    );
+    assert_no_physical_leak(text, &fixture.root);
+    server.set_live(read_browse_live());
+
+    // More than 20 matches is reported rather than silently cut.
+    let many = fixture.root.join("many");
+    std::fs::create_dir_all(&many).unwrap();
+    for index in 0..21 {
+        std::fs::write(many.join(format!("match-{index:02}.txt")), b"x\n").unwrap();
+    }
+    let overflow = server.call(
+        json!(9),
+        "read",
+        json!({ "paths": ["/project/many/*.txt"] }),
+    );
+    let rpc = overflow.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("/project/many/*.txt: more than 20 matches, narrow the pattern"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--- /project/many/match-00.txt — lines 1-1 of 1"),
+        "{text}"
+    );
+    assert!(!text.contains("match-20.txt"), "{text}");
+
+    // Expansion stops at 40 targets across all requested paths.
+    let three = fixture.root.join("three");
+    std::fs::create_dir_all(&three).unwrap();
+    for index in 0..3 {
+        std::fs::write(three.join(format!("t{index}.txt")), b"x\n").unwrap();
+    }
+    let paths: Vec<String> = (0..15).map(|_| "/project/three/*.txt".to_owned()).collect();
+    let capped = server.call(json!(10), "read", json!({ "paths": paths }));
+    let rpc = capped.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("(stopped expanding at 40 paths)"), "{text}");
+
+    // An exhausted glob scan is reported instead of claiming there were no matches.
+    let broad = fixture.root.join("glob-scan-cap");
+    std::fs::create_dir_all(&broad).unwrap();
+    for index in 0..5_000 {
+        std::fs::write(broad.join(format!("{index:05}.txt")), b"").unwrap();
+    }
+    std::fs::write(
+        broad.join("zzzzz.needle.ts"),
+        b"export const needle = true;\n",
+    )
+    .unwrap();
+    let scan = server.call(
+        json!(11),
+        "read",
+        json!({ "paths": ["/project/glob-scan-cap/**/*.needle.ts"] }),
+    );
+    let rpc = scan.sse_json();
+    assert!(rpc["result"].get("isError").is_none(), "{rpc}");
+    let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("/project/glob-scan-cap/**/*.needle.ts: glob scan stopped after 5000 entries before finding a match; narrow the pattern or start from a deeper folder"),
+        "{text}"
+    );
+    assert!(!text.contains(": no matches"), "{text}");
 }
 
 #[test]

@@ -45,7 +45,7 @@ pub(crate) fn validate_limit(max_bytes: Option<usize>) -> Result<usize, FileErro
     Ok(max)
 }
 
-pub(crate) fn is_image_extension(relative: &str) -> bool {
+pub fn is_image_extension(relative: &str) -> bool {
     Path::new(relative)
         .extension()
         .and_then(|extension| extension.to_str())
