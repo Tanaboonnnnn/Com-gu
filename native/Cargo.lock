@@ -360,6 +360,22 @@ name = "comgu-cua-driver-lifecycle"
 version = "0.1.0"
 
 [[package]]
+name = "comgu-e2e"
+version = "0.1.0"
+dependencies = [
+ "comgu-activity",
+ "comgu-core-backend",
+ "comgu-exec",
+ "comgu-files",
+ "comgu-jobs",
+ "comgu-local-control",
+ "comgu-mcp-server",
+ "comgu-terminal",
+ "httparse",
+ "serde_json",
+]
+
+[[package]]
 name = "comgu-exec"
 version = "0.1.0"
 dependencies = [
