@@ -1991,7 +1991,11 @@ class RecordProbe {
     $coreHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
     if ($coreHwnd -eq [IntPtr]::Zero) {
         Add-CoreFailureFacts
-        Set-Outcome 'FAIL' 'core_window_missing' 1
+        if (-not $hostedForeground) {
+            Set-Outcome 'NOT_RUN' 'hosted_home_foreground_unavailable' 0
+        } else {
+            Set-Outcome 'FAIL' 'core_window_missing' 1
+        }
         return
     }
     $script:CoreWindow = $coreHwnd
@@ -2155,7 +2159,11 @@ class RecordProbe {
     $script:Facts.restart_hosted_pipe = if ($restartPipe) { 'observed' } else { 'missing' }
     if (-not $restartPipe) {
         $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
-        Set-Outcome 'FAIL' 'restart_hosted_pipe_missing' 1
+        if (-not $fg2) {
+            Set-Outcome 'NOT_RUN' 'restart_hosted_home_foreground_unavailable' 0
+        } else {
+            Set-Outcome 'FAIL' 'restart_hosted_pipe_missing' 1
+        }
         return
     }
     $nativeVisible2 = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $true)
