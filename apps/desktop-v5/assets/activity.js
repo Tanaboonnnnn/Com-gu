@@ -75,27 +75,30 @@
       'cn.channels': 'Channels',
       'cn.required': 'Required',
       'cn.optional': 'Optional',
-      'cn.combined': 'Combined',
+      'cn.geminiReadOnly': 'Read-only files',
+      'edit.geminiRetained': 'Edit (saved)',
+      'edit.geminiLimit': 'Gemini folder grant. This build cannot view images, write files, run commands or control the desktop through Gemini.',
+      'edit.geminiRetainedLimit': 'The saved Edit grant is retained, but writes are unavailable through Gemini in this build.',
       'cn.serverName': 'Server name',
       'cn.channel': 'Channel',
       'cn.state': 'State',
       'cn.notReported': 'not reported by Core yet',
       'step.folder': 'Pick a folder to share',
-      'step.folderDesc': 'Nothing outside the folders you approve is reachable.',
-      'step.folderDescCount': '{n} folders shared. Nothing outside the folders you approve is reachable.',
+      'step.folderDesc': 'Choose a folder for MCP file access.',
+      'step.folderDescCount': '{n} folders have MCP file access grants.',
       'step.folderWaiting': 'Waiting for settings.summary…',
       'step.core': 'Start Core',
       'step.coreWaiting': 'Waiting for core_status…',
       'step.chatgpt': 'Add it in ChatGPT',
       'step.chatgptDesc': 'Add the Core connector in ChatGPT; the Desktop connector is optional.',
       'step.gemini': 'Connect Gemini',
-      'step.geminiDesc': 'One combined Core + Desktop MCP surface for Gemini.',
+      'step.geminiDesc': 'This build supports finding and reading approved Gemini text files. Image viewing, file writes, commands and desktop control are unavailable through Gemini.',
       'step.routing': 'Route through a tunnel (optional)',
       'step.routingDesc': 'OpenAI tunnel, Tailscale, or zrok2 routing reported by Core.',
       'ch.chatgpt_core': 'ChatGPT · Core connector',
       'ch.chatgpt_desktop': 'ChatGPT · Desktop connector',
       'ch.dotmai': 'Dotmai',
-      'ch.gemini_gateway': 'Gemini · combined gateway',
+      'ch.gemini_gateway': 'Gemini · file gateway',
       'ch.oai_tunnel': 'OpenAI tunnel (OAI)',
       'ch.tailscale': 'Tailscale',
       'ch.zrok2': 'zrok2',
@@ -195,7 +198,19 @@
       'st.started': 'Core running.',
       'st.stopped': 'Core stopped.',
       'cn.seen': 'Request received this session',
-      'cn.wait': 'Waiting for an MCP request',
+      'cn.wait': 'No MCP request seen this Core session',
+      'cn.details': 'View setup details',
+      'cn.refresh': 'Check status',
+      'cn.refreshed': 'Channel status checked',
+      'cn.checking': 'Already checking channel status…',
+      'cn.refreshFailed': 'Channel status unavailable; check the error above.',
+      'cn.scopeNote': 'Listening and requests seen describe this Core session, not a verified live provider sign-in.',
+      'ui.select': 'Select',
+      'ui.selected': 'Text selected. Press Ctrl+C to copy.',
+      'step.folderObserver': 'Folder count is limited to the ChatGPT grants reported by Core.',
+      'cn.endpointNote': 'Server name only. Connector URLs and provider sign-in setup are not exposed by this status view.',
+      'act.truncated': 'Activity is limited to the reported recent jobs ({n}). Older jobs may not appear.',
+      'act.id': 'Job ID',
       'st.stopRequesting': 'Requesting stop…',
       'st.stopRequested': 'Stop requested.',
       'st.stopFailed': 'Stop request failed.',
@@ -290,27 +305,30 @@
       'cn.channels': 'ช่องทาง',
       'cn.required': 'จำเป็น',
       'cn.optional': 'ไม่บังคับ',
-      'cn.combined': 'รวม',
+      'cn.geminiReadOnly': 'ไฟล์แบบอ่านอย่างเดียว',
+      'edit.geminiRetained': 'แก้ไข (สิทธิ์เดิม)',
+      'edit.geminiLimit': 'สิทธิ์โฟลเดอร์ Gemini รุ่นนี้ยังเปิดดูรูปภาพ เขียนไฟล์ รันคำสั่ง หรือควบคุมเดสก์ท็อปผ่าน Gemini ไม่ได้',
+      'edit.geminiRetainedLimit': 'เก็บสิทธิ์แก้ไขเดิมไว้ แต่รุ่นนี้ยังเขียนไฟล์ผ่าน Gemini ไม่ได้',
       'cn.serverName': 'ชื่อเซิร์ฟเวอร์',
       'cn.channel': 'ช่องทาง',
       'cn.state': 'สถานะ',
       'cn.notReported': 'Core ยังไม่รายงาน',
       'step.folder': 'เลือกโฟลเดอร์ที่จะแชร์',
-      'step.folderDesc': 'ไม่มีอะไรนอกโฟลเดอร์ที่คุณอนุมัติถูกเข้าถึงได้',
-      'step.folderDescCount': 'แชร์แล้ว {n} โฟลเดอร์ · ไม่มีอะไรนอกโฟลเดอร์ที่คุณอนุมัติถูกเข้าถึงได้',
+      'step.folderDesc': 'เลือกโฟลเดอร์สำหรับการเข้าถึงไฟล์ผ่าน MCP',
+      'step.folderDescCount': 'มีสิทธิ์เข้าถึงไฟล์ผ่าน MCP {n} โฟลเดอร์',
       'step.folderWaiting': 'รอ settings.summary…',
       'step.core': 'เริ่ม Core',
       'step.coreWaiting': 'รอ core_status…',
       'step.chatgpt': 'เพิ่มใน ChatGPT',
       'step.chatgptDesc': 'เพิ่มคอนเนกเตอร์ Core ใน ChatGPT · คอนเนกเตอร์ Desktop เป็นตัวเลือก',
       'step.gemini': 'เชื่อมต่อ Gemini',
-      'step.geminiDesc': 'พื้นผิว MCP รวม Core + Desktop สำหรับ Gemini',
+      'step.geminiDesc': 'รุ่นนี้รองรับการค้นหาและอ่านไฟล์ข้อความในโฟลเดอร์ที่อนุมัติให้ Gemini ยังเปิดดูรูปภาพ เขียนไฟล์ รันคำสั่ง หรือควบคุมเดสก์ท็อปผ่าน Gemini ไม่ได้',
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
       'step.routingDesc': 'เส้นทางผ่านทันเนล OpenAI, Tailscale หรือ zrok2 ตามที่ Core รายงาน',
       'ch.chatgpt_core': 'ChatGPT · คอนเนกเตอร์ Core',
       'ch.chatgpt_desktop': 'ChatGPT · คอนเนกเตอร์ Desktop',
       'ch.dotmai': 'Dotmai',
-      'ch.gemini_gateway': 'Gemini · เกตเวย์รวม',
+      'ch.gemini_gateway': 'Gemini · เกตเวย์ไฟล์',
       'ch.oai_tunnel': 'ทันเนล OpenAI (OAI)',
       'ch.tailscale': 'Tailscale',
       'ch.zrok2': 'zrok2',
@@ -410,7 +428,19 @@
       'st.started': 'Core ทำงานแล้ว',
       'st.stopped': 'หยุด Core แล้ว',
       'cn.seen': 'ได้รับคำขอในรอบนี้แล้ว',
-      'cn.wait': 'รอคำขอ MCP',
+      'cn.wait': 'ยังไม่พบคำขอ MCP ในรอบ Core นี้',
+      'cn.details': 'ดูรายละเอียดการตั้งค่า',
+      'cn.refresh': 'ตรวจสถานะ',
+      'cn.refreshed': 'ตรวจสถานะช่องทางแล้ว',
+      'cn.checking': 'กำลังตรวจสถานะช่องทางอยู่…',
+      'cn.refreshFailed': 'ตรวจสถานะช่องทางไม่ได้ ดูข้อผิดพลาดด้านบน',
+      'cn.scopeNote': 'สถานะการรับฟังและคำขอเป็นข้อมูลในรอบ Core นี้ ไม่ได้ยืนยันว่าผู้ให้บริการยังลงชื่อเข้าใช้อยู่',
+      'ui.select': 'เลือก',
+      'ui.selected': 'เลือกข้อความแล้ว กด Ctrl+C เพื่อคัดลอก',
+      'step.folderObserver': 'จำนวนโฟลเดอร์จำกัดเฉพาะสิทธิ์ ChatGPT ที่ Core รายงาน',
+      'cn.endpointNote': 'ชื่อเซิร์ฟเวอร์เท่านั้น หน้านี้ไม่แสดง URL หรือการตั้งค่าลงชื่อเข้าผู้ให้บริการ',
+      'act.truncated': 'แสดงเฉพาะงานล่าสุดที่ Core รายงาน ({n}) งานเก่าอาจไม่ปรากฏ',
+      'act.id': 'รหัสงาน',
       'st.stopRequesting': 'กำลังขอหยุด…',
       'st.stopRequested': 'ส่งคำขอหยุดแล้ว',
       'st.stopFailed': 'คำขอหยุดล้มเหลว',
@@ -618,6 +648,7 @@
     updateAction: false,
   };
   let detailRequest = 0;
+  let pageGeneration = 0;
   let updatePollTimer = null;
   const rendered = {};
   let toastTimer = null;
@@ -886,27 +917,34 @@
     return button;
   }
 
-  async function saveSetting(save) {
+  async function saveSetting(save, restoreFailure) {
     if (!canEdit()) return;
     state.stopping = true;
+    const panel = document.querySelector('.panel.is-active');
+    const generation = pageGeneration;
+    let failed = false;
     const focus = document.activeElement?.dataset.focus;
     render();
     try {
       const result = await save();
       if (result !== false) toast(t('edit.saved'));
     } catch (error) {
+      failed = true;
       toast(typeof error === 'string' ? error : t('edit.failed'));
     } finally {
       state.stopping = false;
-      await refreshCore();
-      await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]);
-      if (focus) document.querySelector('[data-focus="' + CSS.escape(focus) + '"]')?.focus();
+      const coreFresh = await refreshCore();
+      const [settingsFresh] = await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]);
+      if (generation === pageGeneration && panel?.classList.contains('is-active') && document.activeElement === document.body) {
+        if (failed && coreFresh && settingsFresh && restoreFailure?.(panel)) return;
+        if (focus) panel.querySelector('[data-focus="' + CSS.escape(focus) + '"]')?.focus();
+      }
     }
   }
 
-  function addFolderButton() {
+  function addFolderButton(page) {
     const button = editButton(t('edit.add'), () => saveSetting(() => invoke('folder_add')));
-    button.dataset.focus = 'add-' + state.page;
+    button.dataset.focus = 'add-' + page;
     return button;
   }
 
@@ -925,34 +963,58 @@
       if (value === 'edit' && root.gemini !== 'edit') continue;
       const option = document.createElement('option');
       option.value = value;
-      option.textContent = 'Gemini · ' + t('edit.' + value);
+      option.textContent = 'Gemini · ' + t(value === 'edit' ? 'edit.geminiRetained' : 'edit.' + value);
       mode.append(option);
     }
     mode.value = root.gemini;
     mode.disabled = !canEdit();
+    const grantNote = hint(t(root.gemini === 'edit' ? 'edit.geminiRetainedLimit' : 'edit.geminiLimit'));
+    grantNote.id = 'gemini-grant-limit-' + alias;
+    grantNote.classList.add('gemini-grant-note');
+    mode.setAttribute('aria-describedby', grantNote.id);
     mode.addEventListener('change', () => share(root.chatgpt, mode.value));
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
       input.value = alias;
       input.maxLength = 32;
       input.setAttribute('aria-label', t('edit.rename'));
-      const submit = editButton(t('edit.save'), () => saveSetting(() =>
-        invoke('folder_rename', { alias, replacement: input.value.trim() })));
-      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove); rename.focus(); };
+      const submit = editButton(t('edit.save'), () => {
+        const draft = input.value;
+        const profile = state.settings?.profile;
+        const restore = panel => {
+          if (!canEdit() || !profile || state.settings?.profile !== profile) return false;
+          const current = state.editor.roots?.find(candidate => candidate.alias === alias);
+          if (!current || current.path !== root.path || current.chatgpt !== root.chatgpt || current.gemini !== root.gemini) return false;
+          const access = panel.querySelector('[data-focus="' + CSS.escape('rename-' + alias) + '"]');
+          if (!access || access.disabled) return false;
+          access.click();
+          const revised = panel.querySelector('[data-focus="' + CSS.escape('rename-input-' + alias) + '"]');
+          if (!revised) return false;
+          revised.value = draft;
+          revised.focus();
+          return true;
+        };
+        return saveSetting(() => invoke('folder_rename', { alias, replacement: draft.trim() }), restore);
+      });
+      input.dataset.focus = 'rename-input-' + alias;
+      submit.dataset.focus = 'rename-' + alias;
+      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove, grantNote); rename.focus(); };
       input.addEventListener('keydown', event => {
         if (event.key === 'Enter') submit.click();
         if (event.key === 'Escape') cancel();
       });
       row.replaceChildren(input, submit, editButton(t('edit.cancel'), cancel));
+      input.focus();
       input.select();
     });
+    rename.dataset.focus = 'rename-' + alias;
     const remove = editButton(t('edit.remove'), () => {
       const confirm = editButton(t('edit.confirm'), () => saveSetting(() => invoke('folder_remove', { alias })));
-      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove); remove.focus(); });
+      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove, grantNote); remove.focus(); });
       row.replaceChildren(confirm, cancel);
       cancel.focus();
     });
-    row.append(gpt, mode, rename, remove);
+    row.append(gpt, mode, rename, remove, grantNote);
     return row;
   }
 
@@ -1003,7 +1065,7 @@
   }
 
   function renderHomeFolders() {
-    elements.foldersBody.replaceChildren(addFolderButton());
+    elements.foldersBody.replaceChildren(addFolderButton('home'));
     const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
     if (!roots) {
@@ -1119,8 +1181,16 @@
       state.activity, state.activityError,
     ]);
     if (!changed('home', key)) return;
-    renderHomePerms();
-    renderHomeFolders();
+    // Refresh telemetry without replacing focused controls or an unsaved alias.
+    if (changed('home-perms', JSON.stringify([lang, state.tools, state.settings?.read_only, canEdit()]))) {
+      renderHomePerms();
+    }
+    if (changed('home-folders', JSON.stringify([
+      lang, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
+      !!state.settingsError, canEdit(),
+    ]))) {
+      renderHomeFolders();
+    }
     renderHomeHealth();
     renderHomeFeed();
     if (state.settings) {
@@ -1130,6 +1200,38 @@
     } else {
       elements.readOnlyTag.textContent = t('home.notReported');
     }
+  }
+
+  // Selection is entirely local; keep native WebView permission denial intact.
+  function selectableField(label, value, fieldKey) {
+    const field = document.createElement('div');
+    field.className = 'field';
+    const title = document.createElement('span');
+    title.className = 'field-label';
+    title.textContent = label;
+    const row = document.createElement('div');
+    row.className = 'field-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.readOnly = true;
+    input.value = value || t('cn.notReported');
+    if (fieldKey) input.dataset.fieldKey = fieldKey;
+    input.setAttribute('aria-label', label);
+    input.title = input.value;
+    const select = document.createElement('button');
+    select.type = 'button';
+    select.className = 'btn btn-solid';
+    select.textContent = t('ui.select');
+    select.setAttribute('aria-label', t('ui.select') + ' · ' + label);
+    select.disabled = !value;
+    select.addEventListener('click', () => {
+      input.focus();
+      input.select();
+      toast(t('ui.selected'));
+    });
+    row.append(input, select);
+    field.append(title, row);
+    return field;
   }
 
   function connectorCard(name, tagText, serverName, channel) {
@@ -1144,19 +1246,7 @@
     else head.append(tag(t('cn.notReported')));
     card.append(head);
 
-    const field = document.createElement('div');
-    field.className = 'field';
-    const label = document.createElement('span');
-    label.className = 'field-label';
-    label.textContent = t('cn.serverName');
-    const row = document.createElement('div');
-    row.className = 'field-row';
-    const code = document.createElement('code');
-    code.textContent = serverName || t('cn.notReported');
-    code.title = code.textContent;
-    row.append(code);
-    field.append(label, row);
-    card.append(field);
+    card.append(selectableField(t('cn.serverName'), serverName, name));
 
     const detail = document.createElement('p');
     detail.className = 'hint';
@@ -1186,10 +1276,18 @@
   }
 
   function renderConnectionsSetup() {
+    const openSteps = new Set([...elements.setupBody.querySelectorAll('details[open]')].map(node => node.dataset.step));
+    const scroll = elements.setupBody.scrollTop;
+    const focus = elements.setupBody.contains(document.activeElement) ? document.activeElement : null;
+    const selection = focus?.tagName === 'INPUT' && focus.readOnly ? {
+      key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
+    } : null;
     elements.setupBody.replaceChildren();
-    const roots = state.settings && Array.isArray(state.settings.approved_roots)
-      ? state.settings.approved_roots
-      : null;
+    const roots = state.core?.owned && Array.isArray(state.editor?.roots)
+      ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit'].includes(root.gemini))
+      : state.settings && Array.isArray(state.settings.approved_roots)
+        ? state.settings.approved_roots
+        : null;
     const core = state.core;
     const running = coreRunning();
     const channels = channelLookup();
@@ -1203,27 +1301,6 @@
     const routingActive = routing.some((item) => item.channel && isActiveState(item.channel.state));
 
     const steps = [
-      {
-        id: 'folder',
-        title: t('step.folder'),
-        desc: roots === null
-          ? t('step.folderWaiting')
-          : (roots.length ? t('step.folderDescCount', { n: roots.length }) : t('step.folderDesc')),
-        done: roots !== null && roots.length > 0,
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'step-actions';
-          wrap.append(addFolderButton());
-          if (roots && roots.length) {
-            for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
-          } else if (roots === null) {
-            wrap.append(hint(t('folders.notReported')));
-          } else {
-            wrap.append(hint(t('folders.empty')));
-          }
-          return wrap;
-        },
-      },
       {
         id: 'core',
         title: t('step.core'),
@@ -1239,10 +1316,32 @@
         },
       },
       {
+        id: 'folder',
+        title: t('step.folder'),
+        desc: roots === null
+          ? t('step.folderWaiting')
+          : (roots.length ? t('step.folderDescCount', { n: roots.length }) : t('step.folderDesc')),
+        done: roots !== null && roots.length > 0,
+        body: () => {
+          const wrap = document.createElement('div');
+          wrap.className = 'step-actions';
+          wrap.append(addFolderButton('connections'));
+          if (roots && roots.length) {
+            for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
+            if (!state.core?.owned || !state.editor) wrap.append(hint(t('step.folderObserver')));
+          } else if (roots === null) {
+            wrap.append(hint(t('folders.notReported')));
+          } else {
+            wrap.append(hint(t('folders.empty')));
+          }
+          return wrap;
+        },
+      },
+      {
         id: 'chatgpt',
         title: t('step.chatgpt'),
         desc: t('step.chatgptDesc'),
-        done: !!(running && coreChannel && coreChannel.request_seen),
+        done: !!(running && coreChannel && isActiveState(coreChannel.state) && coreChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
@@ -1255,11 +1354,11 @@
         id: 'gemini',
         title: t('step.gemini'),
         desc: t('step.geminiDesc'),
-        done: !!(running && geminiChannel && geminiChannel.request_seen),
+        done: !!(running && geminiChannel && isActiveState(geminiChannel.state) && geminiChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
-          wrap.append(connectorCard('ComGu Gemini', t('cn.combined'), surfaceServer('gemini'), geminiChannel));
+          wrap.append(connectorCard('ComGu Gemini', t('cn.geminiReadOnly'), surfaceServer('gemini'), geminiChannel));
           return wrap;
         },
       },
@@ -1280,10 +1379,11 @@
     let firstOpen = null;
     let doneCount = 0;
     for (const step of steps) {
+      if (step.id === 'routing') continue; // Optional transport.
       if (step.done) doneCount += 1;
       else if (!firstOpen) firstOpen = step;
     }
-    setText(elements.setupCount, doneCount + ' / ' + steps.length);
+    setText(elements.setupCount, doneCount + ' / ' + (steps.length - 1));
 
     const list = document.createElement('ol');
     list.className = 'wizard';
@@ -1298,18 +1398,44 @@
       body.className = 'step-body';
       const heading = document.createElement('h3');
       heading.textContent = step.title;
+      if (current) item.setAttribute('aria-current', 'step');
       const paragraph = document.createElement('p');
       paragraph.textContent = step.desc;
-      body.append(heading, paragraph, step.body());
+      body.append(heading, paragraph);
+      // Users must be able to inspect previously completed connections, not
+      // mistake a historical request for current provider authentication.
+      if (step.done && ['chatgpt', 'gemini', 'routing'].includes(step.id)) {
+        const disclosure = document.createElement('details');
+        disclosure.dataset.step = step.id;
+        disclosure.open = openSteps.has(step.id);
+        const summary = document.createElement('summary');
+        summary.textContent = t('cn.details');
+        disclosure.append(summary, paragraph.cloneNode(true), step.body());
+        body.append(disclosure);
+      } else {
+        body.append(step.body());
+      }
       item.append(mark, body);
       list.append(item);
     }
-    elements.setupBody.append(list);
+    elements.setupBody.append(list, hint(t('cn.endpointNote')));
+    if (selection) {
+      const input = [...elements.setupBody.querySelectorAll('input[readonly]')]
+        .find(candidate => candidate.dataset.fieldKey === selection.key && candidate.value === selection.value);
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(selection.start, selection.end);
+      }
+    }
+    elements.setupBody.scrollTop = scroll;
   }
 
   function renderConnectionsChannels() {
     elements.channelsBody.replaceChildren();
     const channels = channelLookup();
+    const scope = hint(t('cn.scopeNote'));
+    scope.className = 'hint channel-scope';
+    elements.channelsBody.append(scope);
     let active = 0;
     for (const id of CHANNELS) {
       const channel = channels[id] || null;
@@ -1342,6 +1468,9 @@
       detail.className = 'chan-detail' + (channel && channel.state === 'refused' ? ' is-bad' : '');
       detail.textContent = channel ? channel.detail : t('cn.notReported');
       row.append(detail);
+      if (channel && ['chatgpt_core', 'chatgpt_desktop', 'gemini_gateway'].includes(id)) {
+        row.append(tag(t(channel.request_seen ? 'cn.seen' : 'cn.wait')));
+      }
       elements.channelsBody.append(row);
     }
     setText(
@@ -1351,16 +1480,14 @@
   }
 
   function renderConnections() {
-    const key = lang + '|' + JSON.stringify([
+    const setupKey = lang + '|' + JSON.stringify([
       state.core, state.coreError,
-      state.settings, state.settingsError, state.editor, state.stopping,
+      state.settings?.approved_roots, state.settingsError, state.editor, state.stopping,
       state.connections, state.connectionsError,
-      state.tools, state.toolsError,
-      state.stopping,
+      SURFACES.map(surfaceServer),
     ]);
-    if (!changed('connections', key)) return;
-    renderConnectionsSetup();
-    renderConnectionsChannels();
+    if (changed('connection-setup', setupKey)) renderConnectionsSetup();
+    if (changed('connection-channels', JSON.stringify([lang, state.connections]))) renderConnectionsChannels();
   }
 
   function jobMeta(job, section) {
@@ -1391,7 +1518,6 @@
     row.type = 'button';
     row.className = 'job' + (job.id === state.selectedId ? ' is-sel' : '');
     row.dataset.jobId = job.id;
-    row.setAttribute('role', 'listitem');
     row.setAttribute('aria-pressed', job.id === state.selectedId ? 'true' : 'false');
 
     const dot = document.createElement('span');
@@ -1412,6 +1538,7 @@
     const side = document.createElement('span');
     side.className = 'job-side' + (problem ? ' is-bad' : '');
     side.textContent = jobSide(job, section);
+    if (section === 'running' && job.started_at) side.dataset.startedAt = String(job.started_at);
 
     row.append(dot, main, side);
     row.addEventListener('click', () => { selectJob(job.id); });
@@ -1426,7 +1553,12 @@
       container.scrollTop = 0;
       return;
     }
-    for (const job of jobs) container.append(jobRow(job, section));
+    for (const job of jobs) {
+      const item = document.createElement('div');
+      item.setAttribute('role', 'listitem');
+      item.append(jobRow(job, section));
+      container.append(item);
+    }
     container.scrollTop = previousScroll;
   }
 
@@ -1439,6 +1571,7 @@
   }
 
   function renderActivityLists() {
+    const focused = document.activeElement?.dataset.jobId;
     const data = state.activity;
     const running = data && Array.isArray(data.running) ? data.running : [];
     const history = data && Array.isArray(data.history) ? data.history : [];
@@ -1456,6 +1589,9 @@
     else if (state.filter === 'problems') historyEmpty = t('act.emptyProblems');
     else historyEmpty = t('act.emptyHistory');
     renderJobList(elements.historyList, shown, 'history', historyEmpty);
+    if (data?.truncated) {
+      elements.historyList.prepend(hint(t('act.truncated', { n: data.running.length + data.history.length })));
+    }
     if (data && state.filter === 'problems' && !shown.length) {
       const emptyElement = elements.historyList.querySelector('.empty');
       if (emptyElement) {
@@ -1469,6 +1605,10 @@
         });
         emptyElement.append(' ', clear);
       }
+    }
+    if (focused) {
+      const row = [...document.querySelectorAll('.job')].find(candidate => candidate.dataset.jobId === focused);
+      row?.focus({ preventScroll: true });
     }
     for (const button of elements.filterButtons) {
       const selected = button.dataset.filter === state.filter;
@@ -1489,6 +1629,9 @@
   function renderActivityDetail() {
     const body = elements.detailBody;
     const previousPre = body.querySelector('.detail-out');
+    const previousId = body.querySelector('input[readonly]');
+    const keepIdFocus = previousId?.value === state.selectedId && document.activeElement === previousId;
+    const selection = keepIdFocus ? [previousId.selectionStart, previousId.selectionEnd] : null;
     const previousScroll = previousPre ? previousPre.scrollTop : 0;
     body.replaceChildren();
     const tagElement = elements.detailTag;
@@ -1540,7 +1683,7 @@
     if (job.started_at) {
       meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at)));
     }
-    head.append(command, meta);
+    head.append(selectableField(t('act.id'), job.id), command, meta);
     if (job.command_truncated) {
       const note = document.createElement('p');
       note.className = 'detail-note';
@@ -1558,14 +1701,22 @@
     output.textContent = job.output || t('act.noOutput');
     body.append(output);
     output.scrollTop = previousScroll;
+    if (keepIdFocus) {
+      const id = body.querySelector('input[readonly]');
+      id?.focus({ preventScroll: true });
+      id?.setSelectionRange(...selection);
+    }
   }
 
   function renderActivity() {
     const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.filter]);
     if (changed('activityLists', listKey)) renderActivityLists();
     else updateJobSelection();
+    for (const elapsed of elements.runningList.querySelectorAll('[data-started-at]')) {
+      setText(elapsed, formatDuration(Number(elapsed.dataset.startedAt), null));
+    }
     const detailKey = lang + '|' + JSON.stringify([
-      state.selectedId, state.detail, state.detailError, state.detailLoading,
+      state.selectedId, state.detail, state.detailError, state.detail?.id !== state.selectedId && state.detailLoading,
     ]);
     if (changed('activityDetail', detailKey)) renderActivityDetail();
   }
@@ -1587,6 +1738,7 @@
       elements.capsList.append(empty(t('tl.notReported')));
       return;
     }
+    if (state.surface === 'gemini') elements.toolsList.append(hint(t('step.geminiDesc')));
     const tools = Array.isArray(surface.tools) ? surface.tools : [];
     let live = 0;
     for (const tool of tools) {
@@ -1891,6 +2043,7 @@
       busy.core = false;
     }
     render();
+    return state.coreError === null;
   }
 
   async function refreshTools() {
@@ -1909,7 +2062,7 @@
   }
 
   async function refreshConnections() {
-    if (busy.connections) return;
+    if (busy.connections) return null;
     busy.connections = true;
     try {
       state.connections = await invoke('connections_state');
@@ -1921,6 +2074,7 @@
       busy.connections = false;
     }
     render();
+    return state.connections !== null;
   }
 
   async function refreshSettings() {
@@ -1937,6 +2091,7 @@
       busy.settings = false;
     }
     render();
+    return state.settingsError === null;
   }
 
   function scheduleUpdatePoll() {
@@ -2161,6 +2316,7 @@
   }
 
   function showPage(page) {
+    if (state.page !== page) pageGeneration += 1;
     state.page = page;
     for (const panel of elements.panels) {
       panel.classList.toggle('is-active', panel.dataset.panel === page);
@@ -2204,13 +2360,18 @@
     render();
   });
   elements.power.addEventListener('click', toggleCore);
+  document.getElementById('connections-refresh').addEventListener('click', async () => {
+    const result = await refreshConnections();
+    toast(t(result === null ? 'cn.checking' : result ? 'cn.refreshed' : 'cn.refreshFailed'));
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refreshActive();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    const tagName = event.target && event.target.tagName ? event.target.tagName : '';
-    if (tagName === 'INPUT' || tagName === 'SELECT' || tagName === 'TEXTAREA') return;
+    // Arrow keys belong to the active widget; only the page navigation cycles pages.
+    if (!event.target?.closest?.('nav .nav-btn') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
     const ids = ['home', 'connections', 'activity', 'tools', 'status'];
     const index = ids.indexOf(state.page);
     if (index < 0) return;

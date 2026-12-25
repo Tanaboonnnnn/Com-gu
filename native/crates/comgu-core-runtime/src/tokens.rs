@@ -21,6 +21,7 @@ pub struct RouteTokens {
     core: String,
     desktop: String,
     gemini: String,
+    gemini_scope: Option<String>,
 }
 
 impl fmt::Debug for RouteTokens {
@@ -66,6 +67,41 @@ impl RouteTokens {
             Err(error) => Err(error),
         }
     }
+
+    /// Bind the raw Gemini credential to the exact authorized grant. The old
+    /// unbound token is never adopted by a new grant. Both the replacement
+    /// token and its binding commit in one private atomic file; Core/Desktop
+    /// route identities are preserved.
+    pub(crate) fn for_grant(
+        profile: &Path,
+        scope: Option<[u8; 32]>,
+    ) -> Result<Self, TokenFileError> {
+        let mut tokens = Self::load_or_create(profile)?;
+        let scope = scope.map(|digest| comgu_gemini_gateway::crypto::hex(&digest));
+        if scope.is_some() && tokens.gemini_scope == scope {
+            return Ok(tokens);
+        }
+        let new = random_token()?;
+        if new == tokens.gemini || new == tokens.core || new == tokens.desktop {
+            return Err(TokenFileError::Unavailable);
+        }
+        tokens.gemini = new;
+        tokens.gemini_scope = scope;
+        let mut body = serde_json::json!({"version": FORMAT_VERSION,
+            "core":tokens.core,"desktop":tokens.desktop,"gemini":tokens.gemini});
+        if let Some(binding) = &tokens.gemini_scope {
+            body["geminiGrantScope"] = serde_json::json!(binding);
+        }
+        let path = profile.join(ROUTE_TOKENS_FILE);
+        let body = serde_json::to_vec(&body).map_err(|_| TokenFileError::Unsafe)?;
+        comgu_gemini_gateway::state::write_private_atomic(&path, &body)
+            .map_err(|_| TokenFileError::Unavailable)?;
+        // Confirm committed token and binding before any listener is started.
+        if Self::load(profile)? != tokens {
+            return Err(TokenFileError::Unavailable);
+        }
+        Ok(tokens)
+    }
 }
 
 fn parse(bytes: &[u8]) -> Result<RouteTokens, TokenFileError> {
@@ -74,7 +110,7 @@ fn parse(bytes: &[u8]) -> Result<RouteTokens, TokenFileError> {
     }
     let value = strict_json::parse(bytes).map_err(|_| TokenFileError::Unsafe)?;
     let object = value.as_object().ok_or(TokenFileError::Unsafe)?;
-    if object.len() != 4 {
+    if object.len() != 4 && !(object.len() == 5 && object.contains_key("geminiGrantScope")) {
         return Err(TokenFileError::Unsafe);
     }
     let version = object
@@ -90,10 +126,25 @@ fn parse(bytes: &[u8]) -> Result<RouteTokens, TokenFileError> {
     if core == desktop || core == gemini || desktop == gemini {
         return Err(TokenFileError::Unsafe);
     }
+    let gemini_scope = match object.get("geminiGrantScope") {
+        None => None,
+        Some(value) => {
+            let digest = value.as_str().ok_or(TokenFileError::Unsafe)?;
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(TokenFileError::Unsafe);
+            }
+            Some(digest.to_owned())
+        }
+    };
     Ok(RouteTokens {
         core,
         desktop,
         gemini,
+        gemini_scope,
     })
 }
 
@@ -211,6 +262,7 @@ fn create(profile: &Path) -> Result<RouteTokens, TokenFileError> {
         core: random_token()?,
         desktop: random_token()?,
         gemini: random_token()?,
+        gemini_scope: None,
     };
     if tokens.core == tokens.desktop
         || tokens.core == tokens.gemini
@@ -262,6 +314,7 @@ fn create(profile: &Path) -> Result<RouteTokens, TokenFileError> {
         core: random_token()?,
         desktop: random_token()?,
         gemini: random_token()?,
+        gemini_scope: None,
     };
     if tokens.core == tokens.desktop
         || tokens.core == tokens.gemini

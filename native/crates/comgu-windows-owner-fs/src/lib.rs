@@ -14,6 +14,8 @@ mod policy;
 mod windows;
 
 #[cfg(windows)]
+pub use windows::workspace_directory_identity;
+#[cfg(windows)]
 pub use windows::{
     ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
     ApprovedVerifyLocalCoreMcp, ApprovedWorkspaceInspection, ConnectorSaveNotice,

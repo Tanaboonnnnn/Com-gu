@@ -310,6 +310,7 @@ fn enabled_connections_without_credentials_report_refused() {
     let disabled = Settings::default();
     let mut manager = ConnectionManager::start(
         ConnectionConfig::from_settings(&disabled),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -337,6 +338,7 @@ fn enabled_connections_without_credentials_report_refused() {
     };
     let mut manager = ConnectionManager::start(
         ConnectionConfig::from_settings(&enabled),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -456,7 +458,13 @@ fn stored_channel_configs_start_from_settings() {
     assert!(config.zrok.is_some());
     assert!(config.openai.is_some());
     assert!(config.gateway.is_none());
-    let mut manager = ConnectionManager::start(config, &profile, &server, &log);
+    let mut manager = ConnectionManager::start(
+        config,
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
+        &profile,
+        &server,
+        &log,
+    );
     let state = wait_for_state(&manager, |state| {
         state.openai == ConnectionStatus::running("openai tunnel connected")
     });
@@ -618,8 +626,13 @@ fn incomplete_or_invalid_channel_configs_report_refused() {
     for (connections, channel, reason) in cases {
         write_connections(&profile, connections);
         let settings = Settings::load(&profile).unwrap();
-        let mut manager =
-            ConnectionManager::start(settings.connection_config(), &profile, &server, &log);
+        let mut manager = ConnectionManager::start(
+            settings.connection_config(),
+            Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
+            &profile,
+            &server,
+            &log,
+        );
         let status = channel_status(manager.state(), channel);
         assert_eq!(
             status,
@@ -670,7 +683,13 @@ fn disabled_channels_with_stored_config_stay_not_configured() {
     assert!(config.tailscale.is_none());
     assert!(config.zrok.is_none());
     assert!(config.openai.is_none());
-    let mut manager = ConnectionManager::start(config, &profile, &server, &log);
+    let mut manager = ConnectionManager::start(
+        config,
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
+        &profile,
+        &server,
+        &log,
+    );
     for status in [
         manager.state().tailscale,
         manager.state().zrok,

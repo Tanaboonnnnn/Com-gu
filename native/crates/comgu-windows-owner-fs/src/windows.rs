@@ -536,6 +536,24 @@ fn verify_local_ntfs(file: &File) -> Result<(), FirstRunRefusal> {
     Ok(())
 }
 
+/// Obtain only the object identity of an already-admitted directory. No
+/// directory enumeration, reads, writes, or authorization by path occurs here.
+pub fn workspace_directory_identity(path: &std::path::Path) -> Result<Vec<u8>, FirstRunRefusal> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| FirstRunRefusal::Unavailable)?;
+    let id = observe(&file, Role::Directory)?;
+    let mut bytes = id.volume.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&id.id);
+    Ok(bytes)
+}
+
 fn observe(file: &File, role: Role) -> Result<Identity, FirstRunRefusal> {
     let raw = file.as_raw_handle();
     let mut flags = 0;

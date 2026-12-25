@@ -106,6 +106,9 @@ impl StubProxy {
 }
 
 impl McpProxy for StubProxy {
+    fn pairing_grant(&self) -> comgu_gemini_gateway::PairingGrant {
+        comgu_gemini_gateway::PairingGrant::new([1; 32], || true)
+    }
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
         let parsed: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         let id = parsed.get("id").cloned().unwrap_or(Value::Null);

@@ -157,7 +157,13 @@ fn unconfigured_connections_report_not_configured_and_stop_nothing() {
     let profile = scratch.profile();
     let (server, _root) = start_server(&scratch);
     let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
-    let mut manager = ConnectionManager::start(ConnectionConfig::new(), &profile, &server, &log);
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new(),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
+        &profile,
+        &server,
+        &log,
+    );
     assert_eq!(manager.state(), ConnectionsState::all_not_configured());
     assert!(manager.gateway().is_none());
     assert!(manager.gateway_port().is_none());
@@ -176,6 +182,7 @@ fn tailscale_provider_tracks_serve_mapping_and_stops() {
     mock.set_serve_config(shared_serve_config(TAILSCALE_HOST, LOCAL_PORT));
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_tailscale(tailscale_config(&mock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -225,6 +232,7 @@ fn zrok_provider_reserves_shares_proves_and_releases() {
     mock.set_proof(PROOF_PATH, PROOF_RESPONSE);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -279,6 +287,7 @@ fn zrok_provider_refuses_unproven_routes_and_leaves_nothing() {
     mock.set_proof(PROOF_PATH, &"B".repeat(43));
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -294,6 +303,7 @@ fn zrok_provider_refuses_unproven_routes_and_leaves_nothing() {
     mock.set_proof_interstitial(PROOF_PATH);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -314,6 +324,7 @@ fn zrok_provider_refuses_unproven_routes_and_leaves_nothing() {
     );
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_zrok(config),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -327,6 +338,170 @@ fn zrok_provider_refuses_unproven_routes_and_leaves_nothing() {
 }
 
 #[test]
+fn local_readyz_without_a_control_plane_poll_does_not_publish_connected() {
+    let scratch = Scratch::new("conn-openai-no-poll");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    // The local child is ready and registered, but no poll has succeeded.
+    let control = OpenAiControlMock::start_default().unwrap();
+    control.set_poll_ok(false);
+    let config = openai_config(&control);
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_openai(config),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    let client =
+        OpenAiHealthClient::from_url_file(profile.join(OPENAI_HEALTH_FILE).to_str().unwrap())
+            .unwrap();
+    assert!(client.readyz());
+    assert_eq!(client.poll_health().unwrap().last_success_ms, None);
+    assert_eq!(
+        manager.state().openai,
+        ConnectionStatus::refused("awaiting verified openai control-plane poll")
+    );
+    assert!(control.registered());
+    assert!(control.poll_errors() > 0);
+    let events = std::fs::read_to_string(profile.join("core.log")).unwrap();
+    assert!(!events.contains("openai tunnel connected"));
+    // Retain the child; it can recover without another start or registration.
+    control.set_poll_ok(true);
+    wait_for_state(&manager, |s| {
+        s.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    assert!(control.last_success_ms() > 0);
+    assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+}
+
+fn register_count(control: &OpenAiControlMock) -> usize {
+    control
+        .requests()
+        .iter()
+        .filter(|request| request.as_str() == "POST /v1/register")
+        .count()
+}
+
+fn mock_exit(client: &OpenAiHealthClient, path: &str) {
+    let reply =
+        comgu_provider_mocks::http::request(&client.base_url(), "POST", path, &[], None).unwrap();
+    assert_eq!(reply.status, 200);
+}
+
+#[test]
+fn openai_provider_reconnects_once_after_clean_exit() {
+    let scratch = Scratch::new("conn-openai-clean-restart");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let control = OpenAiControlMock::start_default().unwrap();
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_openai(openai_config(&control)),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    let path = profile.join(OPENAI_HEALTH_FILE);
+    let original = OpenAiHealthClient::from_url_file(path.to_str().unwrap()).unwrap();
+    assert_eq!(register_count(&control), 1);
+    mock_exit(&original, "/__mock/exit");
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::refused("openai tunnel reconnect pending")
+    });
+    assert!(!original.readyz());
+    assert!(!path.exists());
+    assert_eq!(register_count(&control), 1);
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    assert_eq!(register_count(&control), 2);
+    let replacement = OpenAiHealthClient::from_url_file(path.to_str().unwrap()).unwrap();
+    assert!(replacement.readyz());
+
+    // A second clean exit is not retried again.
+    mock_exit(&replacement, "/__mock/exit");
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::refused("openai tunnel client exited")
+    });
+    assert_eq!(register_count(&control), 2);
+    assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+    assert!(!path.exists());
+}
+
+#[test]
+fn openai_provider_shutdown_interrupts_reconnect_backoff() {
+    let scratch = Scratch::new("conn-openai-cancel-restart");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let control = OpenAiControlMock::start_default().unwrap();
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_openai(openai_config(&control)),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    let path = profile.join(OPENAI_HEALTH_FILE);
+    let original = OpenAiHealthClient::from_url_file(path.to_str().unwrap()).unwrap();
+    mock_exit(&original, "/__mock/exit");
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::refused("openai tunnel reconnect pending")
+    });
+    let before = Instant::now();
+    assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+    assert!(before.elapsed() < Duration::from_millis(1_500));
+    assert_eq!(register_count(&control), 1);
+    assert!(!path.exists());
+}
+
+#[test]
+fn openai_provider_does_not_retry_unproven_crash_or_failed_health() {
+    for (event, reason) in [
+        ("/__mock/crash", "openai tunnel client exited"),
+        ("/__mock/unready", "openai tunnel stopped responding"),
+    ] {
+        let scratch = Scratch::new("conn-openai-uncertain");
+        let profile = scratch.profile();
+        let (server, _root) = start_server(&scratch);
+        let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+        let control = OpenAiControlMock::start_default().unwrap();
+        let mut manager = ConnectionManager::start(
+            ConnectionConfig::new().with_openai(openai_config(&control)),
+            None,
+            &profile,
+            &server,
+            &log,
+        );
+        wait_for_state(&manager, |state| {
+            state.openai == ConnectionStatus::running("openai tunnel connected")
+        });
+        let path = profile.join(OPENAI_HEALTH_FILE);
+        let original = OpenAiHealthClient::from_url_file(path.to_str().unwrap()).unwrap();
+        mock_exit(&original, event);
+        wait_for_state(&manager, |state| {
+            state.openai == ConnectionStatus::refused(reason)
+                // If it stopped mid-tick, failed health may be observed before
+                // the OS reports exit. Either diagnosis must stay refused.
+                || (event == "/__mock/crash"
+                    && state.openai == ConnectionStatus::refused("openai tunnel stopped responding"))
+        });
+        assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+        assert!(!path.exists());
+        assert_eq!(register_count(&control), 1);
+    }
+}
+
+#[test]
 fn openai_provider_supervises_child_and_stops_without_orphans() {
     let scratch = Scratch::new("conn-openai");
     let profile = scratch.profile();
@@ -335,6 +510,7 @@ fn openai_provider_supervises_child_and_stops_without_orphans() {
     let control = OpenAiControlMock::start_default().unwrap();
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_openai(openai_config(&control)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -388,6 +564,7 @@ fn openai_provider_refuses_auth_failure_at_startup() {
     control.set_auth_ok(false);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_openai(openai_config(&control)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -420,6 +597,7 @@ fn openai_provider_refuses_missing_binary() {
     .with_startup_timeout_ms(500);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_openai(config),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -440,6 +618,7 @@ fn gateway_refuses_restore_without_saved_route() {
     let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_gateway(GeminiGatewayConfig::restore(0)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -477,7 +656,13 @@ fn all_components_stop_in_reverse_order_and_leave_nothing() {
         .with_zrok(zrok_config(&zrok))
         .with_openai(openai_config(&control))
         .with_gateway(gateway);
-    let mut manager = ConnectionManager::start(config, &profile, &server, &log);
+    let mut manager = ConnectionManager::start(
+        config,
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
+        &profile,
+        &server,
+        &log,
+    );
     let state = wait_for_state(&manager, |state| {
         state.openai == ConnectionStatus::running("openai tunnel connected")
     });
@@ -551,4 +736,40 @@ fn all_components_stop_in_reverse_order_and_leave_nothing() {
     .unwrap();
     assert!(handshake.len() <= 16 * 1024);
     assert!(handshake.contains("startup"), "{handshake}");
+}
+
+#[test]
+fn direct_gemini_tunnel_publication_refuses_before_provider_side_effects() {
+    let scratch = Scratch::new("raw-gemini-publication");
+    let profile = scratch.profile();
+    let (server, _) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let control = OpenAiControlMock::start_default().unwrap();
+    let mut openai = openai_config(&control);
+    openai.surface = McpSurface::Gemini;
+    let zrok = ZrokMock::start().unwrap();
+    zrok.set_proof(PROOF_PATH, PROOF_RESPONSE);
+    let config = ConnectionConfig::new().with_openai(openai).with_zrok(
+        ZrokConfig::new(
+            zrok.base_url(),
+            DUMMY_ZROK_TOKEN,
+            RESERVED_NAME,
+            McpSurface::Gemini,
+        )
+        .with_proof(zrok.base_url(), PROOF_PATH, PROOF_RESPONSE),
+    );
+    let mut manager = ConnectionManager::start(config, None, &profile, &server, &log);
+    assert_eq!(
+        manager.state().openai,
+        ConnectionStatus::refused("openai raw gemini requires oauth gateway")
+    );
+    assert_eq!(
+        manager.state().zrok,
+        ConnectionStatus::refused("zrok raw gemini requires oauth gateway")
+    );
+    assert!(control.requests().is_empty());
+    assert!(zrok.requests().is_empty());
+    assert!(zrok.reservations().is_empty());
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    assert!(manager.shutdown().is_empty());
 }

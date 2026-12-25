@@ -12,6 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+// Real, compressed one-bit PNG fixtures with the dimensions reported by the driver.
+const WINDOW_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAgKcBO8QAAfyeO9sAAAAASUVORK5CYII=";
+const DESKTOP_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABQAAAALQAQAAAADnBuD7AAAAh0lEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GsTfAAGc95RKAAAAAElFTkSuQmCC";
+const CAPTURE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAoAAAAHgAQAAAAAdquFJAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgzwCX4AABS8wbSgAAAABJRU5ErkJggg==";
+
 struct Scratch {
     path: PathBuf,
 }
@@ -167,7 +172,7 @@ fn rich_fixture() -> Value {
                 "frame_id": 7,
                 "width": 400,
                 "height": 300,
-                "image_base64": "AAAA",
+                "image_base64": WINDOW_PNG,
                 "mime": "image/png",
                 "coordinate_space": {"width": 400, "height": 300}
             }
@@ -176,7 +181,7 @@ fn rich_fixture() -> Value {
             "frame_id": 9,
             "screenshot_width": 1280,
             "screenshot_height": 720,
-            "image_base64": "BBBB",
+            "image_base64": DESKTOP_PNG,
             "screenshot_mime_type": "image/png",
             "coordinate_space": {"width": 1280, "height": 720}
         },
@@ -184,7 +189,7 @@ fn rich_fixture() -> Value {
             "frame_id": 11,
             "width": 640,
             "height": 480,
-            "image_base64": "CCCC",
+            "image_base64": CAPTURE_PNG,
             "mime": "image/png",
             "coordinate_space": {"width": 640, "height": 480}
         },
@@ -216,7 +221,7 @@ fn no_foreground_fixture() -> Value {
             "frame_id": 9,
             "screenshot_width": 1280,
             "screenshot_height": 720,
-            "image_base64": "BBBB",
+            "image_base64": DESKTOP_PNG,
             "screenshot_mime_type": "image/png",
             "coordinate_space": {"width": 1280, "height": 720}
         },
@@ -328,7 +333,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         body.contains("frame: 7  400x300 — pass frameId 7 with any coordinates you read off it"),
         "{body}"
     );
-    assert_eq!(image(&active), Some(("AAAA", "image/png")));
+    assert_eq!(image(&active), Some((WINDOW_PNG, "image/png")));
 
     let windows = observe(&bridge.backend, json!({"what": "windows"}), caps);
     let body = assert_ok(&windows);
@@ -401,7 +406,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         body.contains("s00000001:1  edit \"Text editor\" disabled"),
         "{body}"
     );
-    assert_eq!(image(&window), Some(("AAAA", "image/png")));
+    assert_eq!(image(&window), Some((WINDOW_PNG, "image/png")));
 
     let waited = observe(&bridge.backend, json!({"wait_for": "Calc"}), caps);
     let body = assert_ok(&waited);
@@ -411,7 +416,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         ),
         "{body}"
     );
-    assert_eq!(image(&waited), Some(("AAAA", "image/png")));
+    assert_eq!(image(&waited), Some((WINDOW_PNG, "image/png")));
 
     let timeout = observe(
         &bridge.backend,
@@ -437,7 +442,7 @@ fn observe_active_falls_back_to_the_primary_monitor() {
         ),
         "{body}"
     );
-    assert_eq!(image(&active), Some(("BBBB", "image/png")));
+    assert_eq!(image(&active), Some((DESKTOP_PNG, "image/png")));
 
     let no_shot = observe(&bridge.backend, json!({"screenshot": false}), caps);
     assert_eq!(assert_ok(&no_shot), "No foreground window.");
@@ -572,7 +577,7 @@ fn computer_actions_use_recorded_frames_and_clipboard() {
         body,
         "Done 1/1 via driver: click_ref.\nCaptured frame 11, 640x480. Use this frame for the next coordinates."
     );
-    assert_eq!(image(&capture_desktop), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_desktop), Some((CAPTURE_PNG, "image/png")));
 
     let click_captured = computer(
         &bridge.backend,
@@ -593,7 +598,114 @@ fn computer_actions_use_recorded_frames_and_clipboard() {
     );
     let body = assert_ok(&capture_window);
     assert!(body.contains("Captured frame 11, 640x480."), "{body}");
-    assert_eq!(image(&capture_window), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_window), Some((CAPTURE_PNG, "image/png")));
+}
+
+#[test]
+fn post_action_verification_reports_confirmed_actions_without_inviting_replay() {
+    let bridge = bridge_with_fixture("post-verify", rich_fixture());
+    let result = computer(
+        &bridge.backend,
+        json!({
+            "actions": [{"type": "type", "text": "hello"}, {"type": "keypress", "keys": ["Enter"]}],
+            "verify": {"until": "window_exists", "match": "does not exist", "timeout_ms": 0}
+        }),
+        desktop_capabilities(),
+    );
+    let body = assert_error(
+        &result,
+        "POSTCONDITION_FAILED: completed_count=2. VERIFY_TIMEOUT:",
+    );
+    assert!(body.contains("Do not replay"), "{body}");
+}
+
+#[test]
+fn post_action_capture_requires_a_usable_frame_before_advertising_it() {
+    let bridge = bridge_with_fixture(
+        "post-capture",
+        json!({"screenshot": {"frame_id": 81, "width": 400, "height": 300}}),
+    );
+    let caps = desktop_capabilities();
+    let result = computer(
+        &bridge.backend,
+        json!({"actions": [{"type": "type", "text": "hello"}], "captureAfter": true}),
+        caps,
+    );
+    let body = assert_error(&result, "CAPTURE_FAILED:");
+    assert!(body.contains("completed_count=1."), "{body}");
+    assert!(body.contains("Do not replay"), "{body}");
+    assert_eq!(image(&result), None);
+    let reuse = computer(
+        &bridge.backend,
+        json!({"actions": [{"type": "click", "x": 1, "y": 1}], "frameId": 81}),
+        caps,
+    );
+    assert_error(&reuse, "STALE_FRAME:");
+}
+
+#[test]
+fn malformed_capture_payloads_cannot_become_model_visible_frames() {
+    let caps = desktop_capabilities();
+    for (label, data, mime, width, height) in [
+        ("not-base64", "%%%", "image/png", 400, 300),
+        ("not-png", "AAAA", "image/png", 400, 300),
+        ("wrong-mime", WINDOW_PNG, "image/jpeg", 400, 300),
+        ("wrong-dimensions", WINDOW_PNG, "image/png", 640, 480),
+        ("truncated-png", "iVBORw0KGgo=", "image/png", 400, 300),
+        (
+            "truncated-pixels",
+            "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVQ=",
+            "image/png",
+            400,
+            300,
+        ),
+    ] {
+        let shot = json!({
+            "frame_id": 81, "width": width, "height": height,
+            "coordinate_space": {"width": width, "height": height},
+            "mime": mime, "image_base64": data,
+        });
+        let bridge = bridge_with_fixture(
+            label,
+            json!({
+                "screenshot": shot,
+                "get_window_state": {"window_id": 101, "screenshot": shot},
+                "list_windows": {"windows": []},
+                "get_desktop_state": {
+                    "frame_id": 81, "screenshot_width": width, "screenshot_height": height,
+                    "coordinate_space": {"width": width, "height": height},
+                    "screenshot_mime_type": mime, "image_base64": data,
+                },
+            }),
+        );
+        let result = computer(
+            &bridge.backend,
+            json!({"actions": [{"type": "type", "text": "hello"}], "captureAfter": true}),
+            caps,
+        );
+        let body = assert_error(&result, "CAPTURE_FAILED:");
+        assert!(body.contains("completed_count=1."), "{body}");
+        assert!(body.contains("Do not replay"), "{body}");
+        assert_eq!(image(&result), None);
+        let observed = observe(
+            &bridge.backend,
+            json!({"what": "window", "window": 101}),
+            caps,
+        );
+        let body = assert_ok(&observed);
+        assert!(body.contains("screenshot: unavailable"), "{body}");
+        assert!(!body.contains("frame: 81"), "{body}");
+        assert_eq!(image(&observed), None);
+        let desktop = observe(&bridge.backend, json!({}), caps);
+        assert_error(&desktop, "CAPTURE_FAILED:");
+        assert_eq!(image(&desktop), None);
+        let reuse = computer(
+            &bridge.backend,
+            json!({"actions": [{"type": "click", "x": 1, "y": 1}], "frameId": 81}),
+            caps,
+        );
+        assert_error(&reuse, "STALE_FRAME:");
+    }
 }
 
 #[test]
@@ -669,7 +781,7 @@ fn verify_paths_and_capture_modes() {
     );
     assert_error(
         &ui_timeout,
-        "VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
     );
 
     let capture_always = computer(
@@ -683,7 +795,7 @@ fn verify_paths_and_capture_modes() {
     let body = assert_ok(&capture_always);
     assert!(body.contains("Verified window_exists in "), "{body}");
     assert!(body.contains("Captured frame 11, 640x480."), "{body}");
-    assert_eq!(image(&capture_always), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_always), Some((CAPTURE_PNG, "image/png")));
 
     let capture_on_change = computer(
         &bridge.backend,
@@ -790,7 +902,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &ui_timeout,
-        "VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
     );
 
     let exists_timeout = computer(
@@ -803,7 +915,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &exists_timeout,
-        "VERIFY_TIMEOUT: window_exists was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: window_exists was not satisfied within 0 ms",
     );
 
     let foreground_timeout = computer(
@@ -816,7 +928,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &foreground_timeout,
-        "VERIFY_TIMEOUT: foreground was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: foreground was not satisfied within 0 ms",
     );
 }
 

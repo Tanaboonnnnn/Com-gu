@@ -154,7 +154,10 @@ impl McpSurface {
     pub(crate) fn target(self, server: &RunningServer) -> Option<LoopbackTarget> {
         let url = match self {
             Self::Core => server.core_url(),
-            Self::Gemini => server.gemini_url(),
+            // A provider's stable public endpoint would survive local-token
+            // rotation. Gemini must use the grant-bound OAuth gateway;
+            // publishing its raw internal bearer path is not supported.
+            Self::Gemini => return None,
         };
         LoopbackTarget::parse(url).ok()
     }
@@ -749,6 +752,7 @@ pub struct ConnectionManager {
 impl ConnectionManager {
     pub fn start(
         config: ConnectionConfig,
+        gateway_grant: Option<comgu_gemini_gateway::PairingGrant>,
         profile: &Path,
         server: &RunningServer,
         log: &BoundedLog,
@@ -757,7 +761,9 @@ impl ConnectionManager {
         let enablement = config.enablement;
         let refusals = config.refusals;
         let gateway = match config.gateway {
-            Some(config) => GatewayProvider::start(config, profile, server, &state, log),
+            Some(config) => {
+                GatewayProvider::start(config, gateway_grant, profile, server, &state, log)
+            }
             None => {
                 if enablement.gemini_gateway {
                     let status = ConnectionStatus::refused(

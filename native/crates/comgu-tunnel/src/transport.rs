@@ -18,7 +18,9 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -824,6 +826,14 @@ impl OpenAiHealthClient {
         )
     }
 
+    /// Positive evidence that the old loopback health socket is closed.
+    /// A timed-out request or a non-200 response does not establish this.
+    #[must_use]
+    pub fn endpoint_closed(&self) -> bool {
+        TcpStream::connect_timeout(&self.base.addr(), CONNECT_TIMEOUT)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::ConnectionRefused)
+    }
+
     #[must_use]
     pub fn poll_health(&self) -> Option<PollHealth> {
         let response = loopback_request(
@@ -877,6 +887,7 @@ impl OpenAiHealthClient {
 pub struct OpenAiProcess {
     child: Child,
     lines: Receiver<String>,
+    clean_eofs: Arc<AtomicUsize>,
     pid: u32,
 }
 
@@ -889,7 +900,11 @@ impl OpenAiProcess {
         plan: &OpenAiLaunchPlan,
         extra_env: &[(String, String)],
     ) -> std::io::Result<Self> {
-        let _ = std::fs::remove_file(plan.health_url_file());
+        match std::fs::remove_file(plan.health_url_file()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut command = Command::new(plan.program());
         command.args(plan.args());
         command.env_clear();
@@ -915,13 +930,19 @@ impl OpenAiProcess {
         let mut child = command.spawn()?;
         let pid = child.id();
         let (sender, lines) = mpsc::channel();
+        let clean_eofs = Arc::new(AtomicUsize::new(0));
         if let Some(stdout) = child.stdout.take() {
-            spawn_reader(stdout, sender.clone());
+            spawn_reader(stdout, sender.clone(), Arc::clone(&clean_eofs));
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_reader(stderr, sender);
+            spawn_reader(stderr, sender, Arc::clone(&clean_eofs));
         }
-        Ok(Self { child, lines, pid })
+        Ok(Self {
+            child,
+            lines,
+            clean_eofs,
+            pid,
+        })
     }
 
     #[must_use]
@@ -940,6 +961,17 @@ impl OpenAiProcess {
     #[must_use]
     pub fn next_line(&self, timeout: Duration) -> Option<String> {
         self.lines.recv_timeout(timeout).ok()
+    }
+
+    /// For exit reconciliation, distinguish EOF (both reader threads are
+    /// done) from a timeout (a reader/descendant may still hold its pipe).
+    pub fn next_exit_line(&self, timeout: Duration) -> Result<String, RecvTimeoutError> {
+        self.lines.recv_timeout(timeout)
+    }
+
+    #[must_use]
+    pub fn output_closed_cleanly(&self) -> bool {
+        self.clean_eofs.load(Ordering::Acquire) == 2
     }
 
     #[must_use]
@@ -974,14 +1006,22 @@ impl Drop for OpenAiProcess {
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(reader: R, sender: Sender<String>) {
+fn spawn_reader<R: Read + Send + 'static>(
+    reader: R,
+    sender: Sender<String>,
+    clean_eofs: Arc<AtomicUsize>,
+) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut line = String::new();
         loop {
             line.clear();
             match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    clean_eofs.fetch_add(1, Ordering::AcqRel);
+                    break;
+                }
+                Err(_) => break,
                 Ok(_) => {
                     let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
                     if !trimmed.is_empty() && sender.send(trimmed).is_err() {

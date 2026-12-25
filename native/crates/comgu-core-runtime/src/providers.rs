@@ -13,9 +13,9 @@ use crate::log::BoundedLog;
 use comgu_mcp_server::RunningServer;
 use comgu_tunnel::{
     LocalApiClient, LocalApiError, LocalListener, OpenAiHealth, OpenAiHealthClient,
-    OpenAiLineEvent, OpenAiObservation, OpenAiProcess, OpenAiReport, OpenAiState, Refusal,
-    RouteConflict, SurfaceLabel, TailscaleRoute, TailscaleStatus, ZrokApiClient, ZrokApiError,
-    ZrokProof, ZrokProofError, classify_openai_line, plan_openai_tunnel,
+    OpenAiLaunchPlan, OpenAiObservation, OpenAiProcess, OpenAiReport, OpenAiState, POLL_FRESH_MS,
+    Refusal, RouteConflict, SurfaceLabel, TailscaleRoute, TailscaleStatus, ZrokApiClient,
+    ZrokApiError, ZrokProof, ZrokProofError, backoff_ms, classify_openai_line, plan_openai_tunnel,
     verify_zrok_proof_loopback,
 };
 use std::path::{Path, PathBuf};
@@ -185,7 +185,11 @@ impl ZrokProvider {
         let Some(target) = config.surface.target(server) else {
             update_zrok(
                 state,
-                ConnectionStatus::refused("zrok loopback target refused"),
+                ConnectionStatus::refused(if config.surface == McpSurface::Gemini {
+                    "zrok raw gemini requires oauth gateway"
+                } else {
+                    "zrok loopback target refused"
+                }),
                 log,
             );
             return None;
@@ -338,7 +342,11 @@ impl OpenAiProvider {
         let Some(target) = config.surface.target(server) else {
             update_openai(
                 state,
-                ConnectionStatus::refused("openai loopback target refused"),
+                ConnectionStatus::refused(if config.surface == McpSurface::Gemini {
+                    "openai raw gemini requires oauth gateway"
+                } else {
+                    "openai loopback target refused"
+                }),
                 log,
             );
             return None;
@@ -368,81 +376,16 @@ impl OpenAiProvider {
                 return None;
             }
         };
-        let process = match OpenAiProcess::spawn_with_env(&plan, &config.extra_env) {
-            Ok(process) => process,
-            Err(_) => {
-                update_openai(
-                    state,
-                    ConnectionStatus::refused("openai tunnel client could not start"),
-                    log,
-                );
-                return None;
-            }
-        };
-        let mut guard = ChildGuard {
-            process: Some(process),
-        };
-        let deadline = Instant::now() + Duration::from_millis(config.startup_timeout_ms.max(1));
-        let settle = Duration::from_millis(OPENAI_STARTUP_SETTLE_MS);
-        let mut health_client = None;
-        let mut auth_failed = false;
-        let mut ready_since: Option<Instant> = None;
-        loop {
-            if let Some(process) = guard.process() {
-                for line in process.drain_lines() {
-                    if classify_openai_line(&line) == OpenAiLineEvent::AuthFailure {
-                        auth_failed = true;
-                    }
+        let start_timeout = Duration::from_millis(config.startup_timeout_ms.max(1));
+        let (guard, client) =
+            match start_openai_child(&plan, &config.extra_env, start_timeout, None) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    update_openai(state, ConnectionStatus::refused(reason), log);
+                    return None;
                 }
-            }
-            let exited = match guard.process() {
-                Some(process) => matches!(process.try_wait(), Ok(Some(_))),
-                None => true,
             };
-            if exited && !auth_failed {
-                if let Some(process) = guard.process() {
-                    while let Some(line) = process.next_line(Duration::from_millis(50)) {
-                        if classify_openai_line(&line) == OpenAiLineEvent::AuthFailure {
-                            auth_failed = true;
-                        }
-                    }
-                }
-            }
-            if auth_failed || exited {
-                break;
-            }
-            if let Ok(client) = OpenAiHealthClient::from_url_file(&health_file_text)
-                && client.readyz()
-            {
-                let since = *ready_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= settle {
-                    health_client = Some(client);
-                    break;
-                }
-            } else {
-                ready_since = None;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let Some(client) = health_client else {
-            guard.stop();
-            let _ = std::fs::remove_file(&health_file);
-            let reason = if auth_failed {
-                "openai tunnel auth failed"
-            } else {
-                "openai tunnel client did not become ready"
-            };
-            update_openai(state, ConnectionStatus::refused(reason), log);
-            return None;
-        };
-        update_openai(
-            state,
-            ConnectionStatus::running("openai tunnel client ready"),
-            log,
-        );
+        update_openai(state, AWAITING_OPENAI_POLL, log);
         let (sender, receiver) = std::sync::mpsc::channel::<()>();
         let interval = Duration::from_millis(config.watch_interval_ms.max(1));
         let health = OpenAiHealth::new(now_ms());
@@ -458,6 +401,9 @@ impl OpenAiProvider {
                     guard,
                     client,
                     health,
+                    plan,
+                    config.extra_env,
+                    start_timeout,
                     receiver,
                     interval,
                     thread_state,
@@ -511,74 +457,312 @@ fn drain_openai_lines(guard: &mut ChildGuard, health: &mut OpenAiHealth) -> bool
     auth_failed
 }
 
-fn drain_openai_lines_blocking(guard: &mut ChildGuard, health: &mut OpenAiHealth) -> bool {
-    let mut auth_failed = false;
-    if let Some(process) = guard.process() {
-        while let Some(line) = process.next_line(Duration::from_millis(50)) {
-            let event = classify_openai_line(&line);
-            if let Some(report) = health.note_line(&event, now_ms())
-                && report.state == OpenAiState::AuthFailed
-            {
-                auth_failed = true;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitEvidence {
+    PipesClosed,
+    AuthFailed,
+    Unknown,
+}
+
+/// Bounded exit reconciliation. A timeout (including inherited live pipes)
+/// isn't EOF; do not launch a replacement while its predecessor is ambiguous.
+fn exit_evidence(guard: &mut ChildGuard, health: &mut OpenAiHealth) -> ExitEvidence {
+    let Some(process) = guard.process() else {
+        return ExitEvidence::Unknown;
+    };
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < deadline {
+        match process.next_exit_line(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                if health
+                    .note_line(&classify_openai_line(&line), now_ms())
+                    .is_some_and(|report| report.state == OpenAiState::AuthFailed)
+                {
+                    return ExitEvidence::AuthFailed;
+                }
             }
+            Err(RecvTimeoutError::Disconnected) => {
+                return if process.output_closed_cleanly() {
+                    ExitEvidence::PipesClosed
+                } else {
+                    ExitEvidence::Unknown
+                };
+            }
+            Err(RecvTimeoutError::Timeout) => return ExitEvidence::Unknown,
         }
     }
-    auth_failed
+    ExitEvidence::Unknown
+}
+
+fn start_openai_child(
+    plan: &OpenAiLaunchPlan,
+    extra_env: &[(String, String)],
+    timeout: Duration,
+    stop: Option<&Receiver<()>>,
+) -> Result<(ChildGuard, OpenAiHealthClient), &'static str> {
+    if let Some(stop) = stop
+        && !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+    {
+        return Err("openai tunnel reconnect cancelled");
+    }
+    let process = OpenAiProcess::spawn_with_env(plan, extra_env)
+        .map_err(|_| "openai tunnel client could not start")?;
+    let mut guard = ChildGuard {
+        process: Some(process),
+    };
+    let deadline = Instant::now() + timeout;
+    let settle = Duration::from_millis(OPENAI_STARTUP_SETTLE_MS);
+    let mut ready_since: Option<Instant> = None;
+    let mut health = OpenAiHealth::new(now_ms());
+    let reason = loop {
+        if drain_openai_lines(&mut guard, &mut health) {
+            break "openai tunnel auth failed";
+        }
+        match guard.process().and_then(|p| p.try_wait().ok()) {
+            Some(None) => {}
+            Some(Some(_)) => {
+                break if exit_evidence(&mut guard, &mut health) == ExitEvidence::AuthFailed {
+                    "openai tunnel auth failed"
+                } else {
+                    "openai tunnel client did not become ready"
+                };
+            }
+            None => break "openai tunnel child state unavailable",
+        }
+        if let Ok(client) = OpenAiHealthClient::from_url_file(plan.health_url_file())
+            && client.readyz()
+        {
+            let since = *ready_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= settle {
+                if let Some(stop) = stop
+                    && !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+                {
+                    break "openai tunnel reconnect cancelled";
+                }
+                return Ok((guard, client));
+            }
+        } else {
+            ready_since = None;
+        }
+        if Instant::now() >= deadline {
+            break "openai tunnel client did not become ready";
+        }
+        let wait = Duration::from_millis(10);
+        if let Some(stop) = stop {
+            if !matches!(stop.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                break "openai tunnel reconnect cancelled";
+            }
+        } else {
+            std::thread::sleep(wait);
+        }
+    };
+    guard.stop();
+    let _ = std::fs::remove_file(plan.health_url_file());
+    Err(reason)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_openai_exit(
+    guard: &mut ChildGuard,
+    health_client: &OpenAiHealthClient,
+    health: &mut OpenAiHealth,
+    exit: std::process::ExitStatus,
+    state: &Arc<Mutex<ConnectionsState>>,
+    log: &BoundedLog,
+    retry_available: bool,
+) -> bool {
+    let evidence = exit_evidence(guard, health);
+    if evidence == ExitEvidence::AuthFailed {
+        update_openai(
+            state,
+            ConnectionStatus::refused("openai tunnel auth failed"),
+            log,
+        );
+    } else if retry_available
+        && exit.success()
+        && evidence == ExitEvidence::PipesClosed
+        && health_client.endpoint_closed()
+    {
+        return true;
+    } else {
+        update_openai(
+            state,
+            ConnectionStatus::refused("openai tunnel client exited"),
+            log,
+        );
+    }
+    false
+}
+
+// A true result is permission to retry the original explicit configuration,
+// not permission to re-run an MCP tool or to change its route/credentials.
+#[allow(clippy::too_many_arguments)]
+fn watch_openai_generation(
+    guard: &mut ChildGuard,
+    health_client: &OpenAiHealthClient,
+    health: &mut OpenAiHealth,
+    stop: &Receiver<()>,
+    interval: Duration,
+    state: &Arc<Mutex<ConnectionsState>>,
+    log: &BoundedLog,
+    retry_available: bool,
+    generation_floor_ms: i64,
+) -> bool {
+    let mut evidence = OpenAiConnectionEvidence {
+        refused_through_ms: generation_floor_ms,
+    };
+    loop {
+        if drain_openai_lines(guard, health) {
+            update_openai(
+                state,
+                ConnectionStatus::refused("openai tunnel auth failed"),
+                log,
+            );
+            return false;
+        }
+        match guard.process().and_then(|p| p.try_wait().ok()) {
+            Some(None) => {}
+            Some(Some(exit)) => {
+                return reconcile_openai_exit(
+                    guard,
+                    health_client,
+                    health,
+                    exit,
+                    state,
+                    log,
+                    retry_available,
+                );
+            }
+            None => {
+                update_openai(
+                    state,
+                    ConnectionStatus::refused("openai tunnel child state unavailable"),
+                    log,
+                );
+                return false;
+            }
+        }
+        match health_client.observe(health, now_ms()) {
+            OpenAiObservation::Restart { .. } => {
+                // /readyz can disappear just before the OS observes process
+                // exit. Give that state a bounded reconciliation window, not
+                // permission to start alongside an unresponsive child.
+                let deadline = Instant::now() + Duration::from_millis(250);
+                loop {
+                    match guard.process().and_then(|p| p.try_wait().ok()) {
+                        Some(Some(exit)) => {
+                            return reconcile_openai_exit(
+                                guard,
+                                health_client,
+                                health,
+                                exit,
+                                state,
+                                log,
+                                retry_available,
+                            );
+                        }
+                        None => break,
+                        Some(None) => {}
+                    }
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    if !matches!(
+                        stop.recv_timeout(Duration::from_millis(10)),
+                        Err(RecvTimeoutError::Timeout)
+                    ) {
+                        return false;
+                    }
+                }
+                // A still-running but unresponsive child may have descendants;
+                // stop it but refuse automatic replacement on uncertain evidence.
+                update_openai(
+                    state,
+                    ConnectionStatus::refused("openai tunnel stopped responding"),
+                    log,
+                );
+                return false;
+            }
+            OpenAiObservation::Report(report) => {
+                update_openai(state, evidence.status(&report, now_ms()), log);
+            }
+        }
+        if !matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
+            return false;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn watch_openai(
     mut guard: ChildGuard,
-    health_client: OpenAiHealthClient,
+    mut health_client: OpenAiHealthClient,
     mut health: OpenAiHealth,
+    plan: OpenAiLaunchPlan,
+    extra_env: Vec<(String, String)>,
+    start_timeout: Duration,
     stop: Receiver<()>,
     interval: Duration,
     state: Arc<Mutex<ConnectionsState>>,
     log: BoundedLog,
     health_file: PathBuf,
 ) {
+    let mut generation_floor = 0;
+    let mut retry_available = true;
     loop {
-        if drain_openai_lines(&mut guard, &mut health) {
-            update_openai(
-                &state,
-                ConnectionStatus::refused("openai tunnel auth failed"),
-                &log,
-            );
-            break;
-        }
-        let exited = match guard.process() {
-            Some(process) => matches!(process.try_wait(), Ok(Some(_))),
-            None => true,
-        };
-        if exited {
-            let reason = if drain_openai_lines_blocking(&mut guard, &mut health) {
-                "openai tunnel auth failed"
-            } else {
-                "openai tunnel client exited"
-            };
-            update_openai(&state, ConnectionStatus::refused(reason), &log);
-            break;
-        }
-        match health_client.observe(&mut health, now_ms()) {
-            OpenAiObservation::Restart { .. } => {
+        let retry = watch_openai_generation(
+            &mut guard,
+            &health_client,
+            &mut health,
+            &stop,
+            interval,
+            &state,
+            &log,
+            retry_available,
+            generation_floor,
+        );
+        guard.stop();
+        match std::fs::remove_file(&health_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
                 update_openai(
                     &state,
-                    ConnectionStatus::refused("openai tunnel stopped responding"),
+                    ConnectionStatus::refused("openai tunnel health cleanup failed"),
                     &log,
                 );
                 break;
             }
-            OpenAiObservation::Report(report) => {
-                update_openai(&state, openai_report_status(&report), &log);
+        }
+        if !retry {
+            break;
+        }
+        retry_available = false;
+        update_openai(
+            &state,
+            ConnectionStatus::refused("openai tunnel reconnect pending"),
+            &log,
+        );
+        if !matches!(
+            stop.recv_timeout(Duration::from_millis(backoff_ms(1))),
+            Err(RecvTimeoutError::Timeout)
+        ) {
+            break;
+        }
+        generation_floor = now_ms();
+        match start_openai_child(&plan, &extra_env, start_timeout, Some(&stop)) {
+            Ok((child, client)) => {
+                guard = child;
+                health_client = client;
+                health = OpenAiHealth::new(generation_floor);
+                update_openai(&state, AWAITING_OPENAI_POLL, &log);
+            }
+            Err(reason) => {
+                update_openai(&state, ConnectionStatus::refused(reason), &log);
+                break;
             }
         }
-        match stop.recv_timeout(interval) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
     }
-    guard.stop();
-    let _ = std::fs::remove_file(&health_file);
 }
 
 fn update_openai(state: &Arc<Mutex<ConnectionsState>>, status: ConnectionStatus, log: &BoundedLog) {
@@ -590,13 +774,45 @@ fn update_openai(state: &Arc<Mutex<ConnectionsState>>, status: ConnectionStatus,
     }
 }
 
-fn openai_report_status(report: &OpenAiReport) -> ConnectionStatus {
-    match report.state {
-        OpenAiState::Connected => ConnectionStatus::running("openai tunnel connected"),
-        OpenAiState::Offline => ConnectionStatus::refused("openai tunnel offline"),
-        OpenAiState::AuthFailed => ConnectionStatus::refused("openai tunnel auth failed"),
-        OpenAiState::Unavailable => ConnectionStatus::refused("openai tunnel unavailable"),
-        OpenAiState::Connecting => ConnectionStatus::running("openai tunnel connecting"),
+// The private IPC vocabulary does not have "connecting". Refuse the claim
+// of connectivity (not the child process) until there is positive evidence.
+const AWAITING_OPENAI_POLL: ConnectionStatus =
+    ConnectionStatus::refused("awaiting verified openai control-plane poll");
+
+#[derive(Default)]
+struct OpenAiConnectionEvidence {
+    // A quiet period or a missing metrics response cannot rehabilitate the
+    // exact same poll after a confirmed outage. Only a later success can.
+    refused_through_ms: i64,
+}
+
+impl OpenAiConnectionEvidence {
+    fn status(&mut self, report: &OpenAiReport, now: i64) -> ConnectionStatus {
+        match report.state {
+            OpenAiState::Connected => match report.handshake_at {
+                None => AWAITING_OPENAI_POLL,
+                Some(at)
+                    if at > self.refused_through_ms
+                        && now
+                            .checked_sub(at)
+                            .is_some_and(|age| (0..=POLL_FRESH_MS).contains(&age)) =>
+                {
+                    ConnectionStatus::running("openai tunnel connected")
+                }
+                Some(_) => {
+                    ConnectionStatus::refused("openai control-plane poll not confirmed fresh")
+                }
+            },
+            OpenAiState::Offline => {
+                if let Some(at) = report.handshake_at.filter(|at| *at <= now) {
+                    self.refused_through_ms = self.refused_through_ms.max(at);
+                }
+                ConnectionStatus::refused("openai tunnel offline")
+            }
+            OpenAiState::AuthFailed => ConnectionStatus::refused("openai tunnel auth failed"),
+            OpenAiState::Unavailable => ConnectionStatus::refused("openai tunnel unavailable"),
+            OpenAiState::Connecting => AWAITING_OPENAI_POLL,
+        }
     }
 }
 
@@ -611,5 +827,39 @@ fn openai_refusal_reason(refusal: Refusal) -> &'static str {
         Refusal::MissingCloudflared => "cloudflared binary missing",
         Refusal::InvalidDiscoveryHeader => "openai discovery header invalid",
         Refusal::InvalidHealthFile => "openai health file invalid",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_status_requires_a_recent_poll_and_new_evidence_after_outage() {
+        let now = 10 * POLL_FRESH_MS;
+        let mut evidence = OpenAiConnectionEvidence::default();
+        let mut report = OpenAiReport {
+            state: OpenAiState::Connected,
+            detail: String::new(),
+            handshake_at: None,
+            health: Default::default(),
+            changed: false,
+        };
+        let verified = ConnectionStatus::running("openai tunnel connected");
+        assert_eq!(evidence.status(&report, now), AWAITING_OPENAI_POLL);
+        for bad in [0, now - POLL_FRESH_MS - 1, now + 1, i64::MAX] {
+            report.handshake_at = Some(bad);
+            assert_ne!(evidence.status(&report, now), verified);
+        }
+        report.handshake_at = Some(now - POLL_FRESH_MS);
+        assert_eq!(evidence.status(&report, now), verified);
+        assert_ne!(evidence.status(&report, now + 1), verified);
+        report.handshake_at = Some(now);
+        report.state = OpenAiState::Offline;
+        assert_ne!(evidence.status(&report, now), verified);
+        report.state = OpenAiState::Connected;
+        assert_ne!(evidence.status(&report, now + 1), verified);
+        report.handshake_at = Some(now + 1);
+        assert_eq!(evidence.status(&report, now + 2), verified);
     }
 }

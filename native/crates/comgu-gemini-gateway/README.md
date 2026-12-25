@@ -73,8 +73,15 @@ route (Tailscale, zrok2, manual).
 active resume intent bound to the exact route-file bytes) and starts the
 listener with the stored pairing state. Missing, stopped, stale or ambiguous
 route/resume files refuse to start. Pairing state is bound to the exact
-issuer and route kind; a state file for another issuer, another route kind or
-the v4 shape (no `routeKind`) is refused rather than adopted. The
+issuer, route kind and immutable workspace grant supplied by the Core. Same
+grant restarts preserve access and refresh credentials. On a changed grant or
+a pre-binding v5 pairing, the saved route stays, but the PIN window, client,
+codes and tokens are cleared together; the user must pair once again. No
+unbound credential is upgraded. A supported settings edit rotates the grant
+generation with the edit; revoking then re-granting the same folder does not
+revive the old client. Requests and token issuance recheck live authority even
+while an old listener is draining. A state file for another issuer, another
+route kind or the v4 shape (no `routeKind`) is refused rather than adopted. The
 Tailscale/manual route record carries `"schema":1`; a v4-shaped route file
 without it is refused.
 

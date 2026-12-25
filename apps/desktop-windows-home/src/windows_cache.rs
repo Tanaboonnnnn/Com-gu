@@ -52,8 +52,20 @@ pub struct PrivateWebCache {
 impl PrivateWebCache {
     pub fn create(os_cache_base: &Path) -> io::Result<Self> {
         crate::origin::after_webview_prerequisites(
-            no_webview_overrides,
-            || tauri::webview_version().is_ok(),
+            || {
+                let allowed = no_webview_overrides();
+                if !allowed {
+                    report_refusal("WEBVIEW_OVERRIDE_CHECK_REFUSED");
+                }
+                allowed
+            },
+            || {
+                let available = tauri::webview_version().is_ok();
+                if !available {
+                    report_refusal("WEBVIEW_RUNTIME_UNAVAILABLE");
+                }
+                available
+            },
             || Self::create_after_prerequisites(os_cache_base),
         )
     }
@@ -63,15 +75,18 @@ impl PrivateWebCache {
         // No existing application directory is opened. Only a new subdirectory of
         // the standard cache/Temp base acts as this WebView instance's data root.
         let parent = os_cache_base.join("Temp");
-        let mut held = hold_normal_local_ancestry(&parent)?;
+        let mut held = observe(hold_normal_local_ancestry(&parent), "CACHE_ANCESTRY_REFUSED")?;
         let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| denied())?;
+        observe(
+            getrandom::fill(&mut nonce).map_err(|_| denied()),
+            "CACHE_NONCE_FAILED",
+        )?;
         let mut name = String::from("ComGu-native-home-");
         for b in nonce {
             write!(&mut name, "{b:02x}").map_err(|_| denied())?;
         }
         let path = parent.join(name);
-        let path_wide = terminated(path.as_os_str())?;
+        let path_wide = observe(terminated(path.as_os_str()), "CACHE_PATH_REFUSED")?;
         let acl_wide = terminated(OsStr::new(ACL))?;
         let mut raw_acl = null_mut();
         // SAFETY: the literal SDDL is terminated, the descriptor out pointer is valid,
@@ -85,7 +100,10 @@ impl PrivateWebCache {
             )
         };
         let acl = LocalAllocation(raw_acl);
-        require(ok != 0 && !acl.0.is_null())?;
+        observe(
+            require(ok != 0 && !acl.0.is_null()),
+            "CACHE_ACL_DESCRIPTOR_REFUSED",
+        )?;
         let attrs = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: acl.0,
@@ -93,12 +111,23 @@ impl PrivateWebCache {
         };
         // SAFETY: both the path and security attributes are call-local/valid; the
         // Windows runtime applies the protected owner/SYSTEM DACL at creation.
-        require(unsafe { CreateDirectoryW(path_wide.as_ptr(), &attrs) } != 0)?;
-        let leaf = hold_directory(&path, ACCESS_ATTRIBUTES | ACCESS_SECURITY)?;
+        observe(
+            require(unsafe { CreateDirectoryW(path_wide.as_ptr(), &attrs) } != 0),
+            "CACHE_CREATE_REFUSED",
+        )?;
+        let leaf = observe(
+            hold_directory(&path, ACCESS_ATTRIBUTES | ACCESS_SECURITY),
+            "CACHE_LEAF_OPEN_REFUSED",
+        )?;
         // No trust in the path alone: check the opened leaf's actual owner, exact
         // protected DACL and emptiness before naming it to WebView2.
-        verify_fresh_leaf(&leaf, &acl)?;
-        require(fs::read_dir(&path).map_err(|_| denied())?.next().is_none())?;
+        observe(verify_fresh_leaf(&leaf, &acl), "CACHE_IDENTITY_OR_ACL_REFUSED")?;
+        observe(
+            fs::read_dir(&path)
+                .map_err(|_| denied())
+                .and_then(|mut entries| require(entries.next().is_none())),
+            "CACHE_NOT_EMPTY_OR_UNREADABLE",
+        )?;
         held.push(leaf);
         Ok(Self {
             path,
@@ -109,6 +138,18 @@ impl PrivateWebCache {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+// Only fixed stage identifiers are emitted. Paths, SIDs, ACLs, registry
+// values and underlying errors are never logged; a broken stderr must not
+// alter admission or prevent the same fail-closed result.
+pub(crate) fn report_refusal(stage: &'static str) {
+    use std::io::Write as _;
+    let _ = writeln!(io::stderr().lock(), "COMGU_STARTUP_REFUSED:{stage}");
+}
+
+fn observe<T>(result: io::Result<T>, stage: &'static str) -> io::Result<T> {
+    result.inspect_err(|_| report_refusal(stage))
 }
 
 fn denied() -> io::Error {
@@ -272,7 +313,11 @@ fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<(
         let valid = IsValidSid(sid) != 0 && IsValidSid(owner) != 0;
         valid && EqualSid(sid, owner) != 0
     };
-    require(same && canonical_dacl(&descriptor)? == canonical_dacl(expected_acl)?)
+    observe(require(same), "CACHE_OWNER_MISMATCH")?;
+    observe(
+        require(canonical_dacl(&descriptor)? == canonical_dacl(expected_acl)?),
+        "CACHE_DACL_MISMATCH",
+    )
 }
 
 fn token_sid_fits(bytes: &[u8], offset: usize) -> bool {

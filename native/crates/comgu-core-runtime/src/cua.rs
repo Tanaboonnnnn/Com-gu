@@ -8,10 +8,12 @@
 //! MCP-to-driver action mapping, retained screenshot frames and the
 //! unavailable/disabled error surface.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use comgu_cua_adapter::{
     AdapterConfig, AdapterError, Authorizer, CapabilitySet, CuaAdapter, CuaError, GrantTable,
     GuiRequest, Operation, Refusal, SidecarCommand,
 };
+use comgu_image::{ImageMime, MAX_DECODED_IMAGE_PIXELS, detect_mime, validate_image};
 use comgu_mcp_server::{
     BoxFuture, DesktopBackend, DesktopTool, DesktopToolCall, EffectiveCapabilities, LiveContext,
     ToolContent, ToolOutcome,
@@ -23,6 +25,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_RETAINED_FRAMES: usize = 16;
+// Matches the owned driver's transport limit. Enforce it before decoding so
+// a malformed/replaced sidecar cannot cause an oversized allocation.
+const MAX_CAPTURE_BASE64: usize = 5_500_000;
+const INVALID_CAPTURE: &str = "CAPTURE_FAILED: the driver returned invalid screenshot data.";
 const MAX_SCREENSHOT_WIDTH: u32 = 2560;
 const DEFAULT_WINDOW_RESULTS: u32 = 60;
 const MAX_WINDOW_RESULTS: u32 = 100;
@@ -186,32 +192,64 @@ impl CuaInner {
             .map_err(cua_error_text)
     }
 
-    fn record_capture(&self, capture: &Value, target: FrameTarget) {
-        let Some(frame_id) = capture.get("frame_id").and_then(Value::as_u64) else {
-            return;
+    fn record_capture<'a>(
+        &self,
+        capture: &'a Value,
+        target: FrameTarget,
+        desktop_state: bool,
+    ) -> Option<(FrameInfo, &'a str)> {
+        let frame_id = capture.get("frame_id")?.as_u64().filter(|id| *id > 0)?;
+        let (width_field, height_field, mime_field) = if desktop_state {
+            (
+                "screenshot_width",
+                "screenshot_height",
+                "screenshot_mime_type",
+            )
+        } else {
+            ("width", "height", "mime")
         };
-        let width = capture
-            .pointer("/coordinate_space/width")
-            .and_then(Value::as_f64)
-            .or_else(|| capture.get("width").and_then(Value::as_f64));
-        let height = capture
-            .pointer("/coordinate_space/height")
-            .and_then(Value::as_f64)
-            .or_else(|| capture.get("height").and_then(Value::as_f64));
-        let (Some(width), Some(height)) = (width, height) else {
-            return;
+        let width = u32::try_from(capture.get(width_field)?.as_u64()?).ok()?;
+        let height = u32::try_from(capture.get(height_field)?.as_u64()?).ok()?;
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) > MAX_DECODED_IMAGE_PIXELS as u64
+        {
+            return None;
+        }
+        // If supplied, coordinate dimensions must describe the same PNG. They
+        // are sent back to the driver to scale the next coordinate request.
+        if capture.get("coordinate_space").is_some_and(|space| {
+            space.get("width").and_then(Value::as_u64) != Some(u64::from(width))
+                || space.get("height").and_then(Value::as_u64) != Some(u64::from(height))
+        }) {
+            return None;
+        }
+        if capture.get(mime_field)?.as_str()? != "image/png" {
+            return None;
+        }
+        let data = capture.get("image_base64")?.as_str()?;
+        if data.is_empty() || data.len() > MAX_CAPTURE_BASE64 {
+            return None;
+        }
+        let bytes = STANDARD.decode(data).ok()?;
+        // The driver produces PNG only. Read the fixed IHDR dimensions prior
+        // to the full bounded decode, rejecting mismatched scale/context and
+        // malformed compressed pixels before exposing a frame to the model.
+        if detect_mime(&bytes) != Some(ImageMime::Png)
+            || bytes.get(16..20)? != width.to_be_bytes()
+            || bytes.get(20..24)? != height.to_be_bytes()
+            || !validate_image(ImageMime::Png, &bytes)
+        {
+            return None;
+        }
+        let frame = FrameInfo {
+            frame_id,
+            width: f64::from(width),
+            height: f64::from(height),
+            target,
         };
-        if width <= 0.0 || height <= 0.0 {
-            return;
-        }
-        if let Ok(mut frames) = self.frames.lock() {
-            frames.record(FrameInfo {
-                frame_id,
-                width,
-                height,
-                target,
-            });
-        }
+        self.frames.lock().ok()?.record(frame);
+        Some((frame, data))
     }
 
     fn frame(&self, frame_id: u64) -> Option<FrameInfo> {
@@ -850,32 +888,14 @@ impl CuaInner {
                 payload["max_image_dimension"] = json!(max_width);
             }
             let state = self.execute(Operation::Observe, payload)?;
-            self.record_capture(&state, FrameTarget::Desktop);
-            let frame_id = state.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = state
-                .get("screenshot_width")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let height = state
-                .get("screenshot_height")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let (frame, data) = self
+                .record_capture(&state, FrameTarget::Desktop, true)
+                .ok_or_else(|| INVALID_CAPTURE.to_string())?;
             let body = format!(
-                "No foreground window, so this is the whole primary monitor.\nframe: {frame_id}  {width}x{height} — pass frameId {frame_id} with any coordinates you read off it"
+                "No foreground window, so this is the whole primary monitor.\nframe: {}  {}x{} — pass frameId {} with any coordinates you read off it",
+                frame.frame_id, frame.width, frame.height, frame.frame_id
             );
-            let image = state
-                .get("image_base64")
-                .and_then(Value::as_str)
-                .map(|data| {
-                    (
-                        data.to_string(),
-                        state
-                            .get("screenshot_mime_type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("image/png")
-                            .to_string(),
-                    )
-                });
+            let image = Some((data.to_string(), "image/png".to_string()));
             Ok(ObserveResult { body, image })
         } else {
             Ok(ObserveResult {
@@ -925,23 +945,19 @@ impl CuaInner {
             }
         }
         let mut image = None;
-        if let Some(shot) = state.get("screenshot") {
-            let frame_id = shot.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = shot.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let height = shot.get("height").and_then(Value::as_u64).unwrap_or(0);
-            lines.push(format!(
-                "frame: {frame_id}  {width}x{height} — pass frameId {frame_id} with any coordinates you read off it"
-            ));
-            self.record_capture(shot, FrameTarget::Window { window_id, pid });
-            if let Some(data) = shot.get("image_base64").and_then(Value::as_str) {
-                let mime = shot
-                    .get("mime")
-                    .and_then(Value::as_str)
-                    .unwrap_or("image/png");
-                image = Some((data.to_string(), mime.to_string()));
+        if wants_shot {
+            match state.get("screenshot").and_then(|shot| {
+                self.record_capture(shot, FrameTarget::Window { window_id, pid }, false)
+            }) {
+                Some((frame, data)) => {
+                    lines.push(format!(
+                        "frame: {}  {}x{} — pass frameId {} with any coordinates you read off it",
+                        frame.frame_id, frame.width, frame.height, frame.frame_id
+                    ));
+                    image = Some((data.to_string(), "image/png".to_string()));
+                }
+                None => lines.push("screenshot: unavailable".to_string()),
             }
-        } else if wants_shot {
-            lines.push("screenshot: unavailable".to_string());
         }
         ObserveResult {
             body: lines.join("\n"),
@@ -1696,7 +1712,13 @@ impl CuaInner {
         }
         let mut verify_changed = false;
         if let Some(spec) = &args.verify {
-            let (detail, elapsed_ms, changed) = self.verify(spec)?;
+            // The driver already acknowledged every action. A failed observation
+            // must not look like a failed input batch that can be run again.
+            let (detail, elapsed_ms, changed) = self.verify(spec).map_err(|message| {
+                format!(
+                    "POSTCONDITION_FAILED: completed_count={completed}. {message}. Do not replay the completed actions; observe the current state."
+                )
+            })?;
             verify_changed = changed;
             lines.push(format!(
                 "Verified {} in {elapsed_ms} ms: {detail}.",
@@ -1723,21 +1745,22 @@ impl CuaInner {
             if let Some(max_width) = args.capture_max_width {
                 payload["max_width"] = json!(max_width);
             }
-            let capture = self.execute(Operation::Observe, payload)?;
-            self.record_capture(&capture, target);
-            let frame_id = capture.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = capture.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let height = capture.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let after_actions = |message: String| {
+                format!(
+                    "{message} completed_count={completed}. Do not replay the completed actions; request a fresh observation."
+                )
+            };
+            let capture = self
+                .execute(Operation::Observe, payload)
+                .map_err(after_actions)?;
+            let (frame, data) = self
+                .record_capture(&capture, target, false)
+                .ok_or_else(|| after_actions(INVALID_CAPTURE.to_string()))?;
             lines.push(format!(
-                "Captured frame {frame_id}, {width}x{height}. Use this frame for the next coordinates."
+                "Captured frame {}, {}x{}. Use this frame for the next coordinates.",
+                frame.frame_id, frame.width, frame.height
             ));
-            if let Some(data) = capture.get("image_base64").and_then(Value::as_str) {
-                let mime = capture
-                    .get("mime")
-                    .and_then(Value::as_str)
-                    .unwrap_or("image/png");
-                image = Some((data.to_string(), mime.to_string()));
-            }
+            image = Some((data.to_string(), "image/png".to_string()));
         }
         let text = lines.join("\n");
         Ok(match image {
@@ -2401,6 +2424,7 @@ mod tests {
 
     #[test]
     fn window_state_result_records_the_frame_and_returns_image_content() {
+        const WINDOW_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAgKcBO8QAAfyeO9sAAAAASUVORK5CYII=";
         let backend = CuaDesktopBackend::new("Z:/definitely/missing/comgu-cua-driver.exe")
             .expect("adapter construction does not start the driver");
         let state = json!({
@@ -2421,7 +2445,7 @@ mod tests {
                 "frame": {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0}
             }],
             "screenshot": {
-                "image_base64": "AAAA",
+                "image_base64": WINDOW_PNG,
                 "mime": "image/png",
                 "width": 400,
                 "height": 300,
@@ -2435,7 +2459,7 @@ mod tests {
         assert!(result.body.contains("s00000001:0  button \"Save\""));
         assert_eq!(
             result.image,
-            Some(("AAAA".to_string(), "image/png".to_string()))
+            Some((WINDOW_PNG.to_string(), "image/png".to_string()))
         );
         assert_eq!(
             backend.inner.frame(7),

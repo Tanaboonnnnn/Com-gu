@@ -85,6 +85,7 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
     let clock = TestClock::new(1_700_000_000_000);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_gateway(manual_gateway(&clock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -248,6 +249,7 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new()
             .with_gateway(GeminiGatewayConfig::restore(0).with_clock(clock.clock())),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -335,6 +337,7 @@ fn gateway_logs_pin_rejection_reason_without_secrets() {
     let clock = TestClock::new(1_700_000_000_000);
     let mut manager = ConnectionManager::start(
         ConnectionConfig::new().with_gateway(manual_gateway(&clock)),
+        Some(comgu_gemini_gateway::PairingGrant::new([1; 32], || true)),
         &profile,
         &server,
         &log,
@@ -386,4 +389,276 @@ fn gateway_logs_pin_rejection_reason_without_secrets() {
     assert!(!handshake.contains(&client_id));
     let steps = manager.shutdown();
     assert_eq!(steps, vec![ShutdownStep::GatewayStopped]);
+}
+
+/// Exercise the actual Core composition: pairing, stable restart, scope
+/// edits while stopped, safe re-pair, and replacement at the same pathname.
+/// No Google account, public tunnel or user directory is involved.
+#[cfg(unix)]
+#[test]
+fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
+    use comgu_profile::ProfileLease;
+    use std::fs;
+
+    let scratch = Scratch::new("scope");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    let configure = |mode: &str| {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: mode.into(),
+            },
+        )
+        .unwrap();
+    };
+    {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
+    }
+    configure("read");
+    let start = |restore: bool| {
+        let lease = ProfileLease::try_acquire(&profile).unwrap();
+        let route = if restore {
+            GeminiGatewayConfig::restore(0)
+        } else {
+            GeminiGatewayConfig::start(
+                RouteSpec::Manual {
+                    issuer: MANUAL_ISSUER.into(),
+                },
+                0,
+            )
+        };
+        CoreRuntime::start(
+            CoreRuntimeConfig::new(&profile)
+                .with_connections(ConnectionConfig::new().with_gateway(route)),
+            lease,
+        )
+        .unwrap()
+    };
+    let pair = |runtime: &CoreRuntime| {
+        let client = TestClient::new(runtime.gateway_port().unwrap());
+        let pin = runtime.gateway().unwrap().arm().unwrap().pin;
+        let registered = register_client(&client, &[], "client_secret_post").json();
+        let id = registered["client_id"].as_str().unwrap().to_owned();
+        let secret = registered["client_secret"].as_str().unwrap().to_owned();
+        let tokens = authorize_and_exchange(
+            &client,
+            MANUAL_ISSUER,
+            &id,
+            &secret,
+            &pin,
+            "client_secret_post",
+            &[],
+            &[],
+        );
+        (id, secret, tokens.access, tokens.refresh)
+    };
+    let runtime = start(false);
+    let (id, secret, access, refresh_token) = pair(&runtime);
+    runtime.gateway().unwrap().save_route("project").unwrap();
+    runtime.shutdown();
+    configure("read"); // No-op: a genuine unchanged approval survives.
+    let runtime = start(true);
+    let client = TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(client.mcp(Some(&access), &list_body(), &[]).status, 200);
+    let next = refresh(
+        &client,
+        &id,
+        &secret,
+        &refresh_token,
+        "client_secret_post",
+        None,
+        &[],
+    );
+    assert_eq!(next.status, 200);
+    let renewed = next.json();
+    // Same ordering used by the desktop controller: edit under the active
+    // owner lease, then drain. The old listener must already refuse access.
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "project".into(),
+            chatgpt: true,
+            gemini: "off".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .mcp(renewed["access_token"].as_str(), &list_body(), &[])
+            .status,
+        401
+    );
+    assert_eq!(
+        refresh(
+            &client,
+            &id,
+            &secret,
+            renewed["refresh_token"].as_str().unwrap(),
+            "client_secret_post",
+            None,
+            &[]
+        )
+        .status,
+        400
+    );
+    assert!(runtime.gateway().unwrap().arm().is_err());
+    assert!(!runtime.gateway().unwrap().status().unwrap().paired);
+    assert!(!runtime.gateway().unwrap().can_resume().unwrap());
+    runtime.shutdown();
+
+    configure("read"); // Same final mode, different authorization generation.
+    let runtime = start(true);
+    let client = TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        client
+            .mcp(renewed["access_token"].as_str(), &list_body(), &[])
+            .status,
+        401
+    );
+    let denied = refresh(
+        &client,
+        &id,
+        &secret,
+        renewed["refresh_token"].as_str().unwrap(),
+        "client_secret_post",
+        None,
+        &[],
+    );
+    assert_eq!(denied.status, 400);
+    let (_, _, second_access, _) = pair(&runtime);
+    runtime.shutdown();
+
+    // Different underlying directory, same canonical path, alias, mode and generation.
+    fs::rename(&root, scratch.path.join("previous-project")).unwrap();
+    fs::create_dir(&root).unwrap();
+    let runtime = start(true);
+    let client = TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        client.mcp(Some(&second_access), &list_body(), &[]).status,
+        401
+    );
+    runtime.shutdown();
+}
+
+/// Private synthetic loopback checks. A route credential never follows
+/// broadened/replaced authorization, and neither revocation nor migration
+/// changes ChatGPT's Core/Desktop credentials.
+#[cfg(unix)]
+#[test]
+fn raw_gemini_credential_tracks_scope_and_live_revocation() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, RouteTokens, Settings, SettingsEdit};
+    use comgu_profile::ProfileLease;
+    let scratch = Scratch::new("raw-scope");
+    let profile = scratch.profile();
+    {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        let alpha = scratch.dir("alpha");
+        let beta = scratch.dir("beta");
+        scratch.file(
+            "alpha/data.txt",
+            b"alpha fixture
+",
+        );
+        scratch.file(
+            "beta/data.txt",
+            b"beta fixture
+",
+        );
+        Settings::edit(&profile, SettingsEdit::Add(alpha)).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(beta)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "alpha".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+        RouteTokens::load_or_create(&profile).unwrap();
+    }
+    let legacy = RouteTokens::load(&profile).unwrap();
+    let start = || {
+        let lease = ProfileLease::try_acquire(&profile).unwrap();
+        CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap()
+    };
+    let path = |token: &str| format!("/mcp/gemini/{token}");
+    let read = |runtime: &CoreRuntime, token: &str, workspace: &str| {
+        support::post_json(
+            runtime.mcp_port().unwrap(),
+            &path(token),
+            &call_body(
+                json!(1),
+                "read",
+                json!({"workspace":workspace,"paths":["data.txt"]}),
+            ),
+        )
+    };
+
+    let runtime = start();
+    let initial = runtime.route_tokens().clone();
+    assert_eq!(read(&runtime, legacy.gemini(), "alpha").status, 404);
+    assert_eq!(legacy.core(), initial.core());
+    assert_eq!(legacy.desktop(), initial.desktop());
+    assert!(
+        read(&runtime, initial.gemini(), "alpha")
+            .rpc()
+            .to_string()
+            .contains("alpha fixture")
+    );
+    Settings::edit(
+        &profile,
+        SettingsEdit::Permission {
+            name: "programs".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 200);
+    runtime.shutdown();
+
+    let runtime = start(); // Same Gemini ceiling, unrelated ChatGPT change.
+    assert_eq!(runtime.route_tokens(), &initial);
+    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 200);
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "alpha".into(),
+            chatgpt: true,
+            gemini: "off".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 404);
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "beta".into(),
+            chatgpt: true,
+            gemini: "read".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 404);
+    runtime.shutdown();
+
+    let runtime = start();
+    let replacement = runtime.route_tokens().clone();
+    assert_ne!(replacement.gemini(), initial.gemini());
+    assert_eq!(replacement.core(), initial.core());
+    assert_eq!(replacement.desktop(), initial.desktop());
+    assert_eq!(read(&runtime, initial.gemini(), "beta").status, 404);
+    assert!(
+        read(&runtime, replacement.gemini(), "beta")
+            .rpc()
+            .to_string()
+            .contains("beta fixture")
+    );
+    runtime.shutdown();
 }

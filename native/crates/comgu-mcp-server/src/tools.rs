@@ -328,6 +328,12 @@ impl ToolOutcome {
 /// The owning Core's tool implementation boundary. The server calls this only
 /// after the tool is registered for the listener and the live guard passes.
 pub trait CoreBackend: Send + Sync + 'static {
+    /// When supplied by the Gemini file backend, these exact alias names (not
+    /// host paths) specialize read/find discovery for the lifetime of the listener.
+    fn gemini_read_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome>;
 }
 

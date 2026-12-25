@@ -28,6 +28,8 @@ mod connections;
 mod control;
 mod cua;
 mod gateway;
+mod gemini_files;
+mod gemini_read;
 mod log;
 mod providers;
 mod settings;
@@ -365,19 +367,16 @@ impl CoreRuntime {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
-        let gemini_roots = Arc::new(ApprovedRoots::new());
-        for root in settings
-            .approved_roots
-            .iter()
-            .filter(|root| root.gemini != "off")
-        {
-            gemini_roots
-                .add_root(&root.alias, &root.path)
-                .map_err(|_| RuntimeError::ApprovedRoot)?;
-        }
+        let gateway_grant = settings
+            .live_pairing_grant(&config.profile, config.capabilities)
+            .ok();
+        let gemini_files = gemini_files::GeminiFiles::from_settings(&settings.approved_roots)?;
         let control_token = load_control_token(&config.profile)?;
-        let tokens =
-            RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
+        let tokens = RouteTokens::for_grant(
+            &config.profile,
+            gateway_grant.as_ref().map(|grant| grant.digest()),
+        )
+        .map_err(|_| RuntimeError::RouteTokens)?;
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
         let mut roots_config = settings.root_pairs();
         roots_config.extend(config.roots.iter().cloned());
@@ -467,10 +466,10 @@ impl CoreRuntime {
         );
         // Never route Gemini through the unrestricted ChatGPT terminal or
         // desktop adapter. Editing needs its own per-folder authorization.
-        server = server.with_gemini_backend(
-            read_only_capabilities(capabilities.intersection(core_capabilities())),
-            NativeCoreBackend::new(gemini_roots),
-        );
+        let raw_grant = gateway_grant.clone();
+        server = server
+            .with_gemini_backend(gemini_files.capabilities(capabilities), gemini_files)
+            .with_gemini_guard(move || raw_grant.as_ref().is_some_and(|grant| grant.is_current()));
         if let Some(desktop) = config.desktop_backend.clone() {
             server = server.with_desktop_backend(SharedDesktopBackend(desktop));
         }
@@ -489,7 +488,8 @@ impl CoreRuntime {
             }
         };
         health.mcp_running.store(true, Ordering::Release);
-        let connections = ConnectionManager::start(connections, &config.profile, &mcp, &log);
+        let connections =
+            ConnectionManager::start(connections, gateway_grant, &config.profile, &mcp, &log);
         log.event(
             "core_started",
             &format!(

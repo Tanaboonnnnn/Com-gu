@@ -46,7 +46,7 @@ ComGu 5.0.1 ยังไม่เผยแพร่ ตารางนี้แ�
 
 ### ComGu-CLI
 
-v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `status`, `start`, `stop`, `channels`, `tools`, `activity`, `profile`, `settings`, `tui`) ซึ่ง build จาก native workspace และไม่ได้รวมอยู่ใน MSI/.deb ของ release นี้ — v5 ไม่มี npm package หรือ `install.sh`/`install.ps1` แบบ v4; channels ตั้งค่าใน `settings.json` และเริ่มพร้อม Core (CLI/TUI แสดงสถานะแบบ read-only ไม่มีคำสั่ง `connect`/`disconnect`)
+v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `status`, `start`, `stop`, `channels`, `tools`, `activity`, `profile`, `settings`, `doctor`, `roots list`, `help`, `tui`/`dashboard`) ซึ่ง build จาก native workspace และไม่ได้รวมอยู่ใน MSI/.deb ของ release นี้ — v5 ไม่มี npm package หรือ `install.sh`/`install.ps1` แบบ v4; channels ตั้งค่าใน `settings.json` และเริ่มพร้อม Core (CLI/TUI แสดงสถานะแบบ read-only ไม่มีคำสั่ง `connect`/`disconnect`)
 
 ## จุดเด่นของเวอร์ชันนี้
 
@@ -104,6 +104,8 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
 
 `settings.json` อาจเก็บ channel configuration และ credentials ของ `openai_tunnel`, `tailscale`, `zrok2` และจะไม่ import v4 settings; ไฟล์นี้ต้องเป็น regular non-symlink file ที่เจ้าของบัญชีถืออยู่ (profile dir เป็น `0700`), ไม่เกิน 256 KiB, strict JSON (ไม่มี unknown/duplicate field); ถ้าไม่มีไฟล์ถือเป็น unconfigured profile (ไม่มี approved roots, ไม่มี connections, read-write); `connections` แต่ละช่องเป็น bool หรือ object ที่มี `enabled` + ฟิลด์ของช่องนั้น: `openai_tunnel` (`tunnel_id`, `api_key`, `binary_path` = absolute path ของ regular file, บน Unix ต้องเป็นของ effective user, ปฏิเสธ `\\`/`//` UNC และ control characters, `surface` = `core`|`gemini`), `tailscale` (`issuer`, `selected_root`, `local_port`, `endpoint` = trusted user config: absolute Unix socket path หรือ numeric loopback `http://127.0.0.1:<port>` / `http://[::1]:<port>`), `zrok2` (`api_base_url`, `account_token`, `reserved_name`, `surface`, `proof_base_url`, `proof_path`, `proof_response`); ช่องที่เปิดแต่ config ไม่ครบ/ไม่ถูกต้องจะรายงาน `refused` พร้อมเหตุผลคงที่ (เช่น `openai tunnel id invalid`, `openai api key invalid`, `openai tunnel client binary invalid`, `tailscale route issuer is not configured`, `zrok account token is not configured`); `gemini_gateway` restore saved pairing state จาก `<profile>/gemini/`; secrets ใน `settings.json` (API key, tunnel ID, zrok account token, proof path/response, issuer host, binary path) ถูก redact จาก Debug และไม่ปรากฏใน `core.log`/`settings.summary`; บน Unix ไฟล์ที่มี channel config ต้องเป็น owner-only (`mode & 0o077 == 0`, เช่น `0600`/`0400`) ไม่งั้น refuse
 
+**Gemini routing:** OpenAI tunnel / zrok2 แบบ raw `surface: "gemini"` ถูกปฏิเสธก่อนเปิด tunnel เพราะไม่สามารถรักษาขอบเขต OAuth ที่ผูกกับ workspace ได้ ให้ใช้ Gemini OAuth gateway ที่ได้รับอนุญาตแทน; Core routes เดิมยังอยู่ การจับคู่ Gemini v5 แบบเก่าที่ไม่ผูก scope ต้องจับคู่ใหม่ครั้งเดียว ส่วนสิทธิ์เดิมที่ไม่เปลี่ยนยังรองรับการ restart.
+
 ## MCP surfaces
 
 Core เปิด MCP listener บน loopback (`127.0.0.1:0`, ephemeral port) โดยมี route token แยกต่อ surface ใน `mcp-routes.json`:
@@ -112,7 +114,7 @@ Core เปิด MCP listener บน loopback (`127.0.0.1:0`, ephemeral port) �
 | --- | --- | --- |
 | **ComGu Core** (`/mcp/core/<token>`) | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** (`/mcp/desktop/<token>`) | desktop observation/control | `observe`, `computer` — shipped Core wire CUA backend; ใช้งานได้เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป และคืน `TOOL_UNAVAILABLE` เมื่อไม่มี (fail-closed) |
-| **ComGu Gemini** (`/mcp/gemini/<token>`) | combined surface สำหรับ Gemini gateway | Core tools + Desktop tools (`observe`, `computer`) ตาม capability ที่เปิดอยู่ (Desktop tools ใช้งานได้เมื่อมี CUA driver sidecar; ถ้าไม่มีจะคืน `TOOL_UNAVAILABLE`) |
+| **ComGu Gemini** (`/mcp/gemini/<token>`, ผ่าน gateway ที่ได้รับอนุญาต) | อ่านและค้นหาไฟล์ข้อความภายใน workspace ที่ผู้ใช้ให้สิทธิ์ | `read`, `find` เท่านั้นใน candidate ปัจจุบัน; ยังไม่เปิด image, write, command หรือ Computer Use สำหรับ Gemini |
 
 `session` และ `agents` ไม่ได้ลงทะเบียนบน v5 Core surface — `tools/list` ไม่แสดงและ `tools/call` ตอบ `-32602 Tool <name> not found`; Dotmai ไม่มี transport แยกใน v5 และ `connections.state` รายงานเป็น `not_configured`
 

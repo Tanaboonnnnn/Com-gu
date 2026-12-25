@@ -9,8 +9,8 @@ use crate::connections::{
 };
 use crate::log::BoundedLog;
 use comgu_gemini_gateway::{
-    BoxFuture, GatewayConfig, GatewayError, McpProxy, ProxyRequest, ProxyResponse, RestoreOptions,
-    RunningGateway,
+    BoxFuture, GatewayConfig, GatewayError, McpProxy, PairingGrant, ProxyRequest, ProxyResponse,
+    RestoreOptions, RunningGateway,
 };
 use comgu_mcp_server::RunningServer;
 use comgu_tunnel::LoopbackTarget;
@@ -33,6 +33,7 @@ pub(crate) struct GatewayProvider {
 impl GatewayProvider {
     pub(crate) fn start(
         config: GeminiGatewayConfig,
+        grant: Option<PairingGrant>,
         profile: &Path,
         server: &RunningServer,
         state: &Arc<Mutex<ConnectionsState>>,
@@ -46,7 +47,15 @@ impl GatewayProvider {
             );
             return None;
         };
-        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target));
+        let Some(grant) = grant else {
+            update_gateway(
+                state,
+                ConnectionStatus::refused("gemini workspace grant unavailable"),
+                log,
+            );
+            return None;
+        };
+        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, grant));
         let state_dir = profile.join(GATEWAY_STATE_DIR);
         let result = match config.route {
             Some(route) => {
@@ -143,15 +152,19 @@ fn gateway_reason(error: GatewayError) -> &'static str {
 /// the Core MCP server's Gemini combined surface.
 pub(crate) struct CoreMcpProxy {
     target: LoopbackTarget,
+    grant: PairingGrant,
 }
 
 impl CoreMcpProxy {
-    pub(crate) fn new(target: LoopbackTarget) -> Self {
-        Self { target }
+    pub(crate) fn new(target: LoopbackTarget, grant: PairingGrant) -> Self {
+        Self { target, grant }
     }
 }
 
 impl McpProxy for CoreMcpProxy {
+    fn pairing_grant(&self) -> PairingGrant {
+        self.grant.clone()
+    }
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
         let target = self.target.clone();
         Box::pin(async move {
@@ -356,7 +369,7 @@ mod tests {
         let (addr, handle) = serve_once(response);
         let target =
             LoopbackTarget::parse(&format!("http://{addr}/mcp/gemini/secret-route")).unwrap();
-        let proxy = CoreMcpProxy::new(target);
+        let proxy = CoreMcpProxy::new(target, PairingGrant::new([1; 32], || true));
         let result = block_on(proxy.forward(request()));
         assert_eq!(result.status, 200);
         assert_eq!(result.content_type.as_deref(), Some("application/json"));
@@ -384,7 +397,7 @@ mod tests {
         )
         .into_bytes();
         let (addr, handle) = serve_once_owned(oversized_head);
-        let proxy = CoreMcpProxy::new(target(addr));
+        let proxy = CoreMcpProxy::new(target(addr), PairingGrant::new([1; 32], || true));
         let result = block_on(proxy.forward(request()));
         assert_eq!(result.status, 502);
         let _ = handle.join();
@@ -395,7 +408,7 @@ mod tests {
         )
         .into_bytes();
         let (addr, handle) = serve_once_owned(oversized_body);
-        let proxy = CoreMcpProxy::new(target(addr));
+        let proxy = CoreMcpProxy::new(target(addr), PairingGrant::new([1; 32], || true));
         let result = block_on(proxy.forward(request()));
         assert_eq!(result.status, 502);
         let _ = handle.join();
@@ -404,7 +417,7 @@ mod tests {
     #[test]
     fn proxy_refuses_non_post_and_unreachable_targets() {
         let target = LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/secret-route").unwrap();
-        let proxy = CoreMcpProxy::new(target);
+        let proxy = CoreMcpProxy::new(target, PairingGrant::new([1; 32], || true));
         let mut get = request();
         get.method = "GET".to_owned();
         let result = block_on(proxy.forward(get));

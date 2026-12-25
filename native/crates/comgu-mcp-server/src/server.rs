@@ -126,6 +126,7 @@ impl std::error::Error for ServerError {}
 /// joins its thread.
 pub struct RunningServer {
     gemini_caps: Option<EffectiveCapabilities>,
+    gemini_file_catalog: bool,
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
     caches: Arc<[Mutex<ExposureCache>; 3]>,
@@ -138,6 +139,7 @@ pub struct RunningServer {
 #[derive(Clone)]
 pub struct SurfaceProjectionHandle {
     gemini_caps: Option<EffectiveCapabilities>,
+    gemini_file_catalog: bool,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
 }
 
@@ -169,11 +171,16 @@ impl SurfaceProjectionHandle {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .snapshot(profile.cache_surface());
                 let effective = if profile.cache_surface() == Surface::Gemini {
-                    self.gemini_caps.unwrap_or(capabilities)
+                    self.gemini_caps
+                        .map_or(capabilities, |caps| capabilities.intersection(caps))
                 } else {
                     capabilities
                 };
-                profile.project(snapshot, effective)
+                let mut projection = profile.project(snapshot, effective);
+                if self.gemini_file_catalog && profile.cache_surface() == Surface::Gemini {
+                    projection.tools.retain(|tool| gemini_file_tool(tool.name));
+                }
+                projection
             })
             .collect()
     }
@@ -234,6 +241,7 @@ impl RunningServer {
     pub fn projection_handle(&self) -> SurfaceProjectionHandle {
         SurfaceProjectionHandle {
             gemini_caps: self.gemini_caps,
+            gemini_file_catalog: self.gemini_file_catalog,
             caches: Arc::clone(&self.caches),
         }
     }
@@ -265,6 +273,7 @@ pub struct McpServer {
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
+    gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Arc<dyn DesktopBackend>,
 }
 
@@ -279,6 +288,7 @@ impl McpServer {
             live: Arc::new(live),
             backend: Arc::new(backend),
             gemini: None,
+            gemini_guard: None,
             desktop_backend: Arc::new(UnavailableDesktopBackend),
         }
     }
@@ -291,6 +301,14 @@ impl McpServer {
         backend: impl CoreBackend,
     ) -> Self {
         self.gemini = Some((caps, Arc::new(backend)));
+        self
+    }
+
+    /// A host-owned live authority check for the tokenized Gemini route.
+    /// Raw and OAuth-forwarded requests have the same admission requirements.
+    #[must_use]
+    pub fn with_gemini_guard(mut self, guard: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.gemini_guard = Some(Arc::new(guard));
         self
     }
 
@@ -307,6 +325,10 @@ impl McpServer {
     /// current-thread Tokio runtime.
     pub fn start(self) -> Result<RunningServer, ServerError> {
         let routes = self.config.routes.clone();
+        let gemini_file_catalog = self
+            .gemini
+            .as_ref()
+            .is_some_and(|(_, backend)| backend.gemini_read_workspaces().is_some());
         let gemini_caps = self.gemini.as_ref().map(|(caps, _)| *caps);
         let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
             Mutex::new(ExposureCache::new(PROFILES[index].placement()))
@@ -351,6 +373,7 @@ impl McpServer {
                         live: self.live,
                         backend: self.backend,
                         gemini: self.gemini,
+                        gemini_guard: self.gemini_guard,
                         desktop_backend: self.desktop_backend,
                         caches: thread_caches,
                         responses: Mutex::new(ResponseCache::default()),
@@ -378,6 +401,7 @@ impl McpServer {
             std::array::from_fn(|index| PROFILES[index].endpoint(&base, &routes[index]));
         Ok(RunningServer {
             gemini_caps,
+            gemini_file_catalog,
             port,
             endpoints,
             caches,
@@ -412,6 +436,7 @@ struct ConnectionContext {
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
+    gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Arc<dyn DesktopBackend>,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     responses: Mutex<ResponseCache>,
@@ -437,7 +462,26 @@ struct InitCacheEntry {
     result: Arc<str>,
 }
 
+fn gemini_file_tool(name: &str) -> bool {
+    matches!(name, "read" | "find")
+}
+
 impl ConnectionContext {
+    fn workspace_catalog(&self, surface: Surface) -> Option<&[String]> {
+        if surface != Surface::Gemini {
+            return None;
+        }
+        self.gemini.as_ref()?.1.gemini_read_workspaces()
+    }
+
+    fn instructions(&self, surface: Surface) -> &'static str {
+        if self.workspace_catalog(surface).is_some() {
+            "ComGu Gemini provides text read and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
+        } else {
+            SurfaceProfile::of(surface).instructions()
+        }
+    }
+
     fn for_surface(&self, surface: Surface) -> (LiveContext, &dyn CoreBackend) {
         let mut live = (self.live)();
         if surface == Surface::Gemini
@@ -477,7 +521,42 @@ impl ConnectionContext {
         }) {
             return Arc::clone(&entry.result);
         }
-        let tools = SurfaceProfile::of(surface).descriptors(snapshot);
+        let mut tools = SurfaceProfile::of(surface).descriptors(snapshot);
+        if let Some(aliases) = self.workspace_catalog(surface) {
+            tools.retain(|tool| {
+                !aliases.is_empty() && tool["name"].as_str().is_some_and(gemini_file_tool)
+            });
+            for tool in &mut tools {
+                if tool["name"] == "read" {
+                    tool["title"] = json!("Read text files");
+                    tool["description"] = json!(
+                        "Read only approved regular UTF-8 or BOM-marked UTF-16 text files. Relative paths and globs resolve within the chosen workspace; absolute paths must remain inside it. Returns numbered lines and the raw file SHA-256. Results page at 48 KiB per call; files larger than 512 KiB are currently refused, including range reads."
+                    );
+                    tool["inputSchema"]["properties"]["paths"]["description"] = json!(
+                        "Workspace-relative paths or approved absolute paths; supports globs (*, ?, **)."
+                    );
+                    tool["inputSchema"]["properties"]["max_bytes"]["description"] = json!(
+                        "Per-file text limit, subject to the 48 KiB aggregate response cap. Continue with start_line when more lines follow."
+                    );
+                } else if tool["name"] == "find" {
+                    tool["inputSchema"]["properties"]["path"]["description"] = json!(
+                        "Search a workspace-relative file/folder or approved absolute path. Omit to search only the selected folder."
+                    );
+                }
+                if aliases.len() > 1 {
+                    let schema = &mut tool["inputSchema"];
+                    schema["properties"]["workspace"] = json!({
+                        "type": "string", "enum": aliases,
+                        "description": "Choose one approved folder name. All paths in this call refer to this folder only."
+                    });
+                    if let Some(required) = schema["required"].as_array_mut() {
+                        required.push(json!("workspace"));
+                    } else {
+                        schema["required"] = json!(["workspace"]);
+                    }
+                }
+            }
+        }
         let mut result = json!({ "tools": tools });
         if modern {
             result["resultType"] = json!("complete");
@@ -512,7 +591,7 @@ impl ConnectionContext {
             "protocolVersion": version,
             "serverInfo": self.server_info(surface),
             "capabilities": { "tools": { "listChanged": true } },
-            "instructions": SurfaceProfile::of(surface).instructions(),
+            "instructions": self.instructions(surface),
         });
         let serialized: Arc<str> =
             Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
@@ -646,6 +725,22 @@ async fn write_and_close(stream: &mut TcpStream, response: &Response) -> std::io
     Ok(())
 }
 
+async fn gemini_grant_current(context: &ConnectionContext, surface: Surface) -> bool {
+    if surface != Surface::Gemini {
+        return true;
+    }
+    let Some(guard) = context.gemini_guard.as_ref().map(Arc::clone) else {
+        // Only legacy standalone/test listeners without an independent
+        // Gemini backend retain the original low-level fixture contract.
+        // An independently configured grant is not usable without its guard.
+        return context.gemini.is_none();
+    };
+    // Never perform filesystem/settings I/O on the async listener worker.
+    tokio::task::spawn_blocking(move || guard())
+        .await
+        .unwrap_or(false)
+}
+
 async fn handle_request(
     context: &ConnectionContext,
     stream: &mut TcpStream,
@@ -667,6 +762,9 @@ async fn handle_request(
         return (response, Vec::new());
     }
     if admitted.purpose() == Purpose::ProtectedResourceMetadata {
+        if !gemini_grant_current(context, admitted.surface()).await {
+            return (Response::json_error(404, "not_found"), Vec::new());
+        }
         let base_path = path.strip_prefix(PROTECTED_RESOURCE_PREFIX).unwrap_or(path);
         let resource_name = SurfaceProfile::of(admitted.surface()).resource_name();
         let body = json!({
@@ -756,6 +854,12 @@ async fn handle_request(
     };
     if !accepts_mcp(accept) {
         return (Response::json_error(406, "not_acceptable"), Vec::new());
+    }
+    // Recheck after all body reads and framing checks, immediately before
+    // dispatch. An already-admitted but slow request cannot begin new work
+    // after the workspace has been revoked.
+    if !gemini_grant_current(context, admitted.surface()).await {
+        return (Response::json_error(404, "not_found"), Vec::new());
     }
     let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body).await;
     if wants_keep_alive && !response.drain {
@@ -1179,7 +1283,6 @@ async fn handle_mcp(
     });
     match decision {
         Decision::Reply { id, reply } => {
-            let profile = SurfaceProfile::of(surface);
             let (live, _) = context.for_surface(surface);
             let snapshot = context.snapshot(surface, live);
             match reply {
@@ -1197,7 +1300,7 @@ async fn handle_mcp(
                     let result = json!({
                         "supportedVersions": supported_versions,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": profile.instructions(),
+                        "instructions": context.instructions(surface),
                         "resultType": "complete",
                         "ttlMs": 0,
                         "cacheScope": "private",
@@ -1295,6 +1398,12 @@ async fn handle_tools_call(
     let (live, backend) = context.for_surface(surface);
     let snapshot = context.snapshot(surface, live);
     let profile = SurfaceProfile::of(surface);
+    if context
+        .workspace_catalog(surface)
+        .is_some_and(|aliases| aliases.is_empty() || !gemini_file_tool(name))
+    {
+        return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
+    }
     let Some(resolved) = profile.resolve(name) else {
         return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
     };

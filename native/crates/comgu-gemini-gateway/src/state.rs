@@ -129,6 +129,7 @@ pub enum StateError {
     VersionUnsupported,
     IssuerMismatch,
     RouteMismatch,
+    GrantMismatch,
     Crypto,
 }
 
@@ -141,6 +142,7 @@ impl fmt::Display for StateError {
             Self::VersionUnsupported => "pairing state version is unsupported",
             Self::IssuerMismatch => "pairing state belongs to another issuer",
             Self::RouteMismatch => "pairing state belongs to another route",
+            Self::GrantMismatch => "pairing state belongs to another grant",
             Self::Crypto => "operating system randomness unavailable",
         })
     }
@@ -172,6 +174,7 @@ impl Failure {
                 StateError::VersionUnsupported => "stateVersion",
                 StateError::IssuerMismatch => "stateIssuerMismatch",
                 StateError::RouteMismatch => "stateRouteMismatch",
+                StateError::GrantMismatch => "stateGrantMismatch",
                 StateError::Crypto => "stateCrypto",
             },
         }
@@ -203,6 +206,8 @@ struct State {
     issuer: String,
     #[serde(rename = "routeKind")]
     route_kind: String,
+    #[serde(default, rename = "grantScope")]
+    grant_scope: Option<String>,
     #[serde(default)]
     redirect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,11 +265,12 @@ struct TokenRecord {
 }
 
 impl State {
-    fn blank(issuer: &str, route_kind: RouteKind) -> Self {
+    fn blank(issuer: &str, route_kind: RouteKind, grant_scope: &str) -> Self {
         Self {
             version: 1,
             issuer: issuer.to_owned(),
             route_kind: route_kind.as_str().to_owned(),
+            grant_scope: Some(grant_scope.to_owned()),
             redirect: None,
             pair: None,
             client: None,
@@ -604,11 +610,38 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, StateE
     Ok(Some(buffer))
 }
 
-/// Durable pairing state bound to one issuer and route kind.
+/// A host-approved immutable authority fingerprint and its live revocation check.
+#[derive(Clone)]
+pub struct PairingGrant {
+    digest: [u8; 32],
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+impl PairingGrant {
+    pub fn new(digest: [u8; 32], current: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            digest,
+            current: Arc::new(current),
+        }
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        (self.current)()
+    }
+}
+
+/// Durable pairing state bound to one issuer, route kind, and workspace grant.
 pub struct PairingStore {
     path: PathBuf,
     issuer: String,
     route_kind: RouteKind,
+    grant_scope: String,
+    grant: PairingGrant,
     pin_style: PinStyle,
     clock: Clock,
 }
@@ -628,12 +661,15 @@ impl PairingStore {
         path: PathBuf,
         issuer: impl Into<String>,
         route_kind: RouteKind,
+        grant: PairingGrant,
         pin_style: PinStyle,
         clock: Clock,
     ) -> Self {
         Self {
             path,
             issuer: issuer.into(),
+            grant_scope: crate::crypto::hex(&grant.digest),
+            grant,
             route_kind,
             pin_style,
             clock,
@@ -661,7 +697,11 @@ impl PairingStore {
 
     fn load(&self) -> Result<State, StateError> {
         let Some(bytes) = read_bounded(&self.path, STATE_MAX_BYTES)? else {
-            return Ok(State::blank(&self.issuer, self.route_kind));
+            return Ok(State::blank(
+                &self.issuer,
+                self.route_kind,
+                &self.grant_scope,
+            ));
         };
         let state: State = serde_json::from_slice(&bytes).map_err(|_| StateError::Malformed)?;
         if state.version != 1 {
@@ -676,7 +716,21 @@ impl PairingStore {
         if state.redirect.is_some() {
             return Err(StateError::Malformed);
         }
+        if state.grant_scope.as_deref() != Some(&self.grant_scope) {
+            return Err(StateError::GrantMismatch);
+        }
         Ok(state)
+    }
+
+    /// Called before binding the single profile-owned listener. Never copy a
+    /// PIN, client, authorization code, or token from an old grant. Persist
+    /// the reset even if nobody pairs, so switching back cannot resurrect it.
+    pub(crate) fn prepare_grant(&self) -> Result<bool, StateError> {
+        match self.load() {
+            Ok(_) => Ok(false),
+            Err(StateError::GrantMismatch) => self.revoke().map(|()| true),
+            Err(error) => Err(error),
+        }
     }
 
     fn save(&self, state: &State) -> Result<(), StateError> {
@@ -689,16 +743,25 @@ impl PairingStore {
 
     pub fn can_resume(&self) -> Result<bool, StateError> {
         let state = self.load()?;
-        Ok(resumable(&state, self.now()))
+        Ok(resumable(&state, self.now()) && self.grant.is_current())
     }
 
     pub fn paired(&self) -> Result<bool, StateError> {
-        Ok(self.load()?.paired)
+        Ok(self.load()?.paired && self.grant.is_current())
     }
 
     pub fn status(&self) -> Result<PairingStatus, StateError> {
         let state = self.load()?;
         let now = self.now();
+        if !self.grant.is_current() {
+            return Ok(PairingStatus {
+                paired: false,
+                has_tokens: false,
+                resumable: false,
+                access_active: false,
+                refresh_active: false,
+            });
+        }
         let tokens = state.tokens.as_ref();
         Ok(PairingStatus {
             paired: state.paired,
@@ -713,6 +776,9 @@ impl PairingStore {
 
     pub fn arm(&self, manual: bool) -> Result<Armed, Failure> {
         let now = self.now();
+        if !(self.grant.current)() {
+            return Err(Rejection::WindowInactive.into());
+        }
         let state = self.load()?;
         let occupied = state.paired || state.code.is_some() || state.tokens.is_some();
         if occupied && !(manual && expired_pairing(&state, now)) {
@@ -722,7 +788,7 @@ impl PairingStore {
             PinStyle::Opaque => opaque_token()?,
             PinStyle::Grouped => grouped_pin()?,
         };
-        let mut next = State::blank(&self.issuer, self.route_kind);
+        let mut next = State::blank(&self.issuer, self.route_kind, &self.grant_scope);
         next.pair = Some(PairWindow {
             pin: pin_digest(self.pin_style, &pin),
             until: now + PAIR_TTL_MS,
@@ -984,6 +1050,10 @@ impl PairingStore {
     }
 
     fn new_tokens(&self, state: &mut State, now: u64) -> Result<TokenResponse, Failure> {
+        // Check after client/PKCE/refresh authentication, just before issuance.
+        if !(self.grant.current)() {
+            return Err(Rejection::NotPaired.into());
+        }
         let access = opaque_token()?;
         let refresh = opaque_token()?;
         state.tokens = Some(TokenRecord {
@@ -1030,6 +1100,10 @@ impl PairingStore {
         let Some(client) = state.client.as_ref() else {
             return Ok((VerifyStatus::Invalid, None));
         };
+        // Unauthenticated requests never cause a workspace/settings scan.
+        if !(self.grant.current)() {
+            return Ok((VerifyStatus::Invalid, None));
+        }
         let payload = serde_json::to_string(&[self.issuer.as_str(), client.id.as_str()])
             .map_err(|_| StateError::Malformed)?;
         Ok((VerifyStatus::Valid, Some(digest_b64(payload.as_bytes()))))
@@ -1048,7 +1122,11 @@ impl PairingStore {
     }
 
     pub fn revoke(&self) -> Result<(), StateError> {
-        self.save(&State::blank(&self.issuer, self.route_kind))
+        self.save(&State::blank(
+            &self.issuer,
+            self.route_kind,
+            &self.grant_scope,
+        ))
     }
 }
 
@@ -1075,6 +1153,7 @@ mod tests {
             dir.join("pairing.json"),
             "https://bridge.example.test",
             RouteKind::Manual,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             clock,
         )
@@ -1325,6 +1404,7 @@ mod tests {
             store.path().to_path_buf(),
             "https://other.example.test",
             RouteKind::Manual,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             Arc::new(|| 1_000_000),
         );
@@ -1333,10 +1413,40 @@ mod tests {
             store.path().to_path_buf(),
             "https://bridge.example.test",
             RouteKind::Tailscale,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             Arc::new(|| 1_000_000),
         );
         assert_eq!(other_route.can_resume(), Err(StateError::RouteMismatch));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unscoped_legacy_pairing_is_discarded_not_upgraded_in_place() {
+        let dir = temp_dir("legacy-scope");
+        let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
+        let (client_id, client_secret, token) = pair(&store);
+        let mut previous: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        previous.as_object_mut().unwrap().remove("grantScope");
+        write_private_atomic(store.path(), &serde_json::to_vec(&previous).unwrap()).unwrap();
+
+        assert_eq!(store.status(), Err(StateError::GrantMismatch));
+        assert!(store.prepare_grant().unwrap());
+        assert!(!store.status().unwrap().paired);
+        assert!(!store.status().unwrap().has_tokens);
+        assert!(
+            store
+                .refresh(&RefreshRequest {
+                    client_id,
+                    client_secret,
+                    token,
+                    auth_method: "client_secret_basic".into(),
+                    resource: None,
+                })
+                .is_err()
+        );
+        assert!(store.arm(true).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 

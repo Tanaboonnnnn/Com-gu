@@ -29,12 +29,11 @@ is built from the native workspace and is not included in these installers.
   On Windows the hosted Core runs headless so only the Tauri window is shown;
   the native Core window appears only for first-run Setup consent.
 - **OS confinement on by default**: `exec_command` sessions use
-  `ConfinementMode::Default`. Confinement is enforced when the OS mechanism is
-  available; when the mechanism is unsupported (`UnsupportedKernel` or
-  `UnsupportedPlatform`) the command runs unconfined with a warning,
-  `confinement: "unavailable"` and a `confinement_unavailable` event in
-  `core.log`. Other preparation errors fail closed. `with_confinement`
-  selects an explicit fail-closed policy and `without_confinement()` opts out.
+  `ConfinementMode::Default`. Unsupported mechanisms and all policy
+  preparation/apply failures refuse execution; there is no unconfined retry.
+  The `confinement_unavailable` log records refusal. `with_confinement` selects
+  an explicit policy. The library's separate `without_confinement()` opt-out
+  is not the shipped default or a retry path.
   Linux uses Landlock + seccomp + rlimits with read roots narrowed to system
   directories/files and the approved roots (`/dev/null` writable, child-only
   `/proc/self`); Windows uses a restricted token,
@@ -132,8 +131,8 @@ recorded in the generated build record section of the release body.
   detects or removes v4; artifacts remain unsigned.
 - **Confinement limits**: on Windows, reads follow the caller token and
   network denial is not enforced; on Linux, device `ioctl` is not restricted;
-  on platforms without a supported mechanism (macOS) the default mode runs
-  unconfined with a warning and `confinement: "unavailable"`.
+  on platforms without a supported mechanism, the default mode refuses
+  execution rather than falling back to an unconfined child.
 - **Settings secrets**: `settings.json` may store channel credentials; on
   Unix a file that stores channel configuration must be owner-only
   (`mode & 0o077 == 0`) and is refused otherwise.

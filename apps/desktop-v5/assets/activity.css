@@ -3,6 +3,7 @@
    five-tab layout, cards, wizard, channels and the responsive stacking rules. */
 
 :root {
+  color-scheme: light;
   --page: #f4f4f5;
   --card: #fff;
   --ink: #0c0c0e;
@@ -34,6 +35,7 @@
   --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
 }
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --page: #09090b;
   --card: #121216;
   --ink: #f4f4f6;
@@ -317,7 +319,23 @@ button:disabled { cursor: default; }
 .folder .row-actions { flex-wrap: wrap; gap: 6px; }
 .folder input, .folder select { background: var(--sunk); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px; }
 .folder input { min-width: 0; }
-.folder select { appearance: none; width: auto; font-size: 12px; padding: 8px 12px; cursor: pointer; }
-.folder select:focus-visible { outline-offset: 1px; }
+.folder select { appearance: auto; min-width: 0; max-width: 100%; width: auto; font-size: 12px; padding: 8px 12px; cursor: pointer; }
+/* Native WebViews may paint the popup separately from the closed field. */
+.folder select option, .locale-picker select option { background-color: var(--sunk); color: var(--ink); }
+.folder select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; box-shadow: none; }
 #perms-body > .hint { margin: 0 14px 8px; }
 #perms-body > button, #folders-body > button { margin: 0 14px 8px; }
+
+/* Selection-only fields use native text selection, not broader clipboard rights. */
+.field-row input[readonly] { flex: 1; min-width: 0; width: 100%; padding: 7px 10px; border-radius: var(--r-xs); background: var(--sunk); border: 1px solid var(--line); color: var(--ink); font: 11.5px var(--mono); }
+.field-row input[readonly]:focus-visible { outline: 2px solid var(--ring); box-shadow: none; outline-offset: 1px; }
+.step-body details { margin-top: 6px; }
+.step-body summary { color: var(--ink); cursor: pointer; }
+.step-body details p { margin-top: 4px; }
+.channel-scope, #setup-body > .hint, #history-list > .hint { padding: 0 14px 10px; }
+.chan > .tag { justify-self: start; max-width: 100%; white-space: normal; }
+[role="listitem"]:not(:last-child) > button.job { border-bottom: 1px solid var(--line); }
+.detail-head > .field { margin-top: 0; }
+
+.gemini-grant-note { flex-basis: 100%; }
+#tools-list > .hint { padding: 4px 14px 10px; }

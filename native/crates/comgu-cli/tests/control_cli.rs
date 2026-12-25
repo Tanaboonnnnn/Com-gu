@@ -299,6 +299,12 @@ mod unix {
         assert_eq!(refused.status.code(), Some(1));
         assert!(refused.stdout.is_empty());
         assert_eq!(refused.stderr, b"ComGu Core refused the control request.\n");
+        for command in ["doctor", "roots"] {
+            let failed = run(&[command, "--profile", scratch.path(), "--json"]);
+            assert_eq!(failed.status.code(), Some(1));
+            assert!(failed.stdout.is_empty());
+            assert_eq!(failed.stderr, b"ComGu Core refused the control request.\n");
+        }
         write_token(&scratch.profile, original.trim(), 0o600);
         let ok = run(&["status", "--profile", scratch.path()]);
         assert_eq!(ok.status.code(), Some(0));
@@ -319,6 +325,12 @@ mod unix {
         wait_ready(&scratch, &mut owner);
         let token_path = scratch.profile.join("control.token");
         fs::set_permissions(&token_path, fs::Permissions::from_mode(0o644)).unwrap();
+        for command in ["doctor", "roots"] {
+            let failed = run(&[command, "--profile", scratch.path(), "--json"]);
+            assert_eq!(failed.status.code(), Some(1));
+            assert!(failed.stdout.is_empty());
+            assert_eq!(failed.stderr, b"ComGu control token refused.\n");
+        }
         let refused = run(&["status", "--profile", scratch.path()]);
         assert_eq!(refused.status.code(), Some(1));
         assert_eq!(refused.stderr, b"ComGu control token refused.\n");
@@ -348,6 +360,27 @@ mod unix {
     }
 
     #[test]
+    fn diagnostic_commands_do_not_create_an_owner_or_state() {
+        let scratch = Scratch::new();
+        let missing = scratch.root.join("nested").join("comgu5");
+        for args in [&["doctor"][..], &["roots", "list"]] {
+            let mut invocation = args.to_vec();
+            invocation.extend(["--profile", missing.to_str().unwrap(), "--json"]);
+            let absent = run(&invocation);
+            assert_eq!(absent.status.code(), Some(1));
+            assert!(absent.stdout.is_empty());
+            assert!(!missing.exists());
+        }
+        let before = fs::read_dir(&scratch.profile).unwrap().count();
+        for command in ["doctor", "roots"] {
+            let absent = run(&[command, "--profile", scratch.path(), "--json"]);
+            assert_eq!(absent.status.code(), Some(1));
+            assert!(absent.stdout.is_empty());
+        }
+        assert_eq!(fs::read_dir(&scratch.profile).unwrap().count(), before);
+    }
+
+    #[test]
     fn start_bootstraps_a_fresh_profile_and_serves_status() {
         let scratch = Scratch::new();
         fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
@@ -364,6 +397,12 @@ mod unix {
             fs::read_to_string(scratch.profile.join("settings.json")).unwrap(),
             "{\"version\":1,\"approved_roots\":[],\"connections\":{\"gemini_gateway\":false,\"tailscale\":false,\"zrok2\":false,\"openai_tunnel\":false},\"read_only\":false}\n"
         );
+        let roots_plain = run(&["roots", "--profile", scratch.path()]);
+        assert_eq!(roots_plain.status.code(), Some(0));
+        assert_eq!(roots_plain.stdout, b"No approved roots.\n");
+        let roots_json = run(&["roots", "list", "--json", "--profile", scratch.path()]);
+        assert_eq!(roots_json.status.code(), Some(0));
+        assert_eq!(roots_json.stdout, b"[]\n");
         assert_eq!(
             run(&["stop", "--profile", scratch.path()]).status.code(),
             Some(0)
@@ -766,8 +805,9 @@ mod unix {
 
     #[test]
     fn owner_loads_v5_settings_and_serves_configured_root() {
+        use comgu_local_control::state::CapabilityGrants;
         use comgu_local_control::token::read_token;
-        use comgu_local_control::transport::request_settings_summary;
+        use comgu_local_control::transport::{request_settings_summary, request_tools_state};
 
         let scratch = Scratch::new();
         let root = scratch.root.join("project");
@@ -776,7 +816,7 @@ mod unix {
         let root = fs::canonicalize(&root).unwrap();
         let settings = serde_json::json!({
             "version": 1,
-            "approved_roots": [{"alias": "project", "path": root.to_string_lossy()}],
+            "approved_roots": [{"alias": "project", "path": root.to_string_lossy(), "gemini": "read"}],
             "connections": {
                 "gemini_gateway": false,
                 "tailscale": false,
@@ -802,6 +842,52 @@ mod unix {
         assert!(!summary.connections.tailscale);
         assert!(!summary.connections.zrok2);
         assert!(!summary.connections.openai_tunnel);
+        // An explicitly enabled Gemini folder grants only text read/search,
+        // not image, terminal, edit, browse or desktop permissions.
+        let tools = request_tools_state(&scratch.profile, token.as_str()).unwrap();
+        assert_eq!(tools.surfaces[2].surface, "gemini");
+        assert_eq!(
+            tools.surfaces[2].capabilities,
+            CapabilityGrants {
+                read: true,
+                search: true,
+                ..CapabilityGrants::default()
+            }
+        );
+
+        let doctor = run(&["doctor", "--profile", scratch.path(), "--json"]);
+        assert_eq!(doctor.status.code(), Some(0));
+        assert!(doctor.stderr.is_empty());
+        let diagnostic: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        assert_eq!(
+            diagnostic,
+            serde_json::json!({
+                "lease": "held", "roots": 1, "read_only": false,
+                "machine": {"status": "NOT_RUN"}, "credential": {"status": "NOT_RUN"},
+                "desktop": {"backend_configured": summary.desktop_backend, "status": "NOT_RUN"}
+            })
+        );
+        let doctor = run(&["doctor", "--profile", scratch.path()]);
+        assert_eq!(doctor.status.code(), Some(0));
+        assert_eq!(
+            doctor.stdout,
+            format!(
+                "Lease: held\nMachine identity: NOT_RUN\nApproved roots: 1\nSecure credentials: NOT_RUN\nDesktop: {} (live capabilities NOT_RUN)\nRead-only: off\n",
+                if summary.desktop_backend { "backend configured" } else { "no backend configured" },
+            ).as_bytes()
+        );
+        let roots = run(&["roots", "list", "--profile", scratch.path()]);
+        assert_eq!(roots.status.code(), Some(0));
+        assert_eq!(
+            roots.stdout,
+            format!("project\t{}\n", root.display()).as_bytes()
+        );
+        let roots = run(&["roots", "--json", "--profile", scratch.path()]);
+        assert_eq!(roots.status.code(), Some(0));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&roots.stdout).unwrap(),
+            serde_json::json!([{"name": "project", "path": root.to_string_lossy()}])
+        );
 
         let log = fs::read_to_string(scratch.profile.join("core.log")).unwrap();
         let port: u16 = log
@@ -865,8 +951,8 @@ mod unix {
     #[test]
     fn owner_serves_state_methods_status_version_and_refuses_bad_frames() {
         use comgu_local_control::state::{
-            StateError, encode_connections_state_reply, encode_settings_summary_reply,
-            encode_tools_state_reply,
+            CapabilityGrants, StateError, encode_connections_state_reply,
+            encode_settings_summary_reply, encode_tools_state_reply,
         };
         use comgu_local_control::status_client::StatusReply;
         use comgu_local_control::token::read_token;
@@ -899,18 +985,20 @@ mod unix {
                 .iter()
                 .all(|surface| surface.tools.is_empty())
         );
-        assert!(
-            tools
-                .surfaces
-                .iter()
-                .all(|surface| surface.capabilities.command)
-        );
-        assert!(tools.surfaces.iter().all(|surface| {
-            surface.capabilities.screen
-                && surface.capabilities.control
-                && surface.capabilities.clipboard_read
-                && surface.capabilities.clipboard_write
-        }));
+        // Core and Desktop project the configured ChatGPT grants. Their
+        // tools are still empty until discovery. This fresh profile has
+        // no Gemini-enabled folder and thus no Gemini grants at all:
+        // the ChatGPT grants must never leak across that boundary.
+        let chatgpt = CapabilityGrants {
+            screen: true,
+            control: true,
+            clipboard_read: true,
+            clipboard_write: true,
+            ..crate::state_fixtures::grants()
+        };
+        assert_eq!(tools.surfaces[0].capabilities, chatgpt);
+        assert_eq!(tools.surfaces[1].capabilities, chatgpt);
+        assert_eq!(tools.surfaces[2].capabilities, CapabilityGrants::default());
 
         let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(connections.channels.len(), 7);
@@ -1349,6 +1437,33 @@ mod windows {
         assert_eq!(
             parsed,
             serde_json::to_value(crate::state_fixtures::settings()).unwrap()
+        );
+
+        let doctor = run(&["doctor", "--profile", scratch.path(), "--json"]);
+        assert_eq!(doctor.status.code(), Some(0));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&doctor.stdout).unwrap(),
+            serde_json::json!({
+                "lease":"held", "roots":1, "read_only":false,
+                "machine":{"status":"NOT_RUN"}, "credential":{"status":"NOT_RUN"},
+                "desktop":{"backend_configured":false, "status":"NOT_RUN"}
+            })
+        );
+        let doctor = run(&["doctor", "--profile", scratch.path()]);
+        assert_eq!(doctor.status.code(), Some(0));
+        assert_eq!(doctor.stdout, concat!(
+            "Lease: held\nMachine identity: NOT_RUN\nApproved roots: 1\n",
+            "Secure credentials: NOT_RUN\nDesktop: no backend configured (live capabilities NOT_RUN)\n",
+            "Read-only: off\n"
+        ).as_bytes());
+        let roots = run(&["roots", "list", "--profile", scratch.path()]);
+        assert_eq!(roots.status.code(), Some(0));
+        assert_eq!(roots.stdout, b"project\t/synthetic/project\n");
+        let roots = run(&["roots", "--json", "--profile", scratch.path()]);
+        assert_eq!(roots.status.code(), Some(0));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&roots.stdout).unwrap(),
+            serde_json::json!([{"name":"project", "path":"/synthetic/project"}])
         );
 
         let activity = run(&["activity", "--profile", scratch.path()]);

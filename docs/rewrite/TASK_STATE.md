@@ -1,12 +1,38 @@
 # Rewrite task state
 
+## PR #31 parity-qualification checkpoint (2026-12-25)
+
+**IN_PROGRESS — not release-ready.** The existing draft PR #31 is based on
+main `964605d0` with pre-takeover head `553066a7b70fe6e241d6bbbddf37796cb0be64fb`.
+The published release remains `comgu5-5.0.0`. The reference implementation for
+parity is v4.1.7 (`11bcbf23`). The candidate targets hosted Windows x64 and
+Ubuntu 24.04 amd64; never use real personal profiles or live provider credentials
+for qualification.
+
+### Verified baseline and candidate work
+
+- Baseline [CI 51750645376](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51750645376): Ubuntu `control_cli` 16/17 (stale command-capability expectation); Windows Desktop unit tests 25/25 and build, but process exited before capture. Neither result qualifies installation. The candidate checks actual Gemini grant projection and adds bounded startup diagnostics and nonblank screenshot verification.
+- Gemini text `read`/`find` scopes one approved workspace, admits relative paths/globs, returns raw SHA-256, supports strict BOM-marked UTF-16 and enforces 48 KiB aggregate text and 512 KiB file limits. Larger v4 ranged reads, image, edit/project approval and Computer Use are not yet parity. Unscoped prior gateway pairings require re-pair; preserve unchanged grant restart and revoke on changed/replaced grant. Raw route grant checks remain a release blocker until independently reproduced on the final candidate.
+- Shared Desktop renderer retains pending edits/focus on refresh and failed rename, counts Gemini-only grants, uses truthful connection/read-only status, and displays job IDs/truncated history. Native installed GUI proof is separate from mock renderer tests.
+- Native CLI `doctor`/`roots list` use the existing authenticated Core summary, not arbitrary settings/log reads; unsupported health facts remain NOT_RUN. Standalone packaging validates x64 format and executes archive readback in a fresh directory; actual Windows MSI and Linux DEB install/upgrade must still be checked on the final revision.
+- OpenAI Tunnel readiness is not inferred from a local health socket alone; recent successful remote-poll evidence is required. Actual live providers remain NOT_RUN.
+
+### Next concrete steps
+
+1. Finish raw-route revocation, remaining provider/GUI/CLI/CUA work; independently verify exact combined diff (no secret logging or relaxed containment).
+2. Refresh all source pins, validate staged Windows source closure, run fmt/Clippy/unit+integration/packaging/renderer suites. Cloud AF_UNIX/Landlock restrictions are not proof of a GitHub runner outcome. Preserve FAIL and NOT_RUN separately.
+3. Push reviewed changes to the existing development PR; use its hosted native Windows/Ubuntu checks and review actual startup diagnostics. Required parity is not satisfied by a green compile or mock alone. Keep the PR draft until the approved acceptance criteria are met.
+4. Only after verified parity, use the prescribed native probe and draft release workflow on the exact reviewed commit, verify each asset, then follow the approved publication policy. No release is implied by this checkpoint.
+
+---
+
 ## Current handoff, 2026-12-25 01:25 ICT (UTC+7)
 
 **PUBLISHED: ComGu 5.0.0; ComGu 5.0.1 in progress.** [ComGu 5.0.0](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.0) is the published v5 release (Latest) at [e8fd9b15](https://github.com/Tanaboonnnnn/Com-gu/commit/e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521): Windows x64 per-user MSI (`ComGu5.msi`, 4,845,568 bytes) and Ubuntu 24.04 amd64 `.deb` (`comgu5_5.0.0_amd64.deb`, 3,833,438 bytes), with `SHA256SUMS.txt`, the `.deb` build receipt, both SBOMs and `NOT_RUN-macos-arm64.txt`. macOS is Core-only in V1 (no installer). Artifacts are unsigned; there is no v4→v5 install-over, no v4→v5 migration and no auto-update in 5.0.0. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains available as the previous stable release.
 
 ### ComGu 5.0.1 (in progress)
 
-5.0.1 adds the v4-style desktop UI (five tabs: Home, Connections, Activity, Tools, Status; the app opens on Connections, which leads through setup; dark theme by default with a light toggle; English/Thai; responsive; Updates card in Status), merges Core and Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core in-process; the Windows hosted Core runs headless so only the Tauri window is shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` / `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default for `exec_command` (unconfined fallback only when the OS mechanism is unsupported, with a warning, `confinement: "unavailable"` and a `confinement_unavailable` log event; other preparation errors fail closed), wires the CUA desktop backend (`observe`/`computer` live when the sidecar is present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and secrets in `settings.json` (owner-only on Unix when channel configuration is stored; redacted from Debug and never in `core.log`/`settings.summary`), adds v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified, `msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup (default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when `COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json` bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`. The release tag will be `comgu5-5.0.1`.
+5.0.1 adds the v4-style desktop UI (five tabs: Home, Connections, Activity, Tools, Status; the app opens on Connections, which leads through setup; dark theme by default with a light toggle; English/Thai; responsive; Updates card in Status), merges Core and Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core in-process; the Windows hosted Core runs headless so only the Tauri window is shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` / `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default for `exec_command` (unsupported or failed enforcement refuses execution; no unconfined retry), wires the CUA desktop backend (`observe`/`computer` live when the sidecar is present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and secrets in `settings.json` (owner-only on Unix when channel configuration is stored; redacted from Debug and never in `core.log`/`settings.summary`), adds v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified, `msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup (default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when `COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json` bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`. The release tag will be `comgu5-5.0.1`.
 
 Work on `main` (`a9488d45`):
 - `v5/desktop-ui` — desktop UI assets and source tests.

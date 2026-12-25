@@ -198,6 +198,8 @@ pub struct ConnectionSettings {
 /// Validated v5 profile settings. The default is an unconfigured profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// Opaque generation of the Gemini authorization ceiling (not a bearer).
+    pub gemini_grant_generation: Option<String>,
     pub disabled_permissions: Vec<String>,
     pub approved_roots: Vec<ApprovedRoot>,
     pub connections: ConnectionEnablement,
@@ -257,7 +259,12 @@ impl Settings {
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "version" | "approved_roots" | "connections" | "read_only" | "disabled_permissions"
+                "version"
+                    | "approved_roots"
+                    | "connections"
+                    | "read_only"
+                    | "disabled_permissions"
+                    | "gemini_grant_generation"
             )
         }) {
             return Err(SettingsError::UnknownField);
@@ -351,7 +358,20 @@ impl Settings {
             .get("read_only")
             .and_then(Value::as_bool)
             .ok_or(SettingsError::InvalidValue)?;
+        let gemini_grant_generation = match object.get("gemini_grant_generation") {
+            None => None,
+            Some(Value::String(value))
+                if value.len() == 32
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                Some(value.clone())
+            }
+            _ => return Err(SettingsError::InvalidValue),
+        };
         Ok(Self {
+            gemini_grant_generation,
             disabled_permissions: permission_names(object.get("disabled_permissions"))?,
             approved_roots,
             connections,
@@ -440,6 +460,123 @@ impl Settings {
         }
     }
 
+    // Canonical path/mode ceilings, independent of ChatGPT-only settings and JSON order.
+    fn gemini_grants(&self) -> Vec<(&str, &Path, &str)> {
+        let mut grants: Vec<_> = self
+            .approved_roots
+            .iter()
+            .filter(|r| r.gemini != "off")
+            .map(|r| (r.alias.as_str(), r.path.as_path(), r.gemini.as_str()))
+            .collect();
+        grants.sort_unstable();
+        grants
+    }
+
+    fn same_configured_grant(&self, other: &Self) -> bool {
+        let left = self.gemini_grants();
+        let right = other.gemini_grants();
+        if left != right {
+            return false;
+        }
+        if left.is_empty() {
+            return true;
+        }
+        // Settings mutations cannot see programmatic host restrictions,
+        // so compare the settings ceiling with the maximum Gemini grants.
+        let left = self.restrict(crate::core_capabilities());
+        let right = other.restrict(crate::core_capabilities());
+        left.read == right.read && left.search == right.search
+    }
+
+    /// Only the digest is persisted alongside pairing state; no paths or
+    /// platform file identifiers leave the Core. Include the actual capability
+    /// ceiling even when supplied programmatically, not just UI settings.
+    pub(crate) fn pairing_scope(
+        &self,
+        profile: &Path,
+        caps: crate::EffectiveCapabilities,
+    ) -> Result<[u8; 32], SettingsError> {
+        let mut roots = Vec::new();
+        for (alias, path, mode) in self.gemini_grants() {
+            roots.push((
+                alias,
+                path.to_str().ok_or(SettingsError::InvalidRoot)?,
+                mode,
+                directory_identity(path)?,
+            ));
+        }
+        let profile =
+            normalize_canonical(fs::canonicalize(profile).map_err(|_| SettingsError::Unsafe)?)?;
+        let material = serde_json::to_vec(&(
+            // The current GeminiFiles backend grants only read and find.
+            // A future expansion must version this binding and include every
+            // newly effective permission before exposing it.
+            "comgu:gemini-workspace-grant:read-find:v2",
+            profile.to_str().ok_or(SettingsError::Unsafe)?,
+            directory_identity(&profile)?,
+            &self.gemini_grant_generation,
+            [
+                !roots.is_empty() && caps.read,
+                !roots.is_empty() && caps.search,
+            ],
+            roots,
+        ))
+        .map_err(|_| SettingsError::InvalidValue)?;
+        Ok(comgu_gemini_gateway::crypto::sha256(&material))
+    }
+
+    /// Build the approved fingerprint and recheck it just before successful
+    /// bearer use / token issuance. Desktop saves before draining an old Core;
+    /// an edit must take effect even when that drain is delayed. A host may
+    /// supply immutable settings in memory; pin their live directory IDs as
+    /// well as the profile's actual persisted settings, never tunnel secrets.
+    pub(crate) fn live_pairing_grant(
+        &self,
+        profile: &Path,
+        host_ceiling: crate::EffectiveCapabilities,
+    ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let profile = profile.to_owned();
+        let expected = self.pairing_scope(&profile, self.restrict(host_ceiling))?;
+        let disk_scope = move |profile: &Path| -> Result<[u8; 32], SettingsError> {
+            let disk = Self::load(profile)?;
+            disk.pairing_scope(profile, disk.restrict(host_ceiling))
+        };
+        let original_disk = disk_scope(&profile)?;
+        // Also bind any explicitly supplied host override to its originating
+        // disk grant. A fresh process cannot re-adopt a stale in-memory
+        // grant after the persisted ceiling changed.
+        let binding = if expected == original_disk {
+            expected
+        } else {
+            comgu_gemini_gateway::crypto::sha256(&[expected, original_disk].concat())
+        };
+        let programmatic = (expected != original_disk).then(|| Self {
+            approved_roots: self.approved_roots.clone(),
+            disabled_permissions: self.disabled_permissions.clone(),
+            gemini_grant_generation: self.gemini_grant_generation.clone(),
+            read_only: self.read_only,
+            ..Self::default()
+        });
+        let invalidated = AtomicBool::new(false);
+        Ok(comgu_gemini_gateway::PairingGrant::new(
+            binding,
+            move || {
+                if invalidated.load(Ordering::Acquire) {
+                    return false;
+                }
+                let valid = disk_scope(&profile) == Ok(original_disk)
+                    && programmatic.as_ref().is_none_or(|host| {
+                        host.pairing_scope(&profile, host.restrict(host_ceiling)) == Ok(expected)
+                    });
+                if !valid {
+                    invalidated.store(true, Ordering::Release);
+                }
+                valid && !invalidated.load(Ordering::Acquire)
+            },
+        ))
+    }
+
     /// Call only while holding the admitted profile's exclusive owner lease.
     /// Preserve the original JSON channel objects and reject concurrent changes.
     pub fn edit(profile: &Path, edit: SettingsEdit) -> Result<(), SettingsError> {
@@ -447,18 +584,22 @@ impl Settings {
         crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
         let path = profile.join(SETTINGS_FILE);
         let original = read_bounded(&path)?;
-        let mut doc = if let Some(file) = &original {
+        let (before, mut doc) = if let Some(file) = &original {
             let before = Self::parse(&file.bytes)?;
             #[cfg(unix)]
             if before.contains_channel_config() && file.mode & 0o077 != 0 {
                 return Err(SettingsError::InsecurePermissions);
             }
-            #[cfg(not(unix))]
-            drop(before);
-            strict_json::parse(&file.bytes).map_err(|_| SettingsError::Malformed)?
+            (
+                before,
+                strict_json::parse(&file.bytes).map_err(|_| SettingsError::Malformed)?,
+            )
         } else {
-            json!({"version":1,"approved_roots":[],"connections":{"gemini_gateway":false,
-                "tailscale":false,"zrok2":false,"openai_tunnel":false},"read_only":false})
+            (
+                Self::default(),
+                json!({"version":1,"approved_roots":[],"connections":{"gemini_gateway":false,
+                "tailscale":false,"zrok2":false,"openai_tunnel":false},"read_only":false}),
+            )
         };
         let roots = doc["approved_roots"]
             .as_array_mut()
@@ -524,9 +665,45 @@ impl Settings {
             }
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
-        Self::parse(&bytes)?;
+        let after = Self::parse(&bytes)?;
+        let bytes = if before.same_configured_grant(&after) {
+            bytes
+        } else {
+            // Rotate atomically with the private settings edit. An off/on or
+            // remove/re-add sequence cannot revive an old refresh token even
+            // if Core did not run between those edits.
+            let mut generation = [0u8; 16];
+            getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+            doc["gemini_grant_generation"] = json!(comgu_gemini_gateway::crypto::hex(&generation));
+            let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+            if bytes.len() > MAX_SETTINGS_BYTES {
+                return Err(SettingsError::TooLarge);
+            }
+            bytes
+        };
         atomic_save(&path, original.as_ref(), &bytes)
     }
+}
+
+// A canonical pathname alone is not a directory identity after replacement.
+#[cfg(unix)]
+fn directory_identity(path: &Path) -> Result<Vec<u8>, SettingsError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).map_err(|_| SettingsError::InvalidRoot)?;
+    if !meta.is_dir() || meta.ino() == 0 {
+        return Err(SettingsError::InvalidRoot);
+    }
+    Ok([meta.dev().to_be_bytes(), meta.ino().to_be_bytes()].concat())
+}
+
+#[cfg(windows)]
+fn directory_identity(path: &Path) -> Result<Vec<u8>, SettingsError> {
+    comgu_profile::workspace_directory_identity(path).map_err(|_| SettingsError::InvalidRoot)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn directory_identity(_: &Path) -> Result<Vec<u8>, SettingsError> {
+    Err(SettingsError::InvalidRoot)
 }
 
 fn atomic_save(

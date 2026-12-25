@@ -3,7 +3,7 @@
 //! One listener bound to `127.0.0.1` serves the OAuth metadata, dynamic
 //! client registration (public routes only), pairing consent, token exchange
 //! and refresh, and the bearer-protected `/mcp` proxy seam. Pairing state is
-//! bound to the exact route issuer and route kind; tokens are persisted as
+//! bound to the route issuer, kind and workspace grant; tokens are persisted as
 //! digests with expiries and restored on startup with the listener.
 
 use std::collections::BTreeSet;
@@ -32,9 +32,9 @@ use crate::issuer::{
     valid_selected_root,
 };
 use crate::state::{
-    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairingStatus, PairingStore, PinStyle,
-    RefreshRequest, Rejection, StateError, VerifyStatus, ensure_private_dir, read_bounded,
-    system_clock, write_private_atomic,
+    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairingGrant, PairingStatus, PairingStore,
+    PinStyle, RefreshRequest, Rejection, StateError, VerifyStatus, ensure_private_dir,
+    read_bounded, system_clock, write_private_atomic,
 };
 use crate::status::HandshakeLog;
 
@@ -109,6 +109,10 @@ impl ProxyResponse {
 /// The Core MCP forwarding seam. Production wiring forwards to the native
 /// Core MCP server; tests supply a stub.
 pub trait McpProxy: Send + Sync {
+    /// The immutable grant for the backend this proxy actually forwards to.
+    /// Changes of authorized workspace identity, grant generation or
+    /// capability ceiling must change this value.
+    fn pairing_grant(&self) -> PairingGrant;
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse>;
 }
 
@@ -295,7 +299,7 @@ impl fmt::Debug for RunningGateway {
 
 impl RunningGateway {
     /// Starts a gateway for `config.route`, restoring any pairing state bound
-    /// to the same issuer and route kind. A state file for another issuer or
+    /// to the same issuer, kind and workspace grant. A file for another issuer or
     /// route is refused rather than adopted.
     pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
         let info = config
@@ -310,18 +314,21 @@ impl RunningGateway {
             config.state_dir.join("pairing.json"),
             info.issuer(),
             info.kind(),
+            proxy.pairing_grant(),
             config.pin_style,
             Arc::clone(&clock),
         ));
         let log = Arc::new(HandshakeLog::new(&config.state_dir));
         let existed = store.exists();
+        let grant_reset = store.prepare_grant()?;
         let paired = store.paired().map_err(GatewayError::State)?;
         let status = store.status().map_err(GatewayError::State)?;
         log.record(
             "startup",
             &[
                 ("routeKind", json!(info.kind().as_str())),
-                ("restored", json!(existed)),
+                ("restored", json!(existed && !grant_reset)),
+                ("grantReset", json!(grant_reset)),
                 ("paired", json!(paired)),
                 ("hasTokens", json!(status.has_tokens)),
                 ("resumable", json!(status.resumable)),

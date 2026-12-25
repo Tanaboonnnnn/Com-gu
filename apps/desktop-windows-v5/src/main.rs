@@ -25,16 +25,23 @@ fn main() -> std::process::ExitCode {
 
     let profile = match activity::parse_profile_arg(std::env::args_os()) {
         Ok(profile) => profile,
-        Err(()) => return ExitCode::FAILURE,
+        Err(()) => {
+            windows_cache::report_refusal("PROFILE_ARGUMENT_REFUSED");
+            return ExitCode::FAILURE;
+        }
     };
     let profile = match profile {
         Some(path) => match activity::admit_profile(&path) {
             Ok(admitted) => Some(admitted),
-            Err(()) => return ExitCode::FAILURE,
+            Err(()) => {
+                windows_cache::report_refusal("PROFILE_ADMISSION_REFUSED");
+                return ExitCode::FAILURE;
+            }
         },
         None => None,
     };
     let Ok(status) = home_bootstrap::initial_status() else {
+        windows_cache::report_refusal("PRIVATE_HOME_BOOTSTRAP_REFUSED");
         return ExitCode::FAILURE;
     };
     let paired = status != home_bootstrap::StatusDisplay::NotConnected;
@@ -81,10 +88,14 @@ fn main() -> std::process::ExitCode {
             let base = app
                 .path()
                 .cache_dir()
-                .map_err(|_| io::Error::other("Local Home cache unavailable"))?;
+                .map_err(|_| {
+                    windows_cache::report_refusal("OS_CACHE_BASE_UNAVAILABLE");
+                    io::Error::other("Local Home cache unavailable")
+                })?;
             let cache = windows_cache::PrivateWebCache::create(&base)?;
             let path = cache.path().to_path_buf();
             if !app.manage(cache) {
+                windows_cache::report_refusal("CACHE_MANAGEMENT_REFUSED");
                 return Err(io::Error::other("Local Home cache unavailable").into());
             }
 
@@ -102,7 +113,10 @@ fn main() -> std::process::ExitCode {
                 .on_permission_request(|_, _| PermissionResponse::Deny)
                 .on_download(|_, _| false)
                 .build()
-                .map_err(|_| io::Error::other("Local Home window unavailable"))?;
+                .map_err(|_| {
+                    windows_cache::report_refusal("WEBVIEW_WINDOW_BUILD_REFUSED");
+                    io::Error::other("Local Home window unavailable")
+                })?;
 
             setup_lifecycle.launch_initial();
             Ok(())
@@ -113,6 +127,7 @@ fn main() -> std::process::ExitCode {
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {
+        windows_cache::report_refusal("DESKTOP_RUNTIME_FAILED");
         ExitCode::FAILURE
     }
 }

@@ -325,12 +325,14 @@ version = "0.1.0"
 name = "comgu-core-runtime"
 version = "5.0.1"
 dependencies = [
+ "base64",
  "comgu-activity",
  "comgu-core-backend",
  "comgu-cua-adapter",
  "comgu-exec",
  "comgu-files",
  "comgu-gemini-gateway",
+ "comgu-image",
  "comgu-jobs",
  "comgu-local-control",
  "comgu-mcp-server",

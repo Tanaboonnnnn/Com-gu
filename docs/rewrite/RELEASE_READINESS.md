@@ -11,9 +11,8 @@ Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core
 in-process; the Windows hosted Core runs headless so only the Tauri window is
 shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` /
 `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default
-for `exec_command` (unconfined fallback only when the OS mechanism is
-unsupported, with a warning, `confinement: "unavailable"` and a
-`confinement_unavailable` log event; other preparation errors fail closed),
+for `exec_command` (unsupported or failed enforcement refuses execution; no
+unconfined retry),
 wires the CUA desktop backend (`observe`/`computer` live when the sidecar is
 present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and
 secrets in `settings.json` (owner-only on Unix when channel configuration is
