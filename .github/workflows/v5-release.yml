@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f336258086e7f89bcc10c9a470403295c5e912a5b940be5fb1a11761c19cf1d8') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8f969eb3c470cef8f65fc9497331c4d7fed083b72d98590dfdbe03a31171e24a') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'

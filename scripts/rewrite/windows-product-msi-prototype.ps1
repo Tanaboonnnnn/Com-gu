@@ -196,12 +196,12 @@ try {
         'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'c252395de2ae8829b3db5cffcb67b7b806a309b7835601a7ac51724908f3780b'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7e2e20e9e50a5600d95b671cfc357de5af4b1cc5a66f25f15ec788148f4e9a33'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '07b65da8981b98bde2680e635dd8c0ddfaf35527f893905037bd6d3c7d19172c'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'a455685b1ead0ee81048419d36b28cbbc6938c301a10b312228458c51fd1557e'
         'apps/desktop-windows-v5/icons/icon.ico' = '7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a'
         'native/packaging/windows-v5/ComGu5.wxs' = 'b8587e4b11fb0e598ea6b31f65b75b256b114b356bff9f672e8dfb850eadc7e5'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = '261ffacde1ffbdebac12e68414f055d2e218db0f985e6cebf1385cdd018464f7'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = '734b48dc8cb4cb365e136caa8b729e7e547e3c25f5ffd178f64fd62e9ab8fb89'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -293,6 +293,7 @@ try {
             $boundary = 'Unclassified'
             $cabinetRoles = 'unknown'
             $summaryMetadata = 'unknown'
+            $tableInventory = 'unavailable'
             $failure = $_.Exception
             for ($depth = 0; $depth -lt 4 -and $null -ne $failure; $depth++) {
                 if ($failure -is [ComGuProductMsiReadback+ReadbackRefusal]) {
@@ -301,11 +302,14 @@ try {
                         $cabinetRoles = $failure.VerifiedCabinetRoles
                     }
                     $summaryMetadata = if ($failure.SawSummaryStreamMetadata) { 'seen' } else { 'unseen' }
+                    if ($failure.TableInventoryDetail -cmatch '\A(?:(?:unexpected|duplicate|missing):[A-Za-z_][A-Za-z0-9_]{0,31}|unexpected_invalid_identifier|unavailable)\z') {
+                        $tableInventory = $failure.TableInventoryDetail
+                    }
                     break
                 }
                 $failure = $failure.InnerException
             }
-            Write-Output "PRODUCT_MSI_READBACK_FAILURE boundary=$boundary cabinet_roles_verified=$cabinetRoles summary_metadata=$summaryMetadata"
+            Write-Output "PRODUCT_MSI_READBACK_FAILURE boundary=$boundary cabinet_roles_verified=$cabinetRoles summary_metadata=$summaryMetadata table_inventory=$tableInventory"
         }
     }
     exit 2

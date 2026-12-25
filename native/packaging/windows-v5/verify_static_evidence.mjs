@@ -6,7 +6,7 @@ const MARKER_KEY = "Software\\ComGu5Native\\Installer";
 const FEATURE = "V5Product";
 const REQUIRED_TABLES = [
   "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition", "Media", "Property",
-  "Registry", "RemoveFile", "Upgrade", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping",
+  "Registry", "RemoveFile", "Upgrade", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping", "ListBox",
 ];
 const PRODUCT_PROPERTIES = [
   "ALLUSERS", "ARPPRODUCTICON", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion",
@@ -104,7 +104,7 @@ export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(keys(build, ["productCode", "version", "payloads"]) && keys(msi, [
     "summary", "tables", "properties", "upgrade", "launchConditions", "directories", "features",
     "featureComponents", "components", "files", "registry", "media", "removeFiles", "members",
-    "shortcuts", "icons", "dialogs", "controls", "controlEvents", "eventMappings",
+    "shortcuts", "icons", "dialogs", "controls", "controlEvents", "eventMappings", "listBoxes",
   ]), "shape");
   const version = typeof build.version === "string" && build.version.length <= 11
     ? IDENTITY.exec(build.version) : null;
@@ -119,6 +119,9 @@ export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(Array.isArray(tables) && tables.length <= REQUIRED_TABLES.length + OPTIONAL_TABLES.length
     && new Set(tables).size === tables.length && REQUIRED_TABLES.every(name => tables.includes(name))
     && Array.from(tables).every(name => REQUIRED_TABLES.includes(name) || OPTIONAL_TABLES.includes(name)), "tables");
+  // The pinned WiX linker emits ListBox automatically for Dialog. No authoring
+  // supplies rows; verify empty data, not mere membership in the table inventory.
+  exactRows(msi.listBoxes, [], "installer empty ListBox");
   const props = productProperties(msi.properties);
   requireEvidence(props.get("ProductCode") === build.productCode
     && props.get("ProductVersion") === build.version && props.get("ProductName") === "ComGu 5"

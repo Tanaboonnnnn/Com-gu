@@ -28,7 +28,7 @@ public static class ComGuProductMsiReadback
     private static readonly string[] Required = {
         "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition",
         "Media", "Property", "Registry", "RemoveFile", "Upgrade", "Shortcut", "Icon",
-        "Dialog", "Control", "ControlEvent", "EventMapping",
+        "Dialog", "Control", "ControlEvent", "EventMapping", "ListBox",
     };
     private static readonly string[] NonActionMetadata = {
         "ActionText", "Error", "MsiFileHash", "UIText", "_Validation",
@@ -430,13 +430,16 @@ public static class ComGuProductMsiReadback
         public ReadbackBoundary Boundary { get; }
         public int VerifiedCabinetRoles { get; }
         public bool SawSummaryStreamMetadata { get; }
+        public string TableInventoryDetail { get; }
 
-        internal ReadbackRefusal(ReadbackBoundary boundary, int verifiedCabinetRoles, bool sawSummaryStreamMetadata)
+        internal ReadbackRefusal(ReadbackBoundary boundary, int verifiedCabinetRoles, bool sawSummaryStreamMetadata,
+            string tableInventoryDetail)
             : base("Product MSI typed readback did not complete.")
         {
             Boundary = boundary;
             VerifiedCabinetRoles = verifiedCabinetRoles;
             SawSummaryStreamMetadata = sawSummaryStreamMetadata;
+            TableInventoryDetail = tableInventoryDetail;
         }
     }
 
@@ -445,6 +448,7 @@ public static class ComGuProductMsiReadback
         internal ReadbackBoundary Boundary = ReadbackBoundary.HeldInputs;
         internal int VerifiedCabinetRoles;
         internal bool SawSummaryStreamMetadata;
+        internal string TableInventoryDetail = "unavailable";
 
         internal void Enter(ReadbackBoundary boundary) => Boundary = boundary;
     }
@@ -459,8 +463,10 @@ public static class ComGuProductMsiReadback
         }
         catch
         {
-            // Fixed boundary and bounded progress, never native errors, paths, or record content.
-            throw new ReadbackRefusal(trace.Boundary, trace.VerifiedCabinetRoles, trace.SawSummaryStreamMetadata);
+            // Fixed boundary, bounded progress, and one sanitized table identifier only.
+            // Never native errors, paths, or ordinary row contents.
+            throw new ReadbackRefusal(trace.Boundary, trace.VerifiedCabinetRoles, trace.SawSummaryStreamMetadata,
+                trace.TableInventoryDetail);
         }
     }
 
@@ -532,12 +538,29 @@ public static class ComGuProductMsiReadback
         allowed.UnionWith(NonActionMetadata);
         allowed.UnionWith(Actions.Select(x => x.Table));
         var tables = new HashSet<string>(StringComparer.Ordinal);
-        Rows(d, "_Tables", allowed.Count, "s", r =>
+        // Read at most one extra table so its bounded identifier can distinguish
+        // an unexpected table from missing authoring. Membership remains closed.
+        Rows(d, "_Tables", allowed.Count + 1, "s", r =>
         {
             string name = Text(r, 1);
-            Require(allowed.Contains(name) && tables.Add(name), "ordinary table set");
+            if (!allowed.Contains(name))
+            {
+                trace.TableInventoryDetail = Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_]{0,31}\z",
+                    RegexOptions.CultureInvariant) ? "unexpected:" + name : "unexpected_invalid_identifier";
+                Require(false, "ordinary table set");
+            }
+            if (!tables.Add(name))
+            {
+                trace.TableInventoryDetail = "duplicate:" + name;
+                Require(false, "ordinary table set");
+            }
         }, "Name");
-        Require(Required.All(tables.Contains) && Actions.All(scope => tables.Contains(scope.Table)), "required tables");
+        string? missing = Required.Concat(Actions.Select(x => x.Table)).FirstOrDefault(name => !tables.Contains(name));
+        if (missing != null)
+        {
+            trace.TableInventoryDetail = "missing:" + missing;
+            Require(false, "required tables");
+        }
         trace.Boundary = ReadbackBoundary.SubstorageInventory;
         Rows(d, "_Storages", 0, "s", _ => throw new InvalidDataException("Unexpected MSI substorage."), "Name");
         trace.Boundary = ReadbackBoundary.StandardActions;
@@ -570,6 +593,10 @@ public static class ComGuProductMsiReadback
                 "Dialog_", "Control_", "Event", "Argument", "Condition", "Ordering"),
             ["eventMappings"] = Data(d, "EventMapping", 1, "ssss",
                 "Dialog_", "Control_", "Event", "Attribute"),
+            // WiX 3.14.1 Linker.cs handles every Dialog by ensuring ListBox.
+            // Our authored UI uses no list boxes: require the exact empty typed table.
+            ["listBoxes"] = Data(d, "ListBox", 0, "sisS",
+                "Property", "Order", "Value", "Text"),
             ["removeFiles"] = Data(d, "RemoveFile", 1, "ssSsi",
                 "FileKey", "Component_", "FileName", "DirProperty", "InstallMode"),
         };

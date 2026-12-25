@@ -10,7 +10,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     summary: ["x64;1033", 10],
     tables: [
       "Property", "Directory", "Feature", "FeatureComponents", "Component", "File", "Registry", "Media",
-      "RemoveFile", "Upgrade", "LaunchCondition", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping",
+      "RemoveFile", "Upgrade", "LaunchCondition", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping", "ListBox",
     ],
     properties: [
       ["ARPPRODUCTICON", "V5AppIcon.ico"],
@@ -84,6 +84,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     eventMappings: [
       ["V5ProgressDlg", "Progress", "SetProgress", "Progress"],
     ],
+    listBoxes: [],
     media: [[1, 1, "#ComGu5Desktop.cab"], [2, 2, "#ComGu5CuaDriver.cab"]],
     removeFiles: [["V5EmptyBinaryDirectory", "V5DesktopComponent", null, "V5InstallDir", 2]],
     members: [
@@ -141,6 +142,13 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   failure("duplicate payload SHA refused", (a) => { a.payloads[1][2] = "a".repeat(64); }, "build payloads");
   failure("system-context installer refused", (_a, b) => { b.properties.push(["ALLUSERS", "1"]); }, "product");
   failure("extra sparse table receipt refused", (_a, b) => { b.tables.length += 1; }, "tables");
+  failure("missing linker-generated ListBox table refused", (_a, b) => {
+    b.tables = b.tables.filter(name => name !== "ListBox");
+  }, "tables");
+  failure("list box rows not authored by this MSI refused", (_a, b) => {
+    b.listBoxes.push(["PROPERTY", 1, "value", "text"]);
+  }, "installer empty ListBox");
+  failure("missing ListBox row evidence refused", (_a, b) => { delete b.listBoxes; }, "shape");
   failure("property control characters refused", (_a, b) => { b.properties.push(["EXTRA", "Value\n"]); }, "product");
   failure("unexpected MSI behavior tables refused", (_a, b) => { b.tables.push("MoveFiles"); }, "tables");
   failure("different installed root refused", (_a, b) => { b.directories[2][2] = "ComGu"; }, "directories");
