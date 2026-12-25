@@ -48,6 +48,10 @@ const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
 const CONFIRMATION_TTL_MS: u64 = 120_000;
 const MAX_TARGET_BYTES: usize = 4096;
+// A connection owns at most one blocking admission or active proxy future.
+// Keep the listener responsive under slow local disk/proof callbacks without
+// spawning an unbounded number of blocking jobs.
+const MAX_IN_FLIGHT_CONNECTIONS: usize = 32;
 
 const FORM_POLICY: &[(&str, &str)] = &[
     (
@@ -107,6 +111,14 @@ impl AuthenticatedProxyAuthority {
         &self.principal
     }
 
+    /// The authority must be bound to this exact host grant predicate, not
+    /// merely an equal digest. Authentication already checks that live
+    /// predicate, so a proxy need not immediately perform the same disk scan.
+    #[must_use]
+    pub fn is_current_for(&self, grant: &PairingGrant) -> bool {
+        self.store.matches_grant(grant) && self.is_current()
+    }
+
     /// A refreshed or re-paired access session needs fresh local consent,
     /// even if its stable issuer/client principal is unchanged.
     pub fn same_session(&self, other: &Self) -> bool {
@@ -137,11 +149,6 @@ impl AuthenticatedProxyAuthority {
             self.admitted_epoch & 1 == 0
                 && self.revoke_epoch.load(Ordering::Acquire) == self.admitted_epoch
                 && self.listener_live.load(Ordering::Acquire)
-                // An exact receipt was captured from the admitted ingress
-                // generation. Its current owner/publication callbacks run
-                // outside the admission mutex. Lock contention is not proof
-                // of revocation, but actual structural/proof loss is sticky.
-                && self.zrok.as_ref().is_none_or(ZrokForwardAuthority::is_current)
         };
         let valid = current_epoch()
             && self
@@ -150,6 +157,11 @@ impl AuthenticatedProxyAuthority {
                 .is_ok_and(|(status, principal)| {
                     status == VerifyStatus::Valid && principal.as_deref() == Some(&self.principal)
                 })
+            // Check the exact hosted generation and its live disk/publication
+            // proof once, at the dispatch boundary after the bearer check.
+            // The surrounding epoch checks are cheap; neither permission is
+            // cached and neither check can revive a retired request.
+            && self.zrok.as_ref().is_none_or(ZrokForwardAuthority::is_current)
             && current_epoch();
         if !valid {
             self.retired.store(true, Ordering::Release);
@@ -395,7 +407,6 @@ struct GatewayContext {
 /// its thread.
 pub struct RunningGateway {
     listener_live: Arc<AtomicBool>,
-    revoke_epoch: Arc<AtomicU64>,
     port: u16,
     route: RouteInfo,
     state_dir: PathBuf,
@@ -514,15 +525,13 @@ impl RunningGateway {
         let thread_clock = Arc::clone(&clock);
         let thread_proxy = Arc::clone(&proxy);
         let listener_live = Arc::new(AtomicBool::new(true));
-        let revoke_epoch = Arc::new(AtomicU64::new(0));
-        let thread_epoch = Arc::clone(&revoke_epoch);
+        let thread_epoch = store.revocation_epoch();
         let thread_live = Arc::clone(&listener_live);
         let pin_style = config.pin_style;
         let bind_port = config.port;
         let thread = std::thread::Builder::new()
             .name("comgu-gemini-gateway".to_owned())
             .spawn(move || {
-                let _retire_proof = RetireProxyAuthority(Arc::clone(&thread_live));
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
@@ -534,6 +543,9 @@ impl RunningGateway {
                         return;
                     }
                 };
+                // Declared after Runtime: unexpected unwind retires proxy
+                // authority before the runtime waits on blocking workers.
+                let _retire_proof = RetireProxyAuthority(Arc::clone(&thread_live));
                 runtime.block_on(async move {
                     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, bind_port)).await {
                         Ok(listener) => listener,
@@ -580,7 +592,6 @@ impl RunningGateway {
         };
         Ok(Self {
             listener_live,
-            revoke_epoch,
             port,
             route: info,
             state_dir: config.state_dir,
@@ -720,23 +731,6 @@ impl RunningGateway {
     }
 
     pub fn revoke(&self) -> Result<(), GatewayError> {
-        // Odd epochs denote an owner revocation in progress. Retire all
-        // existing opaque proofs even if token state is later restored.
-        // A failed store mutation still requires a new explicit GUI grant.
-        let before = self.revoke_epoch.load(Ordering::Acquire);
-        if before & 1 != 0 || before >= u64::MAX - 1 {
-            return Err(GatewayError::Io);
-        }
-        self.revoke_epoch
-            .compare_exchange(before, before + 1, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| GatewayError::Io)?;
-        struct FinishEpoch<'a>(&'a AtomicU64, u64);
-        impl Drop for FinishEpoch<'_> {
-            fn drop(&mut self) {
-                self.0.store(self.1, Ordering::Release);
-            }
-        }
-        let _finish = FinishEpoch(&self.revoke_epoch, before + 2);
         self.store.revoke().map_err(GatewayError::State)
     }
 
@@ -1046,6 +1040,12 @@ async fn serve(
         if stop {
             break;
         }
+        if tasks.len() >= MAX_IN_FLIGHT_CONNECTIONS {
+            // Let the bounded socket backlog apply backpressure. Poll stop
+            // even when every accepted connection is waiting on local I/O.
+            let _ = tokio::time::timeout(ACCEPT_POLL, tasks.join_next()).await;
+            continue;
+        }
         match tokio::time::timeout(ACCEPT_POLL, listener.accept()).await {
             Ok(Ok((stream, peer))) => {
                 if !peer.ip().is_loopback() {
@@ -1132,7 +1132,7 @@ async fn handle_connection(mut stream: TcpStream, context: Arc<GatewayContext>) 
             return;
         }
     };
-    let response = handle_request(&context, &head, body).await;
+    let response = handle_request(context, head, body).await;
     let _ = http::write_response(&mut stream, &response).await;
 }
 
@@ -1198,7 +1198,43 @@ fn log_failure(context: &GatewayContext, phase: &str, failure: Failure) {
     );
 }
 
-async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<u8>) -> Response {
+// Local route validation, OAuth state reads/writes and proof predicates all
+// run off the async socket workers. Admission is awaited before forwarding;
+// the proxy still enforces live authorization at each dispatch/result boundary.
+async fn handle_request(
+    context: Arc<GatewayContext>,
+    head: RequestHead,
+    body: Vec<u8>,
+) -> Response {
+    let proxy = Arc::clone(&context.proxy);
+    // Bind pairing writes to the epoch at ingress, before blocking queue,
+    // hosted proof work or other transactions can delay this request.
+    let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
+    match tokio::task::spawn_blocking(move || {
+        prepare_request(&context, &head, body, admitted_epoch)
+    })
+    .await
+    {
+        Ok(Ok((request, authority))) => {
+            proxy_response(proxy.forward_authenticated(request, authority).await)
+        }
+        Ok(Err(response)) => response,
+        Err(_) => Response::json_error(500, "admission_failed"),
+    }
+}
+
+fn zrok_not_found() -> Response {
+    Response::empty(404)
+        .with_header("Cache-Control", "no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+fn prepare_request(
+    context: &GatewayContext,
+    head: &RequestHead,
+    body: Vec<u8>,
+    admitted_epoch: u64,
+) -> Result<(ProxyRequest, AuthenticatedProxyAuthority), Response> {
     let info = &context.info;
     if let Some(guarded) = info.guarded_host() {
         let hosts = head.headers.all("host");
@@ -1211,38 +1247,39 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
                     || (info.is_mounted() && value == local)
             });
         if !host_ok {
-            return Response::json_error(403, "invalid_host");
+            return Err(Response::json_error(403, "invalid_host"));
         }
         if head.headers.count("authorization") > 1 || head.headers.count("origin") > 1 {
-            return Response::json_error(403, "invalid_headers");
+            return Err(Response::json_error(403, "invalid_headers"));
         }
         let endpoint = head.target.split('?').next().unwrap_or("");
         if (endpoint == "/mcp" || endpoint == "/token") && head.headers.count("origin") > 0 {
-            return Response::json_error(403, "browser_origin");
+            return Err(Response::json_error(403, "browser_origin"));
         }
     }
     if !head.target.starts_with('/')
         || head.target.starts_with("//")
         || head.target.len() > MAX_TARGET_BYTES
     {
-        return not_found();
+        return Err(not_found());
     }
     let Ok(base) = Url::parse(info.issuer()) else {
-        return not_found();
+        return Err(not_found());
     };
     let Ok(url) = base.join(&head.target) else {
-        return not_found();
+        return Err(not_found());
     };
     let raw_path = head.target.split('?').next().unwrap_or("");
     if url.origin().ascii_serialization() != info.public_origin()
         || url.path() != raw_path
         || head.target.contains('#')
     {
-        return not_found();
+        return Err(not_found());
     }
     let path = url.path().to_owned();
     let query = url.query().map(str::to_owned);
     let mut route_authority = None;
+    let mut authentication = None;
     if let Some(zrok) = &context.zrok {
         let request = ZrokRequest {
             method: &head.method,
@@ -1253,43 +1290,72 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
             has_cookie: head.headers.count("cookie") > 0,
             has_origin: head.headers.count("origin") > 0,
         };
-        let decision = if context.store.grant_current() {
-            match zrok.lock() {
-                Ok(mut admission) => {
-                    let decision = admission.serve(&request);
-                    if matches!(decision, ZrokServeDecision::Forward) {
-                        route_authority = admission.forward_authority();
-                    }
-                    decision
-                }
-                Err(_) => ZrokServeDecision::NotFound,
-            }
-        } else {
-            ZrokServeDecision::NotFound
+        // Capture the exact request/generation without disk I/O under the
+        // admission mutex. A slow proof cannot serialize other requests or
+        // prevent the owner withdrawing the generation.
+        let prepared = zrok
+            .lock()
+            .ok()
+            .and_then(|gate| gate.prepare_serve(&request));
+        let Some(mut prepared) = prepared else {
+            return Err(zrok_not_found());
         };
+        // MCP bearer validation itself checks the current PairingGrant.
+        // Run it before evaluating the route proof, once both structural
+        // admission and its exact request are known. Withhold auth errors
+        // until the hosted route has independently passed its proof.
+        if path == "/mcp" {
+            authentication = Some(authenticate_mcp(context, head));
+        }
+        let grant_checked = authentication
+            .as_ref()
+            .is_some_and(|auth| auth.status == VerifyStatus::Valid);
+        if (!grant_checked && !context.store.grant_current()) || !prepared.is_current() {
+            return Err(zrok_not_found());
+        }
+        route_authority = prepared.forward_authority();
+        let challenge_authority = prepared.challenge_authority();
+        let decision = zrok.lock().map_or(ZrokServeDecision::NotFound, |mut gate| {
+            gate.commit_serve(prepared)
+        });
         match decision {
             ZrokServeDecision::ChallengeServed { response } => {
-                return Response::text(200, response)
-                    .with_header("Cache-Control", "no-store")
-                    .with_header("X-Content-Type-Options", "nosniff")
-                    .with_header("Referrer-Policy", "no-referrer");
-            }
-            ZrokServeDecision::NotFound => {
-                return Response::empty(404)
-                    .with_header("Cache-Control", "no-store")
-                    .with_header("X-Content-Type-Options", "nosniff");
-            }
-            ZrokServeDecision::Forward => {
-                if route_authority
+                // Rare one-time challenge: do not disclose the stored value
+                // if the owner withdrew proof while we committed its use.
+                if challenge_authority
                     .as_ref()
                     .is_none_or(|authority| !authority.is_current())
                 {
-                    return Response::empty(404)
-                        .with_header("Cache-Control", "no-store")
-                        .with_header("X-Content-Type-Options", "nosniff");
+                    return Err(zrok_not_found());
+                }
+                return Err(Response::text(200, response)
+                    .with_header("Cache-Control", "no-store")
+                    .with_header("X-Content-Type-Options", "nosniff")
+                    .with_header("Referrer-Policy", "no-referrer"));
+            }
+            ZrokServeDecision::NotFound => return Err(zrok_not_found()),
+            ZrokServeDecision::Forward => {
+                // Publication may be withdrawn before structural commit.
+                // This check only checks publication and generation, not a
+                // duplicate disk proof. The Core still checks full authority
+                // before any native command/HTTP write and result disclosure.
+                if route_authority
+                    .as_ref()
+                    .is_none_or(|authority| !authority.publication_is_current())
+                {
+                    return Err(zrok_not_found());
                 }
             }
         }
+    }
+    // Non-MCP OAuth and metadata do not enter the guarded Core proxy.
+    // Revalidate their proof after structural commit, outside the mutex.
+    if path != "/mcp"
+        && route_authority
+            .as_ref()
+            .is_some_and(|proof| !proof.is_current())
+    {
+        return Err(zrok_not_found());
     }
     let phase = match (head.method.as_str(), path.as_str()) {
         ("GET", "/authorize")
@@ -1301,7 +1367,7 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
         _ => "unknown".to_owned(),
     };
     if head.method == "GET" && query.is_none() && info.resource_paths().contains(&path.as_str()) {
-        return Response::json(
+        return Err(Response::json(
             200,
             &json!({
                 "resource": info.resource(),
@@ -1309,7 +1375,7 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
                 "scopes_supported": ["mcp"],
                 "bearer_methods_supported": ["header"],
             }),
-        );
+        ));
     }
     if head.method == "GET"
         && query.is_none()
@@ -1328,27 +1394,70 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
         if !info.confidential() {
             metadata["registration_endpoint"] = json!(format!("{}/register", info.issuer()));
         }
-        return Response::json(200, &metadata);
+        return Err(Response::json(200, &metadata));
     }
     if head.method == "POST" && path == "/register" && query.is_none() {
         if info.confidential() {
-            return not_found();
+            return Err(not_found());
         }
-        return handle_register(context, head, &body, &phase);
+        return Err(pairing_response(context, admitted_epoch, false, || {
+            handle_register(context, head, &body, &phase, admitted_epoch)
+        }));
     }
     if head.method == "GET" && path == "/authorize" {
-        return handle_authorize_get(context, query.as_deref(), &phase);
+        return Err(pairing_response(context, admitted_epoch, false, || {
+            handle_authorize_get(context, query.as_deref(), &phase)
+        }));
     }
     if head.method == "POST" && path == "/authorize" && query.is_none() {
-        return handle_authorize_post(context, head, &body, &phase);
+        return Err(pairing_response(context, admitted_epoch, false, || {
+            handle_authorize_post(context, head, &body, &phase, admitted_epoch)
+        }));
     }
     if head.method == "POST" && path == "/token" && query.is_none() {
-        return handle_token(context, head, &body, &phase);
+        return Err(pairing_response(context, admitted_epoch, true, || {
+            handle_token(context, head, &body, &phase, admitted_epoch)
+        }));
     }
     if path == "/mcp" {
-        return handle_mcp(context, head, body, route_authority).await;
+        return prepare_mcp(
+            context,
+            head,
+            body,
+            route_authority,
+            authentication.unwrap_or_else(|| authenticate_mcp(context, head)),
+        );
     }
-    not_found()
+    Err(not_found())
+}
+
+// The store performs the actual serialized transaction. If revocation is
+// announced while a response is being prepared, withhold credentials, codes
+// and consent content rather than return success from a retired pairing.
+fn pairing_response(
+    context: &GatewayContext,
+    epoch: u64,
+    token: bool,
+    response: impl FnOnce() -> Response,
+) -> Response {
+    let rejected = || {
+        Response::json_error(
+            400,
+            if token {
+                "invalid_grant"
+            } else {
+                "invalid_request"
+            },
+        )
+    };
+    if !context.store.epoch_current(epoch) {
+        return rejected();
+    }
+    let response = response();
+    if !context.store.epoch_current(epoch) {
+        return rejected();
+    }
+    response
 }
 
 fn handle_register(
@@ -1356,6 +1465,7 @@ fn handle_register(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
+    admitted_epoch: u64,
 ) -> Response {
     let content_type = head.headers.get("content-type").unwrap_or("");
     if !media_type(content_type).eq_ignore_ascii_case("application/json") {
@@ -1416,7 +1526,10 @@ fn handle_register(
         log_reject(context, phase, Rejection::MetadataInvalid);
         return Response::json_error(400, "invalid_request");
     }
-    match context.store.register(&redirects, auth_method) {
+    match context
+        .store
+        .register_at_epoch(&redirects, auth_method, admitted_epoch)
+    {
         Ok(client) => {
             context.log.record(phase, &[("accepted", json!(true))]);
             let mut response = json!({
@@ -1521,6 +1634,7 @@ fn handle_authorize_post(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
+    admitted_epoch: u64,
 ) -> Response {
     let origins = head.headers.all("origin");
     let origin_mode = match origins.first() {
@@ -1612,7 +1726,10 @@ fn handle_authorize_post(
         return Response::json_error(400, "invalid_request");
     }
     let pin = param(&params, "pin").unwrap_or("");
-    match context.store.authorize(&request, pin) {
+    match context
+        .store
+        .authorize_at_epoch(&request, pin, admitted_epoch)
+    {
         Ok(code) => {
             context.log.record(phase, &[("accepted", json!(true))]);
             let Ok(mut next) = Url::parse(&request.redirect_uri) else {
@@ -1710,6 +1827,7 @@ fn handle_token(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
+    admitted_epoch: u64,
 ) -> Response {
     let Ok(body_text) = std::str::from_utf8(body) else {
         log_reject(context, phase, Rejection::InvalidRequest);
@@ -1831,7 +1949,7 @@ fn handle_token(
             redirect_uri: param(&params, "redirect_uri").unwrap_or("").to_owned(),
             resource: param(&params, "resource").map(str::to_owned),
         };
-        return match context.store.exchange(&request) {
+        return match context.store.exchange_at_epoch(&request, admitted_epoch) {
             Ok(tokens) => {
                 token_log(context, phase, &fields, true, None);
                 Response::json(200, &serde_json::to_value(&tokens).unwrap_or(Value::Null))
@@ -1847,7 +1965,7 @@ fn handle_token(
             token: param(&params, "refresh_token").unwrap_or("").to_owned(),
             resource: param(&params, "resource").map(str::to_owned),
         };
-        return match context.store.refresh(&request) {
+        return match context.store.refresh_at_epoch(&request, admitted_epoch) {
             Ok(tokens) => {
                 token_log(context, phase, &fields, true, None);
                 Response::json(200, &serde_json::to_value(&tokens).unwrap_or(Value::Null))
@@ -1882,23 +2000,54 @@ fn parse_bearer(value: &str) -> Option<&str> {
     }
 }
 
-async fn handle_mcp(
+struct McpAuthentication {
+    admitted_epoch: u64,
+    status: VerifyStatus,
+    principal: Option<String>,
+    access_digest: Option<String>,
+}
+
+fn authenticate_mcp(context: &GatewayContext, head: &RequestHead) -> McpAuthentication {
+    let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
+    let digest = head
+        .headers
+        .get("authorization")
+        .and_then(parse_bearer)
+        .map(|token| digest_b64(token.as_bytes()));
+    let (status, principal) = match digest.as_deref() {
+        Some(digest) => context
+            .store
+            .authenticate_digest(Some(digest))
+            .unwrap_or((VerifyStatus::Invalid, None)),
+        None => (VerifyStatus::Invalid, None),
+    };
+    McpAuthentication {
+        admitted_epoch,
+        status,
+        principal,
+        access_digest: digest,
+    }
+}
+
+fn prepare_mcp(
     context: &GatewayContext,
     head: &RequestHead,
     body: Vec<u8>,
     route_authority: Option<ZrokForwardAuthority>,
-) -> Response {
-    let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
+    authentication: McpAuthentication,
+) -> Result<(ProxyRequest, AuthenticatedProxyAuthority), Response> {
+    let McpAuthentication {
+        admitted_epoch,
+        status,
+        principal,
+        access_digest,
+    } = authentication;
     let authorization = head.headers.get("authorization");
-    let token = authorization.and_then(parse_bearer);
-    let (status, principal) = match token {
-        Some(token) => match context.store.authenticate(token) {
-            Ok((status, principal)) => (status, principal),
-            Err(_) => (VerifyStatus::Invalid, None),
-        },
-        None => (VerifyStatus::Invalid, None),
-    };
-    if status != VerifyStatus::Valid {
+    if status != VerifyStatus::Valid
+        || admitted_epoch & 1 != 0
+        || context.revoke_epoch.load(Ordering::Acquire) != admitted_epoch
+        || !context.listener_live.load(Ordering::Acquire)
+    {
         if authorization.is_some() {
             let reason = match status {
                 VerifyStatus::AccessExpired => "accessExpired",
@@ -1914,21 +2063,22 @@ async fn handle_mcp(
             "Bearer resource_metadata=\"{}\", error=\"invalid_token\"",
             context.info.resource_metadata_url()
         );
-        return Response::json_error(401, "invalid_token")
-            .with_header("WWW-Authenticate", challenge);
+        return Err(
+            Response::json_error(401, "invalid_token").with_header("WWW-Authenticate", challenge)
+        );
     }
-    let (Some(principal), Some(token)) = (principal, token) else {
-        return Response::json_error(401, "invalid_token");
+    let (Some(principal), Some(access_digest)) = (principal, access_digest) else {
+        return Err(Response::json_error(401, "invalid_token"));
     };
     if head.method != "POST" {
-        return Response::empty(405).with_header("Allow", "POST");
+        return Err(Response::empty(405).with_header("Allow", "POST"));
     }
     let content_type = head.headers.get("content-type").unwrap_or("");
     if !media_type(content_type).eq_ignore_ascii_case("application/json") {
-        return Response::json_error(415, "unsupported_media_type");
+        return Err(Response::json_error(415, "unsupported_media_type"));
     }
     if serde_json::from_slice::<Value>(&body).is_err() {
-        return Response::json_error(400, "invalid_body");
+        return Err(Response::json_error(400, "invalid_body"));
     }
     let headers: Vec<(String, String)> = head
         .headers
@@ -1937,16 +2087,14 @@ async fn handle_mcp(
         .filter(|(name, _)| name != "authorization" && name != "cookie")
         .cloned()
         .collect();
-    if context.zrok.is_some()
-        && route_authority
-            .as_ref()
-            .is_none_or(|authority| !authority.is_current())
-    {
-        return Response::json_error(401, "invalid_token");
+    // The hosted proof was checked after token validation in prepare_request.
+    // Its receipt remains attached to every later live dispatch/result check.
+    if context.zrok.is_some() && route_authority.is_none() {
+        return Err(Response::json_error(401, "invalid_token"));
     }
     let authority = AuthenticatedProxyAuthority {
         principal: principal.clone(),
-        access_digest: digest_b64(token.as_bytes()),
+        access_digest,
         store: Arc::clone(&context.store),
         listener_live: Arc::clone(&context.listener_live),
         revoke_epoch: Arc::clone(&context.revoke_epoch),
@@ -1961,10 +2109,10 @@ async fn handle_mcp(
         body,
         principal,
     };
-    let response = context
-        .proxy
-        .forward_authenticated(request, authority)
-        .await;
+    Ok((request, authority))
+}
+
+fn proxy_response(response: ProxyResponse) -> Response {
     let mut out = Response {
         status: response.status,
         headers: Vec::new(),
@@ -2176,6 +2324,353 @@ mod tests {
         assert!(new.is_current() && !new.same_session(&admitted));
         gateway.stop();
         assert!(!new.is_current());
+    }
+
+    #[test]
+    fn owner_revoke_cannot_be_overwritten_by_admitted_exchange_or_refresh() {
+        use super::authority_fixture as fixture;
+        use std::sync::{Condvar, mpsc};
+        use std::time::Instant;
+
+        struct PausedGrantProxy {
+            grant: PairingGrant,
+            proxy: fixture::StubProxy,
+        }
+        impl McpProxy for PausedGrantProxy {
+            fn pairing_grant(&self) -> PairingGrant {
+                self.grant.clone()
+            }
+            fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
+                self.proxy.forward(request)
+            }
+        }
+
+        for refresh in [false, true] {
+            let dir = fixture::TempDir::new("revoke-token-transaction");
+            let clock = fixture::TestClock::new(1_700_000_000_000);
+            let pause = Arc::new(AtomicBool::new(false));
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (callback_pause, callback_release) = (pause.clone(), release.clone());
+            let grant = PairingGrant::new([9; 32], move || {
+                if callback_pause.load(Ordering::Acquire) {
+                    let _ = entered_tx.send(());
+                    let (lock, ready) = &*callback_release;
+                    let guard = lock.lock().unwrap();
+                    let _ = ready
+                        .wait_timeout_while(guard, Duration::from_secs(8), |done| !*done)
+                        .unwrap();
+                }
+                true
+            });
+            let gateway = RunningGateway::start(
+                GatewayConfig::new(
+                    RouteSpec::Manual {
+                        issuer: fixture::MANUAL_ISSUER.into(),
+                    },
+                    0,
+                    dir.path(),
+                )
+                .with_clock(clock.clock()),
+                Arc::new(PausedGrantProxy {
+                    grant,
+                    proxy: fixture::StubProxy::new(),
+                }),
+            )
+            .unwrap();
+            let port = gateway.port();
+            let client = fixture::TestClient::new(port);
+            let armed = gateway.arm_manual().unwrap();
+            let credentials = armed.client.unwrap();
+            let (verifier, challenge) = fixture::pkce();
+            let code = gateway
+                .store()
+                .authorize(
+                    &AuthRequest {
+                        response_type: "code".into(),
+                        client_id: credentials.client_id.clone(),
+                        redirect_uri: fixture::REDIRECT.into(),
+                        code_challenge: challenge,
+                        code_challenge_method: "S256".into(),
+                        state: "state-fixture-1234567890".into(),
+                        resource: None,
+                    },
+                    &armed.pin,
+                )
+                .unwrap();
+            let old_tokens = refresh.then(|| {
+                gateway
+                    .store()
+                    .exchange(&ExchangeRequest {
+                        client_id: credentials.client_id.clone(),
+                        client_secret: credentials.client_secret.clone(),
+                        auth_method: "client_secret_basic".into(),
+                        code: code.clone(),
+                        verifier: verifier.clone(),
+                        redirect_uri: fixture::REDIRECT.into(),
+                        resource: None,
+                    })
+                    .unwrap()
+            });
+            let refresh_token = old_tokens
+                .as_ref()
+                .map(|tokens| tokens.refresh_token.clone());
+            let token_request = || {
+                let basic = format!(
+                    "Basic {}",
+                    crate::crypto::base64_standard_encode(
+                        format!("{}:{}", credentials.client_id, credentials.client_secret)
+                            .as_bytes()
+                    )
+                );
+                let headers = [("Authorization", basic.as_str())];
+                if let Some(token) = refresh_token.as_deref() {
+                    client.post_form(
+                        "/token",
+                        &[("grant_type", "refresh_token"), ("refresh_token", token)],
+                        &headers,
+                    )
+                } else {
+                    client.post_form(
+                        "/token",
+                        &[
+                            ("grant_type", "authorization_code"),
+                            ("code", code.as_str()),
+                            ("redirect_uri", fixture::REDIRECT),
+                            ("code_verifier", verifier.as_str()),
+                        ],
+                        &headers,
+                    )
+                }
+            };
+
+            // The mutation's live grant callback runs after old code/token
+            // state has been loaded and validated, immediately before save.
+            // Announce owner revoke while that callback is paused.
+            pause.store(true, Ordering::Release);
+            let epoch = gateway.store().revocation_epoch();
+            let (revoked_tx, revoked_rx) = mpsc::channel();
+            let (entered, odd, premature, response) = std::thread::scope(|scope| {
+                let worker = scope.spawn(token_request);
+                let entered = entered_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+                let owner = &gateway;
+                let revoke = scope.spawn(move || {
+                    // Exercise both the actual RunningGateway owner seam
+                    // and its public PairingStore mutation entry point.
+                    let result = if refresh {
+                        owner.revoke()
+                    } else {
+                        owner.store().revoke().map_err(GatewayError::State)
+                    };
+                    let _ = revoked_tx.send(result);
+                });
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while epoch.load(Ordering::Acquire) & 1 == 0 && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                let odd = epoch.load(Ordering::Acquire) & 1 == 1;
+                let premature = revoked_rx.try_recv().ok();
+                pause.store(false, Ordering::Release);
+                *release.0.lock().unwrap() = true;
+                release.1.notify_all();
+                let response = worker.join().unwrap();
+                revoke.join().unwrap();
+                if premature.is_none() {
+                    revoked_rx
+                        .recv_timeout(Duration::from_secs(2))
+                        .unwrap()
+                        .unwrap();
+                }
+                (entered, odd, premature.is_some(), response)
+            });
+            assert!(
+                entered,
+                "token transaction reached its pre-save grant check"
+            );
+            assert!(
+                odd,
+                "owner revoke must announce while the old transaction waits"
+            );
+            assert!(
+                !premature,
+                "revoke cannot finish before the old writer has retired"
+            );
+            assert_eq!(response.status, 400, "{}", response.text());
+            assert_eq!(response.json()["error"], "invalid_grant");
+            assert!(response.json().get("access_token").is_none());
+            assert!(response.json().get("refresh_token").is_none());
+            assert!(!gateway.status().unwrap().paired);
+            assert!(!gateway.status().unwrap().has_tokens);
+            assert_eq!(token_request().status, 400);
+            if let Some(tokens) = old_tokens {
+                assert_eq!(
+                    client
+                        .mcp(
+                            Some(&tokens.access_token),
+                            &fixture::mcp_rpc(1, "tools/list"),
+                            &[]
+                        )
+                        .status,
+                    401
+                );
+            }
+
+            // New intentional owner approval still works. A delayed old
+            // request must never resurrect its authorization code or token.
+            let fresh = gateway.arm_manual().unwrap();
+            let fresh_client = fresh.client.unwrap();
+            let new_tokens = fixture::authorize_and_exchange(
+                &client,
+                fixture::MANUAL_ISSUER,
+                &fresh_client.client_id,
+                &fresh_client.client_secret,
+                &fresh.pin,
+                "client_secret_basic",
+                &[],
+                &[],
+            );
+            assert_eq!(
+                client
+                    .mcp(
+                        Some(&new_tokens.access),
+                        &fixture::mcp_rpc(2, "tools/list"),
+                        &[]
+                    )
+                    .status,
+                200
+            );
+            assert_eq!(token_request().status, 400);
+        }
+    }
+
+    #[test]
+    fn slow_hosted_ingress_proof_does_not_occupy_socket_workers_or_hold_admission() {
+        use super::authority_fixture as fixture;
+        use std::sync::{Condvar, mpsc};
+
+        let dir = fixture::TempDir::new("zrok-slow-ingress");
+        let clock = fixture::TestClock::new(1_700_000_000_000);
+        let proxy = fixture::StubProxy::new();
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: fixture::ZROK_ISSUER.into(),
+                },
+                0,
+                dir.path(),
+            )
+            .with_clock(clock.clock()),
+            proxy.clone().into_proxy(),
+        )
+        .unwrap();
+        let port = gateway.port();
+        let client = fixture::TestClient::new(port);
+        let pause = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (callback_pause, callback_release) = (pause.clone(), release.clone());
+        gateway
+            .verify_zrok_attempt(
+                move || {
+                    if callback_pause.load(Ordering::Acquire) {
+                        let _ = entered_tx.send(());
+                        let (lock, ready) = &*callback_release;
+                        let guard = lock.lock().unwrap();
+                        let _ = ready
+                            .wait_timeout_while(guard, Duration::from_secs(8), |done| !*done)
+                            .unwrap();
+                    }
+                    true
+                },
+                |proof, _| {
+                    let response = client.get_with(proof.path(), fixture::ZROK_HEADERS);
+                    assert_eq!(response.status, 200);
+                    assert_eq!(response.text(), proof.response());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let armed = gateway.arm_manual().unwrap();
+        let credentials = armed.client.unwrap();
+        let tokens = fixture::authorize_and_exchange(
+            &client,
+            fixture::ZROK_ISSUER,
+            &credentials.client_id,
+            &credentials.client_secret,
+            &armed.pin,
+            "client_secret_basic",
+            fixture::ZROK_HEADERS,
+            fixture::ZROK_ORIGIN,
+        );
+        pause.store(true, Ordering::Release);
+        let workers: Vec<_> = (1..=2)
+            .map(|id| {
+                let access = tokens.access.clone();
+                std::thread::spawn(move || {
+                    fixture::TestClient::new(port).mcp(
+                        Some(&access),
+                        &fixture::mcp_rpc(id, "tools/list"),
+                        fixture::ZROK_HEADERS,
+                    )
+                })
+            })
+            .collect();
+        // Both requests deliberately pause inside the real retained owner
+        // proof. The old ingress mutex permits only one callback to enter;
+        // two blocking callbacks on Tokio's two socket workers also prevent
+        // an unrelated invalid Host request from receiving its refusal.
+        let both_paused = (0..2).all(|_| entered_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        let (fast_tx, fast_rx) = mpsc::channel();
+        let fast = std::thread::spawn(move || {
+            let response =
+                fixture::TestClient::new(port).get("/.well-known/oauth-authorization-server");
+            let _ = fast_tx.send(response.status);
+        });
+        let invalid_host = fast_rx.recv_timeout(Duration::from_secs(2)).ok();
+        let withdrawn = gateway
+            .zrok
+            .as_ref()
+            .unwrap()
+            .try_lock()
+            .is_ok_and(|mut gate| {
+                gate.set_live(false);
+                gate.set_live(true);
+                true
+            });
+        pause.store(false, Ordering::Release);
+        // Release on all test outcomes before joining/asserting.
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        let statuses: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().status)
+            .collect();
+        fast.join().unwrap();
+        assert!(both_paused, "proof callbacks must execute independently");
+        assert_eq!(
+            invalid_host,
+            Some(403),
+            "socket workers must stay responsive"
+        );
+        assert!(withdrawn, "owner must acquire gate while proofs are paused");
+        assert_eq!(statuses, vec![404, 404]);
+        assert!(
+            proxy.requests().is_empty(),
+            "retired generation never forwarded"
+        );
+        // Any new request must get a fresh generation; valid scope can
+        // operate normally and an old paused request never resurrects.
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(3, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        assert_eq!(proxy.requests().len(), 1);
     }
 
     #[test]

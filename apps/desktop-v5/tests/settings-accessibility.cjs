@@ -828,3 +828,153 @@ test('invalid optional OpenAI Desktop ID shows repair hint and offers only Core 
   assert.doesNotMatch(message,/both Core and Desktop|both tunnel/i);
   assert.ok(!calls.some(c=>c.command==='set_provider_enabled'));
 });
+
+
+function readOnlyDesktopOptions() {
+  const caps = {screen:true, clipboard_read:true, control:false, clipboard_write:false,
+    browse:false, search:false, read:false, metadata:false, command:false, edit:false};
+  return {readOnly:true, responses:{
+    tools_state:()=>({surfaces:['core','desktop','gemini'].map(surface=>({surface,capabilities:{...caps},tools:[]}))}),
+    set_permission:({name,enabled})=>{
+      assert.equal(enabled,false,'read-only must not enable grants');
+      if (name==='desktop') for(const grant of ['screen','clipboard_read','control','clipboard_write']) caps[grant]=false;
+      else caps[name]=false;
+    },
+  }};
+}
+
+test('read-only Home revokes an active mixed Desktop group and never enables a disabled group', async t => {
+  const {d,w,calls,poll,revoke}=await setup(t,false,false,readOnlyDesktopOptions());
+  const control=id=>d.querySelector('[data-focus='+id+']');
+  const dispatched=button=>button.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  const desktop=control('desktop');
+  assert.equal(desktop.disabled,false);
+  assert.equal(desktop.getAttribute('aria-checked'),'true');
+  const desc=desktop.getAttribute('aria-describedby').split(' ').map(id=>d.getElementById(id).textContent).join(' ');
+  assert.match(desc,/2 of 4 permissions active under Read only/);
+  assert.match(desc,/Turn off all 4 permissions.*including any currently masked by Read only/);
+  for (const key of ['look','change','programs']) {
+    assert.equal(control(key).disabled,true);
+    control(key).click();dispatched(control(key)); // even a synthetic event is guarded
+  }
+  assert.equal(calls.filter(c=>c.command==='set_permission').length,0);
+  const locale=d.querySelector('#locale-select');
+  locale.value='th';locale.dispatchEvent(new w.Event('change'));
+  assert.match(control('desktop').title,/ปิดสิทธิ์ทั้งหมด 4 รายการ.*โหมดอ่านอย่างเดียว/);
+  control('desktop').click();await settle();
+  assert.equal(control('desktop').getAttribute('aria-checked'),'false');
+  assert.equal(control('desktop').disabled,true);
+  control('desktop').click();dispatched(control('desktop'));await settle();
+  assert.deepEqual(calls.filter(c=>c.command==='set_permission').map(c=>JSON.parse(JSON.stringify(c.args))),[{name:'desktop',enabled:false}]);
+  revoke();await poll();
+  assert.equal(control('desktop').disabled,true);
+  dispatched(desktop); // detached prior owner action cannot mutate after ownership loss
+  assert.equal(calls.filter(c=>c.command==='set_permission').length,1);
+});
+
+test('read-only Tools permit screen and clipboard-read revocation only under actual non-Gemini owner authority', async t => {
+  const {d,w,calls,poll,revoke}=await setup(t,false,false,readOnlyDesktopOptions());
+  d.querySelector('.nav-btn[data-page=tools]').click();await settle();
+  const surface=id=>d.querySelector('[data-surface='+id+']');
+  const chip=id=>d.querySelector('[data-focus=tool-'+id+']');
+  const dispatched=button=>button.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  surface('desktop').click();
+  assert.equal(chip('screen').disabled,false);
+  assert.equal(chip('clipboard_read').disabled,false);
+  assert.equal(chip('screen').getAttribute('aria-pressed'),'true');
+  assert.match(chip('screen').title,/revoke this permission/);
+  for (const key of ['control','clipboard_write','command','browse']) {
+    assert.equal(chip(key).disabled,true);
+    chip(key).click();dispatched(chip(key));
+  }
+  assert.equal(calls.filter(c=>c.command==='set_permission').length,0);
+  chip('screen').click();await settle();
+  assert.equal(chip('screen').disabled,true);
+  dispatched(chip('screen')); // cannot reenable an inactive read grant either
+  assert.equal(chip('clipboard_read').disabled,false);
+  const prior=chip('clipboard_read');
+  surface('gemini').click();
+  assert.ok([...d.querySelectorAll('#caps-list button')].every(button=>button.disabled));
+  dispatched(prior); // detached Desktop chip cannot act on Gemini page
+  assert.equal(calls.filter(c=>c.command==='set_permission').length,1);
+  surface('desktop').click();
+  chip('clipboard_read').click();await settle();
+  assert.equal(chip('clipboard_read').disabled,true);
+  revoke();await poll();
+  dispatched(prior);
+  assert.deepEqual(calls.filter(c=>c.command==='set_permission').map(c=>JSON.parse(JSON.stringify(c.args))),[
+    {name:'screen',enabled:false},{name:'clipboard_read',enabled:false}]);
+});
+
+test('Stop power remains disabled through a delayed fresh status and does not repeat the command', async t => {
+  let running=true,delay=false,resolveStatus;
+  const report=()=>({owned:running,owner_busy:false,can_start:!running,core:running?'running':'not_connected',admitted:true,profile:'fixture'});
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    core_status:()=>delay?new Promise(resolve=>{resolveStatus=resolve;}):report(),
+    core_stop:()=>{running=false;delay=true;},
+  }});
+  const power=d.querySelector('#power');
+  assert.equal(power.disabled,false);
+  power.click();await settle();
+  assert.ok(resolveStatus);
+  assert.equal(power.disabled,true);
+  assert.match(d.querySelector('#power-label').textContent,/Working|Please wait|Busy/i);
+  power.click();power.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  const wizardPower=d.querySelector('#setup-body .step-actions button');
+  assert.ok(wizardPower && wizardPower.disabled);
+  wizardPower.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  await poll();
+  assert.equal(calls.filter(c=>c.command==='core_stop').length,1);
+  assert.equal(calls.filter(c=>c.command==='core_start').length,0);
+  assert.equal(power.disabled,true);
+  delay=false;resolveStatus(report());await settle();
+  assert.equal(power.disabled,false);
+  assert.match(d.querySelector('#power-label').textContent,/Start Core/);
+});
+
+test('Start error retains power lock across a pre-command status reply and fresh read failure', async t => {
+  let statusMode='ready', pendingOld, rejectFresh;
+  const stopped={owned:false,owner_busy:false,can_start:true,core:'not_connected',admitted:true,profile:'fixture'};
+  const {d,w,calls,poll}=await setup(t,false,true,{responses:{
+    core_status:()=>statusMode==='old'?new Promise(resolve=>{pendingOld=resolve;}):statusMode==='fresh'?new Promise((_,reject)=>{rejectFresh=reject;}):stopped,
+    core_start:()=>{statusMode='fresh';throw 'Core startup could not be confirmed. Check Status.';},
+  }});
+  const power=d.querySelector('#power');
+  assert.equal(power.disabled,false);
+  statusMode='old';await poll();assert.ok(pendingOld);
+  power.click();await settle();
+  assert.equal(power.disabled,true);
+  assert.equal(calls.filter(c=>c.command==='core_start').length,1);
+  pendingOld(stopped);await settle();
+  assert.ok(rejectFresh);
+  assert.equal(power.disabled,true); // old epoch must not restore Start
+  power.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  assert.equal(calls.filter(c=>c.command==='core_start').length,1);
+  statusMode='ready';rejectFresh('Core status request failed.');await settle();
+  assert.equal(power.disabled,true); // no current status, no owner action
+  power.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  assert.equal(calls.filter(c=>c.command==='core_start').length,1);
+  await poll();
+  assert.equal(power.disabled,false); // next successful exact status enables a deliberate retry
+  assert.match(d.querySelector('#power-label').textContent,/Start Core/);
+});
+
+
+test('normal read-write owner can still enable and revoke a permission group', async t => {
+  let enabled=false;
+  const {d,calls}=await setup(t,false,false,{responses:{
+    tools_state:()=>({surfaces:[{surface:'core',capabilities:{create:enabled,edit:enabled,move_file:enabled,delete_file:enabled}}]}),
+    set_permission:args=>{assert.equal(args.name,'change');enabled=args.enabled;},
+  }});
+  const button=()=>d.querySelector('[data-focus=change]');
+  assert.equal(button().disabled,false);
+  assert.equal(button().getAttribute('aria-checked'),'false');
+  button().click();await settle();
+  assert.equal(button().disabled,false);
+  assert.equal(button().getAttribute('aria-checked'),'true');
+  button().click();await settle();
+  assert.equal(button().getAttribute('aria-checked'),'false');
+  assert.deepEqual(calls.filter(c=>c.command==='set_permission').map(c=>JSON.parse(JSON.stringify(c.args))),[
+    {name:'change',enabled:true},{name:'change',enabled:false}]);
+});

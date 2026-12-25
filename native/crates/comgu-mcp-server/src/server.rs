@@ -21,7 +21,7 @@ use crate::tools::{
     CoreBackend, CoreTool, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall,
     LiveContext, SurfaceStateProjection, SurfaceToolState, ToolCall, ToolContent, ToolOutcome,
     UnavailableDesktopBackend, assess_desktop_live, assess_live, desktop_disabled_message,
-    disabled_message,
+    disabled_message, withheld_core_outcome,
 };
 use comgu_core_mcp_admission::{InvalidCredentialSet, Purpose, RouteCredentials, Surface};
 use comgu_core_mcp_envelope::{
@@ -130,6 +130,7 @@ pub struct RunningServer {
     listener_live: Arc<AtomicBool>,
     authenticated_gemini_desktop: Option<AuthenticatedGeminiDesktopHandle>,
     desktop_live: Option<Arc<dyn Fn() -> LiveContext + Send + Sync>>,
+    core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
     gemini_edit_catalog: bool,
@@ -144,6 +145,7 @@ pub struct RunningServer {
 /// Projecting never widens exposure; it only reads the current snapshots.
 #[derive(Clone)]
 pub struct SurfaceProjectionHandle {
+    core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     gemini_desktop: Option<GeminiDesktopProjection>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
@@ -178,6 +180,7 @@ impl SurfaceProjectionHandle {
     /// supplied capabilities.
     #[must_use]
     pub fn project(&self, capabilities: EffectiveCapabilities) -> Vec<SurfaceStateProjection> {
+        let core_current = self.core_guard.as_ref().is_none_or(|guard| guard());
         PROFILES
             .iter()
             .map(|profile| {
@@ -185,7 +188,9 @@ impl SurfaceProjectionHandle {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .snapshot(profile.cache_surface());
-                let effective = if profile.cache_surface() == Surface::Gemini {
+                let effective = if profile.cache_surface() == Surface::Core && !core_current {
+                    EffectiveCapabilities::default()
+                } else if profile.cache_surface() == Surface::Gemini {
                     self.gemini_caps
                         .map_or(capabilities, |caps| capabilities.intersection(caps))
                 } else {
@@ -416,6 +421,7 @@ impl RunningServer {
     #[must_use]
     pub fn projection_handle(&self) -> SurfaceProjectionHandle {
         SurfaceProjectionHandle {
+            core_guard: self.core_guard.clone(),
             gemini_desktop: self.authenticated_gemini_desktop.as_ref().map(|handle| {
                 GeminiDesktopProjection {
                     ceiling: handle.ceiling,
@@ -457,6 +463,7 @@ pub struct McpServer {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Option<Arc<dyn DesktopBackend>>,
@@ -473,11 +480,20 @@ impl McpServer {
             config,
             live: Arc::new(live),
             backend: Arc::new(backend),
+            core_guard: None,
             gemini: None,
             gemini_guard: None,
             desktop_backend: None,
             gemini_desktop: None,
         }
+    }
+
+    /// Current trusted owner grant for the independent ChatGPT Core surface.
+    /// Host-only; metadata and other credential surfaces are unaffected.
+    #[must_use]
+    pub fn with_core_guard(mut self, guard: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.core_guard = Some(guard);
+        self
     }
 
     /// Give the combined route its own approved roots and capability ceiling.
@@ -524,6 +540,7 @@ impl McpServer {
     /// current-thread Tokio runtime.
     pub fn start(self) -> Result<RunningServer, ServerError> {
         let routes = self.config.routes.clone();
+        let core_guard = self.core_guard.clone();
         let desktop_live = self
             .desktop_backend
             .is_some()
@@ -602,6 +619,7 @@ impl McpServer {
                         config: self.config,
                         live: self.live,
                         backend: self.backend,
+                        core_guard: self.core_guard,
                         gemini: self.gemini,
                         gemini_guard: self.gemini_guard,
                         desktop_backend: self
@@ -645,6 +663,7 @@ impl McpServer {
             listener_live,
             authenticated_gemini_desktop,
             desktop_live,
+            core_guard,
             gemini_caps,
             gemini_file_catalog,
             gemini_edit_catalog,
@@ -681,6 +700,7 @@ struct ConnectionContext {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Arc<dyn DesktopBackend>,
@@ -1029,6 +1049,20 @@ async fn write_and_close(stream: &mut TcpStream, response: &Response) -> std::io
         let _ = tokio::time::timeout(DRAIN_TIMEOUT, http::drain(stream, DRAIN_LIMIT)).await;
     }
     Ok(())
+}
+
+async fn core_grant_current(context: &ConnectionContext, surface: Surface) -> bool {
+    if surface != Surface::Core {
+        return true;
+    }
+    let Some(guard) = context.core_guard.as_ref().map(Arc::clone) else {
+        return true;
+    };
+    // Settings and native identity checks may block; don't do them on the
+    // MCP event loop. Old Core requests cannot race a new owner epoch.
+    tokio::task::spawn_blocking(move || guard())
+        .await
+        .unwrap_or(false)
 }
 
 async fn gemini_grant_current(context: &ConnectionContext, surface: Surface) -> bool {
@@ -1598,7 +1632,10 @@ async fn handle_mcp(
     });
     match decision {
         Decision::Reply { id, reply } => {
-            let (live, _) = context.for_surface(surface);
+            let (mut live, _) = context.for_surface(surface);
+            if !core_grant_current(context, surface).await {
+                live.capabilities = EffectiveCapabilities::default();
+            }
             let snapshot = context.snapshot(surface, live);
             match reply {
                 Reply::Initialized { version } => {
@@ -1996,6 +2033,16 @@ async fn handle_tools_call(
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
+                if !core_grant_current(context, surface).await {
+                    return rpc_success_outcome(
+                        id,
+                        &ToolOutcome::error(
+                            "TOOL_DISABLED: Core owner authorization revoked before dispatch.",
+                        ),
+                        modern,
+                        server_info,
+                    );
+                }
                 let request_id = request_id_header(headers);
                 let outcome = backend
                     .call(ToolCall {
@@ -2005,7 +2052,9 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
-                let outcome = if surface == Surface::Gemini
+                let outcome = if !core_grant_current(context, surface).await {
+                    withheld_core_outcome(tool, &outcome)
+                } else if surface == Surface::Gemini
                     && matches!(tool, CoreTool::Read | CoreTool::Find)
                     && !gemini_grant_current(context, surface).await
                 {

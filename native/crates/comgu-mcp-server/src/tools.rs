@@ -195,6 +195,33 @@ pub fn assess_desktop_live(
     snapshot.assess_live(tool.capability(), live.capabilities)
 }
 
+/// No data from an obsolete owner grant may be delivered after a known
+/// revocation. Earlier admitted side effects may already have committed, so
+/// preserve confirmed success or uncertainty without returning private paths,
+/// output or terminal continuation handles, or telling the model to replay.
+#[must_use]
+pub fn withheld_core_outcome(tool: CoreTool, outcome: &ToolOutcome) -> ToolOutcome {
+    if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
+        return ToolOutcome::error(
+            "TOOL_DISABLED: Core owner authorization revoked before result delivery.",
+        );
+    }
+    if outcome.is_error
+        && matches!(outcome.content.as_slice(), [ToolContent::Text(message)] if message == "TOOL_DISABLED: Core owner authorization revoked before dispatch.")
+    {
+        return outcome.clone();
+    }
+    if outcome.is_error {
+        ToolOutcome::error(
+            "OWNER_REVOKED: an admitted operation did not confirm success. Effects may already have occurred; inspect local Activity before repeating. Details withheld.",
+        )
+    } else {
+        ToolOutcome::text(
+            "OWNER_REVOKED: the operation was admitted under the prior owner grant and returned a result. Details withheld; do not replay automatically.",
+        )
+    }
+}
+
 /// Refusal text for a Core tool whose live permission was switched off after
 /// it was exposed. Matches the v4.1.7 handler messages.
 #[must_use]

@@ -1,5 +1,52 @@
 # Rewrite task state
 
+## PR #31 round-two review checkpoint (2026-12-25)
+
+**IN_PROGRESS — eight new review findings.** Owner authorized all three
+should-fix items and five nits on the exact previously green development head
+`daee52a6cef09fb55661a1edcb952212978870e0`. The two round-two review sets
+confirm the original sixteen findings were fixed; two Capy auto-review items
+are repeated in the round-two Desktop review and counted once.
+
+- Core: fail closed immediately when material persisted owner permission or
+  approved-root settings retire an old Core authority, including queued
+  mutations after acquisition of the mutation claim. Do not rely on a restart
+  race or silently restore a retired grant.
+- Desktop: permit revocation of still-live screen/clipboard read grants under
+  read-only without enabling or restoring mutation rights. Keep power action
+  busy until coherent Core status has refreshed.
+- Gateway/tunnel: move disk-backed authority checks off async runtime workers,
+  eliminate genuinely redundant checks while preserving dispatch/result
+  revocation, keep owner callbacks outside admission-lock critical sections,
+  and cover modern JSON response withholding as well as legacy SSE.
+- Documentation: qualify the exact corrected fixture head and hosted evidence.
+
+[Round-two Core/gateway review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507335991)
+and [Desktop review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507340951).
+All eight remedies are implemented. Additional independent review identified
+a concurrency race between in-flight OAuth exchange/refresh and owner revoke;
+this was addressed with one PairingStore mutation transaction lock and exact
+admission epoch. Revoke announces retirement before waiting on an old writer,
+withholds obsolete token responses, and clears the durable record under the
+same lock; unsuccessful durable clear fails closed within the running instance
+until explicit revoke retry succeeds. Re-arm advances the pairing generation,
+so an old delayed registration cannot attach to a new window. Actual loopback
+tests exercise paused exchange/refresh vs owner revoke, refusal of old tokens,
+and fresh intentional re-pair. Independent source review GO for development
+CI after the additional correction. Disk and OS I/O cannot be arbitrarily
+cancelled; a genuinely stuck callback may delay join, but live authority is
+retired before shutdown, with no detached mutation worker.
+
+Combined local validation: native workspace fmt/check passed, selected Rust
+suites (251 executed tests across tunnel, gateway, MCP, native Core backend and
+Core runtime) all passed; UI DOM 32/32, platform source checks 22/22, release
+static 17/17 and GUI helper 3/3 passed. Exact new candidate must pass existing
+hosted CI before handoff. Main and
+release remain unchanged; previously disclosed untested live accounts/
+installation and platform gaps are unchanged.
+
+---
+
 ## PR #31 review remediation checkpoint (2026-12-25)
 
 **IN_PROGRESS — final combined development candidate, not release approval.**
@@ -48,10 +95,14 @@ The Windows Desktop build/window step passed. A subsequent fixture-only fix
 explicitly restores blocking mode to the accepted stream, bounds each read/write
 by the existing fixture deadline, and leaves the nonblocking listener, fallback,
 DNS/TLS security, and assertions intact. Linux tunnel suite 38/38 and an
-additional five independent targeted fixture runs passed. Windows native
-execution on the corrected fixture is still pending.
-Combined hosted CI must verify the corrected exact head before handoff; previous green
-CI cannot qualify new source. Live accounts,
+additional five independent targeted fixture runs passed. The corrected exact
+head `daee52a6cef09fb55661a1edcb952212978870e0` passed all five applicable
+hosted checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51778899056),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51778899069)).
+Windows native logs confirm the previously failing fallback fixture, Windows
+private settings receipt/cleanup fixtures, held-editor fixtures, Desktop 37/37,
+and captured native Desktop window. This checkpoint qualifies that exact head
+for review, not subsequent commits or an installed release. Live accounts,
 ordinary-user installed package tests, and remaining parity limitations
 listed below are unchanged.
 

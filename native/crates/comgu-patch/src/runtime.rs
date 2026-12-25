@@ -73,6 +73,18 @@ pub fn apply_patch<A: RootAuthority>(
     patch: &str,
     caps: Capabilities,
 ) -> PatchResult {
+    apply_patch_authorized(engine, patch, caps, &|| true)
+}
+
+/// Host-bound variant: parse/preflight may wait, so revalidate inside the
+/// complete transaction claim before reading a target or applying a hunk.
+#[must_use]
+pub fn apply_patch_authorized<A: RootAuthority>(
+    engine: &FileEngine<A>,
+    patch: &str,
+    caps: Capabilities,
+    authority: &dyn Fn() -> bool,
+) -> PatchResult {
     let started = Instant::now();
     if !caps.any() {
         return fail_text(
@@ -100,6 +112,9 @@ pub fn apply_patch<A: RootAuthority>(
         );
     }
 
+    if !authority() {
+        return fail_text(comgu_files::OWNER_AUTHORITY_REVOKED.to_owned());
+    }
     // Hold the complete transaction (including verification and recovery)
     // against Gemini workspace edits and trusted settings changes.
     let Some(_mutation) = comgu_files::claim_mutation() else {
@@ -108,6 +123,9 @@ pub fn apply_patch<A: RootAuthority>(
         );
     };
 
+    if !authority() {
+        return fail_text(comgu_files::OWNER_AUTHORITY_REVOKED.to_owned());
+    }
     let aliases = engine.authority().snapshot().aliases();
     if aliases.is_empty() {
         return fail_text(

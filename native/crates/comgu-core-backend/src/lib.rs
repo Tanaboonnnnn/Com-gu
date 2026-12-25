@@ -27,9 +27,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use comgu_exec::ExecManager;
-use comgu_files::{ApprovedRoots, FileEngine};
+use comgu_files::{ApprovedRoots, FileEngine, OWNER_AUTHORITY_REVOKED, OwnerAuthority};
 use comgu_jobs::JobRuntime;
-use comgu_mcp_server::tools::disabled_message;
+use comgu_mcp_server::tools::{disabled_message, withheld_core_outcome};
 use comgu_mcp_server::{
     BoxFuture, CoreBackend, CoreTool, LiveContext, ToolCall, ToolContent, ToolOutcome,
 };
@@ -42,6 +42,7 @@ pub struct NativeCoreBackend {
     files: Arc<FileEngine<Arc<ApprovedRoots>>>,
     jobs: Option<Arc<JobRuntime>>,
     exec: Option<Arc<ExecManager>>,
+    authority: Option<OwnerAuthority>,
 }
 
 impl NativeCoreBackend {
@@ -50,6 +51,7 @@ impl NativeCoreBackend {
             files: Arc::new(FileEngine::new(roots)),
             jobs: None,
             exec: None,
+            authority: None,
         }
     }
 
@@ -63,6 +65,17 @@ impl NativeCoreBackend {
     pub fn with_exec(mut self, exec: Arc<ExecManager>) -> Self {
         self.exec = Some(exec);
         self
+    }
+
+    /// Runtime-owned current grant, not a request-supplied capability. A
+    /// queued blocking task must still validate it before any work starts.
+    pub fn with_owner_authority(mut self, authority: OwnerAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+
+    fn owner_current(&self) -> bool {
+        self.authority.as_ref().is_none_or(|authority| authority())
     }
 
     pub fn files(&self) -> &FileEngine<Arc<ApprovedRoots>> {
@@ -269,7 +282,10 @@ impl ToolHandler for ApplyPatchHandler {
             move_file: live.capabilities.move_file,
             delete_file: live.capabilities.delete_file,
         };
-        let result = comgu_patch::apply_patch(&backend.files, &args.patch, capabilities);
+        let result =
+            comgu_patch::apply_patch_authorized(&backend.files, &args.patch, capabilities, &|| {
+                backend.owner_current()
+            });
         Ok(if result.is_error {
             ToolOutcome::error(result.text)
         } else {
@@ -375,9 +391,22 @@ impl NativeCoreBackend {
             return ToolOutcome::error(message);
         }
         let backend = self.clone();
-        match tokio::task::spawn_blocking(move || handler.run(&backend, args, live)).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(message)) => ToolOutcome::error(message),
+        match tokio::task::spawn_blocking(move || {
+            if !backend.owner_current() {
+                return ToolOutcome::error(OWNER_AUTHORITY_REVOKED);
+            }
+            let outcome = handler
+                .run(&backend, args, live)
+                .unwrap_or_else(ToolOutcome::error);
+            if backend.owner_current() {
+                outcome
+            } else {
+                withheld_core_outcome(handler.tool(), &outcome)
+            }
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
             Err(_) => ToolOutcome::error(format!(
                 "{} failed: the {} engine task did not complete",
                 handler.tool().name(),
@@ -803,6 +832,50 @@ mod tests {
         assert_eq!(
             EXEC_COMMAND.run(&backend, args, live).expect_err("no exec"),
             unavailable_message(CoreTool::ExecCommand)
+        );
+    }
+
+    #[test]
+    fn revoked_owner_withholds_actual_read_find_and_image_results_and_preserves_confirmed_patch() {
+        for (handler, args) in [
+            (
+                &ReadHandler as &dyn ToolHandler,
+                json!({"paths":["/project/a.txt"]}),
+            ),
+            (
+                &FindHandler as &dyn ToolHandler,
+                json!({"query":"beta","mode":"content"}),
+            ),
+            (
+                &ViewImageHandler as &dyn ToolHandler,
+                json!({"path":"/project/pic.png"}),
+            ),
+        ] {
+            let (_scratch, backend) = fixture("owner-result");
+            let checks = AtomicU64::new(0);
+            let backend = backend
+                .with_owner_authority(Arc::new(move || checks.fetch_add(1, Ordering::AcqRel) == 0));
+            let outcome = block_on(backend.run_tool(handler, &args, all_on()));
+            assert!(outcome.is_error);
+            assert_eq!(
+                text(&outcome),
+                "TOOL_DISABLED: Core owner authorization revoked before result delivery."
+            );
+            assert_eq!(outcome.structured_content, None);
+        }
+        let (scratch, backend) = fixture("owner-confirmed-edit");
+        let checks = AtomicU64::new(0);
+        // Positive admission, pre-claim and inside-claim checks. Only after
+        // real commit does the synthetic owner guard become false.
+        let backend = backend
+            .with_owner_authority(Arc::new(move || checks.fetch_add(1, Ordering::AcqRel) < 3));
+        let outcome = block_on(backend.run_tool(&ApplyPatchHandler, &json!({"patch":"*** Begin Patch\n*** Add File: /project/ordinary.txt\n+ordinary\n*** End Patch"}), all_on()));
+        assert!(!outcome.is_error);
+        assert!(text(&outcome).contains("do not replay automatically"));
+        assert!(!text(&outcome).contains("/project/ordinary.txt"));
+        assert_eq!(
+            std::fs::read(scratch.0.join("project/ordinary.txt")).unwrap(),
+            b"ordinary\n"
         );
     }
 

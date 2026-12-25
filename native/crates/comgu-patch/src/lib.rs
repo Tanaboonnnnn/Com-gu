@@ -24,5 +24,5 @@ pub use hunk::{Hunk, UpdateFileChunk};
 pub use parser::{ParsedPatch, parse_patch};
 pub use runtime::{
     AppliedChange, Capabilities, ChangeKind, MAX_PATCH_BYTES, MAX_PATCH_SOURCE_BYTES, PatchResult,
-    apply_patch,
+    apply_patch, apply_patch_authorized,
 };

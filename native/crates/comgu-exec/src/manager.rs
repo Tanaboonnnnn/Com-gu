@@ -13,7 +13,7 @@
 //! unavailable both default and explicit policies refuse the spawn.
 
 use crate::ExecResponse;
-use crate::apply_patch::intercept_exec_patch;
+use crate::apply_patch::intercept_exec_patch_authorized;
 use crate::args::{WriteMode, parse_exec_command_args, parse_write_stdin_args};
 use crate::batch::parse_command_batch_sections;
 use crate::command::{
@@ -28,7 +28,7 @@ use crate::text::{
     status_response,
 };
 use comgu_confinement::ConfinementPolicy;
-use comgu_files::ApprovedRoots;
+use comgu_files::{ApprovedRoots, OWNER_AUTHORITY_REVOKED, OwnerAuthority};
 use comgu_jobs::model::MAX_TIMEOUT_MS;
 use comgu_jobs::{EffectClass, JobCompletion, JobRuntime, SubmitRequest};
 use comgu_profile::ProfileLease;
@@ -209,6 +209,7 @@ pub struct ExecManager {
     sessions: Mutex<SessionTable>,
     jobs: Option<JobRuntimeHandle>,
     event_log: Option<EventLog>,
+    authority: Option<OwnerAuthority>,
     nonce: String,
 }
 
@@ -218,6 +219,26 @@ struct WorkerOptions {
     grace: Duration,
     recorder: Option<Arc<ExecJobRecorder>>,
     event_log: Option<EventLog>,
+    authority: Option<OwnerAuthority>,
+}
+
+// The same in-process claim serializes current owner edits and admitting a
+// new process or terminal input. Never hold this across yield/output wait or
+// call into the patch interceptor while already holding it.
+fn claim_owner_effect(
+    authority: Option<&OwnerAuthority>,
+) -> Result<Option<std::sync::MutexGuard<'static, ()>>, String> {
+    let Some(authority) = authority else {
+        return Ok(None);
+    };
+    if !authority() {
+        return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+    }
+    let claim = comgu_files::claim_mutation().ok_or_else(|| OWNER_AUTHORITY_REVOKED.to_owned())?;
+    if !authority() {
+        return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+    }
+    Ok(Some(claim))
 }
 
 impl ExecManager {
@@ -289,6 +310,7 @@ impl ExecManager {
             }),
             jobs: None,
             event_log: None,
+            authority: None,
             nonce: random_hex(8),
         })
     }
@@ -306,18 +328,35 @@ impl ExecManager {
         self
     }
 
+    /// The Core host owns this immutable grant. Fresh authority is required
+    /// for every native process admission and terminal input, including calls
+    /// already waiting in a worker. Local status/cancel/close stay available
+    /// for safe owner cleanup independently of the old MCP grant.
+    pub fn with_owner_authority(mut self, authority: OwnerAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+
+    fn owner_current(&self) -> bool {
+        self.authority.as_ref().is_none_or(|authority| authority())
+    }
+
     pub fn exec_command(&self, arguments: &Value) -> Result<ExecResponse, String> {
         let args = parse_exec_command_args(arguments)?;
+        if !self.owner_current() {
+            return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+        }
         let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())
             .map_err(|error| format!("exec_command failed: {error}"))?;
         let shell = select_shell(&args, &workdir)?;
         let prepared = prepare_exec(&args, &workdir, &shell);
         if !prepared.is_batch
-            && let Some(result) = intercept_exec_patch(
+            && let Some(result) = intercept_exec_patch_authorized(
                 &self.roots,
                 &workdir,
                 &prepared.argv,
                 args.max_output_tokens,
+                &|| self.owner_current(),
             )
         {
             return result;
@@ -429,6 +468,9 @@ impl ExecManager {
 
     pub fn write_stdin(&self, arguments: &Value) -> Result<ExecResponse, String> {
         let args = parse_write_stdin_args(arguments)?;
+        if !self.owner_current() {
+            return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+        }
         if args.mode == WriteMode::Status {
             let (status, confinement) =
                 self.status_for(args.session_id, args.status_handle.as_deref());
@@ -458,6 +500,7 @@ impl ExecManager {
         let poll = chars.is_empty();
         let start = Instant::now();
         if !poll {
+            let _claim = claim_owner_effect(self.authority.as_ref())?;
             let interrupt = chars == INTERRUPT;
             let action = {
                 let mut state = entry
@@ -685,6 +728,7 @@ impl ExecManager {
             id
         };
         let first_plan = &plans[0];
+        let claim = claim_owner_effect(self.authority.as_ref())?;
         let (first_session, first_status) = create_planned(first_plan, |spec| {
             self.engine.create_session(self.owner, spec)
         })
@@ -697,6 +741,7 @@ impl ExecManager {
                 describe_terminal_error(error)
             )
         })?;
+        drop(claim);
         let shared = Arc::new(SessionShared {
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
@@ -770,6 +815,7 @@ impl ExecManager {
             grace: Duration::from_millis(self.config.post_exit_grace_ms),
             recorder: self.jobs.as_ref().map(|jobs| Arc::clone(&jobs.recorder)),
             event_log: self.event_log.clone(),
+            authority: self.authority.clone(),
         };
         let spawned = thread::Builder::new()
             .name(format!("comgu-exec-{id}"))
@@ -842,27 +888,43 @@ fn run_session(
     for (index, plan) in plans.into_iter().enumerate() {
         let current = match session.take() {
             Some(session) => session,
-            None => match create_planned(&plan, |spec| engine.create_session(owner, spec)) {
-                Ok((session, _)) => session,
-                Err(error) => {
-                    if error == TerminalError::ConfinementUnsupported {
-                        log_confinement_unavailable(options.event_log.as_ref());
+            None => {
+                let claim = match claim_owner_effect(options.authority.as_ref()) {
+                    Ok(claim) => claim,
+                    Err(message) => {
+                        shared.push_output(0, format!("{message}\n").as_bytes());
+                        // Earlier effects may already have completed; no later
+                        // planned process starts under a retired grant.
+                        if overall == Some(0) {
+                            overall = None;
+                        }
+                        break;
                     }
-                    let message = format!(
-                        "exec_command failed: could not start command {}: {}\n",
-                        index + 1,
-                        describe_terminal_error(error)
-                    );
-                    shared.push_output(0, message.as_bytes());
-                    if total > 1 {
-                        shared.push_exit_marker(None);
+                };
+                let created = create_planned(&plan, |spec| engine.create_session(owner, spec));
+                drop(claim);
+                match created {
+                    Ok((session, _)) => session,
+                    Err(error) => {
+                        if error == TerminalError::ConfinementUnsupported {
+                            log_confinement_unavailable(options.event_log.as_ref());
+                        }
+                        let message = format!(
+                            "exec_command failed: could not start command {}: {}\n",
+                            index + 1,
+                            describe_terminal_error(error)
+                        );
+                        shared.push_output(0, message.as_bytes());
+                        if total > 1 {
+                            shared.push_exit_marker(None);
+                        }
+                        if overall == Some(0) {
+                            overall = Some(127);
+                        }
+                        continue;
                     }
-                    if overall == Some(0) {
-                        overall = Some(127);
-                    }
-                    continue;
                 }
-            },
+            }
         };
         if total > 1 {
             shared.push_output(

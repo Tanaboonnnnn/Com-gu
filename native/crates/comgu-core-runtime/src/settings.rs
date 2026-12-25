@@ -41,6 +41,7 @@ pub enum SettingsError {
     ProviderConfigurationUnavailable,
     ProviderSetupUnavailable,
     GeminiEditUnavailable,
+    ReadOnlyPermissionEnable,
     DisableProviderFirst,
     InvalidRoot,
     InsecurePermissions,
@@ -64,6 +65,7 @@ impl fmt::Display for SettingsError {
             Self::GeminiEditUnavailable => {
                 "Gemini edit requires enabled read/change permissions and an available native editor for this folder"
             }
+            Self::ReadOnlyPermissionEnable => "permission increases require the owner to turn off read-only first",
             Self::DisableProviderFirst => {
                 "disable the saved provider before replacing its configuration"
             }
@@ -220,6 +222,9 @@ pub struct ConnectionSettings {
 /// Validated v5 profile settings. The default is an unconfigured profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// Monotonic owner epoch for the independently authorized ChatGPT Core
+    /// roots and file/command ceiling; absent on older profiles.
+    pub core_grant_generation: Option<String>,
     /// Opaque generation of the Gemini authorization ceiling (not a bearer).
     pub gemini_grant_generation: Option<String>,
     /// Separate explicit local owner opt-in, absent/false on existing profiles.
@@ -401,6 +406,7 @@ impl Settings {
                     | "connections"
                     | "read_only"
                     | "disabled_permissions"
+                    | "core_grant_generation"
                     | "gemini_grant_generation"
                     | "gemini_desktop_enabled"
                     | "gemini_desktop_grant_generation"
@@ -498,6 +504,18 @@ impl Settings {
             .get("read_only")
             .and_then(Value::as_bool)
             .ok_or(SettingsError::InvalidValue)?;
+        let core_grant_generation = match object.get("core_grant_generation") {
+            None => None,
+            Some(Value::String(value))
+                if value.len() == 32
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                Some(value.clone())
+            }
+            _ => return Err(SettingsError::InvalidValue),
+        };
         let gemini_grant_generation = match object.get("gemini_grant_generation") {
             None => None,
             Some(Value::String(value))
@@ -540,6 +558,7 @@ impl Settings {
             _ => return Err(SettingsError::InvalidValue),
         };
         Ok(Self {
+            core_grant_generation,
             gemini_grant_generation,
             gemini_desktop_enabled,
             gemini_desktop_grant_generation,
@@ -707,6 +726,90 @@ impl Settings {
     fn same_gemini_desktop_ceiling(&self, other: &Self) -> bool {
         self.gemini_desktop_enabled == other.gemini_desktop_enabled
             && (!self.gemini_desktop_enabled || self.desktop_ceiling() == other.desktop_ceiling())
+    }
+
+    fn core_ceiling(&self) -> crate::EffectiveCapabilities {
+        self.restrict(crate::core_capabilities())
+    }
+
+    fn sorted_core_roots(&self) -> Vec<(String, PathBuf)> {
+        let mut roots = self.root_pairs();
+        roots.sort_unstable();
+        roots
+    }
+
+    fn core_root_identities(&self) -> Result<Vec<(String, PathBuf, Vec<u8>)>, SettingsError> {
+        self.sorted_core_roots()
+            .into_iter()
+            .map(|(alias, path)| {
+                let identity = directory_identity(&path)?;
+                Ok((alias, path, identity))
+            })
+            .collect()
+    }
+
+    fn same_core_grant(&self, other: &Self) -> bool {
+        self.core_ceiling() == other.core_ceiling()
+            && self.sorted_core_roots() == other.sorted_core_roots()
+    }
+
+    fn core_disk_scope(profile: &Path) -> Result<CoreDiskScope, SettingsError> {
+        crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
+        let identity = directory_identity(profile)?;
+        let settings = Self::load_present(profile)?;
+        crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
+        if directory_identity(profile)? != identity {
+            return Err(SettingsError::Unsafe);
+        }
+        let present = settings.is_some();
+        let settings = settings.unwrap_or_default();
+        Ok(CoreDiskScope {
+            identity,
+            present,
+            roots: settings.core_root_identities()?,
+            capabilities: settings.core_ceiling(),
+            generation: settings.core_grant_generation,
+        })
+    }
+
+    /// Old listeners cannot acquire new owner rights before restart. Bind the
+    /// exact admitted settings to the persisted root/permission generation
+    /// and physical profile/root identities. No polling or provider/GUI
+    /// settings dependencies. All supported owner mutations serialize via the
+    /// common mutation claim at actual write and command-start boundaries.
+    pub(crate) fn live_core_authority(&self, profile: &Path) -> comgu_files::OwnerAuthority {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let profile = profile.to_owned();
+        let initial = Self::core_disk_scope(&profile).ok().filter(|scope| {
+            scope.generation == self.core_grant_generation
+                && (!scope.present
+                    || (self.core_root_identities().ok().as_ref() == Some(&scope.roots)
+                        && self.core_ceiling() == scope.capabilities))
+        });
+        let seen_present = AtomicBool::new(initial.as_ref().is_some_and(|scope| scope.present));
+        let invalidated = AtomicBool::new(false);
+        std::sync::Arc::new(move || {
+            let Some(initial) = &initial else {
+                return false;
+            };
+            if invalidated.load(Ordering::Acquire) {
+                return false;
+            }
+            let valid = Self::core_disk_scope(&profile).is_ok_and(|current| {
+                if current.present {
+                    seen_present.store(true, Ordering::Release);
+                }
+                current.identity == initial.identity
+                    && current.generation == initial.generation
+                    && current.roots == initial.roots
+                    && current.capabilities == initial.capabilities
+                    && (current.present || !seen_present.load(Ordering::Acquire))
+            });
+            if !valid {
+                invalidated.store(true, Ordering::Release);
+            }
+            valid && !invalidated.load(Ordering::Acquire)
+        })
     }
 
     fn desktop_ceiling(&self) -> crate::EffectiveCapabilities {
@@ -1138,6 +1241,15 @@ impl Settings {
                     _ => return Err(SettingsError::InvalidValue),
                 };
                 let mut disabled = permission_names(doc.get("disabled_permissions"))?;
+                if before.read_only
+                    && enabled
+                    && disabled.iter().any(|name| group.contains(&name.as_str()))
+                {
+                    // Revocation remains possible under read-only. An actual
+                    // permission increase (including a group) requires a
+                    // distinct local owner unlock, never a stale UI toggle.
+                    return Err(SettingsError::ReadOnlyPermissionEnable);
+                }
                 disabled.retain(|n| !group.contains(&n.as_str()));
                 if !enabled {
                     disabled.extend(group.iter().map(|s| s.to_string()));
@@ -1186,6 +1298,18 @@ impl Settings {
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
         let after = Self::parse(&bytes)?;
+        let bytes = if !before.same_core_grant(&after) {
+            let mut generation = [0u8; 16];
+            getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+            doc["core_grant_generation"] = json!(comgu_gemini_gateway::crypto::hex(&generation));
+            let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+            if bytes.len() > MAX_SETTINGS_BYTES {
+                return Err(SettingsError::TooLarge);
+            }
+            bytes
+        } else {
+            bytes
+        };
         // An explicit opt-in with no persisted epoch cannot authorize GUI.
         // The owner mutation repairs that incomplete state by issuing a fresh
         // epoch; ordinary unrelated saves may not confer GUI authority.
@@ -1241,6 +1365,14 @@ impl Settings {
         };
         atomic_save(&path, original.as_ref(), &bytes)
     }
+}
+
+struct CoreDiskScope {
+    identity: Vec<u8>,
+    present: bool,
+    roots: Vec<(String, PathBuf, Vec<u8>)>,
+    capabilities: crate::EffectiveCapabilities,
+    generation: Option<String>,
 }
 
 struct DesktopDiskScope {
@@ -1769,6 +1901,281 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    type CoreFixtureLease = std::sync::Arc<comgu_profile::ProfileLease>;
+    #[cfg(windows)]
+    type CoreFixtureLease = fs::File;
+
+    #[cfg(any(unix, windows))]
+    fn core_owner_fixture(label: &str) -> (Scratch, PathBuf, PathBuf, CoreFixtureLease) {
+        let scratch = Scratch::new(label);
+        let profile = scratch.dir("profile");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let root = scratch.dir("project");
+        #[cfg(unix)]
+        let lease =
+            std::sync::Arc::new(comgu_profile::ProfileLease::try_acquire(&profile).unwrap());
+        // Generic Windows fixture profile is not a production profile lease.
+        #[cfg(windows)]
+        let lease = {
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(profile.join(".core-authority-fixture.lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            lock
+        };
+        Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
+        (scratch, profile, root, lease)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn core_epoch_retires_old_owner_but_not_unrelated_gemini_desktop_or_provider_settings() {
+        let (_scratch, profile, root, _lease) = core_owner_fixture("core-owner-epoch");
+        let settings = Settings::load(&profile).unwrap();
+        let guard = settings.live_core_authority(&profile);
+        assert!(guard());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+        Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "screen".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::ProviderEnabled {
+                name: "tailscale".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&profile).unwrap().core_grant_generation,
+            settings.core_grant_generation
+        );
+        assert!(guard());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        // No authority check between revoke/restore: persisted epoch prevents revival.
+        assert!(!guard());
+        let next = Settings::load(&profile).unwrap();
+        assert_ne!(next.core_grant_generation, settings.core_grant_generation);
+        let next = next.live_core_authority(&profile);
+        assert!(next());
+        Settings::edit(&profile, SettingsEdit::Remove("project".into())).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+        assert!(!next());
+        assert!(Settings::load(&profile)
+            .unwrap()
+            .live_core_authority(&profile)());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn read_only_allows_permission_revocation_but_denies_actual_enable_without_unlock() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("read-only-owner");
+        Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        let before = Settings::load(&profile).unwrap();
+        let raw = fs::read(profile.join(SETTINGS_FILE)).unwrap();
+        for name in ["read", "look"] {
+            assert_eq!(
+                Settings::edit(
+                    &profile,
+                    SettingsEdit::Permission {
+                        name: name.into(),
+                        enabled: true
+                    }
+                ),
+                Err(SettingsError::ReadOnlyPermissionEnable)
+            );
+            assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), raw);
+            assert_eq!(Settings::load(&profile).unwrap(), before);
+        }
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "screen".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert!(!Settings::load(&profile).unwrap().desktop_ceiling().screen);
+        Settings::edit(&profile, SettingsEdit::ReadOnly(false)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        assert!(Settings::load(&profile).unwrap().core_ceiling().read);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn queued_core_patch_refuses_after_persisted_root_revocation_or_read_only() {
+        use comgu_mcp_server::{CoreBackend, CoreTool, LiveContext, ToolCall, ToolContent};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+        for edit in [
+            SettingsEdit::ReadOnly(true),
+            SettingsEdit::Remove("project".into()),
+        ] {
+            let (_scratch, profile, root, _lease) = core_owner_fixture("queued-owner-patch");
+            let file = root.join("note.txt");
+            fs::write(&file, b"unchanged\n").unwrap();
+            let roots = Arc::new(comgu_files::ApprovedRoots::new());
+            roots.add_root("project", &root).unwrap();
+            let guard = Settings::load(&profile)
+                .unwrap()
+                .live_core_authority(&profile);
+            let (ready, admitted) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let paused = Mutex::new(paused);
+            let count = AtomicUsize::new(0);
+            let backend = comgu_core_backend::NativeCoreBackend::new(roots).with_owner_authority(
+                Arc::new(move || {
+                    let current = guard();
+                    if count.fetch_add(1, Ordering::AcqRel) == 1 {
+                        // The actual backend's V4A pre-claim check passed. Persist
+                        // the local owner change before the write transaction.
+                        ready.send(()).unwrap();
+                        paused
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(10))
+                            .unwrap();
+                    }
+                    current
+                }),
+            );
+            let result = std::thread::scope(|scope| {
+                let worker = scope.spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                    let args = serde_json::json!({"patch":"*** Begin Patch\n*** Update File: /project/note.txt\n@@\n-unchanged\n+changed\n*** End Patch"});
+                    runtime.block_on(backend.call(ToolCall {tool: CoreTool::ApplyPatch, arguments:&args, request_id:None,live: LiveContext{capabilities:crate::core_capabilities()}}))
+                });
+                admitted.recv_timeout(Duration::from_secs(10)).unwrap();
+                let save = Settings::edit(&profile, edit);
+                resume.send(()).unwrap();
+                save.unwrap();
+                worker.join().unwrap()
+            });
+            assert!(result.is_error);
+            assert_eq!(
+                result.content,
+                vec![ToolContent::Text(
+                    comgu_files::OWNER_AUTHORITY_REVOKED.into()
+                )]
+            );
+            assert_eq!(fs::read(file).unwrap(), b"unchanged\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_native_command_refuses_inside_claim_after_owner_revocation() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+        let (_scratch, profile, root, lease) = core_owner_fixture("queued-owner-exec");
+        let roots = Arc::new(comgu_files::ApprovedRoots::new());
+        roots.add_root("project", &root).unwrap();
+        let guard = Settings::load(&profile)
+            .unwrap()
+            .live_core_authority(&profile);
+        let (ready, admitted) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(paused);
+        let count = AtomicUsize::new(0);
+        let manager = comgu_exec::ExecManager::from_shared_profile_lease(
+            roots,
+            lease,
+            comgu_exec::ExecConfig::default(),
+        )
+        .unwrap()
+        .with_owner_authority(Arc::new(move || {
+            let current = guard();
+            if count.fetch_add(1, Ordering::AcqRel) == 1 {
+                // The actual pre-claim check, after command preflight,
+                // passed. Save owner revoke before the actual spawn claim.
+                ready.send(()).unwrap();
+                paused
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+            current
+        }));
+        let result = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| manager.exec_command(&serde_json::json!({"cmd":"printf 'ordinary fixture'", "shell":"sh", "workdir":"/project"})));
+            admitted.recv_timeout(Duration::from_secs(10)).unwrap();
+            let save = Settings::edit(
+                &profile,
+                SettingsEdit::Permission {
+                    name: "command".into(),
+                    enabled: false,
+                },
+            );
+            resume.send(()).unwrap();
+            save.unwrap();
+            worker.join().unwrap()
+        });
+        assert_eq!(result.unwrap_err(), comgu_files::OWNER_AUTHORITY_REVOKED);
+        assert_eq!(manager.status(1000), comgu_exec::ExecStatus::Unknown);
+        manager.shutdown();
     }
 
     #[cfg(any(unix, windows))]

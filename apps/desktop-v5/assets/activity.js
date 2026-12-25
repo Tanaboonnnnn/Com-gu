@@ -55,6 +55,10 @@
       'perm.desktop': 'See and use the desktop',
       'perm.programs': 'Run programs',
       'perm.enabled': '{on} of {total} permissions enabled',
+      'perm.liveReadOnly': '{on} of {total} permissions active under Read only',
+      'perm.revokeGroup': 'Turn off all {total} permissions in this group.',
+      'perm.revokeReadOnly': 'Turn off all {total} permissions in this group, including any currently masked by Read only.',
+      'perm.enableBlocked': 'Read only permits revoking active permissions, not enabling them.',
       'perm.none': 'No capability data reported yet.',
       'folders.waiting': 'Waiting for settings.summary…',
       'edit.ownerStale': 'Local owner settings temporarily unavailable; showing the last reported folders and grants, with editing disabled.',
@@ -241,6 +245,8 @@
       'tl.surface': 'Surface',
       'tl.notReported': 'not reported by Core yet',
       'tl.granted': 'granted',
+      'tl.revokeReadOnly': 'Granted · revoke this permission',
+      'tl.enableBlocked': 'Not granted · cannot enable in Read only',
       'tl.notGranted': 'not granted',
       'surface.core': 'Core',
       'surface.desktop': 'Desktop',
@@ -369,6 +375,10 @@
       'perm.desktop': 'ดูและควบคุมเดสก์ท็อป',
       'perm.programs': 'รันโปรแกรม',
       'perm.enabled': 'เปิดแล้ว {on} จาก {total} สิทธิ์',
+      'perm.liveReadOnly': 'ใช้งานอยู่ {on} จาก {total} สิทธิ์ ภายใต้โหมดอ่านอย่างเดียว',
+      'perm.revokeGroup': 'ปิดสิทธิ์ทั้งหมด {total} รายการในกลุ่มนี้',
+      'perm.revokeReadOnly': 'ปิดสิทธิ์ทั้งหมด {total} รายการในกลุ่มนี้ รวมถึงสิทธิ์ที่ถูกจำกัดชั่วคราวจากโหมดอ่านอย่างเดียว',
+      'perm.enableBlocked': 'โหมดอ่านอย่างเดียวอนุญาตให้ถอนสิทธิ์ที่เปิดอยู่ แต่ไม่ให้เปิดสิทธิ์เพิ่ม',
       'perm.none': 'ยังไม่มีการรายงานข้อมูลสิทธิ์',
       'folders.waiting': 'รอ settings.summary…',
       'edit.ownerStale': 'การตั้งค่าของเจ้าของในเครื่องไม่พร้อมชั่วคราว แสดงโฟลเดอร์และสิทธิ์ที่รายงานล่าสุด โดยปิดการแก้ไขไว้',
@@ -555,6 +565,8 @@
       'tl.surface': 'พื้นผิว',
       'tl.notReported': 'Core ยังไม่รายงาน',
       'tl.granted': 'อนุญาต',
+      'tl.revokeReadOnly': 'อนุญาตอยู่ · ถอนสิทธิ์นี้',
+      'tl.enableBlocked': 'ไม่อนุญาต · เปิดสิทธิ์เพิ่มในโหมดอ่านอย่างเดียวไม่ได้',
       'tl.notGranted': 'ไม่อนุญาต',
       'surface.core': 'Core',
       'surface.desktop': 'Desktop',
@@ -1066,7 +1078,7 @@
       elements.powerLabel,
       state.stopping ? t('st.busy') : (running ? t('header.stop') : t('header.start')),
     );
-    elements.power.title = running ? t('header.stop') : t('header.start');
+    elements.power.title = state.stopping ? t('st.busy') : running ? t('header.stop') : t('header.start');
 
     const dark = document.documentElement.getAttribute('data-theme') !== 'light';
     elements.themeIcon.setAttribute('href', dark ? '#i-moon' : '#i-sun');
@@ -1307,11 +1319,26 @@
     return row;
   }
 
+  function homePermissionCaps() {
+    return pickSurface(state.tools, 'core')?.capabilities
+      || pickSurface(state.tools, 'desktop')?.capabilities || null;
+  }
+
+  function groupEnabledCount(group, caps) {
+    return group.grants.filter(grant => caps?.[grant] === true).length;
+  }
+
+  function canSetPermission(enabled) {
+    // Read-only mode may still preserve read/screen/clipboard-read grants.
+    // Revocation must remain possible, but no grant can be enabled while
+    // read-only is on (or when its current state is not known).
+    return canEdit() && !state.core?.owner_busy && !!state.settings && !state.toolsError
+      && (!enabled || state.settings.read_only === false);
+  }
+
   function renderHomePerms() {
     elements.permsBody.replaceChildren();
-    const surface = pickSurface(state.tools, 'core')
-      || (state.tools && Array.isArray(state.tools.surfaces) ? state.tools.surfaces[0] : null);
-    const caps = surface && surface.capabilities ? surface.capabilities : null;
+    const caps = homePermissionCaps();
     if (state.editorStatus) elements.permsBody.append(hint(t('edit.owner' + state.editorStatus)));
     if (!caps) {
       elements.permsBody.append(empty(t('perm.none')), geminiDesktopPermission('home'));
@@ -1325,10 +1352,9 @@
     elements.permsBody.append(readonly);
     for (const group of grantGroups) {
       const total = group.grants.length;
-      let on = 0;
-      for (const grant of group.grants) {
-        if (caps[grant] === true) on += 1;
-      }
+      const on = groupEnabledCount(group, caps);
+      const enabled = on === 0;
+      const readonly = state.settings?.read_only === true;
       const row = document.createElement('div');
       row.className = 'perm';
       const main = document.createElement('span');
@@ -1338,15 +1364,30 @@
       name.textContent = t(group.nameKey);
       const sub = document.createElement('span');
       sub.className = 'perm-sub';
-      sub.textContent = t('perm.enabled', { on, total });
+      sub.id = 'perm-count-' + group.id;
+      sub.textContent = t(readonly ? 'perm.liveReadOnly' : 'perm.enabled', { on, total });
       main.append(name, sub);
-      const toggle = editButton('', () => saveSetting(() =>
-        invoke('set_permission', { name: group.id, enabled: on === 0 })));
+      const toggle = editButton('', () => {
+        const current = homePermissionCaps();
+        if (!current || !canSetPermission(enabled) || (groupEnabledCount(group, current) === 0) !== enabled) return;
+        return saveSetting(() => invoke('set_permission', { name: group.id, enabled }));
+      });
       toggle.dataset.focus = group.id;
       toggle.setAttribute('role', 'switch');
       toggle.setAttribute('aria-label', t(group.nameKey));
       toggle.setAttribute('aria-checked', String(on > 0));
-      if (state.settings?.read_only && group.id !== 'look') toggle.disabled = true;
+      toggle.disabled = !canSetPermission(enabled);
+      const explanation = readonly ? (enabled ? 'perm.enableBlocked' : 'perm.revokeReadOnly')
+        : on > 0 && on < total ? 'perm.revokeGroup' : null;
+      if (explanation) {
+        const note = document.createElement('span');
+        note.className = 'perm-sub';
+        note.id = 'perm-action-' + group.id;
+        note.textContent = t(explanation, { total });
+        main.append(note);
+        toggle.setAttribute('aria-describedby', sub.id + ' ' + note.id);
+        toggle.title = note.textContent;
+      } else toggle.setAttribute('aria-describedby', sub.id);
       toggle.className = 'switch' + (on > 0 ? ' is-on' : '');
 
       row.append(main, toggle);
@@ -2482,15 +2523,22 @@
     setText(elements.capsCount, t('tl.capsCount', { on: granted, total: grantNames.length }));
     const chips = document.createElement('div');
     chips.className = 'chips';
+    const selectedSurface = state.surface;
     for (const grant of grantNames) {
       const on = grantLive(grant);
-      const chip = editButton(grant, () => saveSetting(() =>
-        invoke('set_permission', { name: grant, enabled: !on })));
+      const chip = editButton(grant, () => {
+        const current = pickSurface(state.tools, selectedSurface)?.capabilities;
+        if (state.surface !== selectedSurface || selectedSurface === 'gemini' || !current
+            || !canSetPermission(!on) || (current[grant] === true) !== on) return;
+        return saveSetting(() => invoke('set_permission', { name: grant, enabled: !on }));
+      });
       chip.className = 'tag is-mono' + (on ? ' is-live' : '');
       chip.dataset.focus = 'tool-' + grant;
       chip.setAttribute('aria-pressed', String(on));
-      if (state.surface === 'gemini' || state.settings?.read_only) chip.disabled = true;
-      chip.title = on ? t('tl.granted') : t('tl.notGranted');
+      chip.disabled = selectedSurface === 'gemini' || !canSetPermission(!on);
+      chip.title = t(state.settings?.read_only && selectedSurface !== 'gemini' && (!on || canSetPermission(false))
+        ? on ? 'tl.revokeReadOnly' : 'tl.enableBlocked'
+        : on ? 'tl.granted' : 'tl.notGranted');
       chips.append(chip);
     }
     elements.capsList.append(chips);
@@ -2757,15 +2805,15 @@
   // requests share the in-flight result; a mutation or owner transition cannot
   // restore state from an earlier epoch. A new epoch waits for the prior read
   // to settle before asking again, instead of spawning overlapping requests.
-  async function coalescedRead(kind, generation, read) {
+  async function coalescedRead(kind, generation, read, reconcileLifecycle = false) {
     if (busy[kind]) {
       const pending = busy[kind];
       const result = await pending.promise;
       if (pending.epoch === generation()) return result;
-      if (state.stopping) return false;
-      return coalescedRead(kind, generation, read);
+      if (state.stopping && !reconcileLifecycle) return false;
+      return coalescedRead(kind, generation, read, reconcileLifecycle);
     }
-    if (state.stopping) return false;
+    if (state.stopping && !reconcileLifecycle) return false;
     const pending = { epoch: generation(), promise: null };
     busy[kind] = pending;
     pending.promise = (async () => {
@@ -2775,7 +2823,7 @@
     return pending.promise;
   }
 
-  function refreshCore() {
+  function refreshCore(reconcileLifecycle = false) {
     return coalescedRead('core', coreReadEpoch, async epoch => {
       let data = null, failure = null;
       try { data = await invoke('core_status'); }
@@ -2801,7 +2849,7 @@
       if (!failure) state.lastStatusAt = Date.now();
       render();
       return !failure;
-    });
+    }, reconcileLifecycle);
   }
 
   function refreshTools() {
@@ -3040,7 +3088,7 @@
   }
 
   function canChangeCore() {
-    return !!(state.core && !state.stopping && (coreRunning() ? state.core.owned : state.core.can_start));
+    return !!(state.core && !state.core.owner_busy && !state.stopping && (coreRunning() ? state.core.owned : state.core.can_start));
   }
 
   function powerButton() {
@@ -3076,15 +3124,25 @@
       state.actionError = message;
       toast(message);
     } finally {
+      // The lifecycle command's completion or error is not a fresh status
+      // report. Keep both power controls disabled through reconciliation. A
+      // delayed pre-command read is discarded by the action epoch.
+      let fresh = false;
+      try { fresh = await refreshCore(true); }
+      catch (_) { /* A failed status read is not permission to repeat an action. */ }
+      if (!fresh) {
+        state.core = null;
+        state.coreError ||= t('st.coreUnavailable');
+      }
       state.stopping = false;
       render();
-      refreshActive();
+      if (fresh) refreshActive(true);
     }
   }
 
-  async function refreshActive() {
+  async function refreshActive(coreAlreadyFresh = false) {
     if (state.stopping) return;
-    await refreshCore();
+    if (!coreAlreadyFresh) await refreshCore();
     if (state.stopping) return;
     if (state.page === 'home') {
       refreshTools();

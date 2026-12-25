@@ -227,7 +227,7 @@ impl McpProxy for CoreMcpProxy {
             let grant = self.grant.clone();
             let principal = authority.principal() == request.principal;
             let session_current: Arc<dyn Fn() -> bool + Send + Sync> =
-                Arc::new(move || principal && authority.is_current() && grant.is_current());
+                Arc::new(move || principal && authority.is_current_for(&grant));
             return Box::pin(async move {
                 into_proxy_response(
                     handle
@@ -244,9 +244,7 @@ impl McpProxy for CoreMcpProxy {
             // No separate owner opt-in/actual backend: retain an ordinary
             // unregistered-tool response. A bearer alone is not Desktop approval.
             let current = tokio::task::spawn_blocking(move || {
-                authority.principal() == request.principal
-                    && authority.is_current()
-                    && grant.is_current()
+                authority.principal() == request.principal && authority.is_current_for(&grant)
             })
             .await
             .unwrap_or(false);
@@ -280,7 +278,7 @@ impl CoreMcpProxy {
         Box::pin(async move {
             match tokio::task::spawn_blocking(move || {
                 let matching_principal = authority.principal() == request.principal;
-                let current = || matching_principal && authority.is_current() && grant.is_current();
+                let current = || matching_principal && authority.is_current_for(&grant);
                 // Revalidate on the blocking worker, including after connect
                 // and before sending any HTTP bytes. A raw Core credential
                 // authorizes only its workspace; it cannot substitute for

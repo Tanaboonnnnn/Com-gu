@@ -991,7 +991,11 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_and_confirmed_patch_re
             self.delayed(false)
         }
     }
-    for tool in ["read", "find", "files_patch_v1"] {
+    const MODERN: &str = "2026-07-28";
+    for (tool, modern) in ["read", "find", "files_patch_v1"]
+        .into_iter()
+        .flat_map(|tool| [(tool, false), (tool, true)])
+    {
         let scratch = Scratch::new("oauth-workspace-revoke");
         let profile = scratch.profile();
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);
@@ -1050,11 +1054,21 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_and_confirmed_patch_re
             &[],
         );
         let worker = std::thread::spawn(move || {
-            TestClient::new(port).mcp(
-                Some(&tokens.access),
-                &call_body(json!(91), tool, json!({})),
-                &[],
-            )
+            let mut request = call_body(json!(91), tool, json!({}));
+            let headers = if modern {
+                request["params"]["_meta"] = json!({
+                    "io.modelcontextprotocol/protocolVersion": MODERN,
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                });
+                vec![
+                    ("Mcp-Protocol-Version", MODERN),
+                    ("Mcp-Method", "tools/call"),
+                    ("Mcp-Name", tool),
+                ]
+            } else {
+                Vec::new()
+            };
+            TestClient::new(port).mcp(Some(&tokens.access), &request, &headers)
         });
         entered_rx
             .recv_timeout(Duration::from_secs(5))
@@ -1065,7 +1079,17 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_and_confirmed_patch_re
         assert!(!response.text().contains("secret-"), "{}", response.text());
         if tool == "files_patch_v1" {
             assert_eq!(response.status, 200);
+            assert_eq!(
+                response.header("content-type"),
+                Some(if modern {
+                    "application/json"
+                } else {
+                    "text/event-stream"
+                })
+            );
             let rpc = response.rpc();
+            assert_eq!(rpc["jsonrpc"], "2.0");
+            assert_eq!(rpc["id"], 91);
             assert_eq!(rpc["result"]["isError"], true);
             assert_eq!(
                 rpc["result"]["structuredContent"],

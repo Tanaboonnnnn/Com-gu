@@ -466,6 +466,11 @@ impl CoreRuntime {
         });
         let health = Arc::new(HealthState::new());
         health.lease_held.store(true, Ordering::Release);
+        let disk_authority = settings.live_core_authority(&config.profile);
+        let core_health = Arc::clone(&health);
+        let core_authority: comgu_files::OwnerAuthority = Arc::new(move || {
+            !core_health.shutting_down.load(Ordering::Acquire) && disk_authority()
+        });
 
         let recorder = Arc::new(ExecJobRecorder::new());
         let mut handlers = HandlerRegistry::new();
@@ -496,6 +501,7 @@ impl CoreRuntime {
                 let log_sink = log.clone();
                 Arc::new(
                     exec.with_jobs(Arc::clone(&jobs), Arc::clone(&recorder))
+                        .with_owner_authority(Arc::clone(&core_authority))
                         .with_event_log(Arc::new(move |event, detail| {
                             log_sink.event(event, detail);
                         })),
@@ -509,6 +515,7 @@ impl CoreRuntime {
         health.exec_ready.store(true, Ordering::Release);
 
         let backend = NativeCoreBackend::new(Arc::clone(&roots))
+            .with_owner_authority(Arc::clone(&core_authority))
             .with_jobs(Arc::clone(&jobs))
             .with_exec(Arc::clone(&exec));
 
@@ -535,7 +542,8 @@ impl CoreRuntime {
             server_config,
             move || LiveContext { capabilities },
             backend.clone(),
-        );
+        )
+        .with_core_guard(core_authority);
         // Gemini uses its own root-scoped backend and the very same grant
         // on raw admission and OAuth issuance, never generic ChatGPT patch.
         server = gemini_files.configure_server(server, capabilities);
