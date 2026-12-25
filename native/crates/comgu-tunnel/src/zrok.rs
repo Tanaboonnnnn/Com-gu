@@ -429,6 +429,7 @@ pub struct ZrokAdmission {
     live: bool,
     granted: bool,
     granted_owner: Option<OwnerCurrent>,
+    publication: Option<OwnerCurrent>,
     pending: Option<PendingProof>,
 }
 
@@ -444,8 +445,17 @@ impl ZrokAdmission {
             live: true,
             granted: false,
             granted_owner: None,
+            publication: None,
             pending: None,
         })
+    }
+
+    /// Trusted in-process owners may withhold all forwarding until their
+    /// durable route intent is committed; the anonymous pending challenge is
+    /// deliberately unaffected.
+    pub fn with_publication_gate(mut self, gate: OwnerCurrent) -> Self {
+        self.publication = Some(gate);
+        self
     }
 
     #[must_use]
@@ -455,7 +465,9 @@ impl ZrokAdmission {
 
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.permitted() && self.granted
+        self.permitted()
+            && self.granted
+            && self.publication.as_ref().is_none_or(|publish| publish())
     }
 
     fn permitted(&self) -> bool {

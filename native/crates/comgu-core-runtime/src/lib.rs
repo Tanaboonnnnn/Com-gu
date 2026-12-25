@@ -28,6 +28,11 @@ mod connections;
 mod control;
 mod cua;
 mod gateway;
+mod hosted_zrok;
+pub use hosted_zrok::{
+    HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
+    HostedZrokStatus,
+};
 mod gemini_files;
 mod gemini_read;
 // Only Windows has a qualified native held workspace editor. No Unix
@@ -537,8 +542,31 @@ impl CoreRuntime {
             }
         };
         health.mcp_running.store(true, Ordering::Release);
-        let connections =
+        // The explicit owner lane is mutually exclusive with an already
+        // configured Gemini gateway or the legacy zrok mock lifecycle.
+        let enablement = connections.effective_enablement();
+        #[cfg(target_os = "linux")]
+        let hosted_grant = gateway_grant.clone();
+        let mut connections =
             ConnectionManager::start(connections, gateway_grant, &config.profile, &mcp, &log);
+        #[cfg(target_os = "linux")]
+        if !enablement.gemini_gateway
+            && !enablement.zrok2
+            && let Some(grant) = hosted_grant
+            && let Ok(target) = comgu_tunnel::LoopbackTarget::parse(mcp.gemini_url())
+        {
+            connections.install_hosted_zrok(
+                &config.profile,
+                &lease,
+                grant,
+                &settings,
+                &roots_config,
+                capabilities,
+                target,
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (&mut connections, enablement);
         log.event(
             "core_started",
             &format!(
@@ -617,6 +645,12 @@ impl CoreRuntime {
     /// Cheap cloneable reader for the live connection state.
     pub fn connections_handle(&self) -> ConnectionsHandle {
         self.connections.handle()
+    }
+
+    /// Trusted in-process owner only. Never exported through the local-control
+    /// token wire or the remote MCP tool registry.
+    pub fn hosted_zrok_owner(&self) -> Option<HostedZrokOwner> {
+        self.connections.hosted_zrok_owner()
     }
 
     /// The running Gemini gateway, when configured and started.

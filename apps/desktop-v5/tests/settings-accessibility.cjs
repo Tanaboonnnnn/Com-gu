@@ -450,7 +450,7 @@ test('Unix stock Tailscale observer setup saves disabled without publishing or c
   assert.equal(issuer.value,'');
   assert.ok(!calls.some(c=>['set_provider_enabled','core_restart','core_start'].includes(c.command)));
   assert.equal(d.querySelector('[data-focus=toggle-provider-tailscale]').textContent,'Enable saved provider');
-  assert.match(d.querySelector('#setup-body').textContent,/Hosted zrok2 HTTPS setup and public proof are not supported/);
+  assert.match(d.querySelector('#setup-body').textContent,/Hosted zrok2 HTTPS setup and public proof are unavailable/);
   assert.ok(!d.querySelector('[data-zrok-setup]'));
 });
 
@@ -554,4 +554,117 @@ test('unqualified Windows, unsupported platform, and read-only roots never offer
     await settle();
     assert.ok(!calls.some(c => c.command === 'folder_share'));
   }
+});
+
+test('hosted zrok2 actions require reported owner support and never receive pairing credentials', async t => {
+  const status = {available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
+  const roots = [{alias:'gemini-project',path:'/fixture/gemini-project',chatgpt:false,gemini:'read'},
+    {alias:'other',path:'/fixture/other',chatgpt:true,gemini:'off'}];
+  let allow = false;
+  const {d,w,calls,poll,revoke} = await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    connect_hosted_zrok:()=>{ if (allow) { status.saved_ready=true; status.proof_ready=true; } return allow; },
+    show_hosted_zrok_url:()=>true,
+    arm_hosted_zrok_pairing:()=>true,
+    stop_hosted_zrok:()=>{ status.saved_ready=false; status.proof_ready=false; return true; },
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  let draft=d.querySelector('[data-zrok-hosted-setup]');
+  assert.ok(draft); draft.open=true; await settle();
+  let form=draft.querySelector('form');
+  const issuer='https://fixture.shares.zrok.io';
+  let input=form.elements.issuer;
+  input.value=issuer; await poll();
+  assert.equal(input.value,issuer);
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-pair]'));
+  // A native consent cancellation must not appear as successful proof.
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
+  assert.equal(input.value,'');
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
+  assert.match(d.querySelector('#setup-body').textContent,/not currently proven/);
+  allow=true;
+  draft=d.querySelector('[data-zrok-hosted-setup]'); draft.open=true; await settle();
+  form=draft.querySelector('form'); form.elements.issuer.value=issuer;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
+  const submits=calls.filter(c=>c.command==='connect_hosted_zrok');
+  assert.equal(submits.length,2);
+  assert.deepEqual(JSON.parse(JSON.stringify(submits[1].args)),{issuer,selectedRoot:'gemini-project'});
+  assert.ok(!d.querySelector('[data-zrok-hosted-setup]'));
+  assert.match(d.querySelector('#setup-body').textContent,/public route proof succeeded/);
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/A current OAuth pairing is reported by Core|retained OAuth pairing is resumable/);
+  const url=d.querySelector('[data-focus=hosted-zrok-url]');
+  assert.ok(url);url.click();await settle();
+  d.querySelector('[data-focus=hosted-zrok-pair]').click();await settle();
+  for (const command of ['show_hosted_zrok_url','arm_hosted_zrok_pairing']) {
+    const action=calls.filter(c=>c.command===command);
+    assert.equal(action.length,1);
+    assert.ok(!action[0].args || Object.keys(action[0].args).length===0);
+  }
+  assert.ok(!d.querySelector('[type=password]'));
+  assert.ok(!d.body.textContent.includes(issuer));
+  status.paired=true;status.resumable=true;await poll();
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-pair]'));
+  assert.match(d.querySelector('#setup-body').textContent,/retained OAuth pairing is resumable/);
+  const stop=d.querySelector('[data-focus=hosted-zrok-stop]');
+  assert.ok(stop);stop.click();await settle();
+  assert.equal(calls.filter(c=>c.command==='stop_hosted_zrok').length,1);
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
+  assert.ok(!calls.some(c=>['set_provider_enabled','core_restart','core_start'].includes(c.command)));
+  draft=d.querySelector('[data-zrok-hosted-setup]'); draft.open=true; await settle();
+  input=draft.querySelector('input');input.value=issuer;
+  revoke();await poll();
+  assert.equal(input.value,'');
+  assert.equal(d.querySelector('[data-zrok-hosted-setup]'),null);
+});
+
+test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readiness when unavailable', async t => {
+  const status={available:false,saved_ready:false,proof_ready:false,paired:false,resumable:false};
+  const roots=[{alias:'one',path:'/fixture/one',chatgpt:false,gemini:'read'}];
+  const {d,calls,poll}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    stop_hosted_zrok:()=>true,
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  assert.equal(d.querySelector('[data-zrok-hosted-setup]'),null);
+  // All status booleans may be false after a grant is revoked; a retained
+  // in-process owner still needs its explicit native Stop control.
+  const stop = d.querySelector('[data-focus=hosted-zrok-stop]');
+  assert.ok(stop && !stop.disabled);
+  stop.click(); await settle();
+  assert.equal(calls.filter(c=>c.command==='stop_hosted_zrok').length,1);
+  status.available=true;
+  roots.push({alias:'two',path:'/fixture/two',chatgpt:false,gemini:'edit'});
+  await poll();
+  assert.equal(d.querySelector('[data-zrok-hosted-setup]'),null);
+  assert.match(d.querySelector('#setup-body').textContent,/Exactly one currently approved Gemini workspace/);
+  assert.ok(!calls.some(c=>c.command==='connect_hosted_zrok'));
+});
+
+test('hosted route refusal does not open browser, retry proof, or echo arbitrary IPC diagnostics', async t => {
+  const status={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
+  const roots=[{alias:'project',path:'/fixture/project',chatgpt:false,gemini:'read'}];
+  let response='The zrok provider showed an interstitial; route remains closed.';
+  const {d,w,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    connect_hosted_zrok:()=>{throw response;},
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  const submit=async()=>{
+    const draft=d.querySelector('[data-zrok-hosted-setup]');
+    draft.open=true;await settle();
+    const form=draft.querySelector('form');
+    form.elements.issuer.value='https://fixture.shares.zrok.io';
+    form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+  };
+  await submit();
+  assert.match(d.body.textContent,/provider showed an interstitial/);
+  assert.equal(calls.filter(c=>c.command==='connect_hosted_zrok').length,1);
+  response='unexpected IPC secret-like fixture';
+  await submit();
+  assert.ok(!d.body.textContent.includes(response));
+  assert.equal(calls.filter(c=>c.command==='connect_hosted_zrok').length,2);
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-pair]'));
+  assert.ok(!calls.some(c=>c.command==='arm_hosted_zrok_pairing'));
 });

@@ -122,12 +122,14 @@ impl ConnectionsState {
 #[derive(Clone)]
 pub struct ConnectionsHandle {
     state: Arc<Mutex<ConnectionsState>>,
+    hosted_zrok: Option<crate::HostedZrokOwner>,
 }
 
 impl Default for ConnectionsHandle {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(ConnectionsState::all_not_configured())),
+            hosted_zrok: None,
         }
     }
 }
@@ -135,11 +137,17 @@ impl Default for ConnectionsHandle {
 impl ConnectionsHandle {
     #[cfg(test)]
     pub(crate) fn from_state(state: Arc<Mutex<ConnectionsState>>) -> Self {
-        Self { state }
+        Self {
+            state,
+            hosted_zrok: None,
+        }
     }
 
     #[must_use]
     pub fn state(&self) -> ConnectionsState {
+        if let Some(owner) = &self.hosted_zrok {
+            let _ = owner.status();
+        }
         *self
             .state
             .lock()
@@ -871,6 +879,7 @@ pub struct ConnectionManager {
     openai: Option<OpenAiProvider>,
     openai_desktop: Option<OpenAiProvider>,
     gateway: Option<GatewayProvider>,
+    hosted_zrok: Option<crate::HostedZrokOwner>,
     log: BoundedLog,
 }
 
@@ -1020,6 +1029,7 @@ impl ConnectionManager {
             openai,
             openai_desktop,
             gateway,
+            hosted_zrok: None,
             log: log.clone(),
         }
     }
@@ -1028,6 +1038,7 @@ impl ConnectionManager {
     pub fn handle(&self) -> ConnectionsHandle {
         ConnectionsHandle {
             state: Arc::clone(&self.state),
+            hosted_zrok: self.hosted_zrok.clone(),
         }
     }
 
@@ -1044,6 +1055,37 @@ impl ConnectionManager {
     #[must_use]
     pub fn gateway_port(&self) -> Option<u16> {
         self.gateway.as_ref().map(GatewayProvider::port)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)] // actual owner lease and backend scope
+    pub(crate) fn install_hosted_zrok(
+        &mut self,
+        profile: &Path,
+        lease: &Arc<comgu_profile::ProfileLease>,
+        grant: comgu_gemini_gateway::PairingGrant,
+        settings: &crate::Settings,
+        roots: &[(String, std::path::PathBuf)],
+        caps: crate::EffectiveCapabilities,
+        target: comgu_tunnel::LoopbackTarget,
+    ) {
+        if self.gateway.is_none() && self.zrok.is_none() {
+            self.hosted_zrok = crate::HostedZrokOwner::new(
+                profile,
+                lease,
+                grant,
+                settings,
+                roots,
+                caps,
+                target,
+                Arc::clone(&self.state),
+                self.log.clone(),
+            );
+        }
+    }
+
+    pub(crate) fn hosted_zrok_owner(&self) -> Option<crate::HostedZrokOwner> {
+        self.hosted_zrok.clone()
     }
 
     /// Stop every started component in reverse startup order and return the
@@ -1070,6 +1112,11 @@ impl ConnectionManager {
         if let Some(tailscale) = self.tailscale.take() {
             tailscale.stop(&self.state, &self.log);
             steps.push(ShutdownStep::TailscaleStopped);
+        }
+        if let Some(owner) = self.hosted_zrok.take()
+            && owner.shutdown()
+        {
+            steps.push(ShutdownStep::GatewayStopped);
         }
         if let Some(gateway) = self.gateway.take() {
             gateway.stop(&self.state, &self.log);

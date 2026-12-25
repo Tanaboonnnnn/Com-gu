@@ -642,6 +642,7 @@ pub struct PairingStore {
     route_kind: RouteKind,
     grant_scope: String,
     grant: PairingGrant,
+    owner_private: bool,
     pin_style: PinStyle,
     clock: Clock,
 }
@@ -670,10 +671,16 @@ impl PairingStore {
             issuer: issuer.into(),
             grant_scope: crate::crypto::hex(&grant.digest),
             grant,
+            owner_private: false,
             route_kind,
             pin_style,
             clock,
         }
+    }
+
+    pub(crate) fn with_owner_private(mut self) -> Self {
+        self.owner_private = true;
+        self
     }
 
     #[must_use]
@@ -696,7 +703,12 @@ impl PairingStore {
     }
 
     fn load(&self) -> Result<State, StateError> {
-        let Some(bytes) = read_bounded(&self.path, STATE_MAX_BYTES)? else {
+        let bytes = if self.owner_private {
+            crate::owned_state::read(&self.path, STATE_MAX_BYTES)
+        } else {
+            read_bounded(&self.path, STATE_MAX_BYTES)
+        }?;
+        let Some(bytes) = bytes else {
             return Ok(State::blank(
                 &self.issuer,
                 self.route_kind,
@@ -738,7 +750,11 @@ impl PairingStore {
         if bytes.len() > STATE_MAX_BYTES {
             return Err(StateError::TooLarge);
         }
-        write_private_atomic(&self.path, &bytes)
+        if self.owner_private {
+            crate::owned_state::write(&self.path, &bytes)
+        } else {
+            write_private_atomic(&self.path, &bytes)
+        }
     }
 
     /// The same immutable host-owned grant used for pairing, tokens and

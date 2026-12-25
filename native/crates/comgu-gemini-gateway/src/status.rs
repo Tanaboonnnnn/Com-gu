@@ -15,6 +15,7 @@ pub const HANDSHAKE_LOG_MAX_BYTES: u64 = 16_384;
 #[derive(Clone, Debug)]
 pub struct HandshakeLog {
     path: PathBuf,
+    owner_private: bool,
 }
 
 impl HandshakeLog {
@@ -22,7 +23,13 @@ impl HandshakeLog {
     pub fn new(state_dir: &Path) -> Self {
         Self {
             path: state_dir.join("handshake-status.ndjson"),
+            owner_private: false,
         }
+    }
+
+    pub(crate) fn with_owner_private(mut self) -> Self {
+        self.owner_private = true;
+        self
     }
 
     #[must_use]
@@ -46,6 +53,11 @@ impl HandshakeLog {
             return;
         };
         line.push('\n');
+        if self.owner_private {
+            let _ =
+                crate::owned_state::append(&self.path, line.as_bytes(), HANDSHAKE_LOG_MAX_BYTES);
+            return;
+        }
         if let Ok(metadata) = fs::metadata(&self.path) {
             if metadata.len() > HANDSHAKE_LOG_MAX_BYTES {
                 let _ = OpenOptions::new()

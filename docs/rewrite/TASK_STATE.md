@@ -1,5 +1,38 @@
 # Rewrite task state
 
+## PR #31 current qualification checkpoint (2026-12-25, 16:51 ICT)
+
+**IN_PROGRESS — pending consolidated review.** The development branch head
+`c4cd331e4a8e5a1123c01002caf40c4bb5782f5a` passed both hosted Native PR jobs
+([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765253190)) and
+Security/Verify Linux. Verify Windows was still running at this checkpoint.
+The earlier exact `a2daaf9` revision passed all five applicable checks.
+
+- Windows hosted native tests explicitly passed the production-composition
+  scoped edit grant/receipt/revocation and v2/read-only ceiling fixtures; Desktop
+  unit tests 31/31, build and real window capture also passed. This establishes
+  the Windows native contract with synthetic approved workspace and OAuth, not
+  actual installed ordinary-user setup or a live Google account.
+- Following candidate adds the owner-driven hosted zrok workflow on **Linux**:
+  a user-owned preconfigured Reserved Name and exact one approved Gemini root,
+  explicit native owner confirmation, proof before durable active intent,
+  independent local Stop and explicit reproof after restart. No automatic public
+  route creation or provider credential submission. Windows hosted route remains
+  unavailable because its entire private OAuth-state store has not been qualified.
+  The local synthetic lifecycle/UI are tested; hosted account/TLS and native
+  installed dialogs are **NOT_RUN**. See [ZROK_HOSTED_OWNER.md](ZROK_HOSTED_OWNER.md).
+- The current drivers do not prove lifetime-bound, foreground-targeted Gemini
+  input; GUI calls remain refused. Linux edits, scoped Gemini project execution,
+  separate Dotmai transport, Windows stock Tailscale pipe and hosted/live provider
+  parity are not complete. See [GEMINI_CUA_SCOPE.md](GEMINI_CUA_SCOPE.md). Do not
+  interpret passing CI as full parity or a release approval.
+
+Next: run hosted CI on the combined owner workflow; verify actual results and
+specific remaining limits before handing the existing draft PR to the owner for
+one consolidated review. Do not publish a stable release or merge main.
+
+---
+
 ## PR #31 current qualification checkpoint (2026-12-25, 16:45 ICT)
 
 **IN_PROGRESS — not a release-ready claim.** The last completely green hosted

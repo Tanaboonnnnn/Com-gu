@@ -29,6 +29,8 @@ pub mod crypto;
 pub mod gateway;
 pub mod http;
 pub mod issuer;
+mod owned_state;
+pub use owned_state::write as write_owner_zrok_state;
 pub mod state;
 pub mod status;
 

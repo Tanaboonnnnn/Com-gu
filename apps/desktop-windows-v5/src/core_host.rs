@@ -63,6 +63,8 @@ struct Finished {
     ever_owned: AtomicBool,
     stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
+    hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
+    hosted_zrok_session: Arc<()>,
 }
 
 impl Finished {
@@ -74,6 +76,8 @@ impl Finished {
             ever_owned: AtomicBool::new(false),
             stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
+            hosted_zrok: Mutex::new(None),
+            hosted_zrok_session: Arc::new(()),
         }
     }
 
@@ -105,6 +109,11 @@ impl Finished {
 
     fn mark(&self) {
         self.started.store(false, Ordering::Release);
+        // Never retain this runtime's in-process owner authority after its
+        // hosted lifetime ends. A replacement gets a fresh session marker.
+        if let Ok(mut owner) = self.hosted_zrok.lock() {
+            *owner = None;
+        }
         let mut done = self
             .done
             .lock()
@@ -166,6 +175,19 @@ pub(crate) struct CoreHost {
 impl CoreHost {
     pub fn serving(&self) -> bool {
         self.finished.started()
+    }
+
+    pub(crate) fn hosted_zrok_owner(
+        &self,
+    ) -> Option<(Arc<()>, comgu_core_runtime::HostedZrokOwner)> {
+        if !self.serving() {
+            return None;
+        }
+        let owner = self.finished.hosted_zrok.lock().ok()?.as_ref()?.clone();
+        if !self.serving() {
+            return None;
+        }
+        Some((Arc::clone(&self.finished.hosted_zrok_session), owner))
     }
 
     pub fn finished(&self) -> bool {
@@ -284,6 +306,9 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::FAILURE,
         };
+        if let Ok(mut owner) = finished.hosted_zrok.lock() {
+            *owner = runtime.hosted_zrok_owner();
+        }
         let dispatch = runtime.dispatch();
         let shared = Arc::new(Mutex::new(RuntimeSlot {
             runtime: Some(runtime),

@@ -369,6 +369,7 @@ pub struct RunningGateway {
     port: u16,
     route: RouteInfo,
     state_dir: PathBuf,
+    owner_private: bool,
     store: Arc<PairingStore>,
     log: Arc<HandshakeLog>,
     zrok: Option<Arc<Mutex<ZrokAdmission>>>,
@@ -392,23 +393,60 @@ impl RunningGateway {
     /// to the same issuer, kind and workspace grant. A file for another issuer or
     /// route is refused rather than adopted.
     pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
+        Self::start_inner(config, proxy, None)
+    }
+
+    /// Trusted local owner only: state_dir is an already held, verified private
+    /// directory owned by the active profile lease. Never run chmod/icacls on
+    /// this path. The host must retain its held-directory identity and validate
+    /// existing fixed state files throughout the listener's lifetime.
+    /// OAuth forwarding stays gated until the owner durably commits intent.
+    pub fn start_owner_zrok(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        publication: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Self, GatewayError> {
+        if !cfg!(target_os = "linux")
+            || !matches!(config.route, RouteSpec::Zrok2 { .. })
+            || config.port != ZROK_LOOPBACK_PORT
+        {
+            return Err(GatewayError::InvalidRoute);
+        }
+        Self::start_inner(config, proxy, Some(publication))
+    }
+
+    fn start_inner(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        publication: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Result<Self, GatewayError> {
         let info = config
             .route
             .info()
             .map_err(|_| GatewayError::InvalidRoute)?;
         info.validate_port(config.port)
             .map_err(|_| GatewayError::InvalidPort)?;
-        ensure_private_dir(&config.state_dir)?;
+        let owner_private = publication.is_some();
+        if !owner_private {
+            ensure_private_dir(&config.state_dir)?;
+        }
         let clock = config.clock.unwrap_or_else(system_clock);
-        let store = Arc::new(PairingStore::new(
+        let store = PairingStore::new(
             config.state_dir.join("pairing.json"),
             info.issuer(),
             info.kind(),
             proxy.pairing_grant(),
             config.pin_style,
             Arc::clone(&clock),
-        ));
-        let log = Arc::new(HandshakeLog::new(&config.state_dir));
+        );
+        let log = HandshakeLog::new(&config.state_dir);
+        let (store, log) = if owner_private {
+            (store.with_owner_private(), log.with_owner_private())
+        } else {
+            (store, log)
+        };
+        let store = Arc::new(store);
+        let log = Arc::new(log);
         let existed = store.exists();
         let grant_reset = store.prepare_grant()?;
         let paired = store.paired().map_err(GatewayError::State)?;
@@ -427,9 +465,11 @@ impl RunningGateway {
             ],
         );
         let zrok = if info.is_zrok() {
-            Some(Arc::new(Mutex::new(
-                ZrokAdmission::new(info.issuer()).map_err(GatewayError::Zrok)?,
-            )))
+            let mut admission = ZrokAdmission::new(info.issuer()).map_err(GatewayError::Zrok)?;
+            if let Some(gate) = publication {
+                admission = admission.with_publication_gate(gate);
+            }
+            Some(Arc::new(Mutex::new(admission)))
         } else {
             None
         };
@@ -510,6 +550,7 @@ impl RunningGateway {
             port,
             route: info,
             state_dir: config.state_dir,
+            owner_private,
             store,
             log,
             zrok,
@@ -648,6 +689,14 @@ impl RunningGateway {
         self.store.revoke().map_err(GatewayError::State)
     }
 
+    fn write_state(&self, path: &Path, bytes: &[u8]) -> Result<(), StateError> {
+        if self.owner_private {
+            crate::owned_state::write(path, bytes)
+        } else {
+            write_private_atomic(path, bytes)
+        }
+    }
+
     /// Persists the saved route record for Tailscale/manual routes, or the
     /// zrok2 route record without an active resume intent.
     pub fn save_route(&self, selected_root: &str) -> Result<(), GatewayError> {
@@ -661,13 +710,13 @@ impl RunningGateway {
                     issuer: self.route.issuer().to_owned(),
                     port: self.port,
                 };
-                write_private_atomic(&self.state_dir.join("gemini-route.json"), &record.encode())
+                self.write_state(&self.state_dir.join("gemini-route.json"), &record.encode())
                     .map_err(GatewayError::State)
             }
             RouteKind::Zrok2 => {
                 let saved = ZrokSavedRoute::parse(self.route.issuer(), selected_root)
                     .map_err(|_| GatewayError::InvalidRoute)?;
-                write_private_atomic(
+                self.write_state(
                     &self.state_dir.join("gemini-zrok-route.json"),
                     &encode_zrok_route(&saved),
                 )
@@ -697,7 +746,7 @@ impl RunningGateway {
         let saved = ZrokSavedRoute::parse(self.route.issuer(), selected_root)
             .map_err(|_| GatewayError::InvalidRoute)?;
         let route_bytes = encode_zrok_route(&saved);
-        write_private_atomic(&self.state_dir.join("gemini-zrok-route.json"), &route_bytes)
+        self.write_state(&self.state_dir.join("gemini-zrok-route.json"), &route_bytes)
             .map_err(GatewayError::State)?;
         let identity = route_identity(&route_bytes);
         let scope = scope_digest(scope_material);
@@ -709,7 +758,7 @@ impl RunningGateway {
             capabilities,
         )
         .map_err(|_| GatewayError::InvalidRoute)?;
-        write_private_atomic(
+        self.write_state(
             &self.state_dir.join("gemini-zrok-resume.json"),
             &encode_zrok_resume_active(&record),
         )
@@ -724,7 +773,7 @@ impl RunningGateway {
         if self.stopped {
             return Err(GatewayError::Stopped);
         }
-        write_private_atomic(
+        self.write_state(
             &self.state_dir.join("gemini-zrok-resume.json"),
             &encode_zrok_resume_stopped(),
         )

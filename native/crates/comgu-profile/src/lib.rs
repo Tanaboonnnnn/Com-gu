@@ -186,6 +186,87 @@ impl ProfileLease {
         })
     }
 
+    /// Fixed Linux-only hosted zrok state leaf under the actual leased
+    /// directory. No arbitrary path input, no ownership/ACL changes and no
+    /// adoption of an unexpected object after a racing create.
+    #[cfg(target_os = "linux")]
+    pub fn open_zrok_owner_dir(
+        &self,
+        create: bool,
+    ) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, mkdirat, openat, statat};
+        use rustix::io::Errno;
+        let owner = rustix::process::geteuid().as_raw();
+        let parent = fstat(&self._directory).map_err(|_| LeaseError::Unavailable)?;
+        if FileType::from_raw_mode(parent.st_mode) != FileType::Directory
+            || parent.st_uid != owner
+            || parent.st_mode & 0o077 != 0
+        {
+            return Err(LeaseError::UnsafeProfile);
+        }
+        const NAME: &str = "gemini-zrok-native";
+        let open = || {
+            openat(
+                &self._directory,
+                NAME,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        };
+        let directory = match open() {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) if !create => return Ok(None),
+            Err(Errno::NOENT) => {
+                mkdirat(&self._directory, NAME, Mode::RWXU)
+                    .map_err(|_| LeaseError::UnsafeProfile)?;
+                rustix::fs::fsync(&self._directory).map_err(|_| LeaseError::Unavailable)?;
+                open().map_err(|_| LeaseError::UnsafeProfile)?
+            }
+            Err(_) => return Err(LeaseError::UnsafeProfile),
+        };
+        let admitted = fstat(&directory).map_err(|_| LeaseError::Unavailable)?;
+        let named = statat(&self._directory, NAME, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| LeaseError::UnsafeProfile)?;
+        if FileType::from_raw_mode(admitted.st_mode) != FileType::Directory
+            || admitted.st_uid != owner
+            || admitted.st_mode & 0o7777 != 0o700
+            || admitted.st_dev != parent.st_dev
+            || admitted.st_ino == 0
+            || named.st_dev != admitted.st_dev
+            || named.st_ino != admitted.st_ino
+        {
+            return Err(LeaseError::UnsafeProfile);
+        }
+        Ok(Some(directory))
+    }
+
+    /// Recheck that the lexical owner-selected profile still names this
+    /// already leased directory rather than an alias or replacement.
+    #[cfg(target_os = "linux")]
+    pub fn owns_zrok_profile(&self, profile: &Path) -> bool {
+        use rustix::fs::{Mode, OFlags, fstat, open};
+        let Ok(canonical) = std::fs::canonicalize(profile) else {
+            return false;
+        };
+        if canonical != profile {
+            return false;
+        }
+        let Ok(fd) = open(
+            profile,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return false;
+        };
+        let (Ok(actual), Ok(held)) = (fstat(&fd), fstat(&self._directory)) else {
+            return false;
+        };
+        actual.st_dev == held.st_dev
+            && actual.st_ino == held.st_ino
+            && actual.st_uid == rustix::process::geteuid().as_raw()
+            && actual.st_mode & 0o077 == 0
+    }
+
     /// Transfers the genuine Windows first-run guard and its already held lock.
     ///
     /// The guard came from a separate admitted owner. This neither discovers nor

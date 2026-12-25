@@ -1,7 +1,7 @@
 //! The host handle belongs to this window's process. A successful status
 //! request alone never grants permission to stop an external Core.
 use crate::core_host::CoreHost;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +17,9 @@ pub(crate) struct Lifecycle {
     slot: Arc<Mutex<Option<CoreHost>>>,
     launch: Option<Arc<dyn Fn() -> CoreHost + Send + Sync>>,
     close_state: Arc<AtomicU8>,
+    // Serializes native consent/dialogs and one explicit hosted zrok action.
+    // The ordinary Core slot is not held while waiting for user input.
+    hosted_zrok_action: Arc<AtomicBool>,
 }
 
 impl Lifecycle {
@@ -25,6 +28,7 @@ impl Lifecycle {
             slot: Arc::default(),
             launch: hosted.then(|| Arc::new(launch) as _),
             close_state: Arc::new(AtomicU8::new(OPEN)),
+            hosted_zrok_action: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -139,7 +143,7 @@ impl Lifecycle {
 }
 
 use crate::activity::ActivityState;
-use comgu_core_runtime::{Settings, SettingsEdit};
+use comgu_core_runtime::{HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit};
 use tauri::State;
 
 impl Lifecycle {
@@ -197,6 +201,50 @@ impl Lifecycle {
         Settings::edit(&profile, edit).map_err(|e| e.to_string())
     }
 
+    fn begin_hosted_zrok_action(&self) -> Result<HostedZrokAction, String> {
+        self.require_open()?;
+        if self.hosted_zrok_action.swap(true, Ordering::AcqRel) {
+            return Err("Hosted zrok2 owner action already in progress.".into());
+        }
+        Ok(HostedZrokAction(Arc::clone(&self.hosted_zrok_action)))
+    }
+
+    fn hosted_zrok_session(&self) -> Result<(Arc<()>, HostedZrokOwner), String> {
+        self.require_open()?;
+        let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
+        slot.as_ref()
+            .and_then(CoreHost::hosted_zrok_owner)
+            .ok_or_else(|| "Hosted zrok2 setup is not available for this owned Core.".to_owned())
+    }
+
+    fn hosted_zrok_current(&self, marker: &Arc<()>, require_proof: bool) -> bool {
+        self.hosted_zrok_session().is_ok_and(|(session, owner)| {
+            Arc::ptr_eq(marker, &session) && (!require_proof || owner.status().proof_ready)
+        })
+    }
+
+    fn with_hosted_zrok<T>(
+        &self,
+        marker: &Arc<()>,
+        operation: impl FnOnce(HostedZrokOwner) -> Result<T, HostedZrokOwnerError>,
+    ) -> Result<T, String> {
+        // Keep the owned in-process host fixed only during the actual
+        // bounded operation, never through native confirmation/dialogs.
+        self.require_open()?;
+        let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
+        let (session, owner) = slot
+            .as_ref()
+            .and_then(CoreHost::hosted_zrok_owner)
+            .ok_or("Hosted zrok2 setup is not available for this owned Core.")?;
+        if !Arc::ptr_eq(marker, &session) {
+            return Err("Core changed. Approve the route again.".into());
+        }
+        self.require_open()?;
+        let result = operation(owner).map_err(hosted_zrok_error)?;
+        self.require_open()?;
+        Ok(result)
+    }
+
     async fn save(&self, state: &ActivityState, edit: SettingsEdit) -> Result<(), String> {
         let lifecycle = self.clone();
         let state = state.clone();
@@ -204,6 +252,141 @@ impl Lifecycle {
             .await
             .map_err(|_| "Settings update failed.".to_owned())?
     }
+}
+
+struct HostedZrokAction(Arc<AtomicBool>);
+
+impl Drop for HostedZrokAction {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+// Errors cross into the renderer only as a fixed diagnostic, never a URL,
+// OAuth secret, proof response or third-party transport error.
+fn hosted_zrok_error(error: HostedZrokOwnerError) -> String {
+    // The runtime's Display matches only fixed redacted enum diagnostics
+    // (including TLS/access/interstitial distinctions), not nested errors.
+    error.to_string()
+}
+
+#[derive(Clone, Copy)]
+enum OwnerDialogKind {
+    Confirm,
+    Details,
+}
+
+fn show_native_owner_dialog(
+    window: &tauri::WebviewWindow,
+    title: &str,
+    description: &str,
+    kind: OwnerDialogKind,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let Ok(parent) = window.gtk_window() else {
+            return false;
+        };
+        let confirm = matches!(kind, OwnerDialogKind::Confirm);
+        let dialog = gtk::MessageDialog::new(
+            Some(&parent),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            if confirm {
+                gtk::MessageType::Question
+            } else {
+                gtk::MessageType::Info
+            },
+            if confirm {
+                gtk::ButtonsType::YesNo
+            } else {
+                gtk::ButtonsType::Ok
+            },
+            description,
+        );
+        dialog.set_title(title);
+        dialog.set_default_response(if confirm {
+            gtk::ResponseType::No
+        } else {
+            gtk::ResponseType::Ok
+        });
+        // Owner may select/copy native details manually; never write to the
+        // clipboard automatically or return credentials across renderer IPC.
+        if !confirm && let Ok(area) = dialog.message_area().downcast::<gtk::Box>() {
+            for child in area.children() {
+                if let Ok(label) = child.downcast::<gtk::Label>() {
+                    label.set_selectable(true);
+                }
+            }
+        }
+        let result = dialog.run();
+        dialog.close();
+        result
+            == if confirm {
+                gtk::ResponseType::Yes
+            } else {
+                gtk::ResponseType::Ok
+            }
+    }
+    #[cfg(windows)]
+    {
+        let confirm = matches!(kind, OwnerDialogKind::Confirm);
+        let result = rfd::MessageDialog::new()
+            .set_parent(window)
+            .set_title(title)
+            .set_description(description)
+            .set_level(if confirm {
+                rfd::MessageLevel::Warning
+            } else {
+                rfd::MessageLevel::Info
+            })
+            .set_buttons(if confirm {
+                rfd::MessageButtons::YesNo
+            } else {
+                rfd::MessageButtons::Ok
+            })
+            .show();
+        result
+            == if confirm {
+                rfd::MessageDialogResult::Yes
+            } else {
+                rfd::MessageDialogResult::Ok
+            }
+    }
+}
+
+async fn hosted_zrok_dialog(
+    window: tauri::WebviewWindow,
+    lifecycle: Lifecycle,
+    marker: Arc<()>,
+    title: &'static str,
+    description: String,
+    kind: OwnerDialogKind,
+    require_proof: bool,
+) -> Result<bool, String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let dialog_window = window.clone();
+    let active = Arc::new(AtomicBool::new(true));
+    let dialog_active = Arc::clone(&active);
+    // GTK widgets must be created on the main thread. The async command
+    // awaits from a blocking worker so the real Core/proof never blocks it.
+    window
+        .run_on_main_thread(move || {
+            let accepted = dialog_active.load(Ordering::Acquire)
+                && lifecycle.hosted_zrok_current(&marker, require_proof)
+                && show_native_owner_dialog(&dialog_window, title, &description, kind);
+            let _ = sender.send(accepted);
+        })
+        .map_err(|_| "Native owner dialog unavailable.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver
+            .recv_timeout(Duration::from_secs(120))
+            .map_err(|_| "Native owner dialog was not completed.".to_owned());
+        active.store(false, Ordering::Release);
+        result
+    })
+    .await
+    .map_err(|_| "Native owner dialog failed.".to_owned())?
 }
 
 #[tauri::command]
@@ -240,12 +423,22 @@ pub async fn folder_list(
         };
         let mut openai = provider("openai_tunnel", settings.connections.openai_tunnel);
         openai["desktop_saved"] = serde_json::json!(settings.openai_desktop_saved());
+        let hosted_zrok = lifecycle.hosted_zrok_session().ok().and_then(|(marker, owner)| {
+            let status = owner.status();
+            // No saved URL, proof path/response, PIN or OAuth client returned.
+            // Recheck the in-process incarnation after the status snapshot.
+            lifecycle.hosted_zrok_current(&marker, false).then(|| {
+                serde_json::json!({"available":status.available, "saved_ready":status.saved_ready,
+                    "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
+            })
+        });
         if !lifecycle.controls().0 || state.current_profile().as_ref() != Some(&profile) {
             return Err("Local Core required.".into());
         }
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
             "gemini_edit_backend_supported": cfg!(windows),
+            "hosted_zrok":hosted_zrok,
             "openai_setup_available":settings.openai_setup_available(&profile),
             "tailscale_setup_available":settings.tailscale_setup_available(&profile),
             "saved_providers":{
@@ -346,6 +539,149 @@ pub async fn configure_tailscale_observer(
     })
     .await
     .map_err(|_| "Could not save local observation target.".to_owned())?
+}
+
+// The only command that can trigger the hosted public proof requires a
+// fresh explicit native consent for this exact reserved issuer/root.
+// No externally supplied proof path, credentials, target port or API host.
+#[tauri::command]
+pub async fn connect_hosted_zrok(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+    issuer: String,
+    selected_root: String,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, owner) = lifecycle.hosted_zrok_session()?;
+    let validate_issuer = issuer.clone();
+    let validate_root = selected_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        owner
+            .validate_request(&validate_issuer, &validate_root)
+            .map_err(hosted_zrok_error)
+    })
+    .await
+    .map_err(|_| "Could not validate reserved route.".to_owned())??;
+    let description = format!(
+        "Reserved issuer: {issuer}\nApproved Gemini root: /{selected_root}\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action."
+    );
+    if !hosted_zrok_dialog(
+        window,
+        lifecycle.clone(),
+        Arc::clone(&marker),
+        "Verify existing zrok2 Reserved Name",
+        description,
+        OwnerDialogKind::Confirm,
+        false,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&lifecycle.close_state);
+        lifecycle.with_hosted_zrok(&marker, move |owner| {
+            owner.connect(&issuer, &selected_root, move || {
+                closing.load(Ordering::Acquire) == OPEN
+            })
+        })?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Hosted route verification could not complete.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn stop_hosted_zrok(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_zrok_session()?;
+    if !hosted_zrok_dialog(window, lifecycle.clone(), Arc::clone(&marker),
+        "Stop hosted zrok2 Gemini route",
+        "Stop ComGu's local OAuth listener and persist its stopped intent? This does not stop or release your external zrok share.".into(),
+        OwnerDialogKind::Confirm, false).await? {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.with_hosted_zrok(&marker, |owner| owner.stop())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Hosted zrok2 stop could not complete.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn show_hosted_zrok_url(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_zrok_session()?;
+    let worker_lifecycle = lifecycle.clone();
+    let worker_marker = Arc::clone(&marker);
+    let connection = tauri::async_runtime::spawn_blocking(move || {
+        worker_lifecycle.with_hosted_zrok(&worker_marker, |owner| owner.connection_details())
+    })
+    .await
+    .map_err(|_| "Verified connection details unavailable.".to_owned())??;
+    let description = format!(
+        "Gemini MCP URL: {}\n\nCurrent route proof succeeded. Gemini OAuth pairing remains a separate step. This URL is available only while the current proof and grant remain valid.",
+        connection.mcp_url
+    );
+    hosted_zrok_dialog(
+        window,
+        lifecycle,
+        marker,
+        "Verified Gemini MCP URL",
+        description,
+        OwnerDialogKind::Details,
+        true,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn arm_hosted_zrok_pairing(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_zrok_session()?;
+    if !hosted_zrok_dialog(window.clone(), lifecycle.clone(), Arc::clone(&marker),
+        "Create Gemini OAuth pairing",
+        "Create a local five-minute pairing window for the currently verified route? Credentials will be revealed once in a native dialog. This is not external zrok account authentication.".into(),
+        OwnerDialogKind::Confirm, true).await? {
+        return Ok(false);
+    }
+    let worker_lifecycle = lifecycle.clone();
+    let worker_marker = Arc::clone(&marker);
+    let pairing = tauri::async_runtime::spawn_blocking(move || {
+        worker_lifecycle.with_hosted_zrok(&worker_marker, |owner| owner.arm_pairing())
+    })
+    .await
+    .map_err(|_| "Gemini pairing credentials unavailable.".to_owned())??;
+    // Secret strings remain in native memory; no serde, renderer roundtrip,
+    // log, status snapshot, telemetry or implicit clipboard write.
+    let description = format!(
+        "Gemini MCP URL: {}\nOAuth client ID: {}\nOAuth client secret: {}\nApproval PIN: {}\n\nThe initial pairing window is five minutes. Keep these private.",
+        pairing.mcp_url, pairing.client_id, pairing.client_secret, pairing.pin,
+    );
+    hosted_zrok_dialog(
+        window,
+        lifecycle,
+        marker,
+        "Gemini OAuth pairing (one-time details)",
+        description,
+        OwnerDialogKind::Details,
+        true,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -490,6 +826,19 @@ mod close_tests {
         assert!(lifecycle.change(false, true).is_err());
         lifecycle.launch_initial();
         assert!(!lifecycle.close_with_timeout(Duration::ZERO));
+    }
+
+    #[test]
+    fn hosted_zrok_actions_serialize_and_never_admit_client_only_or_closed_host() {
+        let lifecycle = Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
+        assert!(lifecycle.hosted_zrok_session().is_err());
+        let active = lifecycle.begin_hosted_zrok_action().unwrap();
+        assert!(lifecycle.begin_hosted_zrok_action().is_err());
+        drop(active);
+        assert!(lifecycle.begin_hosted_zrok_action().is_ok());
+        assert!(lifecycle.close_with_timeout(Duration::ZERO));
+        assert!(lifecycle.hosted_zrok_session().is_err());
+        assert!(lifecycle.begin_hosted_zrok_action().is_err());
     }
 
     #[test]
