@@ -12,7 +12,7 @@ use std::future::Future;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -90,6 +90,10 @@ pub struct AuthenticatedProxyAuthority {
     access_digest: String,
     store: Arc<PairingStore>,
     listener_live: Arc<AtomicBool>,
+    revoke_epoch: Arc<AtomicU64>,
+    admitted_epoch: u64,
+    retired: Arc<AtomicBool>,
+    zrok: Option<Arc<Mutex<ZrokAdmission>>>,
 }
 
 impl fmt::Debug for AuthenticatedProxyAuthority {
@@ -107,6 +111,8 @@ impl AuthenticatedProxyAuthority {
     /// even if its stable issuer/client principal is unchanged.
     pub fn same_session(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.listener_live, &other.listener_live)
+            && Arc::ptr_eq(&self.revoke_epoch, &other.revoke_epoch)
+            && self.admitted_epoch == other.admitted_epoch
             && Arc::ptr_eq(&self.store, &other.store)
             && self.principal == other.principal
             && ct_eq(
@@ -119,14 +125,33 @@ impl AuthenticatedProxyAuthority {
     /// worker before every consent/capture/dispatch boundary. A revoked,
     /// expired, refreshed, replaced or unreadable token fails closed.
     pub fn is_current(&self) -> bool {
-        self.listener_live.load(Ordering::Acquire)
+        if self.retired.load(Ordering::Acquire) {
+            return false;
+        }
+        let current_epoch = || {
+            self.admitted_epoch & 1 == 0
+                && self.revoke_epoch.load(Ordering::Acquire) == self.admitted_epoch
+                && self.listener_live.load(Ordering::Acquire)
+                // Hosted Stop first withdraws publication, then persists its
+                // intent and stops the listener. An already admitted request
+                // must obey that same current ingress/proof boundary. Never
+                // wait recursively on a possibly held owner-admission lock.
+                && self.zrok.as_ref().is_none_or(|zrok| {
+                    zrok.try_lock().is_ok_and(|admission| admission.ready())
+                })
+        };
+        let valid = current_epoch()
             && self
                 .store
                 .authenticate_digest(Some(&self.access_digest))
                 .is_ok_and(|(status, principal)| {
                     status == VerifyStatus::Valid && principal.as_deref() == Some(&self.principal)
                 })
-            && self.listener_live.load(Ordering::Acquire)
+            && current_epoch();
+        if !valid {
+            self.retired.store(true, Ordering::Release);
+        }
+        valid && !self.retired.load(Ordering::Acquire)
     }
 }
 
@@ -351,6 +376,7 @@ impl Drop for RetireProxyAuthority {
 
 struct GatewayContext {
     listener_live: Arc<AtomicBool>,
+    revoke_epoch: Arc<AtomicU64>,
     port: u16,
     info: RouteInfo,
     store: Arc<PairingStore>,
@@ -366,6 +392,7 @@ struct GatewayContext {
 /// its thread.
 pub struct RunningGateway {
     listener_live: Arc<AtomicBool>,
+    revoke_epoch: Arc<AtomicU64>,
     port: u16,
     route: RouteInfo,
     state_dir: PathBuf,
@@ -484,6 +511,8 @@ impl RunningGateway {
         let thread_clock = Arc::clone(&clock);
         let thread_proxy = Arc::clone(&proxy);
         let listener_live = Arc::new(AtomicBool::new(true));
+        let revoke_epoch = Arc::new(AtomicU64::new(0));
+        let thread_epoch = Arc::clone(&revoke_epoch);
         let thread_live = Arc::clone(&listener_live);
         let pin_style = config.pin_style;
         let bind_port = config.port;
@@ -520,6 +549,7 @@ impl RunningGateway {
                     let _ = ready_tx.send(Ok(port));
                     let context = Arc::new(GatewayContext {
                         listener_live: thread_live,
+                        revoke_epoch: thread_epoch,
                         port,
                         info: thread_info,
                         store: thread_store,
@@ -547,6 +577,7 @@ impl RunningGateway {
         };
         Ok(Self {
             listener_live,
+            revoke_epoch,
             port,
             route: info,
             state_dir: config.state_dir,
@@ -686,6 +717,23 @@ impl RunningGateway {
     }
 
     pub fn revoke(&self) -> Result<(), GatewayError> {
+        // Odd epochs denote an owner revocation in progress. Retire all
+        // existing opaque proofs even if token state is later restored.
+        // A failed store mutation still requires a new explicit GUI grant.
+        let before = self.revoke_epoch.load(Ordering::Acquire);
+        if before & 1 != 0 || before >= u64::MAX - 1 {
+            return Err(GatewayError::Io);
+        }
+        self.revoke_epoch
+            .compare_exchange(before, before + 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| GatewayError::Io)?;
+        struct FinishEpoch<'a>(&'a AtomicU64, u64);
+        impl Drop for FinishEpoch<'_> {
+            fn drop(&mut self) {
+                self.0.store(self.1, Ordering::Release);
+            }
+        }
+        let _finish = FinishEpoch(&self.revoke_epoch, before + 2);
         self.store.revoke().map_err(GatewayError::State)
     }
 
@@ -1806,6 +1854,7 @@ fn parse_bearer(value: &str) -> Option<&str> {
 }
 
 async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>) -> Response {
+    let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
     let authorization = head.headers.get("authorization");
     let token = authorization.and_then(parse_bearer);
     let (status, principal) = match token {
@@ -1859,6 +1908,10 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         access_digest: digest_b64(token.as_bytes()),
         store: Arc::clone(&context.store),
         listener_live: Arc::clone(&context.listener_live),
+        revoke_epoch: Arc::clone(&context.revoke_epoch),
+        admitted_epoch,
+        retired: Arc::new(AtomicBool::new(false)),
+        zrok: context.zrok.as_ref().map(Arc::clone),
     };
     let request = ProxyRequest {
         method: head.method.clone(),

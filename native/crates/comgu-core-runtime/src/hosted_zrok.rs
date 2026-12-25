@@ -89,6 +89,10 @@ impl fmt::Debug for HostedZrokPairing {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/support/gateway.rs"]
+mod gateway_fixture;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -337,6 +341,7 @@ mod linux {
         root: String,
         caps: u8,
         target: LoopbackTarget,
+        authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
         alive: Arc<AtomicBool>,
         slot: Mutex<Option<Session>>,
         states: Arc<Mutex<ConnectionsState>>,
@@ -358,6 +363,9 @@ mod linux {
             roots: &[(String, PathBuf)],
             caps: EffectiveCapabilities,
             target: LoopbackTarget,
+            authenticated_desktop: Option<
+                comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle,
+            >,
             states: Arc<Mutex<ConnectionsState>>,
             log: BoundedLog,
         ) -> Option<Self> {
@@ -377,8 +385,10 @@ mod linux {
             {
                 return None;
             }
-            // Native production Gemini currently has read/find only. Never
-            // claim edit until the actual held editor is registered.
+            // The legacy zrok resume record's capability bits still describe
+            // workspace read/find. The exact PairingGrant digest additionally
+            // binds any explicitly approved authenticated Full Desktop scope;
+            // it is not granted by this record or the raw route.
             let caps = u8::from(caps.read) | (u8::from(caps.search) << 1);
             if caps == 0 || Area::open(profile, lease, false).is_err() {
                 return None;
@@ -391,6 +401,7 @@ mod linux {
                     root: root.alias.clone(),
                     caps,
                     target,
+                    authenticated_desktop,
                     alive: Arc::new(AtomicBool::new(true)),
                     slot: Mutex::new(None),
                     states,
@@ -586,10 +597,10 @@ mod linux {
                 area.path(),
             )
             .with_pin_style(PinStyle::Grouped);
-            let proxy = Arc::new(CoreMcpProxy::new(
-                self.inner.target.clone(),
-                self.inner.grant.clone(),
-            ));
+            let proxy = Arc::new(
+                CoreMcpProxy::new(self.inner.target.clone(), self.inner.grant.clone())
+                    .with_authenticated_desktop(self.inner.authenticated_desktop.clone()),
+            );
             let gateway = RunningGateway::start_owner_zrok(
                 config,
                 proxy,
@@ -796,11 +807,14 @@ mod linux {
                 &[],
                 cap,
                 LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/synthetic").unwrap(),
+                None,
                 Arc::new(Mutex::new(ConnectionsState::all_not_configured())),
                 BoundedLog::open(profile, 16 * 1024),
             )
             .unwrap()
         }
+        static HOSTED_INGRESS_FIXTURE: Mutex<()> = Mutex::new(());
+
         fn local_get(gateway: &RunningGateway, target: &str) -> String {
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", gateway.port())).unwrap();
             stream
@@ -818,6 +832,9 @@ mod linux {
 
         #[test]
         fn hosted_owner_setup_commits_only_proven_route_and_quit_never_auto_republishes() {
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let profile = Scratch::new();
             let workspace = Scratch::new();
             let settings = settings(&profile.0, &workspace.0);
@@ -920,6 +937,243 @@ mod linux {
                     .map(parse_zrok_resume),
                 Some(Ok(ZrokResumeIntent::Stopped))
             ));
+        }
+
+        #[test]
+        fn hosted_oauth_proxy_uses_same_explicit_full_desktop_scope() {
+            use super::super::gateway_fixture as gw;
+            use crate::{CoreRuntime, CoreRuntimeConfig, SettingsEdit, desktop_capabilities};
+            use comgu_mcp_server::{BoxFuture, DesktopBackend, DesktopToolCall, ToolOutcome};
+            use std::sync::{atomic::AtomicUsize, mpsc};
+            use std::time::Duration;
+            struct Pause {
+                reached: mpsc::SyncSender<()>,
+                inspect: mpsc::Receiver<()>,
+                checked: mpsc::SyncSender<bool>,
+                finish: mpsc::Receiver<()>,
+            }
+            struct Desktop {
+                calls: Arc<AtomicUsize>,
+                pause: Arc<Mutex<Option<Pause>>>,
+            }
+            impl DesktopBackend for Desktop {
+                fn call<'a>(&'a self, request: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+                    let authority = request.owner_authority.expect("OAuth-scoped authority");
+                    let pause = self.pause.lock().unwrap().take();
+                    let calls = self.calls.clone();
+                    Box::pin(async move {
+                        let allowed = tokio::task::spawn_blocking(move || {
+                            if let Some(pause) = pause {
+                                pause.reached.send(()).unwrap();
+                                pause.inspect.recv_timeout(Duration::from_secs(5)).unwrap();
+                                let current = authority().control;
+                                pause.checked.send(current).unwrap();
+                                pause.finish.recv_timeout(Duration::from_secs(5)).unwrap();
+                                // Even restoring the synthetic publication gate
+                                // cannot revive this admitted request.
+                                current && authority().control
+                            } else {
+                                authority().control
+                            }
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if !allowed {
+                            return ToolOutcome::error(
+                                "TOOL_DISABLED: authenticated hosted route withdrawn",
+                            );
+                        }
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        ToolOutcome::text("hosted synthetic foreground action")
+                    })
+                }
+            }
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            settings(&profile.0, &workspace.0);
+            {
+                let _lease = ProfileLease::try_acquire(&profile.0).unwrap();
+                Settings::edit(&profile.0, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
+            }
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pause = Arc::new(Mutex::new(None));
+            let runtime = CoreRuntime::start(
+                CoreRuntimeConfig::new(&profile.0)
+                    .with_capabilities(desktop_capabilities())
+                    .with_desktop_backend(Arc::new(Desktop {
+                        calls: calls.clone(),
+                        pause: pause.clone(),
+                    })),
+                ProfileLease::try_acquire(&profile.0).unwrap(),
+            )
+            .unwrap();
+            let host = runtime.hosted_zrok_owner().expect("owner hosted lane");
+            assert!(host.inner.authenticated_desktop.is_some());
+            let issuer = "https://owner.shares.zrok.io";
+            // Local synthetic ingress proof only; never contact zrok or DNS/TLS.
+            host.connect_with(
+                issuer,
+                "docs",
+                || true,
+                |gateway, current| {
+                    assert!(current());
+                    let proof = gateway.zrok_begin_proof().unwrap();
+                    assert_eq!(
+                        local_get(gateway, &proof.path)
+                            .split_once("\r\n\r\n")
+                            .unwrap()
+                            .1,
+                        proof.response
+                    );
+                    gateway.zrok_complete_proof(true).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let pairing = host.arm_pairing().unwrap();
+            let port = host
+                .inner
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .gateway
+                .port();
+            let client = gw::TestClient::new(port);
+            let headers = [("Host", "owner.shares.zrok.io")];
+            let origin = [("Origin", issuer)];
+            let tokens = gw::authorize_and_exchange(
+                &client,
+                issuer,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &pairing.pin,
+                "client_secret_basic",
+                &headers,
+                &origin,
+            );
+            let list = client
+                .mcp(Some(&tokens.access), &gw::list_body(), &headers)
+                .rpc();
+            let names: Vec<_> = list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["read", "find", "observe", "computer"]);
+            let call = gw::call_body(
+                serde_json::json!(19),
+                "computer",
+                serde_json::json!({"actions":[{"type":"focus","window":101}]}),
+            );
+            let result = client.mcp(Some(&tokens.access), &call, &headers).rpc();
+            assert_eq!(
+                result["result"]["content"][0]["text"],
+                "hosted synthetic foreground action"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            // Stop first flips publication=false, before persisting intent
+            // and shutting the listener. Pause an admitted foreground action
+            // at that precise synthetic boundary with the owner/token still
+            // valid and listener still running. No input or result may escape.
+            let publication = host
+                .inner
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .publish
+                .clone();
+            let (reached_tx, reached_rx) = mpsc::sync_channel(1);
+            let (inspect_tx, inspect_rx) = mpsc::sync_channel(1);
+            let (checked_tx, checked_rx) = mpsc::sync_channel(1);
+            let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+            *pause.lock().unwrap() = Some(Pause {
+                reached: reached_tx,
+                inspect: inspect_rx,
+                checked: checked_tx,
+                finish: finish_rx,
+            });
+            let queued_token = tokens.access.clone();
+            let queued_call = call.clone();
+            let queued = std::thread::spawn(move || {
+                gw::TestClient::new(port).mcp(
+                    Some(&queued_token),
+                    &queued_call,
+                    &[("Host", "owner.shares.zrok.io")],
+                )
+            });
+            reached_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("backend admitted request");
+            publication.store(false, Ordering::Release);
+            assert!(
+                host.inner
+                    .slot
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .gateway
+                    .status()
+                    .unwrap()
+                    .listening
+            );
+            inspect_tx.send(()).unwrap();
+            assert!(!checked_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            // Local synthetic fixture only: restore gate to exercise sticky
+            // retirement and continue the already existing revoke tests.
+            publication.store(true, Ordering::Release);
+            finish_tx.send(()).unwrap();
+            let withheld = queued.join().unwrap().rpc();
+            assert_eq!(withheld["result"]["isError"], true);
+            assert!(
+                !withheld
+                    .to_string()
+                    .contains("hosted synthetic foreground action")
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            // Explicit OAuth disconnect retires the proof even while ingress
+            // is still published. The later owner opt-out also hides the
+            // entire old public route before OAuth can run.
+            host.inner
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .gateway
+                .revoke()
+                .unwrap();
+            assert_eq!(
+                client.mcp(Some(&tokens.access), &call, &headers).status,
+                401
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let renewed = host.arm_pairing().unwrap();
+            let tokens = gw::authorize_and_exchange(
+                &client,
+                issuer,
+                &renewed.client_id,
+                &renewed.client_secret,
+                &renewed.pin,
+                "client_secret_basic",
+                &headers,
+                &origin,
+            );
+            Settings::edit(&profile.0, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
+            assert_eq!(
+                client.mcp(Some(&tokens.access), &call, &headers).status,
+                404
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(runtime.shutdown().completed());
         }
 
         #[test]

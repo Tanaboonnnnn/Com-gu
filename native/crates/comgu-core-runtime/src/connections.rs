@@ -1068,6 +1068,7 @@ impl ConnectionManager {
         roots: &[(String, std::path::PathBuf)],
         caps: crate::EffectiveCapabilities,
         target: comgu_tunnel::LoopbackTarget,
+        authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() {
             self.hosted_zrok = crate::HostedZrokOwner::new(
@@ -1078,6 +1079,7 @@ impl ConnectionManager {
                 roots,
                 caps,
                 target,
+                authenticated_desktop,
                 Arc::clone(&self.state),
                 self.log.clone(),
             );

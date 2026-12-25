@@ -1,6 +1,7 @@
 //! The host handle belongs to this window's process. A successful status
 //! request alone never grants permission to stop an external Core.
 use crate::core_host::CoreHost;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
@@ -20,6 +21,7 @@ pub(crate) struct Lifecycle {
     // Serializes native consent/dialogs and one explicit hosted zrok action.
     // The ordinary Core slot is not held while waiting for user input.
     hosted_zrok_action: Arc<AtomicBool>,
+    gemini_desktop_action: Arc<AtomicBool>,
 }
 
 impl Lifecycle {
@@ -29,6 +31,7 @@ impl Lifecycle {
             launch: hosted.then(|| Arc::new(launch) as _),
             close_state: Arc::new(AtomicU8::new(OPEN)),
             hosted_zrok_action: Arc::new(AtomicBool::new(false)),
+            gemini_desktop_action: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -146,8 +149,49 @@ use crate::activity::ActivityState;
 use comgu_core_runtime::{HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit};
 use tauri::State;
 
+// A native confirmation belongs to the exact admitted profile and Core
+// incarnation seen before the dialog, not just any subsequently owned Core.
+struct OwnerIdentity {
+    profile: PathBuf,
+    marker: Arc<()>,
+    desktop_available: bool,
+}
+
+impl OwnerIdentity {
+    fn matches(&self, profile: &Path, marker: &Arc<()>) -> bool {
+        self.profile.as_path() == profile && Arc::ptr_eq(&self.marker, marker)
+    }
+}
+
 impl Lifecycle {
+    fn owner_identity(&self, state: &ActivityState) -> Result<OwnerIdentity, String> {
+        self.require_open()?;
+        let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
+        let host = slot.as_ref().ok_or("Start the local Core first.")?;
+        let marker = host.owner_marker().ok_or("Start the local Core first.")?;
+        let profile = state.current_profile().ok_or("No profile admitted.")?;
+        Ok(OwnerIdentity {
+            profile,
+            marker,
+            desktop_available: host.desktop_backend_available(),
+        })
+    }
+
+    fn owner_current(&self, state: &ActivityState, expected: &OwnerIdentity) -> bool {
+        self.owner_identity(state)
+            .is_ok_and(|current| expected.matches(&current.profile, &current.marker))
+    }
+
     fn apply(&self, state: &ActivityState, edit: SettingsEdit) -> Result<(), String> {
+        self.apply_for_owner(state, edit, None)
+    }
+
+    fn apply_for_owner(
+        &self,
+        state: &ActivityState,
+        edit: SettingsEdit,
+        expected: Option<&OwnerIdentity>,
+    ) -> Result<(), String> {
         let launch = self.launch.as_ref().ok_or("Client-only window.")?;
         let mut slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
         self.require_open()?;
@@ -156,6 +200,19 @@ impl Lifecycle {
             .filter(|h| h.serving())
             .ok_or("Start the local Core first.")?;
         let profile = state.current_profile().ok_or("No profile admitted.")?;
+        if let Some(expected) = expected
+            && !host
+                .owner_marker()
+                .is_some_and(|marker| expected.matches(&profile, &marker))
+        {
+            return Err("Core changed. Approve the permission again.".into());
+        }
+        if matches!(&edit, SettingsEdit::GeminiDesktopEnabled(true))
+            && (expected.is_none() || !host.desktop_backend_available())
+        {
+            return Err("Gemini Desktop backend unavailable or native consent missing.".into());
+        }
+        self.require_open()?;
         Settings::edit(&profile, edit).map_err(|e| e.to_string())?;
         // Drain existing sessions before acknowledging any change. The new
         // runtime rebuilds roots, grants and discovery caches from disk.
@@ -201,12 +258,20 @@ impl Lifecycle {
         Settings::edit(&profile, edit).map_err(|e| e.to_string())
     }
 
-    fn begin_hosted_zrok_action(&self) -> Result<HostedZrokAction, String> {
+    fn begin_gemini_desktop_action(&self) -> Result<OwnerAction, String> {
+        self.require_open()?;
+        if self.gemini_desktop_action.swap(true, Ordering::AcqRel) {
+            return Err("Gemini Desktop permission action already in progress.".into());
+        }
+        Ok(OwnerAction(Arc::clone(&self.gemini_desktop_action)))
+    }
+
+    fn begin_hosted_zrok_action(&self) -> Result<OwnerAction, String> {
         self.require_open()?;
         if self.hosted_zrok_action.swap(true, Ordering::AcqRel) {
             return Err("Hosted zrok2 owner action already in progress.".into());
         }
-        Ok(HostedZrokAction(Arc::clone(&self.hosted_zrok_action)))
+        Ok(OwnerAction(Arc::clone(&self.hosted_zrok_action)))
     }
 
     fn hosted_zrok_session(&self) -> Result<(Arc<()>, HostedZrokOwner), String> {
@@ -254,9 +319,9 @@ impl Lifecycle {
     }
 }
 
-struct HostedZrokAction(Arc<AtomicBool>);
+struct OwnerAction(Arc<AtomicBool>);
 
-impl Drop for HostedZrokAction {
+impl Drop for OwnerAction {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
@@ -364,6 +429,19 @@ async fn hosted_zrok_dialog(
     kind: OwnerDialogKind,
     require_proof: bool,
 ) -> Result<bool, String> {
+    native_owner_dialog(window, title, description, kind, move || {
+        lifecycle.hosted_zrok_current(&marker, require_proof)
+    })
+    .await
+}
+
+async fn native_owner_dialog(
+    window: tauri::WebviewWindow,
+    title: &'static str,
+    description: String,
+    kind: OwnerDialogKind,
+    still_current: impl FnOnce() -> bool + Send + 'static,
+) -> Result<bool, String> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let dialog_window = window.clone();
     let active = Arc::new(AtomicBool::new(true));
@@ -373,7 +451,7 @@ async fn hosted_zrok_dialog(
     window
         .run_on_main_thread(move || {
             let accepted = dialog_active.load(Ordering::Acquire)
-                && lifecycle.hosted_zrok_current(&marker, require_proof)
+                && still_current()
                 && show_native_owner_dialog(&dialog_window, title, &description, kind);
             let _ = sender.send(accepted);
         })
@@ -404,6 +482,10 @@ pub async fn folder_list(
         if !lifecycle.controls().0 || state.current_profile().as_ref() != Some(&profile) {
             return Err("Local Core required.".into());
         }
+        let owner = lifecycle.owner_identity(&state)?;
+        if owner.profile != profile {
+            return Err("Local Core changed.".into());
+        }
         let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
         let host_ceiling = comgu_core_runtime::desktop_capabilities();
         let roots: Vec<_> = settings
@@ -432,12 +514,14 @@ pub async fn folder_list(
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
         });
-        if !lifecycle.controls().0 || state.current_profile().as_ref() != Some(&profile) {
+        if !lifecycle.owner_current(&state, &owner) {
             return Err("Local Core required.".into());
         }
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
             "gemini_edit_backend_supported": cfg!(windows),
+            "gemini_desktop_enabled":settings.gemini_desktop_enabled,
+            "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
             "openai_setup_available":settings.openai_setup_available(&profile),
             "tailscale_setup_available":settings.tailscale_setup_available(&profile),
@@ -721,6 +805,45 @@ pub async fn set_read_only(
         .await
 }
 
+// A renderer boolean expresses intent only. Enabling requires fresh native
+// consent from the owner of the same live Core and profile. Disabling does
+// not require another elevated-risk confirmation; it revokes the grant.
+#[tauri::command]
+pub async fn set_gemini_desktop(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_gemini_desktop_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    if enabled {
+        if !owner.desktop_available {
+            return Err("Gemini Desktop backend unavailable.".into());
+        }
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        if !native_owner_dialog(window, "Allow Gemini Full Desktop? / อนุญาต Gemini ควบคุมเดสก์ท็อป?",
+            "Allow an authorized Gemini OAuth client to view and control the entire active desktop, including switching windows, foreground mouse/keyboard and reading or writing the clipboard, within the current local permissions? No background input. This is a separate grant, not a ChatGPT permission. It can expose private on-screen or clipboard data and change other apps. Changing it restarts Core and may require pairing Gemini again. You can revoke it in ComGu at any time.\n\nอนุญาตให้ Gemini ที่ผ่าน OAuth ดูและควบคุมเดสก์ท็อปทั้งหมด รวมถึงสลับหน้าต่าง ใช้เมาส์หรือแป้นพิมพ์บนหน้าต่างเบื้องหน้า และอ่านหรือเขียนคลิปบอร์ด ภายใต้สิทธิ์ในเครื่องปัจจุบันหรือไม่? ไม่อนุญาตการควบคุมเบื้องหลัง เป็นสิทธิ์แยกจาก ChatGPT อาจเห็นข้อมูลส่วนตัวบนหน้าจอหรือคลิปบอร์ดและเปลี่ยนแปลงแอปอื่นได้ การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ใน ComGu ได้ทุกเมื่อ".into(),
+            OwnerDialogKind::Confirm, move || check_lifecycle.owner_current(&check_state, &check_owner)).await? {
+            return Ok(false);
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(
+            &state,
+            SettingsEdit::GeminiDesktopEnabled(enabled),
+            Some(&owner),
+        )?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Gemini Desktop permission update failed.".to_owned())?
+}
+
 #[tauri::command]
 pub async fn folder_share(
     state: State<'_, ActivityState>,
@@ -839,6 +962,37 @@ mod close_tests {
         assert!(lifecycle.close_with_timeout(Duration::ZERO));
         assert!(lifecycle.hosted_zrok_session().is_err());
         assert!(lifecycle.begin_hosted_zrok_action().is_err());
+    }
+
+    #[test]
+    fn gemini_desktop_owner_consent_refuses_client_only_and_changed_incarnation() {
+        let state = ActivityState::new(Some(PathBuf::from("fixture-comgu5")));
+        let lifecycle =
+            Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
+        assert!(lifecycle.owner_identity(&state).is_err());
+        let active = lifecycle.begin_gemini_desktop_action().unwrap();
+        assert!(lifecycle.begin_gemini_desktop_action().is_err());
+        drop(active);
+        let expected = OwnerIdentity {
+            profile: PathBuf::from("fixture-comgu5"),
+            marker: Arc::new(()),
+            desktop_available: true,
+        };
+        assert!(expected.matches(&expected.profile, &expected.marker));
+        assert!(!expected.matches(&expected.profile, &Arc::new(())));
+        assert!(!expected.matches(&PathBuf::from("other-comgu5"), &expected.marker));
+        assert!(!lifecycle.owner_current(&state, &expected));
+        assert!(
+            lifecycle
+                .apply_for_owner(
+                    &state,
+                    SettingsEdit::GeminiDesktopEnabled(true),
+                    Some(&expected)
+                )
+                .is_err()
+        );
+        assert!(lifecycle.close_with_timeout(Duration::ZERO));
+        assert!(lifecycle.begin_gemini_desktop_action().is_err());
     }
 
     #[test]

@@ -14,6 +14,7 @@ use comgu_gemini_gateway::{
     RestoreOptions, RunningGateway,
 };
 use comgu_mcp_server::RunningServer;
+use comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle;
 use comgu_tunnel::LoopbackTarget;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -56,7 +57,10 @@ impl GatewayProvider {
             );
             return None;
         };
-        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, grant));
+        let proxy: Arc<dyn McpProxy> = Arc::new(
+            CoreMcpProxy::new(target, grant)
+                .with_authenticated_desktop(server.authenticated_gemini_desktop()),
+        );
         let state_dir = profile.join(GATEWAY_STATE_DIR);
         let result = match config.route {
             Some(route) => {
@@ -154,11 +158,24 @@ fn gateway_reason(error: GatewayError) -> &'static str {
 pub(crate) struct CoreMcpProxy {
     target: LoopbackTarget,
     grant: PairingGrant,
+    authenticated_desktop: Option<AuthenticatedGeminiDesktopHandle>,
 }
 
 impl CoreMcpProxy {
     pub(crate) fn new(target: LoopbackTarget, grant: PairingGrant) -> Self {
-        Self { target, grant }
+        Self {
+            target,
+            grant,
+            authenticated_desktop: None,
+        }
+    }
+
+    pub(crate) fn with_authenticated_desktop(
+        mut self,
+        handle: Option<AuthenticatedGeminiDesktopHandle>,
+    ) -> Self {
+        self.authenticated_desktop = handle;
+        self
     }
 }
 
@@ -180,17 +197,52 @@ impl McpProxy for CoreMcpProxy {
         request: ProxyRequest,
         authority: AuthenticatedProxyAuthority,
     ) -> BoxFuture<'static, ProxyResponse> {
-        let Some(response) = self.unregistered_desktop_response(&request) else {
+        // Workspace tools retain their original independently scoped raw
+        // routing. Only discovery/initialize and exact desktop calls enter
+        // the optional in-process authenticated Desktop scope.
+        let refused = self.unregistered_desktop_response(&request);
+        let catalog = self.authenticated_desktop.is_some()
+            && request.method == "POST"
+            && comgu_mcp_server::strict_json::parse(&request.body)
+                .ok()
+                .is_some_and(|value| {
+                    matches!(
+                        value.get("method").and_then(serde_json::Value::as_str),
+                        Some("initialize" | "tools/list" | "server/discover")
+                    )
+                });
+        if let Some(handle) = self.authenticated_desktop.clone()
+            && (catalog || refused.is_some())
+        {
+            let headers = match comgu_mcp_server::http::parse_head(
+                proxy_request_head(&self.target, &request).as_bytes(),
+            ) {
+                Ok(head) => head.headers,
+                Err(_) => {
+                    return Box::pin(async {
+                        ProxyResponse::json(400, &serde_json::json!({"error":"bad_request"}))
+                    });
+                }
+            };
+            let grant = self.grant.clone();
+            let principal = authority.principal() == request.principal;
+            let session_current: Arc<dyn Fn() -> bool + Send + Sync> =
+                Arc::new(move || principal && authority.is_current() && grant.is_current());
+            return Box::pin(async move {
+                into_proxy_response(
+                    handle
+                        .dispatch(&headers, &request.body, session_current)
+                        .await,
+                )
+            });
+        }
+        let Some(response) = refused else {
             return self.forward_workspace(request);
         };
         let grant = self.grant.clone();
         Box::pin(async move {
-            // An actual GUI extension will receive this proof in-process,
-            // not a principal string or bearer forwarded to raw HTTP. Do not
-            // create a GUI grant until native exact-window lifetime and local
-            // owner-dialog confirmation are implemented. No GUI backend is
-            // installed here, so even a current proof receives an ordinary
-            // unregistered-tool response.
+            // No separate owner opt-in/actual backend: retain an ordinary
+            // unregistered-tool response. A bearer alone is not Desktop approval.
             let current = tokio::task::spawn_blocking(move || {
                 authority.principal() == request.principal
                     && authority.is_current()
@@ -234,16 +286,20 @@ impl CoreMcpProxy {
         };
         let response =
             comgu_mcp_server::server::unregistered_gemini_desktop_call(&headers, &request.body)?;
-        Some(ProxyResponse {
-            status: response.status,
-            content_type: response.content_type.map(str::to_owned),
-            headers: response
-                .extra_headers
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-            body: response.body,
-        })
+        Some(into_proxy_response(response))
+    }
+}
+
+fn into_proxy_response(response: comgu_mcp_server::http::Response) -> ProxyResponse {
+    ProxyResponse {
+        status: response.status,
+        content_type: response.content_type.map(str::to_owned),
+        headers: response
+            .extra_headers
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+        body: response.body,
     }
 }
 

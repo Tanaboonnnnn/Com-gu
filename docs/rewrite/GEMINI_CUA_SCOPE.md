@@ -1,4 +1,34 @@
-# Gemini scoped Computer Use: authenticated boundary, native proof HOLD
+# Gemini Computer Use scope decision and native proof
+
+## Owner decision (2026-12-25)
+
+The product owner explicitly chose **Full Desktop** for Gemini, equivalent to the
+existing GPT foreground/global desktop behavior, with optional window targeting
+for convenience. The prior exact-window-only proposal below is superseded for
+this feature. Selecting a window does not create a security isolation boundary
+and does not mean background input is supported.
+
+The default remains OFF. Enablement must be a distinct persisted local owner
+opt-in through native confirmation explaining whole-screen, global foreground
+input and clipboard access (subject to existing local permission bits). The
+grant is separate from ChatGPT, bound to the current Gemini pairing, effective
+backend capabilities and owner epoch. Existing paired clients cannot silently
+gain the new scope; permission transitions require fresh pairing. Local owner
+revocation, OAuth retirement and backend unavailability fail closed. Files and
+terminal scope remain unchanged. No new raw Desktop endpoint for Gemini.
+
+Implementation is staged for development CI following independent review.
+Targeted synthetic native Rust tests cover the actual shared CUA dispatcher,
+window selection, default-off/raw Gemini refusal, exact host ceiling, separate
+OAuth and owner retirement, withholding sensitive results after revocation,
+and hosted publication withdrawal while its listener is still active. UI
+projection reflects real owner capability bits, not a live account check.
+These are synthetic local tests, not real external or target-OS qualification.
+Google account/live
+remote provider tests, ordinary-user installed GUI, and the exact release package
+are NOT_RUN.
+
+## Historical exact-window-only proposal (superseded by the decision above)
 
 **Status:** staged authenticated request identity and disabled-tool boundary, not v4.1.7 GUI parity. The local, separately authorized ChatGPT Desktop endpoint and existing Gemini file grants are unchanged. No new Gemini GUI tool is listed or callable; installed GUI/provider tests are NOT_RUN. Do not announce this as Computer Use support for Gemini.
 

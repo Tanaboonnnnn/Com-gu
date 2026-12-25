@@ -734,3 +734,181 @@ fn unsupported_platform_production_edit_grant_keeps_read_find_only() {
     assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
     runtime.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
+    use comgu_core_runtime::{
+        CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit, desktop_capabilities,
+    };
+    use comgu_mcp_server::{BoxFuture, DesktopBackend, DesktopToolCall, ToolOutcome};
+    use comgu_profile::ProfileLease;
+    use std::sync::atomic::AtomicUsize;
+    fn projection(runtime: &CoreRuntime) -> comgu_local_control::state::SurfaceState {
+        use comgu_local_control::{Method, Request, host::Dispatch};
+        let reply = runtime.dispatch().handle(Request::new(Method::ToolsState));
+        comgu_local_control::state::decode_tools_state_reply(reply.body())
+            .unwrap()
+            .surfaces
+            .into_iter()
+            .find(|surface| surface.surface == "gemini")
+            .unwrap()
+    }
+    struct ScreenOnly(Arc<AtomicUsize>);
+    impl DesktopBackend for ScreenOnly {
+        fn call<'a>(&'a self, request: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            let caps = request.owner_authority.as_ref().expect("scoped authority")();
+            assert!(caps.screen && !caps.control && !caps.clipboard_read && !caps.clipboard_write);
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { ToolOutcome::text("screen-only synthetic response") })
+        }
+    }
+    let scratch = Scratch::new("gemini-full-desktop-no-backend");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+        Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
+    }
+    let pair = |runtime: &CoreRuntime| {
+        let client = TestClient::new(runtime.gateway_port().unwrap());
+        let pin = runtime.gateway().unwrap().arm().unwrap().pin;
+        let registered = register_client(&client, &[], "client_secret_post").json();
+        authorize_and_exchange(
+            &client,
+            MANUAL_ISSUER,
+            registered["client_id"].as_str().unwrap(),
+            registered["client_secret"].as_str().unwrap(),
+            &pin,
+            "client_secret_post",
+            &[],
+            &[],
+        )
+        .access
+    };
+    let names = |response: TestResponse| -> Vec<String> {
+        assert_eq!(response.status, 200);
+        response.rpc()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let runtime = CoreRuntime::start(
+        CoreRuntimeConfig::new(&profile)
+            .with_capabilities(desktop_capabilities())
+            .with_connections(
+                ConnectionConfig::new().with_gateway(GeminiGatewayConfig::start(
+                    RouteSpec::Manual {
+                        issuer: MANUAL_ISSUER.into(),
+                    },
+                    0,
+                )),
+            ),
+        ProfileLease::try_acquire(&profile).unwrap(),
+    )
+    .unwrap();
+    let old_access = pair(&runtime);
+    let client = TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        names(client.mcp(Some(&old_access), &list_body(), &[])),
+        ["read", "find"]
+    );
+    let unavailable = projection(&runtime);
+    assert!(!unavailable.capabilities.screen && !unavailable.capabilities.control);
+    assert!(
+        unavailable
+            .tools
+            .iter()
+            .all(|tool| tool.name != "observe" && tool.name != "computer")
+    );
+    runtime.gateway().unwrap().save_route("project").unwrap();
+    runtime.shutdown();
+    let mut caps = desktop_capabilities();
+    caps.control = false;
+    caps.clipboard_read = false;
+    caps.clipboard_write = false;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = CoreRuntime::start(
+        CoreRuntimeConfig::new(&profile)
+            .with_capabilities(caps)
+            .with_desktop_backend(Arc::new(ScreenOnly(calls.clone())))
+            .with_connections(
+                ConnectionConfig::new().with_gateway(GeminiGatewayConfig::restore(0)),
+            ),
+        ProfileLease::try_acquire(&profile).unwrap(),
+    )
+    .unwrap();
+    let client = TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(client.mcp(Some(&old_access), &list_body(), &[]).status, 401);
+    let access = pair(&runtime);
+    assert_eq!(
+        names(client.mcp(Some(&access), &list_body(), &[])),
+        ["read", "find", "observe"]
+    );
+    let projected = projection(&runtime);
+    assert!(
+        projected.capabilities.screen
+            && !projected.capabilities.control
+            && !projected.capabilities.clipboard_read
+            && !projected.capabilities.clipboard_write
+    );
+    assert!(
+        projected
+            .tools
+            .iter()
+            .any(|tool| tool.name == "observe" && tool.live)
+    );
+    assert!(projected.tools.iter().all(|tool| tool.name != "computer"));
+    let refused = client
+        .mcp(
+            Some(&access),
+            &call_body(
+                json!(17),
+                "computer",
+                json!({"actions":[{"type":"type","text":"x"}]}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert!(refused["error"].is_object(), "{refused}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let result = client
+        .mcp(
+            Some(&access),
+            &call_body(json!(18), "observe", json!({})),
+            &[],
+        )
+        .rpc();
+    assert_eq!(
+        result["result"]["content"][0]["text"],
+        "screen-only synthetic response"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
+    let revoked = projection(&runtime);
+    assert!(
+        !revoked.capabilities.screen
+            && !revoked.capabilities.control
+            && !revoked.capabilities.clipboard_read
+            && !revoked.capabilities.clipboard_write
+    );
+    assert!(
+        !revoked
+            .tools
+            .iter()
+            .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
+    );
+    runtime.shutdown();
+}

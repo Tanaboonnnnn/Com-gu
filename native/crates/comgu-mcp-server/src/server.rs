@@ -18,9 +18,10 @@ use crate::surface::{
     PROFILES, PROTECTED_RESOURCE_PREFIX, ResolvedTool, SurfaceEndpoint, SurfaceProfile,
 };
 use crate::tools::{
-    CoreBackend, CoreTool, DesktopBackend, DesktopToolCall, LiveContext, SurfaceStateProjection,
-    SurfaceToolState, ToolCall, ToolContent, ToolOutcome, UnavailableDesktopBackend,
-    assess_desktop_live, assess_live, desktop_disabled_message, disabled_message,
+    CoreBackend, CoreTool, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall,
+    LiveContext, SurfaceStateProjection, SurfaceToolState, ToolCall, ToolContent, ToolOutcome,
+    UnavailableDesktopBackend, assess_desktop_live, assess_live, desktop_disabled_message,
+    disabled_message,
 };
 use comgu_core_mcp_admission::{InvalidCredentialSet, Purpose, RouteCredentials, Surface};
 use comgu_core_mcp_envelope::{
@@ -33,6 +34,7 @@ use comgu_mcp_discovery_cache::{
 use serde_json::{Value, json};
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -125,6 +127,8 @@ impl std::error::Error for ServerError {}
 /// A bound, running loopback listener. Dropping it stops the listener and
 /// joins its thread.
 pub struct RunningServer {
+    listener_live: Arc<AtomicBool>,
+    authenticated_gemini_desktop: Option<AuthenticatedGeminiDesktopHandle>,
     desktop_live: Option<Arc<dyn Fn() -> LiveContext + Send + Sync>>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
@@ -140,10 +144,18 @@ pub struct RunningServer {
 /// Projecting never widens exposure; it only reads the current snapshots.
 #[derive(Clone)]
 pub struct SurfaceProjectionHandle {
+    gemini_desktop: Option<GeminiDesktopProjection>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
     gemini_edit_catalog: bool,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
+}
+
+#[derive(Clone)]
+struct GeminiDesktopProjection {
+    ceiling: EffectiveCapabilities,
+    owner_authority: DesktopOwnerAuthority,
+    listener_live: Arc<AtomicBool>,
 }
 
 impl SurfaceProjectionHandle {
@@ -197,9 +209,139 @@ impl SurfaceProjectionHandle {
                         });
                     }
                 }
+                if profile.cache_surface() == Surface::Gemini
+                    && let Some(desktop) = &self.gemini_desktop
+                {
+                    // Local status reflects actual owner scope, not a live
+                    // OAuth connection. No raw-route or CUA backend is called.
+                    let current = if desktop.listener_live.load(Ordering::Acquire) {
+                        desktop
+                            .ceiling
+                            .intersection(capabilities)
+                            .intersection((desktop.owner_authority)())
+                    } else {
+                        EffectiveCapabilities::default()
+                    };
+                    projection.capabilities.screen = current.screen;
+                    projection.capabilities.control = current.control;
+                    projection.capabilities.clipboard_read = current.clipboard_read;
+                    projection.capabilities.clipboard_write = current.clipboard_write;
+                    for tool in DesktopTool::ALL {
+                        if desktop_tool_allowed(tool, desktop.ceiling) {
+                            projection.tools.push(SurfaceToolState {
+                                name: tool.name(),
+                                live: desktop_tool_allowed(tool, current),
+                            });
+                        }
+                    }
+                }
                 projection
             })
             .collect()
+    }
+}
+
+/// In-process capability available only to the trusted OAuth gateway, not a
+/// raw HTTP tokenized route. The caller must supply a live authenticated
+/// session recheck on every request and every later GUI dispatch.
+#[derive(Clone)]
+pub struct AuthenticatedGeminiDesktopHandle {
+    context: Arc<ConnectionContext>,
+    listener_live: Arc<AtomicBool>,
+    ceiling: EffectiveCapabilities,
+    owner_authority: DesktopOwnerAuthority,
+}
+
+struct AuthenticatedDesktopScope {
+    ceiling: EffectiveCapabilities,
+    live: EffectiveCapabilities,
+    authority: DesktopOwnerAuthority,
+}
+
+fn desktop_only(caps: EffectiveCapabilities) -> EffectiveCapabilities {
+    EffectiveCapabilities {
+        screen: caps.screen,
+        control: caps.control,
+        clipboard_read: caps.clipboard_read,
+        clipboard_write: caps.clipboard_write,
+        ..Default::default()
+    }
+}
+
+fn desktop_tool_allowed(tool: DesktopTool, caps: EffectiveCapabilities) -> bool {
+    match tool {
+        DesktopTool::Observe => caps.screen,
+        DesktopTool::Computer => caps.control || caps.clipboard_read || caps.clipboard_write,
+    }
+}
+
+fn has_desktop_grant(caps: EffectiveCapabilities) -> bool {
+    DesktopTool::ALL
+        .into_iter()
+        .any(|tool| desktop_tool_allowed(tool, caps))
+}
+
+impl AuthenticatedGeminiDesktopHandle {
+    /// This is an in-process trusted boundary, not another listener. The
+    /// normal raw Gemini route cannot construct a request scope. A retired
+    /// OAuth session, owner grant or listener can never restore a queued
+    /// request's authority. Only the configured desktop bits may survive.
+    pub async fn dispatch(
+        &self,
+        headers: &Headers,
+        body: &[u8],
+        session_current: Arc<dyn Fn() -> bool + Send + Sync + 'static>,
+    ) -> Response {
+        if body.len() > self.context.config.body_limit {
+            return Response::json_error(413, "payload_too_large");
+        }
+        if let Some(response) = ambiguous_headers(headers) {
+            return response;
+        }
+        let ceiling = self.ceiling;
+        let owner = Arc::clone(&self.owner_authority);
+        let listener_live = Arc::clone(&self.listener_live);
+        let retired = AtomicBool::new(false);
+        let authority: DesktopOwnerAuthority = Arc::new(move || {
+            let none = EffectiveCapabilities::default();
+            if retired.load(Ordering::Acquire)
+                || !listener_live.load(Ordering::Acquire)
+                || !session_current()
+            {
+                retired.store(true, Ordering::Release);
+                return none;
+            }
+            let live = ceiling.intersection(owner());
+            if live != ceiling
+                || !has_desktop_grant(live)
+                || !listener_live.load(Ordering::Acquire)
+                || !session_current()
+            {
+                retired.store(true, Ordering::Release);
+                return none;
+            }
+            live
+        });
+        let check = Arc::clone(&authority);
+        let live = tokio::task::spawn_blocking(move || check())
+            .await
+            .unwrap_or_default();
+        if !has_desktop_grant(live) || !gemini_grant_current(&self.context, Surface::Gemini).await {
+            return Response::json_error(401, "invalid_token");
+        }
+        let desktop = AuthenticatedDesktopScope {
+            ceiling,
+            live,
+            authority,
+        };
+        handle_mcp(
+            &self.context,
+            Surface::Gemini,
+            headers,
+            body,
+            Some(&desktop),
+        )
+        .await
     }
 }
 
@@ -223,6 +365,12 @@ impl RunningServer {
             let caps = live().capabilities;
             caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write
         })
+    }
+
+    /// Granted OAuth-only in-process Desktop projection, never a raw URL.
+    #[must_use]
+    pub fn authenticated_gemini_desktop(&self) -> Option<AuthenticatedGeminiDesktopHandle> {
+        self.authenticated_gemini_desktop.clone()
     }
 
     #[must_use]
@@ -268,6 +416,13 @@ impl RunningServer {
     #[must_use]
     pub fn projection_handle(&self) -> SurfaceProjectionHandle {
         SurfaceProjectionHandle {
+            gemini_desktop: self.authenticated_gemini_desktop.as_ref().map(|handle| {
+                GeminiDesktopProjection {
+                    ceiling: handle.ceiling,
+                    owner_authority: Arc::clone(&handle.owner_authority),
+                    listener_live: Arc::clone(&handle.listener_live),
+                }
+            }),
             gemini_caps: self.gemini_caps,
             gemini_file_catalog: self.gemini_file_catalog,
             gemini_edit_catalog: self.gemini_edit_catalog,
@@ -280,6 +435,7 @@ impl RunningServer {
     }
 
     fn shutdown_inner(&mut self) {
+        self.listener_live.store(false, Ordering::Release);
         if let Some(sender) = self.shutdown.take() {
             let _ = sender.send(());
         }
@@ -304,6 +460,7 @@ pub struct McpServer {
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Option<Arc<dyn DesktopBackend>>,
+    gemini_desktop: Option<(EffectiveCapabilities, DesktopOwnerAuthority)>,
 }
 
 impl McpServer {
@@ -319,6 +476,7 @@ impl McpServer {
             gemini: None,
             gemini_guard: None,
             desktop_backend: None,
+            gemini_desktop: None,
         }
     }
 
@@ -350,6 +508,18 @@ impl McpServer {
         self
     }
 
+    /// Install the independent owner opt-in for authenticated Gemini only.
+    /// This never changes the capability catalog or dispatch of the raw route.
+    #[must_use]
+    pub fn with_gemini_desktop_authority(
+        mut self,
+        initial_caps: EffectiveCapabilities,
+        authority: DesktopOwnerAuthority,
+    ) -> Self {
+        self.gemini_desktop = Some((desktop_only(initial_caps), authority));
+        self
+    }
+
     /// Starts the listener on `127.0.0.1:0` on a dedicated thread with a
     /// current-thread Tokio runtime.
     pub fn start(self) -> Result<RunningServer, ServerError> {
@@ -370,17 +540,36 @@ impl McpServer {
                     .is_some_and(|aliases| !aliases.is_empty())
             });
         let gemini_caps = self.gemini.as_ref().map(|(caps, _)| *caps);
+        // An independent scoped Gemini backend and grant guard, alongside
+        // the actual shared Desktop backend, are required. A generic listener
+        // cannot gain authenticated Desktop merely by setting capability bits.
+        let gemini_desktop = self.gemini_desktop.clone().filter(|(caps, _)| {
+            gemini_file_catalog
+                && self.gemini_guard.is_some()
+                && self.desktop_backend.is_some()
+                && has_desktop_grant(*caps)
+        });
+        let listener_live = Arc::new(AtomicBool::new(true));
+        let thread_live = Arc::clone(&listener_live);
         let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
             Mutex::new(ExposureCache::new(
                 PROFILES[index].placement(self.desktop_backend.is_some()),
             ))
         }));
         let thread_caches = Arc::clone(&caches);
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, ServerError>>();
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::channel::<Result<(u16, Arc<ConnectionContext>), ServerError>>();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("comgu-mcp-server".to_owned())
             .spawn(move || {
+                struct Retire(Arc<AtomicBool>);
+                impl Drop for Retire {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _retire = Retire(thread_live);
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
@@ -407,7 +596,6 @@ impl McpServer {
                             return;
                         }
                     };
-                    let _ = ready_tx.send(Ok(port));
                     let server_version = self.config.server_version.clone();
                     let context = Arc::new(ConnectionContext {
                         port,
@@ -425,12 +613,13 @@ impl McpServer {
                             PROFILES[index].server_info(&server_version)
                         }),
                     });
+                    let _ = ready_tx.send(Ok((port, Arc::clone(&context))));
                     serve(listener, context, shutdown_rx).await;
                 });
             })
             .map_err(|_| ServerError::Thread)?;
-        let port = match ready_rx.recv() {
-            Ok(Ok(port)) => port,
+        let (port, context) = match ready_rx.recv() {
+            Ok(Ok(ready)) => ready,
             Ok(Err(error)) => {
                 let _ = thread.join();
                 return Err(error);
@@ -443,7 +632,18 @@ impl McpServer {
         let base = format!("http://127.0.0.1:{port}");
         let endpoints =
             std::array::from_fn(|index| PROFILES[index].endpoint(&base, &routes[index]));
+        let authenticated_gemini_desktop =
+            gemini_desktop.map(
+                |(ceiling, owner_authority)| AuthenticatedGeminiDesktopHandle {
+                    context,
+                    listener_live: Arc::clone(&listener_live),
+                    ceiling,
+                    owner_authority,
+                },
+            );
         Ok(RunningServer {
+            listener_live,
+            authenticated_gemini_desktop,
             desktop_live,
             gemini_caps,
             gemini_file_catalog,
@@ -967,7 +1167,7 @@ async fn handle_request(
     if !gemini_grant_current(context, admitted.surface()).await {
         return (Response::json_error(404, "not_found"), Vec::new());
     }
-    let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body).await;
+    let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body, None).await;
     if wants_keep_alive && !response.drain {
         response.keep_alive = true;
         (response, remaining)
@@ -1339,6 +1539,7 @@ async fn handle_mcp(
     surface: Surface,
     headers: &Headers,
     body: &[u8],
+    authenticated_desktop: Option<&AuthenticatedDesktopScope>,
 ) -> Response {
     let value = match strict_json::parse(body) {
         Ok(value) => value,
@@ -1360,7 +1561,8 @@ async fn handle_mcp(
     }
     let params = object.get("params").and_then(Value::as_object);
     if method == "tools/call" {
-        return handle_tools_call(context, surface, headers, id, params).await;
+        return handle_tools_call(context, surface, headers, id, params, authenticated_desktop)
+            .await;
     }
     if object
         .get("params")
@@ -1401,19 +1603,37 @@ async fn handle_mcp(
             match reply {
                 Reply::Initialized { version } => {
                     let result = context.init_result_json(surface, version);
-                    rpc_success_cached(id, &result, false)
+                    if authenticated_desktop.is_some() {
+                        let mut value: Value = serde_json::from_str(&result).unwrap_or_default();
+                        value["instructions"] = json!(gemini_full_desktop_instructions(context));
+                        rpc_success(id, value, false)
+                    } else {
+                        rpc_success_cached(id, &result, false)
+                    }
                 }
                 Reply::ListTools(era) => {
                     let modern = matches!(era, Era::Modern);
                     let result = context.list_result_json(surface, snapshot, modern);
-                    rpc_success_cached(id, &result, modern)
+                    if let Some(desktop) = authenticated_desktop {
+                        let mut value: Value = serde_json::from_str(&result).unwrap_or_default();
+                        if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
+                            for tool in DesktopTool::ALL {
+                                if desktop_tool_allowed(tool, desktop.ceiling) {
+                                    tools.push(crate::descriptors::desktop_descriptor(tool));
+                                }
+                            }
+                        }
+                        rpc_success(id, value, modern)
+                    } else {
+                        rpc_success_cached(id, &result, modern)
+                    }
                 }
                 Reply::Discover { supported_versions } => {
                     let server_info = context.server_info(surface);
                     let result = json!({
                         "supportedVersions": supported_versions,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": context.instructions(surface),
+                        "instructions": if authenticated_desktop.is_some() { gemini_full_desktop_instructions(context) } else { context.instructions(surface).to_owned() },
                         "resultType": "complete",
                         "ttlMs": 0,
                         "cacheScope": "private",
@@ -1568,12 +1788,75 @@ pub fn unregistered_gemini_desktop_call(headers: &Headers, body: &[u8]) -> Optio
     })
 }
 
+fn gemini_full_desktop_instructions(context: &ConnectionContext) -> String {
+    format!(
+        "{} The owner has separately approved Full Desktop for this authenticated Gemini connection. Desktop tools use the same foreground mouse/keyboard and window selection as ChatGPT, and are not isolated to a window. Use only the enabled screen/input/clipboard grants; background input is not available.",
+        context.instructions(Surface::Gemini)
+    )
+}
+
+fn revoked_desktop_result(
+    tool: DesktopTool,
+    arguments: &Value,
+    outcome: &ToolOutcome,
+) -> ToolOutcome {
+    if tool == DesktopTool::Observe {
+        return ToolOutcome::error(
+            "TOOL_DISABLED: authorization revoked before observation result delivery.",
+        );
+    }
+    let total = arguments
+        .get("actions")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let bounded_count = |text: &str, prefix: &str| -> Option<usize> {
+        let tail = text.split_once(prefix)?.1;
+        let digits: String = tail
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .take(3)
+            .collect();
+        let count: usize = digits.parse().ok()?;
+        (count <= total && total <= 20).then_some(count)
+    };
+    // Only numeric counts are retained; no returned text, image, clipboard,
+    // driver error detail or user input is included after revocation.
+    if !outcome.is_error && (1..=20).contains(&total) {
+        return ToolOutcome::error(format!(
+            "POSTCONDITION_FAILED: completed_count={total}. Authorization revoked; result withheld. Do not replay completed actions."
+        ));
+    }
+    if let Some(ToolContent::Text(text)) = outcome.content.first() {
+        if text.starts_with("PARTIAL_BATCH: completed_count=")
+            && let Some(completed) = bounded_count(text, "completed_count=")
+            && let Some(failed) = bounded_count(text, "failed_index=")
+            && failed == completed
+            && failed < total
+        {
+            return ToolOutcome::error(format!(
+                "PARTIAL_BATCH: completed_count={completed} failed_index={failed}. Authorization revoked; result withheld. Do not replay completed actions."
+            ));
+        }
+        if (text.starts_with("POSTCONDITION_FAILED:") || text.starts_with("CAPTURE_FAILED:"))
+            && let Some(completed) = bounded_count(text, "completed_count=")
+        {
+            return ToolOutcome::error(format!(
+                "POSTCONDITION_FAILED: completed_count={completed}. Authorization revoked; result withheld. Do not replay completed actions."
+            ));
+        }
+    }
+    ToolOutcome::error(
+        "OUTCOME_UNCONFIRMED: authorization revoked; result withheld. Prior actions may already have executed. Do not replay automatically.",
+    )
+}
+
 async fn handle_tools_call(
     context: &ConnectionContext,
     surface: Surface,
     headers: &Headers,
     id: Option<Id<'_>>,
     params: Option<&serde_json::Map<String, Value>>,
+    authenticated_desktop: Option<&AuthenticatedDesktopScope>,
 ) -> Response {
     let ValidToolCall {
         id,
@@ -1586,6 +1869,49 @@ async fn handle_tools_call(
     };
     let (live, backend) = context.for_surface(surface);
     let snapshot = context.snapshot(surface, live);
+    if surface == Surface::Gemini
+        && let Some(desktop) = authenticated_desktop
+        && let Some(tool) = DesktopTool::from_name(name)
+    {
+        if !desktop_tool_allowed(tool, desktop.ceiling) {
+            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
+        }
+        let authority = Arc::clone(&desktop.authority);
+        let check = Arc::clone(&authority);
+        let live = desktop.live.intersection(
+            tokio::task::spawn_blocking(move || check())
+                .await
+                .unwrap_or_default(),
+        );
+        let outcome = if desktop_tool_allowed(tool, live) {
+            let request_id = request_id_header(headers);
+            let outcome = context
+                .desktop_backend
+                .call(DesktopToolCall {
+                    tool,
+                    arguments,
+                    request_id: request_id.as_deref(),
+                    live: LiveContext { capabilities: live },
+                    owner_authority: Some(Arc::clone(&authority)),
+                })
+                .await;
+            let current = tokio::task::spawn_blocking(move || authority())
+                .await
+                .unwrap_or_default();
+            if desktop_tool_allowed(tool, current) {
+                outcome
+            } else {
+                // Capture/clipboard may have completed while the owner or
+                // OAuth grant was revoked. Never deliver that data after a
+                // known revocation. Native side effects cannot be undone;
+                // preserve acknowledged progress without inviting replay.
+                revoked_desktop_result(tool, arguments, &outcome)
+            }
+        } else {
+            ToolOutcome::error(desktop_disabled_message(tool))
+        };
+        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
+    }
     if name == GEMINI_PATCH_NAME {
         if context.edit_catalog(surface).is_none()
             || assess_live(snapshot, CoreTool::ApplyPatch, live) == Prerequisite::NotRegistered

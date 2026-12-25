@@ -1,5 +1,34 @@
 # Rewrite task state
 
+## PR #31 current qualification checkpoint (2026-12-25, 17:17 ICT)
+
+**IN_PROGRESS — new owner-approved scope, pending consolidated review.**
+The exact development head `62ff47c3f7b84cef19de838f57476171f07850af` passed
+all five applicable hosted checks: [Native Windows, Native Ubuntu, Verify Windows,
+Verify Linux](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765987083)
+and [repository invariants](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765987103).
+This is the pre-Full-Desktop checkpoint, not evidence for the new change.
+
+The product owner explicitly selected Gemini Full Desktop with optional window
+selection, equivalent to GPT's foreground/global desktop interaction. This
+supersedes the proposed v4-style five-minute exact-window restriction for this
+new feature. It does not authorize silent expansion of existing pairings,
+background input, extra workspace permissions, or removal of local owner control.
+Three lanes implement persisted default-off owner authorization and fresh grant
+binding, authenticated in-process GUI dispatch, and native owner confirmation UI.
+The combined development candidate passed native workspace fmt/check, targeted
+Core settings (1), hosted local synthetic lifecycle (3), full desktop shared CUA
+dispatch including result withholding (1), no-backend/exact ceiling (1), and
+gateway OAuth (8) checks. Owner UI DOM (24) and platform source checks (22)
+passed; independent review found and resolved two issues: actual live capability
+projection and already-admitted hosted publication withdrawal. Independent
+review is GO for development CI, not release. Hosted Windows/Ubuntu CI remains
+pending for this candidate. No personal computer, live provider account,
+or paid service is used. Existing project scope gaps and release-package tests
+listed below remain outstanding; main and stable release are unchanged.
+
+---
+
 ## PR #31 current qualification checkpoint (2026-12-25, 16:51 ICT)
 
 **IN_PROGRESS — pending consolidated review.** The development branch head

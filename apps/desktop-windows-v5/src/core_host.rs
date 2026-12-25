@@ -64,7 +64,8 @@ struct Finished {
     stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
     hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
-    hosted_zrok_session: Arc<()>,
+    owner_session: Arc<()>,
+    desktop_backend_available: AtomicBool,
 }
 
 impl Finished {
@@ -77,7 +78,8 @@ impl Finished {
             stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
             hosted_zrok: Mutex::new(None),
-            hosted_zrok_session: Arc::new(()),
+            owner_session: Arc::new(()),
+            desktop_backend_available: AtomicBool::new(false),
         }
     }
 
@@ -177,6 +179,21 @@ impl CoreHost {
         self.finished.started()
     }
 
+    /// Only reports that the owned runtime admitted the lazy CUA adapter;
+    /// this does not start the driver or claim screen/input was tested.
+    pub(crate) fn desktop_backend_available(&self) -> bool {
+        self.serving()
+            && self
+                .finished
+                .desktop_backend_available
+                .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn owner_marker(&self) -> Option<Arc<()>> {
+        self.serving()
+            .then(|| Arc::clone(&self.finished.owner_session))
+    }
+
     pub(crate) fn hosted_zrok_owner(
         &self,
     ) -> Option<(Arc<()>, comgu_core_runtime::HostedZrokOwner)> {
@@ -187,7 +204,7 @@ impl CoreHost {
         if !self.serving() {
             return None;
         }
-        Some((Arc::clone(&self.finished.hosted_zrok_session), owner))
+        Some((Arc::clone(&self.finished.owner_session), owner))
     }
 
     pub fn finished(&self) -> bool {
@@ -301,6 +318,9 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
             .with_capabilities(comgu_core_runtime::desktop_capabilities());
         if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
             config = config.with_desktop_backend(backend);
+            finished
+                .desktop_backend_available
+                .store(true, Ordering::Release);
         }
         let runtime = match CoreRuntime::start_shared(config, lease) {
             Ok(runtime) => runtime,

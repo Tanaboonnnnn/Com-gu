@@ -1157,3 +1157,405 @@ fn synthetic_driver_echo_mode_and_capability_denials_against_a_real_driver() {
         "TOOL_DISABLED: read_clipboard needs the Read the clipboard permission.",
     );
 }
+
+// The actual OAuth gateway and exact same CUA adapter are exercised against
+// the synthetic driver only. Pause at the second real adapter dispatch check
+// to prove that rotating/removing the bearer after request admission cannot
+// authorize the next action of an already running batch.
+#[cfg(unix)]
+#[path = "support/gateway.rs"]
+mod gateway_support;
+#[cfg(unix)]
+#[path = "support/mod.rs"]
+mod runtime_support;
+
+#[cfg(unix)]
+#[test]
+fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
+    use comgu_core_runtime::{
+        ConnectionConfig, CoreRuntime, CoreRuntimeConfig, GeminiGatewayConfig, RouteSpec, Settings,
+        SettingsEdit,
+    };
+    use comgu_profile::ProfileLease;
+    use gateway_support as gw;
+    use std::sync::{Arc, atomic::AtomicUsize, mpsc};
+    use std::time::Duration;
+
+    struct Pause {
+        reached: mpsc::SyncSender<()>,
+        proceed: Mutex<mpsc::Receiver<()>>,
+    }
+    struct PausingCua {
+        backend: CuaDesktopBackend,
+        pause: Mutex<Option<Pause>>,
+        pause_after_result: Mutex<Option<Pause>>,
+    }
+    impl DesktopBackend for PausingCua {
+        fn call<'a>(
+            &'a self,
+            mut request: DesktopToolCall<'a>,
+        ) -> comgu_mcp_server::BoxFuture<'a, ToolOutcome> {
+            if let Some(pause) = self.pause.lock().unwrap().take() {
+                let proof = request
+                    .owner_authority
+                    .take()
+                    .expect("host passes scoped live authority");
+                let checks = AtomicUsize::new(0);
+                request.owner_authority = Some(Arc::new(move || {
+                    // Same actual adapter checks as the direct bridge regression:
+                    // call lock, first admit/dispatch, second admit/dispatch.
+                    if checks.fetch_add(1, Ordering::SeqCst) == 4 {
+                        if pause.reached.send(()).is_err()
+                            || pause
+                                .proceed
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5))
+                                .is_err()
+                        {
+                            return EffectiveCapabilities::default();
+                        }
+                    }
+                    proof()
+                }));
+            }
+            let after = self.pause_after_result.lock().unwrap().take();
+            Box::pin(async move {
+                let result = self.backend.call(request).await;
+                if let Some(after) = after {
+                    tokio::task::spawn_blocking(move || {
+                        after.reached.send(()).unwrap();
+                        after
+                            .proceed
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap();
+                    })
+                    .await
+                    .unwrap();
+                }
+                result
+            })
+        }
+    }
+
+    let Bridge {
+        backend,
+        _scratch: _driver_scratch,
+        _process_fixture,
+    } = bridge_with_fixture("gemini-full-desktop", rich_fixture());
+    let backend = Arc::new(PausingCua {
+        backend,
+        pause: Mutex::new(None),
+        pause_after_result: Mutex::new(None),
+    });
+    let scratch = runtime_support::Scratch::new("gemini-full-desktop");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+    }
+    let start = |restore: bool| {
+        let route = if restore {
+            GeminiGatewayConfig::restore(0)
+        } else {
+            GeminiGatewayConfig::start(
+                RouteSpec::Manual {
+                    issuer: gw::MANUAL_ISSUER.into(),
+                },
+                0,
+            )
+        };
+        CoreRuntime::start(
+            CoreRuntimeConfig::new(&profile)
+                .with_connections(ConnectionConfig::new().with_gateway(route))
+                .with_capabilities(desktop_capabilities())
+                .with_desktop_backend(backend.clone()),
+            ProfileLease::try_acquire(&profile).unwrap(),
+        )
+        .unwrap()
+    };
+    let pair = |runtime: &CoreRuntime| {
+        let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+        let pin = runtime.gateway().unwrap().arm().unwrap().pin;
+        let registered = gw::register_client(&client, &[], "client_secret_post").json();
+        gw::authorize_and_exchange(
+            &client,
+            gw::MANUAL_ISSUER,
+            registered["client_id"].as_str().unwrap(),
+            registered["client_secret"].as_str().unwrap(),
+            &pin,
+            "client_secret_post",
+            &[],
+            &[],
+        )
+        .access
+    };
+    let projection = |runtime: &CoreRuntime| -> comgu_local_control::state::SurfaceState {
+        use comgu_local_control::{Method, Request, host::Dispatch};
+        let reply = runtime.dispatch().handle(Request::new(Method::ToolsState));
+        comgu_local_control::state::decode_tools_state_reply(reply.body())
+            .unwrap()
+            .surfaces
+            .into_iter()
+            .find(|surface| surface.surface == "gemini")
+            .unwrap()
+    };
+    let names = |response: gw::TestResponse| -> Vec<String> {
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.rpc()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let runtime = start(false);
+    let off = projection(&runtime);
+    assert!(
+        !off.capabilities.screen
+            && !off.capabilities.control
+            && !off.capabilities.clipboard_read
+            && !off.capabilities.clipboard_write
+    );
+    assert!(
+        off.tools
+            .iter()
+            .all(|tool| tool.name != "observe" && tool.name != "computer")
+    );
+    let old_access = pair(&runtime);
+    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        names(client.mcp(Some(&old_access), &gw::list_body(), &[])),
+        ["read", "find"]
+    );
+    assert!(
+        client
+            .mcp(
+                Some(&old_access),
+                &gw::call_body(json!(10), "observe", json!({})),
+                &[]
+            )
+            .rpc()["error"]
+            .is_object()
+    );
+    runtime.gateway().unwrap().save_route("project").unwrap();
+    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
+    assert_eq!(
+        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
+        401
+    );
+    assert!(runtime.shutdown().completed());
+
+    let runtime = start(true);
+    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
+        401
+    );
+    let access = pair(&runtime);
+    assert_eq!(
+        names(client.mcp(Some(&access), &gw::list_body(), &[])),
+        ["read", "find", "observe", "computer"]
+    );
+    let projected = projection(&runtime);
+    assert!(
+        projected.capabilities.screen
+            && projected.capabilities.control
+            && projected.capabilities.clipboard_read
+            && projected.capabilities.clipboard_write
+    );
+    assert!(
+        projected
+            .tools
+            .iter()
+            .any(|tool| tool.name == "observe" && tool.live)
+    );
+    assert!(
+        projected
+            .tools
+            .iter()
+            .any(|tool| tool.name == "computer" && tool.live)
+    );
+    assert_eq!(client.mcp(None, &gw::list_body(), &[]).status, 401);
+    let init = client.mcp(Some(&access), &gw::initialize_body(), &[]).rpc();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("not isolated to a window")
+    );
+    let raw_port = runtime.mcp_port().unwrap();
+    let raw = runtime_support::url_path(runtime.gemini_url().unwrap(), raw_port);
+    assert_eq!(
+        runtime_support::tool_names(&runtime_support::post_json(
+            raw_port,
+            raw,
+            &runtime_support::list_body(false)
+        )),
+        ["read", "find"]
+    );
+    assert!(
+        runtime_support::post_json(
+            raw_port,
+            raw,
+            &runtime_support::call_body(json!(11), "observe", json!({}))
+        )
+        .sse_json()["error"]
+            .is_object()
+    );
+
+    let observed = client
+        .mcp(
+            Some(&access),
+            &gw::call_body(json!(12), "observe", json!({"what":"window", "window":101})),
+            &[],
+        )
+        .rpc();
+    assert!(
+        observed["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Notepad"),
+        "{observed}"
+    );
+    assert!(
+        observed["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["type"] == "image")
+    );
+    let focus = client
+        .mcp(
+            Some(&access),
+            &gw::call_body(
+                json!(13),
+                "computer",
+                json!({"actions":[{"type":"focus","window":101}]}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_ne!(focus["result"]["isError"], true, "{focus}");
+    assert!(
+        focus["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Done 1/1")
+    );
+    let background = client.mcp(Some(&access), &gw::call_body(json!(14), "computer", json!({"actions":[{"type":"click_ref","ref":"s00000001:0","delivery_mode":"background"}]})), &[]).rpc();
+    assert_eq!(background["result"]["isError"], true, "{background}");
+
+    let (reached_tx, reached_rx) = mpsc::sync_channel(1);
+    let (proceed_tx, proceed_rx) = mpsc::sync_channel(1);
+    *backend.pause.lock().unwrap() = Some(Pause {
+        reached: reached_tx,
+        proceed: Mutex::new(proceed_rx),
+    });
+    let gateway_port = runtime.gateway_port().unwrap();
+    let worker = std::thread::spawn(move || {
+        gw::TestClient::new(gateway_port).mcp(
+            Some(&access),
+            &gw::call_body(
+                json!(15),
+                "computer",
+                json!({"actions":[{"type":"type","text":"first"},{"type":"type","text":"second"}]}),
+            ),
+            &[],
+        )
+    });
+    reached_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second dispatch reached");
+    runtime
+        .gateway()
+        .unwrap()
+        .revoke()
+        .expect("owner revokes OAuth while GUI batch runs");
+    proceed_tx.send(()).unwrap();
+    let batch = worker.join().unwrap().rpc();
+    assert_eq!(batch["result"]["isError"], true, "{batch}");
+    assert!(
+        batch["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("PARTIAL_BATCH: completed_count=1 failed_index=1."),
+        "{batch}"
+    );
+    let desktop = runtime_support::url_path(runtime.desktop_url().unwrap(), raw_port);
+    let local = runtime_support::post_json(
+        raw_port,
+        desktop,
+        &runtime_support::call_body(
+            json!(16),
+            "computer",
+            json!({"actions":[{"type":"wait","ms":0}]}),
+        ),
+    )
+    .sse_json();
+    assert_ne!(local["result"]["isError"], true, "{local}");
+    let renewed = pair(&runtime);
+    // Native capture itself returns a real fixture PNG. Revocation after
+    // native completion but before delivery must withhold that image.
+    let (captured_tx, captured_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    *backend.pause_after_result.lock().unwrap() = Some(Pause {
+        reached: captured_tx,
+        proceed: Mutex::new(release_rx),
+    });
+    let capture_worker = std::thread::spawn(move || {
+        gw::TestClient::new(gateway_port).mcp(
+            Some(&renewed),
+            &gw::call_body(json!(17), "observe", json!({"what":"window", "window":101})),
+            &[],
+        )
+    });
+    captured_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("synthetic capture already completed");
+    runtime.gateway().unwrap().revoke().unwrap();
+    release_tx.send(()).unwrap();
+    let withheld = capture_worker.join().unwrap().rpc();
+    assert_eq!(withheld["result"]["isError"], true);
+    assert!(
+        withheld["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|part| part["type"] != "image" && !part.to_string().contains("Notepad")),
+        "{withheld}"
+    );
+    let renewed = pair(&runtime);
+    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
+    assert_eq!(
+        client.mcp(Some(&renewed), &gw::list_body(), &[]).status,
+        401
+    );
+    let revoked = projection(&runtime);
+    assert!(
+        !revoked.capabilities.screen
+            && !revoked.capabilities.control
+            && !revoked.capabilities.clipboard_read
+            && !revoked.capabilities.clipboard_write
+    );
+    assert!(
+        !revoked
+            .tools
+            .iter()
+            .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
+    );
+    assert!(runtime.shutdown().completed());
+    drop(backend);
+}

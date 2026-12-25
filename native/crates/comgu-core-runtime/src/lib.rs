@@ -341,7 +341,14 @@ struct SharedDesktopBackend {
 
 impl DesktopBackend for SharedDesktopBackend {
     fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
-        let authority = Arc::clone(&self.authority);
+        let host_authority = Arc::clone(&self.authority);
+        let request_authority = call.owner_authority.as_ref().map(Arc::clone);
+        let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+            let host = host_authority();
+            request_authority
+                .as_ref()
+                .map_or(host, |request| host.intersection(request()))
+        });
         Box::pin(async move {
             // Keep private settings I/O off the MCP listener task. Atomic
             // backends receive reduced grants; CUA also checks this trusted
@@ -419,11 +426,22 @@ impl CoreRuntime {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
-        let gemini_files = gemini_files::GeminiFiles::from_profile(
-            &settings,
-            &config.profile,
-            config.capabilities,
-        )?;
+        // An advertised host ceiling alone is not a GUI backend. The exact
+        // pairing fingerprint must exclude desktop authority when no native
+        // backend is installed, even if the owner's opt-in is saved for later.
+        let gemini_host = if config.desktop_backend.is_some() {
+            config.capabilities
+        } else {
+            EffectiveCapabilities {
+                screen: false,
+                control: false,
+                clipboard_read: false,
+                clipboard_write: false,
+                ..config.capabilities
+            }
+        };
+        let gemini_files =
+            gemini_files::GeminiFiles::from_profile(&settings, &config.profile, gemini_host)?;
         let gateway_grant = gemini_files.pairing_grant();
         let control_token = load_control_token(&config.profile)?;
         let tokens = RouteTokens::for_grant(
@@ -522,10 +540,31 @@ impl CoreRuntime {
         // on raw admission and OAuth issuance, never generic ChatGPT patch.
         server = gemini_files.configure_server(server, capabilities);
         if let Some(desktop) = config.desktop_backend.clone() {
+            let owner = settings.live_desktop_authority(&config.profile, config.capabilities);
             server = server.with_desktop_backend(SharedDesktopBackend {
                 backend: desktop,
-                authority: settings.live_desktop_authority(&config.profile, config.capabilities),
+                authority: Arc::clone(&owner),
             });
+            let initial = settings.gemini_desktop_grant(gemini_host);
+            if (initial.screen
+                || initial.control
+                || initial.clipboard_read
+                || initial.clipboard_write)
+                && let Some(grant) = gateway_grant.clone()
+            {
+                // The authenticated gateway additionally checks its opaque
+                // OAuth authority. This host callback is never a raw loopback
+                // or generic ChatGPT grant: both the original Gemini pairing
+                // and the local Desktop owner epoch must remain current.
+                let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+                    if grant.is_current() {
+                        owner().intersection(initial)
+                    } else {
+                        EffectiveCapabilities::default()
+                    }
+                });
+                server = server.with_gemini_desktop_authority(initial, authority);
+            }
         }
         let mcp = match server.start() {
             Ok(server) => server,
@@ -563,6 +602,7 @@ impl CoreRuntime {
                 &roots_config,
                 capabilities,
                 target,
+                mcp.authenticated_gemini_desktop(),
             );
         }
         #[cfg(not(target_os = "linux"))]

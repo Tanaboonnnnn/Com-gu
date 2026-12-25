@@ -324,14 +324,27 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
     }));
     let latest_proof = proxy2.authorities().pop().unwrap();
     assert!(latest_proof.is_current());
+    let old_private_state = std::fs::read(dir.join("pairing.json")).unwrap();
     restored.revoke().expect("owner revocation");
-    assert!(!latest_proof.is_current());
     assert_eq!(
         client2
             .mcp(Some(&third_access), &mcp_rpc(13, "tools/list"), &[])
             .status,
         401
     );
+    // Deliberately restore old synthetic owner state without rechecking the
+    // retained proof between revoke and restore. Its explicit retirement
+    // epoch must still prevent reusing old GUI authorization.
+    std::fs::write(dir.join("pairing.json"), old_private_state).unwrap();
+    assert!(!latest_proof.is_current());
+    assert_eq!(
+        client2
+            .mcp(Some(&third_access), &mcp_rpc(14, "tools/list"), &[])
+            .status,
+        200
+    );
+    let new_proof = proxy2.authorities().pop().unwrap();
+    assert!(new_proof.is_current() && !new_proof.same_session(&latest_proof));
 }
 
 #[test]

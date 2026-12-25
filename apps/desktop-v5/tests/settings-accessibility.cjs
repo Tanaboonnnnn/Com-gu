@@ -241,9 +241,9 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
   };
   for (const [lang, words] of [
     ['en', { saved: /Edit \(saved\)/, limit: /writes are unavailable/, scope: /Read-only files/,
-      desc: /Image viewing, file writes, commands and desktop control are unavailable/ }],
+      desc: /Opening image files, file writes and commands are unavailable through the file gateway/ }],
     ['th', { saved: /แก้ไข \(สิทธิ์เดิม\)/, limit: /เขียนไฟล์ผ่าน Gemini ไม่ได้/, scope: /ไฟล์แบบอ่านอย่างเดียว/,
-      desc: /ยังเปิดดูรูปภาพ เขียนไฟล์ รันคำสั่ง หรือควบคุมเดสก์ท็อปผ่าน Gemini ไม่ได้/ }],
+      desc: /ยังเปิดไฟล์รูปภาพ เขียนไฟล์ หรือรันคำสั่งผ่านเกตเวย์ไฟล์ไม่ได้/ }],
   ]) {
     const locale = d.querySelector('#locale-select');
     locale.value = lang;
@@ -667,4 +667,82 @@ test('hosted route refusal does not open browser, retry proof, or echo arbitrary
   assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
   assert.ok(!d.querySelector('[data-focus=hosted-zrok-pair]'));
   assert.ok(!calls.some(c=>c.command==='arm_hosted_zrok_pairing'));
+});
+
+
+test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools, and permits revocation without backend', async t => {
+  let saved = false, available = true, consent = false;
+  let names = ['read', 'find', 'observe', 'computer'];
+  let rights = {screen:true,control:true,clipboard_read:true,clipboard_write:true};
+  const options = {responses:{
+    folder_list: () => ({roots:[], gemini_desktop_enabled:saved, gemini_desktop_available:available}),
+    tools_state: () => ({surfaces:[
+      {surface:'core',capabilities:{},tools:[]},
+      {surface:'desktop',capabilities:rights,tools:[{name:'observe',live:true},{name:'computer',live:true}]},
+      {surface:'gemini',capabilities:{read:true,search:true,...rights},tools:names.map(name=>({name,live:true}))},
+    ]}),
+    set_gemini_desktop: ({enabled}) => {
+      if (enabled && !consent) return false;
+      saved = enabled;
+      return true;
+    },
+  }};
+  const {d,w,calls,poll,revoke} = await setup(t,false,false,options);
+  const nav = async page => { d.querySelector('.nav-btn[data-page='+page+']').click(); await settle(); };
+  const toggle = page => d.querySelector('[data-focus=gemini-desktop-'+page+']');
+  const status = page => d.getElementById('gemini-desktop-status-'+page).textContent;
+  assert.equal(toggle('home').getAttribute('aria-checked'),'false');
+  assert.equal(toggle('home').disabled,false);
+  assert.match(status('home'), /Off · no saved Gemini Desktop grant/);
+  assert.match(d.getElementById('gemini-desktop-note-home').textContent,/entire desktop.*switching windows.*clipboard.*pairing again.*revoke/i);
+  assert.ok(!calls.some(c => c.command === 'set_gemini_desktop'));
+  await nav('tools');
+  d.querySelector('[data-surface=gemini]').click();
+  assert.doesNotMatch(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
+  assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'false');
+
+  await nav('home'); toggle('home').focus(); toggle('home').click(); await settle();
+  assert.equal(saved,false); // native confirmation refused
+  assert.equal(toggle('home').getAttribute('aria-checked'),'false');
+  assert.equal(d.activeElement,toggle('home'));
+  await nav('connections');
+  assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
+  consent=true;
+  names=['read','find','screenshot','click']; // generic tools are not Gemini's actual wire contract
+  toggle('connections').click(); await settle();
+  assert.equal(saved,true);
+  assert.equal(toggle('connections').getAttribute('aria-checked'),'true');
+  assert.match(status('connections'), /Saved on · no authorized Desktop tools reported/);
+  assert.doesNotMatch(status('connections'), /Core reports authorized Desktop tools/);
+
+  names=['read','find','observe','computer'];
+  rights={screen:true,control:true,clipboard_read:true,clipboard_write:false};
+  await poll();
+  assert.match(status('connections'), /Core reports authorized Desktop tools: observe \(screen viewing\), computer \(foreground mouse and keyboard\), computer \(clipboard read\)/);
+  assert.doesNotMatch(status('connections'),/clipboard write/);
+  assert.match(status('connections'),/not proof of a live Gemini client connection/);
+  await nav('tools');
+  assert.match(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
+  assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'true');
+  assert.equal(d.querySelector('[data-focus=tool-control]').disabled,true);
+  assert.equal(d.querySelector('[data-focus=tool-clipboard_write]').getAttribute('aria-pressed'),'false');
+  const locale=d.querySelector('#locale-select');
+  locale.value='th'; locale.dispatchEvent(new w.Event('change'));
+  await nav('connections');
+  assert.match(status('connections'), /Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
+  assert.match(d.getElementById('gemini-desktop-note-connections').textContent,/เดสก์ท็อปทั้งหมด.*สลับหน้าต่าง.*จับคู่ใหม่.*ถอนสิทธิ์/);
+
+  available=false; await poll();
+  assert.equal(toggle('connections').disabled,false); // saved grant can always be revoked
+  assert.doesNotMatch(status('connections'),/Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
+  assert.match(status('connections'),/ยังไม่มีระบบ Desktop/);
+  toggle('connections').click(); await settle();
+  assert.equal(saved,false);
+  assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
+  assert.equal(toggle('connections').disabled,true);
+  assert.deepEqual(calls.filter(c=>c.command==='set_gemini_desktop').map(c=>JSON.stringify(c.args)),
+    ['{"enabled":true}','{"enabled":true}','{"enabled":false}']);
+  assert.ok(!calls.some(c=>['folder_share','set_permission','set_read_only'].includes(c.command)));
+  revoke(); await poll();
+  assert.equal(toggle('connections'),null);
 });
