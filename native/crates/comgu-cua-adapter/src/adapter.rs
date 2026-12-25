@@ -35,6 +35,8 @@ pub enum CuaError {
     /// The lifecycle rejected the request (closed adapter, full queue or an
     /// unconfirmed previous driver exit).
     Rejected(Rejected),
+    /// The request refers to context from a retired sidecar generation.
+    StaleGeneration,
     /// The request was accepted but never dispatched to the driver.
     NotStarted(Cause),
     /// The request was dispatched (or in flight) and its outcome is not a
@@ -54,6 +56,9 @@ impl std::fmt::Display for CuaError {
         match self {
             Self::Refused(refusal) => write!(formatter, "refused: {refusal}"),
             Self::Rejected(rejected) => write!(formatter, "rejected: {rejected:?}"),
+            Self::StaleGeneration => {
+                formatter.write_str("desktop context came from a previous driver instance")
+            }
             Self::NotStarted(cause) => write!(formatter, "not started: {cause:?}"),
             Self::Interrupted(cause) => write!(formatter, "interrupted: {cause:?}"),
             Self::Cancelled => formatter.write_str("cancelled"),
@@ -775,6 +780,24 @@ impl Owner {
             );
             return;
         }
+        // Check on the owner thread at dispatch, not just at submit: an idle
+        // retirement or crash can happen between admission and dispatch.
+        if self.jobs[index]
+            .request
+            .expected_generation
+            .is_some_and(|expected| expected != generation.as_u64())
+        {
+            self.jobs[index].settlement = Some(CuaError::StaleGeneration);
+            self.step_and_handle(
+                now,
+                Event::Completed {
+                    generation,
+                    job,
+                    completion: Completion::CancelledBeforeEffect,
+                },
+            );
+            return;
+        }
         let wire_id = self.allocate_wire_id();
         self.jobs[index].wire_id = Some(wire_id);
         let frame = AdapterFrame::Execute {
@@ -987,6 +1010,14 @@ impl Owner {
             let _ = accepted.send(Err(CuaError::Refused(refusal)));
             return;
         }
+        if request.expected_generation.is_some_and(|expected| {
+            self.process
+                .as_ref()
+                .is_none_or(|process| process.generation.as_u64() != expected)
+        }) {
+            let _ = accepted.send(Err(CuaError::StaleGeneration));
+            return;
+        }
         let effects = self.step(now, Event::Submit);
         let mut accepted_job = None;
         let mut rejected = None;
@@ -1111,6 +1142,7 @@ impl Owner {
                 return;
             }
             self.jobs[index].response = Some(GuiResponse {
+                generation: generation.as_u64(),
                 payload: result.payload.unwrap_or(Value::Null),
             });
             Completion::Succeeded

@@ -644,6 +644,33 @@ fn post_action_capture_requires_a_usable_frame_before_advertising_it() {
 }
 
 #[test]
+fn invalid_reused_capture_id_invalidates_previous_coordinates() {
+    let mut fixture = rich_fixture();
+    fixture["screenshot"]["frame_id"] = json!(7);
+    fixture["screenshot"]["image_base64"] = json!("malformed");
+    let bridge = bridge_with_fixture("reused-invalid-id", fixture);
+    let caps = desktop_capabilities();
+    let observed = observe(
+        &bridge.backend,
+        json!({"what": "window", "window": 101}),
+        caps,
+    );
+    assert!(assert_ok(&observed).contains("frame: 7"));
+    let click = json!({"actions": [{"type": "click", "x": 1, "y": 2}], "frameId": 7});
+    assert_ok(&computer(&bridge.backend, click.clone(), caps));
+    assert_ok(&computer(&bridge.backend, click.clone(), caps));
+    let result = computer(
+        &bridge.backend,
+        json!({
+            "actions": [{"type": "wait", "ms": 0}], "captureAfter": true
+        }),
+        caps,
+    );
+    assert_error(&result, "CAPTURE_FAILED:");
+    assert_error(&computer(&bridge.backend, click, caps), "STALE_FRAME:");
+}
+
+#[test]
 fn malformed_capture_payloads_cannot_become_model_visible_frames() {
     let caps = desktop_capabilities();
     for (label, data, mime, width, height) in [

@@ -176,12 +176,25 @@ impl Operation {
 pub struct GuiRequest {
     pub operation: Operation,
     pub payload: Value,
+    pub(crate) expected_generation: Option<u64>,
 }
 
 impl GuiRequest {
     #[must_use]
     pub fn new(operation: Operation, payload: Value) -> Self {
-        Self { operation, payload }
+        Self {
+            operation,
+            payload,
+            expected_generation: None,
+        }
+    }
+
+    /// Bind an action to the exact sidecar instance that supplied its context.
+    /// This is owner-local metadata, not an extra field on the wire protocol.
+    #[must_use]
+    pub const fn in_generation(mut self, generation: u64) -> Self {
+        self.expected_generation = Some(generation);
+        self
     }
 
     #[must_use]
@@ -194,6 +207,7 @@ impl GuiRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuiResponse {
     pub payload: Value,
+    pub generation: u64,
 }
 
 /// Why a request was refused before any lifecycle effect.

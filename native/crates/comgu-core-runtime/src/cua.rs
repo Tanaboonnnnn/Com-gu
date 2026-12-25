@@ -11,7 +11,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use comgu_cua_adapter::{
     AdapterConfig, AdapterError, Authorizer, CapabilitySet, CuaAdapter, CuaError, GrantTable,
-    GuiRequest, Operation, Refusal, SidecarCommand,
+    GuiRequest, GuiResponse, Operation, Refusal, SidecarCommand,
 };
 use comgu_image::{ImageMime, MAX_DECODED_IMAGE_PIXELS, detect_mime, validate_image};
 use comgu_mcp_server::{
@@ -186,9 +186,17 @@ impl CuaInner {
     }
 
     fn execute(&self, operation: Operation, payload: Value) -> Result<Value, String> {
+        self.execute_with_generation(operation, payload)
+            .map(|response| response.payload)
+    }
+
+    fn execute_with_generation(
+        &self,
+        operation: Operation,
+        payload: Value,
+    ) -> Result<GuiResponse, String> {
         self.adapter
             .execute(GuiRequest::new(operation, payload))
-            .map(|response| response.payload)
             .map_err(cua_error_text)
     }
 
@@ -197,8 +205,13 @@ impl CuaInner {
         capture: &'a Value,
         target: FrameTarget,
         desktop_state: bool,
+        generation: u64,
     ) -> Option<(FrameInfo, &'a str)> {
-        let frame_id = capture.get("frame_id")?.as_u64().filter(|id| *id > 0)?;
+        let mut frames = self.frames.lock().ok()?;
+        // Invalidate a reused positive ID before inspecting any image bytes.
+        // The driver's mapping may have changed even if its capture is invalid.
+        let frame_id =
+            frames.begin_capture(generation, capture.get("frame_id").and_then(Value::as_u64))?;
         let (width_field, height_field, mime_field) = if desktop_state {
             (
                 "screenshot_width",
@@ -244,11 +257,12 @@ impl CuaInner {
         }
         let frame = FrameInfo {
             frame_id,
+            generation,
             width: f64::from(width),
             height: f64::from(height),
             target,
         };
-        self.frames.lock().ok()?.record(frame);
+        frames.record(frame);
         Some((frame, data))
     }
 
@@ -293,6 +307,7 @@ fn cua_error_text(error: CuaError) -> String {
         CuaError::Rejected(rejected) => {
             format!("TOOL_UNAVAILABLE: the desktop driver is unavailable ({rejected:?}).")
         }
+        CuaError::StaleGeneration => "STALE_FRAME: the desktop driver restarted. Take a new screenshot or call observe again.".to_string(),
         CuaError::NotStarted(cause) => {
             format!("TOOL_UNAVAILABLE: the desktop driver could not start ({cause:?}).")
         }
@@ -316,6 +331,7 @@ enum FrameTarget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FrameInfo {
     frame_id: u64,
+    generation: u64,
     width: f64,
     height: f64,
     target: FrameTarget,
@@ -324,10 +340,29 @@ struct FrameInfo {
 #[derive(Default)]
 struct FrameStore {
     frames: VecDeque<FrameInfo>,
+    generation: Option<u64>,
+    generation_offset: u64,
+    highest_published: u64,
 }
 
 impl FrameStore {
+    fn begin_capture(&mut self, generation: u64, raw_id: Option<u64>) -> Option<u64> {
+        if self.generation != Some(generation) {
+            self.frames.clear();
+            self.generation = Some(generation);
+            // Raw IDs restart from 1 in each child. Maintain distinct public
+            // frame IDs across child lifetimes without breaking repeat clicks.
+            self.generation_offset = self.highest_published;
+        }
+        let id = self
+            .generation_offset
+            .checked_add(raw_id.filter(|id| *id > 0)?)?;
+        self.frames.retain(|frame| frame.frame_id != id);
+        Some(id)
+    }
+
     fn record(&mut self, frame: FrameInfo) {
+        self.highest_published = self.highest_published.max(frame.frame_id);
         self.frames
             .retain(|existing| existing.frame_id != frame.frame_id);
         while self.frames.len() >= MAX_RETAINED_FRAMES {
@@ -817,8 +852,8 @@ impl CuaInner {
         if let Some(max_width) = args.max_width {
             payload["max_image_dimension"] = json!(max_width);
         }
-        let state = self.execute(Operation::Observe, payload)?;
-        Ok(self.window_state_result(&state, wants_shot))
+        let state = self.execute_with_generation(Operation::Observe, payload)?;
+        Ok(self.window_state_result(&state.payload, wants_shot, state.generation))
     }
 
     fn observe_active(
@@ -838,8 +873,8 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            let state = self.execute(Operation::Observe, payload)?;
-            return Ok(self.window_state_result(&state, wants_shot));
+            let state = self.execute_with_generation(Operation::Observe, payload)?;
+            return Ok(self.window_state_result(&state.payload, wants_shot, state.generation));
         }
         let listed = self.execute(Operation::Observe, json!({"action": "list_windows"}));
         let foreground = match listed {
@@ -876,8 +911,14 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            match self.execute(Operation::Observe, payload) {
-                Ok(state) => return Ok(self.window_state_result(&state, wants_shot)),
+            match self.execute_with_generation(Operation::Observe, payload) {
+                Ok(state) => {
+                    return Ok(self.window_state_result(
+                        &state.payload,
+                        wants_shot,
+                        state.generation,
+                    ));
+                }
                 Err(message) if !wants_shot => return Err(message),
                 Err(_) => {}
             }
@@ -887,9 +928,9 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            let state = self.execute(Operation::Observe, payload)?;
+            let state = self.execute_with_generation(Operation::Observe, payload)?;
             let (frame, data) = self
-                .record_capture(&state, FrameTarget::Desktop, true)
+                .record_capture(&state.payload, FrameTarget::Desktop, true, state.generation)
                 .ok_or_else(|| INVALID_CAPTURE.to_string())?;
             let body = format!(
                 "No foreground window, so this is the whole primary monitor.\nframe: {}  {}x{} — pass frameId {} with any coordinates you read off it",
@@ -905,7 +946,12 @@ impl CuaInner {
         }
     }
 
-    fn window_state_result(&self, state: &Value, wants_shot: bool) -> ObserveResult {
+    fn window_state_result(
+        &self,
+        state: &Value,
+        wants_shot: bool,
+        generation: u64,
+    ) -> ObserveResult {
         let window_id = state.get("window_id").and_then(Value::as_u64).unwrap_or(0);
         let pid = state
             .get("pid")
@@ -947,7 +993,12 @@ impl CuaInner {
         let mut image = None;
         if wants_shot {
             match state.get("screenshot").and_then(|shot| {
-                self.record_capture(shot, FrameTarget::Window { window_id, pid }, false)
+                self.record_capture(
+                    shot,
+                    FrameTarget::Window { window_id, pid },
+                    false,
+                    generation,
+                )
             }) {
                 Some((frame, data)) => {
                     lines.push(format!(
@@ -1671,6 +1722,12 @@ impl CuaInner {
                     .execute(Operation::ClipboardWrite, json!({"text": text}))
                     .map(|_| None),
                 other => action_request(other, frame.as_ref()).and_then(|request| {
+                    let request = match frame {
+                        Some(frame) if other.is_coordinate() => {
+                            request.in_generation(frame.generation)
+                        }
+                        _ => request,
+                    };
                     self.adapter
                         .execute(request)
                         .map(|_| None)
@@ -1751,10 +1808,10 @@ impl CuaInner {
                 )
             };
             let capture = self
-                .execute(Operation::Observe, payload)
+                .execute_with_generation(Operation::Observe, payload)
                 .map_err(after_actions)?;
             let (frame, data) = self
-                .record_capture(&capture, target, false)
+                .record_capture(&capture.payload, target, false, capture.generation)
                 .ok_or_else(|| after_actions(INVALID_CAPTURE.to_string()))?;
             lines.push(format!(
                 "Captured frame {}, {}x{}. Use this frame for the next coordinates.",
@@ -2305,12 +2362,14 @@ mod tests {
     fn action_requests_map_to_driver_payloads() {
         let desktop_frame = FrameInfo {
             frame_id: 4,
+            generation: 1,
             width: 800.0,
             height: 600.0,
             target: FrameTarget::Desktop,
         };
         let window_frame = FrameInfo {
             frame_id: 5,
+            generation: 1,
             width: 400.0,
             height: 300.0,
             target: FrameTarget::Window {
@@ -2412,6 +2471,7 @@ mod tests {
         for frame_id in 1..=(MAX_RETAINED_FRAMES as u64 + 1) {
             store.record(FrameInfo {
                 frame_id,
+                generation: 1,
                 width: 100.0,
                 height: 50.0,
                 target: FrameTarget::Desktop,
@@ -2453,7 +2513,7 @@ mod tests {
                 "coordinate_space": {"width": 400, "height": 300}
             }
         });
-        let result = backend.inner.window_state_result(&state, true);
+        let result = backend.inner.window_state_result(&state, true, 1);
         assert!(result.body.contains("window: 9  Notepad  Untitled"));
         assert!(result.body.contains("frame: 7  400x300"));
         assert!(result.body.contains("s00000001:0  button \"Save\""));
@@ -2465,6 +2525,7 @@ mod tests {
             backend.inner.frame(7),
             Some(FrameInfo {
                 frame_id: 7,
+                generation: 1,
                 width: 400.0,
                 height: 300.0,
                 target: FrameTarget::Window {
@@ -2473,6 +2534,27 @@ mod tests {
                 }
             })
         );
+        // The same raw ID from a later invalid response cannot preserve an old
+        // coordinate mapping. A valid capture in the same generation can still
+        // re-establish that ID and support intentional repeated clicks.
+        let mut invalid = state.clone();
+        invalid["screenshot"]["image_base64"] = json!("bad");
+        let rejected = backend.inner.window_state_result(&invalid, true, 1);
+        assert!(rejected.image.is_none());
+        assert!(backend.inner.frame(7).is_none());
+        assert!(
+            backend
+                .inner
+                .window_state_result(&state, true, 1)
+                .image
+                .is_some()
+        );
+        assert_eq!(backend.inner.frame(7).unwrap().generation, 1);
+
+        let restarted = backend.inner.window_state_result(&state, true, 2);
+        assert!(restarted.body.contains("frame: 14  400x300"));
+        assert!(backend.inner.frame(7).is_none());
+        assert_eq!(backend.inner.frame(14).unwrap().generation, 2);
     }
 
     #[test]
