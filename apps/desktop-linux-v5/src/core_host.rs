@@ -430,14 +430,10 @@ mod tests {
         )
         .unwrap();
         let failed = CoreHost::spawn(scratch.0.clone());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while ProfileLease::try_acquire(&scratch.0).is_err() {
-            assert!(
-                Instant::now() < deadline,
-                "failed host did not release the lease"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert!(
+            failed.finished.wait(Duration::from_secs(10)),
+            "failed host did not finish"
+        );
         fs::remove_file(scratch.0.join("settings.json")).unwrap();
         let host = CoreHost::spawn(scratch.0.clone());
         wait_for_socket(&scratch.0);
