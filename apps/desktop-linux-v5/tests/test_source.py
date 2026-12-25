@@ -405,7 +405,7 @@ class SourceChecks(unittest.TestCase):
         } <= set(deps))
         self.assertTrue(set(deps) <= {
             "comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build",
-            "comgu-core-runtime", "comgu-profile", "comgu-updater",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
         })
         self.assertEqual(own["comgu-updater"]["dependencies"], [
             "rustls", "serde", "serde_json", "sha2", "ureq",

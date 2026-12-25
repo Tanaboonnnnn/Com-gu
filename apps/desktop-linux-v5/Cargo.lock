@@ -488,6 +488,7 @@ version = "5.0.1"
 dependencies = [
  "comgu-core-runtime",
  "comgu-linux-location",
+ "comgu-local-control",
  "comgu-profile",
  "comgu-updater",
  "rustix",
