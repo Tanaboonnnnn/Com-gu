@@ -488,7 +488,7 @@ jobs:
           timeout --kill-after=10s 60s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle separate_named_status_process_then_owned_pipe_stop -- --ignored --exact --test-threads=1
           timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
       - name: Run Clippy lint (warnings as errors)
-        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Test Linux owned job metadata fixture (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
@@ -2589,7 +2589,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c4f59e46cc9f9ce0077d91574a078eaa177b8f0bf6a1823e89f86c4bd898b8c0') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'cddb04c12e2779348a2a0f16a3dcd551f7e2ef2322c3ce42bcc1369938e6cab6') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2604,7 +2604,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8cac65d8316ff27829b995f2c17f1631e1deb3e397911aca1a3ffad95203d59e') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8c0ea32e4e7e4633e9ad207eb3fddec22c2792296b0258e7d017c4eb3c4c3ca8') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path

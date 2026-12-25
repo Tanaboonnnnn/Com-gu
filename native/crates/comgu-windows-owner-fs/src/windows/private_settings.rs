@@ -1237,7 +1237,7 @@ mod tests {
                 DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
                 null_mut(),
                 null_mut(),
-                &mut empty,
+                &empty,
                 null_mut(),
             )
         };

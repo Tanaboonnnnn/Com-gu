@@ -1204,17 +1204,16 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
                 request.owner_authority = Some(Arc::new(move || {
                     // Same actual adapter checks as the direct bridge regression:
                     // call lock, first admit/dispatch, second admit/dispatch.
-                    if checks.fetch_add(1, Ordering::SeqCst) == 4 {
-                        if pause.reached.send(()).is_err()
+                    if checks.fetch_add(1, Ordering::SeqCst) == 4
+                        && (pause.reached.send(()).is_err()
                             || pause
                                 .proceed
                                 .lock()
                                 .unwrap()
                                 .recv_timeout(Duration::from_secs(5))
-                                .is_err()
-                        {
-                            return EffectiveCapabilities::default();
-                        }
+                                .is_err())
+                    {
+                        return EffectiveCapabilities::default();
                     }
                     proof()
                 }));
