@@ -144,16 +144,43 @@ pub(crate) struct CoreHost {
 }
 
 impl CoreHost {
+    pub fn serving(&self) -> bool {
+        self.finished.started()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished.wait(Duration::ZERO)
+    }
+
+    pub fn wait_ready(&self) -> bool {
+        self.finished.wait_started(SHUTDOWN_WAIT) && self.serving()
+    }
+
+    pub fn stop_and_wait(&self) -> Result<(), String> {
+        if !self.serving() {
+            return Err("Host no longer active.".into());
+        }
+        let profile = self.state.current_profile().ok_or("Profile unavailable.")?;
+        crate::activity::stop(&profile)?;
+        if !self.finished.wait(SHUTDOWN_WAIT) {
+            return Err("Core is still stopping.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn spawn(state: ActivityState) -> Self {
         let finished = Arc::new(Finished::new());
         let thread_finished = Arc::clone(&finished);
         let thread_state = state.clone();
-        let _ = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
                 let _ = run(thread_state, Arc::clone(&thread_finished));
                 thread_finished.mark();
             });
+        if thread.is_err() {
+            finished.mark();
+        }
         Self { state, finished }
     }
 
@@ -161,9 +188,10 @@ impl CoreHost {
     /// pipe and wait a bounded time for its reverse-order shutdown.
     pub(crate) fn shutdown(self) {
         let profile = self.state.current_profile();
-        let mut requested = profile
-            .as_deref()
-            .is_some_and(|profile| crate::activity::stop(profile).is_ok());
+        let mut requested = self.finished.started()
+            && profile
+                .as_deref()
+                .is_some_and(|profile| crate::activity::stop(profile).is_ok());
         let deadline = Instant::now() + SHUTDOWN_WAIT;
         if !requested && !self.finished.started() {
             // The host thread may still be qualifying the profile or starting
@@ -175,7 +203,9 @@ impl CoreHost {
         if !requested && self.finished.started() {
             // The pipe may not have been listening when the first stop was
             // attempted; try once more now that the host has started.
-            requested = profile
+            requested = self
+                .state
+                .current_profile()
                 .as_deref()
                 .is_some_and(|profile| crate::activity::stop(profile).is_ok());
         }

@@ -4,6 +4,8 @@ compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/lifecycle.rs"]
+mod lifecycle;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
@@ -32,11 +34,10 @@ fn main() -> ExitCode {
     };
     let hosted = profile.is_none();
     let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
-    let core_host = if hosted {
-        Some(core_host::CoreHost::spawn(profile.clone()))
-    } else {
-        None
-    };
+    let target = profile.clone();
+    let lifecycle =
+        lifecycle::Lifecycle::new(hosted, move || core_host::CoreHost::spawn(target.clone()));
+    lifecycle.launch_initial();
     let display = if hosted {
         status::hosted()
     } else {
@@ -45,11 +46,14 @@ fn main() -> ExitCode {
     let data_directory = location.path().to_path_buf();
     let result = tauri::Builder::default()
         .manage(activity::ActivityState::new(Some(profile)))
+        .manage(lifecycle.clone())
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
+            activity::core_start,
+            activity::core_restart,
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
@@ -71,9 +75,7 @@ fn main() -> ExitCode {
             Ok(())
         })
         .run(tauri::generate_context!());
-    if let Some(host) = core_host {
-        host.shutdown();
-    }
+    lifecycle.close();
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {

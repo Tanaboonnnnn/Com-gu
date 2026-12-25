@@ -82,6 +82,8 @@ pub struct ToolsStateData {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_seen: bool,
     pub channel: String,
     pub state: String,
     pub detail: String,
@@ -437,6 +439,7 @@ mod tests {
             channels: CHANNELS
                 .into_iter()
                 .map(|channel| ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: if channel == "chatgpt_core" {
                         "listening".to_owned()

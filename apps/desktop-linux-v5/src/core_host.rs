@@ -114,6 +114,29 @@ pub(crate) struct CoreHost {
 }
 
 impl CoreHost {
+    pub fn serving(&self) -> bool {
+        self.finished.started()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished.wait(Duration::ZERO)
+    }
+
+    pub fn wait_ready(&self) -> bool {
+        self.finished.wait_started(SHUTDOWN_WAIT) && self.serving()
+    }
+
+    pub fn stop_and_wait(&self) -> Result<(), String> {
+        if !self.serving() {
+            return Err("Host no longer active.".into());
+        }
+        crate::activity::stop(&self.profile)?;
+        if !self.finished.wait(SHUTDOWN_WAIT) {
+            return Err("Core is still stopping.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn spawn(profile: PathBuf) -> Self {
         let finished = Arc::new(Finished::new());
         let thread_profile = profile.clone();
@@ -124,6 +147,9 @@ impl CoreHost {
                 let _ = run_profile(&thread_profile, &thread_finished);
                 thread_finished.mark();
             });
+        if thread.is_err() {
+            finished.mark();
+        }
         Self {
             profile,
             finished,
@@ -418,6 +444,27 @@ mod tests {
         let finished = Finished::new();
         finished.mark();
         assert!(finished.wait_started(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn lifecycle_serializes_start_stop_restart_and_refuses_client_control() {
+        let scratch = Scratch::with_existing_state();
+        write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+        let path = scratch.0.clone();
+        let owner = crate::lifecycle::Lifecycle::new(true, move || CoreHost::spawn(path.clone()));
+        let client = crate::lifecycle::Lifecycle::new(false, || panic!("client launched a host"));
+        owner.change(false, true).unwrap();
+        assert_eq!(owner.controls(), (true, false));
+        assert!(owner.change(false, true).is_err());
+        assert!(client.change(true, false).is_err());
+        assert!(client.change(false, true).is_err());
+        client.close();
+        assert!(ProfileLease::try_acquire(&scratch.0).is_err());
+        owner.change(true, true).unwrap();
+        assert_eq!(owner.controls(), (true, false));
+        owner.change(true, false).unwrap();
+        assert_eq!(owner.controls(), (false, true));
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }
 
     #[test]

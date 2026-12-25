@@ -117,11 +117,17 @@ function Get-VerifiedInput {
     $segments = $Relative.Split('/')
     $base = $Root
     for ($n = 0; $n -lt $segments.Count - 1; $n++) {
+        if (!(Test-LiteralEntry (Join-Path $base $segments[$n]))) {
+            throw "NOT_RUN: missing source parent for reviewed input $Relative"
+        }
         $base = (Assert-OrdinaryDirectory (Join-Path $base $segments[$n])).FullName
+    }
+    if (!(Test-LiteralEntry (Join-Path $base $segments[-1]))) {
+        throw "NOT_RUN: missing reviewed source input $Relative"
     }
     $file = Get-RegularFile (Join-Path $base $segments[-1])
     if ($file.Length -ne $Expected[0] -or (Get-Sha256 $file.FullName) -cne $Expected[1]) {
-        throw 'NOT_RUN: a reviewed Product Desktop source input differs.'
+        throw "NOT_RUN: reviewed Product Desktop source input differs: $Relative"
     }
     return $file
 }
@@ -301,22 +307,23 @@ $inputFiles = [ordered]@{
     'apps/desktop-windows-v5/Cargo.lock' = @(105027, 'c03958da60d1c35f8735e1c2938cc12523c30fc749a647a8c9db51a267accd1e')
     'apps/desktop-windows-v5/build.rs' = @(1412, 'bbfe98b7079afa784e19ed217a5952fdab9046a4eafbf0753b4c92a99cb637d7')
     'apps/desktop-windows-v5/ComGu5Desktop.exe.manifest' = @(759, '879d94302579ce0c94341354d10c8b4a5adceea79eb2c966007bf4cee75bce43')
-    'apps/desktop-windows-v5/tauri.conf.json' = @(785, '2612c8000ba7b5aa50aa5f38c4c898434b899246c57a5a6ffaa30ac788cd3120')
-    'apps/desktop-windows-v5/src/main.rs' = @(4476, '4f950ecd97bf2f45c7855127224d58f1293aab9d32ed2aed8a4bc212cf36856e')
-    'apps/desktop-windows-v5/src/core_host.rs' = @(11293, 'a6acd8dc67c36479a36fc4164150ac070f4288d790cb90c69b416fb8fd68abb8')
+    'apps/desktop-windows-v5/tauri.conf.json' = @(827, 'eb5436e08654ed8b446f5f9e4a53874a8c09cd9e4a5baf5136704b70869edf40')
+    'apps/desktop-windows-v5/src/main.rs' = @(4251, 'c36cbb9e4598eddc65dde89155c66de5a5f30c6e821a001ae294094fa61188f8')
+    'apps/desktop-windows-v5/src/core_host.rs' = @(12159, 'a80ccf185e9ae32163f40bfc7d3b51ccfd7a074e6630dc96b735f6a27525ceba')
     'apps/desktop-windows-v5/src/updater.rs' = @(9121, 'b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253')
-    'apps/desktop-windows-v5/assets/index.html' = @(8875, 'd8611cc20e1353e63310b4c7b59a9aaf57ce5f084802f0c36ebe5758e59667f2')
+    'apps/desktop-v5/lifecycle.rs' = @(2491, 'a0bd6d6b7d145c18768284842a885cc2247b380b5b377bde3876c6b8069656ca')
+    'apps/desktop-v5/assets/index.html' = @(8875, 'd8611cc20e1353e63310b4c7b59a9aaf57ce5f084802f0c36ebe5758e59667f2')
     'apps/desktop-windows-home/src/origin.rs' = @(4495, '0873c3c6d804b53beb7db4bbca7e50d841622a58d535f81864b974d9ec308ff4')
     'apps/desktop-windows-home/src/windows_cache.rs' = @(14324, '99e57150f2bb09186b9318fc6910cebbb4bcfe82d337bf6ef389ad028f7c6ed4')
     'apps/desktop-windows-home/assets/styles.css' = @(33635, '4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d')
     'apps/desktop-windows-home/icons/icon.ico.b64' = @(1537, '981224db332430a4cd19a243b8f9709c313342abb883c3b2ae36a00bac1ac6bd')
     'artwork/comgu-logo.jpg' = @(4666, 'f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5')
     'apps/desktop-windows-v5/src/home_bootstrap.rs' = @(13748, '48ce70f56581b16a2e200fcf9766d5a7a0a30c68f56e49136413797615b0c828')
-    'apps/desktop-windows-v5/src/activity.rs' = @(23162, '74a0709192571c905123c1644c369ce2a78117ff2bf4efab0b0fb0beb6eef680')
-    'apps/desktop-windows-v5/assets/activity.js' = @(80740, '556e073989c06cda1319b7a2d0f1236b69eebcc45af04d3ddb4de39c732e1c67')
-    'apps/desktop-windows-v5/assets/activity.css' = @(22617, '8b27a47a0d9666ae4a6affb7002702e3d9a465bf1ad78118219f2a8b738c0ac9')
+    'apps/desktop-windows-v5/src/activity.rs' = @(23627, '337db90f0ec9fa3726dd48b7464a57c55889b9afa9f651b77b9d55c5ac8e735e')
+    'apps/desktop-v5/assets/activity.js' = @(81682, '7aed60f73ad0799b2bfa02377fb6c57530478584d5a16441835b5302bc74da39')
+    'apps/desktop-v5/assets/activity.css' = @(22642, '3268757db3edf5cfe57ae25107033862210d38d8bea26dad6858757213820c27')
     'native/crates/comgu-local-control/src/activity.rs' = @(11627, 'baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8')
-    'native/crates/comgu-local-control/src/state.rs' = @(23358, 'd60c52410a3d88897b1a62ce7feb1dfcbd31dd8ab02aaa8f5259095efdc8f566')
+    'native/crates/comgu-local-control/src/state.rs' = @(23493, 'd6cbd74ce045b9bc676529495b41ae95424c702ed30b3d31a5851ce7800beff5')
     'native/crates/comgu-local-control/src/windows_client.rs' = @(7914, 'e2b4ed1ee648e5fee7e82e1fb2a5ab46f56d6619ec6d0066258e7b0387928ca8')
     'native/crates/comgu-local-control/src/status_client/reply.rs' = @(7936, '0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6')
     'native/crates/comgu-windows-owner-fs/Cargo.toml' = @(806, '18d56563c35a885a86cf3420131f33e091ea0cf236bfdd980a86dc790e77a08e')
@@ -362,7 +369,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-core-backend/src/read.rs' = @(11293, 'd11410bbee79c7e5a4dde5f93e47467add09b1166728d19e8e14af41c583ac96')
     'native/crates/comgu-core-runtime/Cargo.toml' = @(1057, '82f4d9e67fb55fd46cba794c21e46a5af25a9d099ccd10d9759de6896872c80f')
     'native/crates/comgu-core-runtime/src/connections.rs' = @(33154, '46539a0931cef6e6b5abb92e84bc7ee0a447494509c9ac5465574faf17ba3a23')
-    'native/crates/comgu-core-runtime/src/control.rs' = @(19005, '71ea429cc4f915ef743492146a3646aed7f79ff5705f4b4437018c9de6722119')
+    'native/crates/comgu-core-runtime/src/control.rs' = @(19570, '1e600e6f43e75721be799691742222fcb0989b5c058a9999ee69c18abc32e87c')
     'native/crates/comgu-core-runtime/src/gateway.rs' = @(15681, 'bab8b1afcc2e5d1dd49e043c84ce410e70b280bc22766d3c47f2bc386dbbd74e')
     'native/crates/comgu-core-runtime/src/lib.rs' = @(28660, 'd59019e710892878956cd7e969957b782b323b3f1c3da1d6c975bf72027a0790')
     'native/crates/comgu-core-runtime/src/log.rs' = @(7217, '69dc29d13e481de88d6dd1e8d67c025896932a6ec8f2003159dd1a0a8e0ae459')
@@ -418,12 +425,12 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-local-control/src/lib.rs' = @(15257, '940fafeccb88e1ca53c43ae5be801d1085cead2df8ad7c1e05fd8fb51281dfa5')
     'native/crates/comgu-local-control/src/status_client.rs' = @(17278, '56476601ce087502460e43cf144460ea74d28612541e3e2adb197b5631795643')
     'native/crates/comgu-local-control/src/token.rs' = @(14614, 'bd8f3201e78fe4d0597ad406ee8fbc8872c08310e8cde29dd5c589700a769508')
-    'native/crates/comgu-local-control/src/transport.rs' = @(33673, '57feab20858a94bcb0b293a041fd685255b53109bcbb8f597f6366dde65f74c1')
+    'native/crates/comgu-local-control/src/transport.rs' = @(33714, '276aea85e4ccd3cda0567cd2b1a4450235b70812ee29c4a6fae617e6c5fc1b04')
     'native/crates/comgu-mcp-admission/Cargo.toml' = @(228, 'd6bf7cd97cb1c887dcda696abb6911fcc1c2d8fdc5293ab8e5488e7298cb4a35')
     'native/crates/comgu-mcp-admission/src/lib.rs' = @(6683, 'd16257bb60b55303284752beb23d24e6ff5e37f60f58bc3b2111ce2015e86df6')
     'native/crates/comgu-mcp-discovery/Cargo.toml' = @(234, 'c100ba766a6e0fd564770c88bcdea8b97d1b24fa4476da85a562f49d432a753e')
     'native/crates/comgu-mcp-discovery/fixtures/authority-projection.tsv' = @(573, 'd6bc2cacad6bd79f6d2a069e6ac38c93368474d8c48502696bb703960d57b549')
-    'native/crates/comgu-mcp-discovery/src/lib.rs' = @(11884, 'a244e2060a39f906b2b11c086b59f054fc92243c9ae8b3a9bfeab069ba7d8a27')
+    'native/crates/comgu-mcp-discovery/src/lib.rs' = @(12450, '97d7a989f584790d4885e9eb247a382f106951c12095626404ef829bcebb3b68')
     'native/crates/comgu-mcp-envelope/Cargo.toml' = @(153, '25459f7918509a0b9f9023f2ab0eb2595e2e14852a175ff784c77dc38c299f3e')
     'native/crates/comgu-mcp-envelope/fixtures/observations.inc' = @(11117, 'e456de863e7b21168751799054a1cfffabfda5f1cd36dd408a1bfac39c3d1c25')
     'native/crates/comgu-mcp-envelope/src/lib.rs' = @(9309, '857385438e2dfa28169b955c2eae8975792266081eab806d573b2833ff086c85')
@@ -434,7 +441,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-mcp-server/src/http.rs' = @(15949, 'c9d1107c26274799568b5e516446f2ecbd7419ce61712c1c8d98495aba2edb26')
     'native/crates/comgu-mcp-server/src/lib.rs' = @(1490, '8ab07c7cd38228bbe7545122a82f3c14263b03a5aa42f4561cf17dbe7b99fa9a')
     'native/crates/comgu-mcp-server/src/request_id.rs' = @(967, 'ed1ab5a41d8732682ac7d0976278978c082ac98823386c0db1e25636cbed0995')
-    'native/crates/comgu-mcp-server/src/server.rs' = @(45241, '5beadb6cb7caace7ad8d694b941c068f47c2d348b502c59aadd36ffcb34509af')
+    'native/crates/comgu-mcp-server/src/server.rs' = @(45756, 'ae197997841eb36b6b4e65df24f8f1bc956d7c37515c55b5ebf760ef9a4ce82f')
     'native/crates/comgu-mcp-server/src/strict_json.rs' = @(3881, 'f63e6d45c83d531f6119debd674aa5483beff1dbfad6f4ed3eb4d7cee032d7a5')
     'native/crates/comgu-mcp-server/src/surface.rs' = @(9088, '793cef758997fe4cc6e74c32d043f271c9b4a7bc554ec5a1474017eee62315f2')
     'native/crates/comgu-mcp-server/src/tools.rs' = @(12001, '86326101af0eb18b056e5df5c2d5e8fa3e5ef31cc31223d3198b99c9f33e73e2')
@@ -518,7 +525,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-cua-driver/src/platform/windows.rs' = @(88847, '3e7d13d4a71123ec9b4d9e497b89572d5f34946768e542561c3cb71fc767f1cd')
     'native/crates/comgu-cua-driver/src/win_plan.rs' = @(10181, '04e7844805042726440fd307a0e6aaca7b0549421b9e76b98b5d0ff592c42b41')
     'native/crates/comgu-cua-driver/src/x11_text_plan.rs' = @(9110, 'de95b9cfbefc7b39f5e7b794c447e7f5e09bddcf1c6e578752b0a3ebf8fc2230')
-    'native/crates/comgu-e2e/Cargo.toml' = @(629, '11a008930e98087137b561aaafdc2b79ff78fe36908e73edfb82bdad628756e8')
+    'native/crates/comgu-e2e/Cargo.toml' = @(649, '18f75cedfc87c938db7402a1251c8cc0abfcf620e3e9c6ab1476fdb0212282c0')
     'native/crates/comgu-e2e/src/bin/comgu-e2e-core.rs' = @(4043, '428ea6f9873d7783e9cc2ca8ee28868c5e46a5f088edb22621566a4b70414856')
     'native/crates/comgu-gemini-receipts/Cargo.toml' = @(144, '1f395a4adf757288f31cfb75841818a8a43cad4f39f7ef028a1c35734e30216b')
     'native/crates/comgu-gemini-receipts/src/lib.rs' = @(41911, '3f5757fd3f0a7067e95e976c2ed696c876c82828f6dac41f624f9cb605e17161')
@@ -527,7 +534,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-linux-core-entry/Cargo.toml' = @(467, '5fac7119732ed95a5929258a35efc44d0bae299f8cea5a17b4147676abe8bb6b')
     'native/crates/comgu-linux-core-entry/src/main.rs' = @(26530, '536fd1ea963cb48527ae4d3bcb0fd2b59e2a435c9fa58a618075af0021f79ee1')
     'native/crates/comgu-linux-location/Cargo.toml' = @(256, 'edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971')
-    'native/crates/comgu-linux-location/src/lib.rs' = @(21741, 'c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596')
+    'native/crates/comgu-linux-location/src/lib.rs' = @(21899, 'e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d')
     'native/crates/comgu-migration/Cargo.toml' = @(467, '6abd3bbce74a02521e308e47ab18a36ad320a57cd6a135dc361198ba3d1c48f9')
     'native/crates/comgu-migration/src/lib.rs' = @(23070, 'cd75af119b450cff891ad0845125b960f56f8829b6cd50595c4524866ae370d6')
     'native/crates/comgu-provider-mocks/Cargo.toml' = @(270, '4db1b850933616d28ef5f57a9b2acf1cc19f36951753c34376032afe1bdf4d2b')
@@ -539,7 +546,7 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-windows-core-entry/Cargo.toml' = @(622, 'f7f150c097c31f7e4f1509a04aec04ba60b4fbe24649fcee0742d8ea2e37c28d')
     'native/crates/comgu-windows-core-entry/src/main.rs' = @(13007, 'edacc04e2ce5d6850696278525d981602a516f50859068576bd5a170b01b4645')
 }
-if ($inputFiles.Count -ne 241) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 242) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'

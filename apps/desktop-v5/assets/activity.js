@@ -17,8 +17,8 @@
       'nav.tools': 'Tools',
       'nav.status': 'Status',
       'sub.checking': 'Checking Core…',
-      'sub.connected': 'Connected',
-      'sub.connectedFolders': 'Connected · {n} folders',
+      'sub.connected': 'Core running',
+      'sub.connectedFolders': 'Core running · {n} folders',
       'sub.notConnected': 'Not connected',
       'live.checking': 'Checking…',
       'live.up': 'Live',
@@ -176,7 +176,13 @@
       'st.notSet': 'not set — launch with --profile <path>',
       'st.admitted': 'Admitted (v5-only profile)',
       'st.notAdmitted': 'Not admitted — no profile supplied',
-      'st.startNote': 'Start Core is not available from this desktop shell. Stop Core sends the authenticated shutdown request.',
+      'st.startNote': 'Only a Core started by this app can be stopped here.',
+      'st.restart': 'Restart Core',
+      'st.busy': 'Working…',
+      'st.started': 'Core running.',
+      'st.stopped': 'Core stopped.',
+      'cn.seen': 'Request received this session',
+      'cn.wait': 'Waiting for an MCP request',
       'st.stopRequesting': 'Requesting stop…',
       'st.stopRequested': 'Stop requested.',
       'st.stopFailed': 'Stop request failed.',
@@ -214,7 +220,7 @@
       'nav.status': 'สถานะ',
       'sub.checking': 'กำลังตรวจสอบ Core…',
       'sub.connected': 'เชื่อมต่อแล้ว',
-      'sub.connectedFolders': 'เชื่อมต่อแล้ว · {n} โฟลเดอร์',
+      'sub.connectedFolders': 'Core ทำงานอยู่ · {n} โฟลเดอร์',
       'sub.notConnected': 'ยังไม่เชื่อมต่อ',
       'live.checking': 'กำลังตรวจสอบ…',
       'live.up': 'ออนไลน์',
@@ -372,7 +378,13 @@
       'st.notSet': 'ยังไม่ตั้งค่า — เปิดด้วย --profile <path>',
       'st.admitted': 'รับโปรไฟล์แล้ว (โปรไฟล์ v5)',
       'st.notAdmitted': 'ยังไม่รับโปรไฟล์ — ไม่ได้ระบุโปรไฟล์',
-      'st.startNote': 'เริ่ม Core ไม่ได้จากเดสก์ท็อปนี้ · หยุด Core ส่งคำขอ shutdown ที่ผ่านการยืนยันตัวตน',
+      'st.startNote': 'ควบคุมได้เฉพาะ Core ที่เริ่มจากแอปนี้',
+      'st.restart': 'เริ่ม Core ใหม่',
+      'st.busy': 'กำลังดำเนินการ…',
+      'st.started': 'Core ทำงานแล้ว',
+      'st.stopped': 'หยุด Core แล้ว',
+      'cn.seen': 'ได้รับคำขอในรอบนี้แล้ว',
+      'cn.wait': 'รอคำขอ MCP',
       'st.stopRequesting': 'กำลังขอหยุด…',
       'st.stopRequested': 'ส่งคำขอหยุดแล้ว',
       'st.stopFailed': 'คำขอหยุดล้มเหลว',
@@ -818,12 +830,12 @@
     );
 
     elements.power.classList.toggle('is-running', running);
-    elements.power.disabled = !running || state.stopping;
+    elements.power.disabled = !canChangeCore();
     setText(
       elements.powerLabel,
-      state.stopping ? t('st.stopping') : (running ? t('header.stop') : t('header.start')),
+      state.stopping ? t('st.busy') : (running ? t('header.stop') : t('header.start')),
     );
-    elements.power.title = running ? t('header.stop') : t('st.startNote');
+    elements.power.title = running ? t('header.stop') : t('header.start');
 
     const dark = document.documentElement.getAttribute('data-theme') !== 'light';
     elements.themeIcon.setAttribute('href', dark ? '#i-moon' : '#i-sun');
@@ -1028,6 +1040,7 @@
     detail.className = 'hint';
     detail.textContent = channel ? channel.detail : t('cn.notReported');
     card.append(detail);
+    if (channel) card.append(tag(t(channel.request_seen ? 'cn.seen' : 'cn.wait')));
     return card;
   }
 
@@ -1098,17 +1111,7 @@
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'step-actions';
-          if (running) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'btn btn-solid';
-            button.disabled = state.stopping;
-            button.textContent = state.stopping ? t('st.stopping') : t('st.stop');
-            button.addEventListener('click', () => { stopCore(); });
-            wrap.append(button);
-          } else {
-            wrap.append(hint(t('st.startNote')));
-          }
+          wrap.append(powerButton());
           return wrap;
         },
       },
@@ -1116,7 +1119,7 @@
         id: 'chatgpt',
         title: t('step.chatgpt'),
         desc: t('step.chatgptDesc'),
-        done: !!(coreChannel && isActiveState(coreChannel.state)),
+        done: !!(running && coreChannel && coreChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
@@ -1129,7 +1132,7 @@
         id: 'gemini',
         title: t('step.gemini'),
         desc: t('step.geminiDesc'),
-        done: !!(geminiChannel && isActiveState(geminiChannel.state)),
+        done: !!(running && geminiChannel && geminiChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
@@ -1542,13 +1545,16 @@
       pad.append(kv);
       const actions = document.createElement('div');
       actions.className = 'row-actions';
-      const stop = document.createElement('button');
-      stop.type = 'button';
-      stop.className = 'btn btn-solid';
-      stop.disabled = !running || state.stopping;
-      stop.textContent = state.stopping ? t('st.stopping') : t('st.stop');
-      stop.addEventListener('click', () => { stopCore(); });
-      actions.append(stop);
+      actions.append(powerButton());
+      if (running && core.owned) {
+        const restart = document.createElement('button');
+        restart.type = 'button';
+        restart.className = 'btn';
+        restart.textContent = t('st.restart');
+        restart.disabled = state.stopping;
+        restart.addEventListener('click', () => changeCore('restart'));
+        actions.append(restart);
+      }
       pad.append(actions);
       const result = document.createElement('p');
       result.id = 'status-action-result';
@@ -1960,16 +1966,37 @@
     }
   }
 
-  async function stopCore() {
-    if (state.stopping) return;
+  function canChangeCore() {
+    return !!(state.core && !state.stopping && (coreRunning() ? state.core.owned : state.core.can_start));
+  }
+
+  function powerButton() {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-solid';
+    button.disabled = !canChangeCore();
+    button.textContent = t(state.stopping ? 'st.busy' : coreRunning() ? 'header.stop' : 'header.start');
+    button.addEventListener('click', toggleCore);
+    return button;
+  }
+
+  function toggleCore() {
+    return changeCore(coreRunning() ? 'stop' : 'start');
+  }
+
+  async function changeCore(action) {
+    if (!canChangeCore()) return;
     state.stopping = true;
     state.actionError = null;
-    state.actionMessage = t('st.stopRequesting');
+    state.actionMessage = t('st.busy');
     render();
     try {
-      await invoke('core_stop');
-      state.actionMessage = t('st.stopRequested');
-      toast(t('st.stopRequested'));
+      if (action === 'stop') await invoke('core_stop');
+      else if (action === 'restart') await invoke('core_restart');
+      else await invoke('core_start');
+      state.actionMessage = t(action === 'stop' ? 'st.stopped' : 'st.started');
+      state.tools = state.connections = state.settings = null;
+      await refreshCore();
     } catch (error) {
       const message = typeof error === 'string' ? error : t('st.stopFailed');
       state.actionMessage = '';
@@ -2046,7 +2073,7 @@
     applyLocale();
     render();
   });
-  elements.power.addEventListener('click', () => { stopCore(); });
+  elements.power.addEventListener('click', toggleCore);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refreshActive();
   });

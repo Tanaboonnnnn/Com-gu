@@ -130,7 +130,20 @@ impl RuntimeDispatch {
                         "No channel state is configured for this Core.",
                     ),
                 };
+                let surface = match channel {
+                    "chatgpt_core" => Some("core"),
+                    "chatgpt_desktop" => Some("desktop"),
+                    "gemini_gateway" => Some("gemini"),
+                    _ => None,
+                };
+                let request_seen = health.mcp_running
+                    && self
+                        .projections
+                        .as_ref()
+                        .zip(surface)
+                        .is_some_and(|(handle, id)| handle.request_seen(id));
                 ChannelState {
+                    request_seen,
                     channel: channel.to_owned(),
                     state: state.to_owned(),
                     detail: detail.to_owned(),

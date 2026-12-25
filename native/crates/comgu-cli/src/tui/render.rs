@@ -1801,6 +1801,7 @@ mod tests {
             channels: comgu_local_control::state::CHANNELS
                 .into_iter()
                 .map(|channel| comgu_local_control::state::ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: if matches!(channel, "chatgpt_core" | "chatgpt_desktop") {
                         "listening".to_owned()

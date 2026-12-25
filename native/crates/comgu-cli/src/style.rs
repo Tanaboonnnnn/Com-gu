@@ -1240,16 +1240,19 @@ mod tests {
         ConnectionsStateData {
             channels: vec![
                 ChannelState {
+                    request_seen: false,
                     channel: "chatgpt_core".to_owned(),
                     state: "listening".to_owned(),
                     detail: "Loopback MCP listener is serving this surface.".to_owned(),
                 },
                 ChannelState {
+                    request_seen: false,
                     channel: "zrok2".to_owned(),
                     state: "refused".to_owned(),
                     detail: "zrok proof refused".to_owned(),
                 },
                 ChannelState {
+                    request_seen: false,
                     channel: "dotmai".to_owned(),
                     state: "not_configured".to_owned(),
                     detail: String::new(),

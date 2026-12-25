@@ -215,6 +215,12 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let connections = transport::request_connections_state(&profile, token.as_str()).unwrap();
         assert_eq!(connections.channels.len(), CHANNELS.len());
+        assert!(
+            connections
+                .channels
+                .iter()
+                .all(|channel| !channel.request_seen)
+        );
         assert_eq!(connections.channels[0].channel, "chatgpt_core");
         assert_eq!(connections.channels[0].state, "listening");
         assert_eq!(connections.channels[1].channel, "chatgpt_desktop");
@@ -272,6 +278,10 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let list = post_json(port, &core_path, &list_body(false));
         assert_eq!(list.status, 200);
+        let traffic = transport::request_connections_state(&profile, token.as_str()).unwrap();
+        assert!(traffic.channels[0].request_seen);
+        assert!(!traffic.channels[1].request_seen);
+        assert!(!traffic.channels[3].request_seen);
         assert_eq!(
             tool_names(&list),
             [

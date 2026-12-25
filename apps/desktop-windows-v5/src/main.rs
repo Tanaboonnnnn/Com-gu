@@ -10,6 +10,8 @@ mod core_host;
 mod home_bootstrap;
 #[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
 mod home_status_reply;
+#[path = "../../desktop-v5/lifecycle.rs"]
+mod lifecycle;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
 mod updater;
@@ -18,11 +20,7 @@ mod updater;
 mod windows_cache;
 
 fn main() -> std::process::ExitCode {
-    use std::{
-        io,
-        process::ExitCode,
-        sync::{Arc, Mutex},
-    };
+    use std::{io, process::ExitCode};
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
@@ -50,17 +48,21 @@ fn main() -> std::process::ExitCode {
         None => None,
     };
     let state = activity::ActivityState::new(profile);
-    let core_host: Arc<Mutex<Option<core_host::CoreHost>>> = Arc::new(Mutex::new(None));
-    let setup_core_host = Arc::clone(&core_host);
-    let setup_state = state.clone();
+    let target = state.clone();
+    let lifecycle =
+        lifecycle::Lifecycle::new(hosted, move || core_host::CoreHost::spawn(target.clone()));
+    let setup_lifecycle = lifecycle.clone();
     let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
         .manage(state)
+        .manage(lifecycle.clone())
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
+            activity::core_start,
+            activity::core_restart,
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
@@ -96,24 +98,12 @@ fn main() -> std::process::ExitCode {
                 .build()
                 .map_err(|_| io::Error::other("Local Home window unavailable"))?;
 
-            if hosted {
-                let host = core_host::CoreHost::spawn(setup_state.clone());
-                *setup_core_host
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
-            }
-
+            setup_lifecycle.launch_initial();
             Ok(())
         })
         .run(tauri::generate_context!());
 
-    if let Some(host) = core_host
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
-    {
-        host.shutdown();
-    }
+    lifecycle.close();
     if result.is_ok() {
         ExitCode::SUCCESS
     } else {

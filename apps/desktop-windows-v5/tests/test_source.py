@@ -156,7 +156,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("core_host::CoreHost::spawn", main)
         self.assertLess(
             main.index("WebviewWindowBuilder::new"),
-            main.index("core_host::CoreHost::spawn"),
+            main.index("setup_lifecycle.launch_initial()"),
         )
 
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
@@ -193,9 +193,9 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(set(c), {"productName", "version", "identifier", "build", "app", "bundle"})
         self.assertEqual(c["identifier"], "dev.comgu.v5.desktop")
         self.assertEqual(c["build"], {"frontendDist": [
-            "assets/index.html",
-            "assets/activity.js",
-            "assets/activity.css",
+            "../desktop-v5/assets/index.html",
+            "../desktop-v5/assets/activity.js",
+            "../desktop-v5/assets/activity.css",
             "../desktop-windows-home/assets/styles.css",
             "../../artwork/comgu-logo.jpg",
         ]})
@@ -221,7 +221,7 @@ class SourceChecks(unittest.TestCase):
         })
 
     def test_packaged_page_has_five_tabs_landing_on_connections_with_local_assets(self):
-        html = (APP / "assets/index.html").read_text(encoding="utf-8")
+        html = (APP / "../desktop-v5/assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
         self.assertCountEqual(
@@ -276,7 +276,7 @@ class SourceChecks(unittest.TestCase):
                 ActivityPage().feed(bad)
 
     def test_activity_assets_are_vanilla_local_and_escape_job_text(self):
-        js = (APP / "assets/activity.js").read_text(encoding="utf-8")
+        js = (APP / "../desktop-v5/assets/activity.js").read_text(encoding="utf-8")
         for item in (
             "window.__TAURI_INTERNALS__", "invoke('activity_list')",
             "invoke('activity_detail', { id })", "textContent", "createElement",
@@ -284,7 +284,7 @@ class SourceChecks(unittest.TestCase):
             "invoke('core_status')", "invoke('core_stop')", "coreStateLabels",
             "not reported by Core yet", "showPage", "dataset.page",
             "dataset.panel", "classList.toggle", "aria-current",
-            "status-start-note", "status-action-result", "stopCore",
+            "status-start-note", "status-action-result", "toggleCore", "invoke('core_start')", "invoke('core_restart')", "request_seen",
             "refreshCore", "refreshTools", "refreshConnections", "refreshSettings",
             "refreshActivity", "refreshActive", "loadDetail", "selectJob",
             "renderHeader", "renderHome", "renderHomePerms", "renderHomeFolders",
@@ -318,7 +318,7 @@ class SourceChecks(unittest.TestCase):
                      "document.cookie", "window.open", "location.href", "location.assign",
                      "location.replace", "navigator.clipboard"):
             self.assertNotIn(item, js)
-        css = (APP / "assets/activity.css").read_text(encoding="utf-8")
+        css = (APP / "../desktop-v5/assets/activity.css").read_text(encoding="utf-8")
         for item in (".panel-grid", ".panel.is-active", ".card", ".card > h2", ".acts",
                      ".scroll", ".empty", ".pad", ".mark", ".title", ".state",
                      ".locale-picker select", ".version-btn", ".live",

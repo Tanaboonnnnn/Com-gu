@@ -61,6 +61,7 @@ mod state_fixtures {
             channels: CHANNELS
                 .into_iter()
                 .map(|channel| ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: if matches!(channel, "chatgpt_core" | "chatgpt_desktop") {
                         "listening".to_owned()

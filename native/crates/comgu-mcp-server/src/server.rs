@@ -140,6 +140,21 @@ pub struct SurfaceProjectionHandle {
 }
 
 impl SurfaceProjectionHandle {
+    /// Local listening and metadata probes alone do not constitute MCP traffic.
+    #[must_use]
+    pub fn request_seen(&self, surface: &str) -> bool {
+        PROFILES
+            .iter()
+            .find(|p| p.surface_name() == surface)
+            .is_some_and(|profile| {
+                let key = profile.cache_surface();
+                self.caches[key.index()]
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .request_seen(key)
+            })
+    }
+
     /// Project every surface's current exposure and live guard state for the
     /// supplied capabilities.
     #[must_use]

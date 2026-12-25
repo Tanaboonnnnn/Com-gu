@@ -456,23 +456,46 @@ pub async fn activity_detail(
         .map_err(|_| "Activity request failed.".to_owned())?
 }
 
-#[tauri::command]
-pub async fn core_status(state: tauri::State<'_, ActivityState>) -> Result<CoreStatus, String> {
-    let profile = state.profile.clone();
-    tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
-        .await
-        .map_err(|_| "Core status request failed.".to_owned())
+use crate::lifecycle::Lifecycle;
+
+#[derive(serde::Serialize)]
+pub struct DesktopStatus {
+    #[serde(flatten)]
+    status: CoreStatus,
+    owned: bool,
+    can_start: bool,
 }
 
 #[tauri::command]
-pub async fn core_stop(state: tauri::State<'_, ActivityState>) -> Result<(), String> {
-    let profile = state
-        .profile
-        .clone()
-        .ok_or_else(|| "No profile admitted.".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || stop(&profile))
+pub async fn core_status(
+    state: tauri::State<'_, ActivityState>,
+    lifecycle: tauri::State<'_, Lifecycle>,
+) -> Result<DesktopStatus, String> {
+    let profile = state.profile.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
         .await
-        .map_err(|_| "Core stop request failed.".to_owned())?
+        .map_err(|_| "Core status request failed.".to_owned())?;
+    let (owned, can_start) = lifecycle.controls();
+    Ok(DesktopStatus {
+        status,
+        owned,
+        can_start,
+    })
+}
+
+#[tauri::command]
+pub async fn core_start(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(false, true).await
+}
+
+#[tauri::command]
+pub async fn core_stop(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(true, false).await
+}
+
+#[tauri::command]
+pub async fn core_restart(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(true, true).await
 }
 
 #[tauri::command]

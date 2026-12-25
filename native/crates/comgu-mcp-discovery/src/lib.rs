@@ -236,6 +236,16 @@ impl ExposureCache {
         self.build_for_request_with_features(surface, current, CoreFeatures::default())
     }
 
+    /// Whether an admitted request has built this surface in this listener lifetime.
+    #[must_use]
+    pub fn request_seen(&self, surface: Surface) -> bool {
+        match surface {
+            Surface::Core => self.core.built,
+            Surface::Desktop => self.desktop.built,
+            Surface::Gemini => self.gemini.built,
+        }
+    }
+
     /// Current exposure snapshot for one surface without mutating the cache.
     /// A surface that has not built exposure yet reports an empty snapshot;
     /// reading state never widens exposure.
@@ -348,7 +358,11 @@ mod tests {
         assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
         assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);
 
+        assert!(!cache.request_seen(Surface::Core));
         let built = cache.build_for_request(Surface::Core, all_on);
+        assert!(cache.request_seen(Surface::Core));
+        assert!(!cache.request_seen(Surface::Desktop));
+        assert!(!cache.request_seen(Surface::Gemini));
         assert_eq!(cache.snapshot(Surface::Core), built);
         assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
         assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);
