@@ -69,9 +69,10 @@ pub use transport::{
 };
 pub use zrok::{
     PairObservation, ProofObservation, ZROK_PROOF_PREFIX, ZrokAdmission, ZrokAdmissionError,
-    ZrokChallengeAuthority, ZrokForwardAuthority, ZrokIntent, ZrokRecordError, ZrokRequest,
-    ZrokResumeIntent, ZrokResumeRecord, ZrokRoute, ZrokSavedRoute, ZrokScope, ZrokServeDecision,
-    ZrokServePrepared, ZrokStatus, ZrokStopPlan, classify_zrok_resume, plan_zrok_stop,
+    ZrokBeginPrepared, ZrokChallengeAuthority, ZrokFinishPrepared, ZrokForwardAuthority,
+    ZrokIntent, ZrokRecordError, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord, ZrokRoute,
+    ZrokSavedRoute, ZrokScope, ZrokServeDecision, ZrokServePrepared, ZrokStatus, ZrokStopPlan,
+    classify_zrok_resume, plan_zrok_stop,
 };
 
 pub use zrok_hosted::{HostedZrokProofError, verify_zrok_proof_hosted};

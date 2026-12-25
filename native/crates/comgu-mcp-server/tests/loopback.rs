@@ -1831,3 +1831,149 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
         server.stop();
     }
 }
+
+#[test]
+fn core_mid_call_authority_loss_preserves_dispatch_refusal_and_withholds_result() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    struct Delayed {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+        outcome: ToolOutcome,
+    }
+    impl CoreBackend for Delayed {
+        fn call<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            let entered = self.entered.clone();
+            let finish = self.finish.clone();
+            let outcome = self.outcome.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                outcome
+            })
+        }
+    }
+
+    for modern in [false, true] {
+        for tool in CoreTool::ALL {
+            for kind in ["not dispatched", "success", "error"] {
+                let grant = Arc::new(AtomicBool::new(true));
+                let guard = Arc::clone(&grant);
+                let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+                let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+                let outcome = if kind == "not dispatched" {
+                    ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED)
+                } else {
+                    ToolOutcome {
+                        content: vec![ToolContent::Text("private-fixture-output".into())],
+                        is_error: kind == "error",
+                        structured_content: Some(json!({
+                            "output": "private-fixture-structured",
+                            "terminal_handle": "private-fixture-handle"
+                        })),
+                    }
+                };
+                let expected_dispatch = outcome.content.clone();
+                let mut live = all_on();
+                // The first built inventory exposes find OR the terminal pair.
+                if tool == CoreTool::Find {
+                    live.capabilities.command = false;
+                }
+                let server = McpServer::new(
+                    McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+                    move || live,
+                    Delayed {
+                        entered: entered_tx,
+                        finish: Arc::new(Mutex::new(finish_rx)),
+                        outcome,
+                    },
+                )
+                .with_core_guard(Arc::new(move || guard.load(Ordering::Acquire)))
+                .start()
+                .unwrap();
+                let port = server.port();
+                let call = move |id| {
+                    let path = format!("/mcp/core/{CORE}");
+                    let host = format!("127.0.0.1:{port}");
+                    let name = tool.name();
+                    if modern {
+                        post_json_headers(
+                            port,
+                            &host,
+                            &path,
+                            &modern_call_body(json!(id), name, json!({})),
+                            &[
+                                ("Mcp-Protocol-Version", VERSION),
+                                ("Mcp-Method", "tools/call"),
+                                ("Mcp-Name", name),
+                            ],
+                        )
+                    } else {
+                        post_json(port, &host, &path, &call_body(json!(id), name, json!({})))
+                    }
+                };
+                let worker = std::thread::spawn(move || call(44));
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                grant.store(false, Ordering::Release);
+                finish_tx.send(()).unwrap();
+                let result = worker.join().unwrap();
+                assert_eq!(result.status, 200);
+                assert_eq!(
+                    result.media(),
+                    Some(if modern {
+                        "application/json"
+                    } else {
+                        "text/event-stream"
+                    })
+                );
+                let rpc = result.rpc();
+                assert_eq!(rpc["jsonrpc"], "2.0");
+                assert_eq!(rpc["id"], 44);
+                let response = &rpc["result"];
+                let message = response["content"][0]["text"].as_str().unwrap();
+                let should_error = kind != "success"
+                    || matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage);
+                assert_eq!(response["isError"].as_bool().unwrap_or(false), should_error);
+                assert!(response.get("structuredContent").is_none(), "{rpc}");
+                assert!(!rpc.to_string().contains("private-fixture-"), "{rpc}");
+                if kind == "not dispatched" {
+                    let [ToolContent::Text(expected)] = expected_dispatch.as_slice() else {
+                        panic!("dispatch fixture")
+                    };
+                    assert_eq!(message, expected, "{tool:?}");
+                } else if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
+                    assert!(message.contains("before result delivery"));
+                } else if kind == "success" {
+                    assert!(message.contains("do not replay automatically"));
+                } else {
+                    assert!(message.contains("Effects may already have occurred"));
+                }
+                let next = call(45).rpc();
+                assert_eq!(next["result"]["isError"], true);
+                assert!(
+                    next["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("before dispatch")
+                );
+                server.stop();
+            }
+        }
+    }
+}

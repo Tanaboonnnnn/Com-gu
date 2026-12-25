@@ -978,3 +978,83 @@ test('normal read-write owner can still enable and revoke a permission group', a
   assert.deepEqual(calls.filter(c=>c.command==='set_permission').map(c=>JSON.parse(JSON.stringify(c.args))),[
     {name:'change',enabled:true},{name:'change',enabled:false}]);
 });
+
+for (const [lane, command, failStatus] of [
+  ['rename', 'folder_rename', false],
+  ['openai', 'configure_openai_core', false],
+  ['tailscale', 'configure_tailscale_observer', true],
+  ['hosted zrok', 'connect_hosted_zrok', true],
+]) {
+  test(`owner setting reconciliation keeps power locked during concurrent render: ${lane}`, async t => {
+    let holdActivity=false, releaseActivity, statusMode='ready', resolveStatus, rejectStatus;
+    const report={owned:true,owner_busy:false,can_start:false,core:'running',admitted:true,profile:'fixture'};
+    const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'read'}];
+    const saved={oai_tunnel:{enabled:false,saved_ready:false},tailscale:{enabled:false,saved_ready:false}};
+    const hosted={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
+    const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+      core_status:()=>statusMode==='pending' ? new Promise((resolve,reject)=>{resolveStatus=resolve;rejectStatus=reject;}) : report,
+      activity_list:()=>holdActivity ? new Promise(resolve=>{releaseActivity=resolve;}) : {running:[],history:[],revision:1},
+      settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:roots,connections:{}}),
+      folder_list:()=>({roots,openai_setup_available:true,tailscale_setup_available:true,saved_providers:saved,hosted_zrok:hosted}),
+      [command]:()=>{
+        statusMode='pending';
+        if(lane==='rename') throw 'Invalid alias';
+        if(lane==='openai') saved.oai_tunnel.saved_ready=true;
+        if(lane==='tailscale') throw 'Fixture provider failure';
+        if(lane==='hosted zrok') hosted.proof_ready=true;
+        return true;
+      },
+    }});
+    const power=d.querySelector('#power');
+    assert.equal(power.disabled,false);
+    holdActivity=true;await poll();assert.ok(releaseActivity);
+    if(lane==='rename') {
+      d.querySelector('[data-focus=rename-demo]').click();
+      d.querySelector('[data-focus=rename-input-demo]').value='unsaved-draft';
+      d.querySelector('[data-focus=rename-demo]').click();
+    } else {
+      d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+      const selector=lane==='openai'?'[data-openai-setup]':lane==='tailscale'?'[data-tailscale-setup]':'[data-zrok-hosted-setup]';
+      const details=d.querySelector(selector);assert.ok(details);details.open=true;await settle();
+      const form=details.querySelector('form');
+      if(lane==='openai') {
+        form.querySelector('input[type=text]').value='tunnel_0123456789abcdef0123456789abcdef';
+        form.querySelector('input[type=password]').value='fixture-key';
+      } else if(lane==='tailscale') {
+        form.elements.issuer.value='https://node.fixture.ts.net/comgu';
+        form.elements.port.value='43827';
+      } else form.elements.issuer.value='https://fixture.shares.zrok.io';
+      w.confirm=()=>true;
+      form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+    }
+    await settle();assert.ok(resolveStatus);
+    assert.equal(calls.filter(c=>c.command===command).length,1);
+    // An already in-flight poll completes independently of the status read.
+    // It renders the header and wizard using the state at this instant.
+    holdActivity=false;releaseActivity({running:[],history:[],revision:2});await settle();
+    const headerLocked=power.disabled;
+    const wizardPower=d.querySelector('#setup-body .step-actions button');
+    const wizardLocked=wizardPower?.disabled;
+    if(headerLocked) power.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+    if(wizardLocked) wizardPower.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
+    assert.ok(!calls.some(c=>['core_start','core_stop','core_restart'].includes(c.command)));
+    // Complete the status read in both the failing baseline and fixed version.
+    statusMode='ready';
+    if(failStatus) rejectStatus('Core status request failed.');
+    else resolveStatus(report);
+    await settle();
+    assert.equal(headerLocked,true,'header must not enable from stale Core data');
+    assert.equal(wizardLocked,true,'wizard must not enable from stale Core data');
+    if(failStatus) {
+      assert.equal(power.disabled,true,'failed reconciliation must not restore stale authority');
+      assert.ok(!calls.some(c=>['core_start','core_stop','core_restart'].includes(c.command)));
+      await poll();assert.equal(power.disabled,false); // fresh later status restores deliberate controls
+    } else {
+      assert.equal(power.disabled,false);
+      if(lane==='rename') {
+        const input=d.querySelector('[data-focus=rename-input-demo]');
+        assert.ok(input);assert.equal(input.value,'unsaved-draft');assert.equal(d.activeElement,input);
+      } else assert.match(d.querySelector('#setup-body').textContent,/Enable saved provider/);
+    }
+  });
+}

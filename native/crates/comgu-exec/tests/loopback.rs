@@ -1240,3 +1240,130 @@ fn benign_search_exit_is_classified_and_explained() {
     );
     assert!(text.contains("Note: "), "{text}");
 }
+
+#[test]
+fn native_command_and_stdin_errors_withheld_after_mid_call_owner_loss() {
+    exercise_native_command_and_stdin_withholding(false);
+}
+
+#[test]
+fn native_command_and_stdin_success_withheld_after_mid_call_owner_loss() {
+    exercise_native_command_and_stdin_withholding(true);
+}
+
+fn exercise_native_command_and_stdin_withholding(success: bool) {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    // The real native backend pauses at its post-execution guard, not in
+    // place of the native handler. This tests success (an actual live
+    // child or accepted terminal input) as well as native errors.
+    for tool in ["exec_command", "write_stdin"] {
+        let fixture = Fixture::new("owner-result");
+        let mut stdin_session = None;
+        let args = if tool == "exec_command" {
+            json!({
+                "cmd": command(&fixture.fixture_bin, "echo"),
+                "workdir": if success { "/project" } else { "/not-approved" },
+                "yield_time_ms": 250,
+            })
+        } else if success {
+            let started = fixture
+                .exec
+                .exec_command(&json!({
+                    "cmd": command(&fixture.fixture_bin, "echo"),
+                    "workdir": "/project",
+                    "yield_time_ms": 250,
+                }))
+                .unwrap();
+            let id = started.structured["session_id"].as_u64().unwrap();
+            stdin_session = Some(id as u32);
+            let mut output = started.structured["output"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !output.contains("READY") {
+                assert!(Instant::now() < deadline, "fixture did not become ready");
+                let result = fixture
+                    .exec
+                    .write_stdin(&json!({ "session_id": id, "yield_time_ms": 250 }))
+                    .unwrap();
+                output.push_str(result.structured["output"].as_str().unwrap_or(""));
+            }
+            json!({"session_id":id, "chars":line("quit"), "yield_time_ms":5000})
+        } else {
+            json!({"session_id":999999, "chars":line("ordinary"), "yield_time_ms":250})
+        };
+
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        let resume_rx = Mutex::new(resume_rx);
+        let checks = AtomicUsize::new(0);
+        let current = Arc::new(AtomicBool::new(true));
+        let guard = Arc::clone(&current);
+        let backend = fixture
+            .backend
+            .clone()
+            .with_owner_authority(Arc::new(move || {
+                if checks.fetch_add(1, Ordering::AcqRel) == 1 {
+                    ready_tx.send(()).unwrap();
+                    resume_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                }
+                guard.load(Ordering::Acquire)
+            }));
+        let server = TestServer::start(backend, all_on_live());
+        let response = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| server.call(json!(47), tool, args));
+            ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            current.store(false, Ordering::Release);
+            resume_tx.send(()).unwrap();
+            worker.join().unwrap().sse_json()
+        });
+        let result = &response["result"];
+        assert_eq!(
+            result["isError"].as_bool().unwrap_or(false),
+            !success,
+            "{response}"
+        );
+        assert!(result.get("structuredContent").is_none(), "{response}");
+        assert!(!response.to_string().contains("READY"), "{response}");
+        assert!(!response.to_string().contains("session ID"), "{response}");
+        assert!(
+            !response.to_string().contains("terminal_handle"),
+            "{response}"
+        );
+        if success {
+            assert!(result_text(&response).contains("do not replay automatically"));
+            if tool == "exec_command" {
+                assert_eq!(fixture.exec.status(1000), ExecStatus::Running);
+            } else {
+                // Already-admitted input really reached the ordinary
+                // fixture; the local owner can still inspect its exit.
+                let id = stdin_session.unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    if fixture.exec.status(id) == ExecStatus::Exited(Some(0)) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "fixture did not exit after accepted input"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        } else {
+            assert!(result_text(&response).contains("Effects may already have occurred"));
+            assert_eq!(fixture.exec.status(1000), ExecStatus::Unknown);
+        }
+        fixture.exec.shutdown();
+    }
+}

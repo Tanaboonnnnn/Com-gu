@@ -1,5 +1,47 @@
 # Rewrite task state
 
+## PR #31 round-three review checkpoint (2026-12-25)
+
+**IN_PROGRESS — exact round-two head already green; round-three review.**
+Two manual reviews of `11b667d1e0c4415b49817ab92689d700b961d1fc` confirm
+the earlier fixes and report no blocker: one low-severity should-fix and
+five nits.
+[Desktop review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507756011);
+[Core and gateway review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507801465).
+The owner authorized independently verified review remediation and existing CI.
+
+- Verify temporary root unavailability versus genuine persisted owner-grant
+  or physical identity retirement without reauthorizing a retired grant.
+- Make Core pre-dispatch refusals consistent and cover command/terminal
+  result withholding at the server boundary.
+- Verify residual one-time zrok proof owner callbacks under mutex and
+  preserve proof/owner generation and fail-closed semantics.
+- Keep Desktop settings mutation busy until fresh Core status is available.
+- Record the exact green round-two commit and hosted run evidence below.
+
+All six fixes are implemented in the combined development candidate:
+temporary unavailability of an unchanged root refuses owner operations until
+its original physical identity can be re-established, while observed grant,
+profile, or root replacement remains sticky retirement; the Core refusal
+constant is shared and unchanged pre-dispatch refusal is preserved; actual
+delayed command/terminal error and MCP modern/SSE withholding tests cover
+the result boundary. zrok begin/complete now take exact attempt/generation
+receipts and validate owner predicates outside the admission lock; cancellation
+retires only its own attempt. Desktop settings saves share the forced fresh
+Core-status reconciliation path, keeping power busy until verified.
+Independent source review of Desktop and zrok changes GO, and independent
+DOM rerun 36/36 passed. Native command success on this local cloud is not
+qualified because OS confinement is unavailable; the actual success fixture
+remains in the existing hosted full native matrix, never bypassing confinement.
+Combined local validation: selected native suites 199/199, UI DOM 36/36,
+platform source 22/22, release static 17/17 and GUI helper 3/3 passed; native
+workspace format/check (all targets) and 414 source pins across 23 sites
+passed. Independent Core, Desktop and zrok source review GO for development
+CI. Exact candidate hosted CI is pending. Existing release scope, previously
+disclosed platform limitations, and main remain unchanged.
+
+---
+
 ## PR #31 round-two review checkpoint (2026-12-25)
 
 **IN_PROGRESS — eight new review findings.** Owner authorized all three
@@ -40,8 +82,13 @@ retired before shutdown, with no detached mutation worker.
 Combined local validation: native workspace fmt/check passed, selected Rust
 suites (251 executed tests across tunnel, gateway, MCP, native Core backend and
 Core runtime) all passed; UI DOM 32/32, platform source checks 22/22, release
-static 17/17 and GUI helper 3/3 passed. Exact new candidate must pass existing
-hosted CI before handoff. Main and
+static 17/17 and GUI helper 3/3 passed. The exact round-two head
+`11b667d1e0c4415b49817ab92689d700b961d1fc` passed all five applicable hosted
+checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51783922566),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51783922666)).
+Windows and Ubuntu native jobs include owner-revocation coverage and a
+native Desktop window check. This is qualification of the round-two head,
+not the subsequent round-three candidate or an installed release. Main and
 release remain unchanged; previously disclosed untested live accounts/
 installation and platform gaps are unchanged.
 

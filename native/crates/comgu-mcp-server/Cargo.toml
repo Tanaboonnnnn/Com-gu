@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
 comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
+comgu-files = { path = "../comgu-files" }
 comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
 httparse = "=1.10.1"
 serde = { version = "=1.0.228", features = ["derive"] }

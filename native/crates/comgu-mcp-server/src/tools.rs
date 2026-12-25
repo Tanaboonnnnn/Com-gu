@@ -12,6 +12,7 @@
 //! The discovery cache keeps its feature model for its own contract, but this
 //! server never registers or dispatches feature tools.
 
+use comgu_files::OWNER_AUTHORITY_REVOKED;
 use comgu_mcp_discovery_cache::{EffectiveCapabilities, ExposureSnapshot, Prerequisite, Tool};
 use serde_json::{Value, json};
 use std::future::Future;
@@ -201,23 +202,26 @@ pub fn assess_desktop_live(
 /// output or terminal continuation handles, or telling the model to replay.
 #[must_use]
 pub fn withheld_core_outcome(tool: CoreTool, outcome: &ToolOutcome) -> ToolOutcome {
-    if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
-        return ToolOutcome::error(
-            "TOOL_DISABLED: Core owner authorization revoked before result delivery.",
-        );
-    }
+    // A real pre-dispatch refusal confirms no new operation was started.
+    // Preserve it for every tool; don't fabricate an in-flight outcome.
     if outcome.is_error
-        && matches!(outcome.content.as_slice(), [ToolContent::Text(message)] if message == "TOOL_DISABLED: Core owner authorization revoked before dispatch.")
+        && outcome.structured_content.is_none()
+        && matches!(outcome.content.as_slice(), [ToolContent::Text(message)] if message == OWNER_AUTHORITY_REVOKED)
     {
         return outcome.clone();
     }
+    if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
+        return ToolOutcome::error(
+            "TOOL_DISABLED: Core owner authorization unavailable or revoked before result delivery.",
+        );
+    }
     if outcome.is_error {
         ToolOutcome::error(
-            "OWNER_REVOKED: an admitted operation did not confirm success. Effects may already have occurred; inspect local Activity before repeating. Details withheld.",
+            "OWNER_AUTHORITY_UNVERIFIED: an admitted operation did not confirm success. Effects may already have occurred; inspect local Activity before repeating. Details withheld.",
         )
     } else {
         ToolOutcome::text(
-            "OWNER_REVOKED: the operation was admitted under the prior owner grant and returned a result. Details withheld; do not replay automatically.",
+            "OWNER_AUTHORITY_UNVERIFIED: the operation was admitted under the prior owner grant and returned a result. Details withheld; do not replay automatically.",
         )
     }
 }

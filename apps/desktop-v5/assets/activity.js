@@ -1106,6 +1106,7 @@
     if (!canEdit()) return;
     state.stopping = true;
     invalidateOwnerReads(false);
+    const ownerActionEpoch = actionEpoch;
     const panel = document.querySelector('.panel.is-active');
     const generation = pageGeneration;
     let failed = false;
@@ -1118,11 +1119,11 @@
       failed = true;
       toast(typeof error === 'string' ? error : t('edit.failed'));
     } finally {
-      state.stopping = false;
-      const coreFresh = await refreshCore();
-      const [settingsFresh] = await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]);
-      if (generation === pageGeneration && panel?.classList.contains('is-active') && document.activeElement === document.body) {
-        if (failed && coreFresh && settingsFresh && restoreFailure?.(panel)) return;
+      const coreFresh = await reconcileOwnerAction();
+      const [settingsFresh] = coreFresh ? await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]) : [false];
+      if (coreFresh && ownerActionEpoch === actionEpoch && generation === pageGeneration
+          && panel?.classList.contains('is-active') && document.activeElement === document.body) {
+        if (failed && settingsFresh && restoreFailure?.(panel)) return;
         if (focus) panel.querySelector('[data-focus="' + CSS.escape(focus) + '"]')?.focus();
       }
     }
@@ -1663,11 +1664,11 @@
         // Never echo a lower-layer error that could contain secret input.
         toast(t('route.setupFailed'));
       } finally {
-        state.stopping = false;
-        await refreshCore();
-        await refreshSettings();
-        await refreshConnections();
-        render();
+        if (await reconcileOwnerAction()) {
+          await refreshSettings();
+          await refreshConnections();
+          render();
+        }
       }
     });
     return details;
@@ -1753,11 +1754,11 @@
       } catch (_) {
         toast(t('route.tsFailed'));
       } finally {
-        state.stopping = false;
-        await refreshCore();
-        await refreshSettings();
-        await refreshConnections();
-        render();
+        if (await reconcileOwnerAction()) {
+          await refreshSettings();
+          await refreshConnections();
+          render();
+        }
       }
     });
     return details;
@@ -1803,10 +1804,10 @@
       toast(t(typeof error === 'string' && Object.hasOwn(diagnostics,error)
         ? diagnostics[error] : 'route.zrokHostedFailed'));
     } finally {
-      state.stopping = false;
-      await refreshCore();
-      await Promise.all([refreshSettings(), refreshConnections()]);
-      render();
+      if (await reconcileOwnerAction()) {
+        await Promise.all([refreshSettings(), refreshConnections()]);
+        render();
+      }
     }
   }
 
@@ -2852,6 +2853,25 @@
     }, reconcileLifecycle);
   }
 
+  // A native settings or lifecycle command can have stopped/restarted the
+  // Core even when its response is an error. Retain the action lock through
+  // actual same-epoch status reconciliation; unrelated renders may occur
+  // while that read is pending. On failure no cached owner state may enable
+  // either power or settings controls. A later successful poll can recover.
+  async function reconcileOwnerAction() {
+    let fresh = false;
+    try { fresh = await refreshCore(true); }
+    catch (_) { /* A failed status read is not permission to repeat an action. */ }
+    if (!fresh) {
+      invalidateOwnerReads(true);
+      state.core = null;
+      state.coreError ||= t('st.coreUnavailable');
+    }
+    state.stopping = false;
+    render();
+    return fresh;
+  }
+
   function refreshTools() {
     return coalescedRead('tools', ownerReadEpoch, async epoch => {
       let data = null, failure = null;
@@ -3124,19 +3144,7 @@
       state.actionError = message;
       toast(message);
     } finally {
-      // The lifecycle command's completion or error is not a fresh status
-      // report. Keep both power controls disabled through reconciliation. A
-      // delayed pre-command read is discarded by the action epoch.
-      let fresh = false;
-      try { fresh = await refreshCore(true); }
-      catch (_) { /* A failed status read is not permission to repeat an action. */ }
-      if (!fresh) {
-        state.core = null;
-        state.coreError ||= t('st.coreUnavailable');
-      }
-      state.stopping = false;
-      render();
-      if (fresh) refreshActive(true);
+      if (await reconcileOwnerAction()) refreshActive(true);
     }
   }
 

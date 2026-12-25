@@ -249,10 +249,17 @@ impl Settings {
     }
 
     fn load_present(profile: &Path) -> Result<Option<Self>, SettingsError> {
+        Self::load_present_with_roots(profile, RootPaths::Canonical)
+    }
+
+    fn load_present_with_roots(
+        profile: &Path,
+        paths: RootPaths,
+    ) -> Result<Option<Self>, SettingsError> {
         let Some(file) = read_bounded(&profile.join(SETTINGS_FILE))? else {
             return Ok(None);
         };
-        let settings = Self::parse(&file.bytes)?;
+        let settings = Self::parse_with_roots(&file.bytes, paths)?;
         #[cfg(unix)]
         if settings.contains_channel_config() && file.mode & 0o077 != 0 {
             return Err(SettingsError::InsecurePermissions);
@@ -393,6 +400,10 @@ impl Settings {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, SettingsError> {
+        Self::parse_with_roots(bytes, RootPaths::Canonical)
+    }
+
+    fn parse_with_roots(bytes: &[u8], paths: RootPaths) -> Result<Self, SettingsError> {
         if bytes.len() > MAX_SETTINGS_BYTES {
             return Err(SettingsError::TooLarge);
         }
@@ -442,7 +453,10 @@ impl Settings {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or(SettingsError::InvalidRoot)?;
-            let mut root = validate_root(alias, path)?;
+            let mut root = match paths {
+                RootPaths::Canonical => validate_root(alias, path)?,
+                RootPaths::SpellingOnly => validate_root_spelling(alias, path)?,
+            };
             if let Some(value) = entry.get("chatgpt") {
                 root.chatgpt = value.as_bool().ok_or(SettingsError::InvalidRoot)?;
             }
@@ -455,7 +469,21 @@ impl Settings {
             }
             approved_roots.push(root);
         }
-        check_root_overlaps(&approved_roots)?;
+        match paths {
+            RootPaths::Canonical => check_root_overlaps(&approved_roots)?,
+            RootPaths::SpellingOnly => {
+                // Physical overlap cannot be decided before canonicalization.
+                // The live Core guard separately inspects all readable roots.
+                for (index, root) in approved_roots.iter().enumerate() {
+                    if approved_roots[..index]
+                        .iter()
+                        .any(|other| root.alias.eq_ignore_ascii_case(&other.alias))
+                    {
+                        return Err(SettingsError::InvalidRoot);
+                    }
+                }
+            }
+        }
         let connections_value = object
             .get("connections")
             .ok_or(SettingsError::InvalidValue)?;
@@ -738,7 +766,7 @@ impl Settings {
         roots
     }
 
-    fn core_root_identities(&self) -> Result<Vec<(String, PathBuf, Vec<u8>)>, SettingsError> {
+    fn core_root_identities(&self) -> Result<Vec<CoreRootIdentity>, SettingsError> {
         self.sorted_core_roots()
             .into_iter()
             .map(|(alias, path)| {
@@ -756,17 +784,55 @@ impl Settings {
     fn core_disk_scope(profile: &Path) -> Result<CoreDiskScope, SettingsError> {
         crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
         let identity = directory_identity(profile)?;
-        let settings = Self::load_present(profile)?;
+        // Decode and validate the bounded private settings even when a root
+        // cannot be reached. This spelling-only view never populates the
+        // File engine, authorizes a path, or replaces the strict load/edit.
+        let settings = Self::load_present_with_roots(profile, RootPaths::SpellingOnly)?;
+        let present = settings.is_some();
+        let settings = settings.unwrap_or_default();
+        let mut roots = Vec::new();
+        let mut canonical_roots = Vec::new();
+        let mut available = true;
+        for root in &settings.approved_roots {
+            let path = observe_root_path(&root.path)?;
+            let (usable, native_identity) = if let Some(path) = &path {
+                canonical_roots.push(ApprovedRoot {
+                    path: path.clone(),
+                    ..root.clone()
+                });
+                let usable = observed_directory(path)?;
+                let native_identity = if root.chatgpt && usable {
+                    observe_directory_identity(path)?
+                } else {
+                    None
+                };
+                (usable, native_identity)
+            } else {
+                (false, None)
+            };
+            // Continue observing every root; one unavailable root must not
+            // mask another root's observed replacement or invalid path.
+            available &= usable && (!root.chatgpt || native_identity.is_some());
+            if root.chatgpt {
+                roots.push(CoreRootObservation {
+                    alias: root.alias.clone(),
+                    spelling: root.path.clone(),
+                    path,
+                    identity: native_identity,
+                });
+            }
+        }
+        check_root_overlaps(&canonical_roots)?;
+        roots.sort_unstable_by(|left, right| left.alias.cmp(&right.alias));
         crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
         if directory_identity(profile)? != identity {
             return Err(SettingsError::Unsafe);
         }
-        let present = settings.is_some();
-        let settings = settings.unwrap_or_default();
         Ok(CoreDiskScope {
             identity,
             present,
-            roots: settings.core_root_identities()?,
+            roots,
+            available,
             capabilities: settings.core_ceiling(),
             generation: settings.core_grant_generation,
         })
@@ -781,9 +847,10 @@ impl Settings {
         use std::sync::atomic::{AtomicBool, Ordering};
         let profile = profile.to_owned();
         let initial = Self::core_disk_scope(&profile).ok().filter(|scope| {
-            scope.generation == self.core_grant_generation
+            scope.available
+                && scope.generation == self.core_grant_generation
                 && (!scope.present
-                    || (self.core_root_identities().ok().as_ref() == Some(&scope.roots)
+                    || (self.core_root_identities().ok() == scope.root_identities()
                         && self.core_ceiling() == scope.capabilities))
         });
         let seen_present = AtomicBool::new(initial.as_ref().is_some_and(|scope| scope.present));
@@ -795,20 +862,26 @@ impl Settings {
             if invalidated.load(Ordering::Acquire) {
                 return false;
             }
-            let valid = Self::core_disk_scope(&profile).is_ok_and(|current| {
-                if current.present {
-                    seen_present.store(true, Ordering::Release);
-                }
-                current.identity == initial.identity
-                    && current.generation == initial.generation
-                    && current.roots == initial.roots
-                    && current.capabilities == initial.capabilities
-                    && (current.present || !seen_present.load(Ordering::Acquire))
-            });
-            if !valid {
+            let Ok(current) = Self::core_disk_scope(&profile) else {
                 invalidated.store(true, Ordering::Release);
+                return false;
+            };
+            if current.present {
+                seen_present.store(true, Ordering::Release);
             }
-            valid && !invalidated.load(Ordering::Acquire)
+            let same_grant = current.identity == initial.identity
+                && current.generation == initial.generation
+                && current.capabilities == initial.capabilities
+                && (current.present || !seen_present.load(Ordering::Acquire))
+                && current.matches_admitted_roots(initial);
+            if !same_grant {
+                invalidated.store(true, Ordering::Release);
+                return false;
+            }
+            // A transient native observation failure denies the current call,
+            // but is not an owner revocation. Never learn a new identity: the
+            // next call must prove every original root and the same epoch.
+            current.available && !invalidated.load(Ordering::Acquire)
         })
     }
 
@@ -1367,12 +1440,65 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RootPaths {
+    Canonical,
+    // Only the private live Core observation parser uses raw saved path
+    // spellings. They are compared to the startup snapshot, never admitted.
+    SpellingOnly,
+}
+
+type CoreRootIdentity = (String, PathBuf, Vec<u8>);
+
+struct CoreRootObservation {
+    alias: String,
+    spelling: PathBuf,
+    path: Option<PathBuf>,
+    identity: Option<Vec<u8>>,
+}
+
 struct CoreDiskScope {
     identity: Vec<u8>,
     present: bool,
-    roots: Vec<(String, PathBuf, Vec<u8>)>,
+    roots: Vec<CoreRootObservation>,
+    available: bool,
     capabilities: crate::EffectiveCapabilities,
     generation: Option<String>,
+}
+
+impl CoreDiskScope {
+    fn root_identities(&self) -> Option<Vec<CoreRootIdentity>> {
+        self.roots
+            .iter()
+            .map(|root| {
+                Some((
+                    root.alias.clone(),
+                    root.path.clone()?,
+                    root.identity.clone()?,
+                ))
+            })
+            .collect()
+    }
+
+    fn matches_admitted_roots(&self, initial: &Self) -> bool {
+        self.roots.len() == initial.roots.len()
+            && self
+                .roots
+                .iter()
+                .zip(&initial.roots)
+                .all(|(root, original)| {
+                    root.alias == original.alias
+                        && root.spelling.as_os_str() == original.spelling.as_os_str()
+                        && root
+                            .path
+                            .as_ref()
+                            .is_none_or(|path| original.path.as_ref() == Some(path))
+                        && root
+                            .identity
+                            .as_ref()
+                            .is_none_or(|identity| original.identity.as_ref() == Some(identity))
+                })
+    }
 }
 
 struct DesktopDiskScope {
@@ -1415,23 +1541,37 @@ fn set_root_share(
 }
 
 // A canonical pathname alone is not a directory identity after replacement.
-#[cfg(unix)]
+// Only Core's observation step distinguishes unavailable from unsafe. All
+// other settings/profile/pairing consumers still require a positive identity.
 fn directory_identity(path: &Path) -> Result<Vec<u8>, SettingsError> {
+    observe_directory_identity(path)?.ok_or(SettingsError::InvalidRoot)
+}
+
+#[cfg(unix)]
+fn observe_directory_identity(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     use std::os::unix::fs::MetadataExt;
-    let meta = fs::symlink_metadata(path).map_err(|_| SettingsError::InvalidRoot)?;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Ok(None);
+    };
     if !meta.is_dir() || meta.ino() == 0 {
         return Err(SettingsError::InvalidRoot);
     }
-    Ok([meta.dev().to_be_bytes(), meta.ino().to_be_bytes()].concat())
+    Ok(Some(
+        [meta.dev().to_be_bytes(), meta.ino().to_be_bytes()].concat(),
+    ))
 }
 
 #[cfg(windows)]
-fn directory_identity(path: &Path) -> Result<Vec<u8>, SettingsError> {
-    comgu_profile::workspace_directory_identity(path).map_err(|_| SettingsError::InvalidRoot)
+fn observe_directory_identity(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+    match comgu_profile::workspace_directory_identity(path) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(comgu_profile::FirstRunRefusal::Unavailable) => Ok(None),
+        Err(_) => Err(SettingsError::InvalidRoot),
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
-fn directory_identity(_: &Path) -> Result<Vec<u8>, SettingsError> {
+fn observe_directory_identity(_: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
     Err(SettingsError::InvalidRoot)
 }
 
@@ -1638,6 +1778,15 @@ fn parse_zrok(value: &Value) -> Result<(bool, ZrokSettings), SettingsError> {
 }
 
 fn validate_root(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError> {
+    let mut root = validate_root_spelling(alias, path)?;
+    root.path = observe_root_path(&root.path)?.ok_or(SettingsError::InvalidRoot)?;
+    if !observed_directory(&root.path)? {
+        return Err(SettingsError::InvalidRoot);
+    }
+    Ok(root)
+}
+
+fn validate_root_spelling(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError> {
     if !valid_alias(alias) {
         return Err(SettingsError::InvalidRoot);
     }
@@ -1653,18 +1802,33 @@ fn validate_root(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError>
     if !raw.is_absolute() {
         return Err(SettingsError::InvalidRoot);
     }
-    let canonical = fs::canonicalize(raw).map_err(|_| SettingsError::InvalidRoot)?;
-    let canonical = normalize_canonical(canonical)?;
-    let meta = fs::metadata(&canonical).map_err(|_| SettingsError::InvalidRoot)?;
-    if !meta.is_dir() || is_filesystem_root(&canonical) {
-        return Err(SettingsError::InvalidRoot);
-    }
     Ok(ApprovedRoot {
         chatgpt: true,
         gemini: "off".into(),
         alias: alias.to_owned(),
-        path: canonical,
+        path: raw.to_owned(),
     })
+}
+
+fn observe_root_path(raw: &Path) -> Result<Option<PathBuf>, SettingsError> {
+    let Ok(canonical) = fs::canonicalize(raw) else {
+        return Ok(None);
+    };
+    let canonical = normalize_canonical(canonical)?;
+    if is_filesystem_root(&canonical) {
+        return Err(SettingsError::InvalidRoot);
+    }
+    Ok(Some(canonical))
+}
+
+fn observed_directory(path: &Path) -> Result<bool, SettingsError> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(false);
+    };
+    if !meta.is_dir() {
+        return Err(SettingsError::InvalidRoot);
+    }
+    Ok(true)
 }
 
 #[cfg(windows)]
@@ -2003,6 +2167,103 @@ mod tests {
         assert!(Settings::load(&profile)
             .unwrap()
             .live_core_authority(&profile)());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn core_root_unavailability_recovers_only_the_original_identity() {
+        let (scratch, profile, root, _lease) = core_owner_fixture("core-root-unavailable");
+        let other = scratch.dir("other");
+        Settings::edit(&profile, SettingsEdit::Add(other)).unwrap();
+        let guard = Settings::load(&profile)
+            .unwrap()
+            .live_core_authority(&profile);
+        assert!(guard());
+
+        // Metadata-only fixture: put one approved directory temporarily out
+        // of reach. No data operation or mutation is attempted through Core.
+        let offline = scratch.0.join("offline");
+        fs::rename(&root, &offline).unwrap();
+        assert!(!guard());
+        fs::rename(&offline, &root).unwrap();
+        assert!(
+            guard(),
+            "the same saved grant and original directory should recover"
+        );
+
+        fs::rename(&root, &offline).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert!(
+            !guard(),
+            "a different readable directory may never be admitted"
+        );
+        fs::remove_dir(&root).unwrap();
+        fs::rename(&offline, &root).unwrap();
+        assert!(
+            !guard(),
+            "a known replacement permanently retires this instance"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn core_missing_root_does_not_mask_other_root_replacement_or_owner_change() {
+        for changed in [
+            "other root",
+            "owner epoch",
+            "settings disappearance",
+            "malformed settings",
+        ] {
+            let (scratch, profile, root, _lease) = core_owner_fixture("core-root-changed");
+            let other = scratch.dir("other");
+            Settings::edit(&profile, SettingsEdit::Add(other.clone())).unwrap();
+            let guard = Settings::load(&profile)
+                .unwrap()
+                .live_core_authority(&profile);
+            assert!(guard());
+            let initial = fs::read(profile.join(SETTINGS_FILE)).unwrap();
+            // Supported owner edits rotate the epoch even when the effective
+            // permissions returned to the original value.
+            if changed == "owner epoch" {
+                for enabled in [false, true] {
+                    Settings::edit(
+                        &profile,
+                        SettingsEdit::Permission {
+                            name: "read".into(),
+                            enabled,
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            let offline = scratch.0.join("offline");
+            fs::rename(&root, &offline).unwrap();
+            let parked = scratch.0.join("other-original");
+            if changed == "other root" {
+                fs::rename(&other, &parked).unwrap();
+                fs::create_dir(&other).unwrap();
+            } else if changed == "settings disappearance" {
+                fs::rename(profile.join(SETTINGS_FILE), &parked).unwrap();
+            } else if changed == "malformed settings" {
+                fs::write(profile.join(SETTINGS_FILE), b"{").unwrap();
+            }
+            assert!(!guard(), "{changed}");
+            if changed == "other root" {
+                fs::remove_dir(&other).unwrap();
+                fs::rename(&parked, &other).unwrap();
+            } else if changed == "settings disappearance" {
+                fs::rename(&parked, profile.join(SETTINGS_FILE)).unwrap();
+            } else {
+                // Restore exactly the old settings bytes in this scratch
+                // fixture: observed epoch mismatch or unsafe settings are sticky.
+                fs::write(profile.join(SETTINGS_FILE), initial).unwrap();
+            }
+            fs::rename(&offline, &root).unwrap();
+            assert!(
+                !guard(),
+                "{changed} must retire the previously admitted instance"
+            );
+        }
     }
 
     #[cfg(any(unix, windows))]

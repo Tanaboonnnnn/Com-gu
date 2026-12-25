@@ -516,6 +516,7 @@ version = "5.0.1"
 dependencies = [
  "comgu-core-mcp-admission",
  "comgu-core-mcp-envelope",
+ "comgu-files",
  "comgu-mcp-discovery-cache",
  "httparse",
  "serde",

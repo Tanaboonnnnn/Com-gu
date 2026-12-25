@@ -91,10 +91,9 @@ fn retired_chatgpt_core_refuses_old_access_before_drain_and_restores_only_on_res
     ] {
         let refused = core_call(&runtime, tool, args);
         assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
-        assert!(
-            refused
-                .to_string()
-                .contains("Core owner authorization revoked")
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            comgu_files::OWNER_AUTHORITY_REVOKED
         );
         assert!(!refused.to_string().contains("ordinary private fixture"));
     }
@@ -118,4 +117,63 @@ fn retired_chatgpt_core_refuses_old_access_before_drain_and_restores_only_on_res
     assert_eq!(tokens.gemini(), next.route_tokens().gemini());
     assert!(read(&next).to_string().contains("ordinary private fixture"));
     next.shutdown();
+}
+
+#[test]
+fn same_chatgpt_core_listener_recovers_after_temporary_root_unavailability() {
+    let scratch = Scratch::new("core-live-availability");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    scratch.file("project/a.txt", b"ordinary original root\n");
+    let other = scratch.dir("other");
+    scratch.file("other/b.txt", b"ordinary second root\n");
+    let lease = ProfileLease::try_acquire(&profile).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(other)).unwrap();
+    let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
+    let port = runtime.mcp_port().unwrap();
+    let core = url_path(runtime.core_url().unwrap(), port);
+    let read = |path: &str| {
+        post_json(
+            port,
+            core,
+            &call_body(json!(1), "read", json!({"paths":[path]})),
+        )
+        .rpc()
+    };
+    assert!(
+        read("/project/a.txt")
+            .to_string()
+            .contains("ordinary original root")
+    );
+    assert!(
+        read("/other/b.txt")
+            .to_string()
+            .contains("ordinary second root")
+    );
+    let offline = scratch.path.join("offline");
+    // Metadata-only test in owned scratch. Both tools are refused while the
+    // original root's native identity is unavailable; no mutation attempted.
+    std::fs::rename(&root, &offline).unwrap();
+    for path in ["/project/a.txt", "/other/b.txt"] {
+        let refused = read(path);
+        assert_eq!(refused["result"]["isError"], true);
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            comgu_files::OWNER_AUTHORITY_REVOKED
+        );
+        assert!(!refused.to_string().contains("ordinary "));
+    }
+    std::fs::rename(&offline, &root).unwrap();
+    assert!(
+        read("/project/a.txt")
+            .to_string()
+            .contains("ordinary original root")
+    );
+    assert!(
+        read("/other/b.txt")
+            .to_string()
+            .contains("ordinary second root")
+    );
+    runtime.shutdown();
 }

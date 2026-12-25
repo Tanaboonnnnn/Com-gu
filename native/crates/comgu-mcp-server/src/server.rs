@@ -2036,9 +2036,7 @@ async fn handle_tools_call(
                 if !core_grant_current(context, surface).await {
                     return rpc_success_outcome(
                         id,
-                        &ToolOutcome::error(
-                            "TOOL_DISABLED: Core owner authorization revoked before dispatch.",
-                        ),
+                        &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
                         modern,
                         server_info,
                     );

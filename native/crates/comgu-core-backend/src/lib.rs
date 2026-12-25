@@ -859,7 +859,7 @@ mod tests {
             assert!(outcome.is_error);
             assert_eq!(
                 text(&outcome),
-                "TOOL_DISABLED: Core owner authorization revoked before result delivery."
+                "TOOL_DISABLED: Core owner authorization unavailable or revoked before result delivery."
             );
             assert_eq!(outcome.structured_content, None);
         }

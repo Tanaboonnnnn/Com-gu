@@ -18,8 +18,9 @@ use std::time::Duration;
 
 use comgu_tunnel::{
     HostedZrokProofError, IssuerKind, ZROK_LOOPBACK_PORT, ZrokAdmission, ZrokAdmissionError,
-    ZrokForwardAuthority, ZrokProof as TransportZrokProof, ZrokRequest, ZrokResumeIntent,
-    ZrokResumeRecord, ZrokSavedRoute, ZrokServeDecision, classify_issuer, verify_zrok_proof_hosted,
+    ZrokChallengeAuthority, ZrokFinishPrepared, ZrokForwardAuthority,
+    ZrokProof as TransportZrokProof, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord,
+    ZrokSavedRoute, ZrokServeDecision, classify_issuer, verify_zrok_proof_hosted,
 };
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -359,6 +360,42 @@ pub struct ZrokProof {
 impl fmt::Debug for ZrokProof {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("ZrokProof").finish_non_exhaustive()
+    }
+}
+
+// Exact proof cancellation on error/unwind, with no owner/disk callback
+// under the admission mutex. Never operate on a replacement challenge.
+struct PendingZrokAttempt<'a> {
+    gate: &'a Mutex<ZrokAdmission>,
+    authority: ZrokChallengeAuthority,
+    armed: bool,
+}
+
+impl Drop for PendingZrokAttempt<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut gate) = self.gate.lock()
+        {
+            gate.cancel_proof_attempt(&self.authority);
+        }
+    }
+}
+
+// A newly committed proof is not publication authority. If the final
+// current-owner check fails or unwinds, retire that exact grant.
+struct CommittedZrokAttempt<'a> {
+    gate: &'a Mutex<ZrokAdmission>,
+    authority: ZrokForwardAuthority,
+    armed: bool,
+}
+
+impl Drop for CommittedZrokAttempt<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut gate) = self.gate.lock()
+        {
+            gate.cancel_granted_proof(&self.authority);
+        }
     }
 }
 
@@ -866,8 +903,14 @@ impl RunningGateway {
         // likewise notice an A->B->A route or scope change.
         let cancelled = AtomicBool::new(false);
         let store = Arc::clone(&self.store);
+        let listener_live = Arc::clone(&self.listener_live);
         let current: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-            if !cancelled.load(Ordering::Acquire) && store.grant_current() && still_current() {
+            if !cancelled.load(Ordering::Acquire)
+                && listener_live.load(Ordering::Acquire)
+                && store.grant_current()
+                && still_current()
+                && listener_live.load(Ordering::Acquire)
+            {
                 !cancelled.load(Ordering::Acquire)
             } else {
                 cancelled.store(true, Ordering::Release);
@@ -879,51 +922,25 @@ impl RunningGateway {
                 HostedZrokProofError::Cancelled,
             ));
         }
-        let local = self
+        let (local, pending) = self
             .zrok_begin_with_owner(Some(Arc::clone(&current)))
             .map_err(HostedZrokVerificationError::Admission)?;
-        // Cancel this exact attempt even on unexpected unwind. A stale guard
-        // must never clear a later challenge owned by another attempt.
-        struct Pending<'a> {
-            admission: &'a Mutex<ZrokAdmission>,
-            local: &'a ZrokProof,
-        }
-        impl Drop for Pending<'_> {
-            fn drop(&mut self) {
-                if let Ok(mut gate) = self.admission.lock() {
-                    let _ =
-                        gate.complete_owned_proof(&self.local.path, &self.local.response, false);
-                }
-            }
-        }
-        let zrok = self
-            .zrok
-            .as_ref()
-            .ok_or(HostedZrokVerificationError::Admission(
-                GatewayError::NotZrok,
-            ))?;
-        let _pending = Pending {
-            admission: zrok,
-            local: &local,
-        };
         let proof = TransportZrokProof::new(self.route.issuer(), &local.path, &local.response);
         let verified = match proof {
             Ok(proof) => verify(&proof, current.as_ref()),
             Err(_) => Err(HostedZrokProofError::Invalid),
         };
         let admitted = verified.is_ok() && current();
-        let completion = self
-            .zrok
-            .as_ref()
-            .ok_or(GatewayError::NotZrok)
-            .and_then(|zrok| {
-                zrok.lock()
-                    .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))
-            })
-            .and_then(|mut admission| {
-                admission
-                    .complete_owned_proof(&local.path, &local.response, admitted)
+        let completion = pending
+            .gate
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))
+            .and_then(|gate| {
+                gate.prepare_complete_attempt(&pending.authority)
                     .map_err(GatewayError::Zrok)
+            })
+            .and_then(|prepared| {
+                self.finish_zrok_proof(pending.gate, prepared, admitted, current.as_ref())
             });
         verified.map_err(HostedZrokVerificationError::Proof)?;
         if !admitted {
@@ -936,19 +953,19 @@ impl RunningGateway {
 
     /// Begins the local challenge seam; completion is not remote proof.
     pub fn zrok_begin_proof(&self) -> Result<ZrokProof, GatewayError> {
-        self.zrok_begin_with_owner(None)
+        let (proof, mut pending) = self.zrok_begin_with_owner(None)?;
+        // Legacy caller completes the current local challenge later.
+        pending.armed = false;
+        Ok(proof)
     }
 
     fn zrok_begin_with_owner(
         &self,
         owner: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    ) -> Result<ZrokProof, GatewayError> {
+    ) -> Result<(ZrokProof, PendingZrokAttempt<'_>), GatewayError> {
         let Some(zrok) = &self.zrok else {
             return Err(GatewayError::NotZrok);
         };
-        if !self.store.grant_current() {
-            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
-        }
         let mut path_bytes = [0_u8; 24];
         random_bytes(&mut path_bytes).map_err(|_| GatewayError::Crypto)?;
         let mut response_bytes = [0_u8; 32];
@@ -959,27 +976,95 @@ impl RunningGateway {
             base64url_encode(&path_bytes)
         );
         let response = base64url_encode(&response_bytes);
-        let mut admission = zrok
+        let hosted = owner.is_some();
+        let mut prepared = zrok
             .lock()
-            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
-        match owner {
-            Some(check) => admission.begin_hosted_proof(&path, &response, check),
-            None => admission.begin_proof(&path, &response),
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?
+            .prepare_begin_proof(&path, &response, owner)
+            .map_err(GatewayError::Zrok)?;
+        // The disk-backed grant/owner callback must not hold the gate, and
+        // the prepared vacancy cannot survive a Stop/off-on/competing start.
+        if !self.listener_live.load(Ordering::Acquire) || !self.store.grant_current() {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
         }
-        .map_err(GatewayError::Zrok)?;
-        Ok(ZrokProof { path, response })
+        if !prepared.is_current() {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotListening));
+        }
+        let authority = zrok
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?
+            .commit_begin_proof(prepared)
+            .map_err(GatewayError::Zrok)?;
+        let pending = PendingZrokAttempt {
+            gate: zrok,
+            authority,
+            armed: true,
+        };
+        // If owner authority changed between validation and commit, cancel
+        // this exact nonce before returning it to the caller. Hosted owner
+        // callbacks already check the PairingGrant; the local seam needs
+        // its separate store check.
+        if !self.listener_live.load(Ordering::Acquire)
+            || !pending.authority.is_current()
+            || (!hosted && !self.store.grant_current())
+        {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
+        }
+        Ok((ZrokProof { path, response }, pending))
     }
 
     pub fn zrok_complete_proof(&self, still_current: bool) -> Result<(), GatewayError> {
         let Some(zrok) = &self.zrok else {
             return Err(GatewayError::NotZrok);
         };
-        let mut admission = zrok
+        let prepared = zrok
             .lock()
-            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
-        admission
-            .complete_proof(still_current && self.store.grant_current())
-            .map_err(GatewayError::Zrok)
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?
+            .prepare_complete_proof()
+            .map_err(GatewayError::Zrok)?;
+        self.finish_zrok_proof(
+            zrok,
+            prepared,
+            still_current && self.store.grant_current(),
+            &|| self.store.grant_current(),
+        )
+    }
+
+    fn finish_zrok_proof(
+        &self,
+        gate: &Mutex<ZrokAdmission>,
+        mut prepared: ZrokFinishPrepared,
+        still_current: bool,
+        owner_current: &dyn Fn() -> bool,
+    ) -> Result<(), GatewayError> {
+        let _ = prepared.is_current(still_current && self.listener_live.load(Ordering::Acquire));
+        let authority = gate
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?
+            .commit_finish_proof(prepared)
+            .map_err(GatewayError::Zrok)?;
+        let mut committed = CommittedZrokAttempt {
+            gate,
+            authority,
+            armed: true,
+        };
+        // The owner must still hold the proof after commit. Do not check
+        // publication here: hosted durable route intent is committed by
+        // the owner only after this method succeeds.
+        if !self.listener_live.load(Ordering::Acquire) || !owner_current() {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
+        }
+        let latest = gate
+            .lock()
+            .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?
+            .forward_authority();
+        if !latest.is_some_and(|latest| committed.authority.same_generation(&latest))
+            || !self.listener_live.load(Ordering::Acquire)
+        {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
+        }
+        committed.armed = false;
+        Ok(())
     }
 
     /// Clone only the structural proof generation under the admission lock.
@@ -2671,6 +2756,109 @@ mod tests {
             200
         );
         assert_eq!(proxy.requests().len(), 1);
+    }
+
+    #[test]
+    fn owner_proof_begin_and_finish_never_hold_admission_during_callbacks() {
+        use super::authority_fixture as fixture;
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = fixture::TempDir::new("zrok-admin-owner-offlock");
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: fixture::ZROK_ISSUER.into(),
+                },
+                0,
+                dir.path(),
+            ),
+            fixture::StubProxy::new().into_proxy(),
+        )
+        .unwrap();
+        let gate = Arc::downgrade(gateway.zrok.as_ref().unwrap());
+        let held = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&held);
+        let client = fixture::TestClient::new(gateway.port());
+        gateway
+            .verify_zrok_attempt(
+                move || {
+                    let gate = gate.upgrade().unwrap();
+                    if gate.try_lock().is_err() {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                    }
+                    true
+                },
+                |proof, _| {
+                    let served = client.get_with(proof.path(), fixture::ZROK_HEADERS);
+                    assert_eq!(served.status, 200);
+                    assert_eq!(served.text(), proof.response());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            held.load(Ordering::Relaxed),
+            0,
+            "owner proof callback held admission"
+        );
+        assert!(gateway.zrok_ready());
+    }
+
+    #[test]
+    fn local_proof_completion_checks_store_grant_outside_admission() {
+        use super::authority_fixture as fixture;
+        use std::sync::{Weak, atomic::AtomicUsize};
+
+        struct Proxy(PairingGrant);
+        impl McpProxy for Proxy {
+            fn pairing_grant(&self) -> PairingGrant {
+                self.0.clone()
+            }
+            fn forward(&self, _: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
+                Box::pin(async { ProxyResponse::text(200, "synthetic") })
+            }
+        }
+        let dir = fixture::TempDir::new("zrok-admin-grant-offlock");
+        let gate: Arc<Mutex<Option<Weak<Mutex<ZrokAdmission>>>>> = Arc::new(Mutex::new(None));
+        let callback_gate = Arc::clone(&gate);
+        let held = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&held);
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: fixture::ZROK_ISSUER.into(),
+                },
+                0,
+                dir.path(),
+            ),
+            Arc::new(Proxy(PairingGrant::new([8; 32], move || {
+                if let Some(gate) = callback_gate
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    && gate.try_lock().is_err()
+                {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+                true
+            }))),
+        )
+        .unwrap();
+        *gate.lock().unwrap() = Some(Arc::downgrade(gateway.zrok.as_ref().unwrap()));
+        let proof = gateway.zrok_begin_proof().unwrap();
+        let client = fixture::TestClient::new(gateway.port());
+        assert_eq!(
+            client.get_with(&proof.path, fixture::ZROK_HEADERS).status,
+            200
+        );
+        gateway.zrok_complete_proof(true).unwrap();
+        assert_eq!(
+            held.load(Ordering::Relaxed),
+            0,
+            "store grant callback held admission"
+        );
+        assert!(gateway.zrok_ready());
     }
 
     #[test]

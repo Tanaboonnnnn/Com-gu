@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub type OwnerAuthority = Arc<dyn Fn() -> bool + Send + Sync + 'static>;
 
 /// Refusal before any new native side effect. Do not reuse this after an
-/// operation may already have committed.
+/// operation may already have committed. A false guard can mean a changed
+/// owner grant or temporary inability to verify an approved root.
 pub const OWNER_AUTHORITY_REVOKED: &str =
-    "TOOL_DISABLED: Core owner authorization revoked before dispatch.";
+    "TOOL_DISABLED: Core owner authorization unavailable or revoked before dispatch.";
 
 static MUTATION: Mutex<()> = Mutex::new(());
 
