@@ -1,18 +1,67 @@
 """Synthetic regular-file and shape tests. No downloaded bytes or external processes."""
+import ast
 import hashlib
 from unittest.mock import patch
 import io
 import os
 from pathlib import Path
 import signal
+import stat
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from sysroot_acquisition import (Refused, base_files_expected, verify_archives,
                                  exit_family, stderr_family, bounded_stock_stdout, attest_apt)
+
+
+class ReviewedHelperBoundTests(unittest.TestCase):
+    def loader(self):
+        # The qualification script has an intentional top-level hosted-only
+        # entrypoint. Extract only its actual bounded file loader functions;
+        # never import the entry or execute an acquisition helper.
+        path = Path(__file__).parent.parent / "sysroot_closure.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {"Refused", "need", "stamp", "load_reviewed_helper"}
+        nodes = [node for node in tree.body
+                 if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
+        self.assertEqual({node.name for node in nodes}, names)
+        pins = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "ACQUISITION_SHA"
+                        for target in node.targets)]
+        self.assertEqual(len(pins), 1)
+        module = ModuleType("reviewed_pure_loader_fixture")
+        module.ACQUISITION_SHA = ast.literal_eval(pins[0])
+        module.__dict__.update(__file__=str(path), hashlib=hashlib, os=os, stat=stat,
+                               sys=sys, Path=Path)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), module.__dict__)
+        return module
+
+    def test_pinned_acquisition_source_fits_its_own_bound_without_execution(self):
+        loader = self.loader()
+        # Read the real pinned checkout through the actual no-follow stamp,
+        # but never execute helper code or invoke Apt/network.
+        with patch.dict(sys.modules), patch.object(loader, "exec", create=True) as execute:
+            module = loader.load_reviewed_helper("sysroot_acquisition", loader.ACQUISITION_SHA)
+            self.assertEqual(module.__name__, "sysroot_acquisition")
+            execute.assert_called_once()
+
+    def test_larger_or_different_helper_still_refuses_before_execution(self):
+        loader = self.loader()
+        with tempfile.TemporaryDirectory() as root:
+            helper = Path(root) / "sysroot_acquisition.py"
+            with patch.object(loader, "__file__", str(Path(root) / "sysroot_closure.py")), \
+                    patch.object(loader, "exec", create=True) as execute:
+                helper.write_bytes(b"#" * 16560)
+                with self.assertRaisesRegex(loader.Refused, "^FROZEN_FILE_SHAPE$"):
+                    loader.load_reviewed_helper(
+                        "sysroot_acquisition", hashlib.sha256(helper.read_bytes()).hexdigest())
+                helper.write_bytes(b"# different inert fixture")
+                with self.assertRaisesRegex(loader.Refused, "^REVIEWED_HELPER_BYTES$"):
+                    loader.load_reviewed_helper("sysroot_acquisition", "00" * 32)
+                execute.assert_not_called()
 
 
 class StockProbeTests(unittest.TestCase):

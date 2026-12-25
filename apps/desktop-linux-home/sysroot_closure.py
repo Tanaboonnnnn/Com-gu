@@ -216,9 +216,14 @@ def load_binding(root):
 
 
 def load_reviewed_helper(name, digest):
-    need(name in ("sysroot_manifest", "sysroot_acquisition", "sysroot_layout"), "REVIEWED_HELPER_NAME")
+    # Separate reviewed source extent from external Apt/archive bounds. The
+    # pinned acquisition helper is exactly 16,559 bytes; the old generic
+    # 16 KiB cap refused those verified source bytes before acquisition.
+    caps = {"sysroot_manifest": 16 * 1024, "sysroot_acquisition": 16559,
+            "sysroot_layout": 24 * 1024}
+    need(name in caps, "REVIEWED_HELPER_NAME")
     path = Path(__file__).parent / (name + ".py")
-    cap = 24 * 1024 if name == "sysroot_layout" else 16 * 1024
+    cap = caps[name]
     receipt, source = stamp(path, cap, True)
     need(receipt[0] == digest, "REVIEWED_HELPER_BYTES")
     # Source is the exact independently reviewed checked-out helper, not Apt input.
