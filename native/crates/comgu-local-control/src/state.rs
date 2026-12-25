@@ -31,6 +31,9 @@ pub const CHANNELS: [&str; 7] = [
     "tailscale",
     "zrok2",
 ];
+/// Optional appended channel; older seven-channel state remains valid.
+pub const OPENAI_DESKTOP_CHANNEL: &str = "oai_desktop_tunnel";
+
 pub const CHANNEL_STATES: [&str; 5] = [
     "listening",
     "running",
@@ -82,6 +85,8 @@ pub struct ToolsStateData {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_seen: bool,
     pub channel: String,
     pub state: String,
     pub detail: String,
@@ -324,16 +329,21 @@ fn valid_tools_state(data: &ToolsStateData) -> bool {
 }
 
 fn valid_connections_state(data: &ConnectionsStateData) -> bool {
-    data.channels.len() == CHANNELS.len()
-        && data
-            .channels
-            .iter()
-            .zip(CHANNELS)
-            .all(|(channel, expected)| {
-                channel.channel == expected
-                    && CHANNEL_STATES.contains(&channel.state.as_str())
-                    && valid_text(&channel.detail, MAX_DETAIL_BYTES)
-            })
+    let count = data.channels.len();
+    if count != CHANNELS.len() && count != CHANNELS.len() + 1 {
+        return false;
+    }
+    let expected = CHANNELS
+        .into_iter()
+        .chain((count == CHANNELS.len() + 1).then_some(OPENAI_DESKTOP_CHANNEL));
+    data.channels
+        .iter()
+        .zip(expected)
+        .all(|(channel, expected)| {
+            channel.channel == expected
+                && CHANNEL_STATES.contains(&channel.state.as_str())
+                && valid_text(&channel.detail, MAX_DETAIL_BYTES)
+        })
 }
 
 fn valid_settings_summary(data: &SettingsSummaryData) -> bool {
@@ -437,6 +447,7 @@ mod tests {
             channels: CHANNELS
                 .into_iter()
                 .map(|channel| ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: if channel == "chatgpt_core" {
                         "listening".to_owned()
@@ -609,6 +620,35 @@ mod tests {
         bad.channels.pop();
         assert_eq!(
             decode_connections_state_reply(&encode_connections_state_reply(&bad)),
+            Err(StateDecodeError::InvalidReply)
+        );
+    }
+
+    #[test]
+    fn optional_desktop_tunnel_channel_preserves_legacy_shape_and_rejects_unknown_channels() {
+        let mut data = connections_state();
+        let legacy = encode_connections_state_reply(&data);
+        assert_eq!(decode_connections_state_reply(&legacy), Ok(data.clone()));
+        data.channels.push(ChannelState {
+            request_seen: false,
+            channel: OPENAI_DESKTOP_CHANNEL.to_owned(),
+            state: "refused".to_owned(),
+            detail: "separate desktop tunnel refused".to_owned(),
+        });
+        assert_eq!(
+            decode_connections_state_reply(&encode_connections_state_reply(&data)),
+            Ok(data.clone())
+        );
+        let last = data.channels.len() - 1;
+        data.channels[last].channel = "arbitrary_channel".to_owned();
+        assert_eq!(
+            decode_connections_state_reply(&encode_connections_state_reply(&data)),
+            Err(StateDecodeError::InvalidReply)
+        );
+        data.channels[last].channel = OPENAI_DESKTOP_CHANNEL.to_owned();
+        data.channels.swap(0, last);
+        assert_eq!(
+            decode_connections_state_reply(&encode_connections_state_reply(&data)),
             Err(StateDecodeError::InvalidReply)
         );
     }

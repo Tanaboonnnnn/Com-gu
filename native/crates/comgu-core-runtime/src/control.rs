@@ -16,7 +16,8 @@ use crate::{
 use comgu_local_control::host::{Dispatch, HostReply};
 use comgu_local_control::state::{
     ApprovedRootSummary, CHANNELS, CapabilityGrants, ChannelState, ConnectionFlags,
-    ConnectionsStateData, SettingsSummaryData, StateError, SurfaceState, ToolState, ToolsStateData,
+    ConnectionsStateData, OPENAI_DESKTOP_CHANNEL, SettingsSummaryData, StateError, SurfaceState,
+    ToolState, ToolsStateData,
 };
 use comgu_local_control::status_client::StatusReply;
 use comgu_local_control::{Method, Reply, Request};
@@ -80,7 +81,6 @@ impl RuntimeDispatch {
         let Some(projections) = self.projections.as_ref().filter(|_| health.mcp_running) else {
             return Reply::StateError(StateError::Unavailable);
         };
-        let capabilities = capability_grants(self.capabilities);
         let surfaces = projections
             .project(self.capabilities)
             .into_iter()
@@ -95,7 +95,7 @@ impl RuntimeDispatch {
                         live: tool.live,
                     })
                     .collect(),
-                capabilities,
+                capabilities: capability_grants(surface.capabilities),
             })
             .collect();
         Reply::ToolsState(ToolsStateData { surfaces })
@@ -112,8 +112,15 @@ impl RuntimeDispatch {
         } else {
             ("stopped", "The loopback MCP listener is not running.")
         };
+        // Preserve the original seven-channel payload when the second
+        // tunnel is unset. An explicitly configured Desktop worker has its
+        // own status and never overwrites the local Desktop listener card.
         let channels = CHANNELS
             .into_iter()
+            .chain(
+                (connections.openai_desktop.state != ConnectionState::NotConfigured)
+                    .then_some(OPENAI_DESKTOP_CHANNEL),
+            )
             .map(|channel| {
                 let (state, detail) = match channel {
                     "chatgpt_core" | "chatgpt_desktop" => (surface_state, surface_detail),
@@ -123,6 +130,7 @@ impl RuntimeDispatch {
                     ),
                     "gemini_gateway" => channel_state(connections.gateway, "listening"),
                     "oai_tunnel" => channel_state(connections.openai, "running"),
+                    OPENAI_DESKTOP_CHANNEL => channel_state(connections.openai_desktop, "running"),
                     "tailscale" => channel_state(connections.tailscale, "running"),
                     "zrok2" => channel_state(connections.zrok, "running"),
                     _ => (
@@ -130,7 +138,20 @@ impl RuntimeDispatch {
                         "No channel state is configured for this Core.",
                     ),
                 };
+                let surface = match channel {
+                    "chatgpt_core" => Some("core"),
+                    "chatgpt_desktop" => Some("desktop"),
+                    "gemini_gateway" => Some("gemini"),
+                    _ => None,
+                };
+                let request_seen = health.mcp_running
+                    && self
+                        .projections
+                        .as_ref()
+                        .zip(surface)
+                        .is_some_and(|(handle, id)| handle.request_seen(id));
                 ChannelState {
+                    request_seen,
                     channel: channel.to_owned(),
                     state: state.to_owned(),
                     detail: detail.to_owned(),
@@ -418,6 +439,7 @@ mod tests {
             tailscale: ConnectionStatus::running("tailscale serve mapping matches"),
             zrok: ConnectionStatus::refused("zrok proof refused"),
             openai: ConnectionStatus::stopped("openai tunnel stopped"),
+            openai_desktop: ConnectionStatus::refused("openai desktop tunnel id invalid"),
             gateway: ConnectionStatus::running("gemini gateway listening"),
         }));
         let mut dispatch = make_dispatch_with_connections(
@@ -438,6 +460,17 @@ mod tests {
         assert_eq!(channel("gemini_gateway").detail, "gemini gateway listening");
         assert_eq!(channel("oai_tunnel").state, "stopped");
         assert_eq!(channel("oai_tunnel").detail, "openai tunnel stopped");
+        assert_eq!(
+            decoded.channels.last().unwrap().channel,
+            OPENAI_DESKTOP_CHANNEL
+        );
+        assert_eq!(channel(OPENAI_DESKTOP_CHANNEL).state, "refused");
+        assert_eq!(
+            channel(OPENAI_DESKTOP_CHANNEL).detail,
+            "openai desktop tunnel id invalid"
+        );
+        assert_eq!(channel("chatgpt_desktop").state, "listening");
+
         assert_eq!(channel("tailscale").state, "running");
         assert_eq!(
             channel("tailscale").detail,

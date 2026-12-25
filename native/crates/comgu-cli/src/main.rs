@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admin;
 mod client;
 mod owner;
 mod profile;
@@ -15,6 +16,7 @@ use std::{
 };
 
 enum PositionalCommand {
+    Help,
     Version,
     Status,
     Start,
@@ -24,6 +26,12 @@ enum PositionalCommand {
     Activity,
     Profile,
     Settings,
+    Doctor,
+    Roots,
+    Admin,
+    Permissions,
+    Machine,
+    Service,
     Tui,
     Other,
 }
@@ -36,6 +44,7 @@ struct TuiFlags {
 }
 
 enum Invocation {
+    Help,
     Version,
     Status {
         profile: OsString,
@@ -65,6 +74,31 @@ enum Invocation {
         json: bool,
     },
     Settings {
+        profile: OsString,
+        json: bool,
+    },
+    Doctor {
+        profile: OsString,
+        json: bool,
+    },
+    Roots {
+        profile: OsString,
+        json: bool,
+    },
+    Admin {
+        profile: OsString,
+        action: admin::Action,
+        json: bool,
+    },
+    Permissions {
+        profile: OsString,
+        json: bool,
+    },
+    Machine {
+        profile: OsString,
+        json: bool,
+    },
+    Service {
         profile: OsString,
         json: bool,
     },
@@ -125,6 +159,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         positionals.push(arg);
     }
     let first = positionals.first().map(|arg| match arg.to_str() {
+        Some("help" | "--help" | "-h") => PositionalCommand::Help,
         Some("version" | "--version" | "-v") => PositionalCommand::Version,
         Some("status") => PositionalCommand::Status,
         Some("start") => PositionalCommand::Start,
@@ -134,10 +169,22 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         Some("activity") => PositionalCommand::Activity,
         Some("profile") => PositionalCommand::Profile,
         Some("settings") => PositionalCommand::Settings,
-        Some("tui") => PositionalCommand::Tui,
+        Some("doctor") => PositionalCommand::Doctor,
+        Some("roots") => PositionalCommand::Roots,
+        Some("setup" | "connect" | "disconnect") => PositionalCommand::Admin,
+        Some("permissions") => PositionalCommand::Permissions,
+        Some("machine") => PositionalCommand::Machine,
+        Some("service") => PositionalCommand::Service,
+        Some("tui" | "dashboard") => PositionalCommand::Tui,
         _ => PositionalCommand::Other,
     });
+    // Explicit help flags always win over a runtime command. In particular
+    // `start --help --profile ...` must not create a profile or acquire a lease.
+    // Profile arguments were consumed above and cannot accidentally be flags.
+    let help_flag = positionals.iter().any(|arg| arg == "--help" || arg == "-h");
     let invocation = match first {
+        _ if help_flag => Invocation::Help,
+        Some(PositionalCommand::Help) => Invocation::Help,
         Some(PositionalCommand::Version) => Invocation::Version,
         Some(PositionalCommand::Status) => match explicit_profile {
             Some(profile) => Invocation::Status { profile, json },
@@ -192,6 +239,53 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
             Some(profile) => Invocation::Settings { profile, json },
             None => Invocation::MissingProfile,
         },
+        // Diagnostics deliberately have no ownership-repair path.
+        Some(PositionalCommand::Doctor) if positionals.len() == 1 => match explicit_profile {
+            Some(profile) => Invocation::Doctor { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Roots)
+            if positionals.len() == 1 || (positionals.len() == 2 && positionals[1] == "list") =>
+        {
+            match explicit_profile {
+                Some(profile) => Invocation::Roots { profile, json },
+                None => Invocation::MissingProfile,
+            }
+        }
+        Some(PositionalCommand::Permissions) if positionals.len() == 1 => match explicit_profile {
+            Some(profile) => Invocation::Permissions { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Machine)
+            if positionals.len() == 1 || (positionals.len() == 2 && positionals[1] == "show") =>
+        {
+            match explicit_profile {
+                Some(profile) => Invocation::Machine { profile, json },
+                None => Invocation::MissingProfile,
+            }
+        }
+        Some(PositionalCommand::Service)
+            if positionals.len() == 2 && positionals[1] == "status" =>
+        {
+            match explicit_profile {
+                Some(profile) => Invocation::Service { profile, json },
+                None => Invocation::MissingProfile,
+            }
+        }
+        Some(
+            PositionalCommand::Admin | PositionalCommand::Roots | PositionalCommand::Permissions,
+        ) => match (admin::parse(&positionals), explicit_profile) {
+            (Some(action), Some(profile)) => Invocation::Admin {
+                profile,
+                action,
+                json,
+            },
+            (Some(_), None) => Invocation::MissingProfile,
+            (None, _) => Invocation::Unavailable,
+        },
+        Some(
+            PositionalCommand::Doctor | PositionalCommand::Machine | PositionalCommand::Service,
+        ) => Invocation::Unavailable,
         Some(PositionalCommand::Tui) => Invocation::Tui(TuiFlags {
             profile: explicit_profile,
             json,
@@ -314,6 +408,7 @@ fn main() -> ExitCode {
         json,
     } = classify(env::args_os().skip(1));
     match invocation {
+        Invocation::Help => write_stdout(style::help_text().as_bytes()),
         Invocation::Version => {
             let rendered = style::version(style::stdout_depth(no_color));
             write_stdout(rendered.as_bytes())
@@ -340,6 +435,22 @@ fn main() -> ExitCode {
         }
         Invocation::Settings { profile, json } => {
             client::profile(Path::new(&profile), json, no_color)
+        }
+        Invocation::Doctor { profile, json } => client::doctor(Path::new(&profile), json, no_color),
+        Invocation::Roots { profile, json } => client::roots(Path::new(&profile), json, no_color),
+        Invocation::Admin {
+            profile,
+            action,
+            json,
+        } => admin::run(Path::new(&profile), action, json, no_color),
+        Invocation::Permissions { profile, json } => {
+            client::permissions(Path::new(&profile), json, no_color)
+        }
+        Invocation::Machine { profile, json } => {
+            client::machine(Path::new(&profile), json, no_color)
+        }
+        Invocation::Service { profile, json } => {
+            client::service_status(Path::new(&profile), json, no_color)
         }
         Invocation::Default => run_default(),
         Invocation::Tui(flags) => run_tui(flags, no_color),
@@ -528,10 +639,7 @@ mod tests {
             Invocation::Stop { profile } if profile == "synthetic"
         ));
         assert!(matches!(parse(&["--no-color"]), Invocation::Unavailable));
-        assert!(matches!(
-            parse(&["--no-color", "help"]),
-            Invocation::Unavailable
-        ));
+        assert!(matches!(parse(&["--no-color", "help"]), Invocation::Help));
         assert!(matches!(
             parse(&["--profile", "--no-color"]),
             Invocation::InvalidProfileOption
@@ -599,6 +707,31 @@ mod tests {
         assert!(matches!(
             parse(&["--no-tui", "tui"]),
             Invocation::Tui(flags) if flags.no_tui
+        ));
+    }
+
+    #[test]
+    fn help_flags_never_dispatch_runtime_commands_and_dashboard_reuses_tui() {
+        for args in [
+            &["help"][..],
+            &["--help"],
+            &["-h"],
+            &["start", "--help", "--profile", "synthetic"],
+            &["--profile", "synthetic", "stop", "-h"],
+        ] {
+            assert!(matches!(parse(args), Invocation::Help), "{args:?}");
+        }
+        assert!(matches!(
+            parse(&["dashboard", "--profile", "synthetic"]),
+            Invocation::Tui(flags)
+                if flags.profile == Some(OsString::from("synthetic"))
+                    && !flags.json
+                    && !flags.no_tui
+        ));
+        // A single-dash profile operand (even "-h") remains a path.
+        assert!(matches!(
+            parse(&["status", "--profile", "-h"]),
+            Invocation::Status { profile, json: false } if profile == "-h"
         ));
     }
 

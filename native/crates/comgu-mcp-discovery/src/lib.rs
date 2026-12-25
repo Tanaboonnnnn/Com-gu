@@ -36,6 +36,26 @@ pub struct EffectiveCapabilities {
     pub clipboard_read: bool,
     pub clipboard_write: bool,
 }
+impl EffectiveCapabilities {
+    #[must_use]
+    pub fn intersection(self, other: Self) -> Self {
+        Self {
+            browse: self.browse && other.browse,
+            search: self.search && other.search,
+            read: self.read && other.read,
+            metadata: self.metadata && other.metadata,
+            create: self.create && other.create,
+            edit: self.edit && other.edit,
+            move_file: self.move_file && other.move_file,
+            delete_file: self.delete_file && other.delete_file,
+            command: self.command && other.command,
+            screen: self.screen && other.screen,
+            control: self.control && other.control,
+            clipboard_read: self.clipboard_read && other.clipboard_read,
+            clipboard_write: self.clipboard_write && other.clipboard_write,
+        }
+    }
+}
 
 /// Whole-feature switches that expose Core tools independently of the
 /// capability checkboxes. The owning service supplies the effective values
@@ -236,6 +256,16 @@ impl ExposureCache {
         self.build_for_request_with_features(surface, current, CoreFeatures::default())
     }
 
+    /// Whether an admitted request has built this surface in this listener lifetime.
+    #[must_use]
+    pub fn request_seen(&self, surface: Surface) -> bool {
+        match surface {
+            Surface::Core => self.core.built,
+            Surface::Desktop => self.desktop.built,
+            Surface::Gemini => self.gemini.built,
+        }
+    }
+
     /// Current exposure snapshot for one surface without mutating the cache.
     /// A surface that has not built exposure yet reports an empty snapshot;
     /// reading state never widens exposure.
@@ -348,7 +378,11 @@ mod tests {
         assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
         assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);
 
+        assert!(!cache.request_seen(Surface::Core));
         let built = cache.build_for_request(Surface::Core, all_on);
+        assert!(cache.request_seen(Surface::Core));
+        assert!(!cache.request_seen(Surface::Desktop));
+        assert!(!cache.request_seen(Surface::Gemini));
         assert_eq!(cache.snapshot(Surface::Core), built);
         assert_eq!(cache.snapshot(Surface::Desktop).tools().count(), 0);
         assert_eq!(cache.snapshot(Surface::Gemini).tools().count(), 0);

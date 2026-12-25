@@ -147,6 +147,171 @@ concurrency:
   cancel-in-progress: ${{ !inputs.v5_windows_core_link_reviewed_sha && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link }}
 
 jobs:
+  native-pr:
+    name: Native PR tests on ${{ matrix.runner }}
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Test native crates
+        run: cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
+      - name: Check Windows Desktop
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo +1.100.1 test --manifest-path apps/desktop-windows-v5/Cargo.toml --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.1 build --manifest-path apps/desktop-windows-v5/Cargo.toml --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Refusal evidence only; do not change the runner's owner, UAC,
+          # policies or permissions to make this screenshot pass.
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            $isAdmin = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            $sameOwner = $identity.Owner -eq $identity.User
+            Write-Host "Desktop preflight: admin=$isAdmin token-default-owner-is-user=$sameOwner interactive=$([Environment]::UserInteractive)"
+          } finally { $identity.Dispose() }
+          $cacheBase = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+          $hasCacheBase = -not [string]::IsNullOrEmpty($cacheBase)
+          $hasCacheTemp = $hasCacheBase -and (Test-Path -LiteralPath (Join-Path $cacheBase 'Temp') -PathType Container)
+          Write-Host "Desktop preflight: local-cache-base-present=$hasCacheBase cache-temp-present=$hasCacheTemp"
+          $overrides = @(
+            'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', 'WEBVIEW2_USER_DATA_FOLDER',
+            'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'WEBVIEW2_CHANNEL_SEARCH_KIND',
+            'WEBVIEW2_RELEASE_CHANNELS', 'WEBVIEW2_RELEASE_CHANNEL_PREFERENCE',
+            'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER', 'WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER',
+            'TAURI_WEBVIEW_AUTOMATION'
+          ) | Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_) }
+          Write-Host "Desktop preflight: webview-env-override-present=$([bool]$overrides)"
+
+          Add-Type -AssemblyName System.Drawing
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'debug\comgu-v5-desktop.exe'
+          $stdout = Join-Path $env:RUNNER_TEMP 'windows-desktop-stdout.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'windows-desktop-stderr.txt'
+          $app = Start-Process -PassThru -FilePath $exe -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          try {
+            for ($i=0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) {
+                $app.WaitForExit()
+                throw ("Desktop exited before capture: exit={0} (0x{0:X8})" -f $app.ExitCode)
+              }
+              if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'ComGu 5') { break }
+            }
+            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu 5') { throw 'Desktop window unavailable' }
+            Start-Sleep -Seconds 3
+            $app.Refresh()
+            if ($app.HasExited) {
+              $app.WaitForExit()
+              throw ("Desktop exited while drawing: exit={0} (0x{0:X8})" -f $app.ExitCode)
+            }
+            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu 5') { throw 'Desktop window unavailable after draw interval' }
+            Add-Type -ReferencedAssemblies System.Drawing.Primitives -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Capture {
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out System.Drawing.Rectangle rect);
+          }
+          '@
+            $rect = New-Object System.Drawing.Rectangle
+            if (![Capture]::GetWindowRect($app.MainWindowHandle, [ref]$rect)) { throw 'No window bounds' }
+            $bitmap = [Drawing.Bitmap]::new(($rect.Width - $rect.X), ($rect.Height - $rect.Y))
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            $dc = $graphics.GetHdc()
+            try {
+              if (![Capture]::PrintWindow($app.MainWindowHandle, $dc, 2)) { throw 'Window capture failed' }
+            } finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+            # PrintWindow may return success with a blank surface. Require
+            # nonuniform pixels away from the titlebar; visual QA still
+            # inspects the actual PNG, not these sampled values.
+            try {
+              $colors = [Collections.Generic.HashSet[int]]::new()
+              for ($row=1; $row -lt 12; $row++) {
+                for ($col=1; $col -lt 12; $col++) {
+                  $x = [Math]::Floor($bitmap.Width * $col / 12)
+                  $y = [Math]::Floor($bitmap.Height * (0.15 + 0.85 * $row / 12))
+                  $null = $colors.Add($bitmap.GetPixel($x, $y).ToArgb())
+                }
+              }
+              if ($colors.Count -lt 2) { throw 'Desktop capture is uniform inside the window' }
+              $bitmap.Save((Join-Path $env:RUNNER_TEMP 'windows-desktop.png'), [Drawing.Imaging.ImageFormat]::Png)
+              Write-Host 'Captured real nonuniform Desktop window; visual review remains required.'
+            } finally { $bitmap.Dispose() }
+          } finally {
+            if (!$app.HasExited) {
+              $null = $app.CloseMainWindow()
+              if (!$app.WaitForExit(10000)) { $app.Kill(); $app.WaitForExit() }
+            }
+            # Never publish raw stdout/stderr. Only fixed startup-stage
+            # markers from our binary, not paths, identifiers or errors.
+            if (Test-Path -LiteralPath $stderr) {
+              $knownStages = @(
+                'PROFILE_ARGUMENT_REFUSED', 'PROFILE_ADMISSION_REFUSED',
+                'PRIVATE_HOME_BOOTSTRAP_REFUSED', 'OS_CACHE_BASE_UNAVAILABLE',
+                'WEBVIEW_OVERRIDE_CHECK_REFUSED', 'WEBVIEW_RUNTIME_UNAVAILABLE',
+                'CACHE_ANCESTRY_REFUSED', 'CACHE_NONCE_FAILED', 'CACHE_PATH_REFUSED',
+                'CACHE_ACL_DESCRIPTOR_REFUSED', 'CACHE_CREATE_REFUSED',
+                'CACHE_LEAF_OPEN_REFUSED', 'CACHE_IDENTITY_OR_ACL_REFUSED',
+                'CACHE_OWNER_MISMATCH', 'CACHE_DACL_MISMATCH',
+                'CACHE_NOT_EMPTY_OR_UNREADABLE', 'CACHE_MANAGEMENT_REFUSED',
+                'WEBVIEW_WINDOW_BUILD_REFUSED', 'DESKTOP_RUNTIME_FAILED'
+              ) | ForEach-Object { "COMGU_STARTUP_REFUSED:$_" }
+              Get-Content -LiteralPath $stderr |
+                Where-Object { $_ -cin $knownStages } |
+                ForEach-Object { Write-Host $_ }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: windows-desktop-review
+          path: ${{ runner.temp }}/windows-desktop.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Check Linux Desktop first run in disposable Xvfb
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          # Ordinary Ubuntu PR verification, not the pinned release build.
+          # Install only runner-local test/build dependencies from Noble.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libx11-dev \
+            xvfb xauth x11-utils xdotool openbox dbus-x11 at-spi2-core \
+            python3-pyatspi python3-pil imagemagick
+          cargo +1.100.1 test --manifest-path apps/desktop-linux-v5/Cargo.toml --locked
+          cargo +1.100.1 build --manifest-path apps/desktop-linux-v5/Cargo.toml --locked --bin comgu5-desktop
+          cargo +1.100.1 build --manifest-path native/Cargo.toml --locked -p comgu-cli
+          /usr/bin/python3 -B apps/desktop-linux-v5/tests/gui_smoke_helpers_test.py
+          /usr/bin/python3 -B apps/desktop-linux-v5/tests/gui_smoke.py \
+            "$CARGO_TARGET_DIR/debug/comgu5-desktop" \
+            "$CARGO_TARGET_DIR/debug/comgu-v5-cli-foundation" \
+            "$RUNNER_TEMP/linux-desktop-review"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: linux-desktop-review
+          path: ${{ runner.temp }}/linux-desktop-review/*.png
+          if-no-files-found: warn
+          retention-days: 1
+
   verify:
     if: ${{ !inputs.v5_windows_core_link_reviewed_sha && !inputs.windows_gemini_probe && !inputs.v5_native_probe && !inputs.v5_tauri_lock_probe && !inputs.v5_namespace_probe && !inputs.v5_tauri_candidate_probe && !inputs.v5_windows_desktop_presence && !inputs.v5_windows_desktop_graph && !inputs.v5_windows_desktop_hook_provenance && !inputs.v5_windows_desktop_link && !inputs.v5_windows_desktop_package_rehearsal && !inputs.v5_noble_inrelease_witness && !inputs.v5_noble_base_updates_metadata_witness && !inputs.v5_noble_six_index_metadata_receipt && !inputs.v5_ubuntu_home_link && !inputs.v5_ubuntu_home_binding_only && !inputs.v5_ubuntu_home_signed_record_only && !inputs.v5_ubuntu_home_private_closure_only && !inputs.v5_ubuntu_home_private_acquire_only && !inputs.v5_ubuntu_home_private_layout_only }}
     name: Verify ${{ matrix.name }}
@@ -156,8 +321,6 @@ jobs:
         include:
           - name: Windows x64
             runner: windows-2025
-          - name: macOS arm64
-            runner: macos-15
           - name: Linux x64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
@@ -184,6 +347,12 @@ jobs:
 
       - name: Verify (security gate included)
         run: npm run verify:ci
+
+      - name: Verify native Desktop renderer behavior (synthetic Tauri bridge)
+        run: node --test apps/desktop-v5/tests/settings-accessibility.cjs
+
+      - name: Verify native CLI archive format and readback (fixtures)
+        run: python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
 
 
   windows-gemini-probe:
@@ -218,7 +387,6 @@ jobs:
         include:
           - { platform: Linux x64, runner: ubuntu-24.04 }
           - { platform: Windows x64, runner: windows-2025 }
-          - { platform: macOS arm64, runner: macos-15 }
     env:
       CARGO_NET_RETRY: '1'
       CARGO_HTTP_TIMEOUT: '40'
@@ -320,7 +488,7 @@ jobs:
           timeout --kill-after=10s 60s cargo +1.100.1 test --manifest-path "$fixture/Cargo.toml" --locked --test lifecycle separate_named_status_process_then_owned_pipe_stop -- --ignored --exact --test-threads=1
           timeout --kill-after=10s 90s cargo +1.100.1 test --manifest-path "$checkout/scripts/rewrite/terminal-owner-settlement/Cargo.toml" --locked --test settlement
       - name: Run Clippy lint (warnings as errors)
-        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets -- -D warnings
+        run: cargo +1.100.1 clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets --keep-going -- -D warnings
       - name: Test Linux owned job metadata fixture (synthetic only)
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.v5_native_exact_checkout.outcome == 'success' }}
         shell: bash
@@ -575,7 +743,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-native-home-graph.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '66c665800f9138deb558c5bf78892bde3784ad3a0503e97b20915f3f490643d7') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '29e012e2e7d229e40f2248367c83384547f2bc1365345dcc6534488ca4a32061') {
             throw 'Windows Home graph NOT_RUN: exact runner helper was not verified.'
           }
           & $path
@@ -1684,9 +1852,9 @@ jobs:
           /usr/bin/sha256sum --check --strict --status <<'CLOSURE_REVIEWED_SOURCE'
           eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51  apps/desktop-linux-home/sysroot_manifest.py
           a5727688881180f9b0eb32ebb1e7c17bd25f65823a23af5965f0d577fe4413c4  apps/desktop-linux-home/tests/test_sysroot_manifest.py
-          360adea99c5d8c3ebd8ac314b321b367756bfdd27b41a96c55614f5be9a2bbb9  apps/desktop-linux-home/sysroot_closure.py
-          1d01589aad64cd98c0bc3bdc7fa7d5c612fd87f0858aa0ea559f196621df28a4  apps/desktop-linux-home/sysroot_acquisition.py
-          ee893bee77ddc7eb3f985bd53f2cdd4cb2f886f52c7b5ac6d1dce179b689e7c1  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
+          0ff5a8e24c0933232c4c33da8f2ddee5de14853bc68355dced903394cb075711  apps/desktop-linux-home/sysroot_closure.py
+          cc341f80eee192d3df5943470ffa69de807c1e731453c1b78bf1f786d86aaf8d  apps/desktop-linux-home/sysroot_acquisition.py
+          dc5ec8356ff47f119cccece140f68f3ea5254525fdf2058830cbdd37c9798ec7  apps/desktop-linux-home/tests/test_sysroot_acquisition.py
           c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd  apps/desktop-linux-home/sysroot_layout.py
           2587f770d4836817fc5343bad7e20d0065f295bd2936278c8bb82ff83866cd0f  apps/desktop-linux-home/tests/test_sysroot_layout.py
           51fbb5301e3ffa852c9e248b94fd7d4abb5d43d00d5e9fc5b0e3d13b61ab3520  apps/desktop-linux-home/sysroot_materialize.py
@@ -1735,27 +1903,28 @@ jobs:
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
-          6439d48134c7cd73651fb9b037bae636c2e493398998a48b44492dcfc31727d6  apps/desktop-linux-v5/Cargo.toml
-          be3742a130563f4af1cee69412194a98dd97ddf030947d76f7ee27080ef7d0df  apps/desktop-linux-v5/Cargo.lock
+          a3c430503fa48f5a33320143f789dda97c40e833a730273eb82f606c00797fb8  apps/desktop-linux-v5/Cargo.toml
+          cb411f07560426d1bf28988b1af1c66a03f9dd5f451404b9a7bf019633f52383  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          5b0c89480f957517de3eb01b0e68b2ad69dff978098d66015f4f176d51f6936a  apps/desktop-linux-v5/tauri.conf.json
-          863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
+          a73ecfccc8397de27e00da65ee4703b557714ccd45e223f091ddeccece024058  apps/desktop-linux-v5/tauri.conf.json
+          24d38d47c2cf0ceaf6f8b599a6232cf68f79667b0e03618ebd707baec2dee722  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
-          998a3a0b934e6a7dccbcb43624ca06f3ee9b6df5b9ae109de3c58040148291d6  apps/desktop-linux-v5/src/activity.rs
-          4d0dbf45661dea5abfd5c59328bf6033c446cf752a265536b4d90609701fbf32  apps/desktop-linux-v5/src/core_host.rs
+          a5b97face69059b755528442bdce7038d854aa539ffc314cc4cb29637b7c7d7e  apps/desktop-linux-v5/src/activity.rs
+          c027ac51d2df1f9753aeedbee4cb2dac9d40d306b608769f5ed665bced061b6e  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          d8611cc20e1353e63310b4c7b59a9aaf57ce5f084802f0c36ebe5758e59667f2  apps/desktop-linux-v5/assets/index.html
-          556e073989c06cda1319b7a2d0f1236b69eebcc45af04d3ddb4de39c732e1c67  apps/desktop-linux-v5/assets/activity.js
-          8b27a47a0d9666ae4a6affb7002702e3d9a465bf1ad78118219f2a8b738c0ac9  apps/desktop-linux-v5/assets/activity.css
-          2e16e4fe46f50c784b9d0c0ff45d56a84486700912876e38b89003aacf8aa355  apps/desktop-linux-v5/tests/test_source.py
+          0393cb410eafaed133a800cf945736b55dfa64b32a533890d8a2eb1349ae0c2d  apps/desktop-v5/lifecycle.rs
+          ffe08ad51c0437b0e022e7e699acf50ccddb49b9d6e71a6a349d2de95448f280  apps/desktop-v5/assets/index.html
+          41a77a9ed0c38152f983ff69af51edebd6dedfce4022edbcc10cf6d8b75fa8e3  apps/desktop-v5/assets/activity.js
+          57a64d3dd7df003a92456820414cc3f01ba2ab5b5b9061eab20f6943966473e1  apps/desktop-v5/assets/activity.css
+          62058760872e1d726f95c204ed49ca21beb15a090c907b91c7378396d6f1c049  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
-          c1ea6b5a3119588797ffc2fe380a068130d3e5b4ca636566e084e1caa644b596  native/crates/comgu-linux-location/src/lib.rs
+          e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
           1fc24664061acba8e3ddc82404739664feff1d0f81195941e3d42ca487fb7c4f  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          1773426dbe0832fbeaed7db9988479a4e8be7824adec1ba7f972b1568ad126ce  native/Cargo.lock
+          e80345639447f983d9cfb6e6d0b23b5ad4abbdfea474744fa27ff1fa2974c20c  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
-          8c59c44363a023c320aa20441b9e616f17c48d5ba5b8288a2d44e00d36fc3ae8  native/crates/comgu-local-control/src/status_client/reply.rs
+          0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
           f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
@@ -1809,6 +1978,7 @@ jobs:
             --manifest-path apps/desktop-linux-v5/Cargo.toml
           "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
             --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline --manifest-path native/Cargo.toml -p comgu-cli
           /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
@@ -2404,7 +2574,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '47a7dbb8b3a84a7932c037b4c9a6b0a1270f2124af92f59c8da4f2c731c1943a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f58bfe23492ed2dbc747becdfdb89ad42b438a2ab9de11f3578b4abf14f44dd3') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2419,7 +2589,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '685a3f5f19928aa30f2cdcd891068bbe02024440023b2c9604c18f937e72c52a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'bed0e086142c39bab08ad9d9e6b4ea00d05fe9b089793169049107994cea9891') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2434,7 +2604,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '1712d65e43030cbd491514866e281a2a86a29f7c0303120ce0788cbb5abdd2fc') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'aa71c6971f2c425c92c7a5503a265dc534e554704ce903c623e3d200574e7e1b') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2450,7 +2620,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5b1890cce8de713d3fc253f0276c39d3c47847d708fcd7cbe229f4f9957c97fd') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8a8f0781ba6b4714fffbaed09a0a3185c7391f9fecd349147f0fda29b87653a7') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path

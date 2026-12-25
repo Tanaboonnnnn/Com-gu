@@ -28,6 +28,8 @@ struct ZrokState {
     next_share: u64,
     proof: Option<ProofState>,
     requests: Vec<String>,
+    refuse_stop: bool,
+    refuse_release: bool,
 }
 
 struct ShareState {
@@ -52,6 +54,8 @@ impl ZrokMock {
             next_share: 1,
             proof: None,
             requests: Vec::new(),
+            refuse_stop: false,
+            refuse_release: false,
         }));
         let server = HttpServer::tcp(handler(Arc::clone(&state)))?;
         Ok(Self { server, state })
@@ -81,6 +85,12 @@ impl ZrokMock {
             response: String::new(),
             interstitial: true,
         });
+    }
+
+    pub fn refuse_cleanup(&self, stop: bool, release: bool) {
+        let mut state = self.lock();
+        state.refuse_stop = stop;
+        state.refuse_release = release;
     }
 
     pub fn clear_proof(&self) {
@@ -224,6 +234,9 @@ fn share(state: &mut ZrokState, request: &Request) -> Response {
 }
 
 fn delete_share(state: &mut ZrokState, token: &str) -> Response {
+    if state.refuse_stop {
+        return Response::json(503, json!({ "error": "cleanup temporarily unavailable" }));
+    }
     let Some(share) = state.shares.get_mut(token) else {
         return Response::json(404, json!({ "error": "share not found" }));
     };
@@ -248,6 +261,9 @@ fn share_status(state: &ZrokState, token: &str) -> Response {
 }
 
 fn delete_reservation(state: &mut ZrokState, name: &str) -> Response {
+    if state.refuse_release {
+        return Response::json(503, json!({ "error": "cleanup temporarily unavailable" }));
+    }
     if state.reservations.remove(name).is_none() {
         return Response::json(404, json!({ "error": "reservation not found" }));
     }

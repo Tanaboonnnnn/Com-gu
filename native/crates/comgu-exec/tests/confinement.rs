@@ -2,7 +2,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use comgu_confinement::{ConfinementError, ConfinementPolicy};
+use comgu_confinement::ConfinementPolicy;
 use comgu_exec::{ExecConfig, ExecManager};
 use comgu_files::ApprovedRoots;
 use serde_json::json;
@@ -226,7 +226,7 @@ fn explicit_confinement_policy_is_enforced_and_fails_closed() {
 }
 
 #[test]
-fn default_confinement_is_enforced_or_falls_back_clearly() {
+fn default_confinement_is_enforced_or_refuses_before_spawn() {
     let scratch = Scratch::new("confinement-default");
     let root = scratch.dir("project");
     let outside = scratch.dir("outside");
@@ -238,11 +238,8 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
     let escape_file = outside.join("escape.txt");
     let policy =
         ConfinementPolicy::for_exec_session(std::slice::from_ref(&root), &fixture).unwrap();
-    let enforced = match comgu_confinement::PreparedConfinement::prepare(&policy) {
-        Ok(_) => true,
-        Err(ConfinementError::UnsupportedKernel) | Err(ConfinementError::UnsupportedPlatform) => {
-            false
-        }
+    match comgu_confinement::PreparedConfinement::prepare(&policy) {
+        Ok(_) => (),
         Err(probe_error) => {
             let error = confined
                 .exec_command(&json!({
@@ -251,7 +248,8 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
                 }))
                 .expect_err("other confinement prepare errors must fail closed");
             assert!(
-                error.contains("the confinement policy could not be enforced"),
+                error.contains("the confinement policy could not be enforced")
+                    || error.contains("the OS confinement mechanism is not supported"),
                 "probe error {probe_error:?}: {error}"
             );
             assert!(!inside_file.exists());
@@ -283,28 +281,11 @@ fn default_confinement_is_enforced_or_falls_back_clearly() {
         }))
         .unwrap();
 
-    if enforced {
-        assert_eq!(inside_response.structured["confinement"], "enforced");
-        assert_eq!(response.structured["confinement"], "enforced");
-        assert_eq!(response.structured["exit_code"], 3, "{}", response.text);
-        assert!(!escape_file.exists());
-        assert!(!response.text.contains("unconfined"), "{}", response.text);
-    } else {
-        assert_eq!(inside_response.structured["confinement"], "unavailable");
-        assert!(
-            inside_response.text.starts_with("Confinement: unavailable"),
-            "{}",
-            inside_response.text
-        );
-        assert_eq!(response.structured["confinement"], "unavailable");
-        assert_eq!(response.structured["exit_code"], 0, "{}", response.text);
-        assert!(
-            response.text.starts_with("Confinement: unavailable"),
-            "{}",
-            response.text
-        );
-        assert_eq!(fs::read_to_string(&escape_file).unwrap(), "no");
-    }
+    assert_eq!(inside_response.structured["confinement"], "enforced");
+    assert_eq!(response.structured["confinement"], "enforced");
+    assert_eq!(response.structured["exit_code"], 3, "{}", response.text);
+    assert!(!escape_file.exists());
+    assert!(!response.text.contains("unconfined"), "{}", response.text);
     confined.shutdown();
 }
 

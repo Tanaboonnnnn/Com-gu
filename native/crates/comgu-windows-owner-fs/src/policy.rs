@@ -13,6 +13,7 @@ const SD_DACL: usize = 16;
 const SE_DACL_PRESENT: u16 = 0x0004;
 const SE_DACL_DEFAULTED: u16 = 0x0008;
 const SE_DACL_PROTECTED: u16 = 0x1000;
+const SE_DACL_AUTO_INHERITED: u16 = 0x0400;
 const SE_SELF_RELATIVE: u16 = 0x8000;
 const DACL_REQUIRED: u16 = SE_DACL_PRESENT | SE_DACL_PROTECTED;
 const REQUIRED_CONTROL: u16 = DACL_REQUIRED | SE_SELF_RELATIVE;
@@ -69,15 +70,27 @@ pub(super) struct ExactDacl {
 
 impl ExactDacl {
     pub(super) fn for_object(account: &AccountSid, role: Role) -> Result<Self, FirstRunRefusal> {
+        let flags = match role {
+            Role::Directory => 0x03, // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+            Role::Lock => 0,
+        };
+        Self::for_exact_flags(account, flags)
+    }
+
+    /// The only private inherited settings-file shape; never used by lock
+    /// or profile verification or by the protected creation path.
+    pub(super) fn for_inherited_settings_file(
+        account: &AccountSid,
+    ) -> Result<Self, FirstRunRefusal> {
+        Self::for_exact_flags(account, 0x10) // INHERITED_ACE, effective file ACEs only.
+    }
+
+    fn for_exact_flags(account: &AccountSid, flags: u8) -> Result<Self, FirstRunRefusal> {
         let account = account.checked_bytes()?;
         let mut bytes = [0; MAX_DACL];
         // ACL_REVISION (2), zero reserved header, exactly two ACCESS_ALLOWED_ACE.
         bytes[0] = 2;
         bytes[4] = 2;
-        let flags = match role {
-            Role::Directory => 0x03, // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-            Role::Lock => 0,
-        };
         let end = write_ace(&mut bytes, ACL_HEADER, &SYSTEM_SID, flags);
         let end = write_ace(&mut bytes, end, account, flags);
         bytes[2..4].copy_from_slice(&(end as u16).to_le_bytes());
@@ -156,10 +169,59 @@ pub(super) fn descriptor_layout_matches(
     acl: usize,
     acl_len: usize,
 ) -> bool {
+    descriptor_layout_matches_flags(
+        revision,
+        flags,
+        size,
+        owner,
+        owner_len,
+        acl,
+        acl_len,
+        REQUIRED_CONTROL,
+        SE_DACL_DEFAULTED,
+    )
+}
+
+/// Separate settings-file-only acceptance. The inherited shape must be
+/// auto-inherited and not protected; both allowed ACEs are exact independently.
+pub(super) fn inherited_settings_descriptor_layout_matches(
+    revision: u32,
+    flags: u16,
+    size: usize,
+    owner: usize,
+    owner_len: usize,
+    acl: usize,
+    acl_len: usize,
+) -> bool {
+    descriptor_layout_matches_flags(
+        revision,
+        flags,
+        size,
+        owner,
+        owner_len,
+        acl,
+        acl_len,
+        SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_DACL_AUTO_INHERITED,
+        SE_DACL_DEFAULTED | SE_DACL_PROTECTED,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn descriptor_layout_matches_flags(
+    revision: u32,
+    flags: u16,
+    size: usize,
+    owner: usize,
+    owner_len: usize,
+    acl: usize,
+    acl_len: usize,
+    required: u16,
+    forbidden: u16,
+) -> bool {
     if !descriptor_extent_is_bounded(size)
         || revision != 1
-        || flags & REQUIRED_CONTROL != REQUIRED_CONTROL
-        || flags & SE_DACL_DEFAULTED != 0
+        || flags & required != required
+        || flags & forbidden != 0
         || owner < SD_HEADER
         || acl < SD_HEADER
         || !owner.is_multiple_of(4)
@@ -231,6 +293,70 @@ mod tests {
         };
         out.bytes[..bytes.len()].copy_from_slice(bytes);
         out
+    }
+
+    #[test]
+    fn inherited_settings_acceptance_is_exact_and_does_not_relax_profile_policy() {
+        let account = sid(&ACCOUNT);
+        let inherited = ExactDacl::for_inherited_settings_file(&account).unwrap();
+        let protected = ExactDacl::for_object(&account, Role::Lock).unwrap();
+        assert_eq!(inherited.as_bytes().len(), protected.as_bytes().len());
+        for ((_, offset, new), (_, old_offset, old)) in
+            inherited.aces().into_iter().zip(protected.aces())
+        {
+            assert_eq!(offset, old_offset);
+            assert_eq!(new[1], 0x10);
+            assert_eq!(old[1], 0);
+            assert_eq!(new[0], old[0]);
+            assert_eq!(&new[2..], &old[2..]);
+        }
+        let size = SD_HEADER + ACCOUNT.len() + inherited.as_bytes().len();
+        let owner = SD_HEADER;
+        let acl = owner + ACCOUNT.len();
+        let control = SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_DACL_AUTO_INHERITED;
+        assert!(inherited_settings_descriptor_layout_matches(
+            1,
+            control,
+            size,
+            owner,
+            ACCOUNT.len(),
+            acl,
+            inherited.as_bytes().len()
+        ));
+        assert!(!descriptor_layout_matches(
+            1,
+            control,
+            size,
+            owner,
+            ACCOUNT.len(),
+            acl,
+            inherited.as_bytes().len()
+        ));
+        for flags in [
+            control | SE_DACL_DEFAULTED,
+            control | SE_DACL_PROTECTED,
+            control & !SE_DACL_AUTO_INHERITED,
+            control & !SE_DACL_PRESENT,
+        ] {
+            assert!(!inherited_settings_descriptor_layout_matches(
+                1,
+                flags,
+                size,
+                owner,
+                ACCOUNT.len(),
+                acl,
+                inherited.as_bytes().len()
+            ));
+        }
+        assert!(!inherited_settings_descriptor_layout_matches(
+            1,
+            control,
+            size,
+            owner,
+            ACCOUNT.len(),
+            owner,
+            inherited.as_bytes().len()
+        ));
     }
 
     fn descriptor_matches(descriptor: &[u8], account: &[u8], dacl: &ExactDacl) -> bool {

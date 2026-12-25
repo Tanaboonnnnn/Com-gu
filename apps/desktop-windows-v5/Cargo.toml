@@ -14,6 +14,7 @@ serde_json = "=1.0.157"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 comgu-core-runtime = { path = "../../native/crates/comgu-core-runtime" }
+rfd = { version = "=0.15.4", default-features = false }
 comgu-local-control = { path = "../../native/crates/comgu-local-control" }
 comgu-profile = { path = "../../native/crates/comgu-profile" }
 comgu-windows-owner-fs = { path = "../../native/crates/comgu-windows-owner-fs" }

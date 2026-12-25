@@ -241,6 +241,7 @@ pub fn authorize_and_exchange(
     ]);
     let consent = client.get_with(&format!("/authorize?{query}"), request_headers);
     assert_eq!(consent.status, 200, "consent page: {}", consent.text());
+    assert!(consent.text().contains("view supported image files"));
     let confirmation = extract_confirmation(&consent.text());
     let form = [
         ("response_type", "code"),

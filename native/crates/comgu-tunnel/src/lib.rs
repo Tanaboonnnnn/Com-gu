@@ -12,8 +12,9 @@
 //! - zrok2: reserved `.shares.zrok.io` origin, fixed loopback port, separate
 //!   route/resume intent, explicit Stop, one-time route proof.
 //!
-//! Nothing here binds a listener, launches a process, opens a file, reads a
-//! credential, contacts a provider, adopts or rotates a secret, or grants
+//! Pure planning is separate from explicit transport operations. The hosted
+//! zrok verifier makes only a caller-authorized anonymous HTTPS request to
+//! an already configured Reserved Name; it neither creates shares nor grants
 //! access. Every adapter fails closed when a required right cannot be proven.
 //! Debug output never contains credentials, tunnel IDs, route paths, issuer
 //! hosts or executable paths.
@@ -30,9 +31,11 @@ pub mod tailscale;
 pub mod target;
 pub mod transport;
 pub mod zrok;
+mod zrok_hosted;
 
 pub use cloudflared::{
-    CLOUDFLARED, CLOUDFLARED_STARTUP_TIMEOUT_MS, CloudflaredLaunchPlan, plan_cloudflared_tunnel,
+    CLOUDFLARED, CLOUDFLARED_STARTUP_TIMEOUT_MS, CloudflaredError, CloudflaredHandle,
+    CloudflaredLaunchPlan, CloudflaredState, CloudflaredWorker, plan_cloudflared_tunnel,
 };
 pub use connection::{
     AvailableBinaries, ConnectionInputs, ConnectionPlan, ConnectionState, CorePlan, CoreTransport,
@@ -67,7 +70,10 @@ pub use transport::{
 };
 pub use zrok::{
     PairObservation, ProofObservation, ZROK_PROOF_PREFIX, ZrokAdmission, ZrokAdmissionError,
+    ZrokBeginPrepared, ZrokChallengeAuthority, ZrokFinishPrepared, ZrokForwardAuthority,
     ZrokIntent, ZrokRecordError, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord, ZrokRoute,
-    ZrokSavedRoute, ZrokScope, ZrokServeDecision, ZrokStatus, ZrokStopPlan, classify_zrok_resume,
-    plan_zrok_stop,
+    ZrokSavedRoute, ZrokScope, ZrokServeDecision, ZrokServePrepared, ZrokStatus, ZrokStopPlan,
+    classify_zrok_resume, plan_zrok_stop,
 };
+
+pub use zrok_hosted::{HostedZrokProofError, verify_zrok_proof_hosted};

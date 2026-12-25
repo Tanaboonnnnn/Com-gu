@@ -2,9 +2,16 @@
 
 mod foreground_evidence;
 mod fresh_setup;
+mod private_settings;
 mod reopen;
 mod setup_state;
+pub use private_settings::{
+    HeldZrokRecordStore, HostedZrokRecord, private_settings_profile_is_installed,
+    private_settings_setup_available, read_private_settings, write_private_settings,
+};
 mod workspace_preview;
+// Host-only held editor; exporting the primitive does not expose an MCP tool.
+mod workspace_edit;
 pub use foreground_evidence::{
     ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
     observe_foreground_folders,
@@ -38,6 +45,10 @@ pub use setup_state::{
     CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
     FreshLocalDefaultsError, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+};
+pub use workspace_edit::{
+    EditAuthority as WorkspaceEditAuthority, EditFailure as WorkspaceEditFailure, HeldEditRoot,
+    VerifiedBytes as VerifiedWorkspaceEdit,
 };
 pub use workspace_preview::{
     CompletedLocalWorkspaceRead, HeldLocalWorkspaceQualification, LocalWorkspacePreview,
@@ -179,6 +190,7 @@ struct HeldProductProfile {
 }
 
 struct PhysicalProfileLease {
+    zrok_records: std::sync::Mutex<()>,
     active: Arc<AtomicBool>,
     lock: Option<File>,
     directory: File,
@@ -190,6 +202,7 @@ impl HeldProductProfile {
         Self {
             core_mcp_activation: None,
             physical: Arc::new(PhysicalProfileLease {
+                zrok_records: std::sync::Mutex::new(()),
                 active: Arc::new(AtomicBool::new(true)),
                 lock: Some(lock),
                 directory,
@@ -536,6 +549,24 @@ fn verify_local_ntfs(file: &File) -> Result<(), FirstRunRefusal> {
     Ok(())
 }
 
+/// Obtain only the object identity of an already-admitted directory. No
+/// directory enumeration, reads, writes, or authorization by path occurs here.
+pub fn workspace_directory_identity(path: &std::path::Path) -> Result<Vec<u8>, FirstRunRefusal> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| FirstRunRefusal::Unavailable)?;
+    let id = observe(&file, Role::Directory)?;
+    let mut bytes = id.volume.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&id.id);
+    Ok(bytes)
+}
+
 fn observe(file: &File, role: Role) -> Result<Identity, FirstRunRefusal> {
     let raw = file.as_raw_handle();
     let mut flags = 0;
@@ -627,6 +658,17 @@ fn verify_security(
     account: &[u8],
     expected: &ExactDacl,
 ) -> Result<(), FirstRunRefusal> {
+    verify_security_layout(file, account, expected, descriptor_layout_matches)
+}
+
+type SecurityLayout = fn(u32, u16, usize, usize, usize, usize, usize) -> bool;
+
+fn verify_security_layout(
+    file: &File,
+    account: &[u8],
+    expected: &ExactDacl,
+    layout: SecurityLayout,
+) -> Result<(), FirstRunRefusal> {
     let mut descriptor = null_mut();
     let mut owner = null_mut();
     let mut acl = null_mut();
@@ -672,7 +714,7 @@ fn verify_security(
         .addr()
         .checked_sub(base)
         .ok_or(FirstRunRefusal::Unsafe)?;
-    if !descriptor_layout_matches(
+    if !layout(
         revision,
         control,
         len,

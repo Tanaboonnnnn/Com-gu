@@ -169,6 +169,8 @@ impl Xvfb {
                     "-screen",
                     "0",
                     "1280x800x24",
+                    // The readiness probe drops the last client before the test connects.
+                    "-noreset",
                     "-nolisten",
                     "tcp",
                 ])

@@ -7,6 +7,8 @@
 //! pairing for the same issuer.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -408,10 +410,226 @@ pub struct ZrokRequest<'a> {
     pub has_origin: bool,
 }
 
+type OwnerCurrent = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Opaque admitted forwarding generation. Creation is purely structural;
+/// callers capture it while holding the ingress gate and MUST evaluate
+/// `is_current` after releasing that gate. Owner/publication predicates may
+/// read private disk state and must remain current for every action.
+#[derive(Clone)]
+pub struct ZrokForwardAuthority {
+    generation: Arc<AtomicBool>,
+    owner: Option<OwnerCurrent>,
+    publication: Option<OwnerCurrent>,
+    retired: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for ZrokForwardAuthority {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ZrokForwardAuthority(<redacted>)")
+    }
+}
+
+impl ZrokForwardAuthority {
+    /// An off/on structural transition is a different forwarding generation,
+    /// even when the underlying OAuth session or legacy proof is retained.
+    #[must_use]
+    pub fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &other.generation)
+    }
+
+    fn structurally_current(&self) -> bool {
+        self.generation.load(Ordering::Acquire) && !self.retired.load(Ordering::Acquire)
+    }
+
+    /// After a checked Forward commit, observe publication once more outside
+    /// the admission mutex. This catches the hosted owner's atomic withdrawal
+    /// without repeating the disk-backed owner predicate. It is deliberately
+    /// NOT a full owner/token/action authorization check; those still call
+    /// `is_current` immediately before their sensitive operations.
+    #[must_use]
+    pub fn publication_is_current(&self) -> bool {
+        let valid = self.structurally_current()
+            && self.publication.as_ref().is_none_or(|publish| publish())
+            && self.structurally_current();
+        if !valid {
+            self.retired.store(true, Ordering::Release);
+        }
+        valid && self.structurally_current()
+    }
+
+    /// Never wait on the admission mutex, and never cache current owner
+    /// authority. Once this receipt sees revocation, it cannot recover.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        if self.retired.load(Ordering::Acquire) {
+            return false;
+        }
+        let valid = self.generation.load(Ordering::Acquire)
+            && self.owner.as_ref().is_none_or(|owner| owner())
+            && self.publication.as_ref().is_none_or(|publish| publish())
+            && self.generation.load(Ordering::Acquire);
+        if !valid {
+            // Retire this admitted request (and its clones), not an
+            // uncommitted gate whose publication may still be withheld.
+            self.retired.store(true, Ordering::Release);
+        }
+        valid && self.generation.load(Ordering::Acquire) && !self.retired.load(Ordering::Acquire)
+    }
+}
+
+/// Opaque challenge-generation receipt for the one rare postcommit check
+/// before writing the anonymous response. It contains no challenge bytes,
+/// cannot consume or complete a proof, and must be checked outside the
+/// admission mutex. Withdrawal retires the pending exact proof permanently.
+#[derive(Clone)]
+pub struct ZrokChallengeAuthority {
+    generation: Arc<AtomicBool>,
+    owner: Option<OwnerCurrent>,
+}
+
+impl fmt::Debug for ZrokChallengeAuthority {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ZrokChallengeAuthority(<redacted>)")
+    }
+}
+
+impl ZrokChallengeAuthority {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        let valid = self.generation.load(Ordering::Acquire)
+            && self.owner.as_ref().is_none_or(|check| check())
+            && self.generation.load(Ordering::Acquire);
+        if !valid {
+            self.generation.store(false, Ordering::Release);
+        }
+        valid && self.generation.load(Ordering::Acquire)
+    }
+}
+
+enum PreparedServe {
+    Challenge(ZrokChallengeAuthority),
+    Forward(ZrokForwardAuthority),
+}
+
+/// An opaque, single-use structural snapshot of exactly one eligible
+/// ingress request. Preparation and commit must be short, callback-free
+/// admission-lock operations. Check the owner/publication predicates only
+/// between them, with that mutex released. The one-time challenge response
+/// stays inside the admission gate until the checked snapshot is committed.
+pub struct ZrokServePrepared {
+    action: PreparedServe,
+    checked: bool,
+    refused: bool,
+}
+
+impl fmt::Debug for ZrokServePrepared {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ZrokServePrepared(<redacted>)")
+    }
+}
+
+impl ZrokServePrepared {
+    /// Called outside the admission lock. A withdrawn pending proof or
+    /// forwarding generation cannot become current again, even if its
+    /// callback was slow or observed an old owner grant.
+    #[must_use]
+    pub fn is_current(&mut self) -> bool {
+        if self.refused {
+            return false;
+        }
+        let valid = match &self.action {
+            PreparedServe::Challenge(authority) => authority.is_current(),
+            PreparedServe::Forward(authority) => authority.is_current(),
+        };
+        self.checked = valid;
+        self.refused = !valid;
+        valid
+    }
+
+    /// Retain only the exact checked challenge receipt, then check it
+    /// outside the lock once more after ChallengeServed commit and before
+    /// emitting its anonymous response. A revoked, consumed nonce remains
+    /// unusable even if that final check fails.
+    #[must_use]
+    pub fn challenge_authority(&self) -> Option<ZrokChallengeAuthority> {
+        if !self.checked || self.refused {
+            return None;
+        }
+        match &self.action {
+            PreparedServe::Challenge(authority) if authority.generation.load(Ordering::Acquire) => {
+                Some(authority.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Clone the same checked forwarding receipt for later per-action
+    /// checks. Do not use it as admission unless commit returns Forward.
+    #[must_use]
+    pub fn forward_authority(&self) -> Option<ZrokForwardAuthority> {
+        if !self.checked || self.refused {
+            return None;
+        }
+        match &self.action {
+            PreparedServe::Forward(authority) if authority.structurally_current() => {
+                Some(authority.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// An opaque single-use snapshot of the vacant challenge slot. Its owner
+/// predicate must be checked outside the admission mutex before committing.
+pub struct ZrokBeginPrepared {
+    vacancy: Arc<AtomicBool>,
+    path: String,
+    response: String,
+    owner: Option<OwnerCurrent>,
+    checked: Option<bool>,
+}
+
+impl ZrokBeginPrepared {
+    #[must_use]
+    pub fn is_current(&mut self) -> bool {
+        let valid = self.checked != Some(false)
+            && self.vacancy.load(Ordering::Acquire)
+            && self.owner.as_ref().is_none_or(|check| check())
+            && self.vacancy.load(Ordering::Acquire);
+        self.checked = Some(valid);
+        valid
+    }
+}
+
+/// A completion of exactly one pending proof, not of a path/response that
+/// could belong to a replacement. No callback runs until checked off-lock.
+pub struct ZrokFinishPrepared {
+    authority: ZrokChallengeAuthority,
+    served: bool,
+    checked: Option<bool>,
+}
+
+impl ZrokFinishPrepared {
+    /// A false external validation is an explicit failed completion. It can
+    /// consume this exact attempt but must never grant or clear another.
+    #[must_use]
+    pub fn is_current(&mut self, still_current: bool) -> bool {
+        let valid = self.checked != Some(false)
+            && self.served
+            && still_current
+            && self.authority.is_current();
+        self.checked = Some(valid);
+        valid
+    }
+}
+
 struct PendingProof {
     path: String,
     response: String,
     served: bool,
+    owner: Option<OwnerCurrent>,
+    generation: Arc<AtomicBool>,
 }
 
 /// One loopback listener's zrok admission gate. It starts with no HTTP
@@ -424,7 +642,11 @@ pub struct ZrokAdmission {
     listening: bool,
     live: bool,
     granted: bool,
+    granted_owner: Option<OwnerCurrent>,
+    publication: Option<OwnerCurrent>,
     pending: Option<PendingProof>,
+    vacant_generation: Arc<AtomicBool>,
+    forward_generation: Option<Arc<AtomicBool>>,
 }
 
 impl ZrokAdmission {
@@ -438,8 +660,22 @@ impl ZrokAdmission {
             listening: true,
             live: true,
             granted: false,
+            granted_owner: None,
+            publication: None,
             pending: None,
+            vacant_generation: Arc::new(AtomicBool::new(true)),
+            forward_generation: None,
         })
+    }
+
+    /// Trusted in-process owners may withhold all forwarding until their
+    /// durable route intent is committed; the anonymous pending challenge is
+    /// deliberately unaffected.
+    pub fn with_publication_gate(mut self, gate: OwnerCurrent) -> Self {
+        self.retire_forward_generation();
+        self.publication = Some(gate);
+        self.refresh_forward_generation();
+        self
     }
 
     #[must_use]
@@ -449,21 +685,104 @@ impl ZrokAdmission {
 
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.permitted() && self.granted
+        self.permitted()
+            && self.granted
+            && self.publication.as_ref().is_none_or(|publish| publish())
     }
 
     fn permitted(&self) -> bool {
-        self.listening && self.live
+        self.listening
+            && self.live
+            && self.granted_owner.as_ref().is_none_or(|owner| owner())
+            && self
+                .pending
+                .as_ref()
+                .and_then(|p| p.owner.as_ref())
+                .is_none_or(|owner| owner())
     }
 
-    /// Models the owner's current scope check. A false value withholds both
-    /// proof completion and forwarding until the owner proves it again.
+    fn retire_forward_generation(&mut self) {
+        if let Some(generation) = self.forward_generation.take() {
+            generation.store(false, Ordering::Release);
+        }
+    }
+
+    fn refresh_forward_generation(&mut self) {
+        if self.listening && self.live && self.granted && self.forward_generation.is_none() {
+            self.forward_generation = Some(Arc::new(AtomicBool::new(true)));
+        }
+    }
+
+    /// Snapshot the structurally granted generation without executing any
+    /// owner/publication predicate under an admission lock. This is not a
+    /// successful current-root/token check; obtain only after Forward and
+    /// evaluate the receipt outside the admission lock before any use.
+    #[must_use]
+    pub fn forward_authority(&self) -> Option<ZrokForwardAuthority> {
+        if !self.listening || !self.live || !self.granted {
+            return None;
+        }
+        Some(ZrokForwardAuthority {
+            generation: Arc::clone(self.forward_generation.as_ref()?),
+            owner: self.granted_owner.clone(),
+            publication: self.publication.clone(),
+            retired: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Models the owner's current scope check. A false value withholds
+    /// proof completion and retires all existing forwarding receipts. The
+    /// legacy gate may reopen on a true value, but with a new generation.
     pub fn set_live(&mut self, live: bool) {
+        if !live {
+            self.retire_forward_generation();
+            self.retire_pending_generation();
+            self.rotate_vacancy();
+        }
         self.live = live;
+        self.refresh_forward_generation();
     }
 
     pub fn begin_proof(&mut self, path: &str, response: &str) -> Result<(), ZrokAdmissionError> {
+        self.begin_with_owner(path, response, None)
+    }
+
+    /// Real hosted verification binds the monotonic owner check to this
+    /// listener, both while the challenge is pending and after it is proven.
+    pub fn begin_hosted_proof(
+        &mut self,
+        path: &str,
+        response: &str,
+        owner: OwnerCurrent,
+    ) -> Result<(), ZrokAdmissionError> {
+        self.begin_with_owner(path, response, Some(owner))
+    }
+
+    fn begin_with_owner(
+        &mut self,
+        path: &str,
+        response: &str,
+        owner: Option<OwnerCurrent>,
+    ) -> Result<(), ZrokAdmissionError> {
+        // Legacy exclusive-borrow seam. Shared mutex callers use the
+        // prepare/check/commit phases rather than running callbacks here.
         if !self.permitted() {
+            return Err(ZrokAdmissionError::NotListening);
+        }
+        let mut prepared = self.prepare_begin_proof(path, response, owner)?;
+        let _ = prepared.is_current();
+        self.commit_begin_proof(prepared).map(|_| ())
+    }
+
+    /// Prepare the current vacant slot, without invoking private owner
+    /// callbacks. Already-pending or granted states refuse structurally.
+    pub fn prepare_begin_proof(
+        &self,
+        path: &str,
+        response: &str,
+        owner: Option<OwnerCurrent>,
+    ) -> Result<ZrokBeginPrepared, ZrokAdmissionError> {
+        if !self.listening || !self.live {
             return Err(ZrokAdmissionError::NotListening);
         }
         if self.pending.is_some() {
@@ -478,55 +797,298 @@ impl ZrokAdmission {
         {
             return Err(ZrokAdmissionError::InvalidProof);
         }
-        self.pending = Some(PendingProof {
+        Ok(ZrokBeginPrepared {
+            vacancy: Arc::clone(&self.vacant_generation),
             path: path.to_owned(),
             response: response.to_owned(),
-            served: false,
-        });
-        Ok(())
+            owner,
+            checked: None,
+        })
     }
 
-    pub fn serve(&mut self, request: &ZrokRequest<'_>) -> ZrokServeDecision {
-        let permitted = self.permitted();
-        if let Some(pending) = &mut self.pending {
-            if !pending.served
-                && permitted
-                && request.method == "GET"
-                && request.path == pending.path
-                && !request.has_authorization
-                && !request.has_cookie
-                && !request.has_origin
-            {
-                pending.served = true;
-                return ZrokServeDecision::ChallengeServed {
-                    response: pending.response.clone(),
-                };
-            }
+    /// Install only the exact, checked vacant-slot snapshot. Competing
+    /// starts, even ones that already cancelled, cannot reuse that slot.
+    pub fn commit_begin_proof(
+        &mut self,
+        prepared: ZrokBeginPrepared,
+    ) -> Result<ZrokChallengeAuthority, ZrokAdmissionError> {
+        if prepared.checked != Some(true) || !self.listening || !self.live {
+            return Err(ZrokAdmissionError::NotListening);
         }
-        if self.ready() && !request.path.starts_with(ZROK_PROOF_PREFIX) {
-            return ZrokServeDecision::Forward;
+        if self.pending.is_some() {
+            return Err(ZrokAdmissionError::ProofPending);
+        }
+        if self.granted {
+            return Err(ZrokAdmissionError::AlreadyGranted);
+        }
+        if !Arc::ptr_eq(&self.vacant_generation, &prepared.vacancy)
+            || !prepared.vacancy.load(Ordering::Acquire)
+        {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        self.rotate_vacancy();
+        let authority = ZrokChallengeAuthority {
+            generation: Arc::new(AtomicBool::new(true)),
+            owner: prepared.owner.clone(),
+        };
+        self.pending = Some(PendingProof {
+            path: prepared.path,
+            response: prepared.response,
+            served: false,
+            owner: prepared.owner,
+            generation: Arc::clone(&authority.generation),
+        });
+        Ok(authority)
+    }
+
+    fn rotate_vacancy(&mut self) {
+        self.vacant_generation.store(false, Ordering::Release);
+        self.vacant_generation = Arc::new(AtomicBool::new(true));
+    }
+
+    /// Callback-free unwind/cancellation. The exact runtime identity is
+    /// required, so an old guard cannot clear a replacement challenge.
+    pub fn cancel_proof_attempt(&mut self, authority: &ZrokChallengeAuthority) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(&pending.generation, &authority.generation))
+        {
+            self.retire_pending_generation();
+            self.pending = None;
+            self.rotate_vacancy();
+        }
+    }
+
+    fn retire_pending_generation(&self) {
+        if let Some(pending) = &self.pending {
+            pending.generation.store(false, Ordering::Release);
+        }
+    }
+
+    /// Capture an exact candidate challenge or forwarding generation. No
+    /// owner/publication predicate, I/O or response string is evaluated or
+    /// copied here; the caller may safely hold the admission mutex.
+    #[must_use]
+    pub fn prepare_serve(&self, request: &ZrokRequest<'_>) -> Option<ZrokServePrepared> {
+        if !self.listening || !self.live {
+            return None;
+        }
+        let action = if let Some(pending) = &self.pending
+            && !pending.served
+            && pending.generation.load(Ordering::Acquire)
+            && request.method == "GET"
+            && request.path == pending.path
+            && !request.has_authorization
+            && !request.has_cookie
+            && !request.has_origin
+        {
+            PreparedServe::Challenge(ZrokChallengeAuthority {
+                generation: Arc::clone(&pending.generation),
+                owner: pending.owner.clone(),
+            })
+        } else if !request.path.starts_with(ZROK_PROOF_PREFIX) {
+            PreparedServe::Forward(self.forward_authority()?)
+        } else {
+            return None;
+        };
+        Some(ZrokServePrepared {
+            action,
+            checked: false,
+            refused: false,
+        })
+    }
+
+    /// Finish a successfully checked, exact candidate while holding the
+    /// admission mutex again. Only volatile structural identity is checked;
+    /// a replacement proof (even with identical bytes), a closed listener or
+    /// an off/on generation change cannot consume/authorize an old snapshot.
+    /// The challenge is consumed once at this linearization point. The
+    /// owner proof completion itself still rechecks current authority.
+    pub fn commit_serve(&mut self, prepared: ZrokServePrepared) -> ZrokServeDecision {
+        if !prepared.checked || prepared.refused || !self.listening || !self.live {
+            return ZrokServeDecision::NotFound;
+        }
+        match prepared.action {
+            PreparedServe::Challenge(authority) => {
+                if let Some(pending) = &mut self.pending
+                    && !pending.served
+                    && Arc::ptr_eq(&pending.generation, &authority.generation)
+                    && authority.generation.load(Ordering::Acquire)
+                {
+                    pending.served = true;
+                    return ZrokServeDecision::ChallengeServed {
+                        response: pending.response.clone(),
+                    };
+                }
+            }
+            PreparedServe::Forward(authority) => {
+                if self.granted
+                    && authority.structurally_current()
+                    && self
+                        .forward_generation
+                        .as_ref()
+                        .is_some_and(|generation| Arc::ptr_eq(generation, &authority.generation))
+                {
+                    return ZrokServeDecision::Forward;
+                }
+            }
         }
         ZrokServeDecision::NotFound
     }
 
-    pub fn complete_proof(&mut self, still_current: bool) -> Result<(), ZrokAdmissionError> {
-        let Some(pending) = self.pending.take() else {
-            return Err(ZrokAdmissionError::NoProofPending);
+    /// Synchronous legacy/test seam. Real ingress must use the two-phase
+    /// API so disk-backed callbacks are never held under an admission mutex.
+    pub fn serve(&mut self, request: &ZrokRequest<'_>) -> ZrokServeDecision {
+        let Some(mut prepared) = self.prepare_serve(request) else {
+            return ZrokServeDecision::NotFound;
         };
-        if !pending.served {
-            return Err(ZrokAdmissionError::ProofNotServed);
+        if !prepared.is_current() {
+            return ZrokServeDecision::NotFound;
         }
-        if !self.permitted() || !still_current {
+        let challenge = prepared.challenge_authority();
+        let decision = self.commit_serve(prepared);
+        if matches!(decision, ZrokServeDecision::ChallengeServed { .. })
+            && !challenge.is_some_and(|authority| authority.is_current())
+        {
+            return ZrokServeDecision::NotFound;
+        }
+        decision
+    }
+
+    /// Finish only this exact pending owner attempt. Legacy synchronous
+    /// seam retained for exclusive-borrow callers; shared gateway uses
+    /// the runtime identity, not bytes alone, with off-lock preparation.
+    pub fn complete_owned_proof(
+        &mut self,
+        path: &str,
+        response: &str,
+        still_current: bool,
+    ) -> Result<(), ZrokAdmissionError> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        if pending.path != path || pending.response != response {
             return Err(ZrokAdmissionError::NotCurrent);
         }
+        let mut prepared = Self::prepare_finish(pending);
+        let _ = prepared.is_current(still_current);
+        self.commit_finish_proof(prepared).map(|_| ())
+    }
+
+    pub fn complete_proof(&mut self, still_current: bool) -> Result<(), ZrokAdmissionError> {
+        let mut prepared = self.prepare_complete_proof()?;
+        let _ = prepared.is_current(still_current);
+        self.commit_finish_proof(prepared).map(|_| ())
+    }
+
+    /// Legacy local completion must never finish an owner-hosted attempt.
+    pub fn prepare_complete_proof(&self) -> Result<ZrokFinishPrepared, ZrokAdmissionError> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        if pending.owner.is_some() {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        Ok(Self::prepare_finish(pending))
+    }
+
+    /// Snapshot the exact proof installed by commit_begin_proof, carrying
+    /// its owner and served-at-prepare state. No callback under the mutex.
+    pub fn prepare_complete_attempt(
+        &self,
+        authority: &ZrokChallengeAuthority,
+    ) -> Result<ZrokFinishPrepared, ZrokAdmissionError> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        if !Arc::ptr_eq(&pending.generation, &authority.generation) {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        Ok(Self::prepare_finish(pending))
+    }
+
+    fn prepare_finish(pending: &PendingProof) -> ZrokFinishPrepared {
+        ZrokFinishPrepared {
+            authority: ZrokChallengeAuthority {
+                generation: Arc::clone(&pending.generation),
+                owner: pending.owner.clone(),
+            },
+            served: pending.served,
+            checked: None,
+        }
+    }
+
+    /// Consume only the checked exact pending attempt. A failed check
+    /// consumes its own attempt, never a newer pending identity. A proof
+    /// unserved at preparation cannot gain authority from a later request.
+    pub fn commit_finish_proof(
+        &mut self,
+        prepared: ZrokFinishPrepared,
+    ) -> Result<ZrokForwardAuthority, ZrokAdmissionError> {
+        let Some(checked) = prepared.checked else {
+            return Err(ZrokAdmissionError::NotCurrent);
+        };
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        if !Arc::ptr_eq(&pending.generation, &prepared.authority.generation) {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        let pending = self
+            .pending
+            .take()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        let pending_current = pending.generation.swap(false, Ordering::AcqRel);
+        self.rotate_vacancy();
+        if !prepared.served || !pending.served {
+            return Err(ZrokAdmissionError::ProofNotServed);
+        }
+        if !pending_current || !self.listening || !self.live || !checked {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        self.granted_owner = pending.owner;
         self.granted = true;
-        Ok(())
+        self.refresh_forward_generation();
+        self.forward_authority()
+            .ok_or(ZrokAdmissionError::NotCurrent)
+    }
+
+    /// Retire exactly the newly committed grant if its final off-lock
+    /// owner check fails (or unwinds). No callback or publication here.
+    pub fn cancel_granted_proof(&mut self, authority: &ZrokForwardAuthority) {
+        if self
+            .forward_generation
+            .as_ref()
+            .is_some_and(|generation| Arc::ptr_eq(generation, &authority.generation))
+        {
+            self.retire_forward_generation();
+            self.granted = false;
+            self.granted_owner = None;
+            self.rotate_vacancy();
+        }
     }
 
     pub fn close(&mut self) {
+        self.retire_forward_generation();
+        self.retire_pending_generation();
+        self.rotate_vacancy();
         self.listening = false;
         self.granted = false;
+        self.granted_owner = None;
         self.pending = None;
+    }
+}
+
+impl Drop for ZrokAdmission {
+    fn drop(&mut self) {
+        self.retire_forward_generation();
+        self.retire_pending_generation();
+        self.vacant_generation.store(false, Ordering::Release);
     }
 }
 

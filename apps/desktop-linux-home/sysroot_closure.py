@@ -19,7 +19,7 @@ MODULE = Path("/usr/lib/python3/dist-packages/apt_pkg.cpython-312-x86_64-linux-g
 MODULE_SHA = "47ff56f60f35dd926a52324c2bfecd2d85dca4cebbe2f7c0260996bd7811a25a"
 LIBAPT = Path("/usr/lib/x86_64-linux-gnu/libapt-pkg.so.6.0")
 MANIFEST_SHA = "eee29dfbc175d74a888884239ce7766f19e264fbfc236ce0173089957fc9ed51"
-ACQUISITION_SHA = "1d01589aad64cd98c0bc3bdc7fa7d5c612fd87f0858aa0ea559f196621df28a4"
+ACQUISITION_SHA = "cc341f80eee192d3df5943470ffa69de807c1e731453c1b78bf1f786d86aaf8d"
 LAYOUT_SHA = "c4374b5b210d5c8c0c427a327b2250fe13c471220f77e05c0ebe4430c79ab0fd"
 SEEDS = ("libwebkit2gtk-4.1-dev", "libjavascriptcoregtk-4.1-dev", "libgtk-3-dev",
          "libcairo2-dev", "libglib2.0-dev", "libsoup-3.0-dev")
@@ -216,9 +216,14 @@ def load_binding(root):
 
 
 def load_reviewed_helper(name, digest):
-    need(name in ("sysroot_manifest", "sysroot_acquisition", "sysroot_layout"), "REVIEWED_HELPER_NAME")
+    # Separate reviewed source extent from external Apt/archive bounds. The
+    # pinned acquisition helper is exactly 16,559 bytes; the old generic
+    # 16 KiB cap refused those verified source bytes before acquisition.
+    caps = {"sysroot_manifest": 16 * 1024, "sysroot_acquisition": 16559,
+            "sysroot_layout": 24 * 1024}
+    need(name in caps, "REVIEWED_HELPER_NAME")
     path = Path(__file__).parent / (name + ".py")
-    cap = 24 * 1024 if name == "sysroot_layout" else 16 * 1024
+    cap = caps[name]
     receipt, source = stamp(path, cap, True)
     need(receipt[0] == digest, "REVIEWED_HELPER_BYTES")
     # Source is the exact independently reviewed checked-out helper, not Apt input.

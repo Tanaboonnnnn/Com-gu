@@ -134,6 +134,7 @@ pub struct JobContext {
     deadline_at: u64,
     cancel: CancelSignal,
     clock: Clock,
+    admission: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl JobContext {
@@ -155,6 +156,17 @@ impl JobContext {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// Recheck the exact committed running attempt, cancel request and
+    /// deadline immediately before an external side-effect admission. This
+    /// does not authorize any other operation or reconstruct a launch.
+    pub fn admission_authority(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        Arc::clone(&self.admission)
+    }
+
+    pub fn cancellation(&self) -> CancelSignal {
+        self.cancel.clone()
     }
 
     pub fn wait_for_cancel(&self, timeout: Duration) -> bool {
@@ -658,12 +670,43 @@ fn run_job(inner: &Arc<RuntimeInner>, job: JobRecord) {
         let _ = store.release_unstarted(&job.id, job.attempt, (inner.config.clock)());
         return;
     }
+    // A cancellation can commit after claim_next but before RunningEntry
+    // registration. Re-read durable state *after* registration so either the
+    // already committed request or every subsequent request reaches this
+    // attempt, without waiting for a maintenance heartbeat.
+    let weak = Arc::downgrade(inner);
+    let id = job.id.clone();
+    let attempt = job.attempt;
+    let admission: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        let Some(inner) = weak.upgrade() else {
+            return false;
+        };
+        if inner.is_stopped() {
+            return false;
+        }
+        let now = (inner.config.clock)();
+        inner.store.lock().is_ok_and(|store| {
+            store.get(&id).is_ok_and(|record| {
+                record.is_some_and(|record| {
+                    record.state == JobState::Running
+                        && record.attempt == attempt
+                        && !record.cancel_requested
+                        && record.deadline_at.is_some_and(|deadline| now < deadline)
+                        && record.lease_expires_at.is_some_and(|lease| now < lease)
+                })
+            })
+        })
+    });
+    if !admission() {
+        cancel.cancel();
+    }
     let ctx = JobContext {
         job_id: job.id.clone(),
         attempt: job.attempt,
         deadline_at: job.deadline_at.unwrap_or(u64::MAX),
         cancel: cancel.clone(),
         clock: inner.config.clock.clone(),
+        admission,
     };
     let handler = inner.handlers.get(&job.kind).cloned();
     let settlement = match handler {

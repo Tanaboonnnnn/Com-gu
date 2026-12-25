@@ -19,12 +19,12 @@ use windows_sys::Win32::{
         CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, LocalFree,
     },
     Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
     },
     Security::{
-        DACL_SECURITY_INFORMATION, EqualSid, GetTokenInformation, IsValidSid,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID, TOKEN_QUERY,
+        DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorOwner, GetTokenInformation,
+        IsValidSid, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SID, TOKEN_QUERY,
         TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
@@ -52,8 +52,20 @@ pub struct PrivateWebCache {
 impl PrivateWebCache {
     pub fn create(os_cache_base: &Path) -> io::Result<Self> {
         crate::origin::after_webview_prerequisites(
-            no_webview_overrides,
-            || tauri::webview_version().is_ok(),
+            || {
+                let allowed = no_webview_overrides();
+                if !allowed {
+                    report_refusal("WEBVIEW_OVERRIDE_CHECK_REFUSED");
+                }
+                allowed
+            },
+            || {
+                let available = tauri::webview_version().is_ok();
+                if !available {
+                    report_refusal("WEBVIEW_RUNTIME_UNAVAILABLE");
+                }
+                available
+            },
             || Self::create_after_prerequisites(os_cache_base),
         )
     }
@@ -63,42 +75,45 @@ impl PrivateWebCache {
         // No existing application directory is opened. Only a new subdirectory of
         // the standard cache/Temp base acts as this WebView instance's data root.
         let parent = os_cache_base.join("Temp");
-        let mut held = hold_normal_local_ancestry(&parent)?;
+        let mut held = observe(
+            hold_normal_local_ancestry(&parent),
+            "CACHE_ANCESTRY_REFUSED",
+        )?;
         let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| denied())?;
+        observe(
+            getrandom::fill(&mut nonce).map_err(|_| denied()),
+            "CACHE_NONCE_FAILED",
+        )?;
         let mut name = String::from("ComGu-native-home-");
         for b in nonce {
             write!(&mut name, "{b:02x}").map_err(|_| denied())?;
         }
         let path = parent.join(name);
-        let path_wide = terminated(path.as_os_str())?;
-        let acl_wide = terminated(OsStr::new(ACL))?;
-        let mut raw_acl = null_mut();
-        // SAFETY: the literal SDDL is terminated, the descriptor out pointer is valid,
-        // and successful allocation remains owned until LocalFree on drop.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                acl_wide.as_ptr(),
-                1,
-                &mut raw_acl,
-                null_mut(),
-            )
-        };
-        let acl = LocalAllocation(raw_acl);
-        require(ok != 0 && !acl.0.is_null())?;
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: acl.0,
-            bInheritHandle: 0,
-        };
-        // SAFETY: both the path and security attributes are call-local/valid; the
-        // Windows runtime applies the protected owner/SYSTEM DACL at creation.
-        require(unsafe { CreateDirectoryW(path_wide.as_ptr(), &attrs) } != 0)?;
-        let leaf = hold_directory(&path, ACCESS_ATTRIBUTES | ACCESS_SECURITY)?;
+        let path_wide = observe(terminated(path.as_os_str()), "CACHE_PATH_REFUSED")?;
+        // An elevated token may default the owner to an administrative
+        // group. Explicitly provide this process's exact TokenUser SID at
+        // creation, never take ownership of an existing filesystem object.
+        let acl = observe(cache_descriptor(), "CACHE_ACL_DESCRIPTOR_REFUSED")?;
+        observe(
+            create_fresh_directory(&path_wide, &acl),
+            "CACHE_CREATE_REFUSED",
+        )?;
+        let leaf = observe(
+            hold_directory(&path, ACCESS_ATTRIBUTES | ACCESS_SECURITY),
+            "CACHE_LEAF_OPEN_REFUSED",
+        )?;
         // No trust in the path alone: check the opened leaf's actual owner, exact
         // protected DACL and emptiness before naming it to WebView2.
-        verify_fresh_leaf(&leaf, &acl)?;
-        require(fs::read_dir(&path).map_err(|_| denied())?.next().is_none())?;
+        observe(
+            verify_fresh_leaf(&leaf, &acl),
+            "CACHE_IDENTITY_OR_ACL_REFUSED",
+        )?;
+        observe(
+            fs::read_dir(&path)
+                .map_err(|_| denied())
+                .and_then(|mut entries| require(entries.next().is_none())),
+            "CACHE_NOT_EMPTY_OR_UNREADABLE",
+        )?;
         held.push(leaf);
         Ok(Self {
             path,
@@ -109,6 +124,18 @@ impl PrivateWebCache {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+// Only fixed stage identifiers are emitted. Paths, SIDs, ACLs, registry
+// values and underlying errors are never logged; a broken stderr must not
+// alter admission or prevent the same fail-closed result.
+pub(crate) fn report_refusal(stage: &'static str) {
+    use std::io::Write as _;
+    let _ = writeln!(io::stderr().lock(), "COMGU_STARTUP_REFUSED:{stage}");
+}
+
+fn observe<T>(result: io::Result<T>, stage: &'static str) -> io::Result<T> {
+    result.inspect_err(|_| report_refusal(stage))
 }
 
 fn denied() -> io::Error {
@@ -211,6 +238,93 @@ impl Drop for Token {
     }
 }
 
+/// Bind the descriptor to the actual process user, rather than the
+/// potentially group-valued default owner of its primary access token.
+fn cache_descriptor() -> io::Result<LocalAllocation> {
+    with_current_user_sid(|sid| {
+        let mut result = null_mut::<u16>();
+        // SAFETY: the caller keeps the validated, aligned token SID alive
+        // through conversion. The API returns a NUL-terminated allocation.
+        let ok = unsafe { ConvertSidToStringSidW(sid, &mut result) };
+        let _allocated = LocalAllocation(result.cast());
+        require(ok != 0 && !result.is_null())?;
+        let mut units = Vec::new();
+        for offset in 0..192 {
+            // SAFETY: successful ConvertSidToStringSidW returns a complete
+            // terminated UTF-16 string. Maximum: "S-1-" (4) + authority
+            // (15 digits) + 15 × (dash + 10-digit subauthority) = 184
+            // UTF-16 units, plus NUL = 185 <= 192. Stop at the first NUL.
+            let unit = unsafe { *result.add(offset) };
+            if unit == 0 {
+                let text = String::from_utf16(&units).map_err(|_| denied())?;
+                let sddl = terminated(OsStr::new(&explicit_owner_sddl(&text)?))?;
+                let descriptor = convert_sddl(&sddl)?;
+                let mut parsed_owner = null_mut();
+                let mut defaulted = 1;
+                // SAFETY: a Win32-parsed descriptor, live token SID and
+                // writable owner/defaulted outputs. No on-disk ACL is edited.
+                require(unsafe {
+                    GetSecurityDescriptorOwner(descriptor.0, &mut parsed_owner, &mut defaulted) != 0
+                        && defaulted == 0
+                        && !parsed_owner.is_null()
+                        && IsValidSid(parsed_owner) != 0
+                        && EqualSid(sid, parsed_owner) != 0
+                })?;
+                return Ok(descriptor);
+            }
+            units.push(unit);
+        }
+        Err(denied())
+    })
+}
+
+fn explicit_owner_sddl(sid: &str) -> io::Result<String> {
+    // Only the canonical numeric SID form can enter this fixed SDDL template.
+    // Even a malformed API result cannot insert an ACL or alternate owner.
+    let remainder = sid.strip_prefix("S-1-").ok_or_else(denied)?;
+    let mut fields = remainder.split('-');
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let authority = fields.next().ok_or_else(denied)?;
+    require(numeric(authority) && authority.parse::<u64>().is_ok_and(|v| v < (1u64 << 48)))?;
+    let mut count = 0;
+    for field in fields {
+        require(numeric(field) && field.parse::<u32>().is_ok())?;
+        count += 1;
+        require(count <= 15)?;
+    }
+    require(count > 0)?;
+    Ok(format!("O:{sid}{ACL}"))
+}
+
+fn convert_sddl(terminated_sddl: &[u16]) -> io::Result<LocalAllocation> {
+    let mut raw = null_mut();
+    // SAFETY: the call-local SDDL is NUL-terminated, and the descriptor out
+    // pointer is writable. A successful allocation is freed with LocalFree.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            terminated_sddl.as_ptr(),
+            1,
+            &mut raw,
+            null_mut(),
+        )
+    };
+    let descriptor = LocalAllocation(raw);
+    require(ok != 0 && !descriptor.0.is_null())?;
+    Ok(descriptor)
+}
+
+fn create_fresh_directory(path_wide: &[u16], descriptor: &LocalAllocation) -> io::Result<()> {
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    // SAFETY: caller provides a bounded, terminated new path and the live
+    // descriptor with exact TokenUser owner and protected owner/SYSTEM DACL.
+    // CreateDirectoryW fails if the leaf exists; never adopt or modify it.
+    require(unsafe { CreateDirectoryW(path_wide.as_ptr(), &attrs) } != 0)
+}
+
 fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<()> {
     let mut owner = null_mut();
     let mut descriptor = null_mut();
@@ -230,6 +344,21 @@ fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<(
     };
     let descriptor = LocalAllocation(descriptor);
     require(result == ERROR_SUCCESS && !owner.is_null() && !descriptor.0.is_null())?;
+    observe(
+        with_current_user_sid(|sid| {
+            // SAFETY: exact current-user SID and actual owner are held by their
+            // live validated token buffer/security descriptor respectively.
+            require(unsafe { IsValidSid(owner) != 0 && EqualSid(sid, owner) != 0 })
+        }),
+        "CACHE_OWNER_MISMATCH",
+    )?;
+    observe(
+        require(canonical_dacl(&descriptor)? == canonical_dacl(expected_acl)?),
+        "CACHE_DACL_MISMATCH",
+    )
+}
+
+fn with_current_user_sid<T>(inspect: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     let mut token = null_mut();
     // SAFETY: GetCurrentProcess returns the current-process pseudo-handle and the
     // out-pointer can receive a query-only token.
@@ -266,13 +395,11 @@ fn verify_fresh_leaf(dir: &File, expected_acl: &LocalAllocation) -> io::Result<(
     // and ends at the checked length reported by GetTokenInformation.
     let bytes = unsafe { slice::from_raw_parts(user_buffer.as_ptr().cast::<u8>(), used) };
     require(token_sid_fits(bytes, offset))?;
-    // SAFETY: the token SID is aligned and its full extent fits within the
-    // live token buffer. The owner SID is held by the live security descriptor.
-    let same = unsafe {
-        let valid = IsValidSid(sid) != 0 && IsValidSid(owner) != 0;
-        valid && EqualSid(sid, owner) != 0
-    };
-    require(same && canonical_dacl(&descriptor)? == canonical_dacl(expected_acl)?)
+    // SAFETY: complete aligned SID extent is proven inside the live token
+    // buffer. Only the callback may borrow it; neither pointer nor raw SID
+    // is retained or logged.
+    require(unsafe { IsValidSid(sid) != 0 })?;
+    inspect(sid)
 }
 
 fn token_sid_fits(bytes: &[u8], offset: usize) -> bool {
@@ -310,6 +437,58 @@ fn token_sid_extent_checks_variable_length_and_subauthority_ceiling() {
     assert!(!token_sid_fits(&bytes[..MAX_BYTES - 1], OFFSET));
     bytes[COUNT] = 16;
     assert!(!token_sid_fits(&bytes, OFFSET));
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_owner_template_keeps_the_existing_protected_dacl() {
+    let sid = "S-1-5-21-111-222-333-1001";
+    assert_eq!(explicit_owner_sddl(sid).unwrap(), format!("O:{sid}{ACL}"));
+    for malformed in [
+        "BA",
+        "S-1-5",
+        "S-1-5-",
+        "S-1-5-1D:(A;;FA;;;WD)",
+        "S-1-5-4294967296",
+    ] {
+        assert!(explicit_owner_sddl(malformed).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fresh_private_leaf_is_owned_by_token_user_under_the_current_token() {
+    // A disposable unique test directory only. This works with either the
+    // ordinary or elevated hosted-runner token, without changing TokenOwner
+    // or requesting privileges. No existing directory is adopted or edited.
+    let parent = std::env::temp_dir();
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let mut name = String::from("comgu-cache-owner-test-");
+    for byte in nonce {
+        write!(&mut name, "{byte:02x}").unwrap();
+    }
+    let path = parent.join(name);
+    let wide = terminated(path.as_os_str()).unwrap();
+    let descriptor = cache_descriptor().unwrap();
+    let original = convert_sddl(&terminated(OsStr::new(ACL)).unwrap()).unwrap();
+    assert_eq!(
+        canonical_dacl(&descriptor).unwrap(),
+        canonical_dacl(&original).unwrap()
+    );
+    create_fresh_directory(&wide, &descriptor).unwrap();
+    struct FreshLeaf(PathBuf);
+    impl Drop for FreshLeaf {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _fresh = FreshLeaf(path.clone());
+    let leaf = hold_directory(&path, ACCESS_ATTRIBUTES | ACCESS_SECURITY).unwrap();
+    verify_fresh_leaf(&leaf, &descriptor).unwrap();
+    assert!(fs::read_dir(&path).unwrap().next().is_none());
+    assert!(create_fresh_directory(&wide, &descriptor).is_err());
+    verify_fresh_leaf(&leaf, &descriptor).unwrap();
 }
 
 fn canonical_dacl(sd: &LocalAllocation) -> io::Result<Vec<u16>> {

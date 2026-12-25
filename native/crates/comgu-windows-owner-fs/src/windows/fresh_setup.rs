@@ -38,10 +38,10 @@ use windows_sys::Win32::{
         STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SUCCESS, UNICODE_STRING,
     },
     Storage::FileSystem::{
-        FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TRAVERSE, GetFinalPathNameByHandleW, QueryDosDeviceW, SYNCHRONIZE,
-        VOLUME_NAME_GUID,
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_TAG_INFO, FILE_NAME_NORMALIZED,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        GetFinalPathNameByHandleW, QueryDosDeviceW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID,
     },
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::{
@@ -346,6 +346,8 @@ impl HeldLocalParent {
 enum ParentUse {
     Fresh,
     ExistingRead,
+    SettingsRead,
+    SettingsWrite,
 }
 
 impl ParentUse {
@@ -354,13 +356,15 @@ impl ParentUse {
             Self::Fresh => FILE_DIRECTORY_FILE,
             // Windows does not document combining DIRECTORY_FILE with
             // NO_RECALL. Only metadata opens, with mandatory typed checks.
-            Self::ExistingRead => FILE_OPEN_NO_RECALL,
+            Self::ExistingRead | Self::SettingsRead | Self::SettingsWrite => FILE_OPEN_NO_RECALL,
         }
     }
 
     fn leaf_access(self, final_parent: bool) -> u32 {
         match self {
             Self::Fresh if final_parent => FILE_ADD_SUBDIRECTORY,
+            Self::SettingsRead if final_parent => READ_CONTROL,
+            Self::SettingsWrite if final_parent => READ_CONTROL | FILE_ADD_FILE,
             _ => 0,
         }
     }
@@ -513,7 +517,7 @@ fn volume_root(
     let file = open_directory(DirectoryAt::NativeVolume(name), usage)?;
     refuse_observed_offline(&file)?;
     verify_local_ntfs(&file)?;
-    if matches!(usage, ParentUse::ExistingRead) {
+    if !matches!(usage, ParentUse::Fresh) {
         observe(&file, Role::Directory)?;
     }
     let mut actual = [0u16; 64];
@@ -535,8 +539,9 @@ fn volume_root(
     Ok((file, actual[..length].into()))
 }
 
-// Scope confined to the separately explicit direct workspace read. Reuses
-// the existing no-create directory access, not the fresh app-data authority.
+// Held metadata-only ancestry for the explicit direct read and separately
+// host-approved edit root. Neither grants content authority by its existence;
+// both use the existing no-create directory access, not fresh app-data rights.
 pub(super) struct HeldWorkspaceDirectory {
     chain: Vec<(File, Identity, Vec<u16>)>,
 }
@@ -551,18 +556,78 @@ impl HeldWorkspaceDirectory {
         if parts.len() != 3 || query_local_volume(drive)? != *mapped {
             return Err(FirstRunRefusal::Unsafe);
         }
-        let usage = ParentUse::ExistingRead;
+        Self::open_chain(
+            drive,
+            parts.into_iter().chain(std::iter::once(project)),
+            mapped,
+            ParentUse::ExistingRead,
+        )
+    }
+
+    /// Only a trusted host-supplied canonical approved path and the exact
+    /// previously approved object ID may enter the edit root walker. Never
+    /// construct this from a remote request's root selector.
+    pub(super) fn open_trusted_edit(
+        path: &std::path::Path,
+        expected: &[u8; 24],
+    ) -> Result<Self, FirstRunRefusal> {
+        use std::os::windows::ffi::OsStrExt;
+        let candidate: Vec<_> = path.as_os_str().encode_wide().collect();
+        if candidate.len() >= 1024 {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let (drive, parts) = local_parts(&candidate)?;
+        let mapped = query_local_volume(drive)?;
+        let held = Self::open_chain(drive, parts, &mapped, ParentUse::ExistingRead)?;
+        let (_, actual, _) = held.project()?;
+        let mut identity = [0u8; 24];
+        identity[..8].copy_from_slice(&actual.volume.to_be_bytes());
+        identity[8..].copy_from_slice(&actual.id);
+        if &identity != expected {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        Ok(held)
+    }
+
+    // Private settings backend supplies only an OS-known fixed installed
+    // path. It separately verifies this final directory's exact private ACL.
+    pub(super) fn open_settings(
+        path: &std::path::Path,
+        write: bool,
+    ) -> Result<Self, FirstRunRefusal> {
+        use std::os::windows::ffi::OsStrExt;
+        let candidate: Vec<_> = path.as_os_str().encode_wide().collect();
+        if candidate.len() >= 1024 {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let (drive, parts) = local_parts(&candidate)?;
+        let mapped = query_local_volume(drive)?;
+        let usage = if write {
+            ParentUse::SettingsWrite
+        } else {
+            ParentUse::SettingsRead
+        };
+        Self::open_chain(drive, parts, &mapped, usage)
+    }
+
+    fn open_chain<'a>(
+        drive: &[u16],
+        parts: impl IntoIterator<Item = &'a [u16]>,
+        mapped: &LocalVolumeName,
+        usage: ParentUse,
+    ) -> Result<Self, FirstRunRefusal> {
         let (root, guid) = volume_root(mapped, usage)?;
         let root_id = workspace_directory_identity(&root)?;
         let mut canonical = guid.into_vec();
         let mut chain = vec![(root, root_id, canonical.clone())];
-        for part in parts.into_iter().chain(std::iter::once(project)) {
+        let mut parts = parts.into_iter().peekable();
+        while let Some(part) = parts.next() {
             let (parent, parent_id, _) = chain.last().ok_or(FirstRunRefusal::Unsafe)?;
             let child = open_directory(
                 DirectoryAt::Relative {
                     parent,
                     part,
-                    final_parent: false,
+                    final_parent: parts.peek().is_none(),
                 },
                 usage,
             )?;
@@ -606,7 +671,7 @@ impl HeldWorkspaceDirectory {
     // by comparing only today's two terminal path spellings.
     pub(super) fn require_appdata_disjoint(
         &self,
-        owner: &super::HeldProductProfile,
+        owner: &super::PhysicalProfileLease,
     ) -> Result<(), FirstRunRefusal> {
         use FirstRunRefusal::Unsafe;
 

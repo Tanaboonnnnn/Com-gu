@@ -314,17 +314,20 @@ version = "0.1.0"
 
 [[package]]
 name = "comgu-core-runtime"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
+ "base64 0.23.1",
  "comgu-activity",
  "comgu-core-backend",
  "comgu-cua-adapter",
  "comgu-exec",
  "comgu-files",
  "comgu-gemini-gateway",
+ "comgu-image",
  "comgu-jobs",
  "comgu-local-control",
  "comgu-mcp-server",
+ "comgu-patch",
  "comgu-profile",
  "comgu-tunnel",
  "getrandom 0.3.4",
@@ -368,11 +371,12 @@ dependencies = [
 
 [[package]]
 name = "comgu-gemini-gateway"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
  "comgu-tunnel",
  "getrandom 0.3.4",
  "httparse",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
@@ -419,10 +423,11 @@ dependencies = [
 
 [[package]]
 name = "comgu-mcp-server"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
  "comgu-core-mcp-admission",
  "comgu-core-mcp-envelope",
+ "comgu-files",
  "comgu-mcp-discovery-cache",
  "httparse",
  "serde",
@@ -459,8 +464,11 @@ dependencies = [
 name = "comgu-tunnel"
 version = "0.1.0"
 dependencies = [
+ "rustls",
  "serde",
  "serde_json",
+ "tokio",
+ "ureq",
  "url",
 ]
 
@@ -486,6 +494,7 @@ dependencies = [
  "comgu-updater",
  "comgu-windows-owner-fs",
  "getrandom 0.3.4",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",
@@ -2468,6 +2477,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfd"
+version = "0.15.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef2bee61e6cffa4635c72d7d81a84294e28f0930db0ddcb0f66d10244674ebed"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "js-sys",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "raw-window-handle",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4018,6 +4048,15 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

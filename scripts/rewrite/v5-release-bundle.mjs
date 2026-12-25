@@ -30,6 +30,7 @@ const ARTIFACTS = {
     files: [
       'ComGu5.msi',
       'ComGu5.msi.sha256',
+      'ComGu-CLI-windows-x64.zip',
       'comgu5-windows-x64.cdx.json',
       'SHA256SUMS.windows-x64',
       'comgu5-msi-prototype.log',
@@ -40,20 +41,18 @@ const ARTIFACTS = {
     files: [
       'comgu5_5.0.1_amd64.deb',
       'comgu5_5.0.1_amd64.deb.sha256',
+      'ComGu-CLI-linux-x64.tar.gz',
       'comgu5-linux-x64.cdx.json',
       'comgu5_5.0.1_amd64.receipt.json',
       'SHA256SUMS.linux-x64',
     ],
   },
-  macos: {
-    dir: 'comgu5-macos-arm64-not-run',
-    files: ['NOT_RUN-macos-arm64.txt'],
-  },
 };
 
 const RELEASE_ASSETS = [
+  'ComGu-CLI-windows-x64.zip',
+  'ComGu-CLI-linux-x64.tar.gz',
   'ComGu5.msi',
-  'NOT_RUN-macos-arm64.txt',
   'SHA256SUMS.txt',
   'comgu5-linux-x64.cdx.json',
   'comgu5-windows-x64.cdx.json',
@@ -203,7 +202,6 @@ function renderBody(notesText, record) {
 - Release tag: \`${record.tag}\` (created as a draft by this workflow; publishing is a manual owner step)
 - Source commit: \`${record.sha}\`
 - Workflow run: ${record.runUrl}
-- macOS arm64: NOT_RUN (Core-only V1; no packaging exists; no macOS artifact is attached)
 
 | Asset | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -228,16 +226,18 @@ export function assembleBundle(options) {
 
   const windows = path.join(downloaded, ARTIFACTS.windows.dir);
   const linux = path.join(downloaded, ARTIFACTS.linux.dir);
-  const macos = path.join(downloaded, ARTIFACTS.macos.dir);
 
   const msi = readRegular(windows, 'ComGu5.msi', MAX_MSI);
   const msiSha256 = sha256(msi);
   const msiSum = readRegular(windows, 'ComGu5.msi.sha256', MAX_TEXT).toString('utf8');
   if (msiSum !== `${msiSha256}  ComGu5.msi\n`) refuse('ComGu5.msi.sha256 does not match the MSI');
-  verifySums(windows, 'SHA256SUMS.windows-x64', ['ComGu5.msi', 'comgu5-windows-x64.cdx.json'], (name) =>
-    name.endsWith('.msi') ? MAX_MSI : MAX_TEXT,
+  verifySums(windows, 'SHA256SUMS.windows-x64', ['ComGu5.msi', 'comgu5-windows-x64.cdx.json', 'ComGu-CLI-windows-x64.zip'], (name) =>
+    (name.endsWith('.msi') || name.startsWith('ComGu-CLI-')) ? MAX_MSI : MAX_TEXT,
   );
+  const windowsCli = readRegular(windows, 'ComGu-CLI-windows-x64.zip', MAX_MSI);
   verifySbom(readRegular(windows, 'comgu5-windows-x64.cdx.json', MAX_TEXT), 'windows SBOM', {
+    'comgu:cli:sha256': sha256(windowsCli),
+    'comgu:cli:bytes': String(windowsCli.length),
     'comgu:windows:msi:sha256': msiSha256,
     'comgu:windows:msi:bytes': String(msi.length),
   });
@@ -252,8 +252,8 @@ export function assembleBundle(options) {
   verifySums(
     linux,
     'SHA256SUMS.linux-x64',
-    ['comgu5_5.0.1_amd64.deb', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.1_amd64.receipt.json'],
-    (name) => (name.endsWith('.deb') ? MAX_DEB : MAX_TEXT),
+    ['comgu5_5.0.1_amd64.deb', 'ComGu-CLI-linux-x64.tar.gz', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.1_amd64.receipt.json'],
+    (name) => (name.endsWith('.deb') ? MAX_DEB : name.startsWith('ComGu-CLI-') ? MAX_MSI : MAX_TEXT),
   );
   let receipt;
   try {
@@ -285,15 +285,13 @@ export function assembleBundle(options) {
   ) {
     refuse('deb receipt does not list the desktop and cua-driver roles');
   }
+  const linuxCli = readRegular(linux, 'ComGu-CLI-linux-x64.tar.gz', MAX_MSI);
   verifySbom(readRegular(linux, 'comgu5-linux-x64.cdx.json', MAX_TEXT), 'linux SBOM', {
+    'comgu:cli:sha256': sha256(linuxCli),
+    'comgu:cli:bytes': String(linuxCli.length),
     'comgu:linux:deb:sha256': debSha256,
     'comgu:linux:deb:bytes': String(deb.length),
   });
-
-  const notRun = readRegular(macos, 'NOT_RUN-macos-arm64.txt', 64 * 1024).toString('utf8');
-  if (!notRun.includes('NOT_RUN') || !notRun.includes('macOS')) {
-    refuse('macOS NOT_RUN record is incomplete');
-  }
 
   const notesBytes = readRegular(path.dirname(notes), path.basename(notes), MAX_NOTES);
   if (notesBytes.includes(0x0d)) refuse('release notes are not LF-only');
@@ -310,16 +308,17 @@ export function assembleBundle(options) {
   const sources = new Map([
     ['ComGu5.msi', path.join(windows, 'ComGu5.msi')],
     ['comgu5_5.0.1_amd64.deb', path.join(linux, 'comgu5_5.0.1_amd64.deb')],
+    ['ComGu-CLI-windows-x64.zip', path.join(windows, 'ComGu-CLI-windows-x64.zip')],
     ['comgu5-windows-x64.cdx.json', path.join(windows, 'comgu5-windows-x64.cdx.json')],
+    ['ComGu-CLI-linux-x64.tar.gz', path.join(linux, 'ComGu-CLI-linux-x64.tar.gz')],
     ['comgu5-linux-x64.cdx.json', path.join(linux, 'comgu5-linux-x64.cdx.json')],
     ['comgu5_5.0.1_amd64.receipt.json', path.join(linux, 'comgu5_5.0.1_amd64.receipt.json')],
-    ['NOT_RUN-macos-arm64.txt', path.join(macos, 'NOT_RUN-macos-arm64.txt')],
   ]);
   const assets = [];
   for (const name of [...sources.keys()].sort()) {
     const target = path.join(outDir, name);
     copyFileSync(sources.get(name), target);
-    const bytes = readRegular(outDir, name, name.endsWith('.msi') ? MAX_MSI : name.endsWith('.deb') ? MAX_DEB : MAX_TEXT);
+    const bytes = readRegular(outDir, name, (name.endsWith('.msi') || name.startsWith('ComGu-CLI-')) ? MAX_MSI : name.endsWith('.deb') ? MAX_DEB : MAX_TEXT);
     assets.push({ name, bytes: bytes.length, sha256: sha256(bytes) });
   }
   const sumsText = `${assets.map((asset) => `${asset.sha256}  ${asset.name}`).join('\n')}\n`;

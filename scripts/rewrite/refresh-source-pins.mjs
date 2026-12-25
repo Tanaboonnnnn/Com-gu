@@ -302,9 +302,10 @@ const HEREDOC_BLOCKS = [
       'apps/desktop-linux-v5/src/activity.rs',
       'apps/desktop-linux-v5/src/core_host.rs',
       'apps/desktop-linux-v5/src/updater.rs',
-      'apps/desktop-linux-v5/assets/index.html',
-      'apps/desktop-linux-v5/assets/activity.js',
-      'apps/desktop-linux-v5/assets/activity.css',
+      'apps/desktop-v5/lifecycle.rs',
+      'apps/desktop-v5/assets/index.html',
+      'apps/desktop-v5/assets/activity.js',
+      'apps/desktop-v5/assets/activity.css',
       'apps/desktop-linux-v5/tests/test_source.py',
       'native/crates/comgu-linux-location/Cargo.toml',
       'native/crates/comgu-linux-location/src/lib.rs',
@@ -321,8 +322,17 @@ const HEREDOC_BLOCKS = [
   },
 ];
 
-function addHeredocPins(text, siteId, add) {
-  for (const { marker, key, files } of HEREDOC_BLOCKS) {
+const RELEASE_INSTALL_PROOF_BLOCK = {
+  marker: 'LINUX_RELEASE_INSTALL_PROOF_SHA',
+  key: 'linux-install-proof',
+  files: [
+    'scripts/rewrite/linux-release-installed-proof.sh',
+    'scripts/rewrite/linux-release-installed-proof.py',
+  ],
+};
+
+function addHeredocPins(text, siteId, add, blocks = HEREDOC_BLOCKS) {
+  for (const { marker, key, files } of blocks) {
     const regex = new RegExp(
       `sha256sum --check --strict --status <<'${marker}'\\n((?:          [a-f0-9]{64}  [A-Za-z0-9_./-]+\\n)+)          ${marker}`,
       'd',
@@ -354,14 +364,19 @@ function parseReleaseYml(text) {
   const siteId = '.github/workflows/v5-release.yml';
   const entries = [];
   const add = (key, target, hash, hashSpan) => entries.push({ key, target, hash, hashSpan });
-  const helper = 'scripts/rewrite/windows-product-msi-prototype.ps1';
-  const regex = new RegExp(
-    `\\$path = Join-Path \\$env:GITHUB_WORKSPACE '${escapeRegExp(helper)}'[\\s\\S]{0,800}?-cne '([a-f0-9]{64})'`,
-    'd',
-  );
-  const match = requireOne(text, regex, siteId, `helper ${helper}`);
-  add(`helper:${helper}`, fileTarget(helper), match[1], match.indices[1]);
-  addHeredocPins(text, siteId, add);
+  const helpers = [
+    'scripts/rewrite/windows-product-msi-prototype.ps1',
+    'scripts/rewrite/windows-product-setup-proof.ps1',
+  ];
+  for (const helper of helpers) {
+    const regex = new RegExp(
+      `\\$path = Join-Path \\$env:GITHUB_WORKSPACE '${escapeRegExp(helper)}'[\\s\\S]{0,800}?-cne '([a-f0-9]{64})'`,
+      'd',
+    );
+    const match = requireOne(text, regex, siteId, `helper ${helper}`);
+    add(`helper:${helper}`, fileTarget(helper), match[1], match.indices[1]);
+  }
+  addHeredocPins(text, siteId, add, [...HEREDOC_BLOCKS, RELEASE_INSTALL_PROOF_BLOCK]);
   return entries;
 }
 

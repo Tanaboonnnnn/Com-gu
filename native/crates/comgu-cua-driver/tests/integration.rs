@@ -42,9 +42,13 @@ fn fast_config() -> AdapterConfig {
 }
 
 fn adapter() -> CuaAdapter {
+    adapter_with_command(driver_command())
+}
+
+fn adapter_with_command(command: SidecarCommand) -> CuaAdapter {
     let authorizer: Arc<dyn Authorizer> = Arc::new(|_: &GuiRequest| Ok(()));
     let grants = Arc::new(GrantTable::new(CapabilitySet::ALL));
-    CuaAdapter::new(fast_config(), driver_command(), authorizer, grants).expect("adapter")
+    CuaAdapter::new(fast_config(), command, authorizer, grants).expect("adapter")
 }
 
 #[cfg(windows)]
@@ -137,10 +141,13 @@ fn adapter_handshake_with_real_driver() {
                 assert!(display_set, "list_windows succeeded without DISPLAY");
                 assert!(response.payload["windows"].is_array());
             }
+            Err(CuaError::Refused(comgu_cua_adapter::Refusal::UnsupportedByDriver(missing)))
+                if !display_set && !wayland_set =>
+            {
+                assert_eq!(missing, CapabilitySet::SCREEN);
+            }
             Err(CuaError::DriverRejected { code, .. }) => {
-                if !display_set && !wayland_set {
-                    assert_eq!(code, "DISPLAY_UNAVAILABLE");
-                } else if !display_set {
+                if !display_set && wayland_set {
                     assert_eq!(code, "WAYLAND_WINDOW_UNAVAILABLE");
                 } else {
                     assert_eq!(code, "DISPLAY_UNAVAILABLE");
@@ -165,6 +172,58 @@ fn adapter_handshake_with_real_driver() {
             ),
         }
     }
+    adapter.shutdown().expect("shutdown");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_adapter_refuses_clipboard_before_dispatch_and_remains_usable() {
+    use comgu_cua_adapter::Refusal;
+
+    let adapter = adapter_with_command(
+        driver_command()
+            .env("DISPLAY", "")
+            .env("WAYLAND_DISPLAY", "mock-wayland-0"),
+    );
+    for (operation, payload, missing) in [
+        (
+            Operation::ClipboardRead,
+            json!({}),
+            CapabilitySet::CLIPBOARD_READ,
+        ),
+        (
+            Operation::ClipboardWrite,
+            json!({"text": "synthetic"}),
+            CapabilitySet::CLIPBOARD_WRITE,
+        ),
+    ] {
+        let denied = adapter
+            .execute(GuiRequest::new(operation, payload))
+            .unwrap_err();
+        assert_eq!(
+            denied,
+            CuaError::Refused(Refusal::UnsupportedByDriver(missing))
+        );
+    }
+    // A report about missing clipboard support must not fault or globally
+    // disable the driver. Repeated requests still work in the same session.
+    for _ in 0..2 {
+        let waited = adapter
+            .execute(GuiRequest::new(
+                Operation::Control,
+                json!({"action": "wait", "ms": 0}),
+            ))
+            .expect("non-GUI control route");
+        assert_eq!(waited.payload["waited_ms"], json!(0));
+    }
+    let denied = adapter
+        .execute(GuiRequest::new(
+            Operation::Observe,
+            json!({"action": "list_windows"}),
+        ))
+        .unwrap_err();
+    assert!(matches!(denied, CuaError::DriverRejected { ref code, .. }
+        if code == "WAYLAND_WINDOW_UNAVAILABLE"));
     adapter.shutdown().expect("shutdown");
 }
 

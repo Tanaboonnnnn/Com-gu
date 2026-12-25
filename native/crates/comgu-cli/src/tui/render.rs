@@ -1363,11 +1363,11 @@ mod tests {
         app.open_status();
         app.on_status_report(
             crate::tui::model::StatusOutcome::Running,
-            Some("5.0.1-dev.0".to_owned()),
+            Some("5.0.1".to_owned()),
             0,
         );
         let joined = render(&app).to_text();
-        assert!(joined.contains("● Version 5.0.1-dev.0"));
+        assert!(joined.contains("● Version 5.0.1"));
         assert!(!joined.contains("not reported by Core yet"));
         app.on_status_report(crate::tui::model::StatusOutcome::Running, None, 10);
         let joined = render(&app).to_text();
@@ -1376,11 +1376,11 @@ mod tests {
             crate::tui::model::StatusOutcome::NotRunning(
                 "No ComGu Core owns this profile.".to_owned(),
             ),
-            Some("5.0.1-dev.0".to_owned()),
+            Some("5.0.1".to_owned()),
             20,
         );
         let joined = render(&app).to_text();
-        assert!(!joined.contains("5.0.1-dev.0"));
+        assert!(!joined.contains("5.0.1"));
     }
 
     #[test]
@@ -1585,7 +1585,7 @@ mod tests {
         let mut app = app_at(80, 24);
         app.open_version();
         let joined = render(&app).to_text();
-        assert!(joined.contains("ComGu-CLI 5.0.1-dev.0"));
+        assert!(joined.contains("ComGu-CLI 5.0.1"));
         assert!(joined.contains("Native v5 CLI · interactive dashboard"));
         assert!(joined.contains("version · status · start · stop"));
         assert!(joined.contains("[← Back]"));
@@ -1801,6 +1801,7 @@ mod tests {
             channels: comgu_local_control::state::CHANNELS
                 .into_iter()
                 .map(|channel| comgu_local_control::state::ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: if matches!(channel, "chatgpt_core" | "chatgpt_desktop") {
                         "listening".to_owned()
@@ -1869,7 +1870,7 @@ mod tests {
         app.open_channels();
         app.on_status_report(
             crate::tui::model::StatusOutcome::Running,
-            Some("5.0.1-dev.0".to_owned()),
+            Some("5.0.1".to_owned()),
             0,
         );
         app.on_connections_result(Ok(sample_connections()), 10);
@@ -1887,7 +1888,7 @@ mod tests {
         app.open_profile();
         app.on_status_report(
             crate::tui::model::StatusOutcome::Running,
-            Some("5.0.1-dev.0".to_owned()),
+            Some("5.0.1".to_owned()),
             0,
         );
         app.on_settings_result(Ok(sample_settings()), 10);

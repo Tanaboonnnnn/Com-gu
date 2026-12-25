@@ -627,6 +627,7 @@ mod tests {
             channels: crate::state::CHANNELS
                 .into_iter()
                 .map(|channel| crate::state::ChannelState {
+                    request_seen: false,
                     channel: channel.to_owned(),
                     state: "not_configured".to_owned(),
                     detail: "synthetic state".to_owned(),

@@ -287,3 +287,36 @@ fn idle_timeout_kills_hung_driver_after_stop_deadline() {
     assert!(!process_alive(pid));
     assert!(cua.shutdown().is_ok());
 }
+
+#[test]
+fn generation_bound_requests_do_not_replay_after_idle_retirement() {
+    let dir = TestDir::new("generation-binding");
+    let mut config = fast_config();
+    config.lifecycle.idle_ms = 200;
+    let cua = adapter(&dir, config, &[], allow_all(), all_grants());
+    let first = cua
+        .execute(GuiRequest::new(Operation::Observe, json!({})))
+        .unwrap();
+    let click = || {
+        GuiRequest::new(Operation::Control, json!({"action": "click"}))
+            .in_generation(first.generation)
+    };
+    cua.execute(click()).unwrap();
+    cua.execute(click()).unwrap();
+    assert_eq!(spawn_count(&dir), 1);
+    assert!(wait_phase(&cua, Phase::Stopped, Duration::from_secs(5)));
+    assert_eq!(cua.execute(click()).unwrap_err(), CuaError::StaleGeneration);
+    assert_eq!(spawn_count(&dir), 1, "old frame must not start a driver");
+    let next = cua
+        .execute(GuiRequest::new(Operation::Observe, json!({})))
+        .unwrap();
+    assert_ne!(first.generation, next.generation);
+    assert_eq!(spawn_count(&dir), 2);
+    assert_eq!(cua.execute(click()).unwrap_err(), CuaError::StaleGeneration);
+    cua.execute(
+        GuiRequest::new(Operation::Control, json!({"action": "click"}))
+            .in_generation(next.generation),
+    )
+    .unwrap();
+    assert!(cua.shutdown().is_ok());
+}

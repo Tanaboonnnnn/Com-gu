@@ -266,6 +266,149 @@ pub fn profile(profile: &Path, json: bool, no_color: bool) -> ExitCode {
     }
 }
 
+// Both diagnostic views make exactly one authenticated local request.
+// Reading the settings file directly (or creating a new profile) would not
+// establish what the live Core has actually admitted.
+fn diagnostic_summary(profile: &Path) -> Result<SettingsSummaryData, String> {
+    settings_summary_result(profile).and_then(require_active_lease)
+}
+
+fn require_active_lease(data: SettingsSummaryData) -> Result<SettingsSummaryData, String> {
+    if data.lease != "held" {
+        return Err("ComGu Core does not hold the profile lease.".to_owned());
+    }
+    Ok(data)
+}
+
+fn doctor_json(data: &SettingsSummaryData) -> serde_json::Value {
+    serde_json::json!({
+        "lease": data.lease,
+        "roots": data.approved_roots.len(),
+        "read_only": data.read_only,
+        "machine": {"status": "NOT_RUN"},
+        "credential": {"status": "NOT_RUN"},
+        "desktop": {"backend_configured": data.desktop_backend, "status": "NOT_RUN"}
+    })
+}
+
+fn doctor_text(data: &SettingsSummaryData) -> String {
+    format!(
+        "Lease: {}\nMachine identity: NOT_RUN\nApproved roots: {}\nSecure credentials: NOT_RUN\nDesktop: {} (live capabilities NOT_RUN)\nRead-only: {}\n",
+        data.lease,
+        data.approved_roots.len(),
+        if data.desktop_backend {
+            "backend configured"
+        } else {
+            "no backend configured"
+        },
+        if data.read_only { "on" } else { "off" },
+    )
+}
+
+fn roots_json(data: &SettingsSummaryData) -> Vec<serde_json::Value> {
+    data.approved_roots
+        .iter()
+        .map(|root| serde_json::json!({"name": root.alias, "path": root.path}))
+        .collect()
+}
+
+fn roots_text(data: &SettingsSummaryData) -> String {
+    if data.approved_roots.is_empty() {
+        return "No approved roots.\n".to_owned();
+    }
+    let mut out = String::new();
+    for root in &data.approved_roots {
+        out.push_str(&format!("{}\t{}\n", root.alias, root.path));
+    }
+    out
+}
+
+/// Show current per-surface grants, not offline requested permission flags.
+/// The owner summary and tool projection are bounded authenticated reads.
+pub fn permissions(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    let data = diagnostic_summary(profile)
+        .and_then(|summary| tools_state_result(profile).map(|tools| (summary, tools)));
+    match data {
+        Ok((summary, tools)) if json => write_json!(
+            &serde_json::json!({
+                "read_only": summary.read_only,
+                "surfaces": tools.surfaces.iter().map(|s| serde_json::json!({
+                    "surface": s.surface, "capabilities": s.capabilities
+                })).collect::<Vec<_>>()
+            }),
+            no_color
+        ),
+        Ok((summary, tools)) => {
+            let message = format!(
+                "Read-only: {}\n{}",
+                if summary.read_only { "on" } else { "off" },
+                style::tools(style::stdout_depth(no_color), &tools)
+            );
+            write_stdout(message.as_bytes())
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+/// Identity management is not implemented by the native settings protocol.
+/// Prove only which local profile/lease the owner reports.
+pub fn machine(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match diagnostic_summary(profile) {
+        Ok(data) if json => write_json!(
+            &serde_json::json!({
+                "profile": data.profile, "lease": data.lease, "machine_identity": "NOT_RUN"
+            }),
+            no_color
+        ),
+        Ok(data) => write_stdout(
+            format!(
+                "Profile: {}\nLease: {}\nMachine identity: NOT_RUN\n",
+                data.profile, data.lease
+            )
+            .as_bytes(),
+        ),
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+/// A live owner does not prove an OS service exists. Do not start a service
+/// or infer a service manager state from the authenticated owner response.
+pub fn service_status(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match status_result(profile) {
+        Ok(_) if json => write_json!(
+            &serde_json::json!({
+                "runtime": "running", "lease": "held", "os_service": "NOT_RUN"
+            }),
+            no_color
+        ),
+        Ok(_) => write_stdout(b"Core owner: running\nOS service: NOT_RUN\n"),
+        Err(error) => fail(no_color, error.message()),
+    }
+}
+
+/// v4 doctor covered machine identity, secure credentials, roots and desktop.
+/// Only the live settings summary is proven by the v5 local-control protocol.
+/// Unknown diagnostics stay NOT_RUN; backend presence is not desktop health.
+pub fn doctor(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match diagnostic_summary(profile) {
+        Ok(data) if json => write_json!(&doctor_json(&data), no_color),
+        Ok(data) => write_stdout(doctor_text(&data).as_bytes()),
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+/// v4's `roots [list]` output shape is retained for the approved roots in the
+/// live owner snapshot. Their paths are already explicitly released to this
+/// authenticated local client by settings.summary. No other profile paths,
+/// tokens, channel credentials or unapproved locations are returned.
+pub fn roots(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match diagnostic_summary(profile) {
+        Ok(data) if json => write_json!(&roots_json(&data), no_color),
+        Ok(data) => write_stdout(roots_text(&data).as_bytes()),
+        Err(message) => fail(no_color, &message),
+    }
+}
+
 fn write_stdout(bytes: &[u8]) -> ExitCode {
     match io::stdout().lock().write_all(bytes) {
         Ok(()) => ExitCode::SUCCESS,
@@ -278,4 +421,76 @@ fn fail(no_color: bool, message: &str) -> ExitCode {
     let mut stderr = io::stderr().lock();
     let _ = stderr.write_all(rendered.as_bytes());
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use comgu_local_control::state::{ApprovedRootSummary, ConnectionFlags};
+
+    fn fixture() -> SettingsSummaryData {
+        SettingsSummaryData {
+            profile: "/PRIVATE-SYNTHETIC-PROFILE/comgu5".to_owned(),
+            admission: "admitted".to_owned(),
+            lease: "held".to_owned(),
+            approved_roots: vec![ApprovedRootSummary {
+                alias: "work".to_owned(),
+                path: "/approved/SYNTHETIC-ROOT".to_owned(),
+            }],
+            desktop_backend: false,
+            max_concurrent_jobs: 2,
+            exec_max_sessions: 4,
+            exec_output_limit: 1024,
+            log_limit_bytes: 1024,
+            read_only: false,
+            connections: ConnectionFlags::default(),
+        }
+    }
+
+    #[test]
+    fn doctor_is_bounded_and_does_not_claim_unobserved_capabilities() {
+        for configured in [false, true] {
+            let mut data = fixture();
+            data.desktop_backend = configured;
+            data.read_only = configured;
+            let expected = serde_json::json!({
+                "lease": "held", "roots": 1, "read_only": configured,
+                "machine": {"status": "NOT_RUN"}, "credential": {"status": "NOT_RUN"},
+                "desktop": {"backend_configured": configured, "status": "NOT_RUN"}
+            });
+            assert_eq!(doctor_json(&data), expected);
+            let text = doctor_text(&data);
+            assert!(text.contains("Approved roots: 1\n"));
+            assert!(text.contains("Secure credentials: NOT_RUN\n"));
+            assert!(text.contains("(live capabilities NOT_RUN)\n"));
+            assert!(!text.contains("SYNTHETIC-ROOT"));
+            assert!(!text.contains("PRIVATE-SYNTHETIC-PROFILE"));
+        }
+    }
+
+    #[test]
+    fn roots_show_only_approved_roots_using_v4_shape() {
+        let mut data = fixture();
+        assert_eq!(roots_text(&data), "work\t/approved/SYNTHETIC-ROOT\n");
+        assert_eq!(
+            roots_json(&data),
+            vec![serde_json::json!({
+                "name": "work", "path": "/approved/SYNTHETIC-ROOT"
+            })]
+        );
+        data.approved_roots.clear();
+        assert_eq!(roots_text(&data), "No approved roots.\n");
+        assert!(roots_json(&data).is_empty());
+    }
+
+    #[test]
+    fn released_lease_is_refused_without_output() {
+        let mut data = fixture();
+        assert!(require_active_lease(data.clone()).is_ok());
+        data.lease = "released".to_owned();
+        assert_eq!(
+            require_active_lease(data).unwrap_err(),
+            "ComGu Core does not hold the profile lease."
+        );
+    }
 }

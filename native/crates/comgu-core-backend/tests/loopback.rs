@@ -471,15 +471,7 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
     let listed = server.post(&gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
 
     // Core tools on the combined path reach the real File engine.
@@ -492,6 +484,45 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
     let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("\n1\talpha"), "{text}");
     assert_no_physical_leak(text, &fixture.root);
+
+    let image = server
+        .post(
+            &gemini,
+            &call_body(json!(6), "view_image", json!({"path":"/project/pic.png"})),
+        )
+        .sse_json();
+    assert!(image["result"].get("isError").is_none(), "{image}");
+    assert_eq!(image["result"]["content"][0]["mimeType"], "image/png");
+    assert_eq!(image["result"]["content"][0]["data"], tiny_png_base64());
+    let patch = server.post(
+        &gemini,
+        &call_body(json!(7), "apply_patch", json!({
+            "patch":"*** Begin Patch\n*** Update File: /project/a.txt\n@@\n-alpha\n+updated\n*** End Patch"
+        })),
+    ).sse_json();
+    assert!(patch["result"].get("isError").is_none(), "{patch}");
+    assert_eq!(
+        std::fs::read(fixture.root.join("a.txt")).unwrap(),
+        b"updated\nbeta\ngamma\n"
+    );
+
+    // This plain raw fixture has no explicitly owner-approved authenticated
+    // command service. Command capability bits alone must not register or
+    // dispatch terminal tools over a Gemini path token.
+    for (id, tool, arguments) in [
+        (
+            json!(8),
+            "exec_command",
+            json!({"cmd":"echo hi","request_id":"fixture"}),
+        ),
+        (json!(9), "write_stdin", json!({"session_id":1,"chars":""})),
+    ] {
+        let response = server.post(&gemini, &call_body(id, tool, arguments));
+        assert_eq!(response.status, 200);
+        let rpc = response.sse_json();
+        assert_eq!(rpc["error"]["code"], -32602, "{tool}: {rpc}");
+        assert_eq!(rpc["error"]["message"], format!("Tool {tool} not found"));
+    }
 
     // Desktop tools are listed but return TOOL_UNAVAILABLE until the CUA
     // adapter is wired.

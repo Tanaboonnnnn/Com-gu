@@ -18,12 +18,10 @@ use crate::home_status_reply::{
     STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report,
 };
 
-#[path = "../../../native/crates/comgu-local-control/src/state.rs"]
-pub(crate) mod state;
+pub(crate) use comgu_local_control::state;
 #[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]
 mod windows_client;
-#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
-pub(crate) mod wire;
+pub(crate) use comgu_local_control::activity as wire;
 
 const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
@@ -281,8 +279,12 @@ impl StatusFailure {
 
 fn status_reply(profile: &Path, frame: &str) -> Result<StatusReport, StatusFailure> {
     let mut pipe = open_pipe(profile).map_err(|_| StatusFailure::NotConnected)?;
+    status_exchange(&mut pipe, frame)
+}
+
+fn status_exchange(pipe: &mut File, frame: &str) -> Result<StatusReport, StatusFailure> {
     let reply =
-        exchange(&mut pipe, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
+        exchange(pipe, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
             ExchangeError::Io => StatusFailure::Exchange,
             ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
         })?;
@@ -294,10 +296,16 @@ fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
     status_reply(profile, &status_frame(&token))
 }
 
-pub(crate) fn stop(profile: &Path) -> Result<(), String> {
+pub(crate) fn stop(profile: &Path, begin_write: impl FnOnce() -> bool) -> Result<(), String> {
     let token =
         windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
-    match status_reply(profile, &stop_frame(&token)) {
+    let mut pipe = open_pipe(profile)?;
+    // Token or pipe-open failures are definitely unsent. A write attempt can
+    // have an ambiguous result even when write_all, flush or read fails.
+    if !begin_write() {
+        return Err("Core stop already requested or no longer authorized.".into());
+    }
+    match status_exchange(&mut pipe, &stop_frame(&token)) {
         Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(()),
         Ok(_) => Err("Core refused the stop request.".to_owned()),
         Err(failure) => Err(failure.message().to_owned()),
@@ -396,22 +404,48 @@ pub async fn activity_detail(
         .map_err(|_| "Activity request failed.".to_owned())?
 }
 
-#[tauri::command]
-pub async fn core_status(state: tauri::State<'_, ActivityState>) -> Result<CoreStatus, String> {
-    let profile = state.current_profile();
-    tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
-        .await
-        .map_err(|_| "Core status request failed.".to_owned())
+use crate::lifecycle::Lifecycle;
+
+#[derive(serde::Serialize)]
+pub struct DesktopStatus {
+    #[serde(flatten)]
+    status: CoreStatus,
+    owned: bool,
+    can_start: bool,
+    owner_busy: bool,
 }
 
 #[tauri::command]
-pub async fn core_stop(state: tauri::State<'_, ActivityState>) -> Result<(), String> {
-    let profile = state
-        .current_profile()
-        .ok_or_else(|| "No profile admitted.".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || stop(&profile))
+pub async fn core_status(
+    state: tauri::State<'_, ActivityState>,
+    lifecycle: tauri::State<'_, Lifecycle>,
+) -> Result<DesktopStatus, String> {
+    let profile = state.current_profile();
+    let status = tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
         .await
-        .map_err(|_| "Core stop request failed.".to_owned())?
+        .map_err(|_| "Core status request failed.".to_owned())?;
+    let (owned, can_start, owner_busy) = lifecycle.controls_with_busy();
+    Ok(DesktopStatus {
+        status,
+        owned,
+        can_start,
+        owner_busy,
+    })
+}
+
+#[tauri::command]
+pub async fn core_start(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(false, true).await
+}
+
+#[tauri::command]
+pub async fn core_stop(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(true, false).await
+}
+
+#[tauri::command]
+pub async fn core_restart(lifecycle: tauri::State<'_, Lifecycle>) -> Result<(), String> {
+    lifecycle.request(true, true).await
 }
 
 #[tauri::command]
@@ -456,6 +490,22 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Option<PathBuf>, ()> {
         parse_profile_arg(args.iter().copied().map(OsString::from))
+    }
+
+    #[test]
+    fn stop_missing_token_never_marks_a_write_attempt() {
+        let mut nonce = [0_u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let profile = std::env::temp_dir().join(format!(
+            "comgu5-no-stop-token-{:016x}",
+            u64::from_le_bytes(nonce)
+        ));
+        std::fs::create_dir(&profile).unwrap();
+        let result = stop(&profile, || {
+            panic!("missing token cannot reach the write boundary")
+        });
+        std::fs::remove_dir(&profile).unwrap();
+        assert!(result.is_err());
     }
 
     #[test]

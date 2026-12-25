@@ -156,6 +156,23 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
     let forwarded = proxy.requests();
     assert_eq!(forwarded.len(), 1);
     assert_eq!(forwarded[0].principal, principal);
+    let initial_proof = proxy.authorities().pop().expect("gateway-issued proof");
+    assert_eq!(initial_proof.principal(), principal);
+    assert!(initial_proof.is_current());
+    assert!(!format!("{initial_proof:?}").contains(&tokens.access));
+    assert!(!format!("{initial_proof:?}").contains(&principal));
+    // A client header or body cannot replace the authenticated principal.
+    let spoof = client.mcp(
+        Some(&tokens.access),
+        &serde_json::json!({
+            "jsonrpc":"2.0", "id":78, "method":"tools/list", "principal":"spoofed"
+        }),
+        &[("x-principal", "spoofed")],
+    );
+    assert_eq!(spoof.status, 200);
+    let same_proof = proxy.authorities().pop().unwrap();
+    assert_eq!(same_proof.principal(), principal);
+    assert!(same_proof.same_session(&initial_proof));
     assert_eq!(forwarded[0].path, "/mcp");
     assert!(
         forwarded[0]
@@ -167,6 +184,8 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
     clock.advance(ACCESS_TTL_MS + 1);
     let expired = client.mcp(Some(&tokens.access), &mcp_rpc(8, "tools/list"), &[]);
     assert_eq!(expired.status, 401);
+    assert!(!initial_proof.is_current());
+    assert_eq!(proxy.authorities().len(), 2);
     assert!(
         log_lines(dir.path()).iter().any(|line| {
             line["phase"] == "POST /mcp"
@@ -208,6 +227,11 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
             .status,
         401
     );
+    let rotated_proof = proxy.authorities().pop().unwrap();
+    assert_eq!(rotated_proof.principal(), principal);
+    assert!(!rotated_proof.same_session(&initial_proof));
+    assert!(rotated_proof.is_current());
+    assert!(!initial_proof.is_current());
     let stale_refresh = refresh(
         &client,
         &client_id,
@@ -233,6 +257,7 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
     assert_eq!(route_file["issuer"], MANUAL_ISSUER);
     assert_eq!(route_file["port"], gateway.port());
     drop(gateway);
+    assert!(!rotated_proof.is_current());
 
     let proxy2 = StubProxy::new();
     let restored = RunningGateway::restore(
@@ -261,6 +286,10 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
         200,
         "restored access token works without re-pairing"
     );
+    let restored_proof = proxy2.authorities().pop().unwrap();
+    assert_eq!(restored_proof.principal(), principal);
+    assert!(restored_proof.is_current());
+    assert!(!restored_proof.same_session(&rotated_proof));
     clock.advance(ACCESS_TTL_MS + 1);
     let refreshed_after_restart = refresh(
         &client2,
@@ -293,6 +322,29 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
             && line["hasTokens"] == true
             && line["resumable"] == true
     }));
+    let latest_proof = proxy2.authorities().pop().unwrap();
+    assert!(latest_proof.is_current());
+    let old_private_state = std::fs::read(dir.join("pairing.json")).unwrap();
+    restored.revoke().expect("owner revocation");
+    assert_eq!(
+        client2
+            .mcp(Some(&third_access), &mcp_rpc(13, "tools/list"), &[])
+            .status,
+        401
+    );
+    // Deliberately restore old synthetic owner state without rechecking the
+    // retained proof between revoke and restore. Its explicit retirement
+    // epoch must still prevent reusing old GUI authorization.
+    std::fs::write(dir.join("pairing.json"), old_private_state).unwrap();
+    assert!(!latest_proof.is_current());
+    assert_eq!(
+        client2
+            .mcp(Some(&third_access), &mcp_rpc(14, "tools/list"), &[])
+            .status,
+        200
+    );
+    let new_proof = proxy2.authorities().pop().unwrap();
+    assert!(new_proof.is_current() && !new_proof.same_session(&latest_proof));
 }
 
 #[test]

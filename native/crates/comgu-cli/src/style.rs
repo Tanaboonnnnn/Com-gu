@@ -708,10 +708,55 @@ fn banner(depth: ColorDepth) -> String {
     out
 }
 
+/// Explicit help is successful plain stdout (including when --json is present),
+/// matching the v4 help contract. Bad invocations still use the compact usage
+/// error on stderr. No profile, local connection or terminal is needed.
+pub fn help_text() -> String {
+    let mut text = usage(ColorDepth::Plain);
+    text.push_str(concat!(
+        "\nCommands:\n",
+        "  help, --help, -h    Show this help without starting Core.\n",
+        "  version, --version, -v    Print the CLI version.\n",
+        "  status            Inspect the authenticated local Core.\n",
+        "  start             Start the Core owner (Linux/Unix; not Windows).\n",
+        "  stop              Request shutdown of the running owner.\n",
+        "  channels          Show bounded per-channel connection state.\n",
+        "  tools             Show the MCP tool surface and its current grants.\n",
+        "  activity [list | show <id>]    Inspect bounded job history.\n",
+        "  profile, settings    Inspect the admitted Core settings summary.\n",
+        "  doctor            Read-only diagnostics for a running Core.\n",
+        "  roots [list]      List approved roots from the Core settings summary.\n",
+        "  setup [--root <path>]   Prepare a private native profile offline (Linux).\n",
+        "  roots add <path> | remove <alias>   Change approved folders offline (Linux).\n",
+        "  permissions [<name|read-only> on|off]   Live grants or offline edit (Linux).\n",
+        "  connect|disconnect <provider>   Save existing provider enablement offline (Linux).\n",
+        "  machine [show]    Inspect the reported native profile, not machine identity.\n",
+        "  service status   Inspect the live owner, not an OS service manager.\n",
+        "  tui, dashboard    Open the dashboard on an interactive terminal.\n",
+        "\nOptions:\n",
+        "  --profile <path>  Explicit v5 profile path (required for runtime commands).\n",
+        "  --json            Machine-readable output for inspection commands.\n",
+        "  --no-color        Disable terminal colour.\n",
+        "  --no-tui          Disable the dashboard.\n",
+        "\nNotes:\n",
+        "  Windows: start the installed Desktop, then use the same v5 profile path.\n",
+        "  The inspection commands require a running, authenticated Core.\n",
+        "  doctor reports machine identity, credential health and live desktop tests as NOT_RUN.\n",
+        "  Linux offline edits require an exclusive profile lease, never start Core, and\n",
+        "  connect/disconnect saves provider intent only; it does not connect to a service.\n",
+        "  Providers: openai_tunnel, tailscale, zrok2 (already configured for connect).\n",
+        "  Windows: use Desktop settings/setup for owner configuration.\n",
+        "  Legacy service management, machine rename/clone, logs and doctor --repair-ownership\n",
+        "  are not native CLI commands; activity is job\n",
+        "  history, not a raw log export.\n",
+    ));
+    text
+}
+
 pub fn usage(depth: ColorDepth) -> String {
     match depth {
         ColorDepth::Plain => {
-            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n".to_owned()
+            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n".to_owned()
         }
         _ => {
             let mut out = banner(depth);
@@ -732,6 +777,7 @@ pub fn usage(depth: ColorDepth) -> String {
             ));
             out.push_str(&format!("{}\n", paint(depth, Tone::Title, "Commands")));
             for (name, about) in [
+                ("help", "Show supported native commands and limits"),
                 ("version", "Print the CLI version"),
                 ("status", "Show Core status for a profile"),
                 ("start", "Start Core for a profile"),
@@ -741,7 +787,10 @@ pub fn usage(depth: ColorDepth) -> String {
                 ("activity", "List jobs or show one job (show <id>)"),
                 ("profile", "Show profile and settings summary"),
                 ("settings", "Show profile and settings summary"),
+                ("doctor", "Read-only diagnostics for a running Core"),
+                ("roots", "List approved roots (list)"),
                 ("tui", "Open the interactive dashboard"),
+                ("dashboard", "Alias for tui"),
             ] {
                 out.push_str(&format!(
                     "  {}  {}\n",
@@ -829,6 +878,7 @@ mod tests {
             "  comgu <command> [--profile <path>] [--json] [--no-color]\n",
             "\n",
             "Commands\n",
+            "  help        Show supported native commands and limits\n",
             "  version     Print the CLI version\n",
             "  status      Show Core status for a profile\n",
             "  start       Start Core for a profile\n",
@@ -838,7 +888,10 @@ mod tests {
             "  activity    List jobs or show one job (show <id>)\n",
             "  profile     Show profile and settings summary\n",
             "  settings    Show profile and settings summary\n",
+            "  doctor      Read-only diagnostics for a running Core\n",
+            "  roots       List approved roots (list)\n",
             "  tui         Open the interactive dashboard\n",
+            "  dashboard   Alias for tui\n",
             "\n",
             "Flags\n",
             "  --profile <path>  Explicit v5 profile path (required for runtime commands)\n",
@@ -971,7 +1024,7 @@ mod tests {
         );
         assert_eq!(
             usage(ColorDepth::Plain),
-            "Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n"
+            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n"
         );
         let plain = [
             version(ColorDepth::Plain),
@@ -1171,6 +1224,7 @@ mod tests {
             let visible = strip_sgr(&usage(depth));
             for needle in [
                 "Commands",
+                "  help        Show supported native commands and limits",
                 "  version     Print the CLI version",
                 "  status      Show Core status for a profile",
                 "  start       Start Core for a profile",
@@ -1180,7 +1234,10 @@ mod tests {
                 "  activity    List jobs or show one job (show <id>)",
                 "  profile     Show profile and settings summary",
                 "  settings    Show profile and settings summary",
+                "  doctor      Read-only diagnostics for a running Core",
+                "  roots       List approved roots (list)",
                 "  tui         Open the interactive dashboard",
+                "  dashboard   Alias for tui",
                 "Flags",
                 "  --profile <path>  Explicit v5 profile path (required for runtime commands)",
                 "  --json            Machine-readable output",
@@ -1240,16 +1297,19 @@ mod tests {
         ConnectionsStateData {
             channels: vec![
                 ChannelState {
+                    request_seen: false,
                     channel: "chatgpt_core".to_owned(),
                     state: "listening".to_owned(),
                     detail: "Loopback MCP listener is serving this surface.".to_owned(),
                 },
                 ChannelState {
+                    request_seen: false,
                     channel: "zrok2".to_owned(),
                     state: "refused".to_owned(),
                     detail: "zrok proof refused".to_owned(),
                 },
                 ChannelState {
+                    request_seen: false,
                     channel: "dotmai".to_owned(),
                     state: "not_configured".to_owned(),
                     detail: String::new(),

@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use comgu_cua_adapter::capability::CapabilitySet;
 use comgu_cua_adapter::protocol::{DriverFrame, PROTOCOL_VERSION};
 use comgu_cua_driver::{JobOutcome, Runtime};
 use serde::Deserialize;
@@ -130,7 +129,7 @@ fn main() -> ExitCode {
     });
     shared.write_frame(&DriverFrame::Ready {
         protocol: PROTOCOL_VERSION,
-        capabilities: CapabilitySet::ALL,
+        capabilities: comgu_cua_driver::platform::capabilities(),
     });
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());

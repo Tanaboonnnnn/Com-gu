@@ -79,12 +79,12 @@ or `settings.summary`.
 `comgu-confinement` defines a validated `ConfinementPolicy` (filesystem read
 roots, write roots, network denial, process and memory limits) and a
 `PreparedConfinement` apply step. `ExecConfig::default()` uses
-`ConfinementMode::Default`: confinement is enforced when the OS mechanism is
-available, and a command runs unconfined only when the mechanism is unsupported
-(`UnsupportedKernel` or `UnsupportedPlatform`), with a warning,
-`confinement: "unavailable"` in the tool response and a
-`confinement_unavailable` event in `core.log`. `with_confinement` selects an
-explicit fail-closed policy and `without_confinement()` opts out.
+`ConfinementMode::Default`: the OS policy must be enforceable. Unsupported
+kernels/platforms and other preparation or apply failures refuse execution;
+there is no unconfined retry. An unavailable confinement event records
+`action=refused`. `with_confinement` selects an explicit policy;
+`without_confinement()` is a separate explicit library opt-out, not a fallback
+or the shipped default.
 
 ### Fail-closed rules
 
@@ -95,10 +95,9 @@ explicit fail-closed policy and `without_confinement()` opts out.
   spawned. Any preparation or child-apply failure refuses the spawn
   (`TerminalError::ConfinementUnavailable` or `SpawnFailed`); there is no
   fallback to an unconfined child.
-- In `Default` mode, only `UnsupportedKernel`/`UnsupportedPlatform` fall back
-  to an unconfined child (with the warning and log event above). Every other
-  preparation error (policy, root, token, Job Object, ACL or apply failure)
-  fails closed and refuses the spawn.
+- `Default` mode also fails closed on unsupported kernels/platforms, policy,
+  root, token, Job Object, ACL or apply failures. It never retries the command
+  under a weaker policy, including later commands in a batch.
 - Linux refuses with `UnsupportedKernel` when the kernel lacks Landlock or
   seccomp (including the required seccomp actions), or on unsupported
   architectures.
@@ -198,9 +197,9 @@ never detects or removes v4; artifacts remain unsigned.
 
 ### NOT_RUN
 
-- Linux Landlock/seccomp runtime enforcement and macOS default-fallback
-  behavior are verified by the hosted probe/CI, not on the local Windows
-  device.
+- Linux Landlock/seccomp runtime enforcement and unsupported-platform
+  refusal require the same-revision hosted-platform probe; Cloud hosts that
+  cannot enforce the mechanism are not proof of installed-app enforcement.
 - Windows 10/ARM64, live Core/profile startup under a real `ProfileLease`,
   MCP tool exposure of confinement, and real installed-app checks are NOT_RUN.
 - Windows read-root and network confinement are not implemented; they are not

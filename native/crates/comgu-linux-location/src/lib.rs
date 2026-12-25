@@ -509,6 +509,8 @@ mod tests {
             let base = scratch();
             let leaf = base.join("comgu5");
             fs::DirBuilder::new().mode(0o755).create(&leaf).unwrap();
+            // A private test umask may have removed the bits under test.
+            fs::set_permissions(&leaf, fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(admit(&leaf), Err(LocationError::WrongMode));
             fs::remove_dir(&leaf).unwrap();
             let target = base.join("target");

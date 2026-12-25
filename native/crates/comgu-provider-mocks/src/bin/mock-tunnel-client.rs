@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use comgu_provider_mocks::http::{self, Request, Response};
 use comgu_provider_mocks::now_ms;
@@ -129,6 +129,17 @@ fn run() -> i32 {
             return 2;
         }
     }
+    // Optional test-fixture rendezvous, before *any* listener, health file
+    // or control-plane registration exists. Unlike a sleep in the test,
+    // this keeps a new generation from advancing while Windows probes the
+    // previous closed socket. This binary is only the provider mock.
+    if !wait_for_health_start_gate() {
+        println!(
+            "{}",
+            json_line("ERROR", "mock health start gate failed", None)
+        );
+        return 2;
+    }
     let listener = match TcpListener::bind(&health_addr) {
         Ok(listener) => listener,
         Err(_) => {
@@ -158,12 +169,12 @@ fn run() -> i32 {
     }));
     let exit = Arc::new(AtomicBool::new(false));
     let crash = Arc::new(AtomicBool::new(false));
-    {
+    let health_thread = {
         let state = Arc::clone(&state);
         let exit = Arc::clone(&exit);
         let crash = Arc::clone(&crash);
-        thread::spawn(move || serve_health(listener, state, exit, crash));
-    }
+        thread::spawn(move || serve_health(listener, state, exit, crash))
+    };
     println!("{}", json_line("INFO", "tunnel client starting", None));
     let harpoon = serde_json::json!({
         "level": "WARN",
@@ -210,7 +221,10 @@ fn run() -> i32 {
     }
     loop {
         if exit.load(Ordering::SeqCst) {
-            return 0;
+            // Model a graceful provider exit rather than terminating a
+            // still-listening worker with ExitProcess. The handler finishes
+            // the exit response, releases its listener and joins first.
+            return if health_thread.join().is_ok() { 0 } else { 1 };
         }
         if crash.load(Ordering::SeqCst) {
             return 1;
@@ -333,6 +347,10 @@ fn serve_health(
     exit: Arc<AtomicBool>,
     crash: Arc<AtomicBool>,
 ) {
+    let exit_requested = Arc::clone(&exit);
+    listener
+        .set_nonblocking(true)
+        .expect("fixture listener nonblocking");
     let handler = move |request: &Request| match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/readyz") => {
             let ready = state
@@ -390,13 +408,20 @@ fn serve_health(
         }
         _ => Response::json(404, serde_json::json!({ "error": "not found" })),
     };
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = http::handle_connection(stream, &handler);
+    while !exit_requested.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = http::handle_connection(stream, &handler);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => panic!("fixture health listener failed: {}", error.kind()),
+        }
     }
 }
 
@@ -434,6 +459,34 @@ fn update_state(state: &Arc<Mutex<HealthState>>, status_json: &str, metrics: &st
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.status_json = status_json.to_owned();
     state.metrics_text = metrics.to_owned();
+}
+
+fn wait_for_health_start_gate() -> bool {
+    let Some(path) = std::env::var_os("COMGU_MOCK_HEALTH_START_GATE") else {
+        return true;
+    };
+    let path = std::path::PathBuf::from(path);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut waiting = false;
+    loop {
+        match std::fs::metadata(&path) {
+            Ok(metadata) => return metadata.is_file(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if !waiting {
+            // Notify the parent test that this generation really arrived
+            // at the gate, without starting a listener or publishing a URL.
+            if std::fs::write(path.with_extension("waiting"), b"waiting").is_err() {
+                return false;
+            }
+            waiting = true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn write_url_file(path: &str, url: &str) -> std::io::Result<()> {

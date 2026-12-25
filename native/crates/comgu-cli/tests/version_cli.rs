@@ -3,9 +3,9 @@ use std::{
     process::{Command, Output},
 };
 
-const PREVIEW: &[u8] = b"5.0.1-dev.0\n";
+const PREVIEW: &[u8] = b"5.0.1\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
+const USAGE: &[u8] = b"Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n";
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"))
@@ -85,6 +85,9 @@ fn runtime_commands_without_a_profile_fail_closed_without_echoing_arguments() {
         &["activity", "show", "job-1"],
         &["profile"],
         &["settings"],
+        &["doctor"],
+        &["roots"],
+        &["roots", "list"],
     ];
     for args in groups {
         expect(run(args), 1, b"", BAD_PROFILE);
@@ -92,17 +95,74 @@ fn runtime_commands_without_a_profile_fail_closed_without_echoing_arguments() {
 }
 
 #[test]
-fn help_and_unknown_commands_are_unavailable_and_never_echo_arguments() {
+fn unknown_commands_are_unavailable_and_never_echo_arguments() {
     let groups: &[&[&str]] = &[
         &[],
-        &["help"],
-        &["--help", "version"],
         &["--", "version"],
         &["", "-v"],
         &["UNKNOWN-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
     ];
     for args in groups {
         expect(run(args), 2, b"", USAGE);
+    }
+}
+
+#[test]
+fn explicit_help_aliases_are_successful_stdout_without_profile_access() {
+    let help = run(&["help"]);
+    let output = std::str::from_utf8(&help.stdout).unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert!(help.stdout.starts_with(USAGE));
+    for required in [
+        "help, --help, -h",
+        "roots [list]",
+        "tui, dashboard",
+        "Windows: start the installed Desktop",
+        "credential health and live desktop tests as NOT_RUN",
+        "machine rename/clone",
+        "doctor --repair-ownership",
+        "Prepare a private native profile offline",
+        "history, not a raw log export.",
+    ] {
+        assert!(output.contains(required), "{required}: {output}");
+    }
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["--help", "version"],
+        &["--no-tui", "help"],
+        &["--json", "help"],
+        &["help", "--profile", "PRIVATE-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
+        &["start", "--help", "--profile", "PROFILE-DO-NOT-READ"],
+        &["stop", "-h", "--profile", "PROFILE-DO-NOT-READ"],
+        &["roots", "add", "--help", "PROFILE-DO-NOT-READ"],
+    ] {
+        expect(run(args), 0, &help.stdout, b"");
+    }
+    expect(run(&["help", "--profile"]), 1, b"", BAD_PROFILE);
+    expect(run(&["help", "--profile", "--help"]), 1, b"", BAD_PROFILE);
+    assert!(!output.contains("PRIVATE-SYNTHETIC"));
+    assert!(!output.contains("PROFILE-DO-NOT-READ"));
+}
+
+#[test]
+fn native_diagnostics_refuse_unsupported_mutations_and_unexpected_operands() {
+    for args in [
+        &["doctor", "--repair-ownership"][..],
+        &["doctor", "bogus"],
+        &["roots", "add"],
+        &["roots", "remove", "project", "unexpected"],
+        &["setup", "--unknown"],
+        &["connect", "gemini_gateway"],
+        &["permissions", "screen", "maybe"],
+        &["machine", "rename", "new"],
+        &["service", "install"],
+        &["roots", "list", "unexpected"],
+    ] {
+        let mut invocation = args.to_vec();
+        invocation.extend(["--profile", "PROFILE-DO-NOT-READ", "--json"]);
+        expect(run(&invocation), 2, b"", USAGE);
     }
 }
 
@@ -137,8 +197,9 @@ fn no_color_is_consumed_globally_and_keeps_plain_bytes() {
     ] {
         expect(run(args), 0, PREVIEW, b"");
     }
-    expect(run(&["--no-color", "help"]), 2, b"", USAGE);
-    expect(run(&["help", "--no-color"]), 2, b"", USAGE);
+    let help = run(&["help"]);
+    expect(run(&["--no-color", "help"]), 0, &help.stdout, b"");
+    expect(run(&["help", "--no-color"]), 0, &help.stdout, b"");
     expect(run(&["--no-color"]), 2, b"", USAGE);
     expect(run(&["--no-color", "status"]), 1, b"", BAD_PROFILE);
     expect(run(&["status", "--no-color"]), 1, b"", BAD_PROFILE);
@@ -150,7 +211,8 @@ fn no_color_is_consumed_globally_and_keeps_plain_bytes() {
 fn colour_capable_environment_does_not_change_piped_output() {
     let colour = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
     expect(run_env(&["version"], &colour), 0, PREVIEW, b"");
-    expect(run_env(&["help"], &colour), 2, b"", USAGE);
+    let help = run(&["help"]);
+    expect(run_env(&["help"], &colour), 0, &help.stdout, b"");
     expect(run_env(&["status"], &colour), 1, b"", BAD_PROFILE);
     let no_color = [("NO_COLOR", "1"), ("COLORTERM", "truecolor")];
     expect(run_env(&["version"], &no_color), 0, PREVIEW, b"");

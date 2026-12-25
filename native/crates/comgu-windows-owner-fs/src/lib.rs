@@ -9,6 +9,9 @@
 #[cfg(any(test, windows))]
 mod policy;
 
+#[cfg(any(windows, test))]
+mod workspace_edit_contract;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
@@ -35,6 +38,13 @@ pub use windows::{
     LocalWorkspacePublishHold, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
     qualify_local_home_core_peer,
+};
+#[cfg(windows)]
+pub use windows::{
+    HeldEditRoot, HeldZrokRecordStore, HostedZrokRecord, VerifiedWorkspaceEdit,
+    WorkspaceEditAuthority, WorkspaceEditFailure, private_settings_profile_is_installed,
+    private_settings_setup_available, read_private_settings, workspace_directory_identity,
+    write_private_settings,
 };
 
 #[cfg(windows)]

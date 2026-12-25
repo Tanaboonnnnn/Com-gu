@@ -17,24 +17,30 @@
 //! - `POST /token` authorization-code exchange and refresh-token rotation;
 //! - `POST /mcp` bearer validation and a proxy seam to the Core MCP server.
 //!
-//! Pairing state is bound to the exact issuer and route kind, stores only
+//! Pairing state is bound to the exact issuer, route kind and approved grant. It stores
 //! SHA-256 digests of tokens/secrets/PIN/codes plus expiries, and is written
 //! atomically with owner-only permissions. Every exchange and refresh
 //! persists the complete `tokens` object before returning, so access-token
-//! expiry and process restarts never require re-pairing. Rejections are
+//! expiry and unchanged-grant restarts need no re-pairing. Rejections are
 //! recorded in a bounded `handshake-status.ndjson` with fixed reason labels.
 #![forbid(unsafe_code)]
+
+// Reuse the actual synthetic OAuth fixture from crate-internal tests.
+#[cfg(test)]
+extern crate self as comgu_gemini_gateway;
 
 pub mod crypto;
 pub mod gateway;
 pub mod http;
 pub mod issuer;
+mod owned_state;
+pub use owned_state::{HostedOwnerRecord, HostedOwnerRecords, write as write_owner_zrok_state};
 pub mod state;
 pub mod status;
 
 pub use gateway::{
-    BoxFuture, GatewayConfig, GatewayError, GatewayStatus, McpProxy, ProxyRequest, ProxyResponse,
-    RestoreOptions, RunningGateway, ZrokProof,
+    BoxFuture, GatewayConfig, GatewayError, GatewayStatus, HostedZrokVerificationError, McpProxy,
+    ProxyRequest, ProxyResponse, RestoreOptions, RunningGateway, ZrokProof,
 };
 pub use issuer::{
     RouteError, RouteInfo, RouteKind, RouteRecord, RouteRecordError, RouteSpec, google_callback,
@@ -42,8 +48,8 @@ pub use issuer::{
 };
 pub use state::{
     ACCESS_TTL_MS, Armed, AuthInspection, AuthRequest, CODE_TTL_MS, ClientCredentials, Clock,
-    ExchangeRequest, Failure, PAIR_TTL_MS, PairingStatus, PairingStore, PinStyle, REFRESH_TTL_MS,
-    RefreshRequest, RegisteredClient, Rejection, StateError, TokenResponse, VerifyStatus,
-    system_clock,
+    ExchangeRequest, Failure, PAIR_TTL_MS, PairingGrant, PairingStatus, PairingStore, PinStyle,
+    REFRESH_TTL_MS, RefreshRequest, RegisteredClient, Rejection, StateError, TokenResponse,
+    VerifyStatus, system_clock,
 };
 pub use status::HandshakeLog;

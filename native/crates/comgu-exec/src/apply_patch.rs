@@ -15,7 +15,7 @@ use crate::ExecResponse;
 use crate::command::{ResolvedWorkdir, resolve_workdir};
 use crate::text::{DEFAULT_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS_CEILING, truncated_output};
 use comgu_files::{ApprovedRoots, FileEngine};
-use comgu_patch::{Capabilities, apply_patch, parse_patch};
+use comgu_patch::{Capabilities, apply_patch_authorized, parse_patch};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -315,6 +315,16 @@ pub fn intercept_exec_patch(
     argv: &[String],
     max_output_tokens: Option<u64>,
 ) -> Option<Result<ExecResponse, String>> {
+    intercept_exec_patch_authorized(roots, workdir, argv, max_output_tokens, &|| true)
+}
+
+pub(crate) fn intercept_exec_patch_authorized(
+    roots: &Arc<ApprovedRoots>,
+    workdir: &ResolvedWorkdir,
+    argv: &[String],
+    max_output_tokens: Option<u64>,
+    authority: &dyn Fn() -> bool,
+) -> Option<Result<ExecResponse, String>> {
     let (patch, cd) = match maybe_parse_apply_patch_for_exec(argv, &workdir.physical) {
         InterceptParse::NotApplyPatch => return None,
         InterceptParse::CorrectnessError(message) => {
@@ -337,7 +347,7 @@ pub fn intercept_exec_patch(
         move_file: true,
         delete_file: true,
     };
-    let result = apply_patch(&engine, &rewritten, capabilities);
+    let result = apply_patch_authorized(&engine, &rewritten, capabilities, authority);
     if result.is_error {
         return Some(Err(result.text));
     }

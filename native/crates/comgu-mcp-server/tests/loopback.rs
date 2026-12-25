@@ -810,10 +810,10 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     // ChatGPT Core path: Core tools only, no Desktop tools.
     let core_list = post_json(port, &host, &core, &list_body(false));
     assert_eq!(tool_names(&core_list), ["read", "view_image", "find"]);
-    // ChatGPT Desktop path unchanged: admitted, lists no tools.
+    // ChatGPT Desktop remains separate and serves the explicitly wired backend.
     let desktop_list = post_json(port, &host, &desktop, &list_body(false));
     assert_eq!(desktop_list.status, 200);
-    assert_eq!(tool_names(&desktop_list), Vec::<String>::new());
+    assert_eq!(tool_names(&desktop_list), ["observe", "computer"]);
     // Gemini combined path: Core + Desktop tools.
     let gemini_list = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(gemini_list.status, 200);
@@ -860,7 +860,7 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     );
 
     // Widen the live capabilities: Core lists all six Core tools; Gemini lists
-    // all six Core tools plus both Desktop tools; Desktop stays unchanged.
+    // all six Core tools plus both Desktop tools; dedicated Desktop stays separate.
     let mut live = read_search_desktop_live();
     live.capabilities.create = true;
     live.capabilities.edit = true;
@@ -886,21 +886,22 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
             "view_image",
             "find",
             "apply_patch",
-            "exec_command",
-            "write_stdin",
             "observe",
             "computer"
         ]
     );
     let desktop_wide = post_json(port, &host, &desktop, &list_body(false));
-    assert_eq!(tool_names(&desktop_wide), Vec::<String>::new());
+    assert_eq!(tool_names(&desktop_wide), ["observe", "computer"]);
 
-    // Cross-surface calls stay unknown tools.
+    // Cross-surface calls stay unknown tools. Raw Gemini terminal calls
+    // require the separate authenticated in-process command service.
     for (path, tool) in [
+        (&gemini, "exec_command"),
+        (&gemini, "write_stdin"),
         (&core, "observe"),
         (&core, "computer"),
         (&desktop, "read"),
-        (&desktop, "observe"),
+        (&desktop, "apply_patch"),
     ] {
         let response = post_json(port, &host, path, &call_body(json!(1), tool, json!({})));
         assert_eq!(response.status, 200, "{path} {tool}");
@@ -962,6 +963,61 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
 }
 
 #[test]
+fn dedicated_desktop_route_requires_wired_backend_and_live_owner_grants() {
+    let absent = TestServer::start(all_on());
+    let listed = post_json(
+        absent.port(),
+        &absent.host(),
+        &absent.desktop_path(),
+        &list_body(false),
+    );
+    assert!(tool_names(&listed).is_empty());
+
+    let server = TestServer::start_with_desktop(all_on());
+    let host = server.host();
+    let port = server.port();
+    let desktop = server.desktop_path();
+    let names = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(tool_names(&names), ["observe", "computer"]);
+    let backend = server.desktop_backend.as_ref().unwrap();
+
+    // Correct surface path with another surface's token is never admitted.
+    let wrong = format!("/mcp/desktop/{GEMINI}");
+    let denied = post_json(
+        port,
+        &host,
+        &wrong,
+        &call_body(json!(1), "observe", json!({})),
+    );
+    assert_ne!(denied.status, 200);
+    assert_eq!(backend.call_count(), 0);
+
+    // Discovery remains monotonic, but these cached descriptors are not grants.
+    let mut revoked = all_on();
+    revoked.capabilities.screen = false;
+    revoked.capabilities.control = false;
+    revoked.capabilities.clipboard_read = false;
+    revoked.capabilities.clipboard_write = false;
+    server.set_live(revoked);
+    let cached = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(tool_names(&cached), ["observe", "computer"]);
+    for tool in ["observe", "computer"] {
+        let response =
+            post_json(port, &host, &desktop, &call_body(json!(2), tool, json!({}))).sse_json();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+    }
+    assert_eq!(backend.call_count(), 0);
+
+    server.set_live(all_on());
+    for tool in ["observe", "computer"] {
+        let response =
+            post_json(port, &host, &desktop, &call_body(json!(3), tool, json!({}))).sse_json();
+        assert_ne!(response["result"]["isError"], true, "{response}");
+    }
+    assert_eq!(backend.call_count(), 2);
+}
+
+#[test]
 fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let server = TestServer::start_with_desktop(all_on());
     let host = server.host();
@@ -971,15 +1027,7 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
 
     // Revoke screen: observe stays listed, refuses with the v4.1.7 message.
@@ -989,15 +1037,7 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let cached = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&cached),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
     let observe = post_json(
         port,
@@ -1115,15 +1155,7 @@ fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
     for (id, tool, arguments) in [
         (json!(1), "observe", json!({ "what": "windows" })),
@@ -1648,4 +1680,591 @@ fn expect_100_continue_is_answered_before_the_body() {
     let response = parse_response(&raw);
     assert_eq!(response.status, 200);
     assert_eq!(tool_names(&response), ["read", "view_image", "find"]);
+}
+
+#[test]
+fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    struct Delayed {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl Delayed {
+        fn delayed(&self, patch: bool, image: bool) -> BoxFuture<'static, ToolOutcome> {
+            let entered = self.entered.clone();
+            let finish = self.finish.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                if patch {
+                    ToolOutcome {
+                        content: vec![ToolContent::Text("secret-patch-data".into())],
+                        is_error: false,
+                        structured_content: Some(
+                            json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
+                        ),
+                    }
+                } else if image {
+                    ToolOutcome {
+                        content: vec![ToolContent::Image {
+                            data: "c2VjcmV0LWltYWdl".into(),
+                            mime_type: "image/png".into(),
+                        }],
+                        is_error: false,
+                        structured_content: None,
+                    }
+                } else {
+                    ToolOutcome::text("secret-workspace-file-content")
+                }
+            })
+        }
+    }
+    impl CoreBackend for Delayed {
+        fn gemini_read_workspaces(&self) -> Option<&[String]> {
+            static WORKSPACES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            Some(WORKSPACES.get_or_init(|| vec!["docs".into()]))
+        }
+        fn gemini_view_image(&self) -> bool {
+            true
+        }
+        fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+            self.gemini_read_workspaces()
+        }
+        fn call_gemini_patch<'a>(
+            &'a self,
+            _: &'a serde_json::Value,
+            _: LiveContext,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(true, false)
+        }
+        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(false, call.tool == CoreTool::ViewImage)
+        }
+    }
+    for tool in ["read", "find", "view_image", "files_patch_v1"] {
+        let grant = Arc::new(AtomicBool::new(true));
+        let guard = Arc::clone(&grant);
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+        let caps = EffectiveCapabilities {
+            read: true,
+            search: true,
+            edit: true,
+            ..Default::default()
+        };
+        let server = McpServer::new(
+            McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+            move || LiveContext { capabilities: caps },
+            SyntheticBackend::new(),
+        )
+        .with_gemini_backend(
+            caps,
+            Delayed {
+                entered: entered_tx,
+                finish: Arc::new(Mutex::new(finish_rx)),
+            },
+        )
+        .with_gemini_guard(move || guard.load(Ordering::Acquire))
+        .start()
+        .unwrap();
+        let port = server.port();
+        let path = format!("/mcp/gemini/{GEMINI}");
+        let host = format!("127.0.0.1:{port}");
+        let worker = std::thread::spawn(move || {
+            post_json(port, &host, &path, &call_body(json!(44), tool, json!({})))
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        grant.store(false, Ordering::Release);
+        finish_tx.send(()).unwrap();
+        let result = worker.join().unwrap();
+        assert_eq!(result.status, 200);
+        let value = result.sse_json();
+        assert_eq!(value["result"]["isError"], true);
+        assert!(!value.to_string().contains("secret-"), "{value}");
+        assert!(!value.to_string().contains("c2VjcmV0LWltYWdl"), "{value}");
+        if tool == "files_patch_v1" {
+            assert_eq!(
+                value["result"]["structuredContent"],
+                json!({"status":"updated","result_withheld":true})
+            );
+            assert!(value.to_string().contains("Do not replay"));
+        } else {
+            assert!(
+                value
+                    .to_string()
+                    .contains("authorization revoked before result delivery")
+            );
+        }
+        let next = post_json(
+            port,
+            &format!("127.0.0.1:{port}"),
+            &format!("/mcp/gemini/{GEMINI}"),
+            &call_body(json!(45), tool, json!({})),
+        );
+        assert_eq!(next.status, 404);
+        server.stop();
+    }
+}
+
+#[test]
+fn core_mid_call_authority_loss_preserves_dispatch_refusal_and_withholds_result() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    struct Delayed {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+        outcome: ToolOutcome,
+    }
+    impl CoreBackend for Delayed {
+        fn call<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            let entered = self.entered.clone();
+            let finish = self.finish.clone();
+            let outcome = self.outcome.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                outcome
+            })
+        }
+    }
+
+    for modern in [false, true] {
+        for tool in CoreTool::ALL {
+            for kind in ["not dispatched", "success", "error"] {
+                let grant = Arc::new(AtomicBool::new(true));
+                let guard = Arc::clone(&grant);
+                let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+                let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+                let outcome = if kind == "not dispatched" {
+                    ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED)
+                } else {
+                    ToolOutcome {
+                        content: vec![ToolContent::Text("private-fixture-output".into())],
+                        is_error: kind == "error",
+                        structured_content: Some(json!({
+                            "output": "private-fixture-structured",
+                            "terminal_handle": "private-fixture-handle"
+                        })),
+                    }
+                };
+                let expected_dispatch = outcome.content.clone();
+                let mut live = all_on();
+                // The first built inventory exposes find OR the terminal pair.
+                if tool == CoreTool::Find {
+                    live.capabilities.command = false;
+                }
+                let server = McpServer::new(
+                    McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+                    move || live,
+                    Delayed {
+                        entered: entered_tx,
+                        finish: Arc::new(Mutex::new(finish_rx)),
+                        outcome,
+                    },
+                )
+                .with_core_guard(Arc::new(move || guard.load(Ordering::Acquire)))
+                .start()
+                .unwrap();
+                let port = server.port();
+                let call = move |id| {
+                    let path = format!("/mcp/core/{CORE}");
+                    let host = format!("127.0.0.1:{port}");
+                    let name = tool.name();
+                    if modern {
+                        post_json_headers(
+                            port,
+                            &host,
+                            &path,
+                            &modern_call_body(json!(id), name, json!({})),
+                            &[
+                                ("Mcp-Protocol-Version", VERSION),
+                                ("Mcp-Method", "tools/call"),
+                                ("Mcp-Name", name),
+                            ],
+                        )
+                    } else {
+                        post_json(port, &host, &path, &call_body(json!(id), name, json!({})))
+                    }
+                };
+                let worker = std::thread::spawn(move || call(44));
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                grant.store(false, Ordering::Release);
+                finish_tx.send(()).unwrap();
+                let result = worker.join().unwrap();
+                assert_eq!(result.status, 200);
+                assert_eq!(
+                    result.media(),
+                    Some(if modern {
+                        "application/json"
+                    } else {
+                        "text/event-stream"
+                    })
+                );
+                let rpc = result.rpc();
+                assert_eq!(rpc["jsonrpc"], "2.0");
+                assert_eq!(rpc["id"], 44);
+                let response = &rpc["result"];
+                let message = response["content"][0]["text"].as_str().unwrap();
+                let should_error = kind != "success"
+                    || matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage);
+                assert_eq!(response["isError"].as_bool().unwrap_or(false), should_error);
+                assert!(response.get("structuredContent").is_none(), "{rpc}");
+                assert!(!rpc.to_string().contains("private-fixture-"), "{rpc}");
+                if kind == "not dispatched" {
+                    let [ToolContent::Text(expected)] = expected_dispatch.as_slice() else {
+                        panic!("dispatch fixture")
+                    };
+                    assert_eq!(message, expected, "{tool:?}");
+                } else if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
+                    assert!(message.contains("before result delivery"));
+                } else if kind == "success" {
+                    assert!(message.contains("do not replay automatically"));
+                } else {
+                    assert!(message.contains("Effects may already have occurred"));
+                }
+                let next = call(45).rpc();
+                assert_eq!(next["result"]["isError"], true);
+                assert!(
+                    next["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("before dispatch")
+                );
+                server.stop();
+            }
+        }
+    }
+}
+
+#[test]
+fn optional_shared_origin_reuses_core_desktop_only_and_excludes_gemini() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    use std::sync::{Arc, Mutex};
+
+    let backend = SyntheticBackend::new();
+    let desktop = SyntheticDesktopBackend::new();
+    let live = Arc::new(Mutex::new(all_on_live()));
+    let live_source = Arc::clone(&live);
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        move || *live_source.lock().unwrap(),
+        backend.clone(),
+    )
+    .with_desktop_backend(desktop.clone())
+    .with_shared_origin(0)
+    .start()
+    .unwrap();
+    let core = format!("/mcp/core/{CORE}");
+    let desk = format!("/mcp/desktop/{DESKTOP}");
+    let gemini = format!("/mcp/gemini/{GEMINI}");
+    let shared_url = server.shared_core_url().unwrap();
+    let shared_host = shared_url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&core)
+        .unwrap();
+    let shared_port: u16 = shared_host.rsplit_once(':').unwrap().1.parse().unwrap();
+    assert_ne!(shared_port, server.port());
+    assert_eq!(
+        server.shared_desktop_url().unwrap(),
+        format!("http://{shared_host}{desk}")
+    );
+    let primary_host = format!("127.0.0.1:{}", server.port());
+    // Both listeners use the same backend and permissions, not separate
+    // state/runtime/job queues.
+    for (port, host) in [
+        (server.port(), primary_host.as_str()),
+        (shared_port, shared_host),
+    ] {
+        let response = post_json(
+            port,
+            host,
+            &core,
+            &call_body(json!(1), "read", json!({"paths":["/project/a.txt"]})),
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.sse_json()["result"]["content"][0]["text"],
+            "synthetic:read:none"
+        );
+    }
+    assert_eq!(backend.call_count(), 2);
+    assert_eq!(
+        post_json(shared_port, shared_host, &desk, &list_body(false)).status,
+        200
+    );
+    assert_eq!(
+        get(
+            shared_port,
+            shared_host,
+            &format!("/.well-known/oauth-protected-resource{core}")
+        )
+        .json()["resource"],
+        shared_url
+    );
+    assert_eq!(
+        post_json(server.port(), &primary_host, &gemini, &list_body(false)).status,
+        200
+    );
+    // Even the exact valid private token cannot reach the internal Gemini
+    // MCP listener or the corresponding metadata through the new origin.
+    assert_eq!(
+        post_json(shared_port, shared_host, &gemini, &list_body(false)).status,
+        404
+    );
+    assert_eq!(
+        get(
+            shared_port,
+            shared_host,
+            &format!("/.well-known/oauth-protected-resource{gemini}")
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        post_json(
+            shared_port,
+            shared_host,
+            &format!("/mcp/core/{GEMINI}"),
+            &list_body(false)
+        )
+        .status,
+        404
+    );
+    // A credential on one listener does not relax the checked Host.
+    assert_ne!(
+        post_json(shared_port, &primary_host, &core, &list_body(false)).status,
+        200
+    );
+    // The shared read tool has an intentional coarse grant of read OR
+    // browse OR metadata. The synthetic backend is not the real file
+    // backend's argument-level authorization, so revoke every prerequisite
+    // to test identical listener-level refusal without dispatch.
+    {
+        let mut context = live.lock().unwrap();
+        context.capabilities.read = false;
+        context.capabilities.browse = false;
+        context.capabilities.metadata = false;
+    }
+    for (port, host) in [
+        (server.port(), primary_host.as_str()),
+        (shared_port, shared_host),
+    ] {
+        let refused = post_json(
+            port,
+            host,
+            &core,
+            &call_body(json!(2), "read", json!({"paths":["/project/a.txt"]})),
+        );
+        assert_eq!(refused.status, 200);
+        let rpc = refused.sse_json();
+        assert_eq!(rpc["id"], 2);
+        assert_eq!(rpc["result"]["isError"], true);
+        assert_eq!(
+            rpc["result"]["content"][0]["text"],
+            "TOOL_DISABLED: read is disabled by the current ComGu permissions. Ask the user to enable reading in the app."
+        );
+    }
+    assert_eq!(backend.call_count(), 2);
+}
+
+#[test]
+fn shared_origin_is_opt_in_and_refuses_bound_fixed_port_without_breaking_core() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    let plain = TestServer::start(all_on_live());
+    assert!(plain.server.shared_core_url().is_none());
+    assert!(plain.server.shared_desktop_url().is_none());
+    let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let fixed = occupied.local_addr().unwrap().port();
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        all_on_live,
+        SyntheticBackend::new(),
+    )
+    .with_shared_origin(fixed)
+    .start()
+    .unwrap();
+    assert!(server.shared_core_url().is_none());
+    assert!(server.shared_desktop_url().is_none());
+    assert_eq!(
+        post_json(
+            server.port(),
+            &format!("127.0.0.1:{}", server.port()),
+            &format!("/mcp/core/{CORE}"),
+            &list_body(false)
+        )
+        .status,
+        200
+    );
+}
+
+#[test]
+fn manual_origin_current_guard_retires_without_affecting_primary() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let current = Arc::new(AtomicBool::new(true));
+    let guard = Arc::clone(&current);
+    let backend = SyntheticBackend::new();
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        all_on_live,
+        backend.clone(),
+    )
+    .with_shared_origin(0)
+    .with_shared_origin_guard(Arc::new(move || guard.load(Ordering::Acquire)))
+    .start()
+    .unwrap();
+    let handle = server.shared_origin_access().unwrap();
+    let (url, desktop) = handle.local_urls().unwrap();
+    assert!(desktop.is_none(), "no unwired Desktop URL disclosure");
+    let path = format!("/mcp/core/{CORE}");
+    let host = url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&path)
+        .unwrap();
+    let port = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    current.store(false, Ordering::Release);
+    assert!(handle.local_urls().is_none());
+    let request = call_body(json!(1), "read", json!({"paths":["/project/a.txt"]}));
+    assert_eq!(post_json(port, host, &path, &request).status, 404);
+    assert_eq!(backend.call_count(), 0);
+    assert_eq!(
+        post_json(
+            server.port(),
+            &format!("127.0.0.1:{}", server.port()),
+            &path,
+            &request
+        )
+        .status,
+        200
+    );
+    assert_eq!(backend.call_count(), 1);
+    server.stop();
+    current.store(true, Ordering::Release);
+    assert!(
+        handle.local_urls().is_none(),
+        "closed listener cannot revive"
+    );
+}
+
+#[test]
+fn filtered_origin_revoked_after_admitted_effect_returns_data_free_no_replay_receipt() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    struct Paused {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl CoreBackend for Paused {
+        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            assert_eq!(call.tool, CoreTool::ApplyPatch);
+            let entered = self.entered.clone();
+            let finish = Arc::clone(&self.finish);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                    ToolOutcome::text("private-fixture-effect-confirmed")
+                })
+                .await
+                .unwrap()
+            })
+        }
+    }
+    let current = Arc::new(AtomicBool::new(true));
+    let check = Arc::clone(&current);
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+        all_on_live,
+        Paused {
+            entered: entered_tx,
+            finish: Arc::new(Mutex::new(finish_rx)),
+        },
+    )
+    .with_shared_origin(0)
+    .with_shared_origin_guard(Arc::new(move || check.load(Ordering::Acquire)))
+    .start()
+    .unwrap();
+    let path = format!("/mcp/core/{CORE}");
+    let host = server
+        .shared_core_url()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&path)
+        .unwrap()
+        .to_owned();
+    let port = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    let worker = std::thread::spawn(move || {
+        post_json(
+            port,
+            &host,
+            &path,
+            &call_body(
+                json!(51),
+                "apply_patch",
+                json!({"patch":"*** Begin Patch\n*** End Patch"}),
+            ),
+        )
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    current.store(false, Ordering::Release);
+    finish_tx.send(()).unwrap();
+    let result = worker.join().unwrap();
+    assert_eq!(result.status, 200, "not a replay-inviting HTTP refusal");
+    let rpc = result.sse_json();
+    assert_eq!(rpc["id"], 51);
+    let message = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("do not replay automatically"));
+    assert!(!rpc.to_string().contains("private-fixture"));
+    assert!(rpc["result"].get("structuredContent").is_none());
 }

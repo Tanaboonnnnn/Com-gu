@@ -28,6 +28,7 @@ mod x11;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
+use comgu_cua_adapter::capability::CapabilitySet;
 use serde_json::Value;
 
 use super::{
@@ -72,6 +73,19 @@ pub(crate) enum Backend {
     X11,
     Wayland,
     None,
+}
+
+impl Backend {
+    pub(crate) const fn capabilities(self) -> CapabilitySet {
+        match self {
+            Self::X11 => CapabilitySet::ALL,
+            // The portal can provide desktop capture and input, with consent.
+            // Window/element targeting is not represented separately in v1;
+            // it remains a fail-closed WAYLAND_WINDOW_UNAVAILABLE operation.
+            Self::Wayland => CapabilitySet::SCREEN.union(CapabilitySet::CONTROL),
+            Self::None => CapabilitySet::NONE,
+        }
+    }
 }
 
 pub(crate) fn classify_backend(
@@ -273,7 +287,10 @@ impl LinuxPlatform {
         }
     }
 
-    fn guard_input(&self, target: Option<&Target>) -> Result<(), DriverError> {
+    fn guard_input(&self, backend: Backend, target: Option<&Target>) -> Result<(), DriverError> {
+        if backend == Backend::Wayland && matches!(target, Some(Target::Window { .. })) {
+            return Err(wayland_window_unavailable());
+        }
         lock::check_lock(LockScope::DesktopInput)?;
         lock::check_input_prompt(target)
     }
@@ -324,6 +341,9 @@ impl LinuxPlatform {
         cancel: &AtomicBool,
     ) -> Result<RawCapture, DriverError> {
         let backend = self.backend()?;
+        if backend == Backend::Wayland && matches!(target, Target::Window { .. }) {
+            return Err(wayland_window_unavailable());
+        }
         lock::check_lock(LockScope::Capture)?;
         match backend {
             Backend::X11 => x11::screenshot(target, cancel),
@@ -362,6 +382,9 @@ impl LinuxPlatform {
         cancel: &AtomicBool,
     ) -> Result<WindowState, DriverError> {
         let backend = self.backend()?;
+        if backend == Backend::Wayland {
+            return Err(wayland_window_unavailable());
+        }
         if query.include_screenshot {
             lock::check_lock(LockScope::Capture)?;
         }
@@ -407,7 +430,7 @@ impl LinuxPlatform {
 
     fn move_cursor(&self, request: &MoveCursorRequest) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::move_cursor(request),
             Backend::Wayland => match request.target {
@@ -432,7 +455,7 @@ impl LinuxPlatform {
             window_id: request.window_id,
             pid: request.pid,
         };
-        self.guard_input(Some(&target))?;
+        self.guard_input(backend, Some(&target))?;
         match backend {
             Backend::X11 => x11::invoke_menu(request),
             Backend::Wayland => Err(wayland_window_unavailable()),
@@ -442,7 +465,7 @@ impl LinuxPlatform {
 
     fn click(&self, request: &ClickRequest) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::click(request),
             Backend::Wayland => match request.target {
@@ -455,7 +478,7 @@ impl LinuxPlatform {
 
     fn drag(&self, request: &DragRequest, cancel: &AtomicBool) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::drag(request, cancel),
             Backend::Wayland => match request.target {
@@ -468,7 +491,7 @@ impl LinuxPlatform {
 
     fn scroll(&self, request: &ScrollRequest) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::scroll(request),
             Backend::Wayland => match request.target {
@@ -485,7 +508,7 @@ impl LinuxPlatform {
         cancel: &AtomicBool,
     ) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::type_text(request, cancel),
             Backend::Wayland => match request.target {
@@ -498,7 +521,7 @@ impl LinuxPlatform {
 
     fn press_key(&self, request: &PressKeyRequest) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::press_key(request),
             Backend::Wayland => match request.target {
@@ -511,7 +534,7 @@ impl LinuxPlatform {
 
     fn hotkey(&self, request: &HotkeyRequest) -> Result<Value, DriverError> {
         let backend = self.backend()?;
-        self.guard_input(Some(&request.target))?;
+        self.guard_input(backend, Some(&request.target))?;
         match backend {
             Backend::X11 => x11::hotkey(request),
             Backend::Wayland => match request.target {

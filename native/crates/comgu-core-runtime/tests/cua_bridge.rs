@@ -9,8 +9,28 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+// A fixture uses a separate executable copy so the synthetic driver can find
+// its neighboring JSON. Concurrent copy + process spawn can leave a newly
+// copied executable open for writing in another forked child until exec,
+// making an otherwise valid launch fail with ETXTBSY on Linux. Coordinate
+// this test binary's fixture lifetimes, not the production driver or its
+// readiness/authorization checks. Missing-binary and echo fixtures also spawn.
+static SYNTHETIC_PROCESS_FIXTURE: Mutex<()> = Mutex::new(());
+
+fn synthetic_process_fixture() -> MutexGuard<'static, ()> {
+    SYNTHETIC_PROCESS_FIXTURE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+// Real, compressed one-bit PNG fixtures with the dimensions reported by the driver.
+const WINDOW_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAgKcBO8QAAfyeO9sAAAAASUVORK5CYII=";
+const DESKTOP_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABQAAAALQAQAAAADnBuD7AAAAh0lEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GsTfAAGc95RKAAAAAElFTkSuQmCC";
+const CAPTURE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAoAAAAHgAQAAAAAdquFJAAAAPUlEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgzwCX4AABS8wbSgAAAABJRU5ErkJggg==";
 
 struct Scratch {
     path: PathBuf,
@@ -93,9 +113,13 @@ fn synthetic_driver_binary() -> PathBuf {
 struct Bridge {
     backend: CuaDesktopBackend,
     _scratch: Scratch,
+    // Fields drop in declaration order: stop the child and remove its copy
+    // before releasing the guard for the next fixture.
+    _process_fixture: MutexGuard<'static, ()>,
 }
 
 fn bridge_with_fixture(label: &str, fixture: Value) -> Bridge {
+    let process_fixture = synthetic_process_fixture();
     let driver = synthetic_driver_binary();
     let scratch = Scratch::new(label);
     let copied = scratch.path.join(synthetic_driver_name());
@@ -110,6 +134,7 @@ fn bridge_with_fixture(label: &str, fixture: Value) -> Bridge {
     Bridge {
         backend,
         _scratch: scratch,
+        _process_fixture: process_fixture,
     }
 }
 
@@ -167,7 +192,7 @@ fn rich_fixture() -> Value {
                 "frame_id": 7,
                 "width": 400,
                 "height": 300,
-                "image_base64": "AAAA",
+                "image_base64": WINDOW_PNG,
                 "mime": "image/png",
                 "coordinate_space": {"width": 400, "height": 300}
             }
@@ -176,7 +201,7 @@ fn rich_fixture() -> Value {
             "frame_id": 9,
             "screenshot_width": 1280,
             "screenshot_height": 720,
-            "image_base64": "BBBB",
+            "image_base64": DESKTOP_PNG,
             "screenshot_mime_type": "image/png",
             "coordinate_space": {"width": 1280, "height": 720}
         },
@@ -184,7 +209,7 @@ fn rich_fixture() -> Value {
             "frame_id": 11,
             "width": 640,
             "height": 480,
-            "image_base64": "CCCC",
+            "image_base64": CAPTURE_PNG,
             "mime": "image/png",
             "coordinate_space": {"width": 640, "height": 480}
         },
@@ -216,7 +241,7 @@ fn no_foreground_fixture() -> Value {
             "frame_id": 9,
             "screenshot_width": 1280,
             "screenshot_height": 720,
-            "image_base64": "BBBB",
+            "image_base64": DESKTOP_PNG,
             "screenshot_mime_type": "image/png",
             "coordinate_space": {"width": 1280, "height": 720}
         },
@@ -252,6 +277,7 @@ fn call(
                 arguments: &arguments,
                 request_id: None,
                 live: LiveContext { capabilities },
+                owner_authority: None,
             })
             .await
     })
@@ -328,7 +354,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         body.contains("frame: 7  400x300 — pass frameId 7 with any coordinates you read off it"),
         "{body}"
     );
-    assert_eq!(image(&active), Some(("AAAA", "image/png")));
+    assert_eq!(image(&active), Some((WINDOW_PNG, "image/png")));
 
     let windows = observe(&bridge.backend, json!({"what": "windows"}), caps);
     let body = assert_ok(&windows);
@@ -401,7 +427,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         body.contains("s00000001:1  edit \"Text editor\" disabled"),
         "{body}"
     );
-    assert_eq!(image(&window), Some(("AAAA", "image/png")));
+    assert_eq!(image(&window), Some((WINDOW_PNG, "image/png")));
 
     let waited = observe(&bridge.backend, json!({"wait_for": "Calc"}), caps);
     let body = assert_ok(&waited);
@@ -411,7 +437,7 @@ fn observe_covers_active_window_ui_windows_and_wait_for() {
         ),
         "{body}"
     );
-    assert_eq!(image(&waited), Some(("AAAA", "image/png")));
+    assert_eq!(image(&waited), Some((WINDOW_PNG, "image/png")));
 
     let timeout = observe(
         &bridge.backend,
@@ -437,7 +463,7 @@ fn observe_active_falls_back_to_the_primary_monitor() {
         ),
         "{body}"
     );
-    assert_eq!(image(&active), Some(("BBBB", "image/png")));
+    assert_eq!(image(&active), Some((DESKTOP_PNG, "image/png")));
 
     let no_shot = observe(&bridge.backend, json!({"screenshot": false}), caps);
     assert_eq!(assert_ok(&no_shot), "No foreground window.");
@@ -572,7 +598,7 @@ fn computer_actions_use_recorded_frames_and_clipboard() {
         body,
         "Done 1/1 via driver: click_ref.\nCaptured frame 11, 640x480. Use this frame for the next coordinates."
     );
-    assert_eq!(image(&capture_desktop), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_desktop), Some((CAPTURE_PNG, "image/png")));
 
     let click_captured = computer(
         &bridge.backend,
@@ -593,7 +619,141 @@ fn computer_actions_use_recorded_frames_and_clipboard() {
     );
     let body = assert_ok(&capture_window);
     assert!(body.contains("Captured frame 11, 640x480."), "{body}");
-    assert_eq!(image(&capture_window), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_window), Some((CAPTURE_PNG, "image/png")));
+}
+
+#[test]
+fn post_action_verification_reports_confirmed_actions_without_inviting_replay() {
+    let bridge = bridge_with_fixture("post-verify", rich_fixture());
+    let result = computer(
+        &bridge.backend,
+        json!({
+            "actions": [{"type": "type", "text": "hello"}, {"type": "keypress", "keys": ["Enter"]}],
+            "verify": {"until": "window_exists", "match": "does not exist", "timeout_ms": 0}
+        }),
+        desktop_capabilities(),
+    );
+    let body = assert_error(
+        &result,
+        "POSTCONDITION_FAILED: completed_count=2. VERIFY_TIMEOUT:",
+    );
+    assert!(body.contains("Do not replay"), "{body}");
+}
+
+#[test]
+fn post_action_capture_requires_a_usable_frame_before_advertising_it() {
+    let bridge = bridge_with_fixture(
+        "post-capture",
+        json!({"screenshot": {"frame_id": 81, "width": 400, "height": 300}}),
+    );
+    let caps = desktop_capabilities();
+    let result = computer(
+        &bridge.backend,
+        json!({"actions": [{"type": "type", "text": "hello"}], "captureAfter": true}),
+        caps,
+    );
+    let body = assert_error(&result, "CAPTURE_FAILED:");
+    assert!(body.contains("completed_count=1."), "{body}");
+    assert!(body.contains("Do not replay"), "{body}");
+    assert_eq!(image(&result), None);
+    let reuse = computer(
+        &bridge.backend,
+        json!({"actions": [{"type": "click", "x": 1, "y": 1}], "frameId": 81}),
+        caps,
+    );
+    assert_error(&reuse, "STALE_FRAME:");
+}
+
+#[test]
+fn invalid_reused_capture_id_invalidates_previous_coordinates() {
+    let mut fixture = rich_fixture();
+    fixture["screenshot"]["frame_id"] = json!(7);
+    fixture["screenshot"]["image_base64"] = json!("malformed");
+    let bridge = bridge_with_fixture("reused-invalid-id", fixture);
+    let caps = desktop_capabilities();
+    let observed = observe(
+        &bridge.backend,
+        json!({"what": "window", "window": 101}),
+        caps,
+    );
+    assert!(assert_ok(&observed).contains("frame: 7"));
+    let click = json!({"actions": [{"type": "click", "x": 1, "y": 2}], "frameId": 7});
+    assert_ok(&computer(&bridge.backend, click.clone(), caps));
+    assert_ok(&computer(&bridge.backend, click.clone(), caps));
+    let result = computer(
+        &bridge.backend,
+        json!({
+            "actions": [{"type": "wait", "ms": 0}], "captureAfter": true
+        }),
+        caps,
+    );
+    assert_error(&result, "CAPTURE_FAILED:");
+    assert_error(&computer(&bridge.backend, click, caps), "STALE_FRAME:");
+}
+
+#[test]
+fn malformed_capture_payloads_cannot_become_model_visible_frames() {
+    let caps = desktop_capabilities();
+    for (label, data, mime, width, height) in [
+        ("not-base64", "%%%", "image/png", 400, 300),
+        ("not-png", "AAAA", "image/png", 400, 300),
+        ("wrong-mime", WINDOW_PNG, "image/jpeg", 400, 300),
+        ("wrong-dimensions", WINDOW_PNG, "image/png", 640, 480),
+        ("truncated-png", "iVBORw0KGgo=", "image/png", 400, 300),
+        (
+            "truncated-pixels",
+            "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVQ=",
+            "image/png",
+            400,
+            300,
+        ),
+    ] {
+        let shot = json!({
+            "frame_id": 81, "width": width, "height": height,
+            "coordinate_space": {"width": width, "height": height},
+            "mime": mime, "image_base64": data,
+        });
+        let bridge = bridge_with_fixture(
+            label,
+            json!({
+                "screenshot": shot,
+                "get_window_state": {"window_id": 101, "screenshot": shot},
+                "list_windows": {"windows": []},
+                "get_desktop_state": {
+                    "frame_id": 81, "screenshot_width": width, "screenshot_height": height,
+                    "coordinate_space": {"width": width, "height": height},
+                    "screenshot_mime_type": mime, "image_base64": data,
+                },
+            }),
+        );
+        let result = computer(
+            &bridge.backend,
+            json!({"actions": [{"type": "type", "text": "hello"}], "captureAfter": true}),
+            caps,
+        );
+        let body = assert_error(&result, "CAPTURE_FAILED:");
+        assert!(body.contains("completed_count=1."), "{body}");
+        assert!(body.contains("Do not replay"), "{body}");
+        assert_eq!(image(&result), None);
+        let observed = observe(
+            &bridge.backend,
+            json!({"what": "window", "window": 101}),
+            caps,
+        );
+        let body = assert_ok(&observed);
+        assert!(body.contains("screenshot: unavailable"), "{body}");
+        assert!(!body.contains("frame: 81"), "{body}");
+        assert_eq!(image(&observed), None);
+        let desktop = observe(&bridge.backend, json!({}), caps);
+        assert_error(&desktop, "CAPTURE_FAILED:");
+        assert_eq!(image(&desktop), None);
+        let reuse = computer(
+            &bridge.backend,
+            json!({"actions": [{"type": "click", "x": 1, "y": 1}], "frameId": 81}),
+            caps,
+        );
+        assert_error(&reuse, "STALE_FRAME:");
+    }
 }
 
 #[test]
@@ -669,7 +829,7 @@ fn verify_paths_and_capture_modes() {
     );
     assert_error(
         &ui_timeout,
-        "VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
     );
 
     let capture_always = computer(
@@ -683,7 +843,7 @@ fn verify_paths_and_capture_modes() {
     let body = assert_ok(&capture_always);
     assert!(body.contains("Verified window_exists in "), "{body}");
     assert!(body.contains("Captured frame 11, 640x480."), "{body}");
-    assert_eq!(image(&capture_always), Some(("CCCC", "image/png")));
+    assert_eq!(image(&capture_always), Some((CAPTURE_PNG, "image/png")));
 
     let capture_on_change = computer(
         &bridge.backend,
@@ -790,7 +950,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &ui_timeout,
-        "VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: ui_appears was not satisfied within 0 ms",
     );
 
     let exists_timeout = computer(
@@ -803,7 +963,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &exists_timeout,
-        "VERIFY_TIMEOUT: window_exists was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: window_exists was not satisfied within 0 ms",
     );
 
     let foreground_timeout = computer(
@@ -816,12 +976,13 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
     );
     assert_error(
         &foreground_timeout,
-        "VERIFY_TIMEOUT: foreground was not satisfied within 0 ms",
+        "POSTCONDITION_FAILED: completed_count=1. VERIFY_TIMEOUT: foreground was not satisfied within 0 ms",
     );
 }
 
 #[test]
 fn capability_denials_fail_closed_before_the_driver_starts() {
+    let _process_fixture = synthetic_process_fixture();
     let scratch = Scratch::new("missing");
     let missing = scratch.path.join("comgu-cua-driver.exe");
     let backend = CuaDesktopBackend::new(&missing).expect("backend");
@@ -923,7 +1084,43 @@ fn capability_denials_fail_closed_before_the_driver_starts() {
 }
 
 #[test]
+fn owner_grant_revocation_between_admission_and_dispatch_stops_batch() {
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let bridge = bridge_with_fixture("live-owner-authority", rich_fixture());
+    let checks = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&checks);
+    let caps = desktop_capabilities();
+    let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+        // Call-lock preflight (1), first admission/dispatch (2/3), second
+        // admission (4). Revoke only at the second immediate dispatch check.
+        if calls.fetch_add(1, Ordering::SeqCst) < 4 {
+            caps
+        } else {
+            EffectiveCapabilities::default()
+        }
+    });
+    let arguments = json!({"actions": [
+        {"type": "type", "text": "first"},
+        {"type": "type", "text": "second"}
+    ]});
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(bridge.backend.call(DesktopToolCall {
+        tool: DesktopTool::Computer,
+        arguments: &arguments,
+        request_id: None,
+        live: LiveContext { capabilities: caps },
+        owner_authority: Some(authority),
+    }));
+    let body = assert_error(&result, "PARTIAL_BATCH: completed_count=1 failed_index=1.");
+    assert!(body.contains("TOOL_DISABLED: missing grant"), "{body}");
+    assert_eq!(checks.load(Ordering::SeqCst), 5);
+}
+
+#[test]
 fn synthetic_driver_echo_mode_and_capability_denials_against_a_real_driver() {
+    let _process_fixture = synthetic_process_fixture();
     let driver = synthetic_driver_binary();
     let backend = CuaDesktopBackend::new(&driver).expect("backend");
     let caps = desktop_capabilities();
@@ -959,4 +1156,405 @@ fn synthetic_driver_echo_mode_and_capability_denials_against_a_real_driver() {
         &denied,
         "TOOL_DISABLED: read_clipboard needs the Read the clipboard permission.",
     );
+}
+
+// The actual OAuth gateway and exact same CUA adapter are exercised against
+// the synthetic driver only. Pause at the second real adapter dispatch check
+// to prove that rotating/removing the bearer after request admission cannot
+// authorize the next action of an already running batch.
+#[cfg(unix)]
+#[path = "support/gateway.rs"]
+mod gateway_support;
+#[cfg(unix)]
+#[path = "support/mod.rs"]
+mod runtime_support;
+
+#[cfg(unix)]
+#[test]
+fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
+    use comgu_core_runtime::{
+        ConnectionConfig, CoreRuntime, CoreRuntimeConfig, GeminiGatewayConfig, RouteSpec, Settings,
+        SettingsEdit,
+    };
+    use comgu_profile::ProfileLease;
+    use gateway_support as gw;
+    use std::sync::{Arc, atomic::AtomicUsize, mpsc};
+    use std::time::Duration;
+
+    struct Pause {
+        reached: mpsc::SyncSender<()>,
+        proceed: Mutex<mpsc::Receiver<()>>,
+    }
+    struct PausingCua {
+        backend: CuaDesktopBackend,
+        pause: Mutex<Option<Pause>>,
+        pause_after_result: Mutex<Option<Pause>>,
+    }
+    impl DesktopBackend for PausingCua {
+        fn call<'a>(
+            &'a self,
+            mut request: DesktopToolCall<'a>,
+        ) -> comgu_mcp_server::BoxFuture<'a, ToolOutcome> {
+            if let Some(pause) = self.pause.lock().unwrap().take() {
+                let proof = request
+                    .owner_authority
+                    .take()
+                    .expect("host passes scoped live authority");
+                let checks = AtomicUsize::new(0);
+                request.owner_authority = Some(Arc::new(move || {
+                    // Same actual adapter checks as the direct bridge regression:
+                    // call lock, first admit/dispatch, second admit/dispatch.
+                    if checks.fetch_add(1, Ordering::SeqCst) == 4
+                        && (pause.reached.send(()).is_err()
+                            || pause
+                                .proceed
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5))
+                                .is_err())
+                    {
+                        return EffectiveCapabilities::default();
+                    }
+                    proof()
+                }));
+            }
+            let after = self.pause_after_result.lock().unwrap().take();
+            Box::pin(async move {
+                let result = self.backend.call(request).await;
+                if let Some(after) = after {
+                    tokio::task::spawn_blocking(move || {
+                        after.reached.send(()).unwrap();
+                        after
+                            .proceed
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap();
+                    })
+                    .await
+                    .unwrap();
+                }
+                result
+            })
+        }
+    }
+
+    let Bridge {
+        backend,
+        _scratch: _driver_scratch,
+        _process_fixture,
+    } = bridge_with_fixture("gemini-full-desktop", rich_fixture());
+    let backend = Arc::new(PausingCua {
+        backend,
+        pause: Mutex::new(None),
+        pause_after_result: Mutex::new(None),
+    });
+    let scratch = runtime_support::Scratch::new("gemini-full-desktop");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    {
+        let _lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+    }
+    let start = |restore: bool| {
+        let route = if restore {
+            GeminiGatewayConfig::restore(0)
+        } else {
+            GeminiGatewayConfig::start(
+                RouteSpec::Manual {
+                    issuer: gw::MANUAL_ISSUER.into(),
+                },
+                0,
+            )
+        };
+        CoreRuntime::start(
+            CoreRuntimeConfig::new(&profile)
+                .with_connections(ConnectionConfig::new().with_gateway(route))
+                .with_capabilities(desktop_capabilities())
+                .with_desktop_backend(backend.clone()),
+            ProfileLease::try_acquire(&profile).unwrap(),
+        )
+        .unwrap()
+    };
+    let pair = |runtime: &CoreRuntime| {
+        let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+        let pin = runtime.gateway().unwrap().arm().unwrap().pin;
+        let registered = gw::register_client(&client, &[], "client_secret_post").json();
+        gw::authorize_and_exchange(
+            &client,
+            gw::MANUAL_ISSUER,
+            registered["client_id"].as_str().unwrap(),
+            registered["client_secret"].as_str().unwrap(),
+            &pin,
+            "client_secret_post",
+            &[],
+            &[],
+        )
+        .access
+    };
+    let projection = |runtime: &CoreRuntime| -> comgu_local_control::state::SurfaceState {
+        use comgu_local_control::{Method, Request, host::Dispatch};
+        let reply = runtime.dispatch().handle(Request::new(Method::ToolsState));
+        comgu_local_control::state::decode_tools_state_reply(reply.body())
+            .unwrap()
+            .surfaces
+            .into_iter()
+            .find(|surface| surface.surface == "gemini")
+            .unwrap()
+    };
+    let names = |response: gw::TestResponse| -> Vec<String> {
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.rpc()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let runtime = start(false);
+    let off = projection(&runtime);
+    assert!(
+        !off.capabilities.screen
+            && !off.capabilities.control
+            && !off.capabilities.clipboard_read
+            && !off.capabilities.clipboard_write
+    );
+    assert!(
+        off.tools
+            .iter()
+            .all(|tool| tool.name != "observe" && tool.name != "computer")
+    );
+    let old_access = pair(&runtime);
+    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        names(client.mcp(Some(&old_access), &gw::list_body(), &[])),
+        ["read", "view_image", "find"]
+    );
+    assert!(
+        client
+            .mcp(
+                Some(&old_access),
+                &gw::call_body(json!(10), "observe", json!({})),
+                &[]
+            )
+            .rpc()["error"]
+            .is_object()
+    );
+    runtime.gateway().unwrap().save_route("project").unwrap();
+    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
+    assert_eq!(
+        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
+        401
+    );
+    assert!(runtime.shutdown().completed());
+
+    let runtime = start(true);
+    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
+    assert_eq!(
+        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
+        401
+    );
+    let access = pair(&runtime);
+    assert_eq!(
+        names(client.mcp(Some(&access), &gw::list_body(), &[])),
+        ["read", "view_image", "find", "observe", "computer"]
+    );
+    let projected = projection(&runtime);
+    assert!(
+        projected.capabilities.screen
+            && projected.capabilities.control
+            && projected.capabilities.clipboard_read
+            && projected.capabilities.clipboard_write
+    );
+    assert!(
+        projected
+            .tools
+            .iter()
+            .any(|tool| tool.name == "observe" && tool.live)
+    );
+    assert!(
+        projected
+            .tools
+            .iter()
+            .any(|tool| tool.name == "computer" && tool.live)
+    );
+    assert_eq!(client.mcp(None, &gw::list_body(), &[]).status, 401);
+    let init = client.mcp(Some(&access), &gw::initialize_body(), &[]).rpc();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("not isolated to a window")
+    );
+    let raw_port = runtime.mcp_port().unwrap();
+    let raw = runtime_support::url_path(runtime.gemini_url().unwrap(), raw_port);
+    assert_eq!(
+        runtime_support::tool_names(&runtime_support::post_json(
+            raw_port,
+            raw,
+            &runtime_support::list_body(false)
+        )),
+        ["read", "view_image", "find"]
+    );
+    assert!(
+        runtime_support::post_json(
+            raw_port,
+            raw,
+            &runtime_support::call_body(json!(11), "observe", json!({}))
+        )
+        .sse_json()["error"]
+            .is_object()
+    );
+
+    let observed = client
+        .mcp(
+            Some(&access),
+            &gw::call_body(json!(12), "observe", json!({"what":"window", "window":101})),
+            &[],
+        )
+        .rpc();
+    assert!(
+        observed["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Notepad"),
+        "{observed}"
+    );
+    assert!(
+        observed["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["type"] == "image")
+    );
+    let focus = client
+        .mcp(
+            Some(&access),
+            &gw::call_body(
+                json!(13),
+                "computer",
+                json!({"actions":[{"type":"focus","window":101}]}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_ne!(focus["result"]["isError"], true, "{focus}");
+    assert!(
+        focus["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Done 1/1")
+    );
+    let background = client.mcp(Some(&access), &gw::call_body(json!(14), "computer", json!({"actions":[{"type":"click_ref","ref":"s00000001:0","delivery_mode":"background"}]})), &[]).rpc();
+    assert_eq!(background["result"]["isError"], true, "{background}");
+
+    let (reached_tx, reached_rx) = mpsc::sync_channel(1);
+    let (proceed_tx, proceed_rx) = mpsc::sync_channel(1);
+    *backend.pause.lock().unwrap() = Some(Pause {
+        reached: reached_tx,
+        proceed: Mutex::new(proceed_rx),
+    });
+    let gateway_port = runtime.gateway_port().unwrap();
+    let worker = std::thread::spawn(move || {
+        gw::TestClient::new(gateway_port).mcp(
+            Some(&access),
+            &gw::call_body(
+                json!(15),
+                "computer",
+                json!({"actions":[{"type":"type","text":"first"},{"type":"type","text":"second"}]}),
+            ),
+            &[],
+        )
+    });
+    reached_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second dispatch reached");
+    runtime
+        .gateway()
+        .unwrap()
+        .revoke()
+        .expect("owner revokes OAuth while GUI batch runs");
+    proceed_tx.send(()).unwrap();
+    let batch = worker.join().unwrap().rpc();
+    assert_eq!(batch["result"]["isError"], true, "{batch}");
+    assert!(
+        batch["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("PARTIAL_BATCH: completed_count=1 failed_index=1."),
+        "{batch}"
+    );
+    let desktop = runtime_support::url_path(runtime.desktop_url().unwrap(), raw_port);
+    let local = runtime_support::post_json(
+        raw_port,
+        desktop,
+        &runtime_support::call_body(
+            json!(16),
+            "computer",
+            json!({"actions":[{"type":"wait","ms":0}]}),
+        ),
+    )
+    .sse_json();
+    assert_ne!(local["result"]["isError"], true, "{local}");
+    let renewed = pair(&runtime);
+    // Native capture itself returns a real fixture PNG. Revocation after
+    // native completion but before delivery must withhold that image.
+    let (captured_tx, captured_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    *backend.pause_after_result.lock().unwrap() = Some(Pause {
+        reached: captured_tx,
+        proceed: Mutex::new(release_rx),
+    });
+    let capture_worker = std::thread::spawn(move || {
+        gw::TestClient::new(gateway_port).mcp(
+            Some(&renewed),
+            &gw::call_body(json!(17), "observe", json!({"what":"window", "window":101})),
+            &[],
+        )
+    });
+    captured_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("synthetic capture already completed");
+    runtime.gateway().unwrap().revoke().unwrap();
+    release_tx.send(()).unwrap();
+    let withheld = capture_worker.join().unwrap().rpc();
+    assert_eq!(withheld["result"]["isError"], true);
+    assert!(
+        withheld["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|part| part["type"] != "image" && !part.to_string().contains("Notepad")),
+        "{withheld}"
+    );
+    let renewed = pair(&runtime);
+    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
+    assert_eq!(
+        client.mcp(Some(&renewed), &gw::list_body(), &[]).status,
+        401
+    );
+    let revoked = projection(&runtime);
+    assert!(
+        !revoked.capabilities.screen
+            && !revoked.capabilities.control
+            && !revoked.capabilities.clipboard_read
+            && !revoked.capabilities.clipboard_write
+    );
+    assert!(
+        !revoked
+            .tools
+            .iter()
+            .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
+    );
+    assert!(runtime.shutdown().completed());
+    drop(backend);
 }

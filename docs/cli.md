@@ -1,6 +1,55 @@
 # ComGu CLI runtime
 
-## Installation
+## Native v5.0.1 candidate: use the separate CLI archive
+
+For v5, use the CLI archive from the **same release** as the Desktop package,
+not the v4 npm bootstrapper or one-line install scripts below. Confirm the
+archive digest matches its entry in that release's `SHA256SUMS.txt` before
+extracting. The candidate's expected filenames are:
+
+| Platform | Archive | Executable inside |
+| --- | --- | --- |
+| Windows x64 | `ComGu-CLI-windows-x64.zip` | `comgu.exe` |
+| Ubuntu 24.04 amd64 | `ComGu-CLI-linux-x64.tar.gz` | `comgu` |
+
+Extract into an empty folder that you own. From that folder run
+`.\comgu.exe version` (PowerShell) or `./comgu version` (Ubuntu);
+the 5.0.1 binary prints `5.0.1`. The native CLI does not require Node.js or
+an elevated install. The presence of these files in a candidate workflow is
+not proof that a release has been published: use the [Releases page](https://github.com/Tanaboonnnnn/Com-gu/releases).
+
+To inspect an existing v5 owner, launch Desktop normally, then use the **same
+absolute v5 profile path** as that owner: `comgu status --profile <path> --json`.
+The command uses authenticated local IPC; it does not create an owner.
+`channels`, `tools`, `activity`, `profile` and `settings` are read-only CLI
+views. `comgu doctor --profile <path> --json` reports the admitted local owner,
+Core snapshot root count, read-only policy and configured backend. Machine identity,
+credential-store health and real desktop probe are explicitly NOT_RUN. `comgu roots list
+--profile <path> --json` lists only approved roots from the authenticated Core snapshot,
+not Gemini-only grants; it does not change settings. Both commands refuse access if
+no owner is running.
+On Ubuntu `comgu start --profile <path>` can own the profile in the foreground. On Windows the CLI can query a running owner, but `comgu start`
+does **not** currently start an owner: launch the installed Desktop instead.
+On Linux, explicit offline owner commands use the same private profile lease and
+settings validation as Desktop. They refuse while another owner holds the
+profile and never start Core: `setup [--root <path>]`, `roots add <path>`,
+`roots remove <alias>`, `permissions <name|read-only> on|off` and
+`connect|disconnect <openai_tunnel|tailscale|zrok2>`, all with the same explicit
+`--profile <path>`. Connect requires the provider to be configured already;
+it saves enablement only, for the next owner startup, not a live connection.
+Revoking a root never deletes its files. Windows owner configuration remains
+in installed Desktop. On both platforms, `permissions` reports the running
+Core's effective grants, `machine show` reports profile context with machine
+identity NOT_RUN, and `service status` reports the live owner with OS service
+status NOT_RUN. Legacy machine rename/clone and OS service installation are
+not native CLI operations. Use explicit `start` / `stop` for owner lifecycle.
+
+The archive smoke check verifies the host's x64 executable format and runs
+`version` plus a missing-profile refusal from archive read-back in a fresh
+directory. It does **not** verify Desktop installation, owner startup, a live
+connection, release signing or older OS versions.
+
+## Legacy v4 CLI (Node.js): installation
 
 Node.js 22+ is required. The recommended public npm channel is:
 

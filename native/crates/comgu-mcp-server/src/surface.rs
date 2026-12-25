@@ -130,8 +130,14 @@ impl SurfaceProfile {
         self.surface
     }
 
-    pub(crate) const fn placement(&self) -> DesktopPlacement {
-        self.placement
+    pub(crate) const fn placement(&self, desktop_backend_wired: bool) -> DesktopPlacement {
+        match (self.surface, desktop_backend_wired) {
+            // The separate, credential-admitted Desktop route is active only
+            // for an explicitly installed host backend. Its discovery cache
+            // must still intersect the live owner Desktop capability grants.
+            (Surface::Desktop, true) => DesktopPlacement::SeparateSurface,
+            _ => self.placement,
+        }
     }
 
     pub(crate) const fn resource_name(&self) -> &'static str {
@@ -189,6 +195,7 @@ impl SurfaceProfile {
             }
         };
         SurfaceStateProjection {
+            capabilities,
             surface: self.surface_name(),
             server_name: self.server_name,
             tools,

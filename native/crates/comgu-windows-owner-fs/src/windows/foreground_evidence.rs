@@ -266,6 +266,19 @@ fn fixed_token_information<T: FixedTokenInfo>(
     Ok(info)
 }
 
+/// Test-only account observation for a disposable private file fixture. This
+/// deliberately does not issue an ordinary installed-profile Subject.
+#[cfg(test)]
+pub(super) fn fixture_account() -> Result<AccountSid, ForegroundFolderRefusal> {
+    let mut raw = null_mut();
+    // SAFETY: query-only current process token and writable out handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(ForegroundFolderRefusal::Unavailable);
+    }
+    let handle = unsafe { own_successful_token(raw)? };
+    token_sid(&handle)
+}
+
 fn token_sid(handle: &OwnedHandle) -> Result<AccountSid, ForegroundFolderRefusal> {
     let mut storage = [0usize; 64];
     let mut used = 0;

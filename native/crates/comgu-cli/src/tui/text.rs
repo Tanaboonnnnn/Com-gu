@@ -1005,6 +1005,7 @@ fn channel_label(channel: &str) -> &'static str {
         "dotmai" => "Dotmai · client compatibility",
         "gemini_gateway" => "Gemini · combined gateway",
         "oai_tunnel" => "OpenAI tunnel (OAI)",
+        "oai_desktop_tunnel" => "OpenAI Desktop tunnel (OAI)",
         "tailscale" => "Tailscale",
         "zrok2" => "zrok2",
         _ => "Channel",
@@ -1602,6 +1603,10 @@ mod tests {
 
     #[test]
     fn channels_lines_show_live_core_reading_and_honest_channel_states() {
+        assert_eq!(
+            channel_label("oai_desktop_tunnel"),
+            "OpenAI Desktop tunnel (OAI)"
+        );
         let running = channels_lines(60, &StatusState::Running, &RemoteState::Unknown);
         let content = joined(&running);
         assert!(content.contains("Core running · Lease held · Storage not_opened"));

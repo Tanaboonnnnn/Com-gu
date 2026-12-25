@@ -27,6 +27,7 @@
 
 use std::sync::atomic::AtomicBool;
 
+use comgu_cua_adapter::capability::CapabilitySet;
 use serde_json::Value;
 
 use crate::DriverError;
@@ -235,6 +236,28 @@ pub trait Platform: Send + Sync {
     fn frame(&self, request: &FrameRequest) -> Result<Value, DriverError>;
 
     fn clipboard(&self, request: &ClipboardRequest) -> Result<ClipboardResponse, DriverError>;
+}
+
+/// Reports implemented protocol-v1 routes for the selected platform/session.
+/// These capabilities are not grants: request authorization and live operating
+/// system permission checks (including portal consent) are still required.
+/// Startup does not capture, inject input, inspect clipboard, or open consent UI.
+#[must_use]
+pub fn capabilities() -> CapabilitySet {
+    #[cfg(target_os = "linux")]
+    {
+        linux::current_backend().capabilities()
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        // Both native implementations have all four routes; the actual OS
+        // decides whether each action is permitted when it is requested.
+        CapabilitySet::ALL
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        CapabilitySet::NONE
+    }
 }
 
 #[must_use]

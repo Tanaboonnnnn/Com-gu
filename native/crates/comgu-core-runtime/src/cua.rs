@@ -8,13 +8,15 @@
 //! MCP-to-driver action mapping, retained screenshot frames and the
 //! unavailable/disabled error surface.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use comgu_cua_adapter::{
     AdapterConfig, AdapterError, Authorizer, CapabilitySet, CuaAdapter, CuaError, GrantTable,
-    GuiRequest, Operation, Refusal, SidecarCommand,
+    GuiRequest, GuiResponse, Operation, Refusal, SidecarCommand,
 };
+use comgu_image::{ImageMime, MAX_DECODED_IMAGE_PIXELS, detect_mime, validate_image};
 use comgu_mcp_server::{
-    BoxFuture, DesktopBackend, DesktopTool, DesktopToolCall, EffectiveCapabilities, LiveContext,
-    ToolContent, ToolOutcome,
+    BoxFuture, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall,
+    EffectiveCapabilities, LiveContext, ToolContent, ToolOutcome,
 };
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -23,6 +25,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_RETAINED_FRAMES: usize = 16;
+// Matches the owned driver's transport limit. Enforce it before decoding so
+// a malformed/replaced sidecar cannot cause an oversized allocation.
+const MAX_CAPTURE_BASE64: usize = 5_500_000;
+const INVALID_CAPTURE: &str = "CAPTURE_FAILED: the driver returned invalid screenshot data.";
 const MAX_SCREENSHOT_WIDTH: u32 = 2560;
 const DEFAULT_WINDOW_RESULTS: u32 = 60;
 const MAX_WINDOW_RESULTS: u32 = 100;
@@ -102,8 +108,10 @@ impl CuaDesktopBackend {
     /// request and reports startup failure as an unavailable tool outcome.
     pub fn new(driver: impl Into<PathBuf>) -> Result<Self, AdapterError> {
         let grants = Arc::new(GrantTable::new(CapabilitySet::NONE));
+        let owner_authority = Arc::new(Mutex::new(None));
         let authorizer: Arc<dyn Authorizer> = Arc::new(LiveAuthorizer {
             grants: Arc::clone(&grants),
+            owner_authority: Arc::clone(&owner_authority),
         });
         let adapter = CuaAdapter::new(
             AdapterConfig::default(),
@@ -115,6 +123,7 @@ impl CuaDesktopBackend {
             inner: Arc::new(CuaInner {
                 adapter,
                 grants,
+                owner_authority,
                 frames: Mutex::new(FrameStore::default()),
                 call_lock: Mutex::new(()),
             }),
@@ -124,12 +133,22 @@ impl CuaDesktopBackend {
 
 struct LiveAuthorizer {
     grants: Arc<GrantTable>,
+    owner_authority: Arc<Mutex<Option<DesktopOwnerAuthority>>>,
 }
 
 impl Authorizer for LiveAuthorizer {
     fn authorize(&self, request: &GuiRequest) -> Result<(), Refusal> {
         let required = request.required_capabilities();
-        let granted = self.grants.granted();
+        let check = self
+            .owner_authority
+            .lock()
+            .map_err(|_| Refusal::Unauthorized)?
+            .clone();
+        let granted = self.grants.granted().intersection(
+            check
+                .as_ref()
+                .map_or(CapabilitySet::ALL, |current| capability_set(current())),
+        );
         if granted.contains(required) {
             Ok(())
         } else {
@@ -144,8 +163,13 @@ impl DesktopBackend for CuaDesktopBackend {
         let tool = call.tool;
         let arguments = call.arguments.clone();
         let live = call.live;
+        let owner_authority = call.owner_authority;
         Box::pin(async move {
-            match tokio::task::spawn_blocking(move || inner.call(tool, &arguments, live)).await {
+            match tokio::task::spawn_blocking(move || {
+                inner.call_with_authority(tool, &arguments, live, owner_authority)
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => ToolOutcome::error(
                     "TOOL_UNAVAILABLE: the desktop worker task did not complete.",
@@ -158,12 +182,40 @@ impl DesktopBackend for CuaDesktopBackend {
 struct CuaInner {
     adapter: CuaAdapter,
     grants: Arc<GrantTable>,
+    owner_authority: Arc<Mutex<Option<DesktopOwnerAuthority>>>,
     frames: Mutex<FrameStore>,
     call_lock: Mutex<()>,
 }
 
+// The authority belongs to exactly one serialized Desktop tool call. Never
+// retain a caller's grant after the response, including early error returns.
+struct ActiveOwnerAuthority<'a> {
+    slot: &'a Mutex<Option<DesktopOwnerAuthority>>,
+    grants: &'a GrantTable,
+}
+
+impl Drop for ActiveOwnerAuthority<'_> {
+    fn drop(&mut self) {
+        self.grants.set(CapabilitySet::NONE);
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
 impl CuaInner {
+    #[cfg(test)]
     fn call(&self, tool: DesktopTool, arguments: &Value, live: LiveContext) -> ToolOutcome {
+        self.call_with_authority(tool, arguments, live, None)
+    }
+
+    fn call_with_authority(
+        &self,
+        tool: DesktopTool,
+        arguments: &Value,
+        live: LiveContext,
+        owner_authority: Option<DesktopOwnerAuthority>,
+    ) -> ToolOutcome {
         let _call = match self.call_lock.lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -172,46 +224,106 @@ impl CuaInner {
                 );
             }
         };
-        self.grants.set(capability_set(live.capabilities));
+        let Ok(mut slot) = self.owner_authority.lock() else {
+            return ToolOutcome::error("TOOL_UNAVAILABLE: desktop authority is unavailable.");
+        };
+        *slot = owner_authority.clone();
+        drop(slot);
+        let _authority = ActiveOwnerAuthority {
+            slot: &self.owner_authority,
+            grants: &self.grants,
+        };
+        // Requests queued on call_lock must recheck, not use an earlier
+        // LiveContext captured before a settings edit.
+        let capabilities = owner_authority.as_ref().map_or(live.capabilities, |check| {
+            live.capabilities.intersection(check())
+        });
+        self.grants.set(capability_set(capabilities));
         match tool {
-            DesktopTool::Observe => self.observe(arguments, live.capabilities),
-            DesktopTool::Computer => self.computer(arguments, live.capabilities),
+            DesktopTool::Observe => self.observe(arguments, capabilities),
+            DesktopTool::Computer => self.computer(arguments, capabilities),
         }
     }
 
     fn execute(&self, operation: Operation, payload: Value) -> Result<Value, String> {
+        self.execute_with_generation(operation, payload)
+            .map(|response| response.payload)
+    }
+
+    fn execute_with_generation(
+        &self,
+        operation: Operation,
+        payload: Value,
+    ) -> Result<GuiResponse, String> {
         self.adapter
             .execute(GuiRequest::new(operation, payload))
-            .map(|response| response.payload)
             .map_err(cua_error_text)
     }
 
-    fn record_capture(&self, capture: &Value, target: FrameTarget) {
-        let Some(frame_id) = capture.get("frame_id").and_then(Value::as_u64) else {
-            return;
+    fn record_capture<'a>(
+        &self,
+        capture: &'a Value,
+        target: FrameTarget,
+        desktop_state: bool,
+        generation: u64,
+    ) -> Option<(FrameInfo, &'a str)> {
+        let mut frames = self.frames.lock().ok()?;
+        // Invalidate a reused positive ID before inspecting any image bytes.
+        // The driver's mapping may have changed even if its capture is invalid.
+        let frame_id =
+            frames.begin_capture(generation, capture.get("frame_id").and_then(Value::as_u64))?;
+        let (width_field, height_field, mime_field) = if desktop_state {
+            (
+                "screenshot_width",
+                "screenshot_height",
+                "screenshot_mime_type",
+            )
+        } else {
+            ("width", "height", "mime")
         };
-        let width = capture
-            .pointer("/coordinate_space/width")
-            .and_then(Value::as_f64)
-            .or_else(|| capture.get("width").and_then(Value::as_f64));
-        let height = capture
-            .pointer("/coordinate_space/height")
-            .and_then(Value::as_f64)
-            .or_else(|| capture.get("height").and_then(Value::as_f64));
-        let (Some(width), Some(height)) = (width, height) else {
-            return;
+        let width = u32::try_from(capture.get(width_field)?.as_u64()?).ok()?;
+        let height = u32::try_from(capture.get(height_field)?.as_u64()?).ok()?;
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) > MAX_DECODED_IMAGE_PIXELS as u64
+        {
+            return None;
+        }
+        // If supplied, coordinate dimensions must describe the same PNG. They
+        // are sent back to the driver to scale the next coordinate request.
+        if capture.get("coordinate_space").is_some_and(|space| {
+            space.get("width").and_then(Value::as_u64) != Some(u64::from(width))
+                || space.get("height").and_then(Value::as_u64) != Some(u64::from(height))
+        }) {
+            return None;
+        }
+        if capture.get(mime_field)?.as_str()? != "image/png" {
+            return None;
+        }
+        let data = capture.get("image_base64")?.as_str()?;
+        if data.is_empty() || data.len() > MAX_CAPTURE_BASE64 {
+            return None;
+        }
+        let bytes = STANDARD.decode(data).ok()?;
+        // The driver produces PNG only. Read the fixed IHDR dimensions prior
+        // to the full bounded decode, rejecting mismatched scale/context and
+        // malformed compressed pixels before exposing a frame to the model.
+        if detect_mime(&bytes) != Some(ImageMime::Png)
+            || bytes.get(16..20)? != width.to_be_bytes()
+            || bytes.get(20..24)? != height.to_be_bytes()
+            || !validate_image(ImageMime::Png, &bytes)
+        {
+            return None;
+        }
+        let frame = FrameInfo {
+            frame_id,
+            generation,
+            width: f64::from(width),
+            height: f64::from(height),
+            target,
         };
-        if width <= 0.0 || height <= 0.0 {
-            return;
-        }
-        if let Ok(mut frames) = self.frames.lock() {
-            frames.record(FrameInfo {
-                frame_id,
-                width,
-                height,
-                target,
-            });
-        }
+        frames.record(frame);
+        Some((frame, data))
     }
 
     fn frame(&self, frame_id: u64) -> Option<FrameInfo> {
@@ -255,6 +367,7 @@ fn cua_error_text(error: CuaError) -> String {
         CuaError::Rejected(rejected) => {
             format!("TOOL_UNAVAILABLE: the desktop driver is unavailable ({rejected:?}).")
         }
+        CuaError::StaleGeneration => "STALE_FRAME: the desktop driver restarted. Take a new screenshot or call observe again.".to_string(),
         CuaError::NotStarted(cause) => {
             format!("TOOL_UNAVAILABLE: the desktop driver could not start ({cause:?}).")
         }
@@ -278,6 +391,7 @@ enum FrameTarget {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FrameInfo {
     frame_id: u64,
+    generation: u64,
     width: f64,
     height: f64,
     target: FrameTarget,
@@ -286,10 +400,29 @@ struct FrameInfo {
 #[derive(Default)]
 struct FrameStore {
     frames: VecDeque<FrameInfo>,
+    generation: Option<u64>,
+    generation_offset: u64,
+    highest_published: u64,
 }
 
 impl FrameStore {
+    fn begin_capture(&mut self, generation: u64, raw_id: Option<u64>) -> Option<u64> {
+        if self.generation != Some(generation) {
+            self.frames.clear();
+            self.generation = Some(generation);
+            // Raw IDs restart from 1 in each child. Maintain distinct public
+            // frame IDs across child lifetimes without breaking repeat clicks.
+            self.generation_offset = self.highest_published;
+        }
+        let id = self
+            .generation_offset
+            .checked_add(raw_id.filter(|id| *id > 0)?)?;
+        self.frames.retain(|frame| frame.frame_id != id);
+        Some(id)
+    }
+
     fn record(&mut self, frame: FrameInfo) {
+        self.highest_published = self.highest_published.max(frame.frame_id);
         self.frames
             .retain(|existing| existing.frame_id != frame.frame_id);
         while self.frames.len() >= MAX_RETAINED_FRAMES {
@@ -779,8 +912,8 @@ impl CuaInner {
         if let Some(max_width) = args.max_width {
             payload["max_image_dimension"] = json!(max_width);
         }
-        let state = self.execute(Operation::Observe, payload)?;
-        Ok(self.window_state_result(&state, wants_shot))
+        let state = self.execute_with_generation(Operation::Observe, payload)?;
+        Ok(self.window_state_result(&state.payload, wants_shot, state.generation))
     }
 
     fn observe_active(
@@ -800,8 +933,8 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            let state = self.execute(Operation::Observe, payload)?;
-            return Ok(self.window_state_result(&state, wants_shot));
+            let state = self.execute_with_generation(Operation::Observe, payload)?;
+            return Ok(self.window_state_result(&state.payload, wants_shot, state.generation));
         }
         let listed = self.execute(Operation::Observe, json!({"action": "list_windows"}));
         let foreground = match listed {
@@ -838,8 +971,14 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            match self.execute(Operation::Observe, payload) {
-                Ok(state) => return Ok(self.window_state_result(&state, wants_shot)),
+            match self.execute_with_generation(Operation::Observe, payload) {
+                Ok(state) => {
+                    return Ok(self.window_state_result(
+                        &state.payload,
+                        wants_shot,
+                        state.generation,
+                    ));
+                }
                 Err(message) if !wants_shot => return Err(message),
                 Err(_) => {}
             }
@@ -849,33 +988,15 @@ impl CuaInner {
             if let Some(max_width) = args.max_width {
                 payload["max_image_dimension"] = json!(max_width);
             }
-            let state = self.execute(Operation::Observe, payload)?;
-            self.record_capture(&state, FrameTarget::Desktop);
-            let frame_id = state.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = state
-                .get("screenshot_width")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let height = state
-                .get("screenshot_height")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let state = self.execute_with_generation(Operation::Observe, payload)?;
+            let (frame, data) = self
+                .record_capture(&state.payload, FrameTarget::Desktop, true, state.generation)
+                .ok_or_else(|| INVALID_CAPTURE.to_string())?;
             let body = format!(
-                "No foreground window, so this is the whole primary monitor.\nframe: {frame_id}  {width}x{height} — pass frameId {frame_id} with any coordinates you read off it"
+                "No foreground window, so this is the whole primary monitor.\nframe: {}  {}x{} — pass frameId {} with any coordinates you read off it",
+                frame.frame_id, frame.width, frame.height, frame.frame_id
             );
-            let image = state
-                .get("image_base64")
-                .and_then(Value::as_str)
-                .map(|data| {
-                    (
-                        data.to_string(),
-                        state
-                            .get("screenshot_mime_type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("image/png")
-                            .to_string(),
-                    )
-                });
+            let image = Some((data.to_string(), "image/png".to_string()));
             Ok(ObserveResult { body, image })
         } else {
             Ok(ObserveResult {
@@ -885,7 +1006,12 @@ impl CuaInner {
         }
     }
 
-    fn window_state_result(&self, state: &Value, wants_shot: bool) -> ObserveResult {
+    fn window_state_result(
+        &self,
+        state: &Value,
+        wants_shot: bool,
+        generation: u64,
+    ) -> ObserveResult {
         let window_id = state.get("window_id").and_then(Value::as_u64).unwrap_or(0);
         let pid = state
             .get("pid")
@@ -925,23 +1051,24 @@ impl CuaInner {
             }
         }
         let mut image = None;
-        if let Some(shot) = state.get("screenshot") {
-            let frame_id = shot.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = shot.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let height = shot.get("height").and_then(Value::as_u64).unwrap_or(0);
-            lines.push(format!(
-                "frame: {frame_id}  {width}x{height} — pass frameId {frame_id} with any coordinates you read off it"
-            ));
-            self.record_capture(shot, FrameTarget::Window { window_id, pid });
-            if let Some(data) = shot.get("image_base64").and_then(Value::as_str) {
-                let mime = shot
-                    .get("mime")
-                    .and_then(Value::as_str)
-                    .unwrap_or("image/png");
-                image = Some((data.to_string(), mime.to_string()));
+        if wants_shot {
+            match state.get("screenshot").and_then(|shot| {
+                self.record_capture(
+                    shot,
+                    FrameTarget::Window { window_id, pid },
+                    false,
+                    generation,
+                )
+            }) {
+                Some((frame, data)) => {
+                    lines.push(format!(
+                        "frame: {}  {}x{} — pass frameId {} with any coordinates you read off it",
+                        frame.frame_id, frame.width, frame.height, frame.frame_id
+                    ));
+                    image = Some((data.to_string(), "image/png".to_string()));
+                }
+                None => lines.push("screenshot: unavailable".to_string()),
             }
-        } else if wants_shot {
-            lines.push("screenshot: unavailable".to_string());
         }
         ObserveResult {
             body: lines.join("\n"),
@@ -1655,6 +1782,12 @@ impl CuaInner {
                     .execute(Operation::ClipboardWrite, json!({"text": text}))
                     .map(|_| None),
                 other => action_request(other, frame.as_ref()).and_then(|request| {
+                    let request = match frame {
+                        Some(frame) if other.is_coordinate() => {
+                            request.in_generation(frame.generation)
+                        }
+                        _ => request,
+                    };
                     self.adapter
                         .execute(request)
                         .map(|_| None)
@@ -1696,7 +1829,13 @@ impl CuaInner {
         }
         let mut verify_changed = false;
         if let Some(spec) = &args.verify {
-            let (detail, elapsed_ms, changed) = self.verify(spec)?;
+            // The driver already acknowledged every action. A failed observation
+            // must not look like a failed input batch that can be run again.
+            let (detail, elapsed_ms, changed) = self.verify(spec).map_err(|message| {
+                format!(
+                    "POSTCONDITION_FAILED: completed_count={completed}. {message}. Do not replay the completed actions; observe the current state."
+                )
+            })?;
             verify_changed = changed;
             lines.push(format!(
                 "Verified {} in {elapsed_ms} ms: {detail}.",
@@ -1723,21 +1862,22 @@ impl CuaInner {
             if let Some(max_width) = args.capture_max_width {
                 payload["max_width"] = json!(max_width);
             }
-            let capture = self.execute(Operation::Observe, payload)?;
-            self.record_capture(&capture, target);
-            let frame_id = capture.get("frame_id").and_then(Value::as_u64).unwrap_or(0);
-            let width = capture.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let height = capture.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let after_actions = |message: String| {
+                format!(
+                    "{message} completed_count={completed}. Do not replay the completed actions; request a fresh observation."
+                )
+            };
+            let capture = self
+                .execute_with_generation(Operation::Observe, payload)
+                .map_err(after_actions)?;
+            let (frame, data) = self
+                .record_capture(&capture.payload, target, false, capture.generation)
+                .ok_or_else(|| after_actions(INVALID_CAPTURE.to_string()))?;
             lines.push(format!(
-                "Captured frame {frame_id}, {width}x{height}. Use this frame for the next coordinates."
+                "Captured frame {}, {}x{}. Use this frame for the next coordinates.",
+                frame.frame_id, frame.width, frame.height
             ));
-            if let Some(data) = capture.get("image_base64").and_then(Value::as_str) {
-                let mime = capture
-                    .get("mime")
-                    .and_then(Value::as_str)
-                    .unwrap_or("image/png");
-                image = Some((data.to_string(), mime.to_string()));
-            }
+            image = Some((data.to_string(), "image/png".to_string()));
         }
         let text = lines.join("\n");
         Ok(match image {
@@ -2282,12 +2422,14 @@ mod tests {
     fn action_requests_map_to_driver_payloads() {
         let desktop_frame = FrameInfo {
             frame_id: 4,
+            generation: 1,
             width: 800.0,
             height: 600.0,
             target: FrameTarget::Desktop,
         };
         let window_frame = FrameInfo {
             frame_id: 5,
+            generation: 1,
             width: 400.0,
             height: 300.0,
             target: FrameTarget::Window {
@@ -2389,6 +2531,7 @@ mod tests {
         for frame_id in 1..=(MAX_RETAINED_FRAMES as u64 + 1) {
             store.record(FrameInfo {
                 frame_id,
+                generation: 1,
                 width: 100.0,
                 height: 50.0,
                 target: FrameTarget::Desktop,
@@ -2401,6 +2544,7 @@ mod tests {
 
     #[test]
     fn window_state_result_records_the_frame_and_returns_image_content() {
+        const WINDOW_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAgKcBO8QAAfyeO9sAAAAASUVORK5CYII=";
         let backend = CuaDesktopBackend::new("Z:/definitely/missing/comgu-cua-driver.exe")
             .expect("adapter construction does not start the driver");
         let state = json!({
@@ -2421,7 +2565,7 @@ mod tests {
                 "frame": {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0}
             }],
             "screenshot": {
-                "image_base64": "AAAA",
+                "image_base64": WINDOW_PNG,
                 "mime": "image/png",
                 "width": 400,
                 "height": 300,
@@ -2429,18 +2573,19 @@ mod tests {
                 "coordinate_space": {"width": 400, "height": 300}
             }
         });
-        let result = backend.inner.window_state_result(&state, true);
+        let result = backend.inner.window_state_result(&state, true, 1);
         assert!(result.body.contains("window: 9  Notepad  Untitled"));
         assert!(result.body.contains("frame: 7  400x300"));
         assert!(result.body.contains("s00000001:0  button \"Save\""));
         assert_eq!(
             result.image,
-            Some(("AAAA".to_string(), "image/png".to_string()))
+            Some((WINDOW_PNG.to_string(), "image/png".to_string()))
         );
         assert_eq!(
             backend.inner.frame(7),
             Some(FrameInfo {
                 frame_id: 7,
+                generation: 1,
                 width: 400.0,
                 height: 300.0,
                 target: FrameTarget::Window {
@@ -2448,6 +2593,63 @@ mod tests {
                     pid: Some(12)
                 }
             })
+        );
+        // The same raw ID from a later invalid response cannot preserve an old
+        // coordinate mapping. A valid capture in the same generation can still
+        // re-establish that ID and support intentional repeated clicks.
+        let mut invalid = state.clone();
+        invalid["screenshot"]["image_base64"] = json!("bad");
+        let rejected = backend.inner.window_state_result(&invalid, true, 1);
+        assert!(rejected.image.is_none());
+        assert!(backend.inner.frame(7).is_none());
+        assert!(
+            backend
+                .inner
+                .window_state_result(&state, true, 1)
+                .image
+                .is_some()
+        );
+        assert_eq!(backend.inner.frame(7).unwrap().generation, 1);
+
+        let restarted = backend.inner.window_state_result(&state, true, 2);
+        assert!(restarted.body.contains("frame: 14  400x300"));
+        assert!(backend.inner.frame(7).is_none());
+        assert_eq!(backend.inner.frame(14).unwrap().generation, 2);
+    }
+
+    #[test]
+    fn queued_desktop_call_checks_owner_authority_after_call_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let backend =
+            Arc::new(CuaDesktopBackend::new("Z:/definitely/missing/comgu-cua-driver.exe").unwrap());
+        let granted = Arc::new(AtomicBool::new(true));
+        let allowed = Arc::clone(&granted);
+        let authority: DesktopOwnerAuthority = Arc::new(move || {
+            if allowed.load(Ordering::Acquire) {
+                all_capabilities()
+            } else {
+                EffectiveCapabilities::default()
+            }
+        });
+        let lock = backend.inner.call_lock.lock().unwrap();
+        let queued = Arc::clone(&backend);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            queued.inner.call_with_authority(
+                DesktopTool::Computer,
+                &json!({"actions": [{"type": "wait", "ms": 0}]}),
+                live(all_capabilities()),
+                Some(authority),
+            )
+        });
+        started_rx.recv().unwrap();
+        granted.store(false, Ordering::Release);
+        drop(lock);
+        let result = worker.join().unwrap();
+        assert!(result.is_error);
+        assert!(
+            matches!(&result.content[0], ToolContent::Text(text) if text.starts_with("TOOL_DISABLED:"))
         );
     }
 
@@ -2527,6 +2729,7 @@ mod tests {
                     arguments: &json!({}),
                     request_id: None,
                     live: live(all_capabilities()),
+                    owner_authority: None,
                 })
                 .await
         });

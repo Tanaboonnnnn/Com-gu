@@ -90,6 +90,12 @@ pub struct HeldExistingLocalDefaults {
 }
 
 impl HeldExistingLocalDefaults {
+    pub fn hosted_zrok_records(
+        &self,
+    ) -> Result<crate::windows::HeldZrokRecordStore, FirstRunRefusal> {
+        crate::windows::private_settings::zrok_record_store(&self._guard)
+    }
+
     pub fn inspect_local_workspace(
         &self,
         permit: ApprovedWorkspaceInspection,

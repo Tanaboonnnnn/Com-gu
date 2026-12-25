@@ -12,6 +12,7 @@
 //! The discovery cache keeps its feature model for its own contract, but this
 //! server never registers or dispatches feature tools.
 
+use comgu_files::OWNER_AUTHORITY_REVOKED;
 use comgu_mcp_discovery_cache::{EffectiveCapabilities, ExposureSnapshot, Prerequisite, Tool};
 use serde_json::{Value, json};
 use std::future::Future;
@@ -148,6 +149,7 @@ pub struct SurfaceToolState {
 /// state derived from the listener's exposure cache and the live capabilities.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceStateProjection {
+    pub capabilities: EffectiveCapabilities,
     pub surface: &'static str,
     pub server_name: &'static str,
     pub tools: Vec<SurfaceToolState>,
@@ -192,6 +194,36 @@ pub fn assess_desktop_live(
     live: LiveContext,
 ) -> Prerequisite {
     snapshot.assess_live(tool.capability(), live.capabilities)
+}
+
+/// No data from an obsolete owner grant may be delivered after a known
+/// revocation. Earlier admitted side effects may already have committed, so
+/// preserve confirmed success or uncertainty without returning private paths,
+/// output or terminal continuation handles, or telling the model to replay.
+#[must_use]
+pub fn withheld_core_outcome(tool: CoreTool, outcome: &ToolOutcome) -> ToolOutcome {
+    // A real pre-dispatch refusal confirms no new operation was started.
+    // Preserve it for every tool; don't fabricate an in-flight outcome.
+    if outcome.is_error
+        && outcome.structured_content.is_none()
+        && matches!(outcome.content.as_slice(), [ToolContent::Text(message)] if message == OWNER_AUTHORITY_REVOKED)
+    {
+        return outcome.clone();
+    }
+    if matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage) {
+        return ToolOutcome::error(
+            "TOOL_DISABLED: Core owner authorization unavailable or revoked before result delivery.",
+        );
+    }
+    if outcome.is_error {
+        ToolOutcome::error(
+            "OWNER_AUTHORITY_UNVERIFIED: an admitted operation did not confirm success. Effects may already have occurred; inspect local Activity before repeating. Details withheld.",
+        )
+    } else {
+        ToolOutcome::text(
+            "OWNER_AUTHORITY_UNVERIFIED: the operation was admitted under the prior owner grant and returned a result. Details withheld; do not replay automatically.",
+        )
+    }
 }
 
 /// Refusal text for a Core tool whose live permission was switched off after
@@ -251,6 +283,11 @@ pub struct ToolCall<'a> {
     pub live: LiveContext,
 }
 
+/// Trusted owner-scope recheck supplied internally by the installed Core.
+/// Never constructed from tool arguments or requester headers.
+pub type DesktopOwnerAuthority =
+    std::sync::Arc<dyn Fn() -> EffectiveCapabilities + Send + Sync + 'static>;
+
 /// One authorized Desktop tool call handed to the Desktop backend seam. The
 /// server has already checked registration and the live guard; the seam still
 /// owns operation-time authorization and execution.
@@ -259,6 +296,7 @@ pub struct DesktopToolCall<'a> {
     pub arguments: &'a Value,
     pub request_id: Option<&'a str>,
     pub live: LiveContext,
+    pub owner_authority: Option<DesktopOwnerAuthority>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -327,6 +365,40 @@ impl ToolOutcome {
 /// The owning Core's tool implementation boundary. The server calls this only
 /// after the tool is registered for the listener and the live guard passes.
 pub trait CoreBackend: Send + Sync + 'static {
+    /// When supplied by the Gemini file backend, these exact alias names (not
+    /// host paths) specialize read/find discovery for the lifetime of the listener.
+    fn gemini_read_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
+    /// A scoped Gemini backend may advertise the actual native image tool
+    /// under its current workspace read grant. A generic or text-only adapter
+    /// does not acquire it implicitly from the coarse read capability.
+    fn gemini_view_image(&self) -> bool {
+        false
+    }
+
+    /// Actual single-workspace generic V4A update backend, distinct from
+    /// the held exact snippet CAS extension. Mere edit bits do not register it.
+    fn gemini_apply_patch_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
+    /// A narrow workspace-edit extension; not a Core apply_patch alias.
+    /// Only a host-owned, approved Gemini adapter with actual held native edit
+    /// roots supplies this catalog.
+    fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
+    fn call_gemini_patch<'a>(
+        &'a self,
+        _arguments: &'a Value,
+        _live: LiveContext,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async { ToolOutcome::error("TOOL_DISABLED: workspace editing is not available.") })
+    }
+
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome>;
 }
 

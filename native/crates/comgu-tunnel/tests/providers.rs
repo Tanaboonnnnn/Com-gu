@@ -1231,6 +1231,700 @@ fn zrok_admission_gate_fails_closed_on_unserved_or_stale_proof() {
 }
 
 #[test]
+fn stale_hosted_proof_cannot_consume_replacement_challenge() {
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let first = format!("{ZROK_PROOF_PREFIX}first");
+    let second = format!("{ZROK_PROOF_PREFIX}second");
+    gate.begin_proof(&first, "first-response").unwrap();
+    assert_eq!(
+        gate.complete_owned_proof(&first, "first-response", false),
+        Err(ZrokAdmissionError::ProofNotServed)
+    );
+    gate.begin_proof(&second, "second-response").unwrap();
+    assert_eq!(
+        gate.complete_owned_proof(&first, "first-response", true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.serve(&request("GET", &second)),
+        ZrokServeDecision::ChallengeServed {
+            response: "second-response".to_owned(),
+        }
+    );
+    assert_eq!(
+        gate.complete_owned_proof(&second, "second-response", true),
+        Ok(())
+    );
+    assert!(gate.ready());
+}
+
+#[test]
+fn legacy_complete_proof_refuses_hosted_owner_pending_without_consuming_it() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    let current = Arc::new(AtomicBool::new(true));
+    let owner = Arc::clone(&current);
+    gate.begin_hosted_proof(
+        &path,
+        "hosted-response",
+        Arc::new(move || owner.load(Ordering::Acquire)),
+    )
+    .unwrap();
+    assert!(gate.forward_authority().is_none());
+    assert_eq!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed {
+            response: "hosted-response".into(),
+        }
+    );
+    assert_eq!(
+        gate.complete_proof(true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.complete_proof(false),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert!(!gate.ready());
+    assert!(gate.forward_authority().is_none());
+    assert_eq!(
+        gate.begin_proof(&path, "replacement"),
+        Err(ZrokAdmissionError::ProofPending)
+    );
+    // Exact pending owner generation remains available only to the proper
+    // hosted completion API; neither stale path nor local seam may consume it.
+    assert_eq!(
+        gate.complete_owned_proof(&path, "wrong-response", true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.complete_owned_proof(&path, "hosted-response", true),
+        Ok(())
+    );
+    assert!(gate.ready());
+    assert!(gate.forward_authority().unwrap().is_current());
+    current.store(false, Ordering::Release);
+    assert!(!gate.ready());
+}
+
+#[test]
+fn forwarding_receipt_checks_live_owner_outside_admission_lock_and_retires_generation() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let owner_live = Arc::new(AtomicBool::new(true));
+    let owner_calls = Arc::new(AtomicUsize::new(0));
+    let publish = Arc::new(AtomicBool::new(false));
+    let p = Arc::clone(&publish);
+    let mut gate = ZrokAdmission::new(ZROK)
+        .unwrap()
+        .with_publication_gate(Arc::new(move || p.load(Ordering::Acquire)));
+    let owner = Arc::clone(&owner_live);
+    let count = Arc::clone(&owner_calls);
+    let path = proof_path();
+    gate.begin_hosted_proof(
+        &path,
+        "response",
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            owner.load(Ordering::Acquire)
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed {
+            response: "response".into()
+        }
+    );
+    gate.complete_owned_proof(&path, "response", true).unwrap();
+    assert!(!gate.ready());
+    let before = owner_calls.load(Ordering::Relaxed);
+    // Construction is structural only: no disk-backed owner callback under
+    // lock. An early receipt withheld by publication remains retired.
+    let withheld = gate.forward_authority().unwrap();
+    assert_eq!(owner_calls.load(Ordering::Relaxed), before);
+    assert!(!withheld.is_current());
+    publish.store(true, Ordering::Release);
+    assert!(!withheld.is_current());
+    assert_eq!(
+        gate.serve(&request("POST", "/mcp")),
+        ZrokServeDecision::Forward
+    );
+    let receipt = gate.forward_authority().unwrap();
+    assert!(receipt.is_current());
+    let locked_gate = Mutex::new(gate);
+    let guard = locked_gate.lock().unwrap();
+    let outside = receipt.clone();
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        sender.send(outside.is_current()).unwrap();
+    });
+    // The actual action's owner check must not spuriously revoke because
+    // an unrelated request or status read currently holds the gate.
+    let checked = receiver.recv_timeout(Duration::from_secs(1));
+    drop(guard);
+    worker.join().unwrap();
+    assert!(checked.unwrap());
+    assert!(receipt.is_current());
+    let mut gate = locked_gate.into_inner().unwrap();
+
+    // Withdrawing publication and restoring it cannot revive the receipt
+    // that saw it withdrawn, even if a faulty fixture toggles it back.
+    publish.store(false, Ordering::Release);
+    assert!(!receipt.is_current());
+    publish.store(true, Ordering::Release);
+    assert!(!receipt.is_current());
+    let new_receipt = gate.forward_authority().unwrap();
+    assert!(new_receipt.is_current());
+    assert!(new_receipt.same_generation(&receipt));
+
+    // A current owner callback is evaluated live, and an old receipt cannot
+    // be reused once it observed a changed owner grant.
+    owner_live.store(false, Ordering::Release);
+    assert!(!new_receipt.is_current());
+    owner_live.store(true, Ordering::Release);
+    assert!(!new_receipt.is_current());
+    let old_generation = gate.forward_authority().unwrap();
+    assert!(old_generation.is_current());
+    gate.set_live(false);
+    assert!(gate.forward_authority().is_none());
+    gate.set_live(true);
+    // The legacy gate may return to ready, but its existing actions never
+    // reuse the old structural generation even across a rapid off/on.
+    let renewed = gate.forward_authority().unwrap();
+    assert!(!old_generation.same_generation(&renewed));
+    assert!(!old_generation.is_current());
+    assert!(renewed.is_current());
+    assert!(!format!("{renewed:?}").contains(ZROK));
+    gate.close();
+    assert!(!renewed.is_current());
+    assert!(gate.forward_authority().is_none());
+}
+
+#[test]
+fn forwarding_receipt_retires_on_admission_drop_or_publication_gate_replacement() {
+    use std::sync::Arc;
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_proof(&path, "response").unwrap();
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    gate.complete_proof(true).unwrap();
+    let before = gate.forward_authority().unwrap();
+    assert!(before.is_current());
+    let gate = gate.with_publication_gate(Arc::new(|| true));
+    let after = gate.forward_authority().unwrap();
+    assert!(!before.same_generation(&after));
+    assert!(!before.is_current());
+    assert!(after.is_current());
+    drop(gate);
+    assert!(!after.is_current());
+}
+
+#[test]
+fn two_phase_challenge_consumption_requires_checked_exact_preparation_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_hosted_proof(
+        &path,
+        "response",
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            true
+        }),
+    )
+    .unwrap();
+    let baseline = calls.load(Ordering::Relaxed);
+    let unchecked = gate.prepare_serve(&request("GET", &path)).unwrap();
+    assert!(unchecked.forward_authority().is_none());
+    assert!(unchecked.challenge_authority().is_none());
+    assert_eq!(gate.commit_serve(unchecked), ZrokServeDecision::NotFound);
+    let mut first = gate.prepare_serve(&request("GET", &path)).unwrap();
+    let mut competing = gate.prepare_serve(&request("GET", &path)).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), baseline);
+    assert!(first.is_current());
+    assert!(competing.is_current());
+    let checked = calls.load(Ordering::Relaxed);
+    assert_eq!(checked, baseline + 2);
+    assert!(first.forward_authority().is_none());
+    let response_authority = first.challenge_authority().unwrap();
+    assert_eq!(
+        gate.commit_serve(first),
+        ZrokServeDecision::ChallengeServed {
+            response: "response".into()
+        }
+    );
+    assert_eq!(gate.commit_serve(competing), ZrokServeDecision::NotFound);
+    assert_eq!(calls.load(Ordering::Relaxed), checked);
+    // Rare anonymous challenge response has one additional off-lock owner
+    // check before delivery. The commit itself never runs that callback.
+    assert!(response_authority.is_current());
+    assert_eq!(calls.load(Ordering::Relaxed), checked + 1);
+    assert!(gate.prepare_serve(&request("GET", &path)).is_none());
+    assert_eq!(gate.complete_owned_proof(&path, "response", true), Ok(()));
+    assert!(!response_authority.is_current());
+    assert!(gate.ready());
+}
+
+#[test]
+fn two_phase_forward_checks_owner_and_publication_once_outside_lock() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let owner_calls = Arc::new(AtomicUsize::new(0));
+    let pub_calls = Arc::new(AtomicUsize::new(0));
+    let publication = Arc::new(AtomicBool::new(true));
+    let p = Arc::clone(&publication);
+    let count = Arc::clone(&pub_calls);
+    let mut gate = ZrokAdmission::new(ZROK)
+        .unwrap()
+        .with_publication_gate(Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            p.load(Ordering::Acquire)
+        }));
+    let count = Arc::clone(&owner_calls);
+    let path = proof_path();
+    gate.begin_hosted_proof(
+        &path,
+        "response",
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            true
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    gate.complete_owned_proof(&path, "response", true).unwrap();
+    let before = (
+        owner_calls.load(Ordering::Relaxed),
+        pub_calls.load(Ordering::Relaxed),
+    );
+    let unchecked = gate.prepare_serve(&request("POST", "/mcp")).unwrap();
+    assert!(unchecked.forward_authority().is_none());
+    assert_eq!(gate.commit_serve(unchecked), ZrokServeDecision::NotFound);
+    let mut forward = gate.prepare_serve(&request("POST", "/mcp")).unwrap();
+    assert_eq!(
+        (
+            owner_calls.load(Ordering::Relaxed),
+            pub_calls.load(Ordering::Relaxed)
+        ),
+        before
+    );
+    assert!(forward.is_current());
+    let checked = (before.0 + 1, before.1 + 1);
+    assert_eq!(
+        (
+            owner_calls.load(Ordering::Relaxed),
+            pub_calls.load(Ordering::Relaxed)
+        ),
+        checked
+    );
+    let receipt = forward.forward_authority().unwrap();
+    assert_eq!(gate.commit_serve(forward), ZrokServeDecision::Forward);
+    assert_eq!(
+        (
+            owner_calls.load(Ordering::Relaxed),
+            pub_calls.load(Ordering::Relaxed)
+        ),
+        checked
+    );
+    // Check publication only after structural commit, without duplicating
+    // the disk-backed owner predicate. Downstream actions still use the
+    // full current check before any sensitive operation.
+    assert!(receipt.publication_is_current());
+    assert_eq!(owner_calls.load(Ordering::Relaxed), checked.0);
+    assert_eq!(pub_calls.load(Ordering::Relaxed), checked.1 + 1);
+    publication.store(false, Ordering::Release);
+    assert!(!receipt.publication_is_current());
+    assert_eq!(owner_calls.load(Ordering::Relaxed), checked.0);
+    publication.store(true, Ordering::Release);
+    assert!(!receipt.is_current());
+}
+
+#[test]
+fn postcommit_challenge_recheck_withdraws_response_and_forbids_stale_completion() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let current = Arc::new(AtomicBool::new(true));
+    let owner = Arc::clone(&current);
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_hosted_proof(
+        &path,
+        "response",
+        Arc::new(move || owner.load(Ordering::Acquire)),
+    )
+    .unwrap();
+    let mut prepared = gate.prepare_serve(&request("GET", &path)).unwrap();
+    assert!(prepared.is_current());
+    let delivery = prepared.challenge_authority().unwrap();
+    // Owner can revoke while the gateway reacquires its short structural
+    // lock, without changing the pending identity yet. Commit by itself is
+    // not permission to emit a stale anonymous response.
+    current.store(false, Ordering::Release);
+    assert!(matches!(
+        gate.commit_serve(prepared),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    assert!(!delivery.is_current());
+    // Even buggy ABA owner predicates cannot resurrect the consumed nonce
+    // after that final check, and no subsequent challenge is served.
+    current.store(true, Ordering::Release);
+    assert!(!delivery.is_current());
+    assert!(gate.prepare_serve(&request("GET", &path)).is_none());
+    assert_eq!(
+        gate.complete_owned_proof(&path, "response", true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert!(!gate.ready());
+}
+
+#[test]
+fn two_phase_stale_preparations_do_not_authorize_replacements_or_off_on_generations() {
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_proof(&path, "same-response").unwrap();
+    let mut stale = gate.prepare_serve(&request("GET", &path)).unwrap();
+    assert!(stale.is_current());
+    // Replace with identical path AND response bytes. Identity, not
+    // serialized challenge equality, controls stale preparation.
+    assert_eq!(
+        gate.complete_proof(false),
+        Err(ZrokAdmissionError::ProofNotServed)
+    );
+    gate.begin_proof(&path, "same-response").unwrap();
+    assert_eq!(gate.commit_serve(stale), ZrokServeDecision::NotFound);
+    let mut pending = gate.prepare_serve(&request("GET", &path)).unwrap();
+    assert!(pending.is_current());
+    gate.set_live(false);
+    gate.set_live(true);
+    assert_eq!(gate.commit_serve(pending), ZrokServeDecision::NotFound);
+    assert!(gate.prepare_serve(&request("GET", &path)).is_none());
+    assert_eq!(
+        gate.complete_proof(true),
+        Err(ZrokAdmissionError::ProofNotServed)
+    );
+    gate.begin_proof(&path, "new-response").unwrap();
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    gate.complete_proof(true).unwrap();
+    let mut old = gate.prepare_serve(&request("POST", "/mcp")).unwrap();
+    assert!(old.is_current());
+    let receipt = old.forward_authority().unwrap();
+    gate.set_live(false);
+    gate.set_live(true);
+    assert_eq!(gate.commit_serve(old), ZrokServeDecision::NotFound);
+    assert!(!receipt.is_current());
+    let mut fresh = gate.prepare_serve(&request("POST", "/mcp")).unwrap();
+    assert!(fresh.is_current());
+    let fresh_receipt = fresh.forward_authority().unwrap();
+    assert!(!fresh_receipt.same_generation(&receipt));
+    assert_eq!(gate.commit_serve(fresh), ZrokServeDecision::Forward);
+    gate.close();
+    assert!(!fresh_receipt.is_current());
+}
+
+#[test]
+fn slow_challenge_owner_check_allows_admission_close_and_revoke_without_stale_grant() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    for close in [false, true] {
+        let gate = Arc::new(Mutex::new(ZrokAdmission::new(ZROK).unwrap()));
+        let block = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(AtomicBool::new(true));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let release_rx = Mutex::new(release_rx);
+        let should_block = Arc::clone(&block);
+        let owner_live = Arc::clone(&live);
+        let path = proof_path();
+        gate.lock()
+            .unwrap()
+            .begin_hosted_proof(
+                &path,
+                "response",
+                Arc::new(move || {
+                    if should_block.load(Ordering::Acquire) {
+                        if entered_tx.send(()).is_err() {
+                            return false;
+                        }
+                        if release_rx
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(2))
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                    owner_live.load(Ordering::Acquire)
+                }),
+            )
+            .unwrap();
+        let mut prepared = gate
+            .lock()
+            .unwrap()
+            .prepare_serve(&request("GET", &path))
+            .unwrap();
+        block.store(true, Ordering::Release);
+        let worker = std::thread::spawn(move || {
+            let checked = prepared.is_current();
+            (checked, prepared)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // The callback is intentionally blocked, but structural close or
+        // other admission work can proceed immediately on this mutex.
+        {
+            let mut admission = gate.try_lock().expect("callback held admission lock");
+            if close {
+                admission.close();
+            } else {
+                live.store(false, Ordering::Release);
+            }
+        }
+        release_tx.send(()).unwrap();
+        let (checked, prepared) = worker.join().unwrap();
+        assert!(!checked);
+        assert_eq!(
+            gate.lock().unwrap().commit_serve(prepared),
+            ZrokServeDecision::NotFound
+        );
+        block.store(false, Ordering::Release);
+        live.store(true, Ordering::Release);
+        // A false owner check retires this exact pending challenge. Neither
+        // toggling the fixture predicate back nor closing can resurrect it.
+        assert!(
+            gate.lock()
+                .unwrap()
+                .prepare_serve(&request("GET", &path))
+                .is_none()
+        );
+        assert!(!gate.lock().unwrap().ready());
+    }
+}
+
+#[test]
+fn slow_begin_owner_check_does_not_hold_gate_or_authorize_new_vacancy() {
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::time::Duration;
+    let gate = Arc::new(Mutex::new(ZrokAdmission::new(ZROK).unwrap()));
+    let path = proof_path();
+    let (entered, observed) = mpsc::sync_channel(1);
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let callback_release = Arc::clone(&release);
+    let mut prepared = gate
+        .lock()
+        .unwrap()
+        .prepare_begin_proof(
+            &path,
+            "response",
+            Some(Arc::new(move || {
+                let _ = entered.send(());
+                let (lock, ready) = &*callback_release;
+                let _guard = ready
+                    .wait_while(lock.lock().unwrap(), |released| !*released)
+                    .unwrap();
+                true
+            })),
+        )
+        .unwrap();
+    let worker = std::thread::spawn(move || {
+        let current = prepared.is_current();
+        (current, prepared)
+    });
+    let reached = observed.recv_timeout(Duration::from_secs(2)).is_ok();
+    let changed = gate.try_lock().is_ok_and(|mut gate| {
+        gate.set_live(false);
+        gate.set_live(true);
+        true
+    });
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    let (current, prepared) = worker.join().unwrap();
+    assert!(
+        reached && changed,
+        "slow start check must not hold admission"
+    );
+    assert!(!current, "off/on withdrawal retired the original vacancy");
+    assert!(gate.lock().unwrap().commit_begin_proof(prepared).is_err());
+
+    let mut gate = gate.lock().unwrap();
+    let mut stale = gate.prepare_begin_proof(&path, "response", None).unwrap();
+    assert!(stale.is_current());
+    let mut competitor = gate.prepare_begin_proof(&path, "response", None).unwrap();
+    assert!(competitor.is_current());
+    let exact = gate.commit_begin_proof(competitor).unwrap();
+    gate.cancel_proof_attempt(&exact);
+    assert!(
+        gate.commit_begin_proof(stale).is_err(),
+        "vacancy ABA must not restart an old begin"
+    );
+    let unchecked = gate.prepare_begin_proof(&path, "response", None).unwrap();
+    assert!(gate.commit_begin_proof(unchecked).is_err());
+    gate.begin_proof(&path, "response").unwrap();
+}
+
+#[test]
+fn slow_finish_owner_check_cannot_grant_or_cancel_replacement() {
+    use std::sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    let gate = Arc::new(Mutex::new(ZrokAdmission::new(ZROK).unwrap()));
+    let path = proof_path();
+    let paused = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(true));
+    let check_active = Arc::clone(&active);
+    let check_pause = Arc::clone(&paused);
+    let (entered, observed) = mpsc::sync_channel(1);
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let callback_release = Arc::clone(&release);
+    let mut begin = gate
+        .lock()
+        .unwrap()
+        .prepare_begin_proof(
+            &path,
+            "response",
+            Some(Arc::new(move || {
+                if check_pause.load(Ordering::Acquire) {
+                    let _ = entered.send(());
+                    let (lock, ready) = &*callback_release;
+                    let _guard = ready
+                        .wait_while(lock.lock().unwrap(), |released| !*released)
+                        .unwrap();
+                }
+                check_active.load(Ordering::Acquire)
+            })),
+        )
+        .unwrap();
+    assert!(begin.is_current());
+    let original = gate.lock().unwrap().commit_begin_proof(begin).unwrap();
+    assert!(matches!(
+        gate.lock().unwrap().serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    let mut finish = gate
+        .lock()
+        .unwrap()
+        .prepare_complete_attempt(&original)
+        .unwrap();
+    paused.store(true, Ordering::Release);
+    let worker = std::thread::spawn(move || {
+        let valid = finish.is_current(true);
+        (valid, finish)
+    });
+    let reached = observed.recv_timeout(Duration::from_secs(2)).is_ok();
+    let mut replacement = None;
+    let changed = gate.try_lock().is_ok_and(|mut gate| {
+        gate.cancel_proof_attempt(&original);
+        let mut begin = gate.prepare_begin_proof(&path, "response", None).unwrap();
+        // No owner callback in this legacy fixture.
+        assert!(begin.is_current());
+        replacement = Some(gate.commit_begin_proof(begin).unwrap());
+        true
+    });
+    active.store(false, Ordering::Release);
+    *release.0.lock().unwrap() = true;
+    release.1.notify_all();
+    let (valid, finish) = worker.join().unwrap();
+    assert!(
+        reached && changed,
+        "slow finish check must not hold admission"
+    );
+    assert!(!valid);
+    let mut gate = gate.lock().unwrap();
+    assert_eq!(
+        gate.commit_finish_proof(finish).unwrap_err(),
+        ZrokAdmissionError::NotCurrent
+    );
+    gate.cancel_proof_attempt(&original);
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    let mut fresh = gate
+        .prepare_complete_attempt(&replacement.unwrap())
+        .unwrap();
+    assert!(fresh.is_current(true));
+    let grant = gate.commit_finish_proof(fresh).unwrap();
+    assert!(grant.is_current());
+    assert!(gate.ready());
+    gate.cancel_granted_proof(&grant);
+    assert!(!gate.ready());
+    assert!(!grant.is_current());
+}
+
+#[test]
+fn finish_rejects_unchecked_unserved_and_retired_pending_snapshots() {
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_proof(&path, "response").unwrap();
+    let unchecked = gate.prepare_complete_proof().unwrap();
+    assert_eq!(
+        gate.commit_finish_proof(unchecked).unwrap_err(),
+        ZrokAdmissionError::NotCurrent
+    );
+    let mut unserved = gate.prepare_complete_proof().unwrap();
+    assert!(!unserved.is_current(true));
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    assert_eq!(
+        gate.commit_finish_proof(unserved).unwrap_err(),
+        ZrokAdmissionError::ProofNotServed
+    );
+    assert!(!gate.ready());
+    gate.begin_proof(&path, "response").unwrap();
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    let mut finish = gate.prepare_complete_proof().unwrap();
+    assert!(finish.is_current(true));
+    gate.set_live(false);
+    gate.set_live(true);
+    assert_eq!(
+        gate.commit_finish_proof(finish).unwrap_err(),
+        ZrokAdmissionError::NotCurrent
+    );
+    assert!(!gate.ready());
+    gate.begin_proof(&path, "response").unwrap();
+}
+
+#[test]
 fn zrok_stop_plan_is_explicit_and_preserves_legacy_files() {
     assert_eq!(
         plan_zrok_stop(true, true),

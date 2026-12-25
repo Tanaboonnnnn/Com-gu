@@ -250,6 +250,33 @@ impl ApprovedRoots {
         }
     }
 
+    /// Consume a validated registry and split its enabled grants without
+    /// resolving any path or observing filesystem identity a second time.
+    /// Each returned authority can see only its original, already-pinned root.
+    pub fn into_individual(self) -> Result<Vec<(String, Self)>, FileError> {
+        let state = self
+            .inner
+            .into_inner()
+            .map_err(|_| FileError::new(ErrorKind::Unavailable, "root authority is unavailable"))?;
+        let generation = state.generation;
+        Ok(state
+            .roots
+            .into_iter()
+            .filter(|root| root.enabled)
+            .map(|root| {
+                (
+                    root.alias.clone(),
+                    Self {
+                        inner: RwLock::new(RootsState {
+                            generation,
+                            roots: vec![root],
+                        }),
+                    },
+                )
+            })
+            .collect())
+    }
+
     /// Register one canonical local folder under a validated lowercase alias.
     /// Rejects relative, UNC, non-directory, filesystem-root and overlapping
     /// folders, matching v4 `validateNewRoot`.

@@ -120,7 +120,7 @@ class SourceChecks(unittest.TestCase):
             ".data_directory(path)", ".incognito(true)", ".devtools(false)",
             ".on_navigation(|url| origin::is_packaged_document(url.as_str()))",
             "NewWindowResponse::Deny", "PermissionResponse::Deny",
-            ".on_download(|_, _| false)", ".run(tauri::generate_context!())",
+            ".on_download(|_, _| false)", ".build(tauri::generate_context!())", "app.run_return(", "if !lifecycle.close()",
         ):
             self.assertIn(item, rust)
         self.assertIn("activity::ActivityState::new(profile)", rust)
@@ -139,6 +139,15 @@ class SourceChecks(unittest.TestCase):
         ):
             self.assertNotIn(item, rust)
 
+    def test_desktop_event_loop_returns_before_hosted_core_close(self):
+        rust = (APP / "src/main.rs").read_text(encoding="utf-8")
+        self.assertNotIn(".run(tauri::generate_context!())", rust)
+        self.assertLess(rust.index("app.run_return("), rust.index("if !lifecycle.close()"))
+        after = rust[rust.index("if !lifecycle.close()"):]
+        self.assertIn("return ExitCode::FAILURE;", after)
+        self.assertIn("ExitCode::from(u8::try_from(code).unwrap_or(1))", after)
+
+
     def test_core_host_runs_hosted_without_native_window_actions(self):
         rust = (APP / "src/core_host.rs").read_text(encoding="utf-8")
         for item in (
@@ -156,15 +165,15 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("core_host::CoreHost::spawn", main)
         self.assertLess(
             main.index("WebviewWindowBuilder::new"),
-            main.index("core_host::CoreHost::spawn"),
+            main.index("setup_lifecycle.launch_initial()"),
         )
 
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (
-            '#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]',
+            'pub(crate) use comgu_local_control::activity as wire;',
             '#[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]',
-            '#[path = "../../../native/crates/comgu-local-control/src/state.rs"]',
+            'pub(crate) use comgu_local_control::state;',
             "windows_client::admit_profile", "windows_client::read_token",
             "windows_client::pipe_name", "OpenOptions", "security_qos_flags",
             "SECURITY_SQOS_PRESENT", "SECURITY_IDENTIFICATION", "decode_list_reply",
@@ -193,9 +202,9 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(set(c), {"productName", "version", "identifier", "build", "app", "bundle"})
         self.assertEqual(c["identifier"], "dev.comgu.v5.desktop")
         self.assertEqual(c["build"], {"frontendDist": [
-            "assets/index.html",
-            "assets/activity.js",
-            "assets/activity.css",
+            "../desktop-v5/assets/index.html",
+            "../desktop-v5/assets/activity.js",
+            "../desktop-v5/assets/activity.css",
             "../desktop-windows-home/assets/styles.css",
             "../../artwork/comgu-logo.jpg",
         ]})
@@ -221,7 +230,7 @@ class SourceChecks(unittest.TestCase):
         })
 
     def test_packaged_page_has_five_tabs_landing_on_connections_with_local_assets(self):
-        html = (APP / "assets/index.html").read_text(encoding="utf-8")
+        html = (APP / "../desktop-v5/assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
         self.assertCountEqual(
@@ -276,7 +285,7 @@ class SourceChecks(unittest.TestCase):
                 ActivityPage().feed(bad)
 
     def test_activity_assets_are_vanilla_local_and_escape_job_text(self):
-        js = (APP / "assets/activity.js").read_text(encoding="utf-8")
+        js = (APP / "../desktop-v5/assets/activity.js").read_text(encoding="utf-8")
         for item in (
             "window.__TAURI_INTERNALS__", "invoke('activity_list')",
             "invoke('activity_detail', { id })", "textContent", "createElement",
@@ -284,7 +293,7 @@ class SourceChecks(unittest.TestCase):
             "invoke('core_status')", "invoke('core_stop')", "coreStateLabels",
             "not reported by Core yet", "showPage", "dataset.page",
             "dataset.panel", "classList.toggle", "aria-current",
-            "status-start-note", "status-action-result", "stopCore",
+            "status-start-note", "status-action-result", "toggleCore", "invoke('core_start')", "invoke('core_restart')", "request_seen",
             "refreshCore", "refreshTools", "refreshConnections", "refreshSettings",
             "refreshActivity", "refreshActive", "loadDetail", "selectJob",
             "renderHeader", "renderHome", "renderHomePerms", "renderHomeFolders",
@@ -318,7 +327,7 @@ class SourceChecks(unittest.TestCase):
                      "document.cookie", "window.open", "location.href", "location.assign",
                      "location.replace", "navigator.clipboard"):
             self.assertNotIn(item, js)
-        css = (APP / "assets/activity.css").read_text(encoding="utf-8")
+        css = (APP / "../desktop-v5/assets/activity.css").read_text(encoding="utf-8")
         for item in (".panel-grid", ".panel.is-active", ".card", ".card > h2", ".acts",
                      ".scroll", ".empty", ".pad", ".mark", ".title", ".state",
                      ".locale-picker select", ".version-btn", ".live",
@@ -393,11 +402,11 @@ class SourceChecks(unittest.TestCase):
         })
         deps = own["comgu-v5-desktop"]["dependencies"]
         self.assertTrue({
-            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "rfd", "serde",
             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
         } <= set(deps))
         self.assertTrue(set(deps) <= {
-            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "rfd", "serde",
             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
             "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
         })

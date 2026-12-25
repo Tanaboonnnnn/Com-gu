@@ -12,7 +12,8 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,7 @@ pub enum StateError {
     VersionUnsupported,
     IssuerMismatch,
     RouteMismatch,
+    GrantMismatch,
     Crypto,
 }
 
@@ -141,6 +143,7 @@ impl fmt::Display for StateError {
             Self::VersionUnsupported => "pairing state version is unsupported",
             Self::IssuerMismatch => "pairing state belongs to another issuer",
             Self::RouteMismatch => "pairing state belongs to another route",
+            Self::GrantMismatch => "pairing state belongs to another grant",
             Self::Crypto => "operating system randomness unavailable",
         })
     }
@@ -172,6 +175,7 @@ impl Failure {
                 StateError::VersionUnsupported => "stateVersion",
                 StateError::IssuerMismatch => "stateIssuerMismatch",
                 StateError::RouteMismatch => "stateRouteMismatch",
+                StateError::GrantMismatch => "stateGrantMismatch",
                 StateError::Crypto => "stateCrypto",
             },
         }
@@ -203,6 +207,8 @@ struct State {
     issuer: String,
     #[serde(rename = "routeKind")]
     route_kind: String,
+    #[serde(default, rename = "grantScope")]
+    grant_scope: Option<String>,
     #[serde(default)]
     redirect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,11 +266,12 @@ struct TokenRecord {
 }
 
 impl State {
-    fn blank(issuer: &str, route_kind: RouteKind) -> Self {
+    fn blank(issuer: &str, route_kind: RouteKind, grant_scope: &str) -> Self {
         Self {
             version: 1,
             issuer: issuer.to_owned(),
             route_kind: route_kind.as_str().to_owned(),
+            grant_scope: Some(grant_scope.to_owned()),
             redirect: None,
             pair: None,
             client: None,
@@ -604,13 +611,48 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, StateE
     Ok(Some(buffer))
 }
 
-/// Durable pairing state bound to one issuer and route kind.
+/// A host-approved immutable authority fingerprint and its live revocation check.
+#[derive(Clone)]
+pub struct PairingGrant {
+    digest: [u8; 32],
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+impl PairingGrant {
+    pub fn new(digest: [u8; 32], current: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            digest,
+            current: Arc::new(current),
+        }
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        (self.current)()
+    }
+}
+
+/// Durable pairing state bound to one issuer, route kind, and workspace grant.
 pub struct PairingStore {
     path: PathBuf,
     issuer: String,
     route_kind: RouteKind,
+    grant_scope: String,
+    grant: PairingGrant,
+    owner_private: bool,
+    owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
     pin_style: PinStyle,
     clock: Clock,
+    // One transaction gate for ALL owner and HTTP pairing mutations. A
+    // revoke announces its epoch before waiting for an older writer, then
+    // durably blanks state under this same gate.
+    mutation: Mutex<()>,
+    revoke_epoch: Arc<AtomicU64>,
+    revoke_failed: AtomicBool,
 }
 
 impl fmt::Debug for PairingStore {
@@ -628,16 +670,40 @@ impl PairingStore {
         path: PathBuf,
         issuer: impl Into<String>,
         route_kind: RouteKind,
+        grant: PairingGrant,
         pin_style: PinStyle,
         clock: Clock,
     ) -> Self {
         Self {
             path,
             issuer: issuer.into(),
+            grant_scope: crate::crypto::hex(&grant.digest),
+            grant,
+            owner_private: false,
+            owner_records: None,
             route_kind,
             pin_style,
             clock,
+            mutation: Mutex::new(()),
+            revoke_epoch: Arc::new(AtomicU64::new(0)),
+            revoke_failed: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn with_owner_private(mut self) -> Self {
+        self.owner_private = true;
+        self
+    }
+
+    pub(crate) fn with_owner_records(
+        mut self,
+        records: Arc<dyn crate::HostedOwnerRecords>,
+    ) -> Self {
+        self.owner_private = true;
+        self.path
+            .set_file_name(crate::HostedOwnerRecord::Pairing.private_file_name());
+        self.owner_records = Some(records);
+        self
     }
 
     #[must_use]
@@ -647,7 +713,13 @@ impl PairingStore {
 
     #[must_use]
     pub fn exists(&self) -> bool {
-        self.path.is_file()
+        if let Some(records) = &self.owner_records {
+            records
+                .read(crate::HostedOwnerRecord::Pairing)
+                .is_ok_and(|state| state.is_some())
+        } else {
+            self.path.is_file()
+        }
     }
 
     #[must_use]
@@ -660,9 +732,23 @@ impl PairingStore {
     }
 
     fn load(&self) -> Result<State, StateError> {
-        let Some(bytes) = read_bounded(&self.path, STATE_MAX_BYTES)? else {
-            return Ok(State::blank(&self.issuer, self.route_kind));
+        let bytes = if let Some(records) = &self.owner_records {
+            records.read(crate::HostedOwnerRecord::Pairing)
+        } else if self.owner_private {
+            crate::owned_state::read(&self.path, STATE_MAX_BYTES)
+        } else {
+            read_bounded(&self.path, STATE_MAX_BYTES)
+        }?;
+        let Some(bytes) = bytes else {
+            return Ok(State::blank(
+                &self.issuer,
+                self.route_kind,
+                &self.grant_scope,
+            ));
         };
+        if bytes.len() > STATE_MAX_BYTES {
+            return Err(StateError::TooLarge);
+        }
         let state: State = serde_json::from_slice(&bytes).map_err(|_| StateError::Malformed)?;
         if state.version != 1 {
             return Err(StateError::VersionUnsupported);
@@ -676,7 +762,21 @@ impl PairingStore {
         if state.redirect.is_some() {
             return Err(StateError::Malformed);
         }
+        if state.grant_scope.as_deref() != Some(&self.grant_scope) {
+            return Err(StateError::GrantMismatch);
+        }
         Ok(state)
+    }
+
+    /// Called before binding the single profile-owned listener. Never copy a
+    /// PIN, client, authorization code, or token from an old grant. Persist
+    /// the reset even if nobody pairs, so switching back cannot resurrect it.
+    pub(crate) fn prepare_grant(&self) -> Result<bool, StateError> {
+        match self.load() {
+            Ok(_) => Ok(false),
+            Err(StateError::GrantMismatch) => self.revoke().map(|()| true),
+            Err(error) => Err(error),
+        }
     }
 
     fn save(&self, state: &State) -> Result<(), StateError> {
@@ -684,21 +784,97 @@ impl PairingStore {
         if bytes.len() > STATE_MAX_BYTES {
             return Err(StateError::TooLarge);
         }
-        write_private_atomic(&self.path, &bytes)
+        if let Some(records) = &self.owner_records {
+            records.replace(crate::HostedOwnerRecord::Pairing, &bytes)
+        } else if self.owner_private {
+            crate::owned_state::write(&self.path, &bytes)
+        } else {
+            write_private_atomic(&self.path, &bytes)
+        }
+    }
+
+    /// The same immutable host-owned grant used for pairing, tokens and
+    /// proxy dispatch. Public ingress proof must not outlive it either.
+    pub(crate) fn grant_current(&self) -> bool {
+        self.grant.is_current()
+    }
+
+    pub(crate) fn revocation_epoch(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.revoke_epoch)
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.revoke_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn epoch_current(&self, epoch: u64) -> bool {
+        epoch & 1 == 0
+            && !self.revoke_failed.load(Ordering::Acquire)
+            && self.current_epoch() == epoch
+    }
+
+    // Capture the expected epoch BEFORE queueing for this gate. An owner
+    // revoke/rearm cannot let an old request adopt a newly armed window.
+    fn begin_mutation(
+        &self,
+        epoch: u64,
+        rejection: Rejection,
+    ) -> Result<MutexGuard<'_, ()>, Failure> {
+        if !self.epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        let guard = self.mutation.lock().map_err(|_| StateError::Io)?;
+        if !self.epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        Ok(guard)
+    }
+
+    // The caller holds the transaction gate. Check current owner authority
+    // and exact epoch before writing and recheck the epoch afterwards. If
+    // revoke starts during the atomic write, it waits for this guard, then
+    // blanks even the just-written state before returning to its caller.
+    fn save_current(&self, state: &State, epoch: u64, rejection: Rejection) -> Result<(), Failure> {
+        if !self.epoch_current(epoch) || !self.grant.is_current() || !self.epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        self.save(state)?;
+        if !self.epoch_current(epoch) || !self.grant.is_current() || !self.epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        Ok(())
+    }
+
+    // Same immutable grant and retained predicate, not a digest-collision or
+    // another independently constructed policy callback.
+    pub(crate) fn matches_grant(&self, grant: &PairingGrant) -> bool {
+        self.grant.digest == grant.digest && Arc::ptr_eq(&self.grant.current, &grant.current)
     }
 
     pub fn can_resume(&self) -> Result<bool, StateError> {
+        let epoch = self.current_epoch();
         let state = self.load()?;
-        Ok(resumable(&state, self.now()))
+        Ok(resumable(&state, self.now()) && self.grant.is_current() && self.epoch_current(epoch))
     }
 
     pub fn paired(&self) -> Result<bool, StateError> {
-        Ok(self.load()?.paired)
+        let epoch = self.current_epoch();
+        Ok(self.load()?.paired && self.grant.is_current() && self.epoch_current(epoch))
     }
 
     pub fn status(&self) -> Result<PairingStatus, StateError> {
+        let epoch = self.current_epoch();
         let state = self.load()?;
         let now = self.now();
+        if !self.grant.is_current() || !self.epoch_current(epoch) {
+            return Ok(PairingStatus {
+                paired: false,
+                has_tokens: false,
+                resumable: false,
+                access_active: false,
+                refresh_active: false,
+            });
+        }
         let tokens = state.tokens.as_ref();
         Ok(PairingStatus {
             paired: state.paired,
@@ -712,7 +888,15 @@ impl PairingStore {
     }
 
     pub fn arm(&self, manual: bool) -> Result<Armed, Failure> {
+        let epoch = self.current_epoch();
+        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        if epoch >= u64::MAX - 1 {
+            return Err(StateError::Io.into());
+        }
         let now = self.now();
+        if !(self.grant.current)() {
+            return Err(Rejection::WindowInactive.into());
+        }
         let state = self.load()?;
         let occupied = state.paired || state.code.is_some() || state.tokens.is_some();
         if occupied && !(manual && expired_pairing(&state, now)) {
@@ -722,7 +906,7 @@ impl PairingStore {
             PinStyle::Opaque => opaque_token()?,
             PinStyle::Grouped => grouped_pin()?,
         };
-        let mut next = State::blank(&self.issuer, self.route_kind);
+        let mut next = State::blank(&self.issuer, self.route_kind, &self.grant_scope);
         next.pair = Some(PairWindow {
             pin: pin_digest(self.pin_style, &pin),
             until: now + PAIR_TTL_MS,
@@ -744,7 +928,13 @@ impl PairingStore {
                 client_secret,
             });
         }
-        self.save(&next)?;
+        self.save_current(&next, epoch, Rejection::WindowInactive)?;
+        // Re-arming is a new intentional pairing window, including when
+        // the old window had no tokens. Retire requests queued under the
+        // earlier window before releasing the shared transaction gate.
+        self.revoke_epoch
+            .compare_exchange(epoch, epoch + 2, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Rejection::WindowInactive)?;
         Ok(Armed { pin, client })
     }
 
@@ -753,6 +943,16 @@ impl PairingStore {
         redirects: &[String],
         auth_method: &str,
     ) -> Result<RegisteredClient, Failure> {
+        self.register_at_epoch(redirects, auth_method, self.current_epoch())
+    }
+
+    pub(crate) fn register_at_epoch(
+        &self,
+        redirects: &[String],
+        auth_method: &str,
+        epoch: u64,
+    ) -> Result<RegisteredClient, Failure> {
+        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
         let now = self.now();
         let mut state = self.load()?;
         if !window_open(&state, now) || state.client.is_some() {
@@ -786,7 +986,7 @@ impl PairingStore {
             manual: false,
             redirects: redirects.to_vec(),
         });
-        self.save(&state)?;
+        self.save_current(&state, epoch, Rejection::WindowInactive)?;
         Ok(RegisteredClient {
             client_id,
             client_secret,
@@ -822,6 +1022,16 @@ impl PairingStore {
     }
 
     pub fn authorize(&self, request: &AuthRequest, pin: &str) -> Result<String, Failure> {
+        self.authorize_at_epoch(request, pin, self.current_epoch())
+    }
+
+    pub(crate) fn authorize_at_epoch(
+        &self,
+        request: &AuthRequest,
+        pin: &str,
+        epoch: u64,
+    ) -> Result<String, Failure> {
+        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
         let now = self.now();
         let mut state = self.load()?;
         if !window_open(&state, now) {
@@ -860,7 +1070,7 @@ impl PairingStore {
         if !ct_eq(pair.pin.as_bytes(), digest.as_bytes()) {
             pair.tries = pair.tries.saturating_add(1);
             let locked = pair.tries >= 5;
-            self.save(&state)?;
+            self.save_current(&state, epoch, Rejection::WindowInactive)?;
             return Err(if locked {
                 Rejection::PinLocked
             } else {
@@ -882,11 +1092,20 @@ impl PairingStore {
             until: now + CODE_TTL_MS,
         });
         state.paired = true;
-        self.save(&state)?;
+        self.save_current(&state, epoch, Rejection::WindowInactive)?;
         Ok(code)
     }
 
     pub fn exchange(&self, request: &ExchangeRequest) -> Result<TokenResponse, Failure> {
+        self.exchange_at_epoch(request, self.current_epoch())
+    }
+
+    pub(crate) fn exchange_at_epoch(
+        &self,
+        request: &ExchangeRequest,
+        epoch: u64,
+    ) -> Result<TokenResponse, Failure> {
+        let _mutation = self.begin_mutation(epoch, Rejection::NotPaired)?;
         let now = self.now();
         let mut state = self.load()?;
         if !state.paired || state.pair.is_some() || state.tokens.is_some() || !client_ready(&state)
@@ -932,10 +1151,19 @@ impl PairingStore {
             return Err(Rejection::PkceMismatch.into());
         }
         state.code = None;
-        self.new_tokens(&mut state, now)
+        self.new_tokens(&mut state, now, epoch)
     }
 
     pub fn refresh(&self, request: &RefreshRequest) -> Result<TokenResponse, Failure> {
+        self.refresh_at_epoch(request, self.current_epoch())
+    }
+
+    pub(crate) fn refresh_at_epoch(
+        &self,
+        request: &RefreshRequest,
+        epoch: u64,
+    ) -> Result<TokenResponse, Failure> {
+        let _mutation = self.begin_mutation(epoch, Rejection::NotPaired)?;
         let now = self.now();
         let mut state = self.load()?;
         if !state.paired {
@@ -980,10 +1208,17 @@ impl PairingStore {
         if !active(tokens.refresh_until, now) {
             return Err(Rejection::RefreshExpired.into());
         }
-        self.new_tokens(&mut state, now)
+        self.new_tokens(&mut state, now, epoch)
     }
 
-    fn new_tokens(&self, state: &mut State, now: u64) -> Result<TokenResponse, Failure> {
+    fn new_tokens(
+        &self,
+        state: &mut State,
+        now: u64,
+        epoch: u64,
+    ) -> Result<TokenResponse, Failure> {
+        // The outer exchange/refresh holds the mutation guard. Current
+        // owner and epoch checks happen just before issuing the durable state.
         let access = opaque_token()?;
         let refresh = opaque_token()?;
         state.tokens = Some(TokenRecord {
@@ -992,7 +1227,7 @@ impl PairingStore {
             refresh: digest_b64(refresh.as_bytes()),
             refresh_until: now + REFRESH_TTL_MS,
         });
-        self.save(state)?;
+        self.save_current(state, epoch, Rejection::NotPaired)?;
         Ok(TokenResponse {
             token_type: "Bearer",
             access_token: access,
@@ -1005,6 +1240,20 @@ impl PairingStore {
     /// Validates a bearer token with one state read and returns the status
     /// plus the stable principal when valid.
     pub fn authenticate(&self, token: &str) -> Result<(VerifyStatus, Option<String>), StateError> {
+        let digest = safe_token(token).then(|| digest_b64(token.as_bytes()));
+        self.authenticate_digest(digest.as_deref())
+    }
+
+    // Internal proof revalidation accepts only the digest held in an opaque
+    // authenticated request proof, never an HTTP argument or bearer header.
+    pub(crate) fn authenticate_digest(
+        &self,
+        digest: Option<&str>,
+    ) -> Result<(VerifyStatus, Option<String>), StateError> {
+        let epoch = self.current_epoch();
+        if !self.epoch_current(epoch) {
+            return Ok((VerifyStatus::Invalid, None));
+        }
         let now = self.now();
         let state = self.load()?;
         let Some(tokens) = state.tokens.as_ref() else {
@@ -1013,11 +1262,8 @@ impl PairingStore {
         if !tokens_complete(&state) {
             return Ok((VerifyStatus::Invalid, None));
         }
-        let matches = safe_token(token)
-            && ct_eq(
-                tokens.access.as_bytes(),
-                digest_b64(token.as_bytes()).as_bytes(),
-            );
+        let matches =
+            digest.is_some_and(|digest| ct_eq(tokens.access.as_bytes(), digest.as_bytes()));
         if !matches {
             return Ok((VerifyStatus::Invalid, None));
         }
@@ -1030,9 +1276,39 @@ impl PairingStore {
         let Some(client) = state.client.as_ref() else {
             return Ok((VerifyStatus::Invalid, None));
         };
+        // Unauthenticated requests never cause a workspace/settings scan.
+        if !self.grant.is_current() || !self.epoch_current(epoch) {
+            return Ok((VerifyStatus::Invalid, None));
+        }
         let payload = serde_json::to_string(&[self.issuer.as_str(), client.id.as_str()])
             .map_err(|_| StateError::Malformed)?;
         Ok((VerifyStatus::Valid, Some(digest_b64(payload.as_bytes()))))
+    }
+
+    // Monitoring an already admitted durable native job does not require the
+    // same short-lived access token. It still requires the exact unchanged
+    // pairing epoch and stable client with a currently resumable refresh
+    // grant. This is never an authorization for a new request or stdin.
+    pub(crate) fn principal_lifetime_current(&self, principal: &str, epoch: u64) -> bool {
+        if !self.epoch_current(epoch) {
+            return false;
+        }
+        self.load().is_ok_and(|state| {
+            if !resumable(&state, self.now()) {
+                return false;
+            }
+            let Some(client) = state.client.as_ref() else {
+                return false;
+            };
+            let valid = serde_json::to_string(&[self.issuer.as_str(), client.id.as_str()])
+                .is_ok_and(|payload| {
+                    ct_eq(
+                        digest_b64(payload.as_bytes()).as_bytes(),
+                        principal.as_bytes(),
+                    )
+                });
+            valid && self.grant.is_current() && self.epoch_current(epoch)
+        })
     }
 
     pub fn verify_status(&self, token: &str) -> Result<VerifyStatus, StateError> {
@@ -1048,7 +1324,34 @@ impl PairingStore {
     }
 
     pub fn revoke(&self) -> Result<(), StateError> {
-        self.save(&State::blank(&self.issuer, self.route_kind))
+        // Mark explicit intent before waiting for the old transaction. The
+        // public PairingStore API and RunningGateway share this same epoch,
+        // so direct owner callers retire queued and in-flight proxy proofs.
+        let before = self.current_epoch();
+        if before & 1 != 0 || before >= u64::MAX - 1 {
+            return Err(StateError::Io);
+        }
+        self.revoke_epoch
+            .compare_exchange(before, before + 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| StateError::Io)?;
+        struct FinishEpoch<'a>(&'a AtomicU64, u64);
+        impl Drop for FinishEpoch<'_> {
+            fn drop(&mut self) {
+                self.0.store(self.1, Ordering::Release);
+            }
+        }
+        let _finish = FinishEpoch(&self.revoke_epoch, before + 2);
+        // If persistence fails, never authenticate restored old tokens in
+        // this running instance. An explicit successful revoke may retry.
+        self.revoke_failed.store(true, Ordering::Release);
+        let _mutation = self.mutation.lock().map_err(|_| StateError::Io)?;
+        self.save(&State::blank(
+            &self.issuer,
+            self.route_kind,
+            &self.grant_scope,
+        ))?;
+        self.revoke_failed.store(false, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -1075,9 +1378,59 @@ mod tests {
             dir.join("pairing.json"),
             "https://bridge.example.test",
             RouteKind::Manual,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             clock,
         )
+    }
+
+    #[test]
+    fn proxy_grant_binding_requires_same_live_predicate_not_only_digest() {
+        let dir = temp_dir("exact-proxy-grant");
+        let grant = PairingGrant::new([7; 32], || true);
+        let store = PairingStore::new(
+            dir.join("pairing.json"),
+            "https://bridge.example.test",
+            RouteKind::Manual,
+            grant.clone(),
+            PinStyle::Opaque,
+            Arc::new(|| 1_700_000_000_000),
+        );
+        assert!(store.matches_grant(&grant));
+        assert!(store.matches_grant(&grant.clone()));
+        assert!(!store.matches_grant(&PairingGrant::new([7; 32], || true)));
+        assert!(!store.matches_grant(&PairingGrant::new([7; 32], || false)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn delayed_registration_cannot_attach_to_new_owner_pair_window() {
+        let dir = temp_dir("old-register-epoch");
+        let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
+        store.arm(false).unwrap();
+        let old_epoch = store.current_epoch();
+        // New owner arm must retire the previous window even without a
+        // separate revoke. The earlier request carries the original epoch.
+        store.arm(false).unwrap();
+        let rearmed_epoch = store.current_epoch();
+        assert_ne!(old_epoch, rearmed_epoch);
+        store.revoke().unwrap();
+        store.arm(false).unwrap();
+        let redirects = vec!["https://oauth-redirect.googleusercontent.com/r/test-app".into()];
+        assert_eq!(
+            store
+                .register_at_epoch(&redirects, "client_secret_post", old_epoch)
+                .unwrap_err(),
+            Failure::Rejected(Rejection::WindowInactive)
+        );
+        assert_eq!(
+            store
+                .register_at_epoch(&redirects, "client_secret_post", rearmed_epoch)
+                .unwrap_err(),
+            Failure::Rejected(Rejection::WindowInactive)
+        );
+        assert!(store.register(&redirects, "client_secret_post").is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn auth_request(client_id: &str, verifier: &str) -> AuthRequest {
@@ -1110,6 +1463,39 @@ mod tests {
             })
             .unwrap();
         (client.client_id, client.client_secret, tokens.refresh_token)
+    }
+
+    #[test]
+    fn failed_revoke_never_authenticates_old_pairing_in_same_instance() {
+        let dir = temp_dir("failed-revoke");
+        let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
+        let (client_id, client_secret, refresh) = pair(&store);
+        let request = RefreshRequest {
+            client_id,
+            client_secret,
+            auth_method: "client_secret_basic".into(),
+            token: refresh,
+            resource: None,
+        };
+        let old = dir.join("saved-fixture");
+        // Make the atomic rename impossible, then restore the exact test
+        // file. The live instance must not resume stale authority.
+        fs::rename(store.path(), &old).unwrap();
+        fs::create_dir(store.path()).unwrap();
+        assert!(store.revoke().is_err());
+        fs::remove_dir(store.path()).unwrap();
+        fs::rename(&old, store.path()).unwrap();
+        assert!(!store.can_resume().unwrap());
+        assert!(!store.status().unwrap().has_tokens);
+        assert_eq!(
+            store.refresh(&request).unwrap_err(),
+            Failure::Rejected(Rejection::NotPaired)
+        );
+        // A later explicit successful clear safely restores ability to arm.
+        store.revoke().unwrap();
+        assert!(store.arm(false).is_ok());
+        assert!(store.refresh(&request).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1325,6 +1711,7 @@ mod tests {
             store.path().to_path_buf(),
             "https://other.example.test",
             RouteKind::Manual,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             Arc::new(|| 1_000_000),
         );
@@ -1333,10 +1720,40 @@ mod tests {
             store.path().to_path_buf(),
             "https://bridge.example.test",
             RouteKind::Tailscale,
+            PairingGrant::new([1; 32], || true),
             PinStyle::Opaque,
             Arc::new(|| 1_000_000),
         );
         assert_eq!(other_route.can_resume(), Err(StateError::RouteMismatch));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unscoped_legacy_pairing_is_discarded_not_upgraded_in_place() {
+        let dir = temp_dir("legacy-scope");
+        let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
+        let (client_id, client_secret, token) = pair(&store);
+        let mut previous: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        previous.as_object_mut().unwrap().remove("grantScope");
+        write_private_atomic(store.path(), &serde_json::to_vec(&previous).unwrap()).unwrap();
+
+        assert_eq!(store.status(), Err(StateError::GrantMismatch));
+        assert!(store.prepare_grant().unwrap());
+        assert!(!store.status().unwrap().paired);
+        assert!(!store.status().unwrap().has_tokens);
+        assert!(
+            store
+                .refresh(&RefreshRequest {
+                    client_id,
+                    client_secret,
+                    token,
+                    auth_method: "client_secret_basic".into(),
+                    resource: None,
+                })
+                .is_err()
+        );
+        assert!(store.arm(true).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 

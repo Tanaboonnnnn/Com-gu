@@ -1,6 +1,6 @@
 [package]
 name = "comgu-cli"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true

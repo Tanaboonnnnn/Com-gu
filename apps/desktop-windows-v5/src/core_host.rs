@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 const PIPE_RUNNING: u8 = 0;
 const PIPE_STOPPED: u8 = 1;
 const PIPE_FAILED: u8 = 2;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 struct RuntimeSlot {
     runtime: Option<CoreRuntime>,
@@ -60,6 +60,14 @@ struct Finished {
     done: Mutex<bool>,
     ready: Condvar,
     started: AtomicBool,
+    ever_owned: AtomicBool,
+    stop_attempted: AtomicBool,
+    shutdown_completed: AtomicBool,
+    hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
+    manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
+    cloudflared: Mutex<Option<comgu_core_runtime::CloudflaredAccess>>,
+    owner_session: Arc<()>,
+    desktop_backend_available: AtomicBool,
 }
 
 impl Finished {
@@ -68,10 +76,19 @@ impl Finished {
             done: Mutex::new(false),
             ready: Condvar::new(),
             started: AtomicBool::new(false),
+            ever_owned: AtomicBool::new(false),
+            stop_attempted: AtomicBool::new(false),
+            shutdown_completed: AtomicBool::new(false),
+            hosted_zrok: Mutex::new(None),
+            manual_origin: Mutex::new(None),
+            cloudflared: Mutex::new(None),
+            owner_session: Arc::new(()),
+            desktop_backend_available: AtomicBool::new(false),
         }
     }
 
     fn mark_started(&self) {
+        self.ever_owned.store(true, Ordering::Release);
         self.started.store(true, Ordering::Release);
         let _done = self
             .done
@@ -84,7 +101,35 @@ impl Finished {
         self.started.load(Ordering::Acquire)
     }
 
+    fn can_request_stop(&self) -> bool {
+        !self.stop_attempted.load(Ordering::Acquire)
+    }
+
+    fn begin_stop_write(&self) -> bool {
+        // Only reserve at the first possible write. A previous write may
+        // have reached the Core despite an ambiguous reply; never repeat it.
+        !self.stop_attempted.swap(true, Ordering::AcqRel)
+    }
+
+    fn shutdown_confirmed(&self) -> bool {
+        self.wait(Duration::ZERO)
+            && (!self.ever_owned.load(Ordering::Acquire)
+                || self.shutdown_completed.load(Ordering::Acquire))
+    }
+
     fn mark(&self) {
+        self.started.store(false, Ordering::Release);
+        // Never retain this runtime's in-process owner authority after its
+        // hosted lifetime ends. A replacement gets a fresh session marker.
+        if let Ok(mut owner) = self.hosted_zrok.lock() {
+            *owner = None;
+        }
+        if let Ok(mut origin) = self.manual_origin.lock() {
+            *origin = None;
+        }
+        if let Ok(mut worker) = self.cloudflared.lock() {
+            *worker = None;
+        }
         let mut done = self
             .done
             .lock()
@@ -144,49 +189,167 @@ pub(crate) struct CoreHost {
 }
 
 impl CoreHost {
-    pub(crate) fn spawn(state: ActivityState) -> Self {
+    pub fn serving(&self) -> bool {
+        self.finished.started()
+    }
+
+    /// Only reports that the owned runtime admitted the lazy CUA adapter;
+    /// this does not start the driver or claim screen/input was tested.
+    pub(crate) fn desktop_backend_available(&self) -> bool {
+        self.serving()
+            && self
+                .finished
+                .desktop_backend_available
+                .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn owner_marker(&self) -> Option<Arc<()>> {
+        self.serving()
+            .then(|| Arc::clone(&self.finished.owner_session))
+    }
+
+    pub(crate) fn hosted_zrok_owner(
+        &self,
+    ) -> Option<(Arc<()>, comgu_core_runtime::HostedZrokOwner)> {
+        if !self.serving() {
+            return None;
+        }
+        let owner = self.finished.hosted_zrok.lock().ok()?.as_ref()?.clone();
+        if !self.serving() {
+            return None;
+        }
+        Some((Arc::clone(&self.finished.owner_session), owner))
+    }
+
+    pub(crate) fn manual_origin_access(&self) -> Option<comgu_core_runtime::SharedOriginAccess> {
+        if !self.serving() {
+            return None;
+        }
+        let access = self.finished.manual_origin.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(access)
+    }
+
+    pub(crate) fn cloudflared_access(&self) -> Option<comgu_core_runtime::CloudflaredAccess> {
+        if !self.serving() {
+            return None;
+        }
+        let access = self.finished.cloudflared.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(access)
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished.wait(Duration::ZERO)
+    }
+
+    pub fn wait_ready(&self) -> bool {
+        self.finished.wait_started(SHUTDOWN_WAIT) && self.serving()
+    }
+
+    pub fn stop_and_wait(&self) -> Result<(), String> {
+        if !self.serving() {
+            return Err("Host no longer active.".into());
+        }
+        let profile = self.state.current_profile().ok_or("Profile unavailable.")?;
+        let mut send_error = None;
+        if self.finished.can_request_stop()
+            && let Err(error) = crate::activity::stop(&profile, || {
+                self.finished.started() && self.finished.begin_stop_write()
+            })
+        {
+            if self.finished.can_request_stop() {
+                return Err(error); // definitely never reached the write boundary
+            }
+            send_error = Some(error); // ambiguous; reconcile from actual host completion
+        }
+        if !self.finished.wait(SHUTDOWN_WAIT) {
+            return Err(send_error.unwrap_or_else(|| "Core is still stopping.".into()));
+        }
+        if !self.finished.shutdown_completed.load(Ordering::Acquire) {
+            return Err("Core stopped, but clean shutdown could not be confirmed. Check local core.log before restarting.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn spawn(
+        state: ActivityState,
+        approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+    ) -> Self {
         let finished = Arc::new(Finished::new());
         let thread_finished = Arc::clone(&finished);
         let thread_state = state.clone();
-        let _ = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let _ = run(thread_state, Arc::clone(&thread_finished));
+                let completed =
+                    run(thread_state, Arc::clone(&thread_finished), approval) == ExitCode::SUCCESS;
+                if !completed {
+                    thread_finished
+                        .shutdown_completed
+                        .store(false, Ordering::Release);
+                }
                 thread_finished.mark();
             });
+        if thread.is_err() {
+            finished.mark();
+        }
         Self { state, finished }
     }
 
     /// Ask the in-process Core to stop over the authenticated local-control
     /// pipe and wait a bounded time for its reverse-order shutdown.
-    pub(crate) fn shutdown(self) {
-        let profile = self.state.current_profile();
-        let mut requested = profile
-            .as_deref()
-            .is_some_and(|profile| crate::activity::stop(profile).is_ok());
+    pub(crate) fn shutdown(&mut self) -> bool {
         let deadline = Instant::now() + SHUTDOWN_WAIT;
-        if !requested && !self.finished.started() {
-            // The host thread may still be qualifying the profile or starting
-            // the runtime. Wait a bounded time for it to start or finish
-            // instead of exiting and killing it mid-startup.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = self.finished.wait_started(remaining);
+        if !self.finished.wait(Duration::ZERO) && !self.finished.started() {
+            // Startup may still acquire ownership. Wait for readiness or
+            // terminal refusal before deciding whether this host needs stop.
+            let _ = self.finished.wait_started(SHUTDOWN_WAIT);
         }
-        if !requested && self.finished.started() {
-            // The pipe may not have been listening when the first stop was
-            // attempted; try once more now that the host has started.
-            requested = profile
-                .as_deref()
-                .is_some_and(|profile| crate::activity::stop(profile).is_ok());
-        }
-        if requested || self.finished.started() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = self.finished.wait(remaining);
-        }
+        let stop_worker = if !self.finished.wait(Duration::ZERO)
+            && self.finished.started()
+            && Instant::now() < deadline
+            && let Some(profile) = self.state.current_profile()
+            && self.finished.can_request_stop()
+        {
+            let finished = Arc::clone(&self.finished);
+            // Named-pipe reads may block. Supervise exactly one stop request
+            // and never wait beyond the shutdown budget for its reply.
+            thread::Builder::new()
+                .name("comgu-host-close".into())
+                .spawn(move || {
+                    if Instant::now() < deadline
+                        && !finished.wait(Duration::ZERO)
+                        && finished.started()
+                    {
+                        let _ = crate::activity::stop(&profile, || {
+                            Instant::now() < deadline
+                                && finished.started()
+                                && finished.begin_stop_write()
+                        });
+                    }
+                })
+                .ok()
+        } else {
+            None
+        };
+        let host_closed = self
+            .finished
+            .wait(deadline.saturating_duration_since(Instant::now()))
+            && self.finished.shutdown_confirmed();
+        let worker_closed = stop_worker.is_none_or(|worker| {
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            worker.is_finished() && worker.join().is_ok()
+        });
+        host_closed && worker_closed
     }
 }
 
-fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
+fn run(
+    state: ActivityState,
+    finished: Arc<Finished>,
+    approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+) -> ExitCode {
     run_own_local_core_hosted(move |defaults| {
         let lease = match defaults {
             LocalCoreDefaults::Existing(defaults) => {
@@ -204,14 +367,27 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
         }
         let lease = Arc::new(lease);
         let mut config = CoreRuntimeConfig::new(&profile)
-            .with_capabilities(comgu_core_runtime::desktop_capabilities());
+            .with_capabilities(comgu_core_runtime::desktop_capabilities())
+            .with_cloudflared_start_approval(approval);
         if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
             config = config.with_desktop_backend(backend);
+            finished
+                .desktop_backend_available
+                .store(true, Ordering::Release);
         }
         let runtime = match CoreRuntime::start_shared(config, lease) {
             Ok(runtime) => runtime,
             Err(_) => return ExitCode::FAILURE,
         };
+        if let Ok(mut owner) = finished.hosted_zrok.lock() {
+            *owner = runtime.hosted_zrok_owner();
+        }
+        if let Ok(mut origin) = finished.manual_origin.lock() {
+            *origin = runtime.manual_origin_access();
+        }
+        if let Ok(mut worker) = finished.cloudflared.lock() {
+            *worker = runtime.cloudflared_access();
+        }
         let dispatch = runtime.dispatch();
         let shared = Arc::new(Mutex::new(RuntimeSlot {
             runtime: Some(runtime),
@@ -240,8 +416,12 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
                     if stopped { PIPE_STOPPED } else { PIPE_FAILED },
                     Ordering::Release,
                 );
-                let _ = shutdown_runtime(&pipe_shared);
-                pipe_finished.mark();
+                let completed = shutdown_runtime(&pipe_shared);
+                pipe_finished
+                    .shutdown_completed
+                    .store(stopped && completed, Ordering::Release);
+                // The outer host joins this pipe and completes its handoff
+                // before marking the entire hosted lifetime finished.
             });
         let pipe = match pipe {
             Ok(pipe) => pipe,
@@ -296,6 +476,35 @@ mod tests {
         assert!(finished.started());
         finished.mark();
         assert!(finished.wait(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn close_does_not_repeat_a_previously_attempted_stop() {
+        let finished = Finished::new();
+        // Looking for a usable transport is not a write attempt.
+        assert!(finished.can_request_stop());
+        assert!(finished.can_request_stop());
+        assert!(finished.begin_stop_write());
+        assert!(!finished.can_request_stop());
+        assert!(!finished.begin_stop_write());
+    }
+
+    #[test]
+    fn finished_without_cleanup_confirmation_is_not_successful_shutdown() {
+        let unowned = Finished::new();
+        assert!(!unowned.shutdown_confirmed());
+        unowned.mark();
+        assert!(unowned.shutdown_confirmed());
+        let finished = Finished::new();
+        finished.mark_started();
+        assert!(!finished.shutdown_confirmed());
+        finished.mark();
+        assert!(!finished.shutdown_confirmed());
+        let confirmed = Finished::new();
+        confirmed.mark_started();
+        confirmed.shutdown_completed.store(true, Ordering::Release);
+        confirmed.mark();
+        assert!(confirmed.shutdown_confirmed());
     }
 
     #[test]

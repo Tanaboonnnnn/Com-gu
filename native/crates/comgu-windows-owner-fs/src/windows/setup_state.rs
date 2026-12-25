@@ -150,6 +150,10 @@ pub struct CommittedFreshLocalDefaults {
 }
 
 impl CommittedFreshLocalDefaults {
+    pub fn hosted_zrok_records(&self) -> Result<super::HeldZrokRecordStore, FirstRunRefusal> {
+        super::private_settings::zrok_record_store(&self._fresh._guard)
+    }
+
     pub fn inspect_local_workspace(
         &self,
         permit: crate::ApprovedWorkspaceInspection,

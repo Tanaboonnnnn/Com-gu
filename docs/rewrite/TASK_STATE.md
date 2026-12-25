@@ -1,12 +1,329 @@
 # Rewrite task state
 
+## PR #31 round-three review checkpoint (2026-12-25)
+
+**IN_PROGRESS — exact round-two head already green; round-three review.**
+Two manual reviews of `11b667d1e0c4415b49817ab92689d700b961d1fc` confirm
+the earlier fixes and report no blocker: one low-severity should-fix and
+five nits.
+[Desktop review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507756011);
+[Core and gateway review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507801465).
+The owner authorized independently verified review remediation and existing CI.
+
+- Verify temporary root unavailability versus genuine persisted owner-grant
+  or physical identity retirement without reauthorizing a retired grant.
+- Make Core pre-dispatch refusals consistent and cover command/terminal
+  result withholding at the server boundary.
+- Verify residual one-time zrok proof owner callbacks under mutex and
+  preserve proof/owner generation and fail-closed semantics.
+- Keep Desktop settings mutation busy until fresh Core status is available.
+- Record the exact green round-two commit and hosted run evidence below.
+
+All six fixes are implemented in the combined development candidate:
+temporary unavailability of an unchanged root refuses owner operations until
+its original physical identity can be re-established, while observed grant,
+profile, or root replacement remains sticky retirement; the Core refusal
+constant is shared and unchanged pre-dispatch refusal is preserved; actual
+delayed command/terminal error and MCP modern/SSE withholding tests cover
+the result boundary. zrok begin/complete now take exact attempt/generation
+receipts and validate owner predicates outside the admission lock; cancellation
+retires only its own attempt. Desktop settings saves share the forced fresh
+Core-status reconciliation path, keeping power busy until verified.
+Independent source review of Desktop and zrok changes GO, and independent
+DOM rerun 36/36 passed. Native command success on this local cloud is not
+qualified because OS confinement is unavailable; the actual success fixture
+remains in the existing hosted full native matrix, never bypassing confinement.
+Combined local validation: selected native suites 199/199, UI DOM 36/36,
+platform source 22/22, release static 17/17 and GUI helper 3/3 passed; native
+workspace format/check (all targets) and 414 source pins across 23 sites
+passed. Independent Core, Desktop and zrok source review GO for development
+CI. Exact candidate hosted CI is pending. Existing release scope, previously
+disclosed platform limitations, and main remain unchanged.
+
+---
+
+## PR #31 round-two review checkpoint (2026-12-25)
+
+**IN_PROGRESS — eight new review findings.** Owner authorized all three
+should-fix items and five nits on the exact previously green development head
+`daee52a6cef09fb55661a1edcb952212978870e0`. The two round-two review sets
+confirm the original sixteen findings were fixed; two Capy auto-review items
+are repeated in the round-two Desktop review and counted once.
+
+- Core: fail closed immediately when material persisted owner permission or
+  approved-root settings retire an old Core authority, including queued
+  mutations after acquisition of the mutation claim. Do not rely on a restart
+  race or silently restore a retired grant.
+- Desktop: permit revocation of still-live screen/clipboard read grants under
+  read-only without enabling or restoring mutation rights. Keep power action
+  busy until coherent Core status has refreshed.
+- Gateway/tunnel: move disk-backed authority checks off async runtime workers,
+  eliminate genuinely redundant checks while preserving dispatch/result
+  revocation, keep owner callbacks outside admission-lock critical sections,
+  and cover modern JSON response withholding as well as legacy SSE.
+- Documentation: qualify the exact corrected fixture head and hosted evidence.
+
+[Round-two Core/gateway review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507335991)
+and [Desktop review](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6507340951).
+All eight remedies are implemented. Additional independent review identified
+a concurrency race between in-flight OAuth exchange/refresh and owner revoke;
+this was addressed with one PairingStore mutation transaction lock and exact
+admission epoch. Revoke announces retirement before waiting on an old writer,
+withholds obsolete token responses, and clears the durable record under the
+same lock; unsuccessful durable clear fails closed within the running instance
+until explicit revoke retry succeeds. Re-arm advances the pairing generation,
+so an old delayed registration cannot attach to a new window. Actual loopback
+tests exercise paused exchange/refresh vs owner revoke, refusal of old tokens,
+and fresh intentional re-pair. Independent source review GO for development
+CI after the additional correction. Disk and OS I/O cannot be arbitrarily
+cancelled; a genuinely stuck callback may delay join, but live authority is
+retired before shutdown, with no detached mutation worker.
+
+Combined local validation: native workspace fmt/check passed, selected Rust
+suites (251 executed tests across tunnel, gateway, MCP, native Core backend and
+Core runtime) all passed; UI DOM 32/32, platform source checks 22/22, release
+static 17/17 and GUI helper 3/3 passed. The exact round-two head
+`11b667d1e0c4415b49817ab92689d700b961d1fc` passed all five applicable hosted
+checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51783922566),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51783922666)).
+Windows and Ubuntu native jobs include owner-revocation coverage and a
+native Desktop window check. This is qualification of the round-two head,
+not the subsequent round-three candidate or an installed release. Main and
+release remain unchanged; previously disclosed untested live accounts/
+installation and platform gaps are unchanged.
+
+---
+
+## PR #31 review remediation checkpoint (2026-12-25)
+
+**IN_PROGRESS — final combined development candidate, not release approval.**
+The prior exact `5a61b5ed383bc11aedba6ad924086f16bc59e29b` passed all five
+applicable hosted checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51769291608),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51769291622)).
+The owner's reviewer returned three review sets with six should-fix findings
+and ten nits. The owner explicitly authorized all sixteen fixes and the
+existing CI. The development branch and main policy are unchanged.
+
+| Review finding | Remediation in combined candidate |
+| --- | --- |
+| Gemini read/find data after revocation | Raw and OAuth gateway result delivery recheck current grant/session; redact file content and preserve only safe mutation outcome, no replay. |
+| Hosted zrok mutex contention | Immutable forwarding-generation receipt, live predicates outside admission locks; real owner/publication retirement remains sticky. |
+| Expensive mutable connections.state polling | Cheap shared snapshot getter; one bounded observer while hosted route active; authorization remains live. |
+| Windows settings failed rename stage cleanup | Distinguish definite synchronous refusal from unknown receipt; verified held-stage cleanup only. |
+| Unused delete-sharing argument | Removed; existing sharing protection retained. |
+| Hosted DNS first-address failure | Validate every resolved answer; bounded unique ordered public candidate fallback under existing absolute deadline, no re-resolution or after-HTTP retry. |
+| Legacy proof can never complete hosted pending | Direct regression ensures refusal leaves pending owner proof intact. |
+| Nonqualified Gemini Edit promotion | One native owner preflight gate; no legacy promotion through unqualified API. |
+| Invalid OpenAI Desktop ID | Single validation; explicit Desktop refusal, valid Core lane remains independent. |
+| Close coordination vs stop/start | Bounded 15s coordination and truthful owner shutdown. |
+| Synchronous picker/setup UI stall | Native picker on main thread; blocking post-picker and setup work off UI thread, original owner/profile recheck. |
+| Transient settings poll errors | Retain labelled stale display; disable mutation, discard late epoch, coalesce refresh. |
+| SID string bound comment | Explicit maximum length calculation. |
+| Duplicate completed-step description | Single description. |
+| Repeated root edit-eligibility opens | Bounded candidate hint cache keyed to owner/root; actual edit commit requalifies held root. |
+| Stop attempt before send | Distinguish known-unsent from possibly sent; no automatic replay of ambiguous stop. |
+
+Original external review links:
+[Core and gateway](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506827677),
+[tunnel/MCP/owner FS](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506827430),
+[Desktop](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506832943).
+Combined independent source review: GO for development CI. The exact combined
+local workspace format/check and targeted tunnel, Gemini gateway, MCP server,
+Core lib, CUA bridge, gateway flow, settings and ChatGPT Desktop route suites
+passed. DOM 27/27, platform source checks 22/22, release static 17/17 and GUI
+helper 3/3 passed. Windows owner-settings MSVC cross-check passed on the
+isolated change; actual native Windows failure-cleanup tests await hosted CI.
+Local Unix control socket restrictions reproduced on the old base for three
+settings-loopback tests; hosted CI must qualify them. Local Clippy unavailable.
+Hosted CI on exact `29311e3d079035cd4c9963b765fd32441234002d`: 4/5
+applicable jobs passed; Native Windows failed in the new TCP fallback fixture
+because the accepted Winsock stream inherited nonblocking mode (OS 10035).
+The Windows Desktop build/window step passed. A subsequent fixture-only fix
+explicitly restores blocking mode to the accepted stream, bounds each read/write
+by the existing fixture deadline, and leaves the nonblocking listener, fallback,
+DNS/TLS security, and assertions intact. Linux tunnel suite 38/38 and an
+additional five independent targeted fixture runs passed. The corrected exact
+head `daee52a6cef09fb55661a1edcb952212978870e0` passed all five applicable
+hosted checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51778899056),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51778899069)).
+Windows native logs confirm the previously failing fallback fixture, Windows
+private settings receipt/cleanup fixtures, held-editor fixtures, Desktop 37/37,
+and captured native Desktop window. This checkpoint qualifies that exact head
+for review, not subsequent commits or an installed release. Live accounts,
+ordinary-user installed package tests, and remaining parity limitations
+listed below are unchanged.
+
+---
+
+## PR #31 current qualification checkpoint (2026-12-25, 17:17 ICT)
+
+**IN_PROGRESS — new owner-approved scope, pending consolidated review.**
+The exact development head `62ff47c3f7b84cef19de838f57476171f07850af` passed
+all five applicable hosted checks: [Native Windows, Native Ubuntu, Verify Windows,
+Verify Linux](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765987083)
+and [repository invariants](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765987103).
+This is the pre-Full-Desktop checkpoint, not evidence for the new change.
+
+The product owner explicitly selected Gemini Full Desktop with optional window
+selection, equivalent to GPT's foreground/global desktop interaction. This
+supersedes the proposed v4-style five-minute exact-window restriction for this
+new feature. It does not authorize silent expansion of existing pairings,
+background input, extra workspace permissions, or removal of local owner control.
+Three lanes implement persisted default-off owner authorization and fresh grant
+binding, authenticated in-process GUI dispatch, and native owner confirmation UI.
+The combined development candidate passed native workspace fmt/check, targeted
+Core settings (1), hosted local synthetic lifecycle (3), full desktop shared CUA
+dispatch including result withholding (1), no-backend/exact ceiling (1), and
+gateway OAuth (8) checks. Owner UI DOM (24) and platform source checks (22)
+passed; independent review found and resolved two issues: actual live capability
+projection and already-admitted hosted publication withdrawal. Independent
+review is GO for development CI, not release. Hosted Windows/Ubuntu CI remains
+pending for this candidate. No personal computer, live provider account,
+or paid service is used. Existing project scope gaps and release-package tests
+listed below remain outstanding; main and stable release are unchanged.
+
+---
+
+## PR #31 current qualification checkpoint (2026-12-25, 16:51 ICT)
+
+**IN_PROGRESS — pending consolidated review.** The development branch head
+`c4cd331e4a8e5a1123c01002caf40c4bb5782f5a` passed both hosted Native PR jobs
+([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51765253190)) and
+Security/Verify Linux. Verify Windows was still running at this checkpoint.
+The earlier exact `a2daaf9` revision passed all five applicable checks.
+
+- Windows hosted native tests explicitly passed the production-composition
+  scoped edit grant/receipt/revocation and v2/read-only ceiling fixtures; Desktop
+  unit tests 31/31, build and real window capture also passed. This establishes
+  the Windows native contract with synthetic approved workspace and OAuth, not
+  actual installed ordinary-user setup or a live Google account.
+- Following candidate adds the owner-driven hosted zrok workflow on **Linux**:
+  a user-owned preconfigured Reserved Name and exact one approved Gemini root,
+  explicit native owner confirmation, proof before durable active intent,
+  independent local Stop and explicit reproof after restart. No automatic public
+  route creation or provider credential submission. Windows hosted route remains
+  unavailable because its entire private OAuth-state store has not been qualified.
+  The local synthetic lifecycle/UI are tested; hosted account/TLS and native
+  installed dialogs are **NOT_RUN**. See [ZROK_HOSTED_OWNER.md](ZROK_HOSTED_OWNER.md).
+- The current drivers do not prove lifetime-bound, foreground-targeted Gemini
+  input; GUI calls remain refused. Linux edits, scoped Gemini project execution,
+  separate Dotmai transport, Windows stock Tailscale pipe and hosted/live provider
+  parity are not complete. See [GEMINI_CUA_SCOPE.md](GEMINI_CUA_SCOPE.md). Do not
+  interpret passing CI as full parity or a release approval.
+
+Next: run hosted CI on the combined owner workflow; verify actual results and
+specific remaining limits before handing the existing draft PR to the owner for
+one consolidated review. Do not publish a stable release or merge main.
+
+---
+
+## PR #31 current qualification checkpoint (2026-12-25, 16:45 ICT)
+
+**IN_PROGRESS — not a release-ready claim.** The last completely green hosted
+revision was `a2daaf907e7361213b94aec686624b9065e822e3`: [native CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51762991094)
+and [repository invariants](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51762991022).
+All five applicable checks passed: Windows and Ubuntu native/Verify, and Security.
+Ubuntu actual GUI first-run, authenticated Core, Stop/Start, and close passed.
+Windows native tests included scoped synthetic Gemini editing, reconnect, private
+settings create/replace and inherited-private-file fixtures; Windows Desktop
+31/31, compile and real window capture passed. The elevated runner window did
+not qualify ordinary-user installed Core setup.
+
+Following candidate changes require new hosted CI: Windows-only production
+`files_patch_v1` composition using the actual held native root and identical
+current grant for editor/OAuth/raw admission; an owner-only qualification
+helper and `ShareQualified` promotion gate; UI reports exact live
+`files_patch_v1` rather than generic ChatGPT `apply_patch`. Linux remains
+read/find only. Additional staged zrok HTTPS proof does not itself enable a
+hosted route. Gemini GUI stays unavailable because the existing drivers cannot
+prove window-incarnation and target-bound foreground input; the new authenticated
+principal/refusal boundary prevents accidental raw Desktop dispatch. See
+[GEMINI_CUA_SCOPE.md](GEMINI_CUA_SCOPE.md) and [ZROK_HOSTED_PROOF.md](ZROK_HOSTED_PROOF.md).
+
+Real provider accounts, ordinary-user Windows install/start, and exact final
+release installation remain **NOT_RUN**. Gemini project commands, Linux edits,
+Gemini GUI, real hosted zrok owner workflow, Windows Tailscale stock transport and
+separate Dotmai transport are not full parity; no approval is implied by the
+green previous checkpoint. Keep the same draft PR and require a consolidated
+review before release; no merge to main.
+
+---
+
+## PR #31 current qualification checkpoint (2026-12-25, 16:26 ICT)
+
+**IN_PROGRESS — not a release or final-review handoff.** Development branch
+`fix/5.0.1-parity`, reference v4.1.7. Latest hosted candidate checked is
+`e235bf2a191c5c98b7fe1ab2ae26f56e24fcfc20` ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51761365802)). Main has not been merged.
+
+- **PASS on e235bf2:** Ubuntu native workspace, real Xvfb desktop launch,
+  authenticated fresh Core readiness, three nonblank captures, real GUI Stop/Start,
+  and close releasing Core ownership. Verify Linux, Verify Windows and repository
+  invariants also passed. Windows Desktop unit 31/31, build and real window
+  capture passed; the elevated CI window was offline without an admitted ordinary
+  user profile. That screenshot does not qualify Windows first-run or installer
+  ownership.
+- **FAIL on e235bf2:** native Windows reconnect fixture (health-file observation
+  after a blocking socket check during the backoff) and inherited-private-settings
+  fixture (actual DACL refused). Fresh protected settings create/replace passed.
+  Both have narrow fixture fixes in the following candidate, reviewed and still
+  **NOT_RUN** on Windows. No permission checks or production retry criteria were
+  removed to pass them.
+- Candidate changes: owner-private first-use OpenAI setup saves disabled, optional
+  independently supervised Desktop tunnel with a user-supplied distinct ID,
+  authenticated separate local Desktop endpoint with a live owner grant check,
+  Unix Tailscale observer setup (no Serve/Funnel modification), truthful loopback-only
+  zrok status, and dormant Windows-only Gemini edit endpoint qualification tests.
+  These are not evidence of real account/provider access. Production Gemini still
+  exposes scoped text read/find only; edit, project commands and GUI permission
+  consent are incomplete, and the Linux editor remains withheld.
+- **NOT_RUN:** actual ordinary-user Windows installed fresh setup, exact release
+  MSI/DEB installation, hosted live account/provider interoperability and v4
+  credential-vault migration. Current v5 OpenAI settings are owner-private but
+  plaintext; no encrypted migration claim. The actual public zrok proof, Windows
+  stock Tailscale pipe, Dotmai transport and remaining Gemini parity gaps are not
+  claimed complete.
+
+Next: run hosted CI on the exact combined revision. Resolve any real FAIL;
+confirm the Windows-only editor fixture before considering exposure, and keep
+unverified capabilities disabled. Review exact source and real artifacts before
+handing off PR #31 for the requested consolidated review. Follow the existing
+release policy; do not publish or merge main from this checkpoint.
+
+---
+
+## PR #31 parity-qualification checkpoint (2026-12-25)
+
+**IN_PROGRESS — not release-ready.** The existing draft PR #31 is based on
+main `964605d0` with pre-takeover head `553066a7b70fe6e241d6bbbddf37796cb0be64fb`.
+The published release remains `comgu5-5.0.0`. The reference implementation for
+parity is v4.1.7 (`11bcbf23`). The candidate targets hosted Windows x64 and
+Ubuntu 24.04 amd64; never use real personal profiles or live provider credentials
+for qualification.
+
+### Verified baseline and candidate work
+
+- Baseline [CI 51750645376](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51750645376): Ubuntu `control_cli` 16/17 (stale command-capability expectation); Windows Desktop unit tests 25/25 and build, but process exited before capture. Neither result qualifies installation. The candidate checks actual Gemini grant projection and adds bounded startup diagnostics and nonblank screenshot verification.
+- Gemini text `read`/`find` scopes one approved workspace, admits relative paths/globs, returns raw SHA-256, supports strict BOM-marked UTF-16 and enforces 48 KiB aggregate text and 512 KiB file limits. Larger v4 ranged reads, image, edit/project approval and Computer Use are not yet parity. Unscoped prior gateway pairings require re-pair; preserve unchanged grant restart and revoke on changed/replaced grant. Raw route grant checks remain a release blocker until independently reproduced on the final candidate.
+- Shared Desktop renderer retains pending edits/focus on refresh and failed rename, counts Gemini-only grants, uses truthful connection/read-only status, and displays job IDs/truncated history. Native installed GUI proof is separate from mock renderer tests.
+- Native CLI `doctor`/`roots list` use the existing authenticated Core summary, not arbitrary settings/log reads; unsupported health facts remain NOT_RUN. Standalone packaging validates x64 format and executes archive readback in a fresh directory; actual Windows MSI and Linux DEB install/upgrade must still be checked on the final revision.
+- OpenAI Tunnel readiness is not inferred from a local health socket alone; recent successful remote-poll evidence is required. Actual live providers remain NOT_RUN.
+
+### Next concrete steps
+
+1. Finish raw-route revocation, remaining provider/GUI/CLI/CUA work; independently verify exact combined diff (no secret logging or relaxed containment).
+2. Refresh all source pins, validate staged Windows source closure, run fmt/Clippy/unit+integration/packaging/renderer suites. Cloud AF_UNIX/Landlock restrictions are not proof of a GitHub runner outcome. Preserve FAIL and NOT_RUN separately.
+3. Push reviewed changes to the existing development PR; use its hosted native Windows/Ubuntu checks and review actual startup diagnostics. Required parity is not satisfied by a green compile or mock alone. Keep the PR draft until the approved acceptance criteria are met.
+4. Only after verified parity, use the prescribed native probe and draft release workflow on the exact reviewed commit, verify each asset, then follow the approved publication policy. No release is implied by this checkpoint.
+
+---
+
 ## Current handoff, 2026-12-25 01:25 ICT (UTC+7)
 
 **PUBLISHED: ComGu 5.0.0; ComGu 5.0.1 in progress.** [ComGu 5.0.0](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.0) is the published v5 release (Latest) at [e8fd9b15](https://github.com/Tanaboonnnnn/Com-gu/commit/e8fd9b15b2e40dc7b7cf73c2e7260704fb08b521): Windows x64 per-user MSI (`ComGu5.msi`, 4,845,568 bytes) and Ubuntu 24.04 amd64 `.deb` (`comgu5_5.0.0_amd64.deb`, 3,833,438 bytes), with `SHA256SUMS.txt`, the `.deb` build receipt, both SBOMs and `NOT_RUN-macos-arm64.txt`. macOS is Core-only in V1 (no installer). Artifacts are unsigned; there is no v4→v5 install-over, no v4→v5 migration and no auto-update in 5.0.0. [v4.1.7](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/v4.1.7) remains available as the previous stable release.
 
 ### ComGu 5.0.1 (in progress)
 
-5.0.1 adds the v4-style desktop UI (five tabs: Home, Connections, Activity, Tools, Status; the app opens on Connections, which leads through setup; dark theme by default with a light toggle; English/Thai; responsive; Updates card in Status), merges Core and Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core in-process; the Windows hosted Core runs headless so only the Tauri window is shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` / `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default for `exec_command` (unconfined fallback only when the OS mechanism is unsupported, with a warning, `confinement: "unavailable"` and a `confinement_unavailable` log event; other preparation errors fail closed), wires the CUA desktop backend (`observe`/`computer` live when the sidecar is present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and secrets in `settings.json` (owner-only on Unix when channel configuration is stored; redacted from Debug and never in `core.log`/`settings.summary`), adds v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified, `msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup (default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when `COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json` bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`. The release tag will be `comgu5-5.0.1`.
+5.0.1 adds the v4-style desktop UI (five tabs: Home, Connections, Activity, Tools, Status; the app opens on Connections, which leads through setup; dark theme by default with a light toggle; English/Thai; responsive; Updates card in Status), merges Core and Desktop into one app (`ComGu5Desktop.exe` / `comgu5-desktop` host Core in-process; the Windows hosted Core runs headless so only the Tauri window is shown), ships the CUA driver sidecar (`comgu-cua-driver.exe` / `/usr/bin/comgu-cua-driver`) beside the app, enables OS confinement by default for `exec_command` (unsupported or failed enforcement refuses execution; no unconfined retry), wires the CUA desktop backend (`observe`/`computer` live when the sidecar is present, `TOOL_UNAVAILABLE` when absent), allows channel configuration and secrets in `settings.json` (owner-only on Unix when channel configuration is stored; redacted from Debug and never in `core.log`/`settings.summary`), adds v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only, SHA-256 verified, `msiexec /qn` / `pkexec dpkg -i`, never v4), and adds Linux first setup (default `$XDG_DATA_HOME/comgu5` or `$HOME/.local/share/comgu5` when `COMGU_V5_DATA_HOME` is unset, fresh `native-state-v5` + `settings.json` bootstrap). The Windows MSI installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` (two payloads, `role_count=2`, `<MajorUpgrade>`); the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`. The release tag will be `comgu5-5.0.1`.
 
 Work on `main` (`a9488d45`):
 - `v5/desktop-ui` — desktop UI assets and source tests.

@@ -8,8 +8,9 @@ mod activity;
 mod core_host;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
-#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
-mod home_status_reply;
+use comgu_local_control::status_client as home_status_reply;
+#[path = "../../desktop-v5/lifecycle.rs"]
+mod lifecycle;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
 mod updater;
@@ -18,26 +19,29 @@ mod updater;
 mod windows_cache;
 
 fn main() -> std::process::ExitCode {
-    use std::{
-        io,
-        process::ExitCode,
-        sync::{Arc, Mutex},
-    };
+    use std::{io, process::ExitCode};
     use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
     use tauri::{Manager, WebviewUrl};
 
     let profile = match activity::parse_profile_arg(std::env::args_os()) {
         Ok(profile) => profile,
-        Err(()) => return ExitCode::FAILURE,
+        Err(()) => {
+            windows_cache::report_refusal("PROFILE_ARGUMENT_REFUSED");
+            return ExitCode::FAILURE;
+        }
     };
     let profile = match profile {
         Some(path) => match activity::admit_profile(&path) {
             Ok(admitted) => Some(admitted),
-            Err(()) => return ExitCode::FAILURE,
+            Err(()) => {
+                windows_cache::report_refusal("PROFILE_ADMISSION_REFUSED");
+                return ExitCode::FAILURE;
+            }
         },
         None => None,
     };
     let Ok(status) = home_bootstrap::initial_status() else {
+        windows_cache::report_refusal("PRIVATE_HOME_BOOTSTRAP_REFUSED");
         return ExitCode::FAILURE;
     };
     let paired = status != home_bootstrap::StatusDisplay::NotConnected;
@@ -50,21 +54,46 @@ fn main() -> std::process::ExitCode {
         None => None,
     };
     let state = activity::ActivityState::new(profile);
-    let core_host: Arc<Mutex<Option<core_host::CoreHost>>> = Arc::new(Mutex::new(None));
-    let setup_core_host = Arc::clone(&core_host);
-    let setup_state = state.clone();
+    let target = state.clone();
+    let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
+        core_host::CoreHost::spawn(target.clone(), approval)
+    });
+    let setup_lifecycle = lifecycle.clone();
     let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
         .manage(state)
+        .manage(lifecycle.clone())
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
+            activity::core_start,
+            activity::core_restart,
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
             activity::settings_summary,
+            lifecycle::folder_list,
+            lifecycle::folder_add,
+            lifecycle::folder_share,
+            lifecycle::folder_remove,
+            lifecycle::folder_rename,
+            lifecycle::set_permission,
+            lifecycle::set_provider_enabled,
+            lifecycle::configure_manual_origin,
+            lifecycle::configure_cloudflared_origin,
+            lifecycle::show_cloudflared_origin,
+            lifecycle::show_manual_origin,
+            lifecycle::configure_openai_core,
+            lifecycle::configure_tailscale_observer,
+            lifecycle::connect_hosted_zrok,
+            lifecycle::stop_hosted_zrok,
+            lifecycle::show_hosted_zrok_url,
+            lifecycle::arm_hosted_zrok_pairing,
+            lifecycle::set_read_only,
+            lifecycle::set_gemini_desktop,
+            lifecycle::set_gemini_command,
             updater::update_status,
             updater::update_check,
             updater::update_install
@@ -73,10 +102,14 @@ fn main() -> std::process::ExitCode {
             let base = app
                 .path()
                 .cache_dir()
-                .map_err(|_| io::Error::other("Local Home cache unavailable"))?;
+                .map_err(|_| {
+                    windows_cache::report_refusal("OS_CACHE_BASE_UNAVAILABLE");
+                    io::Error::other("Local Home cache unavailable")
+                })?;
             let cache = windows_cache::PrivateWebCache::create(&base)?;
             let path = cache.path().to_path_buf();
             if !app.manage(cache) {
+                windows_cache::report_refusal("CACHE_MANAGEMENT_REFUSED");
                 return Err(io::Error::other("Local Home cache unavailable").into());
             }
 
@@ -94,29 +127,31 @@ fn main() -> std::process::ExitCode {
                 .on_permission_request(|_, _| PermissionResponse::Deny)
                 .on_download(|_, _| false)
                 .build()
-                .map_err(|_| io::Error::other("Local Home window unavailable"))?;
+                .map_err(|_| {
+                    windows_cache::report_refusal("WEBVIEW_WINDOW_BUILD_REFUSED");
+                    io::Error::other("Local Home window unavailable")
+                })?;
 
-            if hosted {
-                let host = core_host::CoreHost::spawn(setup_state.clone());
-                *setup_core_host
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(host);
-            }
-
+            setup_lifecycle.launch_initial();
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
 
-    if let Some(host) = core_host
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
-    {
-        host.shutdown();
+    let app = match result {
+        Ok(app) => app,
+        Err(_) => {
+            let _ = lifecycle.close();
+            windows_cache::report_refusal("DESKTOP_RUNTIME_FAILED");
+            return ExitCode::FAILURE;
+        }
+    };
+    // App::run (and Builder::run) exits the process directly. Use the
+    // returning event loop so the in-process Core can drain before exit.
+    let code = app.run_return(|_, _| {});
+    if !lifecycle.close() {
+        use std::io::Write as _;
+        let _ = writeln!(io::stderr().lock(), "COMGU_DESKTOP_SHUTDOWN_INCOMPLETE");
+        return ExitCode::FAILURE;
     }
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

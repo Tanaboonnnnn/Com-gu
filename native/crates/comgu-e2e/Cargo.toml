@@ -5,9 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-[dependencies]
+[dev-dependencies]
 comgu-activity = { path = "../comgu-activity" }
 comgu-core-backend = { path = "../comgu-core-backend" }
+
+[dependencies]
 comgu-exec = { path = "../comgu-exec" }
 comgu-files = { path = "../comgu-files" }
 comgu-jobs = { path = "../comgu-jobs" }

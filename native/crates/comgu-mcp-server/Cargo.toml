@@ -1,6 +1,6 @@
 [package]
 name = "comgu-mcp-server"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 edition = "2024"
 rust-version = "1.85"
 publish = false
@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 comgu-core-mcp-admission = { path = "../comgu-mcp-admission" }
 comgu-core-mcp-envelope = { path = "../comgu-mcp-envelope" }
+comgu-files = { path = "../comgu-files" }
 comgu-mcp-discovery-cache = { path = "../comgu-mcp-discovery" }
 httparse = "=1.10.1"
 serde = { version = "=1.0.228", features = ["derive"] }

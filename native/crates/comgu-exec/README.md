@@ -145,8 +145,7 @@ When `ExecManager::with_jobs(runtime, recorder)` is wired:
   enforces write roots and process/memory/UI limits via a write-restricted
   token and Job Object (read roots and network denial are not enforced);
   Linux enforces Landlock + seccomp + rlimits; macOS fails closed. When the OS
-  mechanism is unsupported the command runs unconfined, the response carries
-  `structured.confinement = "unavailable"` with a warning, and Core logs a
+  mechanism is unsupported the command is refused and Core logs a
   `confinement_unavailable` event. Other preparation or enforcement errors
   fail closed. `ExecConfig::with_confinement(policy)` pins an explicit policy
   and always fails closed; `ExecConfig::without_confinement()` disables

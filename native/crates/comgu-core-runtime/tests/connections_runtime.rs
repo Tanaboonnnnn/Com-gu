@@ -89,8 +89,19 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
         ));
 
     let lease = ProfileLease::try_acquire(&profile).unwrap();
+    let mut settings = comgu_core_runtime::Settings::default();
+    settings
+        .approved_roots
+        .push(comgu_core_runtime::ApprovedRoot {
+            alias: "project".into(),
+            path: root,
+            chatgpt: false,
+            gemini: "read".into(),
+            gemini_command: false,
+            gemini_command_identity: None,
+        });
     let config = CoreRuntimeConfig::new(&profile)
-        .with_roots(vec![("project".to_owned(), root)])
+        .with_settings(settings)
         .with_runtime_config(
             RuntimeConfig::new(2)
                 .with_poll_interval_ms(10)
@@ -115,7 +126,10 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
         state.tailscale,
         ConnectionStatus::running("tailscale serve mapping matches")
     );
-    assert_eq!(state.zrok, ConnectionStatus::running("zrok route proven"));
+    assert_eq!(
+        state.zrok,
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
+    );
     assert_eq!(
         state.gateway,
         ConnectionStatus::running("gemini gateway listening")

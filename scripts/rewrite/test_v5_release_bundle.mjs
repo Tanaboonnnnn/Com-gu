@@ -37,7 +37,6 @@ function fixture(label) {
   const debSha = sha256(deb);
   const windows = path.join(downloaded, 'comgu5-windows-x64-msi');
   const linux = path.join(downloaded, 'comgu5-linux-x64-deb');
-  const macos = path.join(downloaded, 'comgu5-macos-arm64-not-run');
   const windowsSbom = {
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
@@ -85,6 +84,13 @@ function fixture(label) {
     ],
     deb: { sha256: debSha, bytes: deb.length },
   };
+  for (const [dir, name, bom] of [[windows, 'ComGu-CLI-windows-x64.zip', windowsSbom], [linux, 'ComGu-CLI-linux-x64.tar.gz', linuxSbom]]) {
+    write(dir, name, 'cli');
+    bom.metadata.component.properties.push(
+      { name: 'comgu:cli:sha256', value: sha256(Buffer.from('cli')) },
+      { name: 'comgu:cli:bytes', value: '3' },
+    );
+  }
   const windowsSbomBytes = Buffer.from(`${JSON.stringify(windowsSbom, null, 2)}\n`);
   const linuxSbomBytes = Buffer.from(`${JSON.stringify(linuxSbom, null, 2)}\n`);
   const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
@@ -97,7 +103,7 @@ function fixture(label) {
   write(windows, 'ComGu5.msi', msi);
   write(windows, 'ComGu5.msi.sha256', `${msiSha}  ComGu5.msi\n`);
   write(windows, 'comgu5-windows-x64.cdx.json', windowsSbomBytes);
-  write(windows, 'SHA256SUMS.windows-x64', `${msiSha}  ComGu5.msi\n${sha256(windowsSbomBytes)}  comgu5-windows-x64.cdx.json\n`);
+  write(windows, 'SHA256SUMS.windows-x64', `${msiSha}  ComGu5.msi\n${sha256(windowsSbomBytes)}  comgu5-windows-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-windows-x64.zip\n`);
   write(windows, 'comgu5-msi-prototype.log', log);
   write(linux, 'comgu5_5.0.1_amd64.deb', deb);
   write(linux, 'comgu5_5.0.1_amd64.deb.sha256', `${debSha}  comgu5_5.0.1_amd64.deb\n`);
@@ -106,9 +112,8 @@ function fixture(label) {
   write(
     linux,
     'SHA256SUMS.linux-x64',
-    `${debSha}  comgu5_5.0.1_amd64.deb\n${sha256(linuxSbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
+    `${debSha}  comgu5_5.0.1_amd64.deb\n${sha256(linuxSbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
   );
-  write(macos, 'NOT_RUN-macos-arm64.txt', 'NOT_RUN: macOS arm64 packaging\nmacOS is Core-only V1.\n');
   const notes = path.join(root, 'RELEASE_NOTES_V5.md');
   write(root, 'RELEASE_NOTES_V5.md', '# ComGu 5.0.1 draft\n\nDraft notes.\n');
   return {
@@ -151,10 +156,10 @@ function expectSuccess(name, mutate = () => {}) {
   const f = fixture(name);
   mutate(f);
   const result = assembleBundle(f.options);
-  if (result.assets.length !== 6) throw new Error(`${name}: expected six assets`);
+  if (result.assets.length !== 7) throw new Error(`${name}: expected seven assets`);
   const sums = readFileSync(path.join(f.outDir, 'SHA256SUMS.txt'), 'utf8');
   const lines = sums.trimEnd().split('\n');
-  if (lines.length !== 6) throw new Error(`${name}: expected six checksum lines`);
+  if (lines.length !== 7) throw new Error(`${name}: expected seven checksum lines`);
   for (const line of lines) {
     const match = /^([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._-]+)$/.exec(line);
     if (!match) throw new Error(`${name}: malformed checksum line`);
@@ -174,7 +179,7 @@ function expectSuccess(name, mutate = () => {}) {
   if (body.includes('Draft build record') || body.includes('Draft release tag') || body.includes('draft only')) {
     throw new Error(`${name}: release body still contains draft wording`);
   }
-  if (!body.includes('macOS arm64: NOT_RUN') || !body.includes(f.msiSha) || !body.includes(f.debSha)) {
+  if (!body.includes('ComGu-CLI-windows-x64.zip') || !body.includes('ComGu-CLI-linux-x64.tar.gz') || !body.includes(f.msiSha) || !body.includes(f.debSha)) {
     throw new Error(`${name}: release body missing build record facts`);
   }
   passed.push(name);
@@ -208,7 +213,7 @@ try {
     const sbomBytes = readFileSync(path.join(dir, 'comgu5-linux-x64.cdx.json'));
     writeFileSync(
       path.join(dir, 'SHA256SUMS.linux-x64'),
-      `${f.debSha}  comgu5_5.0.1_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
+      `${f.debSha}  comgu5_5.0.1_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
     );
   }, /does not match the \.deb/);
   expectRefusal('sbom property mismatch refused', (f) => {
@@ -222,7 +227,7 @@ try {
     writeFileSync(sbomPath, sbomBytes);
     writeFileSync(
       path.join(dir, 'SHA256SUMS.windows-x64'),
-      `${f.msiSha}  ComGu5.msi\n${sha256(sbomBytes)}  comgu5-windows-x64.cdx.json\n`,
+      `${f.msiSha}  ComGu5.msi\n${sha256(sbomBytes)}  comgu5-windows-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-windows-x64.zip\n`,
     );
   }, /property comgu:windows:msi:sha256/);
   expectRefusal('prototype log mismatch refused', (f) => {
@@ -269,12 +274,15 @@ try {
     const sbomBytes = readFileSync(path.join(dir, 'comgu5-linux-x64.cdx.json'));
     writeFileSync(
       path.join(dir, 'SHA256SUMS.linux-x64'),
-      `${f.debSha}  comgu5_5.0.1_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
+      `${f.debSha}  comgu5_5.0.1_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.1_amd64.receipt.json\n`,
     );
   }, /desktop and cua-driver roles/);
-  expectRefusal('missing macos record refused', (f) => {
-    rmSync(path.join(f.downloaded, 'comgu5-macos-arm64-not-run', 'NOT_RUN-macos-arm64.txt'));
+  expectRefusal('missing Windows CLI refused', (f) => {
+    rmSync(path.join(f.downloaded, 'comgu5-windows-x64-msi', 'ComGu-CLI-windows-x64.zip'));
   }, /unexpected member set/);
+  expectRefusal('corrupt Linux CLI refused', (f) => {
+    writeFileSync(path.join(f.downloaded, 'comgu5-linux-x64-deb', 'ComGu-CLI-linux-x64.tar.gz'), 'bad');
+  }, /checksum mismatch/);
   expectRefusal('extra artifact directory refused', (f) => {
     mkdirSync(path.join(f.downloaded, 'unexpected-artifact'));
   }, /unexpected member set/);
@@ -306,7 +314,7 @@ try {
     ],
     { encoding: 'utf8' },
   );
-  if (ok.status !== 0 || !/^V5_RELEASE_BUNDLE_OK assets=6 sha256sums=[a-f0-9]{64} body=[a-f0-9]{64}\n$/.test(ok.stdout)) {
+  if (ok.status !== 0 || !/^V5_RELEASE_BUNDLE_OK assets=7 sha256sums=[a-f0-9]{64} body=[a-f0-9]{64}\n$/.test(ok.stdout)) {
     throw new Error(`cli success failed: ${ok.status} ${ok.stdout} ${ok.stderr}`);
   }
   passed.push('cli success');

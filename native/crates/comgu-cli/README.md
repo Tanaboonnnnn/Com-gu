@@ -1,18 +1,21 @@
 # Native CLI: full-app commands and interactive dashboard
 
 This is compiled from the main native workspace, not the developer diagnostics
-fixture. Its private build target is `comgu-v5-cli-foundation`: it is not
-installed as `comgu`, does not replace v4, and is not a release artifact. It
-does not load Core, a desktop library or Node. `version` handles OS arguments
-and stdout/stderr only; runtime commands require an explicit `--profile <path>`
-and never discover, create or fall back to a default or legacy v4 location.
+fixture. Its build target is `comgu-v5-cli-foundation`; the native release
+candidate packages it separately as `comgu`/`comgu.exe` in the platform CLI
+archive. It does not replace v4 or require Node. `version` and `help` handle OS
+arguments and stdout/stderr only; runtime commands require an explicit
+`--profile <path>`, except the dashboard's profile selector. They never fall
+back to a default or legacy v4 location. Only the explicit owner start admits
+or creates a new v5 profile.
 
 The plain commands cover the full app surface reachable through the
 authenticated local-control wire: Core lifecycle (`start`, `stop`, `status`),
 channel state (`channels`), tools (`tools`), activity
 (`activity [list|show <id>]`) and profile/settings (`profile`, `settings`),
-plus the interactive dashboard (`tui`). Every runtime command keeps its plain
-byte-stable output and a `--json` machine-readable form. v5 channels are
+read-only diagnostics (`doctor`, `roots [list]`), and the interactive dashboard
+(`tui` / `dashboard`). Inspection commands provide plain and `--json`
+machine-readable output. v5 channels are
 configured in `<profile>/settings.json` and started by Core at startup, exactly
 as in the full desktop app; the Core dispatch refuses the legacy runtime
 `connect`/`disconnect` wire methods, so the CLI and dashboard do not expose
@@ -20,9 +23,15 @@ commands that could only ever fail.
 
 ## Invocation contract
 
+- `help`, `--help`, `-h`: successful plain stdout with exit 0, as in v4,
+  including when `--json` is passed. Help lists native commands and
+  limitations, requires no profile, and never creates or starts a Core.
+  A help flag beside another command (for example `start --help`) requests
+  help rather than dispatching the command. A malformed `--profile` option
+  remains a usage error.
 - `version`, `--version`, `-v`: off a terminal stdout is only the package
-  version and one LF (currently `5.0.1-dev.0`); on a terminal it is the short
-  ComGu-CLI banner `ComGu-CLI 5.0.1-dev.0`. Exits 0 and stderr is empty.
+  version and one LF (currently `5.0.1`); on a terminal it is the short
+  ComGu-CLI banner `ComGu-CLI 5.0.1`. Exits 0 and stderr is empty.
   `--json`, `--no-color` and `--profile VALUE` are consumed anywhere in argv
   but do not change version.
 - `status --profile <path> [--json] [--no-color]`: admits the explicit
@@ -72,8 +81,8 @@ commands that could only ever fail.
   JSON plus LF. Channel state is read-only here: connections are enabled in
   `<profile>/settings.json` and started by Core at startup, as in the full
   desktop app; the Core dispatch refuses the legacy runtime
-  `connect`/`disconnect` wire methods, so no CLI or dashboard command exposes
-  them.
+  `connect`/`disconnect` wire methods; the Linux offline commands below
+  save enablement only, not a live connection.
 - `tools --profile <path> [--json] [--no-color]`: reads the bounded
   `tools.state` reply. Plain output lists each surface as
   `Surface: <surface> (<server_name>)`, each tool as `  <name>: live|disabled`
@@ -98,10 +107,22 @@ commands that could only ever fail.
   and `Connections:` with `  <flag>: on|off` rows for `gemini_gateway`,
   `tailscale`, `zrok2` and `openai_tunnel`. `--json` prints the
   `SettingsSummaryData` JSON plus LF.
+- `doctor --profile <path> [--json]`: reads one bounded authenticated
+  `settings.summary` reply and requires a held lease. Reports the root count
+  in the Core summary, the read-only switch and whether a desktop backend is
+  configured. Machine identity, secure credential-store health and live
+  desktop capability tests are `NOT_RUN`, not inferred healthy. The command
+  does not report paths or secrets, start a Core or repair ownership.
+- `roots [list] --profile <path> [--json]`: reads the same authenticated Core
+  summary. Plain output lists the Core-approved aliases and paths separated by
+  a tab, or `No approved roots.`; JSON uses v4's array of `{name,path}`
+  objects. This is the live Core summary (not necessarily Gemini-only
+  folders). Listing performs no direct settings-file access or mutation.
+  Explicit Linux offline `add`/`remove` commands are documented below.
 - `--no-color` is a global flag consumed anywhere in argv like `--json`. It
   forces the byte-stable plain output even on a terminal and does not change
   the command, exit code or `--json` bytes.
-- `tui [--profile <path>] [--no-color]`: the explicit interactive terminal
+- `tui [--profile <path>] [--no-color]` (alias `dashboard`): the explicit interactive terminal
   dashboard (see Interactive dashboard below). It requires stdin and stdout to
   be terminals (otherwise a plain `comgu tui requires an interactive terminal.`
   error on stderr, exit 2) and refuses `--json` and `--no-tui` with the usage
@@ -114,15 +135,29 @@ commands that could only ever fail.
   <path>` without a subcommand) keeps the unavailable/usage behavior.
 - Like v4, the parser consumes `--json`, `--no-color`, `--no-tui` and
   `--profile VALUE` anywhere in argv, ignores other arguments after the first
-  positional command (except `activity`, which reads its own `list` /
-  `show <id>` arguments), and does not treat `--` as an end-of-options marker.
+  positional command for legacy no-operand commands. The native
+  diagnostics and offline admin commands validate command operands. Explicit
+  help flags are handled before dispatch; `--` is not an end-of-options marker.
   Missing, empty, or `--`-prefixed profile values produce `Usage: --profile
   <path>` (prefixed with a red `✗` on a terminal) plus LF on stderr, exit 1,
   and no command output. Runtime commands without `--profile` fail the same
-  way. Help, unknown commands and the remaining no-command forms are
-  unavailable: the plain usage line on stderr off a terminal, the styled
-  ComGu-CLI help on a terminal, exit 2, and no argument echo. The plain usage
-  line is `Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]`.
+  way. Unknown commands and the remaining no-command forms print the plain
+  usage line on stderr off a terminal, the styled ComGu-CLI usage on a
+  terminal, exit 2, and no argument echo.
+
+### Remaining v4 administrative contracts
+
+Native machine identity (including rename/prepare-clone) needs an authenticated identity
+contract and, for mutations, explicit authorization and credential handling;
+none is supplied by the current local-control methods. Native `logs` does
+not export the runtime log file. The v4 logs command was an informational
+notice, intentionally not an IPC log/data export; v5's bounded lifecycle
+log does not make a direct filesystem reader authorized. `activity` is
+bounded job history, not an operational log export.
+
+Native OS service management and `doctor --repair-ownership` are not
+shipped as CLI mutations. Linux offline administrative commands are described
+below; Windows configuration still requires the installed Desktop owner.
 
 ## Presentation (ComGu-CLI)
 
@@ -151,7 +186,7 @@ wordmark teal, healthy states teal/green, secondary text dim and errors red):
 
 ```text
 $ comgu version
-ComGu-CLI 5.0.1-dev.0
+ComGu-CLI 5.0.1
 
 $ comgu status --profile <path>
 ComGu-CLI · Core status
@@ -160,7 +195,7 @@ ComGu-CLI · Core status
   ● Storage not_opened (not opened yet)
   │ --json for scripts
 
-$ comgu help
+$ comgu --no-tui
 ComGu-CLI · Usage
   comgu <command> [--profile <path>] [--json] [--no-color]
 
@@ -249,7 +284,7 @@ Connections:
 
 `--json` prints the decoded reply data as one JSON line plus LF for `tools`,
 `channels`, `activity [list|show <id>]`, `profile` and `settings`. The
-original plain contract is unchanged: `5.0.1-dev.0\n`, the three
+original plain contract is unchanged: `5.0.1\n`, the three
 status lines, the exact status `--json` line, `Stop requested.\n`, plain error
 sentences on stderr and the single-line plain usage. Pure render functions in
 `src/style.rs` take the colour depth explicitly so unit tests cover plain,
@@ -447,3 +482,17 @@ refusal, the full-app commands (`tools`, `channels`, `profile`, `settings`,
   the workspace's safe API).
 - Installed CLI, packaging, release, v4 profile import and any live provider
   or connector.
+
+### Offline owner setup and administration (Linux)
+
+`setup [--root <path>]` prepares private v5 state under the exclusive owner
+lease; the optional root is a local approved-root grant. `roots add <path>`,
+`roots remove <alias>`, `permissions <name|read-only> on|off`, and
+`connect|disconnect <openai_tunnel|tailscale|zrok2>` use the same validated
+settings mutation, only with no live owner. Explicit `--profile <path>` is
+required. These commands never start Core; connect requires existing provider
+configuration and saves only the next startup's enablement. Windows owner
+setup/edits require installed Desktop. Existing read-only commands still
+require authenticated local Core. `permissions` shows live effective grants;
+`machine show` shows profile context and `service status` shows owner state,
+without claiming machine identity or OS service management is implemented.

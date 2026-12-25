@@ -4,8 +4,8 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_comgu-v5-cli-foundation");
-const VERSION: &[u8] = b"5.0.1-dev.0\n";
-const USAGE: &[u8] = b"Usage: comgu <version|status|start|stop|channels|tools|activity|profile|settings|tui> [--profile <path>] [--json]\n";
+const VERSION: &[u8] = b"5.0.1\n";
+const USAGE: &[u8] = b"Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n";
 const PROFILE_USAGE: &[u8] = b"Usage: --profile <path>\n";
 const TUI_REQUIRES_TTY: &[u8] = b"comgu tui requires an interactive terminal.\n";
 
@@ -34,8 +34,6 @@ fn plain_and_non_tty_behaviour_is_unchanged() {
         &["--no-color"],
         &["--json"],
         &["--profile", "synthetic"],
-        &["help"],
-        &["--help"],
     ] {
         expect(run(args), 2, b"", USAGE);
     }
@@ -63,6 +61,7 @@ fn default_entry_stays_plain_with_no_color_or_dumb_term_on_piped_stdio() {
 #[test]
 fn tui_refuses_to_start_without_an_interactive_terminal() {
     expect(run(&["tui"]), 2, b"", TUI_REQUIRES_TTY);
+    expect(run(&["dashboard"]), 2, b"", TUI_REQUIRES_TTY);
     expect(
         run(&["tui", "--profile", "synthetic"]),
         2,
@@ -88,6 +87,7 @@ fn tui_refuses_to_start_without_an_interactive_terminal() {
 #[test]
 fn tui_with_json_or_no_tui_is_a_usage_error() {
     expect(run(&["tui", "--json"]), 2, b"", USAGE);
+    expect(run(&["dashboard", "--json"]), 2, b"", USAGE);
     expect(run(&["tui", "--no-tui"]), 2, b"", USAGE);
     expect(run(&["--no-tui", "tui"]), 2, b"", USAGE);
     expect(run(&["tui", "--profile"]), 1, b"", PROFILE_USAGE);

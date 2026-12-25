@@ -203,7 +203,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
             tools
                 .surfaces
                 .iter()
-                .all(|surface| surface.capabilities.command)
+                .all(|surface| surface.capabilities.command == (surface.surface != "gemini"))
         );
         assert!(
             tools
@@ -215,6 +215,12 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let connections = transport::request_connections_state(&profile, token.as_str()).unwrap();
         assert_eq!(connections.channels.len(), CHANNELS.len());
+        assert!(
+            connections
+                .channels
+                .iter()
+                .all(|channel| !channel.request_seen)
+        );
         assert_eq!(connections.channels[0].channel, "chatgpt_core");
         assert_eq!(connections.channels[0].state, "listening");
         assert_eq!(connections.channels[1].channel, "chatgpt_desktop");
@@ -272,6 +278,10 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let list = post_json(port, &core_path, &list_body(false));
         assert_eq!(list.status, 200);
+        let traffic = transport::request_connections_state(&profile, token.as_str()).unwrap();
+        assert!(traffic.channels[0].request_seen);
+        assert!(!traffic.channels[1].request_seen);
+        assert!(!traffic.channels[3].request_seen);
         assert_eq!(
             tool_names(&list),
             [
@@ -340,37 +350,15 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let gemini = post_json(port, &gemini_path, &list_body(false));
         assert_eq!(gemini.status, 200);
-        let gemini_rpc = gemini.sse_json();
-        assert_eq!(
-            gemini_rpc["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|tool| tool["name"] == "read")
-                .count(),
-            1
-        );
-        let gemini_names = tool_names(&gemini);
-        assert!(gemini_names.contains(&"read".to_owned()));
-        assert!(!gemini_names.contains(&"observe".to_owned()));
-        assert!(!gemini_names.contains(&"computer".to_owned()));
+        // Programmatic ChatGPT roots are not Gemini grants.
+        assert!(tool_names(&gemini).is_empty());
         let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
         let gemini_tools: Vec<&str> = tools.surfaces[2]
             .tools
             .iter()
             .map(|tool| tool.name.as_str())
             .collect();
-        assert_eq!(
-            gemini_tools,
-            [
-                "read",
-                "view_image",
-                "apply_patch",
-                "exec_command",
-                "write_stdin"
-            ]
-        );
-        assert!(tools.surfaces[2].tools.iter().all(|tool| tool.live));
+        assert!(gemini_tools.is_empty());
 
         let list = wait_for_activity(&profile, token.as_str(), |list| {
             list.history.iter().any(|job| job.kind == "exec_command")

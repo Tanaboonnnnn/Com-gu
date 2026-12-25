@@ -28,29 +28,48 @@ mod connections;
 mod control;
 mod cua;
 mod gateway;
+mod hosted_zrok;
+pub use hosted_zrok::{
+    HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
+    HostedZrokStatus,
+};
+mod gemini_command;
+mod gemini_files;
+mod gemini_read;
+// Only Windows has a qualified native held workspace editor. No Unix
+// mutation adapter or unscoped Core tool fallback is compiled here.
+#[cfg(windows)]
+mod gemini_edit_backend;
+#[cfg(windows)]
+mod gemini_patch;
 mod log;
 mod providers;
 mod settings;
 mod tokens;
+#[cfg(all(test, windows))]
+mod windows_gemini_edit_endpoint_test;
 
 pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
+pub use comgu_mcp_server::SharedOriginAccess;
+pub use comgu_tunnel::CloudflaredState;
 pub use connections::{
     ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
     ConnectionsHandle, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
-    OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig, ZrokConfig,
+    OPENAI_DESKTOP_HEALTH_FILE, OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig, ZrokConfig,
 };
 pub use control::RuntimeDispatch;
 use control::RuntimeSettings;
 pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_capabilities};
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
-    ApprovedRoot, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE,
-    SETTINGS_VERSION, Settings, SettingsError,
+    ApprovedRoot, CloudflaredSelection, CloudflaredStartApproval, GeminiCommandSelection,
+    MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION,
+    Settings, SettingsEdit, SettingsError,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
 use comgu_core_backend::NativeCoreBackend;
-use comgu_exec::{ExecConfig, ExecJobRecorder, ExecManager};
+use comgu_exec::{ConfinementMode, ExecConfig, ExecJobRecorder, ExecManager, ScopedExecRecorder};
 use comgu_files::ApprovedRoots;
 use comgu_jobs::{HandlerRegistry, JobRuntime, Mode, RuntimeConfig};
 use comgu_local_control::token::{ControlToken, TokenError, ensure_token, read_token};
@@ -144,6 +163,7 @@ pub struct CoreRuntimeConfig {
     pub desktop_backend: Option<Arc<dyn DesktopBackend>>,
     pub connections: ConnectionConfig,
     pub settings: Option<Settings>,
+    cloudflared_start_approval: Option<CloudflaredStartApproval>,
 }
 
 impl CoreRuntimeConfig {
@@ -158,7 +178,18 @@ impl CoreRuntimeConfig {
             desktop_backend: None,
             connections: ConnectionConfig::new(),
             settings: None,
+            cloudflared_start_approval: None,
         }
+    }
+
+    /// An explicit single-generation native owner approval. Normal starts,
+    /// even with a saved helper, never implicitly publish a new Quick Tunnel.
+    pub fn with_cloudflared_start_approval(
+        mut self,
+        approval: Option<CloudflaredStartApproval>,
+    ) -> Self {
+        self.cloudflared_start_approval = approval;
+        self
     }
 
     /// Use already loaded profile settings instead of loading
@@ -259,8 +290,14 @@ impl HealthState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownStep {
+    CloudflaredStopped,
+    CloudflaredCleanupUnconfirmed,
+    OpenAiDesktopTunnelStopped,
     OpenAiTunnelStopped,
     ZrokStopped,
+    /// The local runtime continued its shutdown, but the provider did not
+    /// confirm the owned share/reservation cleanup.
+    ZrokCleanupUnconfirmed,
     TailscaleStopped,
     GatewayStopped,
     McpServerStopped,
@@ -276,7 +313,9 @@ const CORE_SHUTDOWN_STEPS: [ShutdownStep; 4] = [
     ShutdownStep::LeaseReleased,
 ];
 
-const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 4] = [
+const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 6] = [
+    ShutdownStep::CloudflaredStopped,
+    ShutdownStep::OpenAiDesktopTunnelStopped,
     ShutdownStep::OpenAiTunnelStopped,
     ShutdownStep::ZrokStopped,
     ShutdownStep::TailscaleStopped,
@@ -292,6 +331,7 @@ pub struct ShutdownReport {
 impl ShutdownReport {
     /// True when the core steps appear exactly once in order at the end and
     /// the connection steps before them follow the reverse startup order.
+    /// An unconfirmed provider cleanup is deliberately not a completed shutdown.
     pub fn completed(&self) -> bool {
         let Some(split) = self.steps.len().checked_sub(CORE_SHUTDOWN_STEPS.len()) else {
             return false;
@@ -313,11 +353,73 @@ impl ShutdownReport {
     }
 }
 
-struct SharedDesktopBackend(Arc<dyn DesktopBackend>);
+struct SharedDesktopBackend {
+    backend: Arc<dyn DesktopBackend>,
+    authority: comgu_mcp_server::DesktopOwnerAuthority,
+}
 
 impl DesktopBackend for SharedDesktopBackend {
     fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
-        self.0.call(call)
+        let host_authority = Arc::clone(&self.authority);
+        let request_authority = call.owner_authority.as_ref().map(Arc::clone);
+        let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+            let host = host_authority();
+            request_authority
+                .as_ref()
+                .map_or(host, |request| host.intersection(request()))
+        });
+        Box::pin(async move {
+            // Keep private settings I/O off the MCP listener task. Atomic
+            // backends receive reduced grants; CUA also checks this trusted
+            // closure again after its call lock and at each driver dispatch.
+            let check = Arc::clone(&authority);
+            let current = tokio::task::spawn_blocking(move || check())
+                .await
+                .unwrap_or_default();
+            let capabilities = call.live.capabilities.intersection(current);
+            let allowed = match call.tool {
+                comgu_mcp_server::DesktopTool::Observe => capabilities.screen,
+                comgu_mcp_server::DesktopTool::Computer => {
+                    capabilities.control
+                        || capabilities.clipboard_read
+                        || capabilities.clipboard_write
+                }
+            };
+            if !allowed {
+                return ToolOutcome::error(comgu_mcp_server::tools::desktop_disabled_message(
+                    call.tool,
+                ));
+            }
+            self.backend
+                .call(DesktopToolCall {
+                    live: LiveContext { capabilities },
+                    owner_authority: Some(authority),
+                    ..call
+                })
+                .await
+        })
+    }
+}
+
+/// Secret-free local status, and explicit owner-only private URL retrieval
+/// through the actual current worker. No worker means a saved/off or
+/// unavailable configuration, never a claimed established connection.
+#[derive(Clone)]
+pub struct CloudflaredAccess {
+    worker: Option<comgu_tunnel::CloudflaredHandle>,
+    idle: CloudflaredState,
+}
+
+impl CloudflaredAccess {
+    pub fn status(&self) -> CloudflaredState {
+        self.worker
+            .as_ref()
+            .map_or(self.idle, comgu_tunnel::CloudflaredHandle::status)
+    }
+    pub fn public_urls(
+        &self,
+    ) -> Option<(comgu_tunnel::PublicUrl, Option<comgu_tunnel::PublicUrl>)> {
+        self.worker.as_ref()?.public_urls()
     }
 }
 
@@ -326,9 +428,12 @@ pub struct CoreRuntime {
     lease: Option<Arc<ProfileLease>>,
     jobs: Option<Arc<JobRuntime>>,
     exec: Option<Arc<ExecManager>>,
+    gemini_command: Option<Arc<gemini_command::GeminiCommandService>>,
     backend: Option<NativeCoreBackend>,
     mcp: Option<RunningServer>,
     connections: ConnectionManager,
+    cloudflared: Option<comgu_tunnel::CloudflaredWorker>,
+    cloudflared_idle: Option<CloudflaredState>,
     control_token: ControlToken,
     tokens: RouteTokens,
     capabilities: EffectiveCapabilities,
@@ -365,17 +470,37 @@ impl CoreRuntime {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
+        // An advertised host ceiling alone is not a GUI backend. The exact
+        // pairing fingerprint must exclude desktop authority when no native
+        // backend is installed, even if the owner's opt-in is saved for later.
+        let mut gemini_host = if config.desktop_backend.is_some() {
+            config.capabilities
+        } else {
+            EffectiveCapabilities {
+                screen: false,
+                control: false,
+                clipboard_read: false,
+                clipboard_write: false,
+                ..config.capabilities
+            }
+        };
+        // No custom policy or unconfined fallback can silently widen a
+        // Gemini command grant; only the existing native default.
+        gemini_host.command &= config.exec.confinement == ConfinementMode::Default;
+        let gemini_files =
+            gemini_files::GeminiFiles::from_profile(&settings, &config.profile, gemini_host)?;
+        let gateway_grant = gemini_files.pairing_grant();
         let control_token = load_control_token(&config.profile)?;
-        let tokens =
-            RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
+        let tokens = RouteTokens::for_grant(
+            &config.profile,
+            gateway_grant.as_ref().map(|grant| grant.digest()),
+        )
+        .map_err(|_| RuntimeError::RouteTokens)?;
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
         let mut roots_config = settings.root_pairs();
         roots_config.extend(config.roots.iter().cloned());
         let connections = config.connections.merged_with(settings.connection_config());
-        let mut capabilities = config.capabilities;
-        if settings.read_only {
-            capabilities = read_only_capabilities(capabilities);
-        }
+        let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
             roots: roots_config.clone(),
             desktop_backend: config.desktop_backend.is_some(),
@@ -388,10 +513,19 @@ impl CoreRuntime {
         });
         let health = Arc::new(HealthState::new());
         health.lease_held.store(true, Ordering::Release);
+        let disk_authority = settings.live_core_authority(&config.profile);
+        let core_health = Arc::clone(&health);
+        let core_authority: comgu_files::OwnerAuthority = Arc::new(move || {
+            !core_health.shutting_down.load(Ordering::Acquire) && disk_authority()
+        });
 
         let recorder = Arc::new(ExecJobRecorder::new());
+        let scoped_recorder = ScopedExecRecorder::default();
         let mut handlers = HandlerRegistry::new();
         recorder
+            .register(&mut handlers)
+            .map_err(|_| RuntimeError::JobStore)?;
+        scoped_recorder
             .register(&mut handlers)
             .map_err(|_| RuntimeError::JobStore)?;
         let mode = job_store_mode(&config.profile)?;
@@ -418,6 +552,7 @@ impl CoreRuntime {
                 let log_sink = log.clone();
                 Arc::new(
                     exec.with_jobs(Arc::clone(&jobs), Arc::clone(&recorder))
+                        .with_owner_authority(Arc::clone(&core_authority))
                         .with_event_log(Arc::new(move |event, detail| {
                             log_sink.event(event, detail);
                         })),
@@ -431,6 +566,7 @@ impl CoreRuntime {
         health.exec_ready.store(true, Ordering::Release);
 
         let backend = NativeCoreBackend::new(Arc::clone(&roots))
+            .with_owner_authority(Arc::clone(&core_authority))
             .with_jobs(Arc::clone(&jobs))
             .with_exec(Arc::clone(&exec));
 
@@ -457,9 +593,70 @@ impl CoreRuntime {
             server_config,
             move || LiveContext { capabilities },
             backend.clone(),
-        );
+        )
+        .with_core_guard(core_authority);
+        // Gemini uses its own root-scoped backend and the very same grant
+        // on raw admission and OAuth issuance, never generic ChatGPT patch.
+        server = gemini_files.configure_server(server, capabilities);
+        let gemini_command = gateway_grant
+            .clone()
+            .and_then(|grant| {
+                gemini_command::GeminiCommandService::new(
+                    &settings,
+                    gemini_host,
+                    grant,
+                    Arc::clone(&lease),
+                    Arc::clone(&jobs),
+                    scoped_recorder,
+                )
+            })
+            .map(Arc::new);
+        if let Some(command) = gemini_command.as_ref() {
+            server = server.with_gemini_command_backend(command.clone());
+        }
         if let Some(desktop) = config.desktop_backend.clone() {
-            server = server.with_desktop_backend(SharedDesktopBackend(desktop));
+            let owner = settings.live_desktop_authority(&config.profile, config.capabilities);
+            server = server.with_desktop_backend(SharedDesktopBackend {
+                backend: desktop,
+                authority: Arc::clone(&owner),
+            });
+            let initial = settings.gemini_desktop_grant(gemini_host);
+            if (initial.screen
+                || initial.control
+                || initial.clipboard_read
+                || initial.clipboard_write)
+                && let Some(grant) = gateway_grant.clone()
+            {
+                // The authenticated gateway additionally checks its opaque
+                // OAuth authority. This host callback is never a raw loopback
+                // or generic ChatGPT grant: both the original Gemini pairing
+                // and the local Desktop owner epoch must remain current.
+                let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+                    if grant.is_current() {
+                        owner().intersection(initial)
+                    } else {
+                        EffectiveCapabilities::default()
+                    }
+                });
+                server = server.with_gemini_desktop_authority(initial, authority);
+            }
+        }
+        // A saved Cloudflared port must not even bind without a fresh
+        // native generation receipt. A previous unconfirmed child could
+        // otherwise resurrect an old public URL against the same tokens.
+        // Manual-only mode retains the explicit stable local port.
+        let enablement = connections.effective_enablement();
+        let cloudflared_selection = config
+            .cloudflared_start_approval
+            .and_then(|approval| approval.admit(&settings, &config.profile));
+        if (!settings.cloudflared_configured()
+            || (cloudflared_selection.is_some() && !enablement.openai_tunnel && !enablement.zrok2))
+            && let Some(port) = settings.manual_origin_port()
+            && let Some(guard) = settings.manual_origin_guard(&config.profile)
+        {
+            server = server
+                .with_shared_origin(port)
+                .with_shared_origin_guard(guard);
         }
         let mcp = match server.start() {
             Ok(server) => server,
@@ -476,7 +673,99 @@ impl CoreRuntime {
             }
         };
         health.mcp_running.store(true, Ordering::Release);
-        let connections = ConnectionManager::start(connections, &config.profile, &mcp, &log);
+        // The explicit owner lane is mutually exclusive with an already
+        // configured Gemini gateway or the legacy zrok mock lifecycle.
+        #[cfg(any(target_os = "linux", windows))]
+        let hosted_grant = gateway_grant.clone();
+        let mut connections = ConnectionManager::start_owned(
+            connections,
+            gateway_grant,
+            &config.profile,
+            &mcp,
+            &log,
+            &lease,
+            &roots_config,
+        );
+        #[cfg(any(target_os = "linux", windows))]
+        if !enablement.gemini_gateway
+            && !enablement.zrok2
+            && let Some(grant) = hosted_grant
+            && let Ok(target) = comgu_tunnel::LoopbackTarget::parse(mcp.gemini_url())
+        {
+            connections.install_hosted_zrok(
+                &config.profile,
+                &lease,
+                grant,
+                &settings,
+                &roots_config,
+                capabilities,
+                target,
+                mcp.authenticated_gemini_desktop(),
+            );
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = (&mut connections, enablement);
+        // Owner-managed manual mode has no helper. An explicitly selected
+        // Cloudflared Quick Tunnel starts only after its exact filtered
+        // listener binds, before reporting provider readiness. No automatic
+        // replacement of another already configured Core public provider.
+        let (cloudflared, cloudflared_idle) = if let Some(selection) = cloudflared_selection {
+            let outcome = (|| {
+                if enablement.openai_tunnel || enablement.zrok2 {
+                    return None;
+                }
+                let binary = settings.cloudflared_binary(&config.profile)?;
+                if Path::new(binary.path()) != selection.path() {
+                    return None;
+                }
+                let origin = mcp.shared_origin_access()?;
+                let (core_url, desktop_url) = origin.local_urls()?;
+                let core = comgu_tunnel::LoopbackTarget::parse(&core_url).ok()?;
+                let desktop = desktop_url
+                    .as_deref()
+                    .map(comgu_tunnel::LoopbackTarget::parse)
+                    .transpose()
+                    .ok()?;
+                let plan = comgu_tunnel::plan_cloudflared_tunnel(binary, &core);
+                let guard = Arc::clone(&health);
+                let result = comgu_tunnel::CloudflaredWorker::start(
+                    plan,
+                    desktop,
+                    Arc::new(move || {
+                        !guard.shutting_down.load(Ordering::Acquire) && origin.is_current()
+                    }),
+                );
+                // Retain the no-write/no-delete leaf and parent guards
+                // through the real CreateProcess/child spawn boundary.
+                drop(selection);
+                Some(result)
+            })();
+            match outcome {
+                Some(Ok(worker)) => {
+                    log.event("cloudflared_state", "state=starting");
+                    (Some(worker), Some(CloudflaredState::Stopped))
+                }
+                Some(Err(comgu_tunnel::CloudflaredError::CleanupUnconfirmed)) => {
+                    log.event("cloudflared_state", "state=cleanup_unconfirmed");
+                    (None, Some(CloudflaredState::CleanupUnconfirmed))
+                }
+                _ => {
+                    log.event(
+                        "cloudflared_state",
+                        "state=unavailable reason=configuration_or_origin_refused",
+                    );
+                    (None, Some(CloudflaredState::Unavailable))
+                }
+            }
+        } else if settings.cloudflared_configured() {
+            log.event(
+                "cloudflared_state",
+                "state=stopped reason=fresh_native_owner_approval_required",
+            );
+            (None, Some(CloudflaredState::Stopped))
+        } else {
+            (None, None)
+        };
         log.event(
             "core_started",
             &format!(
@@ -493,9 +782,12 @@ impl CoreRuntime {
             lease: Some(lease),
             jobs: Some(jobs),
             exec: Some(exec),
+            gemini_command,
             backend: Some(backend),
             mcp: Some(mcp),
             connections,
+            cloudflared,
+            cloudflared_idle,
             control_token,
             tokens,
             capabilities,
@@ -524,6 +816,23 @@ impl CoreRuntime {
 
     pub fn desktop_url(&self) -> Option<&str> {
         self.mcp.as_ref().map(RunningServer::desktop_url)
+    }
+
+    /// Trusted in-process owner access to the explicitly enabled local
+    /// filtered route. No local control or MCP wire returns these tokens.
+    pub fn manual_origin_access(&self) -> Option<comgu_mcp_server::SharedOriginAccess> {
+        self.mcp.as_ref()?.shared_origin_access()
+    }
+
+    /// Trusted local owner handle, not a serialized control/API channel.
+    pub fn cloudflared_access(&self) -> Option<CloudflaredAccess> {
+        Some(CloudflaredAccess {
+            worker: self
+                .cloudflared
+                .as_ref()
+                .map(comgu_tunnel::CloudflaredWorker::handle),
+            idle: self.cloudflared_idle?,
+        })
     }
 
     pub fn gemini_url(&self) -> Option<&str> {
@@ -555,6 +864,12 @@ impl CoreRuntime {
     /// Cheap cloneable reader for the live connection state.
     pub fn connections_handle(&self) -> ConnectionsHandle {
         self.connections.handle()
+    }
+
+    /// Trusted in-process owner only. Never exported through the local-control
+    /// token wire or the remote MCP tool registry.
+    pub fn hosted_zrok_owner(&self) -> Option<HostedZrokOwner> {
+        self.connections.hosted_zrok_owner()
     }
 
     /// The running Gemini gateway, when configured and started.
@@ -602,6 +917,23 @@ impl CoreRuntime {
         let mut steps = Vec::new();
         self.health.shutting_down.store(true, Ordering::Release);
 
+        if let Some(mut worker) = self.cloudflared.take() {
+            if worker.stop() {
+                steps.push(ShutdownStep::CloudflaredStopped);
+                self.log.event("shutdown_step", "cloudflared_stopped");
+            } else {
+                steps.push(ShutdownStep::CloudflaredCleanupUnconfirmed);
+                self.log
+                    .event("shutdown_step", "cloudflared_cleanup_unconfirmed");
+            }
+        } else if self.cloudflared_idle == Some(CloudflaredState::CleanupUnconfirmed) {
+            // The child may have been started even if worker construction
+            // failed. Preserve the actual unconfirmed cleanup and never
+            // report a clean restart to the Desktop owner.
+            steps.push(ShutdownStep::CloudflaredCleanupUnconfirmed);
+            self.log
+                .event("shutdown_step", "cloudflared_cleanup_unconfirmed");
+        }
         steps.extend(self.connections.shutdown());
 
         if let Some(server) = self.mcp.take() {
@@ -609,6 +941,10 @@ impl CoreRuntime {
             self.health.mcp_running.store(false, Ordering::Release);
             steps.push(ShutdownStep::McpServerStopped);
             self.log.event("shutdown_step", "mcp_stopped");
+        }
+
+        if let Some(command) = self.gemini_command.take() {
+            command.shutdown();
         }
 
         if let Some(exec) = self.exec.take() {
@@ -647,7 +983,9 @@ impl CoreRuntime {
 impl Drop for CoreRuntime {
     fn drop(&mut self) {
         if self.mcp.is_some()
+            || self.cloudflared.is_some()
             || self.exec.is_some()
+            || self.gemini_command.is_some()
             || self.backend.is_some()
             || self.jobs.is_some()
             || self.lease.is_some()

@@ -4,11 +4,12 @@ compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/lifecycle.rs"]
+mod lifecycle;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
-#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
-mod status_reply;
+use comgu_local_control::status_client as status_reply;
 mod updater;
 
 use std::process::ExitCode;
@@ -32,11 +33,11 @@ fn main() -> ExitCode {
     };
     let hosted = profile.is_none();
     let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
-    let core_host = if hosted {
-        Some(core_host::CoreHost::spawn(profile.clone()))
-    } else {
-        None
-    };
+    let target = profile.clone();
+    let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
+        core_host::CoreHost::spawn(target.clone(), approval)
+    });
+    let setup_lifecycle = lifecycle.clone();
     let display = if hosted {
         status::hosted()
     } else {
@@ -45,15 +46,38 @@ fn main() -> ExitCode {
     let data_directory = location.path().to_path_buf();
     let result = tauri::Builder::default()
         .manage(activity::ActivityState::new(Some(profile)))
+        .manage(lifecycle.clone())
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
             activity::core_status,
+            activity::core_start,
+            activity::core_restart,
             activity::core_stop,
             activity::tools_state,
             activity::connections_state,
             activity::settings_summary,
+            lifecycle::folder_list,
+            lifecycle::folder_add,
+            lifecycle::folder_share,
+            lifecycle::folder_remove,
+            lifecycle::folder_rename,
+            lifecycle::set_permission,
+            lifecycle::set_provider_enabled,
+            lifecycle::configure_manual_origin,
+            lifecycle::configure_cloudflared_origin,
+            lifecycle::show_cloudflared_origin,
+            lifecycle::show_manual_origin,
+            lifecycle::configure_openai_core,
+            lifecycle::configure_tailscale_observer,
+            lifecycle::connect_hosted_zrok,
+            lifecycle::stop_hosted_zrok,
+            lifecycle::show_hosted_zrok_url,
+            lifecycle::arm_hosted_zrok_pairing,
+            lifecycle::set_read_only,
+            lifecycle::set_gemini_desktop,
+            lifecycle::set_gemini_command,
             updater::update_status,
             updater::update_check,
             updater::update_install
@@ -68,15 +92,28 @@ fn main() -> ExitCode {
                 .on_permission_request(|_, _| PermissionResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;
+            // Do not start a hosted Core if window construction was refused.
+            setup_lifecycle.launch_initial();
             Ok(())
         })
-        .run(tauri::generate_context!());
-    if let Some(host) = core_host {
-        host.shutdown();
+        .build(tauri::generate_context!());
+    let app = match result {
+        Ok(app) => app,
+        Err(_) => {
+            let _ = lifecycle.close();
+            return ExitCode::FAILURE;
+        }
+    };
+    // App::run (and Builder::run) exits the process directly. Use the
+    // returning event loop so the in-process Core can drain before exit.
+    let code = app.run_return(|_, _| {});
+    if !lifecycle.close() {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "COMGU_DESKTOP_SHUTDOWN_INCOMPLETE"
+        );
+        return ExitCode::FAILURE;
     }
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

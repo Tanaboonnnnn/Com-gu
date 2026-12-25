@@ -104,8 +104,8 @@ are not configured`) instead of `NotConfigured`. Disabled components stay
 
 - **Gemini gateway** (`GeminiGatewayConfig`): `start(route, port)` binds the
   OAuth 2.1 loopback listener for an explicit route (restoring pairing state
-  bound to the same issuer and kind); `restore(port)` restores the saved route
-  and pairing state from `gemini/` without re-pairing. Port `0` binds an
+  bound to the same issuer, kind and authorized workspace grant); `restore(port)` restores the saved route
+  and unchanged-grant pairing state from `gemini/` without re-pairing. Port `0` binds an
   ephemeral loopback port. The gateway persists only SHA-256 token digests and
   expiries in `gemini/pairing.json`, rotates tokens on every refresh, and
   records fixed rejection reasons in the bounded `gemini/handshake-status.ndjson`.
@@ -122,15 +122,57 @@ are not configured`) instead of `NotConfigured`. Disabled components stay
   one-time route proof (`verify_zrok_proof_loopback`) → `Running`. A failed
   proof stops the share and releases the reservation before reporting
   `Refused`. Stop performs `DELETE /v2/share/<token>` and
-  `DELETE /v2/reserve/<name>`.
+  `DELETE /v2/reserve/<name>`. The reservation is released only after the
+  share stop is confirmed. If either request fails, report a fixed
+  `Refused` cleanup-unconfirmed status and a distinct shutdown step; the
+  remaining Core shutdown continues without claiming provider completion.
 - **OpenAI tunnel** (`OpenAiConfig`): builds the launch plan with a health URL
   file under the profile (`openai-tunnel-health.url`), spawns the
   `tunnel-client` child, waits boundedly for `/readyz`, then supervises the
   child: drains and classifies stdout/stderr lines, reads `/readyz`, `/metrics`
   and `/api/status`, and updates the state (`Running` only after a fresh
   control-plane poll; `Refused` on offline, auth failure, exit or a failed
-  readiness check). Auth failure or a dead child stops the child; shutdown
-  kills and reaps the child and removes the health URL file.
+  readiness check). Auth failure stops the child. A clean unexpected exit
+  with both output pipes closed by EOF and the old health socket confirmed
+  closed allows exactly one automatically supervised replacement using the
+  same explicit launch plan, after a two-second cancellable backoff.
+  Crashes and unresponsive or uncertain children are refused without
+  automatic replacement: this slice does not provide process-tree
+  ownership for detached tunnel grandchildren. Shutdown kills/reaps the
+  direct owned child and removes the health URL file.
+
+### Gemini route authorization
+
+The v4 Gemini connection uses OAuth via `src/main/gemini-connection.ts`
+and `src/main/gemini-setup.ts`; its zrok2/Tailscale paths are provider
+routes for that gateway, not publication of an internal bearer URL. Native
+OpenAI and zrok2 adapters continue to publish the ChatGPT Core surface.
+Configurations that ask either adapter to publish raw `surface: "gemini"`
+are explicitly **Refused** before starting the child or reserving a share.
+Use the supported Gemini OAuth gateway for Gemini. Rotating a local endpoint
+token alone cannot revoke an automatically forwarded stable public URL.
+
+The separate internal loopback Gemini credential is bound to the same grant
+as the gateway. `mcp-routes.json` retains the existing Core/Desktop token
+values and includes an additive `geminiGrantScope` digest alongside Gemini.
+Legacy unbound raw credentials are rotated before any listener starts;
+changed grants rotate Gemini alone. Identical grants preserve the credential.
+The raw listener checks the current scope after authenticating the path and
+immediately before request dispatch; a changed grant refuses both metadata
+and tool requests even while a previous Core instance drains. OAuth token
+issuance, refresh, and requests are checked against that same grant.
+
+The Gemini catalog defaults to file read/find. The Windows candidate adds
+`files_patch_v1` only for an explicitly enabled edit grant whose native held
+NTFS root qualifies and whose effective disk and host grants match; the same
+versioned grant is bound to raw admission, OAuth and the editor. Unsupported
+platforms and unqualified editor roots retain read/find; Linux has no workspace
+mutation implementation. Unrelated ChatGPT-only command/desktop permissions do
+not invalidate these bindings. Gemini GUI and project commands remain unavailable.
+Unscoped v5 OAuth clients must pair once on upgrade; saved route records
+remain. Older strict v5 builds may refuse the new profile-file fields;
+keep profile backups for any explicit rollback, and do not restore unscoped
+credentials into the new version.
 
 `ConnectionManager::shutdown()` stops the started components in reverse
 startup order (OpenAI child, zrok2 share, Tailscale observer, gateway
@@ -153,7 +195,55 @@ The `connections.state` local-control wire method reads this handle directly:
 `NotConfigured` map to `stopped`, `refused` and `not_configured` with the
 fixed reason as the bounded detail. The accessor covers the four components
 this crate owns; the ChatGPT Core/Desktop and Dotmai channels remain outside
-it.
+it. For the OpenAI child, a healthy local `/readyz` is not a verified
+control-plane connection. The runtime reports `running` only for a fresh
+completed poll; before the first poll it reports `refused` with an
+awaiting-verification detail. It leaves the child running so it can recover.
+After a confirmed outage, the previous poll is not accepted again. A verified
+poll does not by itself mean that ChatGPT has invoked a tool.
+
+### Outstanding operator setup and provider parity
+
+The v4 reference (11bcbf23d30b2332483e78bbcd29b3be6cebdbb6) starts a separate
+OpenAI Desktop child, and Cloudflared publishes the whole origin with sibling
+Core/Desktop paths; manual mode starts no tunneling process. Native
+`comgu-tunnel::plan_connection` models these contracts, but this runtime
+currently instantiates only the single configured OpenAI child, read-only
+Tailscale observation and loopback zrok2 fixtures. There is no distinct Dotmai
+provider in v4.1.7. A local MCP listener is not a remote connection.
+
+The owner-only settings format can store provider credentials. The hosted
+owner's Connections screen now supports explicitly enabling or disabling
+an already saved OpenAI Core, Tailscale observer or zrok2 provider. It
+validates the saved fields locally, preserves the exact existing secrets,
+and uses the existing SettingsEdit/lifecycle stop-and-restart sequence.
+Only the enable bit and nonsecret local-config readiness are presented to
+the renderer. This is not proof of a live route. Missing/invalid configs
+cannot be enabled; an enabled but invalid config can be disabled. On Unix,
+an owner-owned OpenAI helper must also have the owner's execute bit. The
+saved configuration predicate is not proof that a binary can run on
+Windows. The hosted settings controller does not automatically start a
+new Core after unconfirmed old-Core/provider cleanup. Disabling is a
+saved-start preference change, not independent verification of public
+route removal.
+Hosted first-time OpenAI Core setup accepts write-only Tunnel ID and
+API key inputs with explicit consent, selects the trusted tunnel-client
+file through the native chooser, validates its settings, and saves a
+disabled configuration in the private settings file. Unix verifies 0600
+on the opened file before writing. The Windows installed profile always
+uses the same-account/SYSTEM ACL-qualified, handle-relative settings
+reader and writer; setup is offered only when these checks pass, and
+there is no production fallback to the generic compatibility fixture
+path on a private-storage refusal. Native Windows fixture/GUI validation
+is still required. The file is not encrypted (unlike v4 Electron
+safeStorage) and the provider never starts on save. This operation does
+not restart the existing disabled Core. A provider already enabled in the
+saved settings or live Core must be disabled before replacing its setup.
+No endpoint-copy operation, bundled tunnel-client or first-time
+Tailscale/zrok2 credential workflow is supplied by this slice. Neither `connections.state` nor
+`settings.summary` should expose token-bearing paths or API keys.
+Hosted zrok HTTPS, Tailscale Windows named-pipe LocalAPI, proof against a
+real public route, and split Desktop publication are not runtime-verified.
 
 ## Entry points
 
