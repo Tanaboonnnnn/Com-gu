@@ -472,7 +472,10 @@ fn stored_channel_configs_start_from_settings() {
         state.tailscale,
         ConnectionStatus::running("tailscale serve mapping matches")
     );
-    assert_eq!(state.zrok, ConnectionStatus::running("zrok route proven"));
+    assert_eq!(
+        state.zrok,
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
+    );
     assert_eq!(state.gateway.state, ConnectionState::NotConfigured);
     assert_eq!(zrok.reservations(), vec![RESERVED_NAME.to_owned()]);
     assert!(profile.join(OPENAI_HEALTH_FILE).is_file());
@@ -798,7 +801,7 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
     });
     assert_eq!(
         manager.state().zrok,
-        ConnectionStatus::running("zrok route proven")
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
     );
     assert_eq!(
         manager.state().tailscale,
@@ -890,6 +893,19 @@ fn saved_provider_toggle_rejects_unknown_incomplete_and_raw_gemini_configuration
     assert!(!Settings::load(&profile).unwrap().connections.zrok2);
 }
 
+#[test]
+fn optional_openai_desktop_id_must_be_distinct_and_well_formed() {
+    assert!(Settings::validate_openai_desktop_id(DUMMY_TUNNEL_ID, None).is_ok());
+    assert!(
+        Settings::validate_openai_desktop_id(
+            DUMMY_TUNNEL_ID,
+            Some("tunnel_abcdef0123456789abcdef0123456789")
+        )
+        .is_ok()
+    );
+    assert!(Settings::validate_openai_desktop_id(DUMMY_TUNNEL_ID, Some(DUMMY_TUNNEL_ID)).is_err());
+    assert!(Settings::validate_openai_desktop_id(DUMMY_TUNNEL_ID, Some("invalid")).is_err());
+}
 #[cfg(unix)]
 #[test]
 fn first_openai_setup_writes_only_disabled_private_configuration() {
@@ -900,6 +916,7 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
     let binary = support::mock_tunnel_client_binary();
     let settings_path = profile.join(SETTINGS_FILE);
+    let desktop_id = "tunnel_abcdef0123456789abcdef0123456789";
     assert!(!settings_path.exists());
     assert!(
         Settings::load(&profile)
@@ -910,6 +927,7 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
         &profile,
         SettingsEdit::ConfigureOpenAiCore {
             tunnel_id: DUMMY_TUNNEL_ID.into(),
+            desktop_tunnel_id: Some(desktop_id.into()),
             api_key: DUMMY_OPENAI_API_KEY.into(),
             binary: binary.clone(),
         },
@@ -925,7 +943,9 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
         fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    assert!(saved.openai_desktop_saved());
     assert!(!format!("{saved:?}").contains(DUMMY_OPENAI_API_KEY));
+    assert!(!format!("{saved:?}").contains(desktop_id));
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
     assert_eq!(
@@ -933,6 +953,10 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
         DUMMY_OPENAI_API_KEY
     );
     assert_eq!(doc["connections"]["openai_tunnel"]["surface"], "core");
+    assert_eq!(
+        doc["connections"]["openai_tunnel"]["desktop_tunnel_id"],
+        desktop_id
+    );
     assert_eq!(doc["connections"]["openai_tunnel"]["enabled"], false);
     assert_eq!(doc["connections"]["zrok2"], false);
     assert_eq!(doc["connections"]["tailscale"], false);
@@ -952,6 +976,7 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
             &profile,
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id: DUMMY_TUNNEL_ID.into(),
+                desktop_tunnel_id: None,
                 api_key: "sk-other-fixture".into(),
                 binary
             }
@@ -986,6 +1011,7 @@ value"
                 &profile,
                 SettingsEdit::ConfigureOpenAiCore {
                     tunnel_id: id.into(),
+                    desktop_tunnel_id: None,
                     api_key: key,
                     binary: binary.clone()
                 }
@@ -1004,6 +1030,7 @@ value"
             &profile,
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id: DUMMY_TUNNEL_ID.into(),
+                desktop_tunnel_id: None,
                 api_key: DUMMY_OPENAI_API_KEY.into(),
                 binary: helper
             }
@@ -1021,6 +1048,7 @@ fn first_openai_setup_refuses_generic_windows_fixture_profiles() {
     // A synthetic temporary directory is not the installed owner's fixed
     // credential-storage authorization, even if generic parser fixtures work.
     assert!(!Settings::default().openai_setup_available(&profile));
+    assert!(!Settings::default().tailscale_setup_available(&profile));
     assert!(!profile.join(SETTINGS_FILE).exists());
     let fake_installed = scratch.dir("ComGu5NativeState");
     assert!(Settings::load(&fake_installed).is_err());
@@ -1106,4 +1134,84 @@ fn secrets_settings_file_with_group_or_world_access_is_refused() {
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(Settings::load(&profile).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn tailscale_observer_owner_setup_saves_disabled_stock_localapi_only() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-tailscale-observer");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let shared = scratch.dir("project");
+    Settings::edit(&profile, SettingsEdit::Add(shared)).unwrap();
+    let path = profile.join(SETTINGS_FILE);
+    let before = fs::read(&path).unwrap();
+    let configure = |issuer: &str, root: &str, port| SettingsEdit::ConfigureTailscaleObserver {
+        issuer: issuer.into(),
+        selected_root: root.into(),
+        local_port: port,
+    };
+    assert!(
+        Settings::load(&profile)
+            .unwrap()
+            .tailscale_setup_available(&profile)
+    );
+    for (issuer, root, port) in [
+        ("https://node.fixture.ts.net:8443", "project", 43827),
+        ("https://node.fixture.ts.net", "project", 43827),
+        ("https://evil.example/comgu", "project", 43827),
+        ("https://node.fixture.ts.net/comgu", "unknown", 43827),
+        ("https://node.fixture.ts.net/comgu", "project", 443),
+    ] {
+        assert!(Settings::edit(&profile, configure(issuer, root, port)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    Settings::edit(
+        &profile,
+        configure("https://node.fixture.ts.net/comgu", "project", 43827),
+    )
+    .unwrap();
+    let loaded = Settings::load(&profile).unwrap();
+    assert!(loaded.saved_provider_ready("tailscale"));
+    assert!(!loaded.connections.tailscale);
+    assert!(loaded.connection_config().tailscale.is_none());
+    assert!(loaded.tailscale_setup_available(&profile));
+    assert!(!format!("{loaded:?}").contains("node.fixture.ts.net"));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        doc["connections"]["tailscale"],
+        serde_json::json!({
+            "enabled": false, "issuer": "https://node.fixture.ts.net/comgu",
+            "selected_root": "project", "local_port": 43827
+        })
+    );
+    assert_eq!(doc["connections"]["zrok2"], false);
+    assert_eq!(doc["connections"]["openai_tunnel"], false);
+    assert_eq!(doc["connections"]["gemini_gateway"], false);
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "tailscale".into(),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    let enabled = Settings::load(&profile).unwrap();
+    assert!(!enabled.tailscale_setup_available(&profile));
+    assert!(enabled.connection_config().tailscale.is_some());
+    let before_replace = fs::read(&path).unwrap();
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            configure("https://node.fixture.ts.net/comgu", "project", 43828)
+        ),
+        Err(SettingsError::DisableProviderFirst)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before_replace);
 }

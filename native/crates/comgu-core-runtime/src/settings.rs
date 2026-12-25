@@ -88,6 +88,7 @@ pub struct ApprovedRoot {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct OpenAiTunnelSettings {
     pub tunnel_id: Option<String>,
+    pub desktop_tunnel_id: Option<String>,
     pub api_key: Option<String>,
     pub binary_path: Option<String>,
     pub surface: Option<String>,
@@ -97,6 +98,7 @@ impl OpenAiTunnelSettings {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tunnel_id.is_none()
+            && self.desktop_tunnel_id.is_none()
             && self.api_key.is_none()
             && self.binary_path.is_none()
             && self.surface.is_none()
@@ -107,6 +109,10 @@ impl fmt::Debug for OpenAiTunnelSettings {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("OpenAiTunnelSettings")
             .field("tunnel_id", &self.tunnel_id.as_ref().map(|_| "[redacted]"))
+            .field(
+                "desktop_tunnel_id",
+                &self.desktop_tunnel_id.as_ref().map(|_| "[redacted]"),
+            )
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
             .field(
                 "binary_path",
@@ -212,6 +218,8 @@ pub struct ConnectionSettings {
 pub struct Settings {
     /// Opaque generation of the Gemini authorization ceiling (not a bearer).
     pub gemini_grant_generation: Option<String>,
+    /// Private epoch of the four desktop permission bits, not a bearer.
+    pub desktop_grant_generation: Option<String>,
     pub disabled_permissions: Vec<String>,
     pub approved_roots: Vec<ApprovedRoot>,
     pub connections: ConnectionEnablement,
@@ -224,15 +232,19 @@ impl Settings {
     /// profile; any present file is validated strictly and fails closed. On
     /// Unix, a file that stores any channel configuration must be owner-only.
     pub fn load(profile: &Path) -> Result<Self, SettingsError> {
+        Ok(Self::load_present(profile)?.unwrap_or_default())
+    }
+
+    fn load_present(profile: &Path) -> Result<Option<Self>, SettingsError> {
         let Some(file) = read_bounded(&profile.join(SETTINGS_FILE))? else {
-            return Ok(Self::default());
+            return Ok(None);
         };
         let settings = Self::parse(&file.bytes)?;
         #[cfg(unix)]
         if settings.contains_channel_config() && file.mode & 0o077 != 0 {
             return Err(SettingsError::InsecurePermissions);
         }
-        Ok(settings)
+        Ok(Some(settings))
     }
 
     /// True when any channel configuration is stored. Such a file may carry
@@ -271,14 +283,45 @@ impl Settings {
         Ok(())
     }
 
+    /// An optional second OpenAI tunnel must have its own distinct ID.
+    /// Empty input is represented as None, not an aliased Core route.
+    pub fn validate_openai_desktop_id(
+        core_id: &str,
+        desktop_id: Option<&str>,
+    ) -> Result<(), SettingsError> {
+        if let Some(id) = desktop_id
+            && (id == core_id || comgu_tunnel::TunnelId::parse(id).is_err())
+        {
+            return Err(SettingsError::InvalidValue);
+        }
+        Ok(())
+    }
+
+    /// A nonsecret hint for the local owner only; not a published Desktop route.
+    #[must_use]
+    pub fn openai_desktop_saved(&self) -> bool {
+        self.connection_settings
+            .openai_tunnel
+            .desktop_tunnel_id
+            .is_some()
+    }
+
     /// Verify the actual local credential-storage boundary without returning
     /// any credentials to the renderer. Windows uses the held-file private
     /// settings helper; no inherited-default ACL fallback is allowed.
     #[must_use]
     pub fn openai_setup_available(&self, profile: &Path) -> bool {
-        if self.connections.openai_tunnel {
-            return false;
-        }
+        !self.connections.openai_tunnel && Self::private_setup_storage_available(profile)
+    }
+
+    /// Unix stock LocalAPI observation only. This is not a route reservation,
+    /// does not configure Serve/Funnel and does not grant or publish MCP.
+    #[must_use]
+    pub fn tailscale_setup_available(&self, profile: &Path) -> bool {
+        cfg!(unix) && !self.connections.tailscale && Self::private_setup_storage_available(profile)
+    }
+
+    fn private_setup_storage_available(profile: &Path) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -329,6 +372,7 @@ impl Settings {
                     | "read_only"
                     | "disabled_permissions"
                     | "gemini_grant_generation"
+                    | "desktop_grant_generation"
             )
         }) {
             return Err(SettingsError::UnknownField);
@@ -434,8 +478,21 @@ impl Settings {
             }
             _ => return Err(SettingsError::InvalidValue),
         };
+        let desktop_grant_generation = match object.get("desktop_grant_generation") {
+            None => None,
+            Some(Value::String(value))
+                if value.len() == 32
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                Some(value.clone())
+            }
+            _ => return Err(SettingsError::InvalidValue),
+        };
         Ok(Self {
             gemini_grant_generation,
+            desktop_grant_generation,
             disabled_permissions: permission_names(object.get("disabled_permissions"))?,
             approved_roots,
             connections,
@@ -457,8 +514,16 @@ pub enum SettingsEdit {
     /// A write-only owner setup for the disabled ChatGPT Core provider.
     ConfigureOpenAiCore {
         tunnel_id: String,
+        desktop_tunnel_id: Option<String>,
         api_key: String,
         binary: PathBuf,
+    },
+    /// Write-only owner setup for an existing Unix Tailscale /comgu mapping.
+    /// No arbitrary LocalAPI endpoint or remote publication can be requested.
+    ConfigureTailscaleObserver {
+        issuer: String,
+        selected_root: String,
+        local_port: u16,
     },
     Permission {
         name: String,
@@ -535,6 +600,88 @@ impl Settings {
         }
     }
 
+    fn desktop_ceiling(&self) -> crate::EffectiveCapabilities {
+        let caps = self.restrict(crate::desktop_capabilities());
+        crate::EffectiveCapabilities {
+            screen: caps.screen,
+            control: caps.control,
+            clipboard_read: caps.clipboard_read,
+            clipboard_write: caps.clipboard_write,
+            ..Default::default()
+        }
+    }
+
+    /// Use the existing bounded, owner/private settings reader. Pin the
+    /// profile directory's native identity across the read as well.
+    fn desktop_disk_scope(profile: &Path) -> Result<DesktopDiskScope, SettingsError> {
+        crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
+        let identity = directory_identity(profile)?;
+        let settings = Self::load_present(profile)?;
+        crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
+        if directory_identity(profile)? != identity {
+            return Err(SettingsError::Unsafe);
+        }
+        let present = settings.is_some();
+        let settings = settings.unwrap_or_default();
+        Ok(DesktopDiskScope {
+            identity,
+            present,
+            capabilities: settings.desktop_ceiling(),
+            generation: settings.desktop_grant_generation,
+        })
+    }
+
+    /// A Core instance can never inherit an enlarged Desktop grant after its
+    /// admission. A real owner permission edit rotates the private epoch, even
+    /// if an off/on cycle occurs before the old listener finishes draining.
+    /// Unrelated settings changes do not rotate it. Read/check only at GUI
+    /// request boundaries; there is no polling or extra external access.
+    pub(crate) fn live_desktop_authority(
+        &self,
+        profile: &Path,
+        host: crate::EffectiveCapabilities,
+    ) -> comgu_mcp_server::DesktopOwnerAuthority {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let profile = profile.to_owned();
+        let initial = Self::desktop_disk_scope(&profile)
+            .ok()
+            .filter(|scope| scope.generation == self.desktop_grant_generation);
+        let startup = self.restrict(host);
+        let allowed = initial
+            .as_ref()
+            .map_or(crate::EffectiveCapabilities::default(), |scope| {
+                startup.intersection(scope.capabilities)
+            });
+        let seen_present = AtomicBool::new(initial.as_ref().is_some_and(|scope| scope.present));
+        let invalidated = AtomicBool::new(false);
+        std::sync::Arc::new(move || {
+            let none = crate::EffectiveCapabilities::default();
+            let Some(initial) = &initial else {
+                return none;
+            };
+            if invalidated.load(Ordering::Acquire) {
+                return none;
+            }
+            let valid = Self::desktop_disk_scope(&profile).is_ok_and(|current| {
+                if current.present {
+                    seen_present.store(true, Ordering::Release);
+                }
+                current.identity == initial.identity
+                    && current.generation == initial.generation
+                    && current.capabilities == initial.capabilities
+                    && (current.present || !seen_present.load(Ordering::Acquire))
+            });
+            if !valid {
+                invalidated.store(true, Ordering::Release);
+            }
+            if invalidated.load(Ordering::Acquire) {
+                none
+            } else {
+                allowed
+            }
+        })
+    }
+
     // Canonical path/mode ceilings, independent of ChatGPT-only settings and JSON order.
     fn gemini_grants(&self) -> Vec<(&str, &Path, &str)> {
         let mut grants: Vec<_> = self
@@ -560,7 +707,10 @@ impl Settings {
         // so compare the settings ceiling with the maximum Gemini grants.
         let left = self.restrict(crate::core_capabilities());
         let right = other.restrict(crate::core_capabilities());
-        left.read == right.read && left.search == right.search
+        left.read == right.read
+            && left.search == right.search
+            && (!self.approved_roots.iter().any(|root| root.gemini == "edit")
+                || (left.read && left.edit) == (right.read && right.edit))
     }
 
     /// Only the digest is persisted alongside pairing state; no paths or
@@ -570,6 +720,7 @@ impl Settings {
         &self,
         profile: &Path,
         caps: crate::EffectiveCapabilities,
+        edit_roots: &[(String, Vec<u8>)],
     ) -> Result<[u8; 32], SettingsError> {
         let mut roots = Vec::new();
         for (alias, path, mode) in self.gemini_grants() {
@@ -582,20 +733,51 @@ impl Settings {
         }
         let profile =
             normalize_canonical(fs::canonicalize(profile).map_err(|_| SettingsError::Unsafe)?)?;
-        let material = serde_json::to_vec(&(
-            // The current GeminiFiles backend grants only read and find.
-            // A future expansion must version this binding and include every
-            // newly effective permission before exposing it.
-            "comgu:gemini-workspace-grant:read-find:v2",
-            profile.to_str().ok_or(SettingsError::Unsafe)?,
-            directory_identity(&profile)?,
-            &self.gemini_grant_generation,
-            [
-                !roots.is_empty() && caps.read,
-                !roots.is_empty() && caps.search,
-            ],
-            roots,
-        ))
+        let profile_identity = directory_identity(&profile)?;
+        let profile_name = profile.to_str().ok_or(SettingsError::Unsafe)?;
+        let reads = [
+            !roots.is_empty() && caps.read,
+            !roots.is_empty() && caps.search,
+        ];
+        let material = if edit_roots.is_empty() {
+            // Preserve existing read/find pairing when no held edit backend
+            // exists for any folder, including unsupported platforms.
+            serde_json::to_vec(&(
+                "comgu:gemini-workspace-grant:read-find:v2",
+                profile_name,
+                profile_identity,
+                &self.gemini_grant_generation,
+                reads,
+                roots,
+            ))
+        } else {
+            // Pair only the actual held editor roots, not advertised edit mode
+            // alone. A directory replacement or unavailable native backend
+            // cannot widen an existing bearer token on relaunch.
+            if !caps.read || !caps.edit {
+                return Err(SettingsError::Unsafe);
+            }
+            let mut edits = edit_roots.to_vec();
+            edits.sort_unstable();
+            if edits.windows(2).any(|pair| pair[0].0 == pair[1].0)
+                || edits.iter().any(|(alias, identity)| {
+                    !roots.iter().any(|(name, _, mode, id)| {
+                        *name == alias && *mode == "edit" && id == identity
+                    })
+                })
+            {
+                return Err(SettingsError::Unsafe);
+            }
+            serde_json::to_vec(&(
+                "comgu:gemini-workspace-grant:read-find-edit:v3",
+                profile_name,
+                profile_identity,
+                &self.gemini_grant_generation,
+                [reads[0], reads[1], true],
+                roots,
+                edits,
+            ))
+        }
         .map_err(|_| SettingsError::InvalidValue)?;
         Ok(comgu_gemini_gateway::crypto::sha256(&material))
     }
@@ -609,15 +791,23 @@ impl Settings {
         &self,
         profile: &Path,
         host_ceiling: crate::EffectiveCapabilities,
+        edit_roots: &[(String, Vec<u8>)],
     ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let profile = profile.to_owned();
-        let expected = self.pairing_scope(&profile, self.restrict(host_ceiling))?;
+        let expected = self.pairing_scope(&profile, self.restrict(host_ceiling), edit_roots)?;
+        let edits = edit_roots.to_owned();
+        let disk_edits = edits.clone();
         let disk_scope = move |profile: &Path| -> Result<[u8; 32], SettingsError> {
             let disk = Self::load(profile)?;
-            disk.pairing_scope(profile, disk.restrict(host_ceiling))
+            disk.pairing_scope(profile, disk.restrict(host_ceiling), &disk_edits)
         };
         let original_disk = disk_scope(&profile)?;
+        // Stored edit rights must match the actual caller's configured profile.
+        // A programmatic in-memory override may not introduce write authority.
+        if !edits.is_empty() && expected != original_disk {
+            return Err(SettingsError::Unsafe);
+        }
         // Also bind any explicitly supplied host override to its originating
         // disk grant. A fresh process cannot re-adopt a stale in-memory
         // grant after the persisted ceiling changed.
@@ -642,7 +832,8 @@ impl Settings {
                 }
                 let valid = disk_scope(&profile) == Ok(original_disk)
                     && programmatic.as_ref().is_none_or(|host| {
-                        host.pairing_scope(&profile, host.restrict(host_ceiling)) == Ok(expected)
+                        host.pairing_scope(&profile, host.restrict(host_ceiling), &edits)
+                            == Ok(expected)
                     });
                 if !valid {
                     invalidated.store(true, Ordering::Release);
@@ -656,6 +847,7 @@ impl Settings {
     /// Preserve the original JSON channel objects and reject concurrent changes.
     pub fn edit(profile: &Path, edit: SettingsEdit) -> Result<(), SettingsError> {
         use serde_json::json;
+        let _mutation = comgu_files::claim_mutation().ok_or(SettingsError::Unavailable)?;
         crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
         let path = profile.join(SETTINGS_FILE);
         let original = read_bounded(&path)?;
@@ -683,6 +875,7 @@ impl Settings {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id,
+                desktop_tunnel_id,
                 api_key,
                 binary,
             } => {
@@ -693,6 +886,7 @@ impl Settings {
                     return Err(SettingsError::ProviderSetupUnavailable);
                 }
                 Self::validate_openai_credentials(&tunnel_id, &api_key)?;
+                Self::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())?;
                 let binary = normalize_canonical(
                     fs::canonicalize(&binary)
                         .map_err(|_| SettingsError::ProviderConfigurationUnavailable)?,
@@ -711,10 +905,13 @@ impl Settings {
                 let binary = binary
                     .to_str()
                     .ok_or(SettingsError::ProviderConfigurationUnavailable)?;
-                let provider = json!({
+                let mut provider = json!({
                     "enabled":false, "tunnel_id":tunnel_id, "api_key":api_key,
                     "binary_path":binary, "surface":"core"
                 });
+                if let Some(id) = desktop_tunnel_id {
+                    provider["desktop_tunnel_id"] = json!(id);
+                }
                 // Validate the actual provider configuration without launching
                 // a process or contacting a service.
                 let (_, saved) = parse_openai(&provider)?;
@@ -726,6 +923,46 @@ impl Settings {
                     return Err(SettingsError::ProviderConfigurationUnavailable);
                 }
                 doc["connections"]["openai_tunnel"] = provider;
+            }
+            SettingsEdit::ConfigureTailscaleObserver {
+                issuer,
+                selected_root,
+                local_port,
+            } => {
+                if before.connections.tailscale {
+                    return Err(SettingsError::DisableProviderFirst);
+                }
+                if !before.tailscale_setup_available(profile) {
+                    return Err(SettingsError::ProviderSetupUnavailable);
+                }
+                // The guided owner flow uses the existing shared HTTPS /comgu
+                // mapping. Legacy dedicated ports remain parser-compatible,
+                // but this form cannot introduce them or a custom LocalAPI.
+                if !matches!(
+                    comgu_tunnel::classify_issuer(&issuer),
+                    Some(route) if route.kind() == comgu_tunnel::IssuerKind::TailscaleShared443
+                ) || !before
+                    .approved_roots
+                    .iter()
+                    .any(|root| root.alias == selected_root)
+                {
+                    return Err(SettingsError::ProviderConfigurationUnavailable);
+                }
+                let provider = json!({
+                    "enabled": false, "issuer": issuer,
+                    "selected_root": selected_root, "local_port": local_port
+                });
+                let (_, saved) = parse_tailscale(&provider)?;
+                let local = ConnectionSettings {
+                    tailscale: saved,
+                    ..ConnectionSettings::default()
+                };
+                // This performs only shape/endpoint validation. The observer
+                // must not poll a daemon until explicitly enabled by its owner.
+                if !crate::connections::saved_provider_ready(&local, "tailscale") {
+                    return Err(SettingsError::ProviderConfigurationUnavailable);
+                }
+                doc["connections"]["tailscale"] = provider;
             }
             SettingsEdit::ProviderEnabled { name, enabled } => {
                 // Never accept an arbitrary JSON key or permit raw Gemini
@@ -819,8 +1056,29 @@ impl Settings {
             }
             bytes
         };
+        let bytes = if before.desktop_ceiling() != after.desktop_ceiling() {
+            // Persist the epoch with the owner permission edit. A transient
+            // disable/re-enable cannot restore an old runtime or queued input.
+            let mut generation = [0u8; 16];
+            getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+            doc["desktop_grant_generation"] = json!(comgu_gemini_gateway::crypto::hex(&generation));
+            let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+            if bytes.len() > MAX_SETTINGS_BYTES {
+                return Err(SettingsError::TooLarge);
+            }
+            bytes
+        } else {
+            bytes
+        };
         atomic_save(&path, original.as_ref(), &bytes)
     }
+}
+
+struct DesktopDiskScope {
+    identity: Vec<u8>,
+    present: bool,
+    capabilities: crate::EffectiveCapabilities,
+    generation: Option<String>,
 }
 
 // A canonical pathname alone is not a directory identity after replacement.
@@ -965,12 +1223,21 @@ fn optional_u64(
 }
 
 fn parse_openai(value: &Value) -> Result<(bool, OpenAiTunnelSettings), SettingsError> {
-    let (enabled, object) =
-        channel_object(value, &["tunnel_id", "api_key", "binary_path", "surface"])?;
+    let (enabled, object) = channel_object(
+        value,
+        &[
+            "tunnel_id",
+            "desktop_tunnel_id",
+            "api_key",
+            "binary_path",
+            "surface",
+        ],
+    )?;
     Ok((
         enabled,
         OpenAiTunnelSettings {
             tunnel_id: optional_string(object, "tunnel_id")?,
+            desktop_tunnel_id: optional_string(object, "desktop_tunnel_id")?,
             api_key: optional_string(object, "api_key")?,
             binary_path: optional_string(object, "binary_path")?,
             surface: optional_string(object, "surface")?,
@@ -1285,6 +1552,65 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_owner_epoch_revokes_old_runtime_without_unrelated_edit_regression() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("desktop-owner-authority");
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = crate::desktop_capabilities();
+        let initial = Settings::load(&scratch.0).unwrap();
+        let authority = initial.live_desktop_authority(&scratch.0, host);
+        assert!(authority().screen && authority().control);
+        Settings::edit(
+            &scratch.0,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert!(authority().screen && authority().control);
+        let unrelated = Settings::load(&scratch.0).unwrap();
+        assert_eq!(
+            unrelated.desktop_grant_generation,
+            initial.desktop_grant_generation
+        );
+
+        // No guard read occurs between revoke and restore. The old runtime
+        // still cannot see its original desktop generation resurrected.
+        Settings::edit(
+            &scratch.0,
+            SettingsEdit::Permission {
+                name: "screen".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        Settings::edit(
+            &scratch.0,
+            SettingsEdit::Permission {
+                name: "screen".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let restored = Settings::load(&scratch.0).unwrap();
+        assert_ne!(
+            restored.desktop_grant_generation,
+            unrelated.desktop_grant_generation
+        );
+        assert_eq!(authority(), crate::EffectiveCapabilities::default());
+        let next = restored.live_desktop_authority(&scratch.0, host);
+        assert!(next().screen && next().control);
+        let path = scratch.0.join(SETTINGS_FILE);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(next(), crate::EffectiveCapabilities::default());
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(next(), crate::EffectiveCapabilities::default());
     }
 
     fn canonical(path: &Path) -> PathBuf {

@@ -15,6 +15,7 @@ mod authority;
 mod engine;
 mod error;
 mod glob;
+mod mutation;
 mod path;
 mod search;
 mod text;
@@ -32,6 +33,7 @@ pub use engine::{
 };
 pub use error::{ErrorKind, FileError};
 pub use glob::{GLOB_SCAN_LIMIT, GlobExpansion, GlobTruncation, MAX_GLOB_MATCHES, has_glob};
+pub use mutation::claim_mutation;
 pub use search::{
     MAX_CONTENT_FILE_BYTES, SearchHit, SearchMode, SearchRequest, SearchResult, SearchStop,
 };

@@ -536,8 +536,15 @@ mod tests {
     use super::*;
     use std::{fs, os::windows::ffi::OsStrExt, path::PathBuf};
     use windows_sys::Win32::{
-        Security::{InitializeSecurityDescriptor, SECURITY_ATTRIBUTES, SetSecurityDescriptorOwner},
-        Storage::FileSystem::CreateDirectoryW,
+        Foundation::ERROR_SUCCESS,
+        Security::{
+            ACE_HEADER, ACL, ACL_REVISION,
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo},
+            DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
+            InitializeAcl, IsValidAcl, IsValidSecurityDescriptor, IsValidSid,
+            OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        },
+        Storage::FileSystem::{CreateDirectoryW, WRITE_DAC},
     };
 
     struct Fixture {
@@ -605,39 +612,134 @@ mod tests {
         assert_eq!(saved.bytes, b"synthetic second");
     }
 
+    // Test-only diagnostics on a disposable, empty fixture. No SID bytes,
+    // account name, path, credential, or file data leave the process.
+    fn describe_fixture_acl(file: &File, account: &[u8]) {
+        let mut descriptor = null_mut();
+        let mut owner = null_mut();
+        let mut acl = null_mut();
+        // SAFETY: live synthetic file and writable output slots.
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS || descriptor.is_null() {
+            eprintln!("inherited fixture GetSecurityInfo status={status}");
+            return;
+        }
+        let allocated = super::super::SecurityAllocation(descriptor);
+        let mut control = 0;
+        let mut revision = 0;
+        // SAFETY: OS-owned live descriptor and bounded output slots.
+        let valid = unsafe {
+            IsValidSecurityDescriptor(allocated.0) != 0
+                && GetSecurityDescriptorControl(allocated.0, &mut control, &mut revision) != 0
+        };
+        if !valid || owner.is_null() || acl.is_null() || !acl.is_aligned() {
+            eprintln!(
+                "inherited fixture descriptor valid={valid} owner_present={} acl_present={}",
+                !owner.is_null(),
+                !acl.is_null()
+            );
+            return;
+        }
+        // SAFETY: successful OS descriptor; observe only equality, not SID.
+        let exact_owner = unsafe {
+            IsValidSid(owner) != 0 && EqualSid(owner, account.as_ptr().cast_mut().cast()) != 0
+        };
+        // SAFETY: OS-supplied aligned ACL pointer in the valid descriptor.
+        if unsafe { IsValidAcl(acl) } == 0 {
+            eprintln!("inherited fixture invalid ACL owner_matches={exact_owner}");
+            return;
+        }
+        // SAFETY: validated live ACL header.
+        let header = unsafe { &*acl };
+        eprintln!(
+            "inherited fixture owner_matches={exact_owner} revision={revision} control={control:#06x} acl_revision={} acl_size={} ace_count={}",
+            header.AclRevision, header.AclSize, header.AceCount
+        );
+        for index in 0..u32::from(header.AceCount.min(8)) {
+            let mut raw = null_mut();
+            // SAFETY: validated ACL and bounded ACE index, writable out-slot.
+            if unsafe { GetAce(acl, index, &mut raw) } == 0 || raw.is_null() {
+                continue;
+            }
+            let raw = raw.cast::<ACE_HEADER>();
+            if !raw.is_aligned() {
+                continue;
+            }
+            // SAFETY: GetAce returned a validated ACL entry header.
+            let ace = unsafe { &*raw };
+            if matches!(ace.AceType, 0 | 1) && ace.AceSize >= 8 {
+                // SAFETY: access-allowed/denied ACE has the initialized
+                // four-byte mask at offset 4; unaligned read is explicit.
+                let mask = unsafe { raw.cast::<u8>().add(4).cast::<u32>().read_unaligned() };
+                eprintln!(
+                    "inherited fixture ACE index={index} type={} flags={:#04x} mask={mask:#010x}",
+                    ace.AceType, ace.AceFlags
+                );
+            }
+        }
+    }
+
     #[test]
     fn exact_inherited_private_file_is_readable_then_replaced_by_protected_stage() {
         let fixture = Fixture::new();
         let area = fixture.area();
-        // Test only: explicit TokenUser owner, no explicit DACL so the same
-        // verified fixture profile's SYSTEM/user inheritable DACL is inherited.
+        // Test only: generate a genuinely inherited ACL using the OS's
+        // automatic-inheritance API. Merely omitting the DACL in NtCreateFile
+        // does not establish that the modern inheritance algorithm ran.
+        // Start with an empty, newly created, exactly protected fixture file;
+        // neither a user's existing file nor its owner is modified.
+        let account = area.account.checked_bytes().unwrap();
+        let initial = ExactDacl::for_object(&area.account, Role::Lock).unwrap();
         let mut sd = SECURITY_DESCRIPTOR::default();
-        let ptr: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR =
-            (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
-        let owner = area
-            .account
-            .checked_bytes()
-            .unwrap()
-            .as_ptr()
-            .cast_mut()
-            .cast();
-        // SAFETY: bounded aligned account SID and live local descriptor; only
-        // the new synthetic file is affected, never an existing directory.
-        assert!(
-            unsafe { InitializeSecurityDescriptor(ptr, 1) } != 0
-                && unsafe { SetSecurityDescriptorOwner(ptr, owner, 0) } != 0
-        );
+        prepare_descriptor(&mut sd, account, &initial).unwrap();
         let mut file = area
             .open_leaf(
                 &FINAL,
-                GENERIC_READ | GENERIC_WRITE,
+                GENERIC_READ | GENERIC_WRITE | WRITE_DAC,
                 FILE_SHARE_READ,
                 Some(&mut sd),
             )
             .unwrap()
             .unwrap();
+        area.inspect(&file, &FINAL, false).unwrap();
+        let mut empty = ACL::default();
+        // SAFETY: aligned stack ACL, exactly its typed extent. Empty is not
+        // a NULL DACL: it grants no explicit access to anyone.
+        assert_ne!(
+            unsafe { InitializeAcl(&mut empty, size_of::<ACL>() as u32, ACL_REVISION) },
+            0
+        );
+        // SAFETY: fixed new synthetic file, no owner/group/SACL change. Ask
+        // Windows to apply its actual inherited ACL from the already verified
+        // protected fixture parent; never hand-build the resulting ACE flags.
+        let status = unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut empty,
+                null_mut(),
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS, "synthetic file inheritance status");
         assert!(area.inspect(&file, &FINAL, false).is_err());
-        area.inspect(&file, &FINAL, true).unwrap();
+        if let Err(error) = area.inspect(&file, &FINAL, true) {
+            describe_fixture_acl(&file, account);
+            panic!("OS did not create exact private inherited settings ACL: {error:?}");
+        }
         file.write_all(b"synthetic inherited").unwrap();
         file.sync_all().unwrap();
         drop(file);

@@ -59,8 +59,8 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
 - **Core + Desktop รวมเป็นแอปเดียว** — `ComGu5Desktop.exe` (Windows) และ `comgu5-desktop` (Linux) host Core ไว้ในโปรเซสเดียวกันบน installed/admitted profile (ไม่ต้องเริ่ม Core แยก); ปิดแอปแล้ว hosted Core จะ shutdown; การเปิดด้วย `--profile` ยังต่อกับ Core ภายนอกได้เหมือนเดิม; บน Windows hosted Core รันแบบ headless — แสดงหน้าต่าง Tauri เดียว และหน้าต่าง Core native จะปรากฏเฉพาะครั้งแรกที่ต้องยืนยัน Setup
 - **Desktop shell** — หน้า Home, Connections, Activity, Tools และ Status (สรุป settings กับ profile path อยู่ใน Status); webview ไม่แตะ local control pipe/token, CSP เป็น `default-src 'self'`, ไม่มี remote content
 - **Durable jobs + Activity** — job store `v5-jobs.sqlite3` (SQLite) พร้อม startup recovery, Activity feed และ CLI TUI Jobs screen
-- **Connection layer** — Gemini OAuth 2.1 loopback gateway, Tailscale observer, zrok2 reserved-route adapter และ OpenAI tunnel-client supervisor เปิด/ปิดผ่าน `settings.json`; ช่องทางที่เปิดต้องมี config ครบ (OpenAI tunnel `tunnel_id`/`api_key`/`binary_path`, zrok2 `account_token`/`proof_response`, Tailscale `issuer`/`selected_root`/`local_port`) ไม่งั้นรายงาน `refused` พร้อมเหตุผลคงที่; live provider accounts ยังเป็น NOT_RUN ในรุ่นนี้
-- **Desktop tools (CUA)** — shipped Core wire CUA backend; `observe`/`computer` ใช้งานได้เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป และคืน `TOOL_UNAVAILABLE` เมื่อไม่มี (fail-closed); read-only ยังคง screen observation และ `clipboard_read`
+- **Connection layer** — Gemini OAuth 2.1 loopback gateway, OpenAI tunnel-client supervisor พร้อม optional Desktop tunnel ID แยกจาก Core, Tailscale observer (ไม่สร้าง Serve/Funnel), และ zrok2 loopback proof adapter (public route ยังไม่ยืนยัน) เปิด/ปิดตาม config และสิทธิ์เจ้าของ; หน้า Connections ตั้งค่า OpenAI แบบ write-only และ Tailscale observer บน Unix โดยบันทึกแบบปิดก่อน, ไม่เริ่ม tunnel อัตโนมัติ. Windows setup ต้องผ่านการตรวจ owner/DACL จริง; การเชื่อมต่อบัญชี/provider จริงยังเป็น NOT_RUN
+- **Desktop tools (CUA)** — shipped Core wire CUA backend; `observe`/`computer` ใช้งานผ่าน endpoint แยกที่มี token และสิทธิ์ Desktop ของเจ้าของ เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป; ตรวจสิทธิ์ปัจจุบันก่อน dispatch และปฏิเสธเมื่อไม่พร้อม (fail-closed); read-only ยังคง screen observation และ `clipboard_read`
 - **Auto-update (v5→v5)** — ตรวจ GitHub Releases `comgu5-x.y.z` เท่านั้น, ดาวน์โหลด installer แล้วตรวจ SHA-256 กับ `SHA256SUMS.txt`, Windows ใช้ `msiexec /i ... /qn /norestart` และ Linux ใช้ `pkexec dpkg -i`; ไม่ดาวน์โหลด/ติดตั้งจนผู้ใช้กด Install; v4 ไม่ถูก detect หรือ remove
 
 ## Quick start
@@ -113,7 +113,7 @@ Core เปิด MCP listener บน loopback (`127.0.0.1:0`, ephemeral port) �
 | Connector | ใช้ทำอะไร | Tools |
 | --- | --- | --- |
 | **ComGu Core** (`/mcp/core/<token>`) | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
-| **ComGu Desktop** (`/mcp/desktop/<token>`) | desktop observation/control | `observe`, `computer` — shipped Core wire CUA backend; ใช้งานได้เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป และคืน `TOOL_UNAVAILABLE` เมื่อไม่มี (fail-closed) |
+| **ComGu Desktop** (`/mcp/desktop/<token>`) | desktop observation/control | `observe`, `computer` — shipped Core wire CUA backend; ใช้งานผ่าน endpoint แยกที่มี token และสิทธิ์ Desktop ของเจ้าของ เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป; ตรวจสิทธิ์ปัจจุบันก่อน dispatch และปฏิเสธเมื่อไม่พร้อม (fail-closed) |
 | **ComGu Gemini** (`/mcp/gemini/<token>`, ผ่าน gateway ที่ได้รับอนุญาต) | อ่านและค้นหาไฟล์ข้อความภายใน workspace ที่ผู้ใช้ให้สิทธิ์ | `read`, `find` เท่านั้นใน candidate ปัจจุบัน; ยังไม่เปิด image, write, command หรือ Computer Use สำหรับ Gemini |
 
 `session` และ `agents` ไม่ได้ลงทะเบียนบน v5 Core surface — `tools/list` ไม่แสดงและ `tools/call` ตอบ `-32602 Tool <name> not found`; Dotmai ไม่มี transport แยกใน v5 และ `connections.state` รายงานเป็น `not_configured`

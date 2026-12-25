@@ -344,7 +344,7 @@ test('first-time OpenAI setup is write-only, disabled until separately enabled, 
   await settle();
   const setupCalls = calls.filter(c => c.command === 'configure_openai_core');
   assert.equal(setupCalls.length,1);
-  assert.deepEqual(JSON.parse(JSON.stringify(setupCalls[0].args)), {tunnelId, apiKey:'sk-fixture-only'});
+  assert.deepEqual(JSON.parse(JSON.stringify(setupCalls[0].args)), {tunnelId, desktopTunnelId:null, apiKey:'sk-fixture-only'});
   assert.equal(key.value,'');
   assert.ok(!d.body.textContent.includes('sk-fixture-only'));
   assert.ok(!calls.some(c => ['set_provider_enabled','core_restart','core_start'].includes(c.command)));
@@ -380,4 +380,87 @@ test('collapsing the enclosing routing disclosure clears a pending key', async t
   await settle();
   assert.equal(key.value,'');
   assert.equal(draft.open,false);
+});
+
+
+test('optional Desktop tunnel uses different ID and independent reported status with no second toggle', async t => {
+  const saved = {oai_tunnel:{enabled:false, saved_ready:false, desktop_saved:false}};
+  const channels = [
+    {channel:'chatgpt_core',state:'listening',detail:'local only'},
+    {channel:'chatgpt_desktop',state:'listening',detail:'local only'},
+    {channel:'oai_tunnel',state:'running',detail:'core poll verified'},
+    {channel:'oai_desktop_tunnel',state:'refused',detail:'desktop tunnel independently refused'}
+  ];
+  const { d,w,calls } = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots:[],openai_setup_available:true,saved_providers:saved}),
+    configure_openai_core: () => { saved.oai_tunnel.saved_ready = true; saved.oai_tunnel.desktop_saved = true; return true; },
+    connections_state: () => ({channels}),
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  const outer = d.querySelector('details[data-step=routing]');
+  outer.open = true; await settle();
+  const form = outer.querySelector('[data-openai-setup] form'); form.closest('details').open=true; await settle();
+  const [core, desktop] = form.querySelectorAll('input[type=text]');
+  const tunnelId='tunnel_0123456789abcdef0123456789abcdef';
+  const desktopTunnelId='tunnel_abcdef0123456789abcdef0123456789';
+  core.value=tunnelId; desktop.value=tunnelId;
+  form.querySelector('input[type=password]').value='sk-fixture';
+  w.confirm=()=>true;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.ok(!calls.some(c=>c.command==='configure_openai_core'));
+  desktop.value=desktopTunnelId;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await settle();
+  const configured=calls.find(c=>c.command==='configure_openai_core');
+  assert.equal(configured.args.desktopTunnelId,desktopTunnelId);
+  assert.ok(!d.querySelector('[data-focus=toggle-provider-oai_desktop_tunnel]'));
+  assert.match(d.querySelector('#channels-body').textContent,/OpenAI Desktop tunnel/);
+  assert.match(d.querySelector('#channels-body').textContent,/desktop tunnel independently refused/);
+  assert.match(d.querySelector('#channels-count').textContent,/\/ 8/);
+});
+
+test('Unix stock Tailscale observer setup saves disabled without publishing or configuring zrok2', async t => {
+  const saved = {tailscale:{enabled:false,saved_ready:false}, zrok2:{enabled:false,saved_ready:false}};
+  const roots = [{alias:'project',path:'/home/fixture/project',chatgpt:true,gemini:'off'}];
+  const {d,w,calls,poll} = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots,tailscale_setup_available:true,saved_providers:saved}),
+    configure_tailscale_observer: () => { saved.tailscale.saved_ready = true; return null; },
+  }});
+  const nav = page => d.querySelector('.nav-btn[data-page=' + page + ']');
+  nav('connections').click(); await settle();
+  let draft = d.querySelector('[data-tailscale-setup]');
+  assert.ok(draft);
+  draft.open=true; await settle();
+  let form = draft.querySelector('form');
+  let issuer = form.elements.issuer;
+  issuer.value='https://node.fixture.ts.net/comgu';
+  form.elements.port.value='43827';
+  await poll();
+  assert.equal(issuer.value,'https://node.fixture.ts.net/comgu');
+  w.confirm=()=>false;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
+  w.confirm=()=>true;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
+  const setupCalls = calls.filter(c=>c.command==='configure_tailscale_observer');
+  assert.equal(setupCalls.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(setupCalls[0].args)),{
+    issuer:'https://node.fixture.ts.net/comgu',selectedRoot:'project',localPort:43827
+  });
+  assert.equal(issuer.value,'');
+  assert.ok(!calls.some(c=>['set_provider_enabled','core_restart','core_start'].includes(c.command)));
+  assert.equal(d.querySelector('[data-focus=toggle-provider-tailscale]').textContent,'Enable saved provider');
+  assert.match(d.querySelector('#setup-body').textContent,/Hosted zrok2 HTTPS setup and public proof are not supported/);
+  assert.ok(!d.querySelector('[data-zrok-setup]'));
+});
+
+test('Tailscale observer setup hides when owner private Unix storage is unavailable', async t => {
+  const {d,calls} = await setup(t, false, false, {responses:{
+    folder_list:()=>({roots:[{alias:'project',path:'/fixture',chatgpt:true,gemini:'off'}],
+      tailscale_setup_available:false,saved_providers:{tailscale:{enabled:false,saved_ready:false}}}),
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  assert.equal(d.querySelector('[data-tailscale-setup]'),null);
+  assert.match(d.querySelector('#setup-body').textContent,/Windows stock service pipe is not yet supported/);
+  assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
 });

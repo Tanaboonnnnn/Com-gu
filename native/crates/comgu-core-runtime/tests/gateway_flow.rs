@@ -662,3 +662,41 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
     );
     runtime.shutdown();
 }
+
+/// A production library build has no reviewed native mutation backend yet.
+/// Even a folder explicitly configured as edit must fail closed.
+#[cfg(unix)]
+#[test]
+fn production_gemini_edit_grant_does_not_advertise_unverified_patch() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
+    use comgu_profile::ProfileLease;
+    let scratch = Scratch::new("edit-hold");
+    let profile = scratch.profile();
+    let root = scratch.dir("project");
+    let file = scratch.file("project/a.txt", b"unchanged");
+    let lease = ProfileLease::try_acquire(&profile).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "project".into(),
+            chatgpt: true,
+            gemini: "edit".into(),
+        },
+    )
+    .unwrap();
+    let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
+    let port = runtime.mcp_port().unwrap();
+    let path = support::url_path(runtime.gemini_url().unwrap(), port);
+    assert_eq!(
+        support::tool_names(&support::post_json(port, path, &support::list_body(false))),
+        ["read", "find"]
+    );
+    let denied=support::post_json(port,path,&support::call_body(json!(1),"files_patch_v1",json!({
+        "path":"a.txt","expected_sha256":comgu_gemini_gateway::crypto::digest_hex(b"unchanged"),
+        "patch":{"old_text":"unchanged","new_text":"changed"}
+    }))).rpc();
+    assert_eq!(denied["error"]["code"], -32602);
+    assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+    runtime.shutdown();
+}

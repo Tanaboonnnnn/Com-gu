@@ -2,6 +2,15 @@
 
 ## ComGu 5.0.1 (release pending)
 
+The current development review state, exact hosted CI evidence and known
+limitations are recorded in [TASK_STATE.md](TASK_STATE.md). On `e235bf2`,
+Ubuntu native tests including real first-run, Stop/Start and clean close passed;
+Windows GUI launch/capture passed but the native job failed two fixtures. The
+follow-up fixes require new hosted results. Neither the elevated Windows window
+nor mock provider tests qualify ordinary-user installation or live connectivity.
+Production Gemini remains restricted to approved workspace text read/find;
+dormant Windows-only editor tests are not a supported tool.
+
 ComGu 5.0.1 is the next v5 release with tag `comgu5-5.0.1` (Windows x64
 per-user MSI and Ubuntu 24.04 amd64 `.deb`). It adds the v4-style desktop UI
 (five tabs: Home, Connections, Activity, Tools, Status; the app opens on

@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub(crate) struct GeminiFiles {
     aliases: Vec<String>,
     engines: Vec<NativeCoreBackend>,
+    #[cfg(all(test, windows))]
+    editor: Option<Arc<crate::gemini_edit_backend::GeminiWorkspaceEditor>>,
 }
 
 impl GeminiFiles {
@@ -33,13 +35,32 @@ impl GeminiFiles {
             .into_iter()
             .map(|(alias, roots)| (alias, NativeCoreBackend::new(Arc::new(roots))))
             .unzip();
-        Ok(Self { aliases, engines })
+        Ok(Self {
+            aliases,
+            engines,
+            #[cfg(all(test, windows))]
+            editor: None,
+        })
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn with_editor(
+        mut self,
+        editor: Option<Arc<crate::gemini_edit_backend::GeminiWorkspaceEditor>>,
+    ) -> Self {
+        self.editor = editor;
+        self
     }
 
     pub(crate) fn capabilities(&self, host: EffectiveCapabilities) -> EffectiveCapabilities {
         EffectiveCapabilities {
             read: !self.aliases.is_empty() && host.read,
             search: !self.aliases.is_empty() && host.search,
+            edit: host.read
+                && host.edit
+                && self
+                    .gemini_edit_workspaces()
+                    .is_some_and(|aliases| !aliases.is_empty()),
             ..EffectiveCapabilities::default()
         }
     }
@@ -68,6 +89,32 @@ fn scope_path(alias: &str, path: &str) -> String {
 impl CoreBackend for GeminiFiles {
     fn gemini_read_workspaces(&self) -> Option<&[String]> {
         Some(&self.aliases)
+    }
+
+    #[cfg(all(test, windows))]
+    fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+        self.editor.as_ref().map(|editor| editor.edit_aliases())
+    }
+
+    #[cfg(all(test, windows))]
+    fn call_gemini_patch<'a>(
+        &'a self,
+        arguments: &'a Value,
+        live: comgu_mcp_server::LiveContext,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async move {
+            let Some(editor) = self.editor.clone() else {
+                return ToolOutcome::error("TOOL_DISABLED: workspace editing is not available.");
+            };
+            let args = arguments.clone();
+            match tokio::task::spawn_blocking(move || editor.patch(&args, live.capabilities)).await
+            {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    ToolOutcome::error("PATCH_UNCONFIRMED: inspect the file before retrying.")
+                }
+            }
+        })
     }
 
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {

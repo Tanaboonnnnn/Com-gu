@@ -1907,15 +1907,15 @@ jobs:
           47120a0038937c626512772b90b3ccf2dadb2eebef254bd8def96ca0fb73bb2c  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           a73ecfccc8397de27e00da65ee4703b557714ccd45e223f091ddeccece024058  apps/desktop-linux-v5/tauri.conf.json
-          43f19afced169f8725b838a3ccb8735e8961b72def64e664fd9940b8fb153be7  apps/desktop-linux-v5/src/main.rs
+          f7bdb2988573950b5362cd1ad86c93e23ede9e80586d1ca177f6b65cfc176fd6  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           350e5338f6811ec8fc83fc9e80804a3d8a17dab9342435a9427599d047022b43  apps/desktop-linux-v5/src/activity.rs
           e85bed525daf5007b6fccb3d5656ba1e5d23a8ecabb9f87f4579b4ebf87b2c3a  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          a631b5f63d546b1b4a1e5f52d5e0250a8285333ce3faf4bf929b2fc864a5af8b  apps/desktop-v5/lifecycle.rs
+          79335a6b1228809fea0a406bce634b02484163028e4e67169a857bcc32c2cb2e  apps/desktop-v5/lifecycle.rs
           ffe08ad51c0437b0e022e7e699acf50ccddb49b9d6e71a6a349d2de95448f280  apps/desktop-v5/assets/index.html
-          fd383db0f5596eb6be4a0d3b170231f4e80a5e84a0e588baf344c128d3b11afd  apps/desktop-v5/assets/activity.js
-          731fddc16c87d06313b263a7097fc3e7e23966ecb515539b7d8382a65baf4369  apps/desktop-v5/assets/activity.css
+          da9e41095e7e500c60a30157f26e47c92eb611fefcd5d29dd08ab52ef72c7eab  apps/desktop-v5/assets/activity.js
+          57a64d3dd7df003a92456820414cc3f01ba2ab5b5b9061eab20f6943966473e1  apps/desktop-v5/assets/activity.css
           62058760872e1d726f95c204ed49ca21beb15a090c907b91c7378396d6f1c049  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
@@ -2589,7 +2589,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '87e4eba8955232fd3c88c354e4098cb8080f3838332cf6dcbfb0ddc36a2e3e9e') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9694dcba1367a1bd4cd6a2124a6e767983c2ea8900c2835b611bc8e934a67251') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2604,7 +2604,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '85fc901aa554857bbb89815bab701bf410e00aab4358081d4568d619a62215b9') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8d5620fb1b54ce03b0bb2610811ec20271bacbe77264c01f86667adb3c808fac') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path

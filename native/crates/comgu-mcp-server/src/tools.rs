@@ -252,6 +252,11 @@ pub struct ToolCall<'a> {
     pub live: LiveContext,
 }
 
+/// Trusted owner-scope recheck supplied internally by the installed Core.
+/// Never constructed from tool arguments or requester headers.
+pub type DesktopOwnerAuthority =
+    std::sync::Arc<dyn Fn() -> EffectiveCapabilities + Send + Sync + 'static>;
+
 /// One authorized Desktop tool call handed to the Desktop backend seam. The
 /// server has already checked registration and the live guard; the seam still
 /// owns operation-time authorization and execution.
@@ -260,6 +265,7 @@ pub struct DesktopToolCall<'a> {
     pub arguments: &'a Value,
     pub request_id: Option<&'a str>,
     pub live: LiveContext,
+    pub owner_authority: Option<DesktopOwnerAuthority>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +338,21 @@ pub trait CoreBackend: Send + Sync + 'static {
     /// host paths) specialize read/find discovery for the lifetime of the listener.
     fn gemini_read_workspaces(&self) -> Option<&[String]> {
         None
+    }
+
+    /// A narrow workspace-edit extension; not a Core apply_patch alias.
+    /// Only a host-owned, approved Gemini adapter with actual held native edit
+    /// roots supplies this catalog.
+    fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
+    fn call_gemini_patch<'a>(
+        &'a self,
+        _arguments: &'a Value,
+        _live: LiveContext,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async { ToolOutcome::error("TOOL_DISABLED: workspace editing is not available.") })
     }
 
     fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome>;

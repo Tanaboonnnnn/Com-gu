@@ -100,6 +100,14 @@ pub fn apply_patch<A: RootAuthority>(
         );
     }
 
+    // Hold the complete transaction (including verification and recovery)
+    // against Gemini workspace edits and trusted settings changes.
+    let Some(_mutation) = comgu_files::claim_mutation() else {
+        return fail_text(
+            "apply_patch verification failed: file mutation claim is unavailable".to_owned(),
+        );
+    };
+
     let aliases = engine.authority().snapshot().aliases();
     if aliases.is_empty() {
         return fail_text(

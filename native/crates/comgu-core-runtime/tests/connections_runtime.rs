@@ -124,7 +124,10 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
         state.tailscale,
         ConnectionStatus::running("tailscale serve mapping matches")
     );
-    assert_eq!(state.zrok, ConnectionStatus::running("zrok route proven"));
+    assert_eq!(
+        state.zrok,
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
+    );
     assert_eq!(
         state.gateway,
         ConnectionStatus::running("gemini gateway listening")

@@ -257,6 +257,7 @@ fn call(
                 arguments: &arguments,
                 request_id: None,
                 live: LiveContext { capabilities },
+                owner_authority: None,
             })
             .await
     })
@@ -1059,6 +1060,41 @@ fn capability_denials_fail_closed_before_the_driver_starts() {
         &all_denied,
         "TOOL_DISABLED: mouse and keyboard control is disabled and no clipboard permission is active.",
     );
+}
+
+#[test]
+fn owner_grant_revocation_between_admission_and_dispatch_stops_batch() {
+    use std::sync::{Arc, atomic::AtomicUsize};
+    let bridge = bridge_with_fixture("live-owner-authority", rich_fixture());
+    let checks = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&checks);
+    let caps = desktop_capabilities();
+    let authority: comgu_mcp_server::DesktopOwnerAuthority = Arc::new(move || {
+        // Call-lock preflight (1), first admission/dispatch (2/3), second
+        // admission (4). Revoke only at the second immediate dispatch check.
+        if calls.fetch_add(1, Ordering::SeqCst) < 4 {
+            caps
+        } else {
+            EffectiveCapabilities::default()
+        }
+    });
+    let arguments = json!({"actions": [
+        {"type": "type", "text": "first"},
+        {"type": "type", "text": "second"}
+    ]});
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(bridge.backend.call(DesktopToolCall {
+        tool: DesktopTool::Computer,
+        arguments: &arguments,
+        request_id: None,
+        live: LiveContext { capabilities: caps },
+        owner_authority: Some(authority),
+    }));
+    let body = assert_error(&result, "PARTIAL_BATCH: completed_count=1 failed_index=1.");
+    assert!(body.contains("TOOL_DISABLED: missing grant"), "{body}");
+    assert_eq!(checks.load(Ordering::SeqCst), 5);
 }
 
 #[test]

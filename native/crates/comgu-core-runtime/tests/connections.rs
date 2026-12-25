@@ -6,10 +6,14 @@ use comgu_core_backend::NativeCoreBackend;
 use comgu_core_runtime::{
     BoundedLog, ConnectionConfig, ConnectionManager, ConnectionState, ConnectionStatus,
     ConnectionsState, DEFAULT_LOG_LIMIT_BYTES, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
-    OPENAI_HEALTH_FILE, OpenAiConfig, RouteSpec, ShutdownStep, TailscaleConfig, ZrokConfig,
+    OPENAI_DESKTOP_HEALTH_FILE, OPENAI_HEALTH_FILE, OpenAiConfig, RouteSpec, ShutdownStep,
+    TailscaleConfig, ZrokConfig,
 };
 use comgu_files::ApprovedRoots;
-use comgu_mcp_server::{LiveContext, McpServer, McpServerConfig, RunningServer};
+use comgu_mcp_server::{
+    BoxFuture, DesktopBackend, DesktopToolCall, LiveContext, McpServer, McpServerConfig,
+    RunningServer, ToolOutcome,
+};
 use comgu_provider_mocks::{
     DUMMY_OPENAI_API_KEY, DUMMY_TUNNEL_ID, DUMMY_ZROK_TOKEN, OpenAiControlMock, RESERVED_NAME,
     TailscaleMock, ZrokMock, private_shared_serve_config, shared_serve_config,
@@ -31,7 +35,18 @@ const LOCAL_PORT: u16 = 43_827;
 const PROOF_PATH: &str = "/.well-known/comgu-route-check/abcdefghijklmnopqrstuvwxyz012345";
 const PROOF_RESPONSE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
 
+struct SyntheticDesktop;
+impl DesktopBackend for SyntheticDesktop {
+    fn call<'a>(&'a self, _call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async { ToolOutcome::text("synthetic desktop") })
+    }
+}
+
 fn start_server(scratch: &Scratch) -> (RunningServer, PathBuf) {
+    start_server_with_desktop(scratch, false)
+}
+
+fn start_server_with_desktop(scratch: &Scratch, desktop: bool) -> (RunningServer, PathBuf) {
     let root = scratch.dir("project");
     scratch.file("project/a.txt", b"alpha\nbeta\n");
     let roots = Arc::new(ApprovedRoots::new());
@@ -44,11 +59,18 @@ fn start_server(scratch: &Scratch) -> (RunningServer, PathBuf) {
         "5.0.0-test",
     )
     .unwrap();
-    let capabilities = comgu_core_runtime::core_capabilities();
-    let server = McpServer::new(config, move || LiveContext { capabilities }, backend)
-        .start()
-        .unwrap();
-    (server, root)
+    let capabilities = if desktop {
+        comgu_core_runtime::desktop_capabilities()
+    } else {
+        comgu_core_runtime::core_capabilities()
+    };
+    let server = McpServer::new(config, move || LiveContext { capabilities }, backend);
+    let server = if desktop {
+        server.with_desktop_backend(SyntheticDesktop)
+    } else {
+        server
+    };
+    (server.start().unwrap(), root)
 }
 
 fn wait_for_state(
@@ -121,11 +143,19 @@ fn mock_tunnel_client_locator_finds_both_cargo_layouts() {
 }
 
 fn openai_config(control: &OpenAiControlMock) -> OpenAiConfig {
+    openai_surface_config(control, DUMMY_TUNNEL_ID, McpSurface::Core)
+}
+
+fn openai_surface_config(
+    control: &OpenAiControlMock,
+    id: &str,
+    surface: McpSurface,
+) -> OpenAiConfig {
     OpenAiConfig::new(
         mock_tunnel_client(),
-        TunnelId::parse(DUMMY_TUNNEL_ID).unwrap(),
+        TunnelId::parse(id).unwrap(),
         OpenAiApiKey::new(DUMMY_OPENAI_API_KEY).unwrap(),
-        McpSurface::Core,
+        surface,
     )
     .with_extra_env(vec![(
         "COMGU_MOCK_CONTROL_URL".to_owned(),
@@ -239,7 +269,7 @@ fn zrok_provider_reserves_shares_proves_and_releases() {
     );
     assert_eq!(
         manager.state().zrok,
-        ConnectionStatus::running("zrok route proven")
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
     );
     assert_eq!(mock.reservations(), vec![RESERVED_NAME.to_owned()]);
     let requests = mock.requests();
@@ -297,7 +327,7 @@ fn zrok_provider_reports_unconfirmed_cleanup_without_releasing_active_share() {
         );
         assert_eq!(
             manager.state().zrok,
-            ConnectionStatus::running("zrok route proven")
+            ConnectionStatus::running("zrok loopback proof matched; public route unverified")
         );
         mock.refuse_cleanup(refuse_stop, refuse_release);
         assert_eq!(
@@ -377,7 +407,7 @@ fn zrok_cleanup_failure_does_not_skip_core_shutdown_or_claim_completion() {
     let runtime = comgu_core_runtime::CoreRuntime::start(config, lease).unwrap();
     assert_eq!(
         runtime.connections().zrok,
-        ConnectionStatus::running("zrok route proven")
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
     );
     mock.refuse_cleanup(true, false);
     let report = runtime.shutdown();
@@ -422,7 +452,7 @@ fn zrok_cleanup_failure_reports_unconfirmed_and_listener_can_stop_on_windows() {
     );
     assert_eq!(
         manager.state().zrok,
-        ConnectionStatus::running("zrok route proven")
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
     );
     mock.refuse_cleanup(true, false);
     let steps = manager.shutdown();
@@ -574,8 +604,23 @@ fn openai_provider_reconnects_once_after_clean_exit() {
     let (server, _root) = start_server(&scratch);
     let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
     let control = OpenAiControlMock::start_default().unwrap();
+    // Hold only the replacement *mock* before it binds or writes its health
+    // URL. WSAECONNREFUSED can take the entire real two-second backoff to
+    // observe; the test must not confuse a new generation's file with a
+    // stale old file, nor delay the production reconnect.
+    let gate = scratch.file("health-start", b"open");
+    let waiting = gate.with_extension("waiting");
+    let config = openai_config(&control)
+        .with_extra_env(vec![
+            ("COMGU_MOCK_CONTROL_URL".into(), control.base_url()),
+            (
+                "COMGU_MOCK_HEALTH_START_GATE".into(),
+                gate.to_str().unwrap().into(),
+            ),
+        ])
+        .with_startup_timeout_ms(15_000);
     let mut manager = ConnectionManager::start(
-        ConnectionConfig::new().with_openai(openai_config(&control)),
+        ConnectionConfig::new().with_openai(config),
         None,
         &profile,
         &server,
@@ -587,13 +632,30 @@ fn openai_provider_reconnects_once_after_clean_exit() {
     let path = profile.join(OPENAI_HEALTH_FILE);
     let original = OpenAiHealthClient::from_url_file(path.to_str().unwrap()).unwrap();
     assert_eq!(register_count(&control), 1);
+    std::fs::remove_file(&gate).unwrap();
+    assert!(!waiting.try_exists().unwrap());
     mock_exit(&original, "/__mock/exit");
     wait_for_state(&manager, |state| {
         state.openai == ConnectionStatus::refused("openai tunnel reconnect pending")
     });
-    assert!(!original.readyz());
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
     assert_eq!(register_count(&control), 1);
+    // Wait for actual replacement startup, not a guessed sleep. Its
+    // mock-only gate guarantees both old health file absence and old
+    // socket closure remain observable even after the real backoff expires.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !waiting.try_exists().unwrap() {
+        assert!(
+            Instant::now() < deadline,
+            "replacement never reached health gate"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(original.endpoint_closed());
+    assert!(!original.readyz());
+    assert!(!path.try_exists().unwrap());
+    assert_eq!(register_count(&control), 1);
+    std::fs::write(&gate, b"open").unwrap();
     wait_for_state(&manager, |state| {
         state.openai == ConnectionStatus::running("openai tunnel connected")
     });
@@ -608,7 +670,7 @@ fn openai_provider_reconnects_once_after_clean_exit() {
     });
     assert_eq!(register_count(&control), 2);
     assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
-    assert!(!path.exists());
+    assert!(!path.try_exists().unwrap());
 }
 
 #[test]
@@ -847,7 +909,10 @@ fn all_components_stop_in_reverse_order_and_leave_nothing() {
         state.tailscale,
         ConnectionStatus::running("tailscale serve mapping matches")
     );
-    assert_eq!(state.zrok, ConnectionStatus::running("zrok route proven"));
+    assert_eq!(
+        state.zrok,
+        ConnectionStatus::running("zrok loopback proof matched; public route unverified")
+    );
     assert_eq!(
         state.gateway,
         ConnectionStatus::running("gemini gateway listening")
@@ -949,4 +1014,100 @@ fn direct_gemini_tunnel_publication_refuses_before_provider_side_effects() {
     assert!(zrok.reservations().is_empty());
     assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
     assert!(manager.shutdown().is_empty());
+}
+
+const DESKTOP_TUNNEL_ID: &str = "tunnel_abcdef0123456789abcdef0123456789";
+
+#[test]
+fn openai_desktop_worker_has_distinct_health_status_and_failure_isolation() {
+    let scratch = Scratch::new("conn-openai-desktop-pair");
+    let profile = scratch.profile();
+    let (server, _root) = start_server_with_desktop(&scratch, true);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let core = OpenAiControlMock::start_default().unwrap();
+    let desktop = OpenAiControlMock::start(DUMMY_OPENAI_API_KEY, DESKTOP_TUNNEL_ID).unwrap();
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new()
+            .with_openai(openai_config(&core))
+            .with_openai_desktop(openai_surface_config(
+                &desktop,
+                DESKTOP_TUNNEL_ID,
+                McpSurface::Desktop,
+            )),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    wait_for_state(&manager, |s| {
+        s.openai.state == ConnectionState::Running
+            && s.openai_desktop.state == ConnectionState::Running
+    });
+    assert!(core.registered() && desktop.registered());
+    assert_eq!(register_count(&core), 1);
+    assert_eq!(register_count(&desktop), 1);
+    let core_file = profile.join(OPENAI_HEALTH_FILE);
+    let desktop_file = profile.join(OPENAI_DESKTOP_HEALTH_FILE);
+    assert_ne!(
+        std::fs::read_to_string(&core_file).unwrap(),
+        std::fs::read_to_string(&desktop_file).unwrap()
+    );
+    let core_health = OpenAiHealthClient::from_url_file(core_file.to_str().unwrap()).unwrap();
+    assert!(core_health.readyz());
+    desktop
+        .push_log_line(r#"{"level":"ERROR","msg":"invalid_api_key","error":"401 Unauthorized"}"#);
+    wait_for_state(&manager, |s| {
+        s.openai_desktop == ConnectionStatus::refused("openai tunnel auth failed")
+    });
+    assert_eq!(manager.state().openai.state, ConnectionState::Running);
+    assert!(core_health.readyz());
+    assert_eq!(register_count(&core), 1);
+    assert_eq!(
+        manager.shutdown(),
+        vec![
+            ShutdownStep::OpenAiDesktopTunnelStopped,
+            ShutdownStep::OpenAiTunnelStopped
+        ]
+    );
+    assert!(!core_file.exists());
+    assert!(!desktop_file.exists());
+}
+
+#[test]
+fn openai_desktop_worker_refuses_shared_id_and_missing_desktop_grants() {
+    for (duplicate, desktop_enabled) in [(true, true), (false, false)] {
+        let scratch = Scratch::new("conn-openai-desktop-refused");
+        let profile = scratch.profile();
+        let (server, _root) = start_server_with_desktop(&scratch, desktop_enabled);
+        let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+        let core = OpenAiControlMock::start_default().unwrap();
+        let id = if duplicate {
+            DUMMY_TUNNEL_ID
+        } else {
+            DESKTOP_TUNNEL_ID
+        };
+        let desktop = OpenAiControlMock::start(DUMMY_OPENAI_API_KEY, id).unwrap();
+        let mut manager = ConnectionManager::start(
+            ConnectionConfig::new()
+                .with_openai(openai_config(&core))
+                .with_openai_desktop(openai_surface_config(&desktop, id, McpSurface::Desktop)),
+            None,
+            &profile,
+            &server,
+            &log,
+        );
+        wait_for_state(&manager, |s| s.openai.state == ConnectionState::Running);
+        assert_eq!(
+            manager.state().openai_desktop,
+            ConnectionStatus::refused(if duplicate {
+                "openai desktop requires a distinct tunnel id"
+            } else {
+                "openai desktop backend or owner grants unavailable"
+            })
+        );
+        assert!(!desktop.registered());
+        assert!(!profile.join(OPENAI_DESKTOP_HEALTH_FILE).exists());
+        assert_eq!(register_count(&core), 1);
+        assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+    }
 }

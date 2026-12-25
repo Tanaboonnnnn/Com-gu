@@ -81,6 +81,7 @@ fn main() -> std::process::ExitCode {
             lifecycle::set_permission,
             lifecycle::set_provider_enabled,
             lifecycle::configure_openai_core,
+            lifecycle::configure_tailscale_observer,
             lifecycle::set_read_only,
             updater::update_status,
             updater::update_check,

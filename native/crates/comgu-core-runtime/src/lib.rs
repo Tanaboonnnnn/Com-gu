@@ -30,16 +30,26 @@ mod cua;
 mod gateway;
 mod gemini_files;
 mod gemini_read;
+// Windows-only private endpoint qualification; no production editor startup.
+#[cfg(all(test, windows))]
+mod gemini_edit_backend;
+#[cfg(all(test, windows))]
+// Recovery classification helpers are exercised by gemini_patch_contract.rs;
+// this fixture uses the native held editor's verified rollback instead.
+#[allow(dead_code)]
+mod gemini_patch;
 mod log;
 mod providers;
 mod settings;
 mod tokens;
+#[cfg(all(test, windows))]
+mod windows_gemini_edit_endpoint_test;
 
 pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
 pub use connections::{
     ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
     ConnectionsHandle, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
-    OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig, ZrokConfig,
+    OPENAI_DESKTOP_HEALTH_FILE, OPENAI_HEALTH_FILE, OpenAiConfig, TailscaleConfig, ZrokConfig,
 };
 pub use control::RuntimeDispatch;
 use control::RuntimeSettings;
@@ -261,6 +271,7 @@ impl HealthState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownStep {
+    OpenAiDesktopTunnelStopped,
     OpenAiTunnelStopped,
     ZrokStopped,
     /// The local runtime continued its shutdown, but the provider did not
@@ -281,7 +292,8 @@ const CORE_SHUTDOWN_STEPS: [ShutdownStep; 4] = [
     ShutdownStep::LeaseReleased,
 ];
 
-const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 4] = [
+const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 5] = [
+    ShutdownStep::OpenAiDesktopTunnelStopped,
     ShutdownStep::OpenAiTunnelStopped,
     ShutdownStep::ZrokStopped,
     ShutdownStep::TailscaleStopped,
@@ -319,11 +331,44 @@ impl ShutdownReport {
     }
 }
 
-struct SharedDesktopBackend(Arc<dyn DesktopBackend>);
+struct SharedDesktopBackend {
+    backend: Arc<dyn DesktopBackend>,
+    authority: comgu_mcp_server::DesktopOwnerAuthority,
+}
 
 impl DesktopBackend for SharedDesktopBackend {
     fn call<'a>(&'a self, call: DesktopToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
-        self.0.call(call)
+        let authority = Arc::clone(&self.authority);
+        Box::pin(async move {
+            // Keep private settings I/O off the MCP listener task. Atomic
+            // backends receive reduced grants; CUA also checks this trusted
+            // closure again after its call lock and at each driver dispatch.
+            let check = Arc::clone(&authority);
+            let current = tokio::task::spawn_blocking(move || check())
+                .await
+                .unwrap_or_default();
+            let capabilities = call.live.capabilities.intersection(current);
+            let allowed = match call.tool {
+                comgu_mcp_server::DesktopTool::Observe => capabilities.screen,
+                comgu_mcp_server::DesktopTool::Computer => {
+                    capabilities.control
+                        || capabilities.clipboard_read
+                        || capabilities.clipboard_write
+                }
+            };
+            if !allowed {
+                return ToolOutcome::error(comgu_mcp_server::tools::desktop_disabled_message(
+                    call.tool,
+                ));
+            }
+            self.backend
+                .call(DesktopToolCall {
+                    live: LiveContext { capabilities },
+                    owner_authority: Some(authority),
+                    ..call
+                })
+                .await
+        })
     }
 }
 
@@ -372,7 +417,7 @@ impl CoreRuntime {
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
         let gateway_grant = settings
-            .live_pairing_grant(&config.profile, config.capabilities)
+            .live_pairing_grant(&config.profile, config.capabilities, &[])
             .ok();
         let gemini_files = gemini_files::GeminiFiles::from_settings(&settings.approved_roots)?;
         let control_token = load_control_token(&config.profile)?;
@@ -475,7 +520,10 @@ impl CoreRuntime {
             .with_gemini_backend(gemini_files.capabilities(capabilities), gemini_files)
             .with_gemini_guard(move || raw_grant.as_ref().is_some_and(|grant| grant.is_current()));
         if let Some(desktop) = config.desktop_backend.clone() {
-            server = server.with_desktop_backend(SharedDesktopBackend(desktop));
+            server = server.with_desktop_backend(SharedDesktopBackend {
+                backend: desktop,
+                authority: settings.live_desktop_authority(&config.profile, config.capabilities),
+            });
         }
         let mcp = match server.start() {
             Ok(server) => server,

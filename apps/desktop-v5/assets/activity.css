@@ -342,5 +342,5 @@ button:disabled { cursor: default; }
 
 /* Write-only local setup: an explicitly opened form, never a readback. */
 .route-setup { display: grid; gap: 8px; margin-top: 8px; min-width: 0; }
-.route-setup input { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--sunk); color: var(--ink); font: 11.5px var(--mono); }
-.route-setup input:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.route-setup input, .route-setup select { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--sunk); color: var(--ink); font: 11.5px var(--mono); }
+.route-setup input:focus-visible, .route-setup select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }

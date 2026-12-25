@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 pub const GATEWAY_STATE_DIR: &str = "gemini";
 /// Loopback health URL file written by the OpenAI `tunnel-client` child.
 pub const OPENAI_HEALTH_FILE: &str = "openai-tunnel-health.url";
+/// Never share a health URL file between the independent OpenAI children.
+pub const OPENAI_DESKTOP_HEALTH_FILE: &str = "openai-desktop-tunnel-health.url";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -98,6 +100,7 @@ pub struct ConnectionsState {
     pub tailscale: ConnectionStatus,
     pub zrok: ConnectionStatus,
     pub openai: ConnectionStatus,
+    pub openai_desktop: ConnectionStatus,
     pub gateway: ConnectionStatus,
 }
 
@@ -108,6 +111,7 @@ impl ConnectionsState {
             tailscale: ConnectionStatus::not_configured(),
             zrok: ConnectionStatus::not_configured(),
             openai: ConnectionStatus::not_configured(),
+            openai_desktop: ConnectionStatus::not_configured(),
             gateway: ConnectionStatus::not_configured(),
         }
     }
@@ -147,6 +151,7 @@ impl ConnectionsHandle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpSurface {
     Core,
+    Desktop,
     Gemini,
 }
 
@@ -157,9 +162,47 @@ impl McpSurface {
             // A provider's stable public endpoint would survive local-token
             // rotation. Gemini must use the grant-bound OAuth gateway;
             // publishing its raw internal bearer path is not supported.
-            Self::Gemini => return None,
+            // Desktop publication is reserved for the distinct OpenAI worker,
+            // not the generic single-route provider selector.
+            Self::Gemini | Self::Desktop => return None,
         };
         LoopbackTarget::parse(url).ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenAiLane {
+    Core,
+    Desktop,
+}
+
+impl OpenAiLane {
+    pub(crate) const fn health_file(self) -> &'static str {
+        match self {
+            Self::Core => OPENAI_HEALTH_FILE,
+            Self::Desktop => OPENAI_DESKTOP_HEALTH_FILE,
+        }
+    }
+
+    pub(crate) const fn event(self) -> &'static str {
+        match self {
+            Self::Core => "openai_state",
+            Self::Desktop => "openai_desktop_state",
+        }
+    }
+
+    pub(crate) fn target(
+        self,
+        surface: McpSurface,
+        server: &RunningServer,
+    ) -> Option<LoopbackTarget> {
+        match (self, surface) {
+            (Self::Core, McpSurface::Core) => surface.target(server),
+            (Self::Desktop, McpSurface::Desktop) if server.desktop_grants_active() => {
+                LoopbackTarget::parse(server.desktop_url()).ok()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -295,6 +338,28 @@ impl OpenAiConfig {
         }
     }
 
+    /// Build the explicit second tunnel from an already admitted Core
+    /// helper and API key. Never replace the Core ID or target.
+    pub fn for_desktop_tunnel_id(&self, id: &str) -> Result<Self, &'static str> {
+        let tunnel_id = TunnelId::parse(id).map_err(|_| "openai desktop tunnel id invalid")?;
+        if self.surface != McpSurface::Core {
+            return Err("openai desktop requires a separately configured core tunnel");
+        }
+        if self.tunnel_id == tunnel_id {
+            return Err("openai desktop requires a distinct tunnel id");
+        }
+        Ok(Self {
+            binary: self.binary.clone(),
+            tunnel_id,
+            api_key: self.api_key.clone(),
+            surface: McpSurface::Desktop,
+            discovery_headers: self.discovery_headers.clone(),
+            startup_timeout_ms: self.startup_timeout_ms,
+            watch_interval_ms: self.watch_interval_ms,
+            extra_env: self.extra_env.clone(),
+        })
+    }
+
     #[must_use]
     pub fn with_discovery_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.discovery_headers = headers;
@@ -410,6 +475,7 @@ struct ConnectionRefusals {
     tailscale: Option<&'static str>,
     zrok2: Option<&'static str>,
     openai_tunnel: Option<&'static str>,
+    openai_desktop: Option<&'static str>,
 }
 
 /// Connection components the Core starts with the runtime. Every component
@@ -421,6 +487,7 @@ pub struct ConnectionConfig {
     pub tailscale: Option<TailscaleConfig>,
     pub zrok: Option<ZrokConfig>,
     pub openai: Option<OpenAiConfig>,
+    pub openai_desktop: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
     pub enablement: ConnectionEnablement,
     refusals: ConnectionRefusals,
@@ -447,6 +514,14 @@ impl ConnectionConfig {
     #[must_use]
     pub fn with_openai(mut self, config: OpenAiConfig) -> Self {
         self.openai = Some(config);
+        self
+    }
+
+    /// Explicit optional second Secure Tunnel; never reuse or repurpose Core.
+    /// The saved settings/UI integration must supply its own admitted ID.
+    #[must_use]
+    pub fn with_openai_desktop(mut self, config: OpenAiConfig) -> Self {
+        self.openai_desktop = Some(config);
         self
     }
 
@@ -489,9 +564,30 @@ impl ConnectionConfig {
             }
         }
         if enablement.openai_tunnel {
+            // Optional saved Desktop ID is the explicit opt-in to a second
+            // tunnel. Existing Core credentials/enablement are unchanged.
+            let desktop_id = stored
+                .openai_tunnel
+                .desktop_tunnel_id
+                .as_deref()
+                .filter(|id| !id.is_empty());
             match openai_from_settings(&stored.openai_tunnel) {
-                Ok(openai) => config = config.with_openai(openai),
-                Err(reason) => config.refusals.openai_tunnel = Some(reason),
+                Ok(openai) => {
+                    if let Some(id) = desktop_id {
+                        match openai.for_desktop_tunnel_id(id) {
+                            Ok(desktop) => config = config.with_openai_desktop(desktop),
+                            Err(reason) => config.refusals.openai_desktop = Some(reason),
+                        }
+                    }
+                    config = config.with_openai(openai);
+                }
+                Err(reason) => {
+                    config.refusals.openai_tunnel = Some(reason);
+                    if desktop_id.is_some() {
+                        config.refusals.openai_desktop =
+                            Some("openai desktop requires a separately configured core tunnel");
+                    }
+                }
             }
         }
         config
@@ -518,6 +614,7 @@ impl ConnectionConfig {
             tailscale: self.tailscale.or(fallback.tailscale),
             zrok: self.zrok.or(fallback.zrok),
             openai: self.openai.or(fallback.openai),
+            openai_desktop: self.openai_desktop.or(fallback.openai_desktop),
             gateway: self.gateway.or(fallback.gateway),
             enablement: ConnectionEnablement {
                 gemini_gateway: self.enablement.gemini_gateway
@@ -537,6 +634,10 @@ impl ConnectionConfig {
                     .refusals
                     .openai_tunnel
                     .or(fallback.refusals.openai_tunnel),
+                openai_desktop: self
+                    .refusals
+                    .openai_desktop
+                    .or(fallback.refusals.openai_desktop),
             },
         }
     }
@@ -768,6 +869,7 @@ pub struct ConnectionManager {
     zrok: Option<ZrokProvider>,
     zrok_startup_cleanup_unconfirmed: bool,
     openai: Option<OpenAiProvider>,
+    openai_desktop: Option<OpenAiProvider>,
     gateway: Option<GatewayProvider>,
     log: BoundedLog,
 }
@@ -839,8 +941,31 @@ impl ConnectionManager {
                 None
             }
         };
+        // Validate the second ID against the independently configured Core
+        // tunnel before either worker can start. Desktop failure is contained.
+        let desktop_config = config.openai_desktop;
+        let desktop_refusal = desktop_config.as_ref().and_then(|desktop| {
+            let Some(core) = config
+                .openai
+                .as_ref()
+                .filter(|core| core.surface == McpSurface::Core)
+            else {
+                return Some("openai desktop requires a separately configured core tunnel");
+            };
+            if desktop.surface != McpSurface::Desktop {
+                Some("openai desktop surface refused")
+            } else if desktop.tunnel_id == core.tunnel_id {
+                Some("openai desktop requires a distinct tunnel id")
+            } else if !server.desktop_grants_active() {
+                Some("openai desktop backend or owner grants unavailable")
+            } else {
+                None
+            }
+        });
         let openai = match config.openai {
-            Some(config) => OpenAiProvider::start(config, profile, server, &state, log),
+            Some(config) => {
+                OpenAiProvider::start(OpenAiLane::Core, config, profile, server, &state, log)
+            }
             None => {
                 if enablement.openai_tunnel {
                     let status = ConnectionStatus::refused(
@@ -858,6 +983,28 @@ impl ConnectionManager {
                 None
             }
         };
+        let desktop_refusal = desktop_refusal.or_else(|| {
+            if desktop_config.is_none() {
+                refusals.openai_desktop
+            } else {
+                None
+            }
+        });
+        let openai_desktop = match (desktop_config, desktop_refusal) {
+            (_, Some(reason)) => {
+                if set_openai_desktop(&state, ConnectionStatus::refused(reason)) {
+                    log.event(
+                        "openai_desktop_state",
+                        &format!("state=refused reason={reason}"),
+                    );
+                }
+                None
+            }
+            (Some(config), None) => {
+                OpenAiProvider::start(OpenAiLane::Desktop, config, profile, server, &state, log)
+            }
+            (None, _) => None,
+        };
         let zrok_startup_cleanup_unconfirmed = zrok.is_none()
             && zrok_cleanup_unconfirmed(
                 state
@@ -871,6 +1018,7 @@ impl ConnectionManager {
             zrok,
             zrok_startup_cleanup_unconfirmed,
             openai,
+            openai_desktop,
             gateway,
             log: log.clone(),
         }
@@ -902,6 +1050,10 @@ impl ConnectionManager {
     /// recorded steps. Calling it again is a no-op.
     pub fn shutdown(&mut self) -> Vec<ShutdownStep> {
         let mut steps = Vec::new();
+        if let Some(desktop) = self.openai_desktop.take() {
+            desktop.stop(&self.state, &self.log);
+            steps.push(ShutdownStep::OpenAiDesktopTunnelStopped);
+        }
         if let Some(openai) = self.openai.take() {
             openai.stop(&self.state, &self.log);
             steps.push(ShutdownStep::OpenAiTunnelStopped);
@@ -963,6 +1115,18 @@ pub(crate) fn set_openai(state: &Arc<Mutex<ConnectionsState>>, status: Connectio
     changed
 }
 
+pub(crate) fn set_openai_desktop(
+    state: &Arc<Mutex<ConnectionsState>>,
+    status: ConnectionStatus,
+) -> bool {
+    let mut guard = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let changed = guard.openai_desktop != status;
+    guard.openai_desktop = status;
+    changed
+}
+
 pub(crate) fn set_gateway(state: &Arc<Mutex<ConnectionsState>>, status: ConnectionStatus) -> bool {
     let mut guard = state
         .lock()
@@ -975,6 +1139,137 @@ pub(crate) fn set_gateway(state: &Arc<Mutex<ConnectionsState>>, status: Connecti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedicated_openai_lanes_choose_only_their_exact_private_surface() {
+        use comgu_core_backend::NativeCoreBackend;
+        use comgu_files::ApprovedRoots;
+        use comgu_mcp_server::{
+            LiveContext, McpServer, McpServerConfig, UnavailableDesktopBackend,
+        };
+        let server = McpServer::new(
+            McpServerConfig::new(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                "synthetic",
+            )
+            .unwrap(),
+            || LiveContext {
+                capabilities: crate::desktop_capabilities(),
+            },
+            NativeCoreBackend::new(Arc::new(ApprovedRoots::new())),
+        )
+        .with_desktop_backend(UnavailableDesktopBackend)
+        .start()
+        .unwrap();
+        assert_eq!(
+            OpenAiLane::Core
+                .target(McpSurface::Core, &server)
+                .unwrap()
+                .url(),
+            server.core_url()
+        );
+        assert_eq!(
+            OpenAiLane::Desktop
+                .target(McpSurface::Desktop, &server)
+                .unwrap()
+                .url(),
+            server.desktop_url()
+        );
+        assert_ne!(server.core_url(), server.desktop_url());
+        assert!(
+            OpenAiLane::Core
+                .target(McpSurface::Desktop, &server)
+                .is_none()
+        );
+        assert!(
+            OpenAiLane::Desktop
+                .target(McpSurface::Core, &server)
+                .is_none()
+        );
+        assert!(
+            OpenAiLane::Desktop
+                .target(McpSurface::Gemini, &server)
+                .is_none()
+        );
+        assert!(McpSurface::Desktop.target(&server).is_none());
+    }
+
+    #[test]
+    fn desktop_config_uses_distinct_validated_id_and_never_replaces_core() {
+        let core_id = "tunnel_0123456789abcdef0123456789abcdef";
+        let desktop_id = "tunnel_abcdef0123456789abcdef0123456789";
+        let core = OpenAiConfig::new(
+            LocatedBinary::new("/synthetic/tunnel-client").unwrap(),
+            TunnelId::parse(core_id).unwrap(),
+            OpenAiApiKey::new("synthetic-test-key").unwrap(),
+            McpSurface::Core,
+        );
+        assert_eq!(
+            core.for_desktop_tunnel_id("bad").unwrap_err(),
+            "openai desktop tunnel id invalid"
+        );
+        assert_eq!(
+            core.for_desktop_tunnel_id(core_id).unwrap_err(),
+            "openai desktop requires a distinct tunnel id"
+        );
+        let desktop = core.for_desktop_tunnel_id(desktop_id).unwrap();
+        assert_eq!(desktop.surface, McpSurface::Desktop);
+        assert_eq!(desktop.tunnel_id, TunnelId::parse(desktop_id).unwrap());
+        assert_eq!(core.surface, McpSurface::Core);
+        assert_eq!(core.tunnel_id, TunnelId::parse(core_id).unwrap());
+        assert!(desktop.binary == core.binary && desktop.api_key == core.api_key);
+    }
+
+    #[test]
+    fn desktop_saved_id_is_optional_and_invalidity_is_contained() {
+        let core_id = "tunnel_0123456789abcdef0123456789abcdef";
+        let desktop_id = "tunnel_abcdef0123456789abcdef0123456789";
+        let mut settings = crate::settings::Settings::default();
+        settings.connections.openai_tunnel = true;
+        let stored = &mut settings.connection_settings.openai_tunnel;
+        stored.tunnel_id = Some(core_id.to_owned());
+        stored.api_key = Some("synthetic-test-key".to_owned());
+        // A real admitted owner executable, never launched by this config test.
+        stored.binary_path = Some(
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let config = ConnectionConfig::from_settings(&settings);
+        assert!(config.openai.is_some());
+        assert!(config.openai_desktop.is_none());
+        assert!(config.refusals.openai_desktop.is_none());
+
+        for (id, expected) in [
+            (core_id, "openai desktop requires a distinct tunnel id"),
+            ("malformed", "openai desktop tunnel id invalid"),
+        ] {
+            settings.connection_settings.openai_tunnel.desktop_tunnel_id = Some(id.to_owned());
+            let config = ConnectionConfig::from_settings(&settings);
+            assert_eq!(
+                config.openai.unwrap().tunnel_id,
+                TunnelId::parse(core_id).unwrap()
+            );
+            assert!(config.openai_desktop.is_none());
+            assert_eq!(config.refusals.openai_desktop, Some(expected));
+        }
+        settings.connection_settings.openai_tunnel.desktop_tunnel_id = Some(desktop_id.to_owned());
+        let config = ConnectionConfig::from_settings(&settings);
+        assert_eq!(config.openai.unwrap().surface, McpSurface::Core);
+        let desktop = config.openai_desktop.unwrap();
+        assert_eq!(desktop.surface, McpSurface::Desktop);
+        assert_eq!(desktop.tunnel_id, TunnelId::parse(desktop_id).unwrap());
+
+        // Saving an ID is not an enable action, and disabling the existing
+        // owner provider must leave both children not configured.
+        settings.connections.openai_tunnel = false;
+        let disabled = ConnectionConfig::from_settings(&settings);
+        assert!(disabled.openai.is_none() && disabled.openai_desktop.is_none());
+        assert!(disabled.refusals.openai_desktop.is_none());
+    }
 
     #[test]
     fn statuses_carry_fixed_labels_and_default_to_not_configured() {

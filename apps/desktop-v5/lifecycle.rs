@@ -168,7 +168,7 @@ impl Lifecycle {
         Ok(())
     }
 
-    fn save_disabled_openai(
+    fn save_disabled_provider(
         &self,
         state: &ActivityState,
         edit: SettingsEdit,
@@ -185,10 +185,13 @@ impl Lifecycle {
             .ok_or("Start the local Core first.")?;
         let profile = state.current_profile().ok_or("No profile admitted.")?;
         let runtime = crate::activity::settings_summary_for(&profile)?;
-        if runtime.connections.openai_tunnel {
-            return Err(
-                "Disable the active OpenAI provider before replacing its configuration.".to_owned(),
-            );
+        let provider_enabled = match &edit {
+            SettingsEdit::ConfigureOpenAiCore { .. } => runtime.connections.openai_tunnel,
+            SettingsEdit::ConfigureTailscaleObserver { .. } => runtime.connections.tailscale,
+            _ => return Err("Not a disabled provider setup.".into()),
+        };
+        if provider_enabled {
+            return Err("Disable the active provider before replacing its configuration.".into());
         }
         self.require_open()?;
         Settings::edit(&profile, edit).map_err(|e| e.to_string())
@@ -228,11 +231,14 @@ pub async fn folder_list(
         let provider = |name: &str, enabled: bool| {
             serde_json::json!({"enabled": enabled, "saved_ready": settings.saved_provider_ready(name)})
         };
+        let mut openai = provider("openai_tunnel", settings.connections.openai_tunnel);
+        openai["desktop_saved"] = serde_json::json!(settings.openai_desktop_saved());
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
             "openai_setup_available":settings.openai_setup_available(&profile),
+            "tailscale_setup_available":settings.tailscale_setup_available(&profile),
             "saved_providers":{
-                "oai_tunnel":provider("openai_tunnel", settings.connections.openai_tunnel),
+                "oai_tunnel":openai,
                 "tailscale":provider("tailscale", settings.connections.tailscale),
                 "zrok2":provider("zrok2", settings.connections.zrok2)
             }
@@ -250,6 +256,7 @@ pub fn configure_openai_core(
     state: State<'_, ActivityState>,
     lifecycle: State<'_, Lifecycle>,
     tunnel_id: String,
+    desktop_tunnel_id: Option<String>,
     api_key: String,
 ) -> Result<bool, String> {
     if !lifecycle.controls().0 {
@@ -263,6 +270,9 @@ pub fn configure_openai_core(
         return Err("Verified private credential storage is unavailable, or the provider must be disabled first.".to_owned());
     }
     Settings::validate_openai_credentials(&tunnel_id, &api_key).map_err(|e| e.to_string())?;
+    let desktop_tunnel_id = desktop_tunnel_id.filter(|id| !id.is_empty());
+    Settings::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
     let selection = {
         use gtk::prelude::*;
@@ -289,15 +299,42 @@ pub fn configure_openai_core(
     let Some(binary) = selection else {
         return Ok(false);
     };
-    lifecycle.save_disabled_openai(
+    lifecycle.save_disabled_provider(
         &state,
         SettingsEdit::ConfigureOpenAiCore {
             tunnel_id,
+            desktop_tunnel_id,
             api_key,
             binary,
         },
     )?;
     Ok(true)
+}
+
+// Save a local observation target through the same owner/profile lease.
+// Neither this command nor configuration validation contacts Tailscale.
+#[tauri::command]
+pub async fn configure_tailscale_observer(
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    issuer: String,
+    selected_root: String,
+    local_port: u16,
+) -> Result<(), String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.save_disabled_provider(
+            &state,
+            SettingsEdit::ConfigureTailscaleObserver {
+                issuer,
+                selected_root,
+                local_port,
+            },
+        )
+    })
+    .await
+    .map_err(|_| "Could not save local observation target.".to_owned())?
 }
 
 #[tauri::command]

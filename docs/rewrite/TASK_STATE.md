@@ -1,5 +1,47 @@
 # Rewrite task state
 
+## PR #31 current qualification checkpoint (2026-12-25, 16:26 ICT)
+
+**IN_PROGRESS — not a release or final-review handoff.** Development branch
+`fix/5.0.1-parity`, reference v4.1.7. Latest hosted candidate checked is
+`e235bf2a191c5c98b7fe1ab2ae26f56e24fcfc20` ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51761365802)). Main has not been merged.
+
+- **PASS on e235bf2:** Ubuntu native workspace, real Xvfb desktop launch,
+  authenticated fresh Core readiness, three nonblank captures, real GUI Stop/Start,
+  and close releasing Core ownership. Verify Linux, Verify Windows and repository
+  invariants also passed. Windows Desktop unit 31/31, build and real window
+  capture passed; the elevated CI window was offline without an admitted ordinary
+  user profile. That screenshot does not qualify Windows first-run or installer
+  ownership.
+- **FAIL on e235bf2:** native Windows reconnect fixture (health-file observation
+  after a blocking socket check during the backoff) and inherited-private-settings
+  fixture (actual DACL refused). Fresh protected settings create/replace passed.
+  Both have narrow fixture fixes in the following candidate, reviewed and still
+  **NOT_RUN** on Windows. No permission checks or production retry criteria were
+  removed to pass them.
+- Candidate changes: owner-private first-use OpenAI setup saves disabled, optional
+  independently supervised Desktop tunnel with a user-supplied distinct ID,
+  authenticated separate local Desktop endpoint with a live owner grant check,
+  Unix Tailscale observer setup (no Serve/Funnel modification), truthful loopback-only
+  zrok status, and dormant Windows-only Gemini edit endpoint qualification tests.
+  These are not evidence of real account/provider access. Production Gemini still
+  exposes scoped text read/find only; edit, project commands and GUI permission
+  consent are incomplete, and the Linux editor remains withheld.
+- **NOT_RUN:** actual ordinary-user Windows installed fresh setup, exact release
+  MSI/DEB installation, hosted live account/provider interoperability and v4
+  credential-vault migration. Current v5 OpenAI settings are owner-private but
+  plaintext; no encrypted migration claim. The actual public zrok proof, Windows
+  stock Tailscale pipe, Dotmai transport and remaining Gemini parity gaps are not
+  claimed complete.
+
+Next: run hosted CI on the exact combined revision. Resolve any real FAIL;
+confirm the Windows-only editor fixture before considering exposure, and keep
+unverified capabilities disabled. Review exact source and real artifacts before
+handing off PR #31 for the requested consolidated review. Follow the existing
+release policy; do not publish or merge main from this checkpoint.
+
+---
+
 ## PR #31 parity-qualification checkpoint (2026-12-25)
 
 **IN_PROGRESS — not release-ready.** The existing draft PR #31 is based on

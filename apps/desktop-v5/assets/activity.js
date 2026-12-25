@@ -97,6 +97,10 @@
       'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
       'route.setupOpenAi': 'Set up OpenAI Core tunnel',
       'route.setupId': 'Tunnel ID',
+      'route.setupDesktopId': 'Optional separate Desktop tunnel ID',
+      'route.enableBothConfirm': 'Enable the saved OpenAI Core and separate Desktop tunnels? This restarts Core, may publish two authorized MCP surfaces, and stops current jobs.',
+      'route.desktopSaved': 'A separate Desktop tunnel ID is saved. It uses its own status when the master OpenAI provider is enabled.',
+      'route.desktopDistinct': 'Use a different tunnel ID for Desktop or leave it blank.',
       'route.setupKey': 'API key (write only)',
       'route.setupSave': 'Save disabled and choose executable…',
       'route.setupNote': 'The key will be stored in the private local settings file (not encrypted by this version). Choose the trusted OpenAI tunnel-client executable outside shared workspaces. This does not start or contact OpenAI.',
@@ -111,11 +115,25 @@
       'route.disableConfirm': 'Disable the saved start preference? This restarts local Core and may interrupt active jobs. It does not independently verify remote route revocation.',
       'route.noSaved': 'Saved provider configuration is missing or invalid. New credentials cannot be entered here.',
       'route.tsObserveOnly': 'Tailscale controls local observation only. This does not edit Serve or Funnel.',
+      'route.tsSetup': 'Set up local Tailscale observation',
+      'route.tsIssuer': 'Existing HTTPS /comgu route (not a new URL)',
+      'route.tsRoot': 'Approved root alias for the existing route',
+      'route.tsPort': 'Existing local mapping port (1024–65535)',
+      'route.tsSave': 'Save disabled observation',
+      'route.tsSetupNote': 'Use an existing 443 /comgu mapping and the stock Unix Tailscale daemon. This only saves an observation target, not a listener, route reservation, OAuth authorization or public MCP connection.',
+      'route.tsSetupConfirm': 'Save this local observation target without contacting the daemon? Observation stays disabled until explicitly enabled.',
+      'route.tsEnableConfirm': 'Enable local Tailscale observation? This restarts Core and interrupts current jobs, but does not publish or alter any Serve or Funnel route.',
+      'route.tsSaved': 'Saved local observation target. Tailscale observation stays disabled.',
+      'route.tsFailed': 'Could not save the local observation target. Check the approved root, shared /comgu route and port.',
+      'route.tsUnavailable': 'New setup requires the stock Unix LocalAPI and verified private settings storage. The Windows stock service pipe is not yet supported here.',
+      'route.tsChooseRoot': 'Choose an approved folder before setting up observation.',
+      'route.zrokLimit': 'Only the existing loopback adapter and local proof check are available here. Hosted zrok2 HTTPS setup and public proof are not supported by this version.',
       'ch.chatgpt_core': 'ChatGPT · Core connector',
       'ch.chatgpt_desktop': 'ChatGPT · Desktop connector',
       'ch.dotmai': 'Dotmai',
       'ch.gemini_gateway': 'Gemini · file gateway',
       'ch.oai_tunnel': 'OpenAI tunnel (OAI)',
+      'ch.oai_desktop_tunnel': 'OpenAI Desktop tunnel',
       'ch.tailscale': 'Tailscale',
       'ch.zrok2': 'zrok2',
       'chstate.listening': 'listening',
@@ -344,6 +362,10 @@
       'route.setupOpenAi': 'ตั้งค่าทันเนล OpenAI Core',
       'route.setupId': 'Tunnel ID',
       'route.setupKey': 'API key (กรอกได้อย่างเดียว)',
+      'route.setupDesktopId': 'Tunnel ID แยกของ Desktop (ไม่บังคับ)',
+      'route.enableBothConfirm': 'เปิดใช้ทันเนล Core และ Desktop ของ OpenAI ที่บันทึกไว้หรือไม่? Core จะเริ่มใหม่ อาจเผยแพร่ MCP ที่ได้รับอนุญาตสองเส้นทางและทำให้งานปัจจุบันหยุด',
+      'route.desktopSaved': 'มี ID แยกสำหรับ Desktop ที่บันทึกไว้ โดยจะแสดงสถานะแยกเมื่อเปิดผู้ให้บริการ OpenAI',
+      'route.desktopDistinct': 'ใช้ Tunnel ID ของ Desktop ที่ต่างจาก Core หรือเว้นว่างไว้',
       'route.setupSave': 'บันทึกแบบปิดใช้และเลือกไฟล์โปรแกรม…',
       'route.setupNote': 'คีย์จะถูกเก็บในไฟล์ตั้งค่าส่วนตัวในเครื่อง (รุ่นนี้ยังไม่ได้เข้ารหัส) ให้เลือก tunnel-client ของ OpenAI ที่เชื่อถือได้และอยู่นอกโฟลเดอร์ที่แชร์ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
       'route.setupConfirm': 'บันทึกคีย์ลงไฟล์ตั้งค่าส่วนตัวในเครื่องโดยไม่เข้ารหัสและเลือกโปรแกรมที่เชื่อถือได้หรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
@@ -357,11 +379,25 @@
       'route.disableConfirm': 'ปิดการเริ่มผู้ให้บริการที่บันทึกไว้หรือไม่? Core ในเครื่องจะเริ่มใหม่และอาจทำให้งานหยุดลง การทำเช่นนี้ไม่ได้ยืนยันแยกต่างหากว่าเส้นทางภายนอกถูกยกเลิกแล้ว',
       'route.noSaved': 'ไม่พบการตั้งค่าที่บันทึกไว้หรือการตั้งค่าไม่ถูกต้อง ยังป้อนข้อมูลเชื่อมต่อใหม่ในหน้านี้ไม่ได้',
       'route.tsObserveOnly': 'Tailscale ควบคุมเฉพาะการตรวจสอบจากเครื่องนี้ ไม่แก้ไข Serve หรือ Funnel',
+      'route.tsSetup': 'ตั้งค่าการตรวจ Tailscale จากเครื่องนี้',
+      'route.tsIssuer': 'เส้นทาง HTTPS /comgu ที่มีอยู่แล้ว (ไม่ใช่ URL ใหม่)',
+      'route.tsRoot': 'ชื่อย่อโฟลเดอร์ที่อนุมัติสำหรับเส้นทางเดิม',
+      'route.tsPort': 'พอร์ตในเครื่องของการตั้งค่าเดิม (1024–65535)',
+      'route.tsSave': 'บันทึกแบบปิดการตรวจสอบไว้',
+      'route.tsSetupNote': 'ใช้เส้นทาง /comgu พอร์ต HTTPS 443 ที่มีอยู่แล้วและ daemon Tailscale มาตรฐานบน Unix ขั้นตอนนี้บันทึกเป้าหมายการตรวจสอบเท่านั้น ไม่สร้างตัวรับการเชื่อมต่อ จองเส้นทาง อนุญาต OAuth หรือเชื่อมต่อ MCP สาธารณะ',
+      'route.tsSetupConfirm': 'บันทึกเป้าหมายการตรวจสอบในเครื่องโดยไม่ติดต่อ daemon หรือไม่? การตรวจสอบจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
+      'route.tsEnableConfirm': 'เปิดการตรวจ Tailscale ในเครื่องหรือไม่? Core จะเริ่มใหม่และงานปัจจุบันจะหยุด แต่จะไม่เผยแพร่หรือเปลี่ยน Serve/Funnel',
+      'route.tsSaved': 'บันทึกเป้าหมายการตรวจสอบแล้ว การตรวจ Tailscale ยังปิดอยู่',
+      'route.tsFailed': 'บันทึกเป้าหมายการตรวจสอบไม่สำเร็จ ตรวจสอบโฟลเดอร์ที่อนุมัติ เส้นทาง /comgu และพอร์ต',
+      'route.tsUnavailable': 'การตั้งค่าใหม่ต้องใช้ LocalAPI มาตรฐานบน Unix และไฟล์ตั้งค่าส่วนตัวที่ตรวจยืนยันแล้ว รุ่นนี้ยังไม่รองรับ service pipe มาตรฐานบน Windows',
+      'route.tsChooseRoot': 'เลือกโฟลเดอร์ที่อนุมัติก่อนตั้งค่าการตรวจสอบ',
+      'route.zrokLimit': 'รองรับเฉพาะอะแดปเตอร์ loopback เดิมและการตรวจหลักฐานในเครื่อง รุ่นนี้ยังไม่รองรับการตั้งค่า zrok2 ผ่าน HTTPS ของผู้ให้บริการหรือการยืนยันเส้นทางสาธารณะ',
       'ch.chatgpt_core': 'ChatGPT · คอนเนกเตอร์ Core',
       'ch.chatgpt_desktop': 'ChatGPT · คอนเนกเตอร์ Desktop',
       'ch.dotmai': 'Dotmai',
       'ch.gemini_gateway': 'Gemini · เกตเวย์ไฟล์',
       'ch.oai_tunnel': 'ทันเนล OpenAI (OAI)',
+      'ch.oai_desktop_tunnel': 'ทันเนล OpenAI Desktop',
       'ch.tailscale': 'Tailscale',
       'ch.zrok2': 'zrok2',
       'chstate.listening': 'กำลังฟัง',
@@ -581,6 +617,7 @@
     dotmai: 'ch.dotmai',
     gemini_gateway: 'ch.gemini_gateway',
     oai_tunnel: 'ch.oai_tunnel',
+    oai_desktop_tunnel: 'ch.oai_desktop_tunnel',
     tailscale: 'ch.tailscale',
     zrok2: 'ch.zrok2',
   };
@@ -1300,7 +1337,7 @@
     const form = document.createElement('form');
     form.className = 'route-setup';
     form.autocomplete = 'off';
-    const field = (name, type, maxLength) => {
+    const field = (name, type, maxLength, required = true) => {
       const label = document.createElement('label');
       label.className = 'field';
       const caption = document.createElement('span');
@@ -1309,7 +1346,7 @@
       const input = document.createElement('input');
       input.type = type;
       input.maxLength = maxLength;
-      input.required = true;
+      input.required = required;
       input.autocomplete = 'off';
       input.spellcheck = false;
       label.append(caption, input);
@@ -1318,6 +1355,8 @@
     };
     const tunnel = field('route.setupId', 'text', 39);
     tunnel.pattern = 'tunnel_[a-f0-9]{32}';
+    const desktop = field('route.setupDesktopId', 'text', 39, false);
+    desktop.pattern = 'tunnel_[a-f0-9]{32}';
     const key = field('route.setupKey', 'password', 512);
     const save = document.createElement('button');
     save.type = 'submit';
@@ -1334,18 +1373,25 @@
       if (!canEdit() || !state.editor?.openai_setup_available
           || state.settings?.profile !== details.dataset.profile
           || !form.reportValidity()) return;
+      if (desktop.value && desktop.value === tunnel.value) {
+        toast(t('route.desktopDistinct'));
+        desktop.focus();
+        return;
+      }
       if (!window.confirm(t('route.setupConfirm'))) return;
       // Do not retain or display the credential in state, refresh snapshots,
       // console output, toast text or a third-party request. Clear it before
       // entering the native picker/IPC, even if the picker is cancelled.
       const tunnelId = tunnel.value;
+      const desktopTunnelId = desktop.value || null;
       const apiKey = key.value;
       key.value = '';
       tunnel.value = '';
+      desktop.value = '';
       state.stopping = true;
       render();
       try {
-        const saved = await invoke('configure_openai_core', { tunnelId, apiKey });
+        const saved = await invoke('configure_openai_core', { tunnelId, desktopTunnelId, apiKey });
         if (saved === true) toast(t('route.setupSaved'));
       } catch (_) {
         // Never echo a lower-layer error that could contain secret input.
@@ -1360,7 +1406,95 @@
     return details;
   }
 
-  function routeRow(id, channel, preservedOpenAi) {
+  function tailscaleObserverSetup(preserved) {
+    if (!state.editor?.tailscale_setup_available) return hint(t('route.tsUnavailable'));
+    const roots = Array.isArray(state.editor?.roots) ? state.editor.roots : [];
+    if (!roots.length) return hint(t('route.tsChooseRoot'));
+    if (preserved) return preserved;
+    const details = document.createElement('details');
+    details.dataset.tailscaleSetup = '1';
+    details.dataset.profile = state.settings?.profile || '';
+    details.dataset.locale = lang;
+    // Drop a draft if its set of eligible roots changes during a poll.
+    details.dataset.rootAliases = JSON.stringify(roots.map(root => root.alias));
+    const summary = document.createElement('summary');
+    summary.textContent = t('route.tsSetup');
+    const form = document.createElement('form');
+    form.className = 'route-setup';
+    form.autocomplete = 'off';
+    const field = (labelKey, input) => {
+      const label = document.createElement('label');
+      label.className = 'field';
+      const caption = document.createElement('span');
+      caption.className = 'field-label';
+      caption.textContent = t(labelKey);
+      label.append(caption, input);
+      form.append(label);
+      return input;
+    };
+    const issuer = field('route.tsIssuer', document.createElement('input'));
+    issuer.type = 'text';
+    issuer.required = true;
+    issuer.maxLength = 200;
+    issuer.autocomplete = 'off';
+    issuer.spellcheck = false;
+    issuer.name = 'issuer';
+    const root = field('route.tsRoot', document.createElement('select'));
+    root.required = true;
+    root.name = 'root';
+    for (const approved of roots) {
+      const option = document.createElement('option');
+      option.value = approved.alias;
+      option.textContent = approved.alias;
+      root.append(option);
+    }
+    const port = field('route.tsPort', document.createElement('input'));
+    port.type = 'number';
+    port.min = '1024';
+    port.max = '65535';
+    port.step = '1';
+    port.required = true;
+    port.name = 'port';
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-solid';
+    save.textContent = t('route.tsSave');
+    save.disabled = !canEdit();
+    form.append(hint(t('route.tsSetupNote')), save);
+    details.append(summary, form);
+    details.addEventListener('toggle', () => {
+      if (!details.open) form.reset();
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const currentRoots = state.editor?.roots;
+      if (!canEdit() || !state.editor?.tailscale_setup_available
+          || state.settings?.profile !== details.dataset.profile
+          || !Array.isArray(currentRoots) || !currentRoots.some(approved => approved.alias === root.value)
+          || !form.reportValidity()) return;
+      const localPort = Number(port.value);
+      if (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65535) return;
+      if (!window.confirm(t('route.tsSetupConfirm'))) return;
+      const args = {issuer:issuer.value, selectedRoot:root.value, localPort};
+      form.reset();
+      state.stopping = true;
+      render();
+      try {
+        await invoke('configure_tailscale_observer', args);
+        toast(t('route.tsSaved'));
+      } catch (_) {
+        toast(t('route.tsFailed'));
+      } finally {
+        state.stopping = false;
+        await refreshSettings();
+        await refreshConnections();
+        render();
+      }
+    });
+    return details;
+  }
+
+  function routeRow(id, channel, preservedDraft) {
     const row = document.createElement('div');
     row.className = 'route-row';
     const head = document.createElement('div');
@@ -1381,7 +1515,10 @@
       const target = !saved.enabled;
       const action = editButton(t(target ? 'route.enableSaved' : 'route.disableSaved'), () => {
         if (!canEdit() || state.editor.saved_providers[id]?.enabled !== saved.enabled) return;
-        if (!window.confirm(t(target ? 'route.enableConfirm' : 'route.disableConfirm'))) return;
+        const confirmKey = target && id === 'oai_tunnel' && saved.desktop_saved
+          ? 'route.enableBothConfirm' : target && id === 'tailscale' ? 'route.tsEnableConfirm'
+            : target ? 'route.enableConfirm' : 'route.disableConfirm';
+        if (!window.confirm(t(confirmKey))) return;
         const name = id === 'oai_tunnel' ? 'openai_tunnel' : id;
         return saveSetting(() => invoke('set_provider_enabled', { name, enabled: target }));
       });
@@ -1390,14 +1527,18 @@
       // but broken provider can always be disabled by its local owner.
       action.disabled ||= target && !saved.saved_ready;
       row.append(action);
+      if (id === 'oai_tunnel' && saved.desktop_saved) row.append(hint(t('route.desktopSaved')));
       if (id === 'oai_tunnel' && !saved.enabled) {
         if (!saved.saved_ready && state.editor?.openai_setup_available) row.append(hint(t('route.setupMissing')));
-        row.append(openAiSetup(preservedOpenAi));
+        row.append(openAiSetup(preservedDraft));
+      } else if (id === 'tailscale' && !saved.enabled) {
+        row.append(tailscaleObserverSetup(preservedDraft));
       } else if (target && !saved.saved_ready) {
         row.append(hint(t('route.noSaved')));
       }
       if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
     }
+    if (id === 'zrok2') row.append(hint(t('route.zrokLimit')));
     return row;
   }
 
@@ -1409,10 +1550,19 @@
       && state.editor?.openai_setup_available && !state.editor?.saved_providers?.oai_tunnel?.enabled
       && state.page === 'connections' && previousOpenAi.dataset.profile === state.settings?.profile
       && previousOpenAi.dataset.locale === lang ? previousOpenAi : null;
-    const draftFocus = preservedOpenAi?.contains(document.activeElement) ? document.activeElement : null;
+    const previousTailscale = elements.setupBody.querySelector('details[data-tailscale-setup]');
+    const rootAliases = Array.isArray(state.editor?.roots) ? state.editor.roots.map(root => root.alias) : [];
+    const preservedTailscale = previousTailscale?.open && !previousTailscale.closest('details:not([open])') && canEdit()
+      && state.editor?.tailscale_setup_available && !state.editor?.saved_providers?.tailscale?.enabled
+      && state.page === 'connections' && previousTailscale.dataset.profile === state.settings?.profile
+      && previousTailscale.dataset.locale === lang
+      && previousTailscale.dataset.rootAliases === JSON.stringify(rootAliases) ? previousTailscale : null;
+    const draftFocus = [preservedOpenAi, preservedTailscale].some(draft => draft?.contains(document.activeElement))
+      ? document.activeElement : null;
     if (previousOpenAi && !preservedOpenAi) {
       previousOpenAi.querySelector('input[type=password]').value = '';
     }
+    if (previousTailscale && !preservedTailscale) previousTailscale.querySelector('form').reset();
     const focus = elements.setupBody.contains(document.activeElement) ? document.activeElement : null;
     const selection = focus?.tagName === 'INPUT' && focus.readOnly ? {
       key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
@@ -1429,7 +1579,9 @@
     const coreChannel = channels.chatgpt_core || null;
     const desktopChannel = channels.chatgpt_desktop || null;
     const geminiChannel = channels.gemini_gateway || null;
-    const routing = ['oai_tunnel', 'tailscale', 'zrok2'].map((id) => ({
+    const routingIds = ['oai_tunnel', 'tailscale', 'zrok2'];
+    if (channels.oai_desktop_tunnel) routingIds.push('oai_desktop_tunnel');
+    const routing = routingIds.map((id) => ({
       id,
       channel: channels[id] || null,
     }));
@@ -1506,7 +1658,8 @@
           const wrap = document.createElement('div');
           wrap.className = 'routes';
           for (const item of routing) {
-            wrap.append(routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi : null));
+            wrap.append(routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
+              : item.id === 'tailscale' ? preservedTailscale : null));
           }
           return wrap;
         },
@@ -1556,6 +1709,11 @@
                 draft.querySelector('input[type=password]').value = '';
                 draft.open = false;
               }
+              const observation = disclosure.querySelector('details[data-tailscale-setup]');
+              if (observation) {
+                observation.querySelector('form').reset();
+                observation.open = false;
+              }
             }
           });
         }
@@ -1586,7 +1744,8 @@
     scope.className = 'hint channel-scope';
     elements.channelsBody.append(scope);
     let active = 0;
-    for (const id of CHANNELS) {
+    const ids = channels.oai_desktop_tunnel ? [...CHANNELS, 'oai_desktop_tunnel'] : CHANNELS;
+    for (const id of ids) {
       const channel = channels[id] || null;
       if (channel && isActiveState(channel.state)) active += 1;
       const row = document.createElement('div');
@@ -1624,7 +1783,7 @@
     }
     setText(
       elements.channelsCount,
-      state.connections ? active + ' / ' + CHANNELS.length : '—',
+      state.connections ? active + ' / ' + ids.length : '—',
     );
   }
 
@@ -2471,6 +2630,11 @@
       if (draft) {
         draft.querySelector('input[type=password]').value = '';
         draft.open = false;
+      }
+      const observation = elements.setupBody.querySelector('details[data-tailscale-setup]');
+      if (observation) {
+        observation.querySelector('form').reset();
+        observation.open = false;
       }
     }
     state.page = page;

@@ -6,8 +6,8 @@
 //! executable path.
 
 use crate::connections::{
-    ConnectionStatus, ConnectionsState, McpSurface, OPENAI_HEALTH_FILE, OpenAiConfig,
-    TailscaleConfig, ZrokConfig, set_openai, set_tailscale, set_zrok,
+    ConnectionStatus, ConnectionsState, McpSurface, OpenAiConfig, OpenAiLane, TailscaleConfig,
+    ZrokConfig, set_openai, set_openai_desktop, set_tailscale, set_zrok,
 };
 use crate::log::BoundedLog;
 use comgu_mcp_server::RunningServer;
@@ -260,7 +260,11 @@ impl ZrokProvider {
             }
             return None;
         }
-        update_zrok(state, ConnectionStatus::running("zrok route proven"), log);
+        update_zrok(
+            state,
+            ConnectionStatus::running("zrok loopback proof matched; public route unverified"),
+            log,
+        );
         Some(Self {
             client,
             share_token: share.token().to_owned(),
@@ -346,6 +350,7 @@ fn zrok_proof_reason(error: ZrokProofError) -> &'static str {
 // ---------------------------------------------------------------- OpenAI
 
 pub(crate) struct OpenAiProvider {
+    lane: OpenAiLane,
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -374,14 +379,16 @@ impl Drop for ChildGuard {
 
 impl OpenAiProvider {
     pub(crate) fn start(
+        lane: OpenAiLane,
         config: OpenAiConfig,
         profile: &Path,
         server: &RunningServer,
         state: &Arc<Mutex<ConnectionsState>>,
         log: &BoundedLog,
     ) -> Option<Self> {
-        let Some(target) = config.surface.target(server) else {
+        let Some(target) = lane.target(config.surface, server) else {
             update_openai(
+                lane,
                 state,
                 ConnectionStatus::refused(if config.surface == McpSurface::Gemini {
                     "openai raw gemini requires oauth gateway"
@@ -392,10 +399,11 @@ impl OpenAiProvider {
             );
             return None;
         };
-        let health_file = profile.join(OPENAI_HEALTH_FILE);
+        let health_file = profile.join(lane.health_file());
         let health_file_text = health_file.to_string_lossy().into_owned();
         let label = match config.surface {
             McpSurface::Core => SurfaceLabel::Core,
+            McpSurface::Desktop => SurfaceLabel::Desktop,
             McpSurface::Gemini => SurfaceLabel::Gemini,
         };
         let plan = match plan_openai_tunnel(
@@ -410,6 +418,7 @@ impl OpenAiProvider {
             Ok(plan) => plan,
             Err(refusal) => {
                 update_openai(
+                    lane,
                     state,
                     ConnectionStatus::refused(openai_refusal_reason(refusal)),
                     log,
@@ -422,11 +431,11 @@ impl OpenAiProvider {
             match start_openai_child(&plan, &config.extra_env, start_timeout, None) {
                 Ok(pair) => pair,
                 Err(reason) => {
-                    update_openai(state, ConnectionStatus::refused(reason), log);
+                    update_openai(lane, state, ConnectionStatus::refused(reason), log);
                     return None;
                 }
             };
-        update_openai(state, AWAITING_OPENAI_POLL, log);
+        update_openai(lane, state, AWAITING_OPENAI_POLL, log);
         let (sender, receiver) = std::sync::mpsc::channel::<()>();
         let interval = Duration::from_millis(config.watch_interval_ms.max(1));
         let health = OpenAiHealth::new(now_ms());
@@ -436,9 +445,16 @@ impl OpenAiProvider {
         let error_log = log.clone();
         let thread_health_file = health_file.clone();
         let spawned = std::thread::Builder::new()
-            .name("comgu-openai-tunnel".to_owned())
+            .name(
+                match lane {
+                    OpenAiLane::Core => "comgu-openai-tunnel",
+                    OpenAiLane::Desktop => "comgu-openai-desktop-tunnel",
+                }
+                .to_owned(),
+            )
             .spawn(move || {
                 watch_openai(
+                    lane,
                     guard,
                     client,
                     health,
@@ -454,12 +470,14 @@ impl OpenAiProvider {
             });
         match spawned {
             Ok(thread) => Some(Self {
+                lane,
                 stop: Some(sender),
                 thread: Some(thread),
             }),
             Err(_) => {
                 let _ = std::fs::remove_file(&health_file);
                 update_openai(
+                    lane,
                     &error_state,
                     ConnectionStatus::refused("openai tunnel watcher could not start"),
                     &error_log,
@@ -470,16 +488,24 @@ impl OpenAiProvider {
     }
 
     pub(crate) fn stop(mut self, state: &Arc<Mutex<ConnectionsState>>, log: &BoundedLog) {
+        let lane = self.lane;
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
         update_openai(
+            lane,
             state,
             ConnectionStatus::stopped("openai tunnel stopped"),
             log,
         );
-        log.event("connection_stopped", "openai");
+        log.event(
+            "connection_stopped",
+            match lane {
+                OpenAiLane::Core => "openai",
+                OpenAiLane::Desktop => "openai_desktop",
+            },
+        );
     }
 }
 
@@ -606,6 +632,7 @@ fn start_openai_child(
 
 #[allow(clippy::too_many_arguments)]
 fn reconcile_openai_exit(
+    lane: OpenAiLane,
     guard: &mut ChildGuard,
     health_client: &OpenAiHealthClient,
     health: &mut OpenAiHealth,
@@ -626,7 +653,7 @@ fn reconcile_openai_exit(
     } else {
         return true;
     };
-    update_openai(state, ConnectionStatus::refused(reason), log);
+    update_openai(lane, state, ConnectionStatus::refused(reason), log);
     false
 }
 
@@ -634,6 +661,7 @@ fn reconcile_openai_exit(
 // not permission to re-run an MCP tool or to change its route/credentials.
 #[allow(clippy::too_many_arguments)]
 fn watch_openai_generation(
+    lane: OpenAiLane,
     guard: &mut ChildGuard,
     health_client: &OpenAiHealthClient,
     health: &mut OpenAiHealth,
@@ -650,6 +678,7 @@ fn watch_openai_generation(
     loop {
         if drain_openai_lines(guard, health) {
             update_openai(
+                lane,
                 state,
                 ConnectionStatus::refused("openai tunnel auth failed"),
                 log,
@@ -660,6 +689,7 @@ fn watch_openai_generation(
             Some(None) => {}
             Some(Some(exit)) => {
                 return reconcile_openai_exit(
+                    lane,
                     guard,
                     health_client,
                     health,
@@ -671,6 +701,7 @@ fn watch_openai_generation(
             }
             None => {
                 update_openai(
+                    lane,
                     state,
                     ConnectionStatus::refused("openai tunnel child state unavailable"),
                     log,
@@ -688,6 +719,7 @@ fn watch_openai_generation(
                     match guard.process().and_then(|p| p.try_wait().ok()) {
                         Some(Some(exit)) => {
                             return reconcile_openai_exit(
+                                lane,
                                 guard,
                                 health_client,
                                 health,
@@ -713,6 +745,7 @@ fn watch_openai_generation(
                 // A still-running but unresponsive child may have descendants;
                 // stop it but refuse automatic replacement on uncertain evidence.
                 update_openai(
+                    lane,
                     state,
                     ConnectionStatus::refused("openai tunnel stopped responding"),
                     log,
@@ -720,7 +753,7 @@ fn watch_openai_generation(
                 return false;
             }
             OpenAiObservation::Report(report) => {
-                update_openai(state, evidence.status(&report, now_ms()), log);
+                update_openai(lane, state, evidence.status(&report, now_ms()), log);
             }
         }
         if !matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
@@ -731,6 +764,7 @@ fn watch_openai_generation(
 
 #[allow(clippy::too_many_arguments)]
 fn watch_openai(
+    lane: OpenAiLane,
     mut guard: ChildGuard,
     mut health_client: OpenAiHealthClient,
     mut health: OpenAiHealth,
@@ -747,6 +781,7 @@ fn watch_openai(
     let mut retry_available = true;
     loop {
         let retry = watch_openai_generation(
+            lane,
             &mut guard,
             &health_client,
             &mut health,
@@ -763,6 +798,7 @@ fn watch_openai(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
                 update_openai(
+                    lane,
                     &state,
                     ConnectionStatus::refused("openai tunnel health cleanup failed"),
                     &log,
@@ -775,6 +811,7 @@ fn watch_openai(
         }
         retry_available = false;
         update_openai(
+            lane,
             &state,
             ConnectionStatus::refused("openai tunnel reconnect pending"),
             &log,
@@ -791,20 +828,29 @@ fn watch_openai(
                 guard = child;
                 health_client = client;
                 health = OpenAiHealth::new(generation_floor);
-                update_openai(&state, AWAITING_OPENAI_POLL, &log);
+                update_openai(lane, &state, AWAITING_OPENAI_POLL, &log);
             }
             Err(reason) => {
-                update_openai(&state, ConnectionStatus::refused(reason), &log);
+                update_openai(lane, &state, ConnectionStatus::refused(reason), &log);
                 break;
             }
         }
     }
 }
 
-fn update_openai(state: &Arc<Mutex<ConnectionsState>>, status: ConnectionStatus, log: &BoundedLog) {
-    if set_openai(state, status) {
+fn update_openai(
+    lane: OpenAiLane,
+    state: &Arc<Mutex<ConnectionsState>>,
+    status: ConnectionStatus,
+    log: &BoundedLog,
+) {
+    let changed = match lane {
+        OpenAiLane::Core => set_openai(state, status),
+        OpenAiLane::Desktop => set_openai_desktop(state, status),
+    };
+    if changed {
         log.event(
-            "openai_state",
+            lane.event(),
             &format!("state={} reason={}", status.state.as_str(), status.reason),
         );
     }

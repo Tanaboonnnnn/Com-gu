@@ -15,8 +15,8 @@ use comgu_cua_adapter::{
 };
 use comgu_image::{ImageMime, MAX_DECODED_IMAGE_PIXELS, detect_mime, validate_image};
 use comgu_mcp_server::{
-    BoxFuture, DesktopBackend, DesktopTool, DesktopToolCall, EffectiveCapabilities, LiveContext,
-    ToolContent, ToolOutcome,
+    BoxFuture, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall,
+    EffectiveCapabilities, LiveContext, ToolContent, ToolOutcome,
 };
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -108,8 +108,10 @@ impl CuaDesktopBackend {
     /// request and reports startup failure as an unavailable tool outcome.
     pub fn new(driver: impl Into<PathBuf>) -> Result<Self, AdapterError> {
         let grants = Arc::new(GrantTable::new(CapabilitySet::NONE));
+        let owner_authority = Arc::new(Mutex::new(None));
         let authorizer: Arc<dyn Authorizer> = Arc::new(LiveAuthorizer {
             grants: Arc::clone(&grants),
+            owner_authority: Arc::clone(&owner_authority),
         });
         let adapter = CuaAdapter::new(
             AdapterConfig::default(),
@@ -121,6 +123,7 @@ impl CuaDesktopBackend {
             inner: Arc::new(CuaInner {
                 adapter,
                 grants,
+                owner_authority,
                 frames: Mutex::new(FrameStore::default()),
                 call_lock: Mutex::new(()),
             }),
@@ -130,12 +133,22 @@ impl CuaDesktopBackend {
 
 struct LiveAuthorizer {
     grants: Arc<GrantTable>,
+    owner_authority: Arc<Mutex<Option<DesktopOwnerAuthority>>>,
 }
 
 impl Authorizer for LiveAuthorizer {
     fn authorize(&self, request: &GuiRequest) -> Result<(), Refusal> {
         let required = request.required_capabilities();
-        let granted = self.grants.granted();
+        let check = self
+            .owner_authority
+            .lock()
+            .map_err(|_| Refusal::Unauthorized)?
+            .clone();
+        let granted = self.grants.granted().intersection(
+            check
+                .as_ref()
+                .map_or(CapabilitySet::ALL, |current| capability_set(current())),
+        );
         if granted.contains(required) {
             Ok(())
         } else {
@@ -150,8 +163,13 @@ impl DesktopBackend for CuaDesktopBackend {
         let tool = call.tool;
         let arguments = call.arguments.clone();
         let live = call.live;
+        let owner_authority = call.owner_authority;
         Box::pin(async move {
-            match tokio::task::spawn_blocking(move || inner.call(tool, &arguments, live)).await {
+            match tokio::task::spawn_blocking(move || {
+                inner.call_with_authority(tool, &arguments, live, owner_authority)
+            })
+            .await
+            {
                 Ok(outcome) => outcome,
                 Err(_) => ToolOutcome::error(
                     "TOOL_UNAVAILABLE: the desktop worker task did not complete.",
@@ -164,12 +182,40 @@ impl DesktopBackend for CuaDesktopBackend {
 struct CuaInner {
     adapter: CuaAdapter,
     grants: Arc<GrantTable>,
+    owner_authority: Arc<Mutex<Option<DesktopOwnerAuthority>>>,
     frames: Mutex<FrameStore>,
     call_lock: Mutex<()>,
 }
 
+// The authority belongs to exactly one serialized Desktop tool call. Never
+// retain a caller's grant after the response, including early error returns.
+struct ActiveOwnerAuthority<'a> {
+    slot: &'a Mutex<Option<DesktopOwnerAuthority>>,
+    grants: &'a GrantTable,
+}
+
+impl Drop for ActiveOwnerAuthority<'_> {
+    fn drop(&mut self) {
+        self.grants.set(CapabilitySet::NONE);
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
 impl CuaInner {
+    #[cfg(test)]
     fn call(&self, tool: DesktopTool, arguments: &Value, live: LiveContext) -> ToolOutcome {
+        self.call_with_authority(tool, arguments, live, None)
+    }
+
+    fn call_with_authority(
+        &self,
+        tool: DesktopTool,
+        arguments: &Value,
+        live: LiveContext,
+        owner_authority: Option<DesktopOwnerAuthority>,
+    ) -> ToolOutcome {
         let _call = match self.call_lock.lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -178,10 +224,24 @@ impl CuaInner {
                 );
             }
         };
-        self.grants.set(capability_set(live.capabilities));
+        let Ok(mut slot) = self.owner_authority.lock() else {
+            return ToolOutcome::error("TOOL_UNAVAILABLE: desktop authority is unavailable.");
+        };
+        *slot = owner_authority.clone();
+        drop(slot);
+        let _authority = ActiveOwnerAuthority {
+            slot: &self.owner_authority,
+            grants: &self.grants,
+        };
+        // Requests queued on call_lock must recheck, not use an earlier
+        // LiveContext captured before a settings edit.
+        let capabilities = owner_authority.as_ref().map_or(live.capabilities, |check| {
+            live.capabilities.intersection(check())
+        });
+        self.grants.set(capability_set(capabilities));
         match tool {
-            DesktopTool::Observe => self.observe(arguments, live.capabilities),
-            DesktopTool::Computer => self.computer(arguments, live.capabilities),
+            DesktopTool::Observe => self.observe(arguments, capabilities),
+            DesktopTool::Computer => self.computer(arguments, capabilities),
         }
     }
 
@@ -2558,6 +2618,42 @@ mod tests {
     }
 
     #[test]
+    fn queued_desktop_call_checks_owner_authority_after_call_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let backend =
+            Arc::new(CuaDesktopBackend::new("Z:/definitely/missing/comgu-cua-driver.exe").unwrap());
+        let granted = Arc::new(AtomicBool::new(true));
+        let allowed = Arc::clone(&granted);
+        let authority: DesktopOwnerAuthority = Arc::new(move || {
+            if allowed.load(Ordering::Acquire) {
+                all_capabilities()
+            } else {
+                EffectiveCapabilities::default()
+            }
+        });
+        let lock = backend.inner.call_lock.lock().unwrap();
+        let queued = Arc::clone(&backend);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            queued.inner.call_with_authority(
+                DesktopTool::Computer,
+                &json!({"actions": [{"type": "wait", "ms": 0}]}),
+                live(all_capabilities()),
+                Some(authority),
+            )
+        });
+        started_rx.recv().unwrap();
+        granted.store(false, Ordering::Release);
+        drop(lock);
+        let result = worker.join().unwrap();
+        assert!(result.is_error);
+        assert!(
+            matches!(&result.content[0], ToolContent::Text(text) if text.starts_with("TOOL_DISABLED:"))
+        );
+    }
+
+    #[test]
     fn missing_driver_fails_closed_and_capability_refusals_precede_startup() {
         let backend = CuaDesktopBackend::new("Z:/definitely/missing/comgu-cua-driver.exe")
             .expect("adapter construction");
@@ -2633,6 +2729,7 @@ mod tests {
                     arguments: &json!({}),
                     request_id: None,
                     live: live(all_capabilities()),
+                    owner_authority: None,
                 })
                 .await
         });

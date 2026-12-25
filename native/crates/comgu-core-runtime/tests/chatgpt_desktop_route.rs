@@ -98,5 +98,45 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Owner UI saves before Core drain. Simulate that exact window by
+    // retaining the old listener and its already-listed Desktop tools.
+    use comgu_core_runtime::{Settings, SettingsEdit};
+    for enabled in [false, true] {
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "desktop".into(),
+                enabled,
+            },
+        )
+        .unwrap();
+        let response =
+            post_json(port, desktop, &call_body(json!(4), "observe", json!({}))).sse_json();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(runtime.shutdown().completed());
+
+    // A newly admitted runtime may serve permissions explicitly restored by
+    // the owner; the previous generation never reopens on its old listener.
+    let restarted = CoreRuntime::start(
+        CoreRuntimeConfig::new(&profile)
+            .with_capabilities(desktop_capabilities())
+            .with_desktop_backend(Arc::new(CountingDesktop(Arc::clone(&calls)))),
+        ProfileLease::try_acquire(&profile).unwrap(),
+    )
+    .unwrap();
+    let port = restarted.mcp_port().unwrap();
+    let desktop = url_path(restarted.desktop_url().unwrap(), port);
+    assert_eq!(
+        tool_names(&post_json(port, desktop, &list_body(false))),
+        ["observe", "computer"]
+    );
+    let response = post_json(port, desktop, &call_body(json!(5), "observe", json!({}))).sse_json();
+    assert!(
+        response.to_string().contains("synthetic desktop response"),
+        "{response}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(restarted.shutdown().completed());
 }
