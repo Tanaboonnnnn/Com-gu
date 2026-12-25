@@ -596,20 +596,24 @@ mod tests {
                         Err(error) => panic!("fixture listener failed: {error}"),
                     }
                 };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
+                // Winsock accept inherits the listener's nonblocking mode
+                // (unlike Linux). Setting SO_RCVTIMEO/SO_SNDTIMEO alone
+                // does not enable blocking I/O: the first read may fail
+                // immediately with WSAEWOULDBLOCK (10035). Normalize only
+                // the accepted fixture socket, keeping accept nonblocking.
+                stream.set_nonblocking(false).unwrap();
+                let io_budget = || remaining(deadline).unwrap().min(Duration::from_secs(1));
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 512];
                 while !request.ends_with(b"\r\n\r\n") {
+                    // Every read stays inside the existing fixture deadline.
+                    stream.set_read_timeout(Some(io_budget())).unwrap();
                     let n = stream.read(&mut chunk).unwrap();
                     assert!(n > 0 && request.len() + n < 4096);
                     request.extend_from_slice(&chunk[..n]);
                 }
                 assert!(request.starts_with(b"GET /proof HTTP/1.1\r\n"));
+                stream.set_write_timeout(Some(io_budget())).unwrap();
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
             });
             let calls = Arc::new(AtomicUsize::new(0));

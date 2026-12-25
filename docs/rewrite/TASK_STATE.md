@@ -41,7 +41,16 @@ helper 3/3 passed. Windows owner-settings MSVC cross-check passed on the
 isolated change; actual native Windows failure-cleanup tests await hosted CI.
 Local Unix control socket restrictions reproduced on the old base for three
 settings-loopback tests; hosted CI must qualify them. Local Clippy unavailable.
-Combined hosted CI must verify the new exact head before handoff; previous green
+Hosted CI on exact `29311e3d079035cd4c9963b765fd32441234002d`: 4/5
+applicable jobs passed; Native Windows failed in the new TCP fallback fixture
+because the accepted Winsock stream inherited nonblocking mode (OS 10035).
+The Windows Desktop build/window step passed. A subsequent fixture-only fix
+explicitly restores blocking mode to the accepted stream, bounds each read/write
+by the existing fixture deadline, and leaves the nonblocking listener, fallback,
+DNS/TLS security, and assertions intact. Linux tunnel suite 38/38 and an
+additional five independent targeted fixture runs passed. Windows native
+execution on the corrected fixture is still pending.
+Combined hosted CI must verify the corrected exact head before handoff; previous green
 CI cannot qualify new source. Live accounts,
 ordinary-user installed package tests, and remaining parity limitations
 listed below are unchanged.
