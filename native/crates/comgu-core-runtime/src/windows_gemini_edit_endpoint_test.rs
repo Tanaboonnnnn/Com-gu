@@ -20,7 +20,7 @@ use comgu_gemini_gateway::crypto::digest_hex;
 use comgu_mcp_server::{LiveContext, McpServer, McpServerConfig, RunningServer};
 use gateway_support::*;
 use serde_json::{Value, json};
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, os::windows::fs::OpenOptionsExt, path::Path, sync::Arc};
 use support::Scratch;
 
 struct Endpoint {
@@ -124,13 +124,14 @@ fn windows_production_held_editor_authenticated_gateway_receipt_and_grant_revoca
         comgu_profile::ProfileLease::try_acquire(&profile),
         Err(comgu_profile::LeaseError::Unsupported)
     ));
-    let fixture_lock = fs::OpenOptions::new()
+    // The unique zero-share fixture handle remains held through the test.
+    let _fixture_lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .share_mode(0)
         .create_new(true)
         .open(profile.join(".windows-endpoint-fixture.lock"))
         .unwrap();
-    fixture_lock.try_lock().unwrap();
     let alpha = scratch.dir("alpha");
     let beta = scratch.dir("beta");
     let alpha_file = scratch.file("alpha/note.txt", b"alpha original\n");
@@ -343,13 +344,14 @@ fn windows_production_gemini_composition_preserves_v2_and_requires_disk_edit_and
     let profile = scratch.profile();
     let root = scratch.dir("workspace");
     let file = scratch.file("workspace/note.txt", b"ordinary original\n");
-    let fixture_lock = fs::OpenOptions::new()
+    // The unique zero-share fixture handle remains held through the test.
+    let _fixture_lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .share_mode(0)
         .create_new(true)
         .open(profile.join(".windows-endpoint-fixture.lock"))
         .unwrap();
-    fixture_lock.try_lock().unwrap();
     Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
     let share = |mode: &str| {
         Settings::edit(

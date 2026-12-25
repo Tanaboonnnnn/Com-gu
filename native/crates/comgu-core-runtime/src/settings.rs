@@ -2926,14 +2926,15 @@ mod tests {
         // Generic Windows fixture profile is not a production profile lease.
         #[cfg(windows)]
         let lease = {
-            let lock = fs::OpenOptions::new()
+            use std::os::windows::fs::OpenOptionsExt;
+            // Exclusive, freshly created fixture handle stays held until drop.
+            fs::OpenOptions::new()
                 .read(true)
                 .write(true)
+                .share_mode(0)
                 .create_new(true)
                 .open(profile.join(".core-authority-fixture.lock"))
-                .unwrap();
-            lock.try_lock().unwrap();
-            lock
+                .unwrap()
         };
         Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
         (scratch, profile, root, lease)
@@ -3288,14 +3289,15 @@ mod tests {
         }
         #[cfg(windows)]
         let fixture_lock = {
-            let file = fs::OpenOptions::new()
+            use std::os::windows::fs::OpenOptionsExt;
+            // Exclusive, freshly created fixture handle stays held until drop.
+            fs::OpenOptions::new()
                 .read(true)
                 .write(true)
+                .share_mode(0)
                 .create_new(true)
                 .open(scratch.0.join(".gemini-desktop-fixture.lock"))
-                .unwrap();
-            file.try_lock().unwrap();
-            file
+                .unwrap()
         };
         let host = crate::desktop_capabilities();
         let file_host = crate::core_capabilities();

@@ -709,21 +709,23 @@ fn disabled_channels_with_stored_config_stay_not_configured() {
 /// Windows' supported owner enters via an explicitly admitted held profile,
 /// not the generic Unix lease constructor. These tests exercise atomic
 /// Settings::edit on a disposable synthetic directory under a fixture-only
-/// exclusive file lock; they do not qualify Windows owner/profile setup.
+/// exclusive file handle; they do not qualify Windows owner/profile setup.
 #[cfg(windows)]
 fn windows_settings_fixture_lock(profile: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
     assert!(matches!(
         comgu_profile::ProfileLease::try_acquire(profile),
         Err(comgu_profile::LeaseError::Unsupported)
     ));
-    let lock = fs::OpenOptions::new()
+    // A freshly created, zero-share Windows file handle exclusively owns
+    // this fixture for its lifetime without the newer File::try_lock API.
+    fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .share_mode(0)
         .create_new(true)
         .open(profile.join(".settings-test-fixture.lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    lock
+        .unwrap()
 }
 
 #[cfg(any(unix, windows))]

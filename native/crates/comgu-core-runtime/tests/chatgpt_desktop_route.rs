@@ -3,7 +3,6 @@
 
 #![cfg(unix)]
 #![forbid(unsafe_code)]
-#[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
 
