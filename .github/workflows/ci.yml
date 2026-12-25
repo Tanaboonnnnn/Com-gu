@@ -1910,7 +1910,7 @@ jobs:
           2e48b01aa1cbb89132eb7784f2c3fc6afd0b9f2b68faa8df3ef686be0c0caa47  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           a5b97face69059b755528442bdce7038d854aa539ffc314cc4cb29637b7c7d7e  apps/desktop-linux-v5/src/activity.rs
-          c027ac51d2df1f9753aeedbee4cb2dac9d40d306b608769f5ed665bced061b6e  apps/desktop-linux-v5/src/core_host.rs
+          9df670c4776ea66d23aa757e9302e93c194f8aa6a37e1594720dd2eaaa4ea381  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
           a5eca7b7c3107e07b24f1413a65039c8af1867cb05b26082d31360a7b0ee85dc  apps/desktop-v5/lifecycle.rs
           79b1f10f8708c136b7240b1e3278b24e2767fce4af8a3427da5c36ceb604a327  apps/desktop-v5/desktop_os_preferences.rs
