@@ -1183,7 +1183,7 @@ mod windows {
                 Method::Status => (
                     Reply::StatusReport(StatusReport {
                         reply: StatusReply::LeaseHeldStorageNotOpened,
-                        version: Some("5.0.1-dev.0".to_owned()),
+                        version: Some("5.0.1".to_owned()),
                     }),
                     false,
                 ),
@@ -1210,7 +1210,7 @@ mod windows {
                 other => {
                     let report = other.unwrap();
                     assert_eq!(report.reply, StatusReply::LeaseHeldStorageNotOpened);
-                    assert_eq!(report.version.as_deref(), Some("5.0.1-dev.0"));
+                    assert_eq!(report.version.as_deref(), Some("5.0.1"));
                     break;
                 }
             }

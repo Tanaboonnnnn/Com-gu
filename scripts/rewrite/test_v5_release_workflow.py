@@ -75,7 +75,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         cls.ci_linux = steps_by_name(cls.ci["jobs"]["v5-ubuntu-home-link"])
         cls.windows = cls.jobs["v5-windows-core-link-only"]
         cls.linux = cls.jobs["linux-x64"]
-        cls.macos = cls.jobs["macos-arm64-not-run"]
         cls.draft = cls.jobs["draft-release"]
         cls.linux_steps = steps_by_name(cls.linux)
 
@@ -384,20 +383,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(match)
         compile(match.group(1), "DEB_RECEIPT_CHECK", "exec")
 
-    def test_macos_job_records_not_run_only(self):
-        self.assertEqual(self.macos["runs-on"], "macos-15")
-        scripts = "\n".join(step.get("run", "") for step in self.macos["steps"])
-        for forbidden in ("cargo", "node ", "build-deb", "ComGu5.wxs", "tauri", "generate-sbom"):
-            self.assertNotIn(forbidden, scripts)
-        self.assertIn("NOT_RUN-macos-arm64.txt", scripts)
-        self.assertIn("NOT_RUN: macOS arm64 packaging", scripts)
-        upload = self.macos["steps"][-1]
-        self.assertEqual(upload["with"]["name"], "comgu5-macos-arm64-not-run")
+    def test_only_x64_with_standalone_cli(self):
+        for job in self.jobs.values():
+            self.assertNotIn("macos", job["runs-on"])
+            self.assertNotIn("arm64", job["runs-on"])
+        for job, archive in [("linux-x64", "ComGu-CLI-linux-x64.tar.gz"),
+                             ("v5-windows-core-link-only", "ComGu-CLI-windows-x64.zip")]:
+            scripts = "\n".join(step.get("run", "") for step in self.jobs[job]["steps"])
+            self.assertIn("package-v5-cli.py", scripts)
+            self.assertIn(archive, scripts)
 
     def test_draft_release_job_is_draft_only(self):
         self.assertEqual(
             self.draft["needs"],
-            ["v5-windows-core-link-only", "linux-x64", "macos-arm64-not-run"],
+            ["v5-windows-core-link-only", "linux-x64"],
         )
         self.assertEqual(self.draft["permissions"], {"contents": "write"})
         scripts = "\n".join(step.get("run", "") for step in self.draft["steps"])

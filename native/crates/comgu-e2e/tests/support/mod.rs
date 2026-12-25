@@ -21,7 +21,7 @@ pub const CORE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 pub const DESKTOP: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 pub const GEMINI: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 pub const VERSION: &str = "2026-07-28";
-pub const SERVER_VERSION: &str = "5.0.1-dev.0";
+pub const SERVER_VERSION: &str = "5.0.1";
 pub const FIXED_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 pub fn fixture_binary() -> PathBuf {

@@ -156,8 +156,6 @@ jobs:
         include:
           - name: Windows x64
             runner: windows-2025
-          - name: macOS arm64
-            runner: macos-15
           - name: Linux x64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
@@ -218,7 +216,6 @@ jobs:
         include:
           - { platform: Linux x64, runner: ubuntu-24.04 }
           - { platform: Windows x64, runner: windows-2025 }
-          - { platform: macOS arm64, runner: macos-15 }
     env:
       CARGO_NET_RETRY: '1'
       CARGO_HTTP_TIMEOUT: '40'
@@ -1736,7 +1733,7 @@ jobs:
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
           6439d48134c7cd73651fb9b037bae636c2e493398998a48b44492dcfc31727d6  apps/desktop-linux-v5/Cargo.toml
-          be3742a130563f4af1cee69412194a98dd97ddf030947d76f7ee27080ef7d0df  apps/desktop-linux-v5/Cargo.lock
+          4630b9b443921e7182500659f017ce22115260fb4d1ed8a83138eb20c02e6a16  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           5b0c89480f957517de3eb01b0e68b2ad69dff978098d66015f4f176d51f6936a  apps/desktop-linux-v5/tauri.conf.json
           863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
@@ -1753,9 +1750,9 @@ jobs:
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
           1fc24664061acba8e3ddc82404739664feff1d0f81195941e3d42ca487fb7c4f  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          1773426dbe0832fbeaed7db9988479a4e8be7824adec1ba7f972b1568ad126ce  native/Cargo.lock
+          7e0ae952e95f1801cc83eb43d56780834e6a899606bb152f8a1d7f1ea0c0b245  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
-          8c59c44363a023c320aa20441b9e616f17c48d5ba5b8288a2d44e00d36fc3ae8  native/crates/comgu-local-control/src/status_client/reply.rs
+          0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
           f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
@@ -1809,6 +1806,7 @@ jobs:
             --manifest-path apps/desktop-linux-v5/Cargo.toml
           "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
             --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline --manifest-path native/Cargo.toml -p comgu-cli
           /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
@@ -2404,7 +2402,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '47a7dbb8b3a84a7932c037b4c9a6b0a1270f2124af92f59c8da4f2c731c1943a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'e53abe9c70f8a7bf00604c932fbe43c8fe8dae25263fa2ac6bdd13725c39f090') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2419,7 +2417,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '685a3f5f19928aa30f2cdcd891068bbe02024440023b2c9604c18f937e72c52a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8b3cc85f16640c94f7aeaeb2c295f6d208ad9d7fcde5195b9111676d144fe37b') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2434,7 +2432,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '1712d65e43030cbd491514866e281a2a86a29f7c0303120ce0788cbb5abdd2fc') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '3d713f767dce0e2610f60aec10872fafe1c31b94f5ee1ee001c59a4fb933f683') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path

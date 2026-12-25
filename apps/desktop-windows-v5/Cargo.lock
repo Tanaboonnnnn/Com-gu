@@ -314,7 +314,7 @@ version = "0.1.0"
 
 [[package]]
 name = "comgu-core-runtime"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
  "comgu-activity",
  "comgu-core-backend",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-gemini-gateway"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
  "comgu-tunnel",
  "getrandom 0.3.4",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-mcp-server"
-version = "5.0.1-dev.0"
+version = "5.0.1"
 dependencies = [
  "comgu-core-mcp-admission",
  "comgu-core-mcp-envelope",

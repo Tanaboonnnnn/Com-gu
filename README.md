@@ -4,7 +4,7 @@
   <p><strong>ให้ ChatGPT ทำงานกับเครื่องของเราได้จริง โดยยังคุมสิทธิ์และขอบเขตไว้ที่เครื่องเรา</strong></p>
   <p>Files · Terminal · Native Core · Desktop control</p>
   <p>
-    <a href="../../releases/tag/comgu5-5.0.1"><strong>Download</strong></a>
+    <a href="#download"><strong>Release plan</strong></a>
     · <a href="#quick-start">Quick start</a>
     · <a href="#security-model">Security</a>
     · <a href="#build-from-source">Build</a>
@@ -21,17 +21,18 @@ v5 เป็น clean install แยกจาก v4.1.7 — ไม่มี v4�
 
 ## Download
 
-ComGu 5.0.1 เผยแพร่ที่ release tag [`comgu5-5.0.1`](../../releases/tag/comgu5-5.0.1) โดยมี artifact สำหรับ Windows x64 และ Ubuntu 24.04 amd64:
+ComGu 5.0.1 ยังไม่เผยแพร่ ตารางนี้แสดงไฟล์ที่วางแผนไว้สำหรับ `comgu5-5.0.1` กรุณาตรวจสอบรุ่นที่เปิดให้ดาวน์โหลดได้ใน [Releases](../../releases)
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| **Windows x64** | [ComGu5.msi](../../releases/download/comgu5-5.0.1/ComGu5.msi) | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; ไม่มี shortcut, service หรือ elevation |
-| **Ubuntu 24.04 amd64** | [comgu5_5.0.1_amd64.deb](../../releases/download/comgu5-5.0.1/comgu5_5.0.1_amd64.deb) | Package `comgu5` 5.0.1: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), desktop entry และ copyright; `Depends` derive จาก qualified desktop และ cua-driver role ELFs กับ verified Noble sysroot |
-| **Checksums** | [SHA256SUMS.txt](../../releases/download/comgu5-5.0.1/SHA256SUMS.txt) | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
-| **SBOM (Windows)** | [comgu5-windows-x64.cdx.json](../../releases/download/comgu5-5.0.1/comgu5-windows-x64.cdx.json) | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
-| **SBOM (Linux)** | [comgu5-linux-x64.cdx.json](../../releases/download/comgu5-5.0.1/comgu5-linux-x64.cdx.json) | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
-| **`.deb` receipt** | [comgu5_5.0.1_amd64.receipt.json](../../releases/download/comgu5-5.0.1/comgu5_5.0.1_amd64.receipt.json) | Build/readback receipt ของ `.deb` (control fields, derived `Depends`, role ELF hashes, archive members) |
-| **macOS arm64** | [NOT_RUN-macos-arm64.txt](../../releases/download/comgu5-5.0.1/NOT_RUN-macos-arm64.txt) | macOS เป็น Core-only V1 — ไม่มี macOS packaging หรือ installer ในรุ่นนี้ |
+| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; ไม่มี shortcut, service หรือ elevation |
+| **Ubuntu 24.04 amd64** | `comgu5_5.0.1_amd64.deb` | Package `comgu5` 5.0.1: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), desktop entry และ copyright; `Depends` derive จาก qualified desktop และ cua-driver role ELFs กับ verified Noble sysroot |
+| **Checksums** | `SHA256SUMS.txt` | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
+| **SBOM (Windows)** | `comgu5-windows-x64.cdx.json` | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
+| **SBOM (Linux)** | `comgu5-linux-x64.cdx.json` | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
+| **`.deb` receipt** | `comgu5_5.0.1_amd64.receipt.json` | Build/readback receipt ของ `.deb` (control fields, derived `Depends`, role ELF hashes, archive members) |
+| Windows x64 CLI | `ComGu-CLI-windows-x64.zip` | `comgu.exe` |
+| Linux x64 CLI | `ComGu-CLI-linux-x64.tar.gz` | `comgu` |
 
 ### วิธีติดตั้งและตรวจสอบ
 
@@ -174,7 +175,7 @@ MSI authoring อยู่ใน `native/packaging/windows-v5/` (WiX 3.14.1 `can
 
 ## Project status
 
-ComGu 5.0.1 เป็น release ปัจจุบันของ v5 (tag `comgu5-5.0.1`) — Windows x64 MSI และ Ubuntu 24.04 amd64 `.deb` ถูก build และ verify โดย `.github/workflows/v5-release.yml`; artifacts ยัง unsigned; v5 มี auto-update ภายในแอป (v5→v5 เท่านั้น)
+ComGu 5.0.1 อยู่ระหว่างการตรวจสอบบน Windows x64 และ Ubuntu 24.04 amd64 ยังไม่มี release ที่ผ่านการตรวจสอบสำหรับรุ่นนี้
 
 5.0.1 เพิ่ม desktop UI แบบ v4 (5 แท็บ: Home, Connections, Activity, Tools, Status; เปิดที่ Connections; ธีมมืดเป็นค่าเริ่มต้นพร้อมสลับธีมสว่าง; EN/ไทย; responsive), รวม Core + Desktop เป็นแอปเดียว (Core hosted in-process, Windows หน้าต่างเดียว), เปิด OS confinement เป็นค่าเริ่มต้น, wire CUA desktop tools พร้อม sidecar, รองรับ channel config ใน `settings.json`, เพิ่ม auto-update v5→v5 และ Linux first setup (default location + fresh state bootstrap)
 

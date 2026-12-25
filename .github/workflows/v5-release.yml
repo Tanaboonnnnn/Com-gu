@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '1712d65e43030cbd491514866e281a2a86a29f7c0303120ce0788cbb5abdd2fc') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '3d713f767dce0e2610f60aec10872fafe1c31b94f5ee1ee001c59a4fb933f683') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -122,8 +122,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'SBOM generation failed.' }
           & $node (Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/generate-sbom.mjs') --out $sbom --check --msi-sha256 $sha --msi-bytes $bytes
           if ($LASTEXITCODE -ne 0) { throw 'SBOM check failed.' }
+          $cliTarget = Join-Path $env:RUNNER_TEMP 'comgu5-cli-build'
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'CLI toolchain installation failed.' }
+          cargo +1.100.1 build --release --locked --manifest-path native/Cargo.toml -p comgu-cli --target-dir $cliTarget
+          if ($LASTEXITCODE -ne 0) { throw 'CLI build failed.' }
+          python -I -B -S scripts/rewrite/package-v5-cli.py windows (Join-Path $cliTarget 'release\comgu-v5-cli-foundation.exe') $out
+          if ($LASTEXITCODE -ne 0) { throw 'CLI packaging failed.' }
           $sums = @()
-          foreach ($name in @('ComGu5.msi', 'comgu5-windows-x64.cdx.json')) {
+          foreach ($name in @('ComGu5.msi', 'ComGu-CLI-windows-x64.zip', 'comgu5-windows-x64.cdx.json')) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out $name)).Hash.ToLowerInvariant()
             $sums += ($hash + '  ' + $name)
           }
@@ -552,7 +559,7 @@ jobs:
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
           6439d48134c7cd73651fb9b037bae636c2e493398998a48b44492dcfc31727d6  apps/desktop-linux-v5/Cargo.toml
-          be3742a130563f4af1cee69412194a98dd97ddf030947d76f7ee27080ef7d0df  apps/desktop-linux-v5/Cargo.lock
+          4630b9b443921e7182500659f017ce22115260fb4d1ed8a83138eb20c02e6a16  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           5b0c89480f957517de3eb01b0e68b2ad69dff978098d66015f4f176d51f6936a  apps/desktop-linux-v5/tauri.conf.json
           863273cbf54f835f37c80323c7a4afd26ddebe86b91e5cc97ae5310032d69bc5  apps/desktop-linux-v5/src/main.rs
@@ -569,9 +576,9 @@ jobs:
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
           1fc24664061acba8e3ddc82404739664feff1d0f81195941e3d42ca487fb7c4f  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          1773426dbe0832fbeaed7db9988479a4e8be7824adec1ba7f972b1568ad126ce  native/Cargo.lock
+          7e0ae952e95f1801cc83eb43d56780834e6a899606bb152f8a1d7f1ea0c0b245  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
-          8c59c44363a023c320aa20441b9e616f17c48d5ba5b8288a2d44e00d36fc3ae8  native/crates/comgu-local-control/src/status_client/reply.rs
+          0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
           f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
@@ -625,6 +632,7 @@ jobs:
             --manifest-path apps/desktop-linux-v5/Cargo.toml
           "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline \
             --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
+          "${buildenv[@]}" "$rustbin/cargo" build --release --locked --offline --manifest-path native/Cargo.toml -p comgu-cli
           /usr/bin/timeout --kill-after=5s 300s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
             RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3.12 -I -B -S scripts/rewrite/linux-roles/qualify.py \
@@ -690,7 +698,8 @@ jobs:
           print("DEB_RECEIPT_MATCH bytes=%d sha256=%s" % (len(data), receipt["deb"]["sha256"]))
           DEB_RECEIPT_CHECK
           (cd "$out" && sha256sum comgu5_5.0.1_amd64.deb > comgu5_5.0.1_amd64.deb.sha256)
-          (cd "$out" && sha256sum comgu5_5.0.1_amd64.deb comgu5-linux-x64.cdx.json comgu5_5.0.1_amd64.receipt.json > SHA256SUMS.linux-x64)
+          /usr/bin/python3.12 -I -B -S scripts/rewrite/package-v5-cli.py linux "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-v5-cli-foundation" "$out"
+          (cd "$out" && sha256sum comgu5_5.0.1_amd64.deb ComGu-CLI-linux-x64.tar.gz comgu5-linux-x64.cdx.json comgu5_5.0.1_amd64.receipt.json > SHA256SUMS.linux-x64)
           (cd "$out" && sha256sum --check --strict SHA256SUMS.linux-x64)
           printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.1_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.1_amd64.deb" | cut -d' ' -f1)"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -700,42 +709,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  macos-arm64-not-run:
-    name: macOS arm64 — NOT_RUN (Core-only V1, no packaging)
-    if: >-
-      ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
-          toJSON(github.event.repository.private) == 'false' &&
-          github.ref == 'refs/heads/rewrite/v5-native' &&
-          github.event_name == 'workflow_dispatch' &&
-          github.run_attempt == '1' && github.workflow_sha == github.sha }}
-    runs-on: macos-15
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Record macOS arm64 NOT_RUN
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/comgu5-release/macos-arm64"
-          mkdir -p "$out"
-          cat > "$out/NOT_RUN-macos-arm64.txt" <<'EOF'
-          NOT_RUN: macOS arm64 packaging for ComGu 5.0.1
-          macOS is Core-only V1 in the v5 native rewrite: no macOS packaging exists,
-          so this draft release attaches no macOS artifact.
-          Source commit: see the workflow run record.
-          EOF
-          cat "$out/NOT_RUN-macos-arm64.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: comgu5-macos-arm64-not-run
-          path: ${{ runner.temp }}/comgu5-release/macos-arm64/NOT_RUN-macos-arm64.txt
-          if-no-files-found: error
-          retention-days: 14
-
   draft-release:
     name: Draft release bundle (never published)
-    needs: [v5-windows-core-link-only, linux-x64, macos-arm64-not-run]
+    needs: [v5-windows-core-link-only, linux-x64]
     if: >-
       ${{ github.repository == 'Tanaboonnnnn/Com-gu' &&
           toJSON(github.event.repository.private) == 'false' &&
@@ -791,7 +767,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.1_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.1_amd64.receipt.json" "$RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt")
+          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.1_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.1_amd64.receipt.json" "$RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip" "$RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz")
           title='ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Refusing: tag $RELEASE_TAG already exists on origin; draft releases must not reuse a published tag." >&2
@@ -825,4 +801,4 @@ jobs:
           set -euo pipefail
           echo "DRAFT_RELEASE_SKIPPED: create_draft_release=false; artifacts are in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
           echo "Manual draft step (never publish):"
-          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.1_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.1_amd64.receipt.json $RUNNER_TEMP/dist/NOT_RUN-macos-arm64.txt"
+          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.1_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.1_amd64.receipt.json $RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip $RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz"
