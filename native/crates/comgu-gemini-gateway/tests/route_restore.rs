@@ -354,3 +354,78 @@ fn route_validation_rejects_wrong_ports_and_issuers() {
         GatewayError::InvalidRoute
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retained_private_gateway_restores_exact_port_and_pair_without_rearming() {
+    use std::os::fd::AsRawFd;
+    let dir = TempDir::new("retained-owner-route");
+    let clock = TestClock::new(1_700_000_000_000);
+    let route = RouteSpec::Manual {
+        issuer: MANUAL_ISSUER.to_owned(),
+    };
+    let gateway = RunningGateway::start(
+        GatewayConfig::new(route.clone(), 0, dir.path()).with_clock(clock.clock()),
+        StubProxy::new().into_proxy(),
+    )
+    .unwrap();
+    let port = gateway.port();
+    let armed = gateway.arm().unwrap();
+    let client = TestClient::new(port);
+    let registered = register_client(&client, &[], "client_secret_post").json();
+    let tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        registered["client_id"].as_str().unwrap(),
+        registered["client_secret"].as_str().unwrap(),
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    gateway.save_route("docs").unwrap();
+    drop(gateway);
+    let pair_before = std::fs::read(dir.join("pairing.json")).unwrap();
+    let held = std::fs::File::open(dir.path()).unwrap();
+    let held_path = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let mut options = restore_options(&clock);
+    options.port_override = None;
+    let gateway = RunningGateway::restore_retained_owner_route(
+        &held_path,
+        "docs",
+        StubProxy::new().into_proxy(),
+        options,
+    )
+    .unwrap();
+    assert_eq!(gateway.port(), port);
+    assert!(gateway.can_resume().unwrap());
+    assert_eq!(
+        std::fs::read(dir.join("pairing.json")).unwrap(),
+        pair_before
+    );
+    let client = TestClient::new(port);
+    assert_eq!(
+        client
+            .mcp(Some(&tokens.access), &mcp_rpc(1, "tools/list"), &[])
+            .status,
+        200
+    );
+    drop(gateway);
+
+    // The same old endpoint must not start after pairing state is missing.
+    // Refusal must not create new OAuth credentials or silently change port.
+    std::fs::remove_file(dir.join("pairing.json")).unwrap();
+    let mut options = restore_options(&clock);
+    options.port_override = None;
+    assert!(
+        RunningGateway::restore_retained_owner_route(
+            &held_path,
+            "docs",
+            StubProxy::new().into_proxy(),
+            options
+        )
+        .is_err()
+    );
+    assert!(!dir.join("pairing.json").exists());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}

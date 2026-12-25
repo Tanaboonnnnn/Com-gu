@@ -209,7 +209,7 @@ impl Lifecycle {
         let Ok(mut cache) = self.candidate_eligibility.try_lock() else {
             return Default::default(); // concurrent lookup: fail closed, no extra handles
         };
-        if !cfg!(windows) || !caps.read || !caps.edit {
+        if !cfg!(any(windows, target_os = "linux")) || !caps.read || !caps.edit {
             *cache = None;
             return Default::default();
         }
@@ -298,6 +298,10 @@ impl Lifecycle {
         {
             return Err("Gemini Desktop backend unavailable or native consent missing.".into());
         }
+        if matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. }) && expected.is_none()
+        {
+            return Err("Gemini project command native owner consent missing.".into());
+        }
         self.require_open()?;
         Settings::edit(&profile, edit).map_err(|e| e.to_string())?;
         // Drain existing sessions before acknowledging any change. The new
@@ -355,7 +359,7 @@ impl Lifecycle {
     fn begin_gemini_desktop_action(&self) -> Result<OwnerAction, String> {
         self.require_open()?;
         if self.gemini_desktop_action.swap(true, Ordering::AcqRel) {
-            return Err("Gemini Desktop permission action already in progress.".into());
+            return Err("Gemini permission action already in progress.".into());
         }
         Ok(OwnerAction(Arc::clone(&self.gemini_desktop_action)))
     }
@@ -591,7 +595,10 @@ pub async fn folder_list(
                     "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini,
                     "gemini_edit_available": if r.gemini == "edit" {
                         settings.gemini_edit_available(&r.alias, host_ceiling)
-                    } else { candidates.get(&r.alias).copied().unwrap_or(false) }
+                    } else { candidates.get(&r.alias).copied().unwrap_or(false) },
+                    "gemini_command": r.gemini_command,
+                    "gemini_command_available": settings.gemini_command_available(&r.alias, host_ceiling),
+                    "gemini_command_active": r.gemini_command && settings.gemini_command_active_for(&r.alias, host_ceiling)
                 })
             })
             .collect();
@@ -617,7 +624,7 @@ pub async fn folder_list(
         }
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
-            "gemini_edit_backend_supported": cfg!(windows),
+            "gemini_edit_backend_supported": cfg!(any(windows, target_os = "linux")),
             "gemini_desktop_enabled":settings.gemini_desktop_enabled,
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
@@ -1021,6 +1028,81 @@ pub async fn set_gemini_desktop(
     .map_err(|_| "Gemini Desktop permission update failed.".to_owned())?
 }
 
+// Like Full Desktop, project commands are independently owner-approved;
+// the renderer supplies only an alias and requested boolean. The selected
+// root, host ceiling, and owner incarnation are resolved locally.
+#[tauri::command]
+pub async fn set_gemini_command(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    alias: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    // Share the native Gemini-consent action guard with Full Desktop.
+    let _action = lifecycle.begin_gemini_desktop_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let host_ceiling = comgu_core_runtime::desktop_capabilities();
+    let selection = if enabled {
+        let check_owner = Arc::clone(&owner);
+        let check_alias = alias.clone();
+        let selection = tauri::async_runtime::spawn_blocking(move || {
+            let settings = Settings::load(&check_owner.profile)
+                .map_err(|_| "ComGu settings refused.".to_owned())?;
+            settings
+                .gemini_command_selection(&check_alias, host_ceiling)
+                .ok_or_else(|| {
+                    "Gemini project workspace or command backend unavailable.".to_owned()
+                })
+        })
+        .await
+        .map_err(|_| "Could not check the selected workspace.".to_owned())??;
+
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        let description = format!(
+            "Workspace: /{alias} ({})\n\nAllow an authorized Gemini OAuth client to read, write and execute commands within the existing ChatGPT Core confinement for this selected workspace? This is an independent grant, not inherited from Edit. Windows does not confine all reads or network access; Linux does not separately confine GUI or IPC. Commands may modify data or have other side effects. Changing this restarts Core and may require pairing Gemini again. You can revoke this grant at any time.\n\nอนุญาตให้ Gemini ที่ผ่าน OAuth อ่าน เขียน และรันคำสั่งภายใต้การจำกัดสิทธิ์เดิมของ ChatGPT Core สำหรับโฟลเดอร์ที่เลือกนี้หรือไม่? เป็นสิทธิ์แยก ไม่ได้รับจากสิทธิ์แก้ไขโดยอัตโนมัติ Windows ไม่จำกัดการอ่านหรือเครือข่ายทั้งหมด ส่วน Linux ไม่จำกัด GUI หรือ IPC แยกต่างหาก คำสั่งอาจเปลี่ยนแปลงข้อมูลหรือมีผลข้างเคียง การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ได้ทุกเมื่อ",
+            selection.path().display()
+        );
+        if !native_owner_dialog(
+            window,
+            "Allow Gemini project commands? / อนุญาตคำสั่งโปรเจกต์ Gemini?",
+            description,
+            OwnerDialogKind::Confirm,
+            move || check_lifecycle.owner_current(&check_state, &check_owner),
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+        Some(selection)
+    } else {
+        None
+    };
+    // Re-check the same owner. Settings::edit compares the opaque native
+    // receipt (including the selected physical workspace and material grant)
+    // against actual persisted settings under its mutation claim, not just
+    // the original alias. Revoke carries no receipt and cannot widen rights.
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(
+            &state,
+            SettingsEdit::GeminiCommand {
+                alias,
+                enabled,
+                host_ceiling,
+                selection,
+            },
+            Some(&owner),
+        )?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Gemini project command permission update failed.".to_owned())?
+}
+
 #[tauri::command]
 pub async fn folder_share(
     state: State<'_, ActivityState>,
@@ -1198,6 +1280,8 @@ mod close_tests {
             path: PathBuf::from("fixture-root"),
             chatgpt: true,
             gemini: "read".into(),
+            gemini_command: false,
+            gemini_command_identity: None,
         };
         let now = Instant::now();
         let entry = CandidateEligibility {

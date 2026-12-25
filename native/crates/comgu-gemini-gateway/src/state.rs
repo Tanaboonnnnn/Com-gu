@@ -1285,6 +1285,32 @@ impl PairingStore {
         Ok((VerifyStatus::Valid, Some(digest_b64(payload.as_bytes()))))
     }
 
+    // Monitoring an already admitted durable native job does not require the
+    // same short-lived access token. It still requires the exact unchanged
+    // pairing epoch and stable client with a currently resumable refresh
+    // grant. This is never an authorization for a new request or stdin.
+    pub(crate) fn principal_lifetime_current(&self, principal: &str, epoch: u64) -> bool {
+        if !self.epoch_current(epoch) {
+            return false;
+        }
+        self.load().is_ok_and(|state| {
+            if !resumable(&state, self.now()) {
+                return false;
+            }
+            let Some(client) = state.client.as_ref() else {
+                return false;
+            };
+            let valid = serde_json::to_string(&[self.issuer.as_str(), client.id.as_str()])
+                .is_ok_and(|payload| {
+                    ct_eq(
+                        digest_b64(payload.as_bytes()).as_bytes(),
+                        principal.as_bytes(),
+                    )
+                });
+            valid && self.grant.is_current() && self.epoch_current(epoch)
+        })
+    }
+
     pub fn verify_status(&self, token: &str) -> Result<VerifyStatus, StateError> {
         Ok(self.authenticate(token)?.0)
     }

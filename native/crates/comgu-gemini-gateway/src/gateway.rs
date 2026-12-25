@@ -98,6 +98,9 @@ pub struct AuthenticatedProxyAuthority {
     revoke_epoch: Arc<AtomicU64>,
     admitted_epoch: u64,
     retired: Arc<AtomicBool>,
+    // Access refresh retires the request, not a previously admitted job's
+    // independent monitored pairing lifetime.
+    lifetime_retired: Arc<AtomicBool>,
     zrok: Option<ZrokForwardAuthority>,
 }
 
@@ -118,6 +121,35 @@ impl AuthenticatedProxyAuthority {
     #[must_use]
     pub fn is_current_for(&self, grant: &PairingGrant) -> bool {
         self.store.matches_grant(grant) && self.is_current()
+    }
+
+    /// Only for monitoring an already admitted native job. Preserve stable
+    /// ownership across normal access expiry/refresh, but retire on pairing,
+    /// owner grant, listener or hosted route withdrawal. Never use this to
+    /// admit an exec, input, status-read or other new remote operation.
+    #[must_use]
+    pub fn lifetime_current_for(&self, grant: &PairingGrant) -> bool {
+        if self.lifetime_retired.load(Ordering::Acquire) {
+            return false;
+        }
+        let current = || {
+            self.listener_live.load(Ordering::Acquire)
+                && self.store.epoch_current(self.admitted_epoch)
+        };
+        let valid = self.store.matches_grant(grant)
+            && current()
+            && self
+                .store
+                .principal_lifetime_current(&self.principal, self.admitted_epoch)
+            && self
+                .zrok
+                .as_ref()
+                .is_none_or(ZrokForwardAuthority::is_current)
+            && current();
+        if !valid {
+            self.lifetime_retired.store(true, Ordering::Release);
+        }
+        valid && !self.lifetime_retired.load(Ordering::Acquire)
     }
 
     /// A refreshed or re-paired access session needs fresh local consent,
@@ -303,6 +335,7 @@ pub enum GatewayError {
     NoRoute,
     RouteMismatch,
     StaleIntent,
+    RetainedPairRequired,
     NotZrok,
     Zrok(ZrokAdmissionError),
     Bind,
@@ -323,6 +356,7 @@ impl fmt::Display for GatewayError {
             Self::NoRoute => out.write_str("no saved Gemini route"),
             Self::RouteMismatch => out.write_str("saved Gemini route does not match"),
             Self::StaleIntent => out.write_str("saved zrok2 resume intent is stale"),
+            Self::RetainedPairRequired => out.write_str("current retained Gemini pairing required"),
             Self::NotZrok => out.write_str("route is not zrok2"),
             Self::Zrok(error) => write!(out, "zrok admission refused: {error:?}"),
             Self::Bind => out.write_str("could not bind the loopback gateway listener"),
@@ -472,7 +506,7 @@ impl RunningGateway {
     /// to the same issuer, kind and workspace grant. A file for another issuer or
     /// route is refused rather than adopted.
     pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
-        Self::start_inner(config, proxy, None, None)
+        Self::start_inner(config, proxy, None, None, false)
     }
 
     /// Trusted local owner only: state_dir is an already held, verified private
@@ -491,7 +525,7 @@ impl RunningGateway {
         {
             return Err(GatewayError::InvalidRoute);
         }
-        Self::start_inner(config, proxy, Some(publication), None)
+        Self::start_inner(config, proxy, Some(publication), None, false)
     }
 
     /// Fixed-port owner route with a typed platform-private record backend.
@@ -506,7 +540,85 @@ impl RunningGateway {
         if !matches!(config.route, RouteSpec::Zrok2 { .. }) || config.port != ZROK_LOOPBACK_PORT {
             return Err(GatewayError::InvalidRoute);
         }
-        Self::start_inner(config, proxy, Some(publication), Some(records))
+        Self::start_inner(config, proxy, Some(publication), Some(records), false)
+    }
+
+    /// Read only the fixed retained non-zrok route from an already held,
+    /// verified owner directory. A second route namespace is ambiguous.
+    #[cfg(target_os = "linux")]
+    pub fn read_retained_owner_route(state_dir: &Path) -> Result<Vec<u8>, GatewayError> {
+        if crate::owned_state::read(
+            &state_dir.join("gemini-zrok-route.json"),
+            ROUTE_RECORD_MAX_BYTES,
+        )?
+        .is_some()
+            || crate::owned_state::read(
+                &state_dir.join("gemini-zrok-resume.json"),
+                ROUTE_RECORD_MAX_BYTES,
+            )?
+            .is_some()
+        {
+            return Err(GatewayError::RouteMismatch);
+        }
+        let bytes =
+            crate::owned_state::read(&state_dir.join("gemini-route.json"), ROUTE_RECORD_MAX_BYTES)?
+                .ok_or(GatewayError::NoRoute)?;
+        // Reject sequence shorthand as well as malformed/unknown fields.
+        if bytes
+            .iter()
+            .find(|byte| !byte.is_ascii_whitespace())
+            .is_none_or(|byte| *byte != b'{')
+        {
+            return Err(GatewayError::RouteMismatch);
+        }
+        RouteRecord::parse(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
+        Ok(bytes)
+    }
+
+    /// Trusted Core owner only: state_dir is an already-held private
+    /// directory and the live PairingGrant must additionally bind the exact
+    /// route/root/owner intent. No new pairing, public provisioning, port
+    /// override or raw zrok proof is performed by this restore.
+    #[cfg(target_os = "linux")]
+    pub fn restore_retained_owner_route(
+        state_dir: &Path,
+        selected_root: &str,
+        proxy: Arc<dyn McpProxy>,
+        options: RestoreOptions,
+    ) -> Result<Self, GatewayError> {
+        if options.port_override.is_some() {
+            return Err(GatewayError::InvalidPort);
+        }
+        let bytes = Self::read_retained_owner_route(state_dir)?;
+        let record = RouteRecord::parse(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
+        if record.selected_root != selected_root {
+            return Err(GatewayError::RouteMismatch);
+        }
+        let route = match classify_issuer(&record.issuer) {
+            Some(classified) if classified.kind() != IssuerKind::Zrok2Reserved => {
+                RouteSpec::Tailscale {
+                    issuer: record.issuer,
+                }
+            }
+            Some(_) => return Err(GatewayError::RouteMismatch),
+            None if is_manual_issuer(&record.issuer) => RouteSpec::Manual {
+                issuer: record.issuer,
+            },
+            None => return Err(GatewayError::RouteMismatch),
+        };
+        Self::start_inner(
+            GatewayConfig {
+                route,
+                port: record.port,
+                state_dir: state_dir.to_path_buf(),
+                pin_style: options.pin_style,
+                clock: options.clock,
+            },
+            proxy,
+            None,
+            None,
+            true,
+        )
     }
 
     fn start_inner(
@@ -514,6 +626,7 @@ impl RunningGateway {
         proxy: Arc<dyn McpProxy>,
         publication: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
+        retain_pair: bool,
     ) -> Result<Self, GatewayError> {
         let info = config
             .route
@@ -521,7 +634,7 @@ impl RunningGateway {
             .map_err(|_| GatewayError::InvalidRoute)?;
         info.validate_port(config.port)
             .map_err(|_| GatewayError::InvalidPort)?;
-        let owner_private = publication.is_some();
+        let owner_private = publication.is_some() || retain_pair;
         if !owner_private {
             ensure_private_dir(&config.state_dir)?;
         }
@@ -548,7 +661,17 @@ impl RunningGateway {
         let store = Arc::new(store);
         let log = Arc::new(log);
         let existed = store.exists();
-        let grant_reset = store.prepare_grant()?;
+        // A previously enabled external mapping must never start accepting
+        // traffic for an unbound/revoked/expired pairing. Unlike the explicit
+        // local setup, restore does not reset or rearm the persisted pair.
+        let grant_reset = if retain_pair {
+            if !store.can_resume()? {
+                return Err(GatewayError::RetainedPairRequired);
+            }
+            false
+        } else {
+            store.prepare_grant()?
+        };
         let paired = store.paired().map_err(GatewayError::State)?;
         let status = store.status().map_err(GatewayError::State)?;
         log.record(
@@ -2218,6 +2341,7 @@ fn prepare_mcp(
         revoke_epoch: Arc::clone(&context.revoke_epoch),
         admitted_epoch,
         retired: Arc::new(AtomicBool::new(false)),
+        lifetime_retired: Arc::new(AtomicBool::new(false)),
         zrok: route_authority,
     };
     let request = ProxyRequest {
@@ -2687,6 +2811,120 @@ mod tests {
         // No generic path, ACL marker, or pairing/log file ever created by
         // the gateway when the typed owner backend is selected.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn monitored_zrok_job_lifetime_survives_access_refresh_but_not_route_withdrawal() {
+        use super::authority_fixture as fixture;
+        struct FixedGrantProxy {
+            grant: PairingGrant,
+            proxy: fixture::StubProxy,
+        }
+        impl McpProxy for FixedGrantProxy {
+            fn pairing_grant(&self) -> PairingGrant {
+                self.grant.clone()
+            }
+            fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
+                self.proxy.forward(request)
+            }
+            fn forward_authenticated(
+                &self,
+                request: ProxyRequest,
+                authority: AuthenticatedProxyAuthority,
+            ) -> BoxFuture<'static, ProxyResponse> {
+                self.proxy.forward_authenticated(request, authority)
+            }
+        }
+        let dir = fixture::TempDir::new("zrok-command-lifetime");
+        let clock = fixture::TestClock::new(1_700_000_000_000);
+        let proxy = fixture::StubProxy::new();
+        let grant = PairingGrant::new([31; 32], || true);
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: fixture::ZROK_ISSUER.into(),
+                },
+                0,
+                dir.path(),
+            )
+            .with_clock(clock.clock()),
+            Arc::new(FixedGrantProxy {
+                grant: grant.clone(),
+                proxy: proxy.clone(),
+            }),
+        )
+        .unwrap();
+        let client = fixture::TestClient::new(gateway.port());
+        let proof = gateway.zrok_begin_proof().unwrap();
+        assert_eq!(
+            client.get_with(&proof.path, fixture::ZROK_HEADERS).status,
+            200
+        );
+        gateway.zrok_complete_proof(true).unwrap();
+        let armed = gateway.arm_manual().unwrap();
+        let creds = armed.client.unwrap();
+        let tokens = fixture::authorize_and_exchange(
+            &client,
+            fixture::ZROK_ISSUER,
+            &creds.client_id,
+            &creds.client_secret,
+            &armed.pin,
+            "client_secret_basic",
+            fixture::ZROK_HEADERS,
+            fixture::ZROK_ORIGIN,
+        );
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(1, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        let admitted = proxy.authorities().pop().unwrap();
+        assert!(admitted.lifetime_current_for(&grant));
+        clock.advance(crate::state::ACCESS_TTL_MS + 1);
+        assert!(!admitted.is_current_for(&grant));
+        assert!(admitted.lifetime_current_for(&grant));
+        let new = fixture::refresh(
+            &client,
+            &creds.client_id,
+            &creds.client_secret,
+            &tokens.refresh,
+            "client_secret_basic",
+            None,
+            fixture::ZROK_HEADERS,
+        );
+        assert_eq!(new.status, 200);
+        assert!(admitted.lifetime_current_for(&grant));
+        let access = new.json()["access_token"].as_str().unwrap().to_owned();
+        {
+            let mut gate = gateway.zrok.as_ref().unwrap().lock().unwrap();
+            assert!(
+                admitted.lifetime_current_for(&grant),
+                "normal lock contention does not revoke"
+            );
+            gate.set_live(false);
+            gate.set_live(true);
+        }
+        assert!(!admitted.lifetime_current_for(&grant));
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&access),
+                    &fixture::mcp_rpc(2, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        let fresh = proxy.authorities().pop().unwrap();
+        assert!(fresh.lifetime_current_for(&grant));
+        assert!(!admitted.lifetime_current_for(&grant));
+        gateway.stop();
+        assert!(!fresh.lifetime_current_for(&grant));
     }
 
     #[test]

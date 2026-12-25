@@ -486,6 +486,7 @@ pub struct ConnectionConfig {
     pub openai: Option<OpenAiConfig>,
     pub openai_desktop: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
+    retained_gateway: bool,
     pub enablement: ConnectionEnablement,
     refusals: ConnectionRefusals,
 }
@@ -525,6 +526,7 @@ impl ConnectionConfig {
     #[must_use]
     pub fn with_gateway(mut self, config: GeminiGatewayConfig) -> Self {
         self.gateway = Some(config);
+        self.retained_gateway = false;
         self
     }
 
@@ -546,7 +548,11 @@ impl ConnectionConfig {
         let stored = &settings.connection_settings;
         let mut config = Self::new().with_enablement(enablement);
         if enablement.gemini_gateway {
+            // Persisted start is not the programmatic ephemeral fixture. A
+            // fixed external mapping can reopen only with the exact held
+            // saved route and current retained pair; never mint a new pair.
             config = config.with_gateway(GeminiGatewayConfig::restore(0));
+            config.retained_gateway = true;
         }
         if enablement.tailscale {
             match tailscale_from_settings(&stored.tailscale) {
@@ -607,12 +613,18 @@ impl ConnectionConfig {
     /// combined.
     #[must_use]
     pub fn merged_with(self, fallback: Self) -> Self {
+        let retained_gateway = if self.gateway.is_some() {
+            self.retained_gateway
+        } else {
+            fallback.retained_gateway
+        };
         Self {
             tailscale: self.tailscale.or(fallback.tailscale),
             zrok: self.zrok.or(fallback.zrok),
             openai: self.openai.or(fallback.openai),
             openai_desktop: self.openai_desktop.or(fallback.openai_desktop),
             gateway: self.gateway.or(fallback.gateway),
+            retained_gateway,
             enablement: ConnectionEnablement {
                 gemini_gateway: self.enablement.gemini_gateway
                     || fallback.enablement.gemini_gateway,
@@ -895,10 +907,58 @@ impl ConnectionManager {
         server: &RunningServer,
         log: &BoundedLog,
     ) -> Self {
+        Self::start_inner(config, gateway_grant, profile, server, log, None)
+    }
+
+    /// Owned profile startup may qualify an existing fixed retained route;
+    /// direct programmatic fixture calls do not obtain that authority.
+    pub(crate) fn start_owned(
+        config: ConnectionConfig,
+        gateway_grant: Option<comgu_gemini_gateway::PairingGrant>,
+        profile: &Path,
+        server: &RunningServer,
+        log: &BoundedLog,
+        lease: &Arc<comgu_profile::ProfileLease>,
+        roots: &[(String, std::path::PathBuf)],
+    ) -> Self {
+        Self::start_inner(
+            config,
+            gateway_grant,
+            profile,
+            server,
+            log,
+            Some((lease, roots)),
+        )
+    }
+
+    fn start_inner(
+        config: ConnectionConfig,
+        gateway_grant: Option<comgu_gemini_gateway::PairingGrant>,
+        profile: &Path,
+        server: &RunningServer,
+        log: &BoundedLog,
+        owner: Option<crate::gateway::RetainedGatewayOwner<'_>>,
+    ) -> Self {
         let state = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
         let enablement = config.enablement;
         let refusals = config.refusals;
+        // An observed loss of a retained Tailscale route retires this
+        // lifetime, even if the daemon recovers before the next MCP call.
+        let retained_mapping = config
+            .retained_gateway
+            .then(|| Arc::new(std::sync::atomic::AtomicBool::new(true)));
         let gateway = match config.gateway {
+            Some(gateway) if config.retained_gateway => GatewayProvider::start_retained(
+                gateway,
+                gateway_grant,
+                profile,
+                server,
+                &state,
+                log,
+                owner,
+                config.tailscale.as_ref(),
+                retained_mapping.clone(),
+            ),
             Some(config) => {
                 GatewayProvider::start(config, gateway_grant, profile, server, &state, log)
             }
@@ -917,7 +977,12 @@ impl ConnectionManager {
             }
         };
         let tailscale = match config.tailscale {
-            Some(config) => Some(TailscaleProvider::start(config, &state, log)),
+            Some(config) => Some(TailscaleProvider::start(
+                config,
+                &state,
+                log,
+                retained_mapping,
+            )),
             None => {
                 if enablement.tailscale {
                     let status = ConnectionStatus::refused(

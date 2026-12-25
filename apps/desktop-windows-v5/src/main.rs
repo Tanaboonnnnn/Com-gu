@@ -88,6 +88,7 @@ fn main() -> std::process::ExitCode {
             lifecycle::arm_hosted_zrok_pairing,
             lifecycle::set_read_only,
             lifecycle::set_gemini_desktop,
+            lifecycle::set_gemini_command,
             updater::update_status,
             updater::update_check,
             updater::update_install

@@ -101,6 +101,8 @@ fn load_accepts_valid_settings_and_canonicalizes_roots() {
         vec![ApprovedRoot {
             chatgpt: true,
             gemini: "off".into(),
+            gemini_command: false,
+            gemini_command_identity: None,
             alias: "project".to_owned(),
             path: canonical(&other),
         }]

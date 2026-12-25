@@ -1367,3 +1367,151 @@ fn exercise_native_command_and_stdin_withholding(success: bool) {
         fixture.exec.shutdown();
     }
 }
+
+#[test]
+fn scoped_native_command_has_durable_receipt_and_isolated_owned_terminal() {
+    use comgu_exec::{ScopedExecOwner, ScopedExecRecorder};
+    use comgu_files::OwnerAuthority;
+    let fixture = Fixture::new("scoped-native");
+    let profile = TempProfile::new("scoped-native");
+    let recorder = ScopedExecRecorder::default();
+    let mut handlers = HandlerRegistry::new();
+    recorder.register(&mut handlers).unwrap();
+    let (runtime, _) = JobRuntime::open(
+        &profile.0,
+        Mode::CreateNew,
+        RuntimeConfig::new(2).with_poll_interval_ms(10),
+        handlers,
+    )
+    .unwrap();
+    let jobs = Arc::new(runtime);
+    let auth: OwnerAuthority = Arc::new(|| true);
+    let make_owner = |scope| {
+        ScopedExecOwner::from_owner_proof(
+            [scope; 32],
+            Arc::clone(&fixture.roots),
+            FixtureLease::new().proof(),
+            Arc::clone(&jobs),
+            recorder.clone(),
+            Arc::clone(&auth),
+        )
+        .unwrap()
+    };
+    let owner = make_owner(1);
+    let other = make_owner(2);
+    let args = json!({
+        "cmd": command(&fixture.fixture_bin, "echo"),
+        "workdir": "/project", "yield_time_ms":250, "tty":true
+    });
+    let first = owner
+        .exec_command(&args, [3; 32], [4; 32], Arc::clone(&auth))
+        .unwrap();
+    assert!(!first.is_error, "{:?}", first.response);
+    let job_id = first.response.structured["job_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let until = Instant::now() + Duration::from_secs(12);
+    let session = loop {
+        let receipt = owner.receipt(&job_id, Arc::clone(&auth)).unwrap();
+        if let Some(id) = receipt.response.structured["session_id"].as_u64() {
+            break id;
+        }
+        assert!(Instant::now() < until, "{:?}", receipt.response);
+        assert_ne!(
+            receipt.response.structured["job_state"], "failed",
+            "{:?}",
+            receipt.response
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(other.receipt(&job_id, Arc::clone(&auth)).is_err());
+    assert!(
+        other
+            .write_stdin(
+                Some(&job_id),
+                &json!({"mode":"status"}),
+                None,
+                Arc::clone(&auth)
+            )
+            .is_err()
+    );
+    let duplicate = owner
+        .exec_command(&args, [3; 32], [4; 32], Arc::clone(&auth))
+        .unwrap();
+    assert_eq!(duplicate.response.structured["job_id"], job_id);
+    assert_eq!(jobs.list(20).unwrap().len(), 1);
+    assert!(
+        owner
+            .exec_command(&args, [3; 32], [5; 32], Arc::clone(&auth))
+            .is_err()
+    );
+    let message = json!({"session_id":session, "chars":line("scoped-message"),"yield_time_ms":250});
+    let sent = owner
+        .write_stdin(
+            Some(&job_id),
+            &message,
+            Some(([6; 32], [7; 32])),
+            Arc::clone(&auth),
+        )
+        .unwrap();
+    assert!(!sent.is_error);
+    let repeated = owner
+        .write_stdin(
+            Some(&job_id),
+            &message,
+            Some(([6; 32], [7; 32])),
+            Arc::clone(&auth),
+        )
+        .unwrap();
+    assert_eq!(repeated.response.structured["input_repeated"], true);
+    assert!(
+        owner
+            .write_stdin(
+                Some(&job_id),
+                &message,
+                Some(([6; 32], [8; 32])),
+                Arc::clone(&auth)
+            )
+            .is_err()
+    );
+    let _ = owner
+        .write_stdin(
+            Some(&job_id),
+            &json!({"chars":line("quit"),"yield_time_ms":250}),
+            Some(([8; 32], [9; 32])),
+            Arc::clone(&auth),
+        )
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(12);
+    loop {
+        let receipt = owner
+            .write_stdin(
+                Some(&job_id),
+                &json!({"mode":"status"}),
+                None,
+                Arc::clone(&auth),
+            )
+            .unwrap();
+        if receipt.response.structured["job_state"] == "succeeded" {
+            assert_eq!(receipt.response.structured["exit_code"], 0);
+            assert!(
+                receipt.response.structured["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("scoped-message")
+            );
+            break;
+        }
+        assert_ne!(
+            receipt.response.structured["job_state"], "failed",
+            "{:?}",
+            receipt.response
+        );
+        assert!(Instant::now() < until, "{:?}", receipt.response);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    owner.shutdown();
+    other.shutdown();
+    jobs.shutdown();
+}

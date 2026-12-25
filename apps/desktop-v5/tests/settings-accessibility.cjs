@@ -242,9 +242,9 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
   };
   for (const [lang, words] of [
     ['en', { saved: /Edit \(saved\)/, limit: /writes are unavailable/, scope: /Read-only files/,
-      desc: /Opening image files, file writes and commands are unavailable through the file gateway/ }],
+      desc: /No live edit tool is reported.*Image-file viewing not reported live.*Project command tools not reported live/ }],
     ['th', { saved: /แก้ไข \(สิทธิ์เดิม\)/, limit: /เขียนไฟล์ผ่าน Gemini ไม่ได้/, scope: /ไฟล์แบบอ่านอย่างเดียว/,
-      desc: /ยังเปิดไฟล์รูปภาพ เขียนไฟล์ หรือรันคำสั่งผ่านเกตเวย์ไฟล์ไม่ได้/ }],
+      desc: /ยังไม่รายงานเครื่องมือแก้ไขที่ใช้งานได้.*ยังไม่รายงานเครื่องมือเปิดไฟล์รูปภาพที่ใช้งานได้.*ยังไม่รายงานเครื่องมือรันคำสั่งในโครงการที่ใช้งานได้/ }],
   ]) {
     const locale = d.querySelector('#locale-select');
     locale.value = lang;
@@ -466,8 +466,8 @@ test('Tailscale observer setup hides when owner private storage is unavailable',
   assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
 });
 
-test('only a locally qualified Windows root offers explicit Gemini edit and labels live tools truthfully', async t => {
-  let toolReported = null;
+test('only a locally qualified root offers explicit Gemini edit and labels restored tools truthfully', async t => {
+  let toolReported = null, imageReported = false;
   const options = {
     root: { gemini: 'read', gemini_edit_available: true },
     editor: { gemini_edit_backend_supported: true },
@@ -476,7 +476,7 @@ test('only a locally qualified Windows root offers explicit Gemini edit and labe
         { surface: 'core', capabilities: {} },
         { surface: 'gemini', server_name: 'fixture_gemini',
           capabilities: { read: true, search: true, edit: Boolean(toolReported) },
-          tools: ['read','find', ...(toolReported ? [toolReported] : [])].map(name => ({name, live:true})) },
+          tools: ['read','find', ...(imageReported ? ['view_image'] : []), ...(toolReported ? [toolReported] : [])].map(name => ({name, live:true})) },
       ] }),
       connections_state: () => ({ channels: [{ channel: 'gemini_gateway', state: 'listening',
         detail: 'Fixture listening', request_seen: false }] }),
@@ -506,20 +506,29 @@ test('only a locally qualified Windows root offers explicit Gemini edit and labe
   await nav('connections');
   assert.match(d.querySelector('#setup-body').textContent, /not reported live/);
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  // The generic ChatGPT patch name cannot establish Gemini readiness,
-  // even in a projection carrying a true edit capability.
-  toolReported = 'apply_patch';
+  // Only the actual Gemini projection (not the ChatGPT tool list) can
+  // establish which edit or image tool is live. Generic patch is now
+  // intentionally scoped to existing-file updates on authorized folders.
+  toolReported = 'generic_unrecognized_patch';
   await poll();
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  assert.match(d.querySelector('#setup-body').textContent, /No live files_patch_v1 tool/);
+  assert.match(d.querySelector('#setup-body').textContent, /No live Gemini edit tool/);
+  imageReported = true;
+  await poll();
+  assert.match(d.querySelector('#setup-body').textContent, /Core reports view_image for approved image files/);
+  toolReported = 'apply_patch';
+  await poll();
+  assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
+  assert.match(d.querySelector('#setup-body').textContent, /live scoped existing-file edit tools: apply_patch/);
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /files_patch_v1/);
   toolReported = 'files_patch_v1';
   await poll();
   assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  assert.match(d.querySelector('#setup-body').textContent, /live scoped text files_patch_v1 tool/);
+  assert.match(d.querySelector('#setup-body').textContent, /live scoped existing-file edit tools: files_patch_v1/);
   assert.match(d.querySelector('#setup-body').textContent, /Each request still requires authorization/);
   await nav('tools');
   d.querySelector('[data-surface=gemini]').click();
-  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','files_patch_v1']);
+  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','view_image','files_patch_v1']);
 
   const locale = d.querySelector('#locale-select');
   locale.value = 'th';
@@ -528,7 +537,7 @@ test('only a locally qualified Windows root offers explicit Gemini edit and labe
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /บันทึกสิทธิ์แก้ไขแล้ว/);
   await nav('connections');
   assert.match(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
-  assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือ files_patch_v1/);
+  assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: files_patch_v1/);
   assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
 
   // A global read-only update must fail closed even if stale eligibility
@@ -1058,3 +1067,68 @@ for (const [lane, command, failStatus] of [
     }
   });
 }
+
+test('Gemini project commands are independent owner opt-in, no inheritance from Edit, and revoke under read-only', async t => {
+  const root = { alias:'workspace', path:'/fixture/workspace', chatgpt:true, gemini:'edit',
+    gemini_edit_available:true, gemini_command:false, gemini_command_available:true, gemini_command_active:false };
+  let readOnly=false, allow=false, reported=false, names=['exec_command','write_stdin'];
+  const {d,w,calls,poll,revoke} = await setup(t,false,false,{ responses:{
+    folder_list:()=>({roots:[root],gemini_edit_backend_supported:true}),
+    settings_summary:()=>({profile:'fixture',read_only:readOnly,approved_roots:[root],connections:{}}),
+    tools_state:()=>({surfaces:[{surface:'core',capabilities:{command:true},tools:names.map(name=>({name,live:true}))},
+      {surface:'gemini',capabilities:{read:true,edit:true,command:reported},tools:names.map(name=>({name,live:true}))}]}),
+    set_gemini_command:({alias,enabled})=>{
+      assert.equal(alias,'workspace');
+      if(enabled&&!allow)return false;
+      root.gemini_command=enabled;
+      root.gemini_command_active=enabled;
+      return true;
+    },
+  }});
+  const nav=async page=>{d.querySelector('.nav-btn[data-page='+page+']').click();await settle();};
+  const toggle=()=>d.querySelector('.panel.is-active [data-focus=gemini-command-workspace]');
+  const note=()=>d.getElementById(toggle().getAttribute('aria-describedby')).textContent;
+  assert.equal(toggle().getAttribute('aria-pressed'),'false');
+  assert.equal(toggle().disabled,false);
+  assert.match(note(),/separate.*read.*write.*execute.*Windows.*network.*Linux.*IPC/is);
+  assert.ok(!calls.some(c=>c.command==='set_gemini_command'));
+  toggle().focus(); toggle().click(); await settle();
+  assert.equal(root.gemini_command,false);
+  assert.equal(toggle().getAttribute('aria-pressed'),'false');
+  await nav('connections');
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
+  allow=true;
+  await nav('home');
+  toggle().click();await settle();
+  assert.equal(root.gemini_command,true);
+  assert.equal(toggle().getAttribute('aria-pressed'),'true');
+  assert.match(note(),/Saved on/);
+  await nav('connections');
+  // Core tools alone cannot prove live Gemini commands.
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
+  reported=true;await poll();
+  assert.match(d.querySelector('#setup-body').textContent,/Core reports project command tools: exec_command, write_stdin/);
+  // A persisted opt-in whose physical root no longer qualifies is not a live command grant.
+  root.gemini_command_active=false;await poll();
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
+  await nav('home');
+  assert.match(note(),/Saved on · not currently qualified.*workspace changed/);
+  assert.equal(toggle().disabled,false);
+  root.gemini_command_active=true;await poll();
+  await nav('connections');
+  names=['terminal','shell'];await poll();
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
+  const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));
+  await nav('home');
+  assert.match(note(),/สิทธิ์แยก.*อ่าน.*เขียน.*รัน.*Windows.*เครือข่าย.*Linux.*IPC/s);
+  readOnly=true;root.gemini_command_available=false;root.gemini_command_active=false;await poll();
+  assert.equal(toggle().disabled,false); // retained grant always revocable
+  toggle().click();await settle();
+  assert.equal(root.gemini_command,false);
+  assert.equal(toggle().disabled,true); // cannot enable under read-only
+  toggle().click();await settle();
+  assert.deepEqual(calls.filter(c=>c.command==='set_gemini_command').map(c=>JSON.stringify(c.args)),
+    ['{"alias":"workspace","enabled":true}','{"alias":"workspace","enabled":true}','{"alias":"workspace","enabled":false}']);
+  revoke();await poll();
+  assert.ok(!toggle()||toggle().disabled);
+});

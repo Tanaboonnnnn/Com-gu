@@ -5,7 +5,8 @@
 //! proxy never logs the tokenized route path, the bearer token or the body.
 
 use crate::connections::{
-    ConnectionStatus, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, set_gateway,
+    ConnectionStatus, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, TailscaleConfig,
+    set_gateway,
 };
 use crate::log::BoundedLog;
 use comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority;
@@ -27,6 +28,217 @@ const PROXY_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 const FORWARDED_MCP_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
+
+pub(crate) type RetainedGatewayOwner<'a> = (
+    &'a Arc<comgu_profile::ProfileLease>,
+    &'a [(String, std::path::PathBuf)],
+);
+
+#[cfg(target_os = "linux")]
+mod retained_route {
+    use super::*;
+    use crate::{Settings, settings::TailscaleSettings};
+    use comgu_gemini_gateway::RouteRecord;
+    use comgu_tunnel::{LocalApiClient, LocalListener, TailscaleStatus, classify_issuer};
+    use std::{
+        fs::File,
+        os::fd::AsRawFd,
+        path::PathBuf,
+        sync::{
+            Weak,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    // The saved route is pinned to the actual leased directory, exact bytes,
+    // approved single workspace and owner enablement. The original
+    // PairingGrant separately pins the live filesystem/capability scope.
+    struct RetainedArea {
+        profile: PathBuf,
+        lease: Weak<comgu_profile::ProfileLease>,
+        directory: File,
+        route: Vec<u8>,
+        root: String,
+        tailscale: Option<TailscaleSettings>,
+        states: Arc<Mutex<ConnectionsState>>,
+        mapping_current: Arc<AtomicBool>,
+    }
+
+    impl RetainedArea {
+        fn held_path(&self) -> PathBuf {
+            PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
+        }
+
+        fn current(&self) -> bool {
+            let Some(lease) = self.lease.upgrade() else {
+                return false;
+            };
+            if !lease.owns_zrok_profile(&self.profile) {
+                return false;
+            }
+            let Ok(Some(named)) = lease.open_retained_gemini_dir() else {
+                return false;
+            };
+            let (Ok(named), Ok(held)) =
+                (rustix::fs::fstat(named), rustix::fs::fstat(&self.directory))
+            else {
+                return false;
+            };
+            if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino)
+                || RunningGateway::read_retained_owner_route(&self.held_path()).as_ref()
+                    != Ok(&self.route)
+            {
+                return false;
+            }
+            let Ok(settings) = Settings::load(&self.profile) else {
+                return false;
+            };
+            let mut roots = settings.approved_roots.iter().filter(|r| r.gemini != "off");
+            settings.connections.gemini_gateway
+                && roots.next().is_some_and(|r| r.alias == self.root)
+                && roots.next().is_none()
+                && !settings
+                    .approved_roots
+                    .iter()
+                    .any(|r| overlaps(&self.profile, &r.path))
+                && self.tailscale.as_ref().is_none_or(|saved| {
+                    self.mapping_current.load(Ordering::Acquire)
+                        && settings.connections.tailscale
+                        && &settings.connection_settings.tailscale == saved
+                        // No duplicate LocalAPI polling per MCP action. The
+                        // existing observation worker reports missing/private/
+                        // changed maps; an observed refusal closes this proof.
+                        && self.states.lock().is_ok_and(|state| state.tailscale == ConnectionStatus::running("tailscale serve mapping matches"))
+                })
+        }
+    }
+
+    fn overlaps(profile: &Path, other: &Path) -> bool {
+        profile.starts_with(other) || other.starts_with(profile)
+    }
+
+    #[allow(clippy::too_many_arguments)] // retained owner/observer authority
+    pub(super) fn restore(
+        config: GeminiGatewayConfig,
+        grant: PairingGrant,
+        profile: &Path,
+        server: &RunningServer,
+        owner: RetainedGatewayOwner<'_>,
+        active_observer: Option<&TailscaleConfig>,
+        states: &Arc<Mutex<ConnectionsState>>,
+        mapping_current: Arc<AtomicBool>,
+    ) -> Result<RunningGateway, GatewayError> {
+        let (lease, roots) = owner;
+        if !lease.owns_zrok_profile(profile)
+            || !grant.is_current()
+            || roots.iter().any(|(_, path)| {
+                std::fs::canonicalize(path).map_or(true, |path| overlaps(profile, &path))
+            })
+        {
+            return Err(GatewayError::RetainedPairRequired);
+        }
+        let directory = lease
+            .open_retained_gemini_dir()
+            .map_err(|_| GatewayError::RouteMismatch)?
+            .ok_or(GatewayError::NoRoute)?;
+        let directory = File::from(directory);
+        let path = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+        let bytes = RunningGateway::read_retained_owner_route(&path)?;
+        let record = RouteRecord::parse(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
+        let settings = Settings::load(profile).map_err(|_| GatewayError::RetainedPairRequired)?;
+        let mut approved = settings.approved_roots.iter().filter(|r| r.gemini != "off");
+        if !settings.connections.gemini_gateway
+            || !approved
+                .next()
+                .is_some_and(|r| r.alias == record.selected_root)
+            || approved.next().is_some()
+            || settings
+                .approved_roots
+                .iter()
+                .any(|r| overlaps(profile, &r.path))
+        {
+            return Err(GatewayError::RetainedPairRequired);
+        }
+        // Do not silently claim or establish a Tailscale mapping. Existing
+        // owner-enabled saved observation must match the exact route, and
+        // read-only provider evidence must prove the same existing public map.
+        let tailscale = if classify_issuer(&record.issuer).is_some() {
+            let observer = settings
+                .connection_config()
+                .tailscale
+                .ok_or(GatewayError::RouteMismatch)?;
+            let active = active_observer.ok_or(GatewayError::RouteMismatch)?;
+            if active.endpoint != observer.endpoint
+                || active.route.canonical_issuer() != observer.route.canonical_issuer()
+                || active.route.selected_root() != observer.route.selected_root()
+                || active.route.port() != observer.route.port()
+                || observer.route.canonical_issuer() != record.issuer
+                || observer.route.selected_root() != record.selected_root
+                || observer.route.port() != record.port
+                || !matches!(
+                    LocalApiClient::new(observer.endpoint)
+                        .classify(&observer.route, LocalListener::NoOwnerPortFree),
+                    Ok(TailscaleStatus::NeedsVerification {
+                        mapped: true,
+                        foreground: false
+                    })
+                )
+            {
+                return Err(GatewayError::RouteMismatch);
+            }
+            // The same observer starts immediately after the restored
+            // listener. Before it starts, use only this actual fresh read.
+            crate::connections::set_tailscale(
+                states,
+                ConnectionStatus::running("tailscale serve mapping matches"),
+            );
+            Some(settings.connection_settings.tailscale)
+        } else {
+            None
+        };
+        let area = Arc::new(RetainedArea {
+            profile: profile.to_path_buf(),
+            lease: Arc::downgrade(lease),
+            directory,
+            route: bytes,
+            root: record.selected_root.clone(),
+            tailscale,
+            states: Arc::clone(states),
+            mapping_current,
+        });
+        let owned_path = area.held_path();
+        if !area.current() || !grant.is_current() {
+            return Err(GatewayError::RetainedPairRequired);
+        }
+        let retired = AtomicBool::new(false);
+        let exact_grant = PairingGrant::new(grant.digest(), move || {
+            if retired.load(Ordering::Acquire) {
+                return false;
+            }
+            let valid = grant.is_current() && area.current();
+            if !valid {
+                retired.store(true, Ordering::Release);
+            }
+            valid && !retired.load(Ordering::Acquire)
+        });
+        let target =
+            LoopbackTarget::parse(server.gemini_url()).map_err(|_| GatewayError::InvalidRoute)?;
+        let proxy: Arc<dyn McpProxy> = Arc::new(
+            CoreMcpProxy::new(target, exact_grant)
+                .with_authenticated_desktop(server.authenticated_gemini_desktop()),
+        );
+        RunningGateway::restore_retained_owner_route(
+            &owned_path,
+            &record.selected_root,
+            proxy,
+            RestoreOptions {
+                port_override: None,
+                pin_style: config.pin_style,
+                clock: config.clock,
+            },
+        )
+    }
+}
 
 pub(crate) struct GatewayProvider {
     gateway: RunningGateway,
@@ -81,6 +293,50 @@ impl GatewayProvider {
                 },
             ),
         };
+        Self::report_start(result, state, log)
+    }
+
+    #[allow(clippy::too_many_arguments)] // existing owner lease and exact observer
+    pub(crate) fn start_retained(
+        config: GeminiGatewayConfig,
+        grant: Option<PairingGrant>,
+        profile: &Path,
+        server: &RunningServer,
+        state: &Arc<Mutex<ConnectionsState>>,
+        log: &BoundedLog,
+        owner: Option<RetainedGatewayOwner<'_>>,
+        observer: Option<&TailscaleConfig>,
+        mapping_current: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Option<Self> {
+        let result = match (grant, owner, mapping_current) {
+            #[cfg(target_os = "linux")]
+            (Some(grant), Some(owner), Some(mapping_current)) => retained_route::restore(
+                config,
+                grant,
+                profile,
+                server,
+                owner,
+                observer,
+                state,
+                mapping_current,
+            ),
+            // Generic legacy directories on other platforms do not carry a
+            // held owner proof. Never silently bind their external port.
+            #[cfg(not(target_os = "linux"))]
+            (Some(_), Some(_), Some(_)) => {
+                let _ = (config, profile, server, observer);
+                Err(GatewayError::RetainedPairRequired)
+            }
+            _ => Err(GatewayError::NoRoute),
+        };
+        Self::report_start(result, state, log)
+    }
+
+    fn report_start(
+        result: Result<RunningGateway, GatewayError>,
+        state: &Arc<Mutex<ConnectionsState>>,
+        log: &BoundedLog,
+    ) -> Option<Self> {
         match result {
             Ok(gateway) => {
                 let port = gateway.port();
@@ -143,6 +399,9 @@ fn gateway_reason(error: GatewayError) -> &'static str {
         GatewayError::NoRoute => "gemini route is not configured",
         GatewayError::RouteMismatch => "gemini route does not match",
         GatewayError::StaleIntent => "gemini zrok resume intent is stale",
+        GatewayError::RetainedPairRequired => {
+            "gemini current retained pairing or private owner route unavailable"
+        }
         GatewayError::NotZrok => "gemini route is not zrok2",
         GatewayError::Zrok(_) => "gemini zrok admission refused",
         GatewayError::Bind => "gemini gateway listener could not bind",
@@ -198,8 +457,8 @@ impl McpProxy for CoreMcpProxy {
         authority: AuthenticatedProxyAuthority,
     ) -> BoxFuture<'static, ProxyResponse> {
         // Workspace tools retain their original independently scoped raw
-        // routing. Only discovery/initialize and exact desktop calls enter
-        // the optional in-process authenticated Desktop scope.
+        // routing. Only discovery/initialize and exact desktop/terminal calls enter
+        // the optional in-process authenticated scope.
         let refused = self.unregistered_desktop_response(&request);
         let catalog = self.authenticated_desktop.is_some()
             && request.method == "POST"
@@ -225,13 +484,25 @@ impl McpProxy for CoreMcpProxy {
                 }
             };
             let grant = self.grant.clone();
-            let principal = authority.principal() == request.principal;
+            let matching_principal = authority.principal() == request.principal;
+            let principal = comgu_gemini_gateway::crypto::sha256(authority.principal().as_bytes());
+            let lifetime_grant = grant.clone();
+            let lifetime_authority = authority.clone();
             let session_current: Arc<dyn Fn() -> bool + Send + Sync> =
-                Arc::new(move || principal && authority.is_current_for(&grant));
+                Arc::new(move || matching_principal && authority.is_current_for(&grant));
+            let lifetime_current: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                matching_principal && lifetime_authority.lifetime_current_for(&lifetime_grant)
+            });
             return Box::pin(async move {
                 into_proxy_response(
                     handle
-                        .dispatch(&headers, &request.body, session_current)
+                        .dispatch(
+                            &headers,
+                            &request.body,
+                            principal,
+                            session_current,
+                            lifetime_current,
+                        )
                         .await,
                 )
             });
@@ -317,8 +588,10 @@ impl CoreMcpProxy {
                 ));
             }
         };
-        let response =
-            comgu_mcp_server::server::unregistered_gemini_desktop_call(&headers, &request.body)?;
+        let response = comgu_mcp_server::server::unregistered_gemini_authenticated_call(
+            &headers,
+            &request.body,
+        )?;
         Some(into_proxy_response(response))
     }
 }

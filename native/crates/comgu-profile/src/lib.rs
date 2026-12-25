@@ -194,6 +194,21 @@ impl ProfileLease {
         &self,
         create: bool,
     ) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
+        self.open_fixed_owner_dir("gemini-zrok-native", create)
+    }
+
+    /// Existing generic gateway directory, never a creation or repair path.
+    #[cfg(target_os = "linux")]
+    pub fn open_retained_gemini_dir(&self) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
+        self.open_fixed_owner_dir("gemini", false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_fixed_owner_dir(
+        &self,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, mkdirat, openat, statat};
         use rustix::io::Errno;
         let owner = rustix::process::geteuid().as_raw();
@@ -204,11 +219,10 @@ impl ProfileLease {
         {
             return Err(LeaseError::UnsafeProfile);
         }
-        const NAME: &str = "gemini-zrok-native";
         let open = || {
             openat(
                 &self._directory,
-                NAME,
+                name,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
@@ -217,7 +231,7 @@ impl ProfileLease {
             Ok(fd) => fd,
             Err(Errno::NOENT) if !create => return Ok(None),
             Err(Errno::NOENT) => {
-                mkdirat(&self._directory, NAME, Mode::RWXU)
+                mkdirat(&self._directory, name, Mode::RWXU)
                     .map_err(|_| LeaseError::UnsafeProfile)?;
                 rustix::fs::fsync(&self._directory).map_err(|_| LeaseError::Unavailable)?;
                 open().map_err(|_| LeaseError::UnsafeProfile)?
@@ -225,7 +239,7 @@ impl ProfileLease {
             Err(_) => return Err(LeaseError::UnsafeProfile),
         };
         let admitted = fstat(&directory).map_err(|_| LeaseError::Unavailable)?;
-        let named = statat(&self._directory, NAME, AtFlags::SYMLINK_NOFOLLOW)
+        let named = statat(&self._directory, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| LeaseError::UnsafeProfile)?;
         if FileType::from_raw_mode(admitted.st_mode) != FileType::Directory
             || admitted.st_uid != owner

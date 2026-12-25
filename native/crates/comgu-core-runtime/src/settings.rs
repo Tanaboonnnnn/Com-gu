@@ -41,6 +41,7 @@ pub enum SettingsError {
     ProviderConfigurationUnavailable,
     ProviderSetupUnavailable,
     GeminiEditUnavailable,
+    GeminiCommandUnavailable,
     ReadOnlyPermissionEnable,
     DisableProviderFirst,
     InvalidRoot,
@@ -65,6 +66,7 @@ impl fmt::Display for SettingsError {
             Self::GeminiEditUnavailable => {
                 "Gemini edit requires enabled read/change permissions and an available native editor for this folder"
             }
+            Self::GeminiCommandUnavailable => "Gemini commands require explicit approval of this exact current workspace, enabled read/program permissions and native confinement",
             Self::ReadOnlyPermissionEnable => "permission increases require the owner to turn off read-only first",
             Self::DisableProviderFirst => {
                 "disable the saved provider before replacing its configuration"
@@ -85,8 +87,33 @@ impl std::error::Error for SettingsError {}
 pub struct ApprovedRoot {
     pub chatgpt: bool,
     pub gemini: String,
+    /// Explicit local owner approval, never inferred from read/edit or GUI.
+    pub gemini_command: bool,
+    /// Native directory identity at the actual owner confirmation; retained
+    /// as private profile data, never published in MCP or renderer projection.
+    pub gemini_command_identity: Option<String>,
     pub alias: String,
     pub path: PathBuf,
+}
+
+/// Immutable native owner selection for a command grant. The UI displays
+/// this exact directory; the transaction re-identifies it before saving.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeminiCommandSelection {
+    alias: String,
+    path: PathBuf,
+    identity: Vec<u8>,
+    generation: Option<String>,
+    share: String,
+    ceiling: crate::EffectiveCapabilities,
+}
+impl GeminiCommandSelection {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(crate) fn identity(&self) -> &[u8] {
+        &self.identity
+    }
 }
 
 /// Stored OpenAI Secure MCP Tunnel configuration. The tunnel ID, API key and
@@ -441,10 +468,17 @@ impl Settings {
         let mut approved_roots = Vec::with_capacity(roots_array.len());
         for entry in roots_array {
             let entry = entry.as_object().ok_or(SettingsError::InvalidRoot)?;
-            if entry
-                .keys()
-                .any(|key| !matches!(key.as_str(), "alias" | "path" | "chatgpt" | "gemini"))
-            {
+            if entry.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "alias"
+                        | "path"
+                        | "chatgpt"
+                        | "gemini"
+                        | "gemini_command"
+                        | "gemini_command_identity"
+                )
+            }) {
                 return Err(SettingsError::UnknownField);
             }
             let alias = entry
@@ -468,6 +502,20 @@ impl Settings {
                     return Err(SettingsError::InvalidRoot);
                 }
                 root.gemini = mode.to_owned();
+            }
+            if let Some(value) = entry.get("gemini_command") {
+                root.gemini_command = value.as_bool().ok_or(SettingsError::InvalidRoot)?;
+            }
+            if let Some(value) = entry.get("gemini_command_identity") {
+                let identity = value.as_str().ok_or(SettingsError::InvalidRoot)?;
+                if !matches!(identity.len(), 32 | 48)
+                    || !identity
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                {
+                    return Err(SettingsError::InvalidRoot);
+                }
+                root.gemini_command_identity = Some(identity.to_owned());
             }
             approved_roots.push(root);
         }
@@ -609,6 +657,14 @@ pub enum SettingsEdit {
     /// Explicit trusted local owner choice; not an MCP or remote operation.
     /// Separate from global Desktop permission and ChatGPT's own grants.
     GeminiDesktopEnabled(bool),
+    /// Per-workspace command consent: the owner shown the exact native folder
+    /// must confirm again if path, identity or material grant changed.
+    GeminiCommand {
+        alias: String,
+        enabled: bool,
+        host_ceiling: crate::EffectiveCapabilities,
+        selection: Option<GeminiCommandSelection>,
+    },
     /// Change the enable bit of exactly one already saved provider.
     ProviderEnabled {
         name: String,
@@ -751,6 +807,106 @@ impl Settings {
             let _ = (alias, host_ceiling);
             false
         }
+    }
+
+    /// The same native default confinement as GPT is available on supported
+    /// Windows/Linux hosts. Actual platform admission is checked at spawn;
+    /// this inexpensive projection is not an assertion that the OS admitted
+    /// every future process or offers stronger read/network/UI isolation.
+    pub fn gemini_command_available(
+        &self,
+        alias: &str,
+        host: crate::EffectiveCapabilities,
+    ) -> bool {
+        let live = self.restrict(host);
+        cfg!(any(windows, target_os = "linux"))
+            && live.read
+            && live.command
+            && self
+                .approved_roots
+                .iter()
+                .any(|root| root.alias == alias && root.gemini != "off")
+    }
+
+    pub fn gemini_command_selection(
+        &self,
+        alias: &str,
+        host: crate::EffectiveCapabilities,
+    ) -> Option<GeminiCommandSelection> {
+        if !self.gemini_command_available(alias, host) {
+            return None;
+        }
+        let root = self
+            .approved_roots
+            .iter()
+            .find(|root| root.alias == alias)?;
+        let verified = validate_root(alias, root.path.to_str()?).ok()?;
+        if verified.path != root.path {
+            return None;
+        }
+        let identity = directory_identity(&verified.path).ok()?;
+        Some(GeminiCommandSelection {
+            alias: alias.to_owned(),
+            path: verified.path,
+            identity,
+            generation: self.gemini_grant_generation.clone(),
+            share: root.gemini.clone(),
+            // Only material command/read permissions; unrelated UI edits do
+            // not invalidate a previously shown local selection.
+            ceiling: crate::EffectiveCapabilities {
+                read: self.restrict(host).read,
+                command: self.restrict(host).command,
+                ..crate::EffectiveCapabilities::default()
+            },
+        })
+    }
+
+    /// Qualify only persisted owner-approved directory identities. A settings
+    /// flag without its proof or a replaced directory is not a command grant.
+    pub(crate) fn gemini_command_roots(
+        &self,
+        host: crate::EffectiveCapabilities,
+    ) -> Vec<(String, Vec<u8>)> {
+        if self.gemini_grant_generation.is_none() {
+            return Vec::new();
+        }
+        self.approved_roots
+            .iter()
+            .filter(|root| root.gemini_command && self.gemini_command_available(&root.alias, host))
+            .filter_map(|root| {
+                let selection = self.gemini_command_selection(&root.alias, host)?;
+                if root.gemini_command_identity.as_deref()
+                    != Some(comgu_gemini_gateway::crypto::hex(&selection.identity).as_str())
+                {
+                    return None;
+                }
+                Some((root.alias.clone(), selection.identity))
+            })
+            .collect()
+    }
+
+    pub fn gemini_command_active_for(
+        &self,
+        alias: &str,
+        host: crate::EffectiveCapabilities,
+    ) -> bool {
+        self.gemini_grant_generation.is_some()
+            && self
+                .approved_roots
+                .iter()
+                .find(|root| root.alias == alias)
+                .is_some_and(|root| {
+                    root.gemini_command
+                        && self
+                            .gemini_command_selection(alias, host)
+                            .is_some_and(|selection| {
+                                root.gemini_command_identity.as_deref()
+                                    == Some(
+                                        comgu_gemini_gateway::crypto::hex(&selection.identity)
+                                            .as_str(),
+                                    )
+                            })
+                })
     }
 
     // The generic V4A backend uses Core's approved existing-file update
@@ -1016,13 +1172,30 @@ impl Settings {
         grants
     }
 
+    fn command_settings(&self) -> Vec<(&str, &Path, Option<&str>)> {
+        let mut values: Vec<_> = self
+            .approved_roots
+            .iter()
+            .filter(|root| root.gemini_command)
+            .map(|root| {
+                (
+                    root.alias.as_str(),
+                    root.path.as_path(),
+                    root.gemini_command_identity.as_deref(),
+                )
+            })
+            .collect();
+        values.sort_unstable();
+        values
+    }
+
     fn same_configured_grant(&self, other: &Self) -> bool {
         if !self.same_gemini_desktop_ceiling(other) {
             return false;
         }
         let left = self.gemini_grants();
         let right = other.gemini_grants();
-        if left != right {
+        if left != right || self.command_settings() != other.command_settings() {
             return false;
         }
         if left.is_empty() {
@@ -1034,6 +1207,7 @@ impl Settings {
         let right = other.restrict(crate::core_capabilities());
         left.read == right.read
             && left.search == right.search
+            && (self.command_settings().is_empty() || left.command == right.command)
             && (!self.approved_roots.iter().any(|root| root.gemini == "edit")
                 || (left.read && left.edit) == (right.read && right.edit))
     }
@@ -1080,6 +1254,17 @@ impl Settings {
             return Err(SettingsError::Unsafe);
         }
 
+        let mut commands = self.gemini_command_roots(caps);
+        commands.sort_unstable();
+        // Do not bind a newer observation than the directory identity already
+        // captured by this same immutable pairing material.
+        if commands.iter().any(|(alias, id)| {
+            !roots
+                .iter()
+                .any(|(name, _, _, identity)| *name == alias && identity == id)
+        }) {
+            return Err(SettingsError::Unsafe);
+        }
         let material = if edit_roots.is_empty() {
             // Keep the original text-only file material as the base scope
             // when no held edit backend exists, including unsupported platforms.
@@ -1143,6 +1328,18 @@ impl Settings {
                     "comgu:gemini-workspace-grant:generic-v4a-update:v6",
                     file_scope,
                     generic,
+                ))
+                .map_err(|_| SettingsError::InvalidValue)?,
+            )
+        };
+        let file_scope = if commands.is_empty() {
+            file_scope
+        } else {
+            comgu_gemini_gateway::crypto::sha256(
+                &serde_json::to_vec(&(
+                    "comgu:gemini-workspace-grant:scoped-native-command:v7",
+                    file_scope,
+                    commands,
                 ))
                 .map_err(|_| SettingsError::InvalidValue)?,
             )
@@ -1218,7 +1415,10 @@ impl Settings {
         // Stored edit and Full Desktop rights must match the actual caller's
         // configured profile. A programmatic in-memory override must never
         // introduce write or broader GUI authority.
-        if (!edits.is_empty() || !generic.is_empty() || self.gemini_desktop_enabled)
+        if (!edits.is_empty()
+            || !generic.is_empty()
+            || self.gemini_desktop_enabled
+            || !self.gemini_command_roots(host_ceiling).is_empty())
             && expected != original_disk
         {
             return Err(SettingsError::Unsafe);
@@ -1289,9 +1489,37 @@ impl Settings {
             .as_array_mut()
             .ok_or(SettingsError::InvalidRoot)?;
         let explicit_gemini_desktop = matches!(&edit, SettingsEdit::GeminiDesktopEnabled(_));
+        let explicit_command_enable =
+            matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. });
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
             SettingsEdit::GeminiDesktopEnabled(on) => doc["gemini_desktop_enabled"] = json!(on),
+            SettingsEdit::GeminiCommand {
+                alias,
+                enabled,
+                host_ceiling,
+                selection,
+            } => {
+                let root = roots
+                    .iter_mut()
+                    .find(|r| r["alias"] == alias)
+                    .ok_or(SettingsError::InvalidRoot)?;
+                if enabled {
+                    let selected = selection
+                        .filter(|selected| {
+                            before
+                                .gemini_command_selection(&alias, host_ceiling)
+                                .as_ref()
+                                == Some(selected)
+                        })
+                        .ok_or(SettingsError::GeminiCommandUnavailable)?;
+                    root["gemini_command"] = json!(true);
+                    root["gemini_command_identity"] =
+                        json!(comgu_gemini_gateway::crypto::hex(&selected.identity));
+                } else {
+                    clear_gemini_command(root);
+                }
+            }
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id,
                 desktop_tunnel_id,
@@ -1455,6 +1683,9 @@ impl Settings {
                     .iter_mut()
                     .find(|r| r["alias"] == alias)
                     .ok_or(SettingsError::InvalidRoot)?;
+                if alias != replacement {
+                    clear_gemini_command(root);
+                }
                 root["alias"] = json!(replacement);
             }
             SettingsEdit::Share {
@@ -1490,21 +1721,25 @@ impl Settings {
             || (explicit_gemini_desktop
                 && after.gemini_desktop_enabled
                 && before.gemini_desktop_grant_generation.is_none());
-        let bytes = if before.same_configured_grant(&after) && !desktop_changed {
-            bytes
-        } else {
-            // Rotate atomically with the private settings edit. An off/on or
-            // remove/re-add sequence cannot revive an old refresh token even
-            // if Core did not run between those edits.
-            let mut generation = [0u8; 16];
-            getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
-            doc["gemini_grant_generation"] = json!(comgu_gemini_gateway::crypto::hex(&generation));
-            let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
-            if bytes.len() > MAX_SETTINGS_BYTES {
-                return Err(SettingsError::TooLarge);
-            }
-            bytes
-        };
+        let repair_command_epoch =
+            explicit_command_enable && before.gemini_grant_generation.is_none();
+        let bytes =
+            if before.same_configured_grant(&after) && !desktop_changed && !repair_command_epoch {
+                bytes
+            } else {
+                // Rotate atomically with the private settings edit. An off/on or
+                // remove/re-add sequence cannot revive an old refresh token even
+                // if Core did not run between those edits.
+                let mut generation = [0u8; 16];
+                getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+                doc["gemini_grant_generation"] =
+                    json!(comgu_gemini_gateway::crypto::hex(&generation));
+                let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+                if bytes.len() > MAX_SETTINGS_BYTES {
+                    return Err(SettingsError::TooLarge);
+                }
+                bytes
+            };
         // Do not turn a manually malformed opt-in (missing its owner epoch)
         // into permission merely because some unrelated Desktop bit changed.
         let bytes = if desktop_changed
@@ -1637,7 +1872,17 @@ fn set_root_share(
         .ok_or(SettingsError::InvalidRoot)?;
     root["chatgpt"] = serde_json::json!(chatgpt);
     root["gemini"] = serde_json::json!(gemini);
+    if gemini == "off" {
+        clear_gemini_command(root);
+    }
     Ok(())
+}
+
+fn clear_gemini_command(root: &mut Value) {
+    if let Some(object) = root.as_object_mut() {
+        object.remove("gemini_command");
+        object.remove("gemini_command_identity");
+    }
 }
 
 // A canonical pathname alone is not a directory identity after replacement.
@@ -1905,6 +2150,8 @@ fn validate_root_spelling(alias: &str, path: &str) -> Result<ApprovedRoot, Setti
     Ok(ApprovedRoot {
         chatgpt: true,
         gemini: "off".into(),
+        gemini_command: false,
+        gemini_command_identity: None,
         alias: alias.to_owned(),
         path: raw.to_owned(),
     })
@@ -2787,6 +3034,119 @@ mod tests {
         .into_bytes()
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn gemini_command_requires_exact_owner_selection_and_rotates_only_its_grant() {
+        let (_scratch, profile, root, _lease) = core_owner_fixture("command-grant");
+        let host = crate::core_capabilities();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+        let before = Settings::load(&profile).unwrap();
+        assert!(!before.gemini_command_active_for("project", host));
+        assert!(before.gemini_command_roots(host).is_empty());
+        assert!(before.gemini_command_available("project", host));
+        let selection = before.gemini_command_selection("project", host).unwrap();
+        assert_eq!(selection.path(), canonical(&root));
+        let old = before.live_pairing_grant(&profile, host, &[]).unwrap();
+        let enable = |selection| SettingsEdit::GeminiCommand {
+            alias: "project".into(),
+            enabled: true,
+            host_ceiling: host,
+            selection,
+        };
+        assert_eq!(
+            Settings::edit(&profile, enable(None)),
+            Err(SettingsError::GeminiCommandUnavailable)
+        );
+        Settings::edit(&profile, enable(Some(selection.clone()))).unwrap();
+        let enabled = Settings::load(&profile).unwrap();
+        assert!(enabled.gemini_command_active_for("project", host));
+        assert_eq!(enabled.gemini_command_roots(host).len(), 1);
+        assert_eq!(enabled.core_grant_generation, before.core_grant_generation);
+        let new = enabled.live_pairing_grant(&profile, host, &[]).unwrap();
+        assert_ne!(new.digest(), old.digest());
+        assert!(!old.is_current());
+        assert!(new.is_current());
+        assert_eq!(
+            Settings::edit(&profile, enable(Some(selection))),
+            Err(SettingsError::GeminiCommandUnavailable)
+        );
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "command".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert!(!new.is_current());
+        let denied = Settings::load(&profile).unwrap();
+        assert!(!denied.gemini_command_active_for("project", host));
+        assert!(denied.gemini_command_selection("project", host).is_none());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "command".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let reenabled = Settings::load(&profile).unwrap();
+        assert!(reenabled.gemini_command_active_for("project", host));
+        assert_ne!(
+            reenabled.gemini_grant_generation,
+            enabled.gemini_grant_generation
+        );
+        let fresh = reenabled.live_pairing_grant(&profile, host, &[]).unwrap();
+        assert_ne!(fresh.digest(), new.digest());
+        assert!(!new.is_current());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "off".into(),
+            },
+        )
+        .unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+                gemini: "read".into(),
+            },
+        )
+        .unwrap();
+        let restored = Settings::load(&profile).unwrap();
+        assert!(!restored.approved_roots[0].gemini_command);
+        assert!(!restored.gemini_command_active_for("project", host));
+        assert!(!fresh.is_current());
+        let selection = restored.gemini_command_selection("project", host).unwrap();
+        Settings::edit(&profile, enable(Some(selection))).unwrap();
+        Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+        let readonly = Settings::load(&profile).unwrap();
+        assert!(!readonly.gemini_command_active_for("project", host));
+        Settings::edit(
+            &profile,
+            SettingsEdit::GeminiCommand {
+                alias: "project".into(),
+                enabled: false,
+                host_ceiling: Default::default(),
+                selection: None,
+            },
+        )
+        .unwrap();
+        assert!(!Settings::load(&profile).unwrap().approved_roots[0].gemini_command);
+    }
+
     #[test]
     fn missing_file_is_an_unconfigured_profile() {
         let scratch = Scratch::new("missing");
@@ -2807,6 +3167,8 @@ mod tests {
             vec![ApprovedRoot {
                 chatgpt: true,
                 gemini: "off".into(),
+                gemini_command: false,
+                gemini_command_identity: None,
                 alias: "project".to_owned(),
                 path: canonical(&other),
             }]

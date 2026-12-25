@@ -38,6 +38,7 @@ mod hints;
 mod jobs;
 mod manager;
 mod ripgrep;
+mod scoped;
 mod shell;
 mod text;
 mod toolchain;
@@ -64,6 +65,7 @@ pub use manager::{
     MIN_EMPTY_YIELD_TIME_MS, MIN_YIELD_TIME_MS, POST_EXIT_GRACE_MS, SESSION_ID_START,
 };
 pub use ripgrep::{locate_bundled_ripgrep, locate_ripgrep};
+pub use scoped::{SCOPED_EXEC_KIND, ScopedExecOwner, ScopedExecRecorder, ScopedExecReply};
 pub use shell::{
     DetectedShell, ShellType, default_user_shell, derive_exec_args, detect_shell_type, get_shell,
     get_shell_by_model_provided_path, shlex_join, shlex_quote,

@@ -87,11 +87,11 @@
       'cn.geminiUnknown': 'Edit status not reported',
       'edit.geminiUnqualifiedLimit': 'Edit is unavailable for this folder under the current native path, permissions or read-only limits.',
       'edit.geminiRetainedUnqualifiedLimit': 'Saved Edit grant retained; editing is currently unavailable for this folder under native path, permission or read-only limits.',
-      'step.geminiUnknownDesc': 'Core has not reported a live Gemini edit tool. Read and find depend on the reported tools and folder grants. Opening image files and running commands are unavailable.',
-      'edit.geminiOfferLimit': 'This Windows folder recently qualified for explicit scoped text edits. Selecting Edit checks the current folder again and saves a folder grant only; Gemini pairing and each request still require authorization.',
-      'edit.geminiQualifiedSaved': 'Saved Edit grant; this folder qualifies for scoped text edits. Live Gemini pairing and each request are checked separately.',
-      'step.geminiQualifiedDesc': 'Windows can grant scoped text edits to qualifying folders. No live files_patch_v1 tool is reported for this Core session yet. Opening image files and running commands are unavailable.',
-      'step.geminiEditDesc': 'Core reports a live scoped text files_patch_v1 tool for explicitly granted, qualified Gemini folders. Each request still requires authorization. Opening image files and running commands are unavailable.',
+      'step.geminiUnknownDesc': 'Core has not reported a live Gemini edit tool. File access depends on the reported tools and explicit folder grants.',
+      'edit.geminiOfferLimit': 'This folder recently qualified for explicit scoped text edits to existing files only. Selecting Edit checks the current folder again and saves a folder grant only; Gemini pairing and each request still require authorization.',
+      'edit.geminiQualifiedSaved': 'Saved Edit grant; this folder qualifies for scoped text edits to existing files only. Live Gemini pairing and each request are checked separately.',
+      'step.geminiQualifiedDesc': 'Qualifying folders can grant scoped edits to existing files. No live Gemini edit tool is reported for this Core session yet.',
+      'step.geminiEditDesc': 'Core reports live scoped existing-file edit tools: {tools}. Each request still requires authorization. No file creation, deletion or rename through these edit tools.',
       'geminiDesktop.title': 'Gemini Full Desktop',
       'geminiDesktop.note': 'Separate opt-in for an authorized Gemini OAuth client to view or control the entire desktop, including switching windows and reading or writing the clipboard, within current local permissions. No background input. Changing this restarts Core and may require pairing again. Turn off to revoke.',
       'geminiDesktop.off': 'Off · no saved Gemini Desktop grant',
@@ -103,9 +103,20 @@
       'geminiDesktop.control': 'computer (foreground mouse and keyboard)',
       'geminiDesktop.clipboard_read': 'computer (clipboard read)',
       'geminiDesktop.clipboard_write': 'computer (clipboard write)',
+      'geminiFile.imageLive': 'Core reports view_image for approved image files.',
+      'geminiFile.imagePending': 'Image-file viewing not reported live.',
+      'geminiFile.commandLive': 'Core reports project command tools: {tools}. Only an explicitly authorized and confined workspace is permitted.',
+      'geminiFile.commandPending': 'Project command tools not reported live.',
+      'geminiCommand.title': 'Gemini project commands',
+      'geminiCommand.off': 'Off · no saved command grant',
+      'geminiCommand.on': 'Saved on · revoke here',
+      'geminiCommand.savedPending': 'Saved on · not currently qualified. Revoke and approve again if the workspace changed.',
+      'geminiCommand.unavailable': 'Enabling is unavailable under the current workspace and permissions.',
+      'geminiCommand.note': 'Separate opt-in to read, write and execute commands under the existing ChatGPT Core confinement for this workspace; not implied by Edit. Windows does not confine all reads or network access; Linux does not separately confine GUI or IPC. Commands may have side effects. Changing this restarts Core and may require pairing again.',
+      'edit.geminiEditExisting': 'Edit (existing files)',
       'edit.geminiRetained': 'Edit (saved)',
-      'edit.geminiLimit': 'Gemini folder grant only. Opening image files, writing files and running commands are unavailable through the file gateway.',
-      'edit.geminiRetainedLimit': 'The saved Edit grant is retained, but writes are unavailable through Gemini in this build.',
+      'edit.geminiLimit': 'Gemini folder grant only. Read and image viewing require the corresponding reported tools; editing and project commands require separate qualification.',
+      'edit.geminiRetainedLimit': 'The saved Edit grant is retained, but writes are unavailable for this folder under the currently reported backend.',
       'cn.serverName': 'Server name',
       'cn.channel': 'Channel',
       'cn.state': 'State',
@@ -119,7 +130,7 @@
       'step.chatgpt': 'Add it in ChatGPT',
       'step.chatgptDesc': 'Add the Core connector in ChatGPT; the Desktop connector is optional.',
       'step.gemini': 'Connect Gemini',
-      'step.geminiDesc': 'This build supports finding and reading approved Gemini text files. Opening image files, file writes and commands are unavailable through the file gateway.',
+      'step.geminiDesc': 'Gemini can find and read approved files when the corresponding tools are reported. No live edit tool is reported.',
       'step.routing': 'Route through a tunnel (optional)',
       'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
       'route.setupOpenAi': 'Set up OpenAI Core tunnel',
@@ -407,11 +418,11 @@
       'cn.geminiUnknown': 'ยังไม่รายงานสถานะแก้ไข',
       'edit.geminiUnqualifiedLimit': 'โฟลเดอร์นี้ยังใช้การแก้ไขไม่ได้ภายใต้การตรวจสอบตำแหน่งไฟล์ สิทธิ์ หรือข้อจำกัดแบบอ่านอย่างเดียวในปัจจุบัน',
       'edit.geminiRetainedUnqualifiedLimit': 'เก็บสิทธิ์แก้ไขเดิมไว้ แต่ตอนนี้โฟลเดอร์นี้ยังแก้ไขไม่ได้ภายใต้การตรวจสอบตำแหน่งไฟล์ สิทธิ์ หรือข้อจำกัดแบบอ่านอย่างเดียว',
-      'step.geminiUnknownDesc': 'Core ยังไม่รายงานเครื่องมือแก้ไข Gemini ที่ใช้งานได้ การอ่านและค้นหาขึ้นอยู่กับเครื่องมือและสิทธิ์โฟลเดอร์ที่รายงาน ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
-      'edit.geminiOfferLimit': 'โฟลเดอร์ Windows นี้ผ่านการตรวจเงื่อนไขการแก้ไขข้อความแบบจำกัดล่าสุด การเลือกแก้ไขจะตรวจโฟลเดอร์ปัจจุบันอีกครั้งและบันทึกเฉพาะสิทธิ์โฟลเดอร์ การเชื่อมต่อ Gemini และทุกคำขอยังต้องผ่านการตรวจสิทธิ์',
-      'edit.geminiQualifiedSaved': 'บันทึกสิทธิ์แก้ไขแล้ว โฟลเดอร์นี้ผ่านเงื่อนไขการแก้ไขข้อความแบบจำกัด การเชื่อมต่อ Gemini และแต่ละคำขอจะตรวจสิทธิ์แยกกัน',
-      'step.geminiQualifiedDesc': 'Windows อนุญาตการแก้ไขข้อความแบบจำกัดในโฟลเดอร์ที่ผ่านเงื่อนไขได้ รอบ Core นี้ยังไม่รายงานเครื่องมือ files_patch_v1 ที่ใช้งานได้ ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
-      'step.geminiEditDesc': 'Core รายงานเครื่องมือ files_patch_v1 สำหรับแก้ไขข้อความแบบจำกัดในโฟลเดอร์ Gemini ที่อนุมัติและผ่านเงื่อนไข ทุกคำขอยังต้องตรวจสิทธิ์ ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
+      'step.geminiUnknownDesc': 'Core ยังไม่รายงานเครื่องมือแก้ไข Gemini ที่ใช้งานได้ การเข้าถึงไฟล์ขึ้นอยู่กับเครื่องมือที่รายงานและสิทธิ์โฟลเดอร์ที่อนุมัติโดยตรง',
+      'edit.geminiOfferLimit': 'โฟลเดอร์นี้ผ่านการตรวจเงื่อนไขการแก้ไขข้อความในไฟล์เดิมแบบจำกัดล่าสุด การเลือกแก้ไขจะตรวจโฟลเดอร์ปัจจุบันอีกครั้งและบันทึกเฉพาะสิทธิ์โฟลเดอร์ การเชื่อมต่อ Gemini และทุกคำขอยังต้องผ่านการตรวจสิทธิ์',
+      'edit.geminiQualifiedSaved': 'บันทึกสิทธิ์แก้ไขแล้ว โฟลเดอร์นี้ผ่านเงื่อนไขการแก้ไขข้อความในไฟล์เดิมแบบจำกัด การเชื่อมต่อ Gemini และแต่ละคำขอจะตรวจสิทธิ์แยกกัน',
+      'step.geminiQualifiedDesc': 'อนุญาตการแก้ไขไฟล์เดิมแบบจำกัดในโฟลเดอร์ที่ผ่านเงื่อนไขได้ Core รอบนี้ยังไม่รายงานเครื่องมือแก้ไข Gemini ที่ใช้งานได้',
+      'step.geminiEditDesc': 'Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: {tools} ทุกคำขอยังต้องตรวจสิทธิ์ เครื่องมือเหล่านี้ไม่สร้าง ลบ หรือเปลี่ยนชื่อไฟล์',
       'geminiDesktop.title': 'Gemini Full Desktop',
       'geminiDesktop.note': 'สิทธิ์แยกสำหรับ Gemini ที่ผ่าน OAuth ให้ดูหรือควบคุมเดสก์ท็อปทั้งหมด รวมถึงสลับหน้าต่างและอ่านหรือเขียนคลิปบอร์ด ภายใต้สิทธิ์ในเครื่องปัจจุบัน ไม่รองรับการควบคุมเบื้องหลัง การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ใหม่ ปิดเพื่อถอนสิทธิ์',
       'geminiDesktop.off': 'ปิด · ไม่มีสิทธิ์ Gemini Desktop ที่บันทึกไว้',
@@ -423,9 +434,20 @@
       'geminiDesktop.control': 'computer (เมาส์และแป้นพิมพ์บนหน้าต่างเบื้องหน้า)',
       'geminiDesktop.clipboard_read': 'computer (อ่านคลิปบอร์ด)',
       'geminiDesktop.clipboard_write': 'computer (เขียนคลิปบอร์ด)',
+      'geminiFile.imageLive': 'Core รายงาน view_image สำหรับไฟล์รูปภาพที่อนุมัติ',
+      'geminiFile.imagePending': 'ยังไม่รายงานเครื่องมือเปิดไฟล์รูปภาพที่ใช้งานได้',
+      'geminiFile.commandLive': 'Core รายงานเครื่องมือรันคำสั่งในโครงการ: {tools} ใช้ได้เฉพาะพื้นที่ทำงานที่อนุมัติและจำกัดสิทธิ์โดยตรง',
+      'geminiFile.commandPending': 'ยังไม่รายงานเครื่องมือรันคำสั่งในโครงการที่ใช้งานได้',
+      'geminiCommand.title': 'คำสั่งโปรเจกต์ Gemini',
+      'geminiCommand.off': 'ปิด · ไม่มีสิทธิ์คำสั่งที่บันทึกไว้',
+      'geminiCommand.on': 'บันทึกว่าเปิด · ถอนสิทธิ์ที่นี่ได้',
+      'geminiCommand.savedPending': 'บันทึกว่าเปิด · โฟลเดอร์ยังไม่ผ่านเงื่อนไขปัจจุบัน หากโฟลเดอร์เปลี่ยนให้ถอนและอนุมัติสิทธิ์อีกครั้ง',
+      'geminiCommand.unavailable': 'ไม่สามารถเปิดภายใต้โฟลเดอร์และสิทธิ์ปัจจุบัน',
+      'geminiCommand.note': 'สิทธิ์แยกสำหรับอ่าน เขียน และรันคำสั่งภายใต้การจำกัดสิทธิ์เดิมของ ChatGPT Core สำหรับโฟลเดอร์นี้ ไม่ได้รับจากสิทธิ์แก้ไขโดยอัตโนมัติ Windows ไม่จำกัดการอ่านหรือเครือข่ายทั้งหมด ส่วน Linux ไม่จำกัด GUI หรือ IPC แยกต่างหาก คำสั่งอาจเปลี่ยนแปลงข้อมูล การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ใหม่',
+      'edit.geminiEditExisting': 'แก้ไข (ไฟล์เดิม)',
       'edit.geminiRetained': 'แก้ไข (สิทธิ์เดิม)',
-      'edit.geminiLimit': 'เฉพาะสิทธิ์โฟลเดอร์ Gemini รุ่นนี้ยังเปิดไฟล์รูปภาพ เขียนไฟล์ หรือรันคำสั่งผ่านเกตเวย์ไฟล์ไม่ได้',
-      'edit.geminiRetainedLimit': 'เก็บสิทธิ์แก้ไขเดิมไว้ แต่รุ่นนี้ยังเขียนไฟล์ผ่าน Gemini ไม่ได้',
+      'edit.geminiLimit': 'เฉพาะสิทธิ์โฟลเดอร์ Gemini การอ่านและดูรูปต้องมีเครื่องมือที่รายงาน ส่วนการแก้ไขและรันคำสั่งในโครงการต้องตรวจเงื่อนไขแยก',
+      'edit.geminiRetainedLimit': 'เก็บสิทธิ์แก้ไขเดิมไว้ แต่โฟลเดอร์นี้ยังเขียนไฟล์ผ่าน Gemini ไม่ได้ตามระบบที่รายงานปัจจุบัน',
       'cn.serverName': 'ชื่อเซิร์ฟเวอร์',
       'cn.channel': 'ช่องทาง',
       'cn.state': 'สถานะ',
@@ -439,7 +461,7 @@
       'step.chatgpt': 'เพิ่มใน ChatGPT',
       'step.chatgptDesc': 'เพิ่มคอนเนกเตอร์ Core ใน ChatGPT · คอนเนกเตอร์ Desktop เป็นตัวเลือก',
       'step.gemini': 'เชื่อมต่อ Gemini',
-      'step.geminiDesc': 'รุ่นนี้รองรับการค้นหาและอ่านไฟล์ข้อความในโฟลเดอร์ที่อนุมัติให้ Gemini ยังเปิดไฟล์รูปภาพ เขียนไฟล์ หรือรันคำสั่งผ่านเกตเวย์ไฟล์ไม่ได้',
+      'step.geminiDesc': 'Gemini ค้นหาและอ่านไฟล์ที่อนุมัติได้เมื่อ Core รายงานเครื่องมือที่เกี่ยวข้อง ยังไม่รายงานเครื่องมือแก้ไขที่ใช้งานได้',
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
       'step.routingDesc': 'จัดการการตั้งค่า OpenAI การตรวจ Tailscale หรือ zrok2 ที่บันทึกไว้ สถานะเชื่อมต่อจริงตรวจสอบแยกกัน',
       'route.setupOpenAi': 'ตั้งค่าทันเนล OpenAI Core',
@@ -1208,22 +1230,35 @@
       && state.settings?.read_only === false && root.gemini_edit_available === true;
   }
 
-  function geminiEditReported() {
+  function geminiLiveTool(name, grant) {
     const gemini = pickSurface(state.tools, 'gemini');
-    return coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError && state.settings?.read_only !== true && gemini?.capabilities?.edit === true
-      && Array.isArray(gemini.tools)
-      && gemini.tools.some(tool => tool.name === 'files_patch_v1' && tool.live === true);
+    return coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError
+      && gemini?.capabilities?.[grant] === true && Array.isArray(gemini.tools)
+      && gemini.tools.some(tool => tool.name === name && tool.live === true);
+  }
+
+  function geminiEditTools() {
+    if (state.settings?.read_only === true) return [];
+    return ['apply_patch','files_patch_v1'].filter(name => geminiLiveTool(name, 'edit') && pickSurface(state.tools, 'gemini')?.capabilities?.read === true);
   }
 
   function geminiSummaryKey() {
-    if (geminiEditReported()) return 'Edit';
+    if (geminiEditTools().length) return 'Edit';
     if (state.editorFresh && state.editor?.gemini_edit_backend_supported === true) return 'Qualified';
     if (state.editorFresh && state.editor?.gemini_edit_backend_supported === false) return '';
     return 'Unknown';
   }
 
   function geminiDescription() {
-    return t('step.gemini' + geminiSummaryKey() + 'Desc');
+    const edits = geminiEditTools().join(', ');
+    const commandGranted = state.core?.owned
+      ? state.editorFresh && state.editor?.roots?.some(root => root.gemini_command === true && root.gemini_command_active === true)
+      : true;
+    const commands = state.settings?.read_only === true || !commandGranted ? []
+      : ['exec_command','write_stdin'].filter(name => geminiLiveTool(name, 'command'));
+    return t('step.gemini' + geminiSummaryKey() + 'Desc', { tools: edits }) + ' '
+      + t(geminiLiveTool('view_image', 'read') ? 'geminiFile.imageLive' : 'geminiFile.imagePending') + ' '
+      + t(commands.length ? 'geminiFile.commandLive' : 'geminiFile.commandPending', { tools: commands.join(', ') });
   }
 
   function geminiConnectorTag() {
@@ -1231,6 +1266,34 @@
     return t(mode === 'Edit' ? 'cn.geminiEditLive'
       : mode === 'Qualified' ? 'cn.geminiEditPending'
       : mode === 'Unknown' ? 'cn.geminiUnknown' : 'cn.geminiReadOnly');
+  }
+
+  function geminiCommandOffer(root) {
+    return canEdit() && !state.core?.owner_busy && state.settings?.read_only === false
+      && root.gemini !== 'off' && root.gemini_command_available === true;
+  }
+
+  function folderCommandControls(root) {
+    if (typeof root.gemini_command !== 'boolean') return [];
+    const saved = root.gemini_command;
+    const note = hint(t(saved ? (root.gemini_command_active === true ? 'geminiCommand.on' : 'geminiCommand.savedPending') : 'geminiCommand.off') + '. '
+      + (root.gemini_command_available === true ? '' : t('geminiCommand.unavailable') + '. ')
+      + t('geminiCommand.note'));
+    note.id = 'gemini-command-note-' + root.alias;
+    note.classList.add('gemini-grant-note');
+    const button = editButton(t('geminiCommand.title'), () => {
+      // Confirm only a current owner hint. Native code revalidates eligibility
+      // and consent, so neither this button nor a stale projection is authority.
+      const current = state.editor?.roots?.find(candidate => candidate.alias === root.alias);
+      if (!canEdit() || state.core?.owner_busy || !current || current.path !== root.path
+          || current.gemini_command !== saved || (!saved && !geminiCommandOffer(current))) return;
+      return saveSetting(() => invoke('set_gemini_command', { alias:root.alias, enabled:!saved }));
+    });
+    button.dataset.focus = 'gemini-command-' + root.alias;
+    button.setAttribute('aria-pressed', String(saved));
+    button.setAttribute('aria-describedby', note.id);
+    button.disabled = !canEdit() || !!state.core?.owner_busy || (!saved && !geminiCommandOffer(root));
+    return [button, note];
   }
 
   function folderControls(root) {
@@ -1250,19 +1313,19 @@
       const option = document.createElement('option');
       option.value = value;
       option.textContent = 'Gemini · ' + t(value === 'edit' && !editOffered
-        ? 'edit.geminiRetained' : 'edit.' + value);
+        ? 'edit.geminiRetained' : value === 'edit' ? 'edit.geminiEditExisting' : 'edit.' + value);
       mode.append(option);
     }
     mode.value = root.gemini;
     mode.disabled = !canEdit();
     const qualified = state.editorFresh && state.editor?.gemini_edit_backend_supported === true
       && state.settings?.read_only === false && root.gemini_edit_available === true;
-    const windowsBackend = state.editor?.gemini_edit_backend_supported === true;
+    const editBackend = state.editor?.gemini_edit_backend_supported === true;
     const grantHint = root.gemini === 'edit'
       ? qualified ? 'edit.geminiQualifiedSaved'
-        : windowsBackend ? 'edit.geminiRetainedUnqualifiedLimit' : 'edit.geminiRetainedLimit'
+        : editBackend ? 'edit.geminiRetainedUnqualifiedLimit' : 'edit.geminiRetainedLimit'
       : qualified ? 'edit.geminiOfferLimit'
-        : windowsBackend ? 'edit.geminiUnqualifiedLimit' : 'edit.geminiLimit';
+        : editBackend ? 'edit.geminiUnqualifiedLimit' : 'edit.geminiLimit';
     const grantNote = hint(t(grantHint));
     grantNote.id = 'gemini-grant-limit-' + alias;
     grantNote.classList.add('gemini-grant-note');
@@ -1275,6 +1338,7 @@
       }
       share(root.chatgpt, mode.value);
     });
+    const commandControls = folderCommandControls(root);
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
       input.value = alias;
@@ -1300,7 +1364,7 @@
       });
       input.dataset.focus = 'rename-input-' + alias;
       submit.dataset.focus = 'rename-' + alias;
-      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove, grantNote); rename.focus(); };
+      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove, ...commandControls, grantNote); rename.focus(); };
       input.addEventListener('keydown', event => {
         if (event.key === 'Enter') submit.click();
         if (event.key === 'Escape') cancel();
@@ -1312,11 +1376,11 @@
     rename.dataset.focus = 'rename-' + alias;
     const remove = editButton(t('edit.remove'), () => {
       const confirm = editButton(t('edit.confirm'), () => saveSetting(() => invoke('folder_remove', { alias })));
-      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove, grantNote); remove.focus(); });
+      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove, ...commandControls, grantNote); remove.focus(); });
       row.replaceChildren(confirm, cancel);
       cancel.focus();
     });
-    row.append(gpt, mode, rename, remove, grantNote);
+    row.append(gpt, mode, rename, remove, ...commandControls, grantNote);
     return row;
   }
 
@@ -1522,7 +1586,7 @@
     if (changed('home-folders', JSON.stringify([
       lang, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
       state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
-      !!state.settingsError, state.editorStatus, canEdit(),
+      !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy,
     ]))) {
       renderHomeFolders();
     }
@@ -2232,7 +2296,7 @@
       state.core, state.coreError,
       state.settings?.approved_roots, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.connections, state.connectionsError,
-      SURFACES.map(surfaceServer), geminiSummaryKey(), geminiDesktopStatus(),
+      SURFACES.map(surfaceServer), geminiDescription(), geminiDesktopStatus(),
     ]);
     if (changed('connection-setup', setupKey)) renderConnectionsSetup();
     if (changed('connection-channels', JSON.stringify([lang, state.connections]))) renderConnectionsChannels();

@@ -61,6 +61,7 @@ mod linux {
         if !matches!(
             leaf,
             "pairing.json"
+                | "gemini-route.json"
                 | "gemini-zrok-route.json"
                 | "gemini-zrok-resume.json"
                 | "handshake-status.ndjson"
@@ -155,7 +156,9 @@ mod linux {
 
     pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
         let (dir, leaf) = parent_leaf(path)?;
-        if leaf == "handshake-status.ndjson" || bytes.len() > crate::state::STATE_MAX_BYTES {
+        if matches!(leaf, "handshake-status.ndjson" | "gemini-route.json")
+            || bytes.len() > crate::state::STATE_MAX_BYTES
+        {
             return Err(StateError::TooLarge);
         }
         let original = existing(&dir, leaf)?;

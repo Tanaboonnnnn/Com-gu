@@ -511,9 +511,9 @@ fn tools_list_size_and_latency_report() {
     let gemini_list = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(tool_names(&core_list).len(), 6);
     assert_eq!(tool_names(&desktop_list).len(), 0);
-    assert_eq!(tool_names(&gemini_list).len(), 8);
+    assert_eq!(tool_names(&gemini_list).len(), 6);
     println!(
-        "tools/list body bytes: core6={} desktop0={} gemini8={}",
+        "tools/list body bytes: core6={} desktop0={} raw_gemini6={}",
         core_list.body.len(),
         desktop_list.body.len(),
         gemini_list.body.len()

@@ -13,7 +13,9 @@
 //! unavailable both default and explicit policies refuse the spawn.
 
 use crate::ExecResponse;
-use crate::apply_patch::intercept_exec_patch_authorized;
+use crate::apply_patch::{
+    InterceptParse, intercept_exec_patch_authorized, maybe_parse_apply_patch_for_exec,
+};
 use crate::args::{WriteMode, parse_exec_command_args, parse_write_stdin_args};
 use crate::batch::parse_command_batch_sections;
 use crate::command::{
@@ -148,6 +150,8 @@ struct SessionEntry {
     id: u32,
     status_handle: String,
     terminal_handle: String,
+    scoped_job_id: Option<String>,
+    input_receipts: Mutex<HashMap<[u8; 32], [u8; 32]>>,
     shared: Arc<SessionShared>,
 }
 
@@ -164,6 +168,8 @@ struct SessionState {
     cancel_requested: bool,
     last_used: Instant,
     job: Option<JobSlot>,
+    scoped_summary: Option<HeadTailBuffer>,
+    scoped_recorded: bool,
     confinement: ConfinementStatus,
 }
 
@@ -187,6 +193,12 @@ impl SessionShared {
                 job.summary.push_omitted(omitted);
             }
             job.summary.push(data);
+        }
+        if let Some(summary) = state.scoped_summary.as_mut() {
+            if omitted > 0 {
+                summary.push_omitted(omitted);
+            }
+            summary.push(data);
         }
         self.changed.notify_all();
     }
@@ -341,25 +353,75 @@ impl ExecManager {
         self.authority.as_ref().is_none_or(|authority| authority())
     }
 
+    fn authority_for_call(&self, request: Option<OwnerAuthority>) -> Option<OwnerAuthority> {
+        match (self.authority.clone(), request) {
+            (Some(owner), Some(request)) => Some(Arc::new(move || owner() && request())),
+            (owner, None) => owner,
+            (None, Some(request)) => Some(request),
+        }
+    }
+
     pub fn exec_command(&self, arguments: &Value) -> Result<ExecResponse, String> {
+        self.exec_command_inner(arguments, None, None)
+    }
+
+    /// Host-only scoped launcher. The job has already been durably claimed by
+    /// the shared scheduler; the exact request authority is rechecked inside
+    /// the native process admission claim. A manager belongs to one scope.
+    pub(crate) fn exec_command_scoped(
+        &self,
+        arguments: &Value,
+        job_id: &str,
+        request: OwnerAuthority,
+    ) -> Result<ExecResponse, String> {
+        if self.authority.is_none()
+            || self.jobs.is_some()
+            || self.roots.aliases().len() != 1
+            || self.config.confinement != ConfinementMode::Default
+        {
+            return Err("TOOL_DISABLED: scoped native command authority unavailable.".into());
+        }
+        self.exec_command_inner(arguments, Some(job_id), Some(request))
+    }
+
+    fn exec_command_inner(
+        &self,
+        arguments: &Value,
+        scoped_job_id: Option<&str>,
+        request: Option<OwnerAuthority>,
+    ) -> Result<ExecResponse, String> {
         let args = parse_exec_command_args(arguments)?;
-        if !self.owner_current() {
+        let authority = self.authority_for_call(request);
+        if !authority.as_ref().is_none_or(|current| current()) {
             return Err(OWNER_AUTHORITY_REVOKED.to_owned());
         }
         let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())
             .map_err(|error| format!("exec_command failed: {error}"))?;
         let shell = select_shell(&args, &workdir)?;
         let prepared = prepare_exec(&args, &workdir, &shell);
-        if !prepared.is_batch
-            && let Some(result) = intercept_exec_patch_authorized(
+        if !prepared.is_batch {
+            if scoped_job_id.is_some() {
+                // Scoped remote commands use the native confined process.
+                // The host-side apply_patch interception is a separate,
+                // differently granted file mutation, not a terminal spawn.
+                if !matches!(
+                    maybe_parse_apply_patch_for_exec(&prepared.argv, &workdir.physical),
+                    InterceptParse::NotApplyPatch
+                ) {
+                    return Err(
+                        "TOOL_DISABLED: use the approved file patch tool for this invocation."
+                            .into(),
+                    );
+                }
+            } else if let Some(result) = intercept_exec_patch_authorized(
                 &self.roots,
                 &workdir,
                 &prepared.argv,
                 args.max_output_tokens,
                 &|| self.owner_current(),
-            )
-        {
-            return result;
+            ) {
+                return result;
+            }
         }
         let env = build_child_env();
         let spec = build_shell_spec(&prepared.spawn_argv, &workdir, &env)
@@ -373,6 +435,8 @@ impl ExecManager {
             vec![plan],
             prepared.display_command.clone(),
             workdir.display,
+            authority.as_ref(),
+            scoped_job_id,
         )?;
         let deadline = start + Duration::from_millis(yield_ms);
         wait_until(entry.shared.as_ref(), deadline, false);
@@ -457,19 +521,48 @@ impl ExecManager {
             shell.shell_type,
         ));
         let text = with_exec_notes(&response_text, &notes);
-        Ok(attach_confinement(
+        let result = attach_confinement(
             ExecResponse {
                 text,
                 structured: output.structured(),
             },
             confinement,
-        ))
+        );
+        Ok(with_scoped_job(result, scoped_job_id))
     }
 
     pub fn write_stdin(&self, arguments: &Value) -> Result<ExecResponse, String> {
+        self.write_stdin_inner(arguments, None, None, None)
+    }
+
+    pub(crate) fn write_stdin_scoped(
+        &self,
+        arguments: &Value,
+        job_id: &str,
+        request: OwnerAuthority,
+        input: Option<([u8; 32], [u8; 32])>,
+    ) -> Result<ExecResponse, String> {
+        self.write_stdin_inner(arguments, Some(job_id), Some(request), input)
+    }
+
+    fn write_stdin_inner(
+        &self,
+        arguments: &Value,
+        scoped_job_id: Option<&str>,
+        request: Option<OwnerAuthority>,
+        input: Option<([u8; 32], [u8; 32])>,
+    ) -> Result<ExecResponse, String> {
         let args = parse_write_stdin_args(arguments)?;
-        if !self.owner_current() {
+        let authority = self.authority_for_call(request);
+        if !authority.as_ref().is_none_or(|current| current()) {
             return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+        }
+        if let Some(job_id) = scoped_job_id
+            && !self
+                .lookup(args.session_id)
+                .is_some_and(|entry| entry.scoped_job_id.as_deref() == Some(job_id))
+        {
+            return Err("write_stdin failed: session is not available for this scoped job".into());
         }
         if args.mode == WriteMode::Status {
             let (status, confinement) =
@@ -483,7 +576,10 @@ impl ExecManager {
                     Value::String(confinement.as_str().to_owned()),
                 );
             }
-            return Ok(ExecResponse { text, structured });
+            return Ok(with_scoped_job(
+                ExecResponse { text, structured },
+                scoped_job_id,
+            ));
         }
         let entry = self
             .lookup(args.session_id)
@@ -500,7 +596,40 @@ impl ExecManager {
         let poll = chars.is_empty();
         let start = Instant::now();
         if !poll {
-            let _claim = claim_owner_effect(self.authority.as_ref())?;
+            let _claim = claim_owner_effect(authority.as_ref())?;
+            if scoped_job_id.is_some() {
+                let Some((key, digest)) = input else {
+                    return Err(
+                        "write_stdin failed: request_id is required for scoped terminal input"
+                            .into(),
+                    );
+                };
+                let mut receipts = entry
+                    .input_receipts
+                    .lock()
+                    .map_err(|_| "terminal input receipt unavailable".to_owned())?;
+                if let Some(previous) = receipts.get(&key) {
+                    if previous != &digest {
+                        return Err(
+                            "write_stdin failed: request_id conflicts with a prior input".into(),
+                        );
+                    }
+                    let status = self.status(entry.id);
+                    let (_text, mut structured) = status_response(status);
+                    structured["input_repeated"] = serde_json::json!(true);
+                    return Ok(with_scoped_job(ExecResponse {
+                        text: "This input was already attempted. Do not resend it; poll for output.".into(),
+                        structured,
+                    }, scoped_job_id));
+                }
+                if receipts.len() >= 1024 {
+                    return Err("write_stdin failed: scoped input receipt capacity reached".into());
+                }
+                // Reserve before touching the terminal. Ambiguous sends are
+                // never replayed, and live terminal handles do not survive a
+                // Core restart, so the receipt is only needed for this session.
+                receipts.insert(key, digest);
+            }
             let interrupt = chars == INTERRUPT;
             let action = {
                 let mut state = entry
@@ -572,13 +701,67 @@ impl ExecManager {
             original_token_count: approx_tokens_from_byte_count(collected.total_bytes() as usize),
             output_omitted_bytes: collected.omitted_bytes(),
         };
-        Ok(attach_confinement(
-            ExecResponse {
-                text: output.response_text(),
-                structured: output.structured(),
-            },
-            confinement,
+        Ok(with_scoped_job(
+            attach_confinement(
+                ExecResponse {
+                    text: output.response_text(),
+                    structured: output.structured(),
+                },
+                confinement,
+            ),
+            scoped_job_id,
         ))
+    }
+
+    pub(crate) fn scoped_session_id(&self, job_id: &str) -> Option<u32> {
+        let table = self.sessions.lock().ok()?;
+        table
+            .entries
+            .values()
+            .find(|entry| entry.scoped_job_id.as_deref() == Some(job_id))
+            .map(|entry| entry.id)
+    }
+
+    pub(crate) fn scoped_job_id(&self, session_id: u32) -> Option<String> {
+        self.lookup(i64::from(session_id))?.scoped_job_id.clone()
+    }
+
+    pub(crate) fn scoped_completion(
+        &self,
+        job_id: &str,
+        status: ExecStatus,
+        cancelled: bool,
+    ) -> JobCompletion {
+        let Some(entry) = self
+            .scoped_session_id(job_id)
+            .and_then(|id| self.lookup(i64::from(id)))
+        else {
+            return JobCompletion::failed(
+                "exit:unknown",
+                "native terminal receipt unavailable; no automatic retry",
+            );
+        };
+        let mut state = entry.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let summary = state
+            .scoped_summary
+            .as_ref()
+            .map(|buffer| {
+                String::from_utf8_lossy(&buffer.to_bytes_with_omission_marker()).into_owned()
+            })
+            .unwrap_or_default();
+        state.scoped_recorded = true;
+        job_completion(status, cancelled || state.cancel_requested, &summary)
+    }
+
+    pub(crate) fn scoped_handle_matches(&self, session: u32, status: bool, handle: &str) -> bool {
+        self.lookup(i64::from(session)).is_some_and(|entry| {
+            handle
+                == if status {
+                    &entry.status_handle
+                } else {
+                    &entry.terminal_handle
+                }
+        })
     }
 
     /// Non-draining status snapshot for one numeric session id.
@@ -716,6 +899,8 @@ impl ExecManager {
         plans: Vec<CommandPlan>,
         display_command: String,
         display_cwd: String,
+        authority: Option<&OwnerAuthority>,
+        scoped_job_id: Option<&str>,
     ) -> Result<Arc<SessionEntry>, String> {
         let id = {
             let mut table = self
@@ -728,7 +913,7 @@ impl ExecManager {
             id
         };
         let first_plan = &plans[0];
-        let claim = claim_owner_effect(self.authority.as_ref())?;
+        let claim = claim_owner_effect(authority)?;
         let (first_session, first_status) = create_planned(first_plan, |spec| {
             self.engine.create_session(self.owner, spec)
         })
@@ -750,6 +935,8 @@ impl ExecManager {
                 cancel_requested: false,
                 last_used: Instant::now(),
                 job: None,
+                scoped_summary: scoped_job_id.map(|_| HeadTailBuffer::new(JOB_SUMMARY_BYTES)),
+                scoped_recorded: scoped_job_id.is_none(),
                 confinement: first_status,
             }),
             changed: Condvar::new(),
@@ -759,6 +946,8 @@ impl ExecManager {
             id,
             status_handle: generate_uuid(),
             terminal_handle: generate_uuid(),
+            scoped_job_id: scoped_job_id.map(str::to_owned),
+            input_receipts: Mutex::new(HashMap::new()),
             shared: Arc::clone(&shared),
         });
         if let Some(jobs) = &self.jobs {
@@ -847,6 +1036,7 @@ impl ExecManager {
                         .unwrap_or_else(|error| error.into_inner());
                     match state.status {
                         ExecStatus::Running => None,
+                        _ if !state.scoped_recorded => None,
                         _ => Some((entry.id, state.last_used)),
                     }
                 })
@@ -1110,6 +1300,14 @@ fn log_confinement_unavailable(log: Option<&EventLog>) {
     }
 }
 
+fn with_scoped_job(mut response: ExecResponse, job_id: Option<&str>) -> ExecResponse {
+    if let Some(job_id) = job_id {
+        response.structured["job_id"] = serde_json::json!(job_id);
+        response.text = format!("Job ID: {job_id}\n{}", response.text);
+    }
+    response
+}
+
 fn attach_confinement(mut response: ExecResponse, status: ConfinementStatus) -> ExecResponse {
     if let Some(map) = response.structured.as_object_mut() {
         map.insert(
@@ -1142,7 +1340,11 @@ fn clamp_empty_yield(yield_time_ms: Option<u64>) -> u64 {
     base.clamp(MIN_EMPTY_YIELD_TIME_MS, MAX_EMPTY_YIELD_TIME_MS)
 }
 
-fn job_completion(status: ExecStatus, cancel_requested: bool, summary: &str) -> JobCompletion {
+pub(crate) fn job_completion(
+    status: ExecStatus,
+    cancel_requested: bool,
+    summary: &str,
+) -> JobCompletion {
     let code_text = match status {
         ExecStatus::Exited(Some(code)) => format!("exit code: {code}"),
         ExecStatus::Exited(None) | ExecStatus::Unknown => "exit code: unknown".to_owned(),

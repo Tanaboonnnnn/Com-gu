@@ -922,3 +922,73 @@ fn runtime_open_modes_never_create_or_overwrite_unknown_state() {
         Some(JobError::Unavailable)
     );
 }
+
+#[test]
+fn durable_cancel_before_running_registration_denies_effect_admission_without_heartbeat() {
+    let profile = TempProfile::new();
+    let clock = ManualClock::new(1000);
+    let config = RuntimeConfig::new(1)
+        .with_clock(clock.clock())
+        .with_poll_interval_ms(60_000);
+    let mut store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    let job = store
+        .submit(
+            &SubmitRequest::new("race", "effect", EffectClass::SideEffecting),
+            1000,
+        )
+        .unwrap()
+        .job;
+    let kinds = BTreeSet::from(["effect".to_owned()]);
+    let claimed = store
+        .claim_next(1000, config.lease_ms, &kinds)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, job.id);
+    // Deterministically place the *committed* cancel in the former gap.
+    assert!(matches!(
+        store.request_cancel(&job.id, 1001).unwrap(),
+        CancelOutcome::Requested(_)
+    ));
+    let effects = Arc::new(AtomicUsize::new(0));
+    let observed_cancel = Arc::new(AtomicBool::new(false));
+    let mut handlers = HandlerRegistry::new();
+    let count = Arc::clone(&effects);
+    let observed = Arc::clone(&observed_cancel);
+    handlers
+        .register("effect", move |ctx: &JobContext, _: &[u8]| {
+            observed.store(ctx.is_cancelled(), Ordering::SeqCst);
+            if (ctx.admission_authority())() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            JobCompletion::cancelled("not started")
+        })
+        .unwrap();
+    let inner = Arc::new(RuntimeInner {
+        store: Mutex::new(store),
+        config,
+        kinds,
+        handlers: handlers.into_map(),
+        running: Mutex::new(HashMap::new()),
+        signal: Mutex::new(SignalState {
+            stop: false,
+            work_epoch: 0,
+        }),
+        signal_cv: Condvar::new(),
+        closed: AtomicBool::new(false),
+    });
+    assert!(inner.running.lock().unwrap().is_empty());
+    run_job(&inner, claimed);
+    assert!(observed_cancel.load(Ordering::SeqCst));
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        inner
+            .store
+            .lock()
+            .unwrap()
+            .get(&job.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        JobState::Cancelled
+    );
+}

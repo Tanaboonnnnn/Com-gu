@@ -886,8 +886,6 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
             "view_image",
             "find",
             "apply_patch",
-            "exec_command",
-            "write_stdin",
             "observe",
             "computer"
         ]
@@ -895,8 +893,11 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     let desktop_wide = post_json(port, &host, &desktop, &list_body(false));
     assert_eq!(tool_names(&desktop_wide), ["observe", "computer"]);
 
-    // Cross-surface calls stay unknown tools.
+    // Cross-surface calls stay unknown tools. Raw Gemini terminal calls
+    // require the separate authenticated in-process command service.
     for (path, tool) in [
+        (&gemini, "exec_command"),
+        (&gemini, "write_stdin"),
         (&core, "observe"),
         (&core, "computer"),
         (&desktop, "read"),
@@ -1026,15 +1027,7 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
 
     // Revoke screen: observe stays listed, refuses with the v4.1.7 message.
@@ -1044,15 +1037,7 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let cached = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&cached),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
     let observe = post_json(
         port,
@@ -1170,15 +1155,7 @@ fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        [
-            "read",
-            "view_image",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-            "observe",
-            "computer"
-        ]
+        ["read", "view_image", "apply_patch", "observe", "computer"]
     );
     for (id, tool, arguments) in [
         (json!(1), "observe", json!({ "what": "windows" })),

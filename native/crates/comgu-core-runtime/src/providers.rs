@@ -41,6 +41,7 @@ const OPENAI_STARTUP_SETTLE_MS: u64 = 250;
 pub(crate) struct TailscaleProvider {
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    retained_mapping: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl TailscaleProvider {
@@ -48,12 +49,13 @@ impl TailscaleProvider {
         config: TailscaleConfig,
         state: &Arc<Mutex<ConnectionsState>>,
         log: &BoundedLog,
+        retained_mapping: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Self {
         let client = LocalApiClient::new(config.endpoint);
         let route = config.route;
         let listener = config.listener;
         let interval = Duration::from_millis(config.watch_interval_ms.max(1));
-        let initial = observe_tailscale(&client, &route, listener);
+        let initial = observe_tailscale(&client, &route, listener, &retained_mapping);
         set_tailscale(state, initial);
         log.event(
             "tailscale_observed",
@@ -62,15 +64,25 @@ impl TailscaleProvider {
         let (sender, receiver) = std::sync::mpsc::channel::<()>();
         let thread_state = Arc::clone(state);
         let thread_log = log.clone();
+        let watched_mapping = retained_mapping.clone();
         let thread = std::thread::Builder::new()
             .name("comgu-tailscale-provider".to_owned())
             .spawn(move || {
+                struct RetireObservation(Option<Arc<std::sync::atomic::AtomicBool>>);
+                impl Drop for RetireObservation {
+                    fn drop(&mut self) {
+                        if let Some(mapping) = &self.0 {
+                            mapping.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                }
+                let _retire = RetireObservation(watched_mapping.clone());
                 loop {
                     match receiver.recv_timeout(interval) {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    let status = observe_tailscale(&client, &route, listener);
+                    let status = observe_tailscale(&client, &route, listener, &watched_mapping);
                     if set_tailscale(&thread_state, status) {
                         thread_log.event(
                             "tailscale_observed",
@@ -80,13 +92,24 @@ impl TailscaleProvider {
                 }
             })
             .ok();
+        if thread.is_none() {
+            let refused = ConnectionStatus::refused("tailscale observer could not start");
+            retire_tailscale_mapping(&retained_mapping, false);
+            set_tailscale(state, refused);
+            log.event(
+                "tailscale_observed",
+                "state=refused reason=tailscale observer could not start",
+            );
+        }
         Self {
             stop: Some(sender),
             thread,
+            retained_mapping,
         }
     }
 
     pub(crate) fn stop(mut self, state: &Arc<Mutex<ConnectionsState>>, log: &BoundedLog) {
+        retire_tailscale_mapping(&self.retained_mapping, false);
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -99,12 +122,39 @@ impl TailscaleProvider {
     }
 }
 
+// No recovery of an already retired retained mapping in the same owner
+// session. A fresh owned restore is required after observed loss.
+fn retire_tailscale_mapping(retained: &Option<Arc<std::sync::atomic::AtomicBool>>, exact: bool) {
+    if !exact && let Some(retained) = retained {
+        retained.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn exact_retained_tailscale_status(status: TailscaleStatus) -> bool {
+    matches!(
+        status,
+        TailscaleStatus::NeedsVerification {
+            mapped: true,
+            foreground: false
+        }
+    )
+}
+
 fn observe_tailscale(
     client: &LocalApiClient,
     route: &TailscaleRoute,
     listener: LocalListener,
+    retained: &Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> ConnectionStatus {
-    match client.classify(route, listener) {
+    let observation = client.classify(route, listener);
+    // Dedicated-port foreground mappings can still appear as "running"
+    // for ordinary observers; only the exact preflight typed state retains
+    // previously admitted owner proof.
+    retire_tailscale_mapping(
+        retained,
+        observation.is_ok_and(exact_retained_tailscale_status),
+    );
+    match observation {
         Ok(status) => tailscale_status(status),
         Err(error) => ConnectionStatus::refused(tailscale_error_reason(error)),
     }
@@ -943,5 +993,33 @@ mod tests {
         assert_ne!(evidence.status(&report, now + 1), verified);
         report.handshake_at = Some(now + 1);
         assert_eq!(evidence.status(&report, now + 2), verified);
+    }
+}
+
+#[cfg(test)]
+mod retained_tailscale_status_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn foreground_mapping_does_not_retain_background_owner_proof() {
+        let guard = Arc::new(AtomicBool::new(true));
+        let retained = Some(Arc::clone(&guard));
+        let foreground = TailscaleStatus::NeedsVerification {
+            mapped: true,
+            foreground: true,
+        };
+        assert_eq!(
+            tailscale_status(foreground),
+            ConnectionStatus::running("tailscale serve mapping matches")
+        );
+        retire_tailscale_mapping(&retained, exact_retained_tailscale_status(foreground));
+        assert!(!guard.load(Ordering::Acquire));
+        let background = TailscaleStatus::NeedsVerification {
+            mapped: true,
+            foreground: false,
+        };
+        retire_tailscale_mapping(&retained, exact_retained_tailscale_status(background));
+        assert!(!guard.load(Ordering::Acquire));
     }
 }

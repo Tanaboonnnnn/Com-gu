@@ -33,6 +33,7 @@ pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
     HostedZrokStatus,
 };
+mod gemini_command;
 mod gemini_files;
 mod gemini_read;
 // Only Windows has a qualified native held workspace editor. No Unix
@@ -59,13 +60,13 @@ use control::RuntimeSettings;
 pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_capabilities};
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
-    ApprovedRoot, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE,
-    SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
+    ApprovedRoot, GeminiCommandSelection, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES,
+    MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
 use comgu_core_backend::NativeCoreBackend;
-use comgu_exec::{ExecConfig, ExecJobRecorder, ExecManager};
+use comgu_exec::{ConfinementMode, ExecConfig, ExecJobRecorder, ExecManager, ScopedExecRecorder};
 use comgu_files::ApprovedRoots;
 use comgu_jobs::{HandlerRegistry, JobRuntime, Mode, RuntimeConfig};
 use comgu_local_control::token::{ControlToken, TokenError, ensure_token, read_token};
@@ -387,6 +388,7 @@ pub struct CoreRuntime {
     lease: Option<Arc<ProfileLease>>,
     jobs: Option<Arc<JobRuntime>>,
     exec: Option<Arc<ExecManager>>,
+    gemini_command: Option<Arc<gemini_command::GeminiCommandService>>,
     backend: Option<NativeCoreBackend>,
     mcp: Option<RunningServer>,
     connections: ConnectionManager,
@@ -429,7 +431,7 @@ impl CoreRuntime {
         // An advertised host ceiling alone is not a GUI backend. The exact
         // pairing fingerprint must exclude desktop authority when no native
         // backend is installed, even if the owner's opt-in is saved for later.
-        let gemini_host = if config.desktop_backend.is_some() {
+        let mut gemini_host = if config.desktop_backend.is_some() {
             config.capabilities
         } else {
             EffectiveCapabilities {
@@ -440,6 +442,9 @@ impl CoreRuntime {
                 ..config.capabilities
             }
         };
+        // No custom policy or unconfined fallback can silently widen a
+        // Gemini command grant; only the existing native default.
+        gemini_host.command &= config.exec.confinement == ConfinementMode::Default;
         let gemini_files =
             gemini_files::GeminiFiles::from_profile(&settings, &config.profile, gemini_host)?;
         let gateway_grant = gemini_files.pairing_grant();
@@ -473,8 +478,12 @@ impl CoreRuntime {
         });
 
         let recorder = Arc::new(ExecJobRecorder::new());
+        let scoped_recorder = ScopedExecRecorder::default();
         let mut handlers = HandlerRegistry::new();
         recorder
+            .register(&mut handlers)
+            .map_err(|_| RuntimeError::JobStore)?;
+        scoped_recorder
             .register(&mut handlers)
             .map_err(|_| RuntimeError::JobStore)?;
         let mode = job_store_mode(&config.profile)?;
@@ -547,6 +556,22 @@ impl CoreRuntime {
         // Gemini uses its own root-scoped backend and the very same grant
         // on raw admission and OAuth issuance, never generic ChatGPT patch.
         server = gemini_files.configure_server(server, capabilities);
+        let gemini_command = gateway_grant
+            .clone()
+            .and_then(|grant| {
+                gemini_command::GeminiCommandService::new(
+                    &settings,
+                    gemini_host,
+                    grant,
+                    Arc::clone(&lease),
+                    Arc::clone(&jobs),
+                    scoped_recorder,
+                )
+            })
+            .map(Arc::new);
+        if let Some(command) = gemini_command.as_ref() {
+            server = server.with_gemini_command_backend(command.clone());
+        }
         if let Some(desktop) = config.desktop_backend.clone() {
             let owner = settings.live_desktop_authority(&config.profile, config.capabilities);
             server = server.with_desktop_backend(SharedDesktopBackend {
@@ -594,8 +619,15 @@ impl CoreRuntime {
         let enablement = connections.effective_enablement();
         #[cfg(any(target_os = "linux", windows))]
         let hosted_grant = gateway_grant.clone();
-        let mut connections =
-            ConnectionManager::start(connections, gateway_grant, &config.profile, &mcp, &log);
+        let mut connections = ConnectionManager::start_owned(
+            connections,
+            gateway_grant,
+            &config.profile,
+            &mcp,
+            &log,
+            &lease,
+            &roots_config,
+        );
         #[cfg(any(target_os = "linux", windows))]
         if !enablement.gemini_gateway
             && !enablement.zrok2
@@ -631,6 +663,7 @@ impl CoreRuntime {
             lease: Some(lease),
             jobs: Some(jobs),
             exec: Some(exec),
+            gemini_command,
             backend: Some(backend),
             mcp: Some(mcp),
             connections,
@@ -755,6 +788,10 @@ impl CoreRuntime {
             self.log.event("shutdown_step", "mcp_stopped");
         }
 
+        if let Some(command) = self.gemini_command.take() {
+            command.shutdown();
+        }
+
         if let Some(exec) = self.exec.take() {
             exec.shutdown();
             self.health.exec_ready.store(false, Ordering::Release);
@@ -792,6 +829,7 @@ impl Drop for CoreRuntime {
     fn drop(&mut self) {
         if self.mcp.is_some()
             || self.exec.is_some()
+            || self.gemini_command.is_some()
             || self.backend.is_some()
             || self.jobs.is_some()
             || self.lease.is_some()

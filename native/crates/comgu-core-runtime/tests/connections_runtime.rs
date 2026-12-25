@@ -97,6 +97,8 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
             path: root,
             chatgpt: false,
             gemini: "read".into(),
+            gemini_command: false,
+            gemini_command_identity: None,
         });
     let config = CoreRuntimeConfig::new(&profile)
         .with_settings(settings)
