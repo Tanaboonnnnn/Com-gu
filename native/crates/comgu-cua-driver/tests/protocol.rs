@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use comgu_cua_adapter::capability::CapabilitySet;
 use comgu_cua_adapter::protocol::{DriverFrame, PROTOCOL_VERSION};
 use serde_json::{Value, json};

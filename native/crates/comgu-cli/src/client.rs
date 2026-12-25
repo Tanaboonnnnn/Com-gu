@@ -409,6 +409,20 @@ pub fn roots(profile: &Path, json: bool, no_color: bool) -> ExitCode {
     }
 }
 
+fn write_stdout(bytes: &[u8]) -> ExitCode {
+    match io::stdout().lock().write_all(bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn fail(no_color: bool, message: &str) -> ExitCode {
+    let rendered = style::error(style::stderr_depth(no_color), message);
+    let mut stderr = io::stderr().lock();
+    let _ = stderr.write_all(rendered.as_bytes());
+    ExitCode::FAILURE
+}
+
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
@@ -479,18 +493,4 @@ mod diagnostic_tests {
             "ComGu Core does not hold the profile lease."
         );
     }
-}
-
-fn write_stdout(bytes: &[u8]) -> ExitCode {
-    match io::stdout().lock().write_all(bytes) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
-}
-
-fn fail(no_color: bool, message: &str) -> ExitCode {
-    let rendered = style::error(style::stderr_depth(no_color), message);
-    let mut stderr = io::stderr().lock();
-    let _ = stderr.write_all(rendered.as_bytes());
-    ExitCode::FAILURE
 }

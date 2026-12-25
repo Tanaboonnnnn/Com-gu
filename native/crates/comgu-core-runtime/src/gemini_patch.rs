@@ -242,9 +242,9 @@ impl PatchPlan {
         if raw.starts_with('\u{feff}') {
             after.extend_from_slice(&[0xef, 0xbb, 0xbf]);
         }
-        after.extend_from_slice(text[..start].as_bytes());
+        after.extend_from_slice(&text.as_bytes()[..start]);
         after.extend_from_slice(replacement.as_bytes());
-        after.extend_from_slice(text[start + needle.len()..].as_bytes());
+        after.extend_from_slice(&text.as_bytes()[start + needle.len()..]);
         if after == before {
             return Err(PatchError::NoChangeOrTooLarge);
         }
