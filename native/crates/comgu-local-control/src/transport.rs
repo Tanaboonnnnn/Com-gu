@@ -602,7 +602,7 @@ pub mod windows {
             runtime().unwrap().block_on(async {
                 let server = ServerOptions::new()
                     .first_pipe_instance(true)
-                    .max_instances(1)
+                    .max_instances(2)
                     .reject_remote_clients(true)
                     .create(&name)
                     .unwrap();
@@ -617,11 +617,22 @@ pub mod windows {
                         .poll(&mut Context::from_waker(Waker::noop()))
                         .is_pending()
                 );
-                server.disconnect().unwrap();
-                drop(occupied);
+                // As in the production host, create a genuinely listening
+                // instance of the same pipe while the first remains occupied.
+                // Disconnecting the first would require reissuing ConnectNamedPipe
+                // before any next client could open it.
+                let available = ServerOptions::new()
+                    .max_instances(2)
+                    .reject_remote_clients(true)
+                    .create(&name)
+                    .unwrap();
                 let waiting = timeout(IO_TIMEOUT, waiting).await.unwrap().unwrap();
-                server.connect().await.unwrap();
+                timeout(IO_TIMEOUT, available.connect())
+                    .await
+                    .unwrap()
+                    .unwrap();
                 drop(waiting);
+                drop(occupied);
             });
         }
     }

@@ -7,9 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
-from gui_smoke import SmokeFailure, SmokeInterruption, review_screens, client_bounds, crop_visible_client, inspect_capture, roots_match, status_is_running, valid_capture
+from gui_smoke import SmokeFailure, SmokeInterruption, review_screens, review_text_visible, client_bounds, crop_visible_client, inspect_capture, roots_match, status_is_running, valid_capture
 
 
 class GuiSmokeHelperTests(unittest.TestCase):
@@ -99,6 +100,39 @@ class GuiSmokeHelperTests(unittest.TestCase):
             with self.assertRaises(SmokeInterruption):
                 review_screens(None, "fixture-window", None, None, None, None, None,
                                None, time.monotonic() + 30)
+
+    def test_review_text_detects_only_visible_activity_specific_noninteractive_content(self):
+        class Node:
+            def __init__(self, name, role, visible=True, children=(), text=""):
+                self.name, self.role, self.visible, self.children, self.text = name, role, visible, children, text
+                self.childCount = len(children)
+
+            def getRole(self):
+                return self.role
+
+            def getState(self):
+                return SimpleNamespace(contains=lambda flag: self.visible or flag != "showing")
+
+            def getChildAtIndex(self, index):
+                return self.children[index]
+
+            def queryText(self):
+                return SimpleNamespace(characterCount=len(self.text), getText=lambda start, end: self.text[start:end])
+
+        heading = Node("Job detail", "heading")
+        frame = Node("ComGu 5", "frame", children=(heading,))
+        unrelated = Node("Other window", "frame", children=(Node("Job detail", "heading"),))
+        root = Node("Desktop", "desktop", children=(frame, unrelated))
+        atspi = SimpleNamespace(ROLE_FRAME="frame", STATE_SHOWING="showing", STATE_VISIBLE="visible",
+                                Registry=SimpleNamespace(getDesktop=lambda _: root))
+        self.assertTrue(review_text_visible(atspi, "Job detail"))
+        heading.visible = False
+        self.assertFalse(review_text_visible(atspi, "Job detail"))
+        heading.visible = True
+        heading.name, heading.text = "", "Job detail"
+        self.assertTrue(review_text_visible(atspi, "Job detail"))
+        heading.text = "History unavailable"
+        self.assertFalse(review_text_visible(atspi, "Job detail"))
 
     def test_status_requires_successful_authenticated_running_and_held(self):
         def result(code, payload):

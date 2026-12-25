@@ -388,9 +388,12 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
     optional_screen("linux-connections-review",
                     lambda: button_action(pyatspi, "Connections"),
                     lambda: button_action(pyatspi, "Check status"))
+    # The filter's selected All control need not expose an enabled AT-SPI
+    # push-button action. Verify the actual visible Activity-only heading
+    # instead; navigation still uses the same owned native window.
     optional_screen("linux-activity-review",
                     lambda: button_action(pyatspi, "Activity"),
-                    lambda: button_action(pyatspi, "All"))
+                    lambda: review_text_visible(pyatspi, "Job detail"))
     # The version action opens the existing update view. It reads local
     # status only; do not invoke the explicit Check or Install buttons.
     optional_screen("linux-status-updates-review",
