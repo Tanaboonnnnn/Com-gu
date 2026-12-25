@@ -8,7 +8,7 @@
 # reopen with only the hosted Home window and no Setup. No artifact is retained or
 # published.
 [CmdletBinding(PositionalBinding = $false)]
-param()
+param([switch]$UpgradeFrom500)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,9 @@ $script:Phase = 'qualification'
 $script:Outcome = $null
 $script:Reason = $null
 $script:ExitCode = 0
-$script:UserName = 'comgu5proof'
+$script:UserName = if ($UpgradeFrom500) { 'comgu5upgrade' } else { 'comgu5proof' }
+$script:PriorState = $null
+$script:ProofCli = $null
 $script:Password = $null
 $script:UserCreated = $false
 $script:OriginalErrorMode = $null
@@ -30,11 +32,11 @@ $script:CorePid = 0
 $script:CoreWindow = [IntPtr]::Zero
 $script:DesktopPid = 0
 $script:DesktopWindow = [IntPtr]::Zero
-$script:StagingDirectory = 'C:\Users\Public\ComGu5Proof'
-$script:ProbeOutDirectory = 'C:\Users\Public\ComGu5Proof\out'
-$script:ProfileDirectory = 'C:\Users\comgu5proof'
-$script:InstallDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeProgram'
-$script:StateDirectory = 'C:\Users\comgu5proof\AppData\Local\ComGu5NativeState'
+$script:StagingDirectory = if ($UpgradeFrom500) { 'C:\Users\Public\ComGu5UpgradeProof' } else { 'C:\Users\Public\ComGu5Proof' }
+$script:ProbeOutDirectory = Join-Path $script:StagingDirectory 'out'
+$script:ProfileDirectory = Join-Path 'C:\Users' $script:UserName
+$script:InstallDirectory = Join-Path $script:ProfileDirectory 'AppData\Local\ComGu5NativeProgram'
+$script:StateDirectory = Join-Path $script:ProfileDirectory 'AppData\Local\ComGu5NativeState'
 
 $nativeSource = @'
 using System;
@@ -1153,7 +1155,7 @@ function Add-CoreFailureFacts {
 }
 
 function Invoke-RecordProbe {
-    param([string]$OutName)
+    param([string]$OutName, [switch]$IncludeRuntime)
     $probeExe = Join-Path $script:StagingDirectory 'recordprobe.exe'
     $outPath = Join-Path $script:ProbeOutDirectory $OutName
     if (Test-Path -LiteralPath $outPath -PathType Leaf) { Remove-Item -LiteralPath $outPath -Force -ErrorAction SilentlyContinue }
@@ -1162,6 +1164,7 @@ function Invoke-RecordProbe {
     $lockPath = Join-Path $script:StateDirectory '.v5-profile.lock'
     $pendingPath = Join-Path $script:StateDirectory '.v5-local-setup.pending'
     $command = '"' + $probeExe + '" "' + $recordPath + '" "' + $lockPath + '" "' + $pendingPath + '" "' + $outPath + '" "' + $script:StateDirectory + '"'
+    if ($IncludeRuntime) { $command += ' snapshot' }
     try {
         $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $probeExe, $command, $null, $true, (Join-Path $env:SystemRoot 'System32'))
         $exit = [ComGu5ProofNative]::WaitProcess($probe.hProcess, 15000)
@@ -1189,6 +1192,136 @@ function ConvertFrom-RecordProbe {
         }
     }
     return $fields
+}
+
+# On the release job the already-built exact candidate CLI authenticates
+# the installed Core under the same disposable standard user. The historical
+# separate CI MSI build has no CLI and retains its existing native proof.
+function Invoke-ProofStatus {
+    if ($null -eq $script:ProofCli) { return $true }
+    $cmd = '"' + $script:ProofCli + '" status --profile "' + $script:StateDirectory + '" --json'
+    $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $script:ProofCli, $cmd, $null, $true, (Join-Path $env:SystemRoot 'System32'))
+    try {
+        $code = [ComGu5ProofNative]::WaitProcess($probe.hProcess, 10000)
+        if ($code -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($probe.hProcess, 1) }
+        return ($code -eq 0)
+    } finally {
+        [void][ComGu5ProofNative]::CloseHandle($probe.hProcess)
+    }
+}
+
+function Invoke-PriorReleaseSetup {
+    param([string]$Sid, [int]$SessionId, [string]$MsiExec)
+    $script:Phase = 'upgrade_prior_artifact'
+    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.0.msi'
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
+        Set-Outcome 'NOT_RUN' 'pinned_prior_download_tool_unavailable' 0
+        return $false
+    }
+    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 4845568 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.0/ComGu5.msi'
+    if ($LASTEXITCODE -ne 0) {
+        Set-Outcome 'NOT_RUN' 'pinned_prior_artifact_unavailable' 0
+        return $false
+    }
+    $priorItem = Get-Item -LiteralPath $priorPath -Force
+    if ($priorItem.PSIsContainer -or ($priorItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $priorItem.Length -ne 4845568 -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $priorPath).Hash.ToLowerInvariant() -cne
+            '9e5d32a229edbcda5e1bc3b39eb9c23c8acb23ed299c11475bd30d9738df1f6a') {
+        Set-Outcome 'FAIL' 'prior_artifact_identity_mismatch' 1
+        return $false
+    }
+    $script:Facts.prior_msi_sha256 = '9e5d32a229edbcda5e1bc3b39eb9c23c8acb23ed299c11475bd30d9738df1f6a'
+    if ((Test-Path -LiteralPath $script:InstallDirectory) -or (Test-Path -LiteralPath $script:StateDirectory)) {
+        Set-Outcome 'NOT_RUN' 'upgrade_disposable_user_not_fresh' 0
+        return $false
+    }
+    $script:Phase = 'upgrade_prior_install'
+    $priorCmd = '"' + $MsiExec + '" /i "' + $priorPath + '" /qn /norestart'
+    $prior = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $MsiExec, $priorCmd, $null, $true, (Join-Path $env:SystemRoot 'System32'))
+    try {
+        if ([ComGu5ProofNative]::IsProcessElevated($prior.dwProcessId)) {
+            [void][ComGu5ProofNative]::TerminateProcess($prior.hProcess, 1)
+            Set-Outcome 'FAIL' 'prior_installer_elevated' 1
+            return $false
+        }
+        $priorExit = [ComGu5ProofNative]::WaitProcess($prior.hProcess, 120000)
+        if ($priorExit -eq -1) { [void][ComGu5ProofNative]::TerminateProcess($prior.hProcess, 1) }
+    } finally {
+        [void][ComGu5ProofNative]::CloseHandle($prior.hProcess)
+    }
+    $script:Facts.prior_msi_exit = $priorExit
+    $oldCore = Join-Path $script:InstallDirectory 'ComGu5Core.exe'
+    $oldDesktop = Join-Path $script:InstallDirectory 'ComGu5Desktop.exe'
+    if ($priorExit -ne 0 -or -not (Test-Path -LiteralPath $oldCore -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $oldDesktop -PathType Leaf)) {
+        Set-Outcome 'FAIL' 'prior_msi_install_unconfirmed' 1
+        return $false
+    }
+    $script:Phase = 'upgrade_prior_setup'
+    # v5.0.0 shipped the separate native Core. Its published source used
+    # exactly this window/Setup consent before opening the real Core runtime.
+    $priorCore = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $oldCore,
+        ('"' + $oldCore + '"'), $null, $false, $script:InstallDirectory)
+    $script:CoreProcess = $priorCore.hProcess
+    $script:CorePid = $priorCore.dwProcessId
+    $h = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
+    if ($h -eq [IntPtr]::Zero -or [ComGu5ProofNative]::GetProcessSid($script:CorePid) -cne $Sid -or
+        [ComGu5ProofNative]::IsProcessElevated($script:CorePid) -or
+        [ComGu5ProofNative]::GetProcessSession($script:CorePid) -ne $SessionId) {
+        Set-Outcome 'FAIL' 'prior_core_window_or_owner_unconfirmed' 1
+        return $false
+    }
+    $script:CoreWindow = $h
+    if (-not [ComGu5ProofNative]::ForceForeground($h)) {
+        Set-Outcome 'NOT_RUN' 'prior_setup_foreground_unavailable' 0
+        return $false
+    }
+    $button = Wait-ChildButton $h 'Set up ComGu 5...' 20
+    if ($button -eq [IntPtr]::Zero -or -not [ComGu5ProofNative]::ClickButton($button)) {
+        Set-Outcome 'FAIL' 'prior_setup_button_unavailable' 1
+        return $false
+    }
+    $dialog = Wait-TopWindow $script:CorePid '#32770' 'ComGu 5 setup' $false 10
+    if ($dialog -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'prior_setup_confirmation_missing' 1
+        return $false
+    }
+    [void][ComGu5ProofNative]::ClickDialogYes($dialog)
+    $homeButton = Wait-ChildButton $h 'Open ComGu 5 Home' 20
+    # The original owner Setup commits the private state before the actual
+    # Core runtime exposes Home. No new record is seeded or fabricated.
+    if ($homeButton -eq [IntPtr]::Zero -or -not (Wait-HostedPipe 20) -or -not (Invoke-ProofStatus)) {
+        Set-Outcome 'FAIL' 'prior_core_setup_runtime_unconfirmed' 1
+        return $false
+    }
+    [void][ComGu5ProofNative]::CloseWindow($h)
+    $priorCoreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
+    if ($priorCoreExit -ne 0) {
+        Set-Outcome 'FAIL' 'prior_core_clean_stop_unconfirmed' 1
+        return $false
+    }
+    [void][ComGu5ProofNative]::CloseHandle($script:CoreProcess)
+    $script:CoreProcess = [IntPtr]::Zero
+    $script:CorePid = 0
+    $script:CoreWindow = [IntPtr]::Zero
+    $priorFields = ConvertFrom-RecordProbe (Invoke-RecordProbe 'upgrade-before.txt' -IncludeRuntime)
+    if ($priorFields.ContainsKey('error') -or $priorFields['defaults'] -ne '1' -or $priorFields['pending'] -ne '0' -or
+        $priorFields['sha256'] -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $priorFields['control'] -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $priorFields['routes'] -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $priorFields['core_route'] -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $priorFields['desktop_route'] -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $priorFields['jobs'] -cnotmatch '\A[a-f0-9]{64}\z') {
+        Set-Outcome 'FAIL' 'prior_real_profile_snapshot_unconfirmed' 1
+        return $false
+    }
+    # Keep synthetic credential hashes only in private proof state, never
+    # print them in public facts or write them into release artifacts.
+    $script:PriorState = $priorFields
+    $script:Facts.prior_real_setup = 'PASS'
+    return $true
 }
 
 function Invoke-Cleanup {
@@ -1265,13 +1398,25 @@ function Invoke-Proof {
     $msiItem = Get-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
     if ($null -eq $msiItem -or $msiItem.PSIsContainer -or
         ($msiItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $msiItem.Length -lt 1MB -or $msiItem.Length -gt 16MB) {
+        $msiItem.Length -lt 1MB -or $msiItem.Length -gt 65MB) {
         Set-Outcome 'NOT_RUN' 'same_job_msi_not_qualified' 0
         return
     }
     $msiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath).Hash.ToLowerInvariant()
     $script:Facts.msi_bytes = $msiItem.Length
     $script:Facts.msi_sha256 = $msiHash
+    $releaseCopy = Join-Path $env:RUNNER_TEMP 'comgu5-release\windows-x64\ComGu5.msi'
+    if (Test-Path -LiteralPath $releaseCopy -PathType Leaf) {
+        $releaseItem = Get-Item -LiteralPath $releaseCopy -Force
+        if (($releaseItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $releaseItem.Length -ne $msiItem.Length -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseCopy).Hash.ToLowerInvariant() -cne $msiHash) {
+            Set-Outcome 'FAIL' 'release_copy_identity_mismatch' 1
+            return
+        }
+        $script:Facts.exact_release_copy = $true
+    } else {
+        $script:Facts.exact_release_copy = $false
+    }
 
     $script:Phase = 'host_qualification'
     $principal = New-Object System.Security.Principal.WindowsPrincipal([System.Security.Principal.WindowsIdentity]::GetCurrent())
@@ -1454,6 +1599,26 @@ function Invoke-Proof {
         return
     }
 
+    if ($script:Facts.exact_release_copy) {
+        $sourceCli = Join-Path $env:RUNNER_TEMP 'comgu5-cli-build\release\comgu-v5-cli-foundation.exe'
+        $cliItem = Get-Item -LiteralPath $sourceCli -Force -ErrorAction SilentlyContinue
+        if ($null -eq $cliItem -or $cliItem.PSIsContainer -or
+            ($cliItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Set-Outcome 'NOT_RUN' 'exact_release_cli_unavailable' 0
+            return
+        }
+        $script:ProofCli = Join-Path $script:StagingDirectory 'comgu-status.exe'
+        Copy-Item -LiteralPath $sourceCli -Destination $script:ProofCli
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $sourceCli).Hash -cne
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $script:ProofCli).Hash) {
+            Set-Outcome 'FAIL' 'release_cli_stage_hash_mismatch' 1
+            return
+        }
+    } elseif ($UpgradeFrom500) {
+        Set-Outcome 'NOT_RUN' 'exact_release_copy_required_for_upgrade' 0
+        return
+    }
+
     $script:Phase = 'msi_install'
     $probe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, (Join-Path $env:SystemRoot 'System32\cmd.exe'), '"' + (Join-Path $env:SystemRoot 'System32\cmd.exe') + '" /c exit 0', $null, $true, (Join-Path $env:SystemRoot 'System32'))
     $profileDir = [ComGu5ProofNative]::GetHandleProfileDirectory($probe.hProcess)
@@ -1471,7 +1636,7 @@ function Invoke-Proof {
     }
     $msiLog = Join-Path $script:ProfileDirectory 'AppData\Local\Temp\comgu5-msi.log'
     $script:Facts.profile_temp_exists = (Test-Path -LiteralPath (Join-Path $script:ProfileDirectory 'AppData\Local\Temp') -PathType Container)
-    $script:Facts.profile_dir_default = ($script:ProfileDirectory -ieq 'C:\Users\comgu5proof')
+    $script:Facts.profile_dir_default = ($script:ProfileDirectory -ieq (Join-Path 'C:\Users' $script:UserName))
     $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
     $probeJs = Join-Path $script:StagingDirectory 'comprobe.js'
     try {
@@ -1561,9 +1726,28 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 class RecordProbe {
+    static string Hash(byte[] bytes) {
+        using (SHA256 sha = SHA256.Create()) {
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+    static string HashFile(string path) {
+        if (!File.Exists(path)) return "absent";
+        var item = new FileInfo(path);
+        if ((item.Attributes & FileAttributes.ReparsePoint) != 0 || item.Length > 64L * 1024 * 1024) throw new IOException();
+        using (FileStream stream = File.OpenRead(path)) using (SHA256 sha = SHA256.Create()) {
+            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+    static string RouteHash(string text, string key) {
+        MatchCollection matches = Regex.Matches(text, "\\x22" + key + "\\x22\\s*:\\s*\\x22([A-Za-z0-9_-]{43})\\x22");
+        if (matches.Count != 1) throw new IOException();
+        return Hash(Encoding.ASCII.GetBytes(matches[0].Groups[1].Value));
+    }
     static int Main(string[] args) {
-        if (args.Length != 5) return 2;
+        if (args.Length != 5 && (args.Length != 6 || args[5] != "snapshot")) return 2;
         string recordPath = args[0];
         string lockPath = args[1];
         string pendingPath = args[2];
@@ -1599,6 +1783,17 @@ class RecordProbe {
             sb.Append(";mark=" + (mark ? 1 : 0));
             sb.Append(";defaults=" + (defaults ? 1 : 0));
             sb.Append(";sha256=" + hash);
+            if (args.Length == 6) {
+                string routes = Path.Combine(stateDir, "mcp-routes.json");
+                sb.Append(";control=" + HashFile(Path.Combine(stateDir, "control.token")));
+                sb.Append(";routes=" + HashFile(routes));
+                sb.Append(";settings=" + HashFile(Path.Combine(stateDir, "settings.json")));
+                sb.Append(";jobs=" + HashFile(Path.Combine(stateDir, "v5-jobs.sqlite3")));
+                if (new FileInfo(routes).Length > 1024) throw new IOException();
+                string text = File.ReadAllText(routes);
+                sb.Append(";core_route=" + RouteHash(text, "core"));
+                sb.Append(";desktop_route=" + RouteHash(text, "desktop"));
+            }
         } catch (Exception ex) {
             sb.Append("error=" + ex.GetType().Name);
         }
@@ -1622,6 +1817,7 @@ class RecordProbe {
     } else {
         $script:Facts.record_probe = 'csc_absent'
     }
+    if ($UpgradeFrom500 -and -not (Invoke-PriorReleaseSetup $sid $sessionId $msiexec)) { return }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
     $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, $null, $true, (Join-Path $env:SystemRoot 'System32'))
@@ -1948,6 +2144,20 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'unexpected_core_payload' 1
         return
     }
+    foreach ($role in @('ComGu5Desktop.exe', 'comgu-cua-driver.exe')) {
+        $installed = Get-Item -LiteralPath (Join-Path $script:InstallDirectory $role) -Force
+        $staged = Get-Item -LiteralPath (Join-Path $stages[0].FullName ('msi-input\' + $role)) -Force
+        if ($installed.PSIsContainer -or $staged.PSIsContainer -or
+            ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($staged.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $installed.Length -ne $staged.Length -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $installed.FullName).Hash -cne
+                (Get-FileHash -Algorithm SHA256 -LiteralPath $staged.FullName).Hash) {
+            Set-Outcome 'FAIL' 'installed_payload_differs_from_verified_stage' 1
+            return
+        }
+    }
+    $script:Facts.installed_exact_payloads = $true
     $desktopItem = Get-Item -LiteralPath $desktopExe -Force
     $script:Facts.installed_desktop_bytes = $desktopItem.Length
     $script:Facts.installed_desktop_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktopExe).Hash.ToLowerInvariant()
@@ -1959,8 +2169,23 @@ class RecordProbe {
         $script:Facts.installed_owner_matches = 'unknown'
     }
 
-    $script:Phase = 'core_launch'
     $coreCommand = '"' + $desktopExe + '"'
+    if ($UpgradeFrom500) {
+        $afterInstall = ConvertFrom-RecordProbe (Invoke-RecordProbe 'upgrade-before-launch.txt' -IncludeRuntime)
+        if ($afterInstall.ContainsKey('error')) {
+            Set-Outcome 'FAIL' 'upgrade_private_state_unavailable' 1
+            return
+        }
+        foreach ($field in @('sha256', 'control', 'routes', 'settings', 'jobs', 'core_route', 'desktop_route')) {
+            if (-not $afterInstall.ContainsKey($field) -or $afterInstall[$field] -cne $script:PriorState[$field]) {
+                Set-Outcome 'FAIL' 'upgrade_changed_private_state_before_launch' 1
+                return
+            }
+        }
+        $recordHash = $script:PriorState['sha256']
+        $script:Facts.upgrade_package_state_preserved = 'PASS'
+    } else {
+    $script:Phase = 'core_launch'
     $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
     $script:CorePid = $core.dwProcessId
@@ -2097,6 +2322,11 @@ class RecordProbe {
         return
     }
 
+    if (-not (Invoke-ProofStatus)) {
+        Set-Outcome 'FAIL' 'fresh_authenticated_core_status_unavailable' 1
+        return
+    }
+    if ($null -ne $script:ProofCli) { $script:Facts.fresh_authenticated_status = 'PASS' }
     $script:Phase = 'fresh_record'
     $recordProbeText = Invoke-RecordProbe 'record-fresh.txt'
     $recordFields = ConvertFrom-RecordProbe $recordProbeText
@@ -2137,6 +2367,7 @@ class RecordProbe {
         return
     }
 
+    }
     $script:Phase = 'restart_launch'
     $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core2.hProcess
@@ -2146,6 +2377,12 @@ class RecordProbe {
         Add-CoreFailureFacts
         Add-HomeFailureFacts
         Set-Outcome 'FAIL' 'restart_hosted_home_window_missing' 1
+        return
+    }
+    if ([ComGu5ProofNative]::GetProcessSid($script:CorePid) -cne $sid -or
+        [ComGu5ProofNative]::IsProcessElevated($script:CorePid) -or
+        [ComGu5ProofNative]::GetProcessSession($script:CorePid) -ne $sessionId) {
+        Set-Outcome 'FAIL' 'restart_owner_identity_mismatch' 1
         return
     }
     $script:Facts.restart_hosted_home_window = 'observed'
@@ -2166,6 +2403,11 @@ class RecordProbe {
         }
         return
     }
+    if (-not (Invoke-ProofStatus)) {
+        Set-Outcome 'FAIL' 'restart_authenticated_core_status_unavailable' 1
+        return
+    }
+    if ($null -ne $script:ProofCli) { $script:Facts.restart_authenticated_status = 'PASS' }
     $nativeVisible2 = [ComGu5ProofNative]::FindTopWindow($script:CorePid, $null, 'ComGu 5 Native Core', $true, $true)
     $script:Facts.restart_native_window_visible = ($nativeVisible2 -ne [IntPtr]::Zero)
     if ($nativeVisible2 -ne [IntPtr]::Zero) {
@@ -2209,13 +2451,39 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'restart_core_close_failed' 1
         return
     }
+    if ($UpgradeFrom500) {
+        $afterReopen = ConvertFrom-RecordProbe (Invoke-RecordProbe 'upgrade-after-close.txt' -IncludeRuntime)
+        if ($afterReopen.ContainsKey('error')) {
+            Set-Outcome 'FAIL' 'upgrade_reopened_state_unavailable' 1
+            return
+        }
+        foreach ($field in @('sha256', 'control', 'core_route', 'desktop_route')) {
+            if (-not $afterReopen.ContainsKey($field) -or $afterReopen[$field] -cne $script:PriorState[$field]) {
+                Set-Outcome 'FAIL' 'upgrade_owner_identity_changed_on_reopen' 1
+                return
+            }
+        }
+        if ($script:PriorState['settings'] -ne 'absent' -and $afterReopen['settings'] -cne $script:PriorState['settings']) {
+            Set-Outcome 'FAIL' 'upgrade_existing_settings_changed' 1
+            return
+        }
+        if ($afterReopen['jobs'] -cnotmatch '\A[a-f0-9]{64}\z') {
+            Set-Outcome 'FAIL' 'upgrade_existing_store_unavailable' 1
+            return
+        }
+        $script:Facts.upgrade_owner_state_preserved = 'PASS'
+        # Existing old store survived the package and reopened. This fixture
+        # does not claim migration of populated history or live providers.
+        $script:Facts.populated_job_history = 'NOT_RUN'
+    }
     Set-Outcome 'PASS' $null 0
 }
 
 try {
     Add-Type -TypeDefinition $nativeSource -Language CSharp | Out-Null
 } catch {
-    Write-Output 'WINDOWS_FRESH_SETUP_PROOF FAIL reason=native_helper_compile_failed'
+    $label = if ($UpgradeFrom500) { 'WINDOWS_V500_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
+    Write-Output ($label + ' FAIL reason=native_helper_compile_failed')
     exit 1
 }
 
@@ -2230,7 +2498,8 @@ try {
     Invoke-Cleanup
 }
 
-$line = 'WINDOWS_FRESH_SETUP_PROOF ' + $script:Outcome
+$label = if ($UpgradeFrom500) { 'WINDOWS_V500_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
+$line = $label + ' ' + $script:Outcome
 if ($script:Reason) { $line += ' reason=' + $script:Reason }
 if ($script:Outcome -eq 'FAIL') { $line += ' phase=' + $script:Phase }
 $facts = Get-FactString

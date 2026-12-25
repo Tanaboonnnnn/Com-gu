@@ -1352,3 +1352,43 @@ fn owner_manual_origin_is_explicit_fixed_private_and_revocable() {
     assert!(access.local_urls().is_none());
     assert!(runtime.shutdown().completed());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn saved_cloudflared_without_fresh_native_receipt_never_starts_public_helper() {
+    use comgu_core_runtime::{CloudflaredState, CoreRuntime, CoreRuntimeConfig, SettingsEdit};
+    let scratch = Scratch::new("saved-quick-tunnel");
+    let profile = scratch.profile();
+    let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    // Saves local owner configuration only; this fixture never starts the helper.
+    Settings::edit(
+        &profile,
+        SettingsEdit::ConfigureCloudflared {
+            port,
+            binary: binary.clone(),
+        },
+    )
+    .unwrap();
+    let saved = Settings::load(&profile).unwrap();
+    assert!(saved.cloudflared_configured());
+    // The saved config itself is not a native picker/confirmation receipt.
+    // No native helper may start during a normal Core boot.
+    let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
+    let access = runtime.cloudflared_access().unwrap();
+    assert_eq!(access.status(), CloudflaredState::Stopped);
+    assert!(access.public_urls().is_none());
+    assert!(
+        runtime.manual_origin_access().is_none(),
+        "saved Quick Tunnel cannot resurrect an old externally mapped port without fresh native consent"
+    );
+    let local = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .expect("saved Quick Tunnel port remains closed and unclaimed");
+    drop(local);
+    let report = runtime.shutdown();
+    assert!(report.completed());
+    assert!(!report.steps.contains(&ShutdownStep::CloudflaredStopped));
+}

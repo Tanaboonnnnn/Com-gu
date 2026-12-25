@@ -34,8 +34,9 @@ fn main() -> ExitCode {
     let hosted = profile.is_none();
     let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
     let target = profile.clone();
-    let lifecycle =
-        lifecycle::Lifecycle::new(hosted, move || core_host::CoreHost::spawn(target.clone()));
+    let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
+        core_host::CoreHost::spawn(target.clone(), approval)
+    });
     let setup_lifecycle = lifecycle.clone();
     let display = if hosted {
         status::hosted()
@@ -65,6 +66,8 @@ fn main() -> ExitCode {
             lifecycle::set_permission,
             lifecycle::set_provider_enabled,
             lifecycle::configure_manual_origin,
+            lifecycle::configure_cloudflared_origin,
+            lifecycle::show_cloudflared_origin,
             lifecycle::show_manual_origin,
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,

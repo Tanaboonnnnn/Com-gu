@@ -33,6 +33,7 @@ struct Finished {
     shutdown_completed: AtomicBool,
     hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
     manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
+    cloudflared: Mutex<Option<comgu_core_runtime::CloudflaredAccess>>,
     owner_session: Arc<()>,
     desktop_backend_available: AtomicBool,
 }
@@ -48,6 +49,7 @@ impl Finished {
             shutdown_completed: AtomicBool::new(false),
             hosted_zrok: Mutex::new(None),
             manual_origin: Mutex::new(None),
+            cloudflared: Mutex::new(None),
             owner_session: Arc::new(()),
             desktop_backend_available: AtomicBool::new(false),
         }
@@ -92,6 +94,9 @@ impl Finished {
         }
         if let Ok(mut origin) = self.manual_origin.lock() {
             *origin = None;
+        }
+        if let Ok(mut worker) = self.cloudflared.lock() {
+            *worker = None;
         }
         let mut done = self
             .done
@@ -193,6 +198,14 @@ impl CoreHost {
         self.serving().then_some(access)
     }
 
+    pub(crate) fn cloudflared_access(&self) -> Option<comgu_core_runtime::CloudflaredAccess> {
+        if !self.serving() {
+            return None;
+        }
+        let access = self.finished.cloudflared.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(access)
+    }
+
     pub fn finished(&self) -> bool {
         self.finished.wait(Duration::ZERO)
     }
@@ -225,14 +238,17 @@ impl CoreHost {
         Ok(())
     }
 
-    pub(crate) fn spawn(profile: PathBuf) -> Self {
+    pub(crate) fn spawn(
+        profile: PathBuf,
+        approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+    ) -> Self {
         let finished = Arc::new(Finished::new());
         let thread_profile = profile.clone();
         let thread_finished = Arc::clone(&finished);
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                if run_profile(&thread_profile, &thread_finished).is_ok() {
+                if run_profile(&thread_profile, &thread_finished, approval).is_ok() {
                     thread_finished
                         .shutdown_completed
                         .store(true, Ordering::Release);
@@ -284,14 +300,19 @@ impl CoreHost {
     }
 }
 
-fn run_profile(profile: &Path, finished: &Finished) -> Result<(), ()> {
+fn run_profile(
+    profile: &Path,
+    finished: &Finished,
+    approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+) -> Result<(), ()> {
     let admitted = admit_profile(profile).map_err(|_| ())?;
     let lease = ProfileLease::try_acquire(admitted.path()).map_err(|_| ())?;
     let settings = Settings::load(admitted.path()).map_err(|_| ())?;
     state_admitted(&lease, admitted.path())?;
     let mut config = CoreRuntimeConfig::new(admitted.path())
         .with_settings(settings)
-        .with_capabilities(comgu_core_runtime::desktop_capabilities());
+        .with_capabilities(comgu_core_runtime::desktop_capabilities())
+        .with_cloudflared_start_approval(approval);
     if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
         config = config.with_desktop_backend(backend);
         finished
@@ -313,6 +334,9 @@ fn run_profile(profile: &Path, finished: &Finished) -> Result<(), ()> {
     }
     if let Ok(mut origin) = finished.manual_origin.lock() {
         *origin = runtime.manual_origin_access();
+    }
+    if let Ok(mut worker) = finished.cloudflared.lock() {
+        *worker = runtime.cloudflared_access();
     }
     finished.mark_started();
     let served = runtime.serve_control_unix(&listener);
@@ -480,7 +504,7 @@ mod tests {
     fn missing_state_bootstraps_fresh_profile_state_and_serves() {
         let scratch = Scratch::new();
         let profile = scratch.0.clone();
-        let mut host = CoreHost::spawn(profile);
+        let mut host = CoreHost::spawn(profile, None);
         wait_for_socket(&scratch.0);
         let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
         let shutdown = format!(
@@ -512,7 +536,7 @@ mod tests {
         let other = scratch.0.parent().unwrap().join("other");
         fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
         std::os::unix::fs::symlink(&other, scratch.0.join(STATE_NAME)).unwrap();
-        assert!(run_profile(&scratch.0, &Finished::new()).is_err());
+        assert!(run_profile(&scratch.0, &Finished::new(), None).is_err());
         assert!(
             fs::symlink_metadata(scratch.0.join(STATE_NAME))
                 .unwrap()
@@ -534,7 +558,7 @@ mod tests {
             b"{\"version\":1,\"extra\":true}",
         )
         .unwrap();
-        assert!(run_profile(&scratch.0, &Finished::new()).is_err());
+        assert!(run_profile(&scratch.0, &Finished::new(), None).is_err());
         assert!(!scratch.0.join(STATE_NAME).exists());
         assert!(!scratch.0.join(TOKEN_NAME).exists());
         assert!(!scratch.0.join(ROUTES_NAME).exists());
@@ -590,8 +614,10 @@ mod tests {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
         let path = scratch.0.clone();
-        let owner = crate::lifecycle::Lifecycle::new(true, move || CoreHost::spawn(path.clone()));
-        let client = crate::lifecycle::Lifecycle::new(false, || panic!("client launched a host"));
+        let owner = crate::lifecycle::Lifecycle::new(true, move |approval| {
+            CoreHost::spawn(path.clone(), approval)
+        });
+        let client = crate::lifecycle::Lifecycle::new(false, |_| panic!("client launched a host"));
         owner.change(false, true).unwrap();
         assert_eq!(owner.controls(), (true, false));
         assert!(owner.change(false, true).is_err());
@@ -615,13 +641,13 @@ mod tests {
             b"{\"version\":1,\"extra\":true}",
         )
         .unwrap();
-        let mut failed = CoreHost::spawn(scratch.0.clone());
+        let mut failed = CoreHost::spawn(scratch.0.clone(), None);
         assert!(
             failed.finished.wait(Duration::from_secs(10)),
             "failed host did not finish"
         );
         fs::remove_file(scratch.0.join("settings.json")).unwrap();
-        let mut host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
         assert!(failed.shutdown());
         let mut status = Vec::new();
@@ -639,9 +665,9 @@ mod tests {
     fn shutdown_does_not_stop_an_externally_owned_core() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let mut host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
-        let mut second = CoreHost::spawn(scratch.0.clone());
+        let mut second = CoreHost::spawn(scratch.0.clone(), None);
         assert!(second.shutdown());
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
@@ -658,7 +684,7 @@ mod tests {
     fn host_serves_the_real_runtime_and_stops_bounded() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let mut host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
 
         let mut status = Vec::new();
@@ -693,11 +719,11 @@ mod tests {
     fn closing_a_completed_host_does_not_stop_a_successor_owner() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let mut prior = CoreHost::spawn(scratch.0.clone());
+        let mut prior = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
         prior.stop_and_wait().unwrap();
         assert!(prior.finished());
-        let mut successor = CoreHost::spawn(scratch.0.clone());
+        let mut successor = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
         assert!(prior.shutdown());
         let mut status = Vec::new();
@@ -715,7 +741,7 @@ mod tests {
     fn shutdown_without_a_running_core_is_bounded() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let mut host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone(), None);
         wait_for_socket(&scratch.0);
         assert_eq!(
             decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),

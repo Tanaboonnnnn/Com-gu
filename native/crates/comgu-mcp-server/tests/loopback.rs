@@ -2068,7 +2068,16 @@ fn optional_shared_origin_reuses_core_desktop_only_and_excludes_gemini() {
         post_json(shared_port, &primary_host, &core, &list_body(false)).status,
         200
     );
-    live.lock().unwrap().capabilities.read = false;
+    // The shared read tool has an intentional coarse grant of read OR
+    // browse OR metadata. The synthetic backend is not the real file
+    // backend's argument-level authorization, so revoke every prerequisite
+    // to test identical listener-level refusal without dispatch.
+    {
+        let mut context = live.lock().unwrap();
+        context.capabilities.read = false;
+        context.capabilities.browse = false;
+        context.capabilities.metadata = false;
+    }
     for (port, host) in [
         (server.port(), primary_host.as_str()),
         (shared_port, shared_host),
@@ -2079,7 +2088,14 @@ fn optional_shared_origin_reuses_core_desktop_only_and_excludes_gemini() {
             &core,
             &call_body(json!(2), "read", json!({"paths":["/project/a.txt"]})),
         );
-        assert_eq!(refused.sse_json()["result"]["isError"], true);
+        assert_eq!(refused.status, 200);
+        let rpc = refused.sse_json();
+        assert_eq!(rpc["id"], 2);
+        assert_eq!(rpc["result"]["isError"], true);
+        assert_eq!(
+            rpc["result"]["content"][0]["text"],
+            "TOOL_DISABLED: read is disabled by the current ComGu permissions. Ask the user to enable reading in the app."
+        );
     }
     assert_eq!(backend.call_count(), 2);
 }

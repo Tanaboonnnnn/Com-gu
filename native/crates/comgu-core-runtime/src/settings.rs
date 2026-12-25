@@ -250,10 +250,177 @@ pub struct ConnectionSettings {
 /// Owner-approved fixed local-only origin for a manually managed reverse
 /// proxy. Generation prevents a disabled/re-enabled mapping reviving an old
 /// admitted listener, even if the port is unchanged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ManualOriginSettings {
     local_port: u16,
     generation: String,
+    cloudflared_binary: Option<String>,
+}
+
+impl fmt::Debug for ManualOriginSettings {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ManualOriginSettings")
+            .field("local_port", &self.local_port)
+            .field("cloudflared_configured", &self.cloudflared_binary.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Exact trusted native picker selection held until the one new helper
+/// generation is launched. No signatures or upstream integrity claim: the
+/// owner selected the local installation. On Windows the held no-reparse
+/// directory/leaf handles deny rename/delete and leaf writes across spawn.
+pub struct CloudflaredSelection {
+    profile: PathBuf,
+    profile_identity: Vec<u8>,
+    binary: PathBuf,
+    port: u16,
+    file: fs::File,
+    #[cfg(windows)]
+    _parents: Vec<fs::File>,
+}
+
+impl CloudflaredSelection {
+    pub fn path(&self) -> &Path {
+        &self.binary
+    }
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    fn current(&self, settings: &Settings, profile: &Path) -> bool {
+        self.profile == profile
+            && directory_identity(profile).ok().as_ref() == Some(&self.profile_identity)
+            && settings.cloudflared_setup_available(profile)
+            && settings
+                .validate_cloudflared_binary(profile, &self.binary)
+                .ok()
+                .as_ref()
+                == Some(&self.binary)
+            && self
+                .file
+                .metadata()
+                .ok()
+                .zip(fs::symlink_metadata(&self.binary).ok())
+                .is_some_and(|(held, path)| same_cloudflared_file(&held, &path))
+    }
+}
+
+#[cfg(unix)]
+fn same_cloudflared_file(held: &fs::Metadata, path: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.file_type().is_file()
+        && (
+            held.dev(),
+            held.ino(),
+            held.mode(),
+            held.uid(),
+            held.size(),
+            held.mtime(),
+            held.mtime_nsec(),
+            held.ctime(),
+            held.ctime_nsec(),
+        ) == (
+            path.dev(),
+            path.ino(),
+            path.mode(),
+            path.uid(),
+            path.size(),
+            path.mtime(),
+            path.mtime_nsec(),
+            path.ctime(),
+            path.ctime_nsec(),
+        )
+}
+#[cfg(windows)]
+fn same_cloudflared_file(held: &fs::Metadata, path: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // Held parents deny deletion, the held executable denies writes and
+    // deletion. These metadata checks reject an unsafe/changed path; no
+    // reliance on a clock-only identity for an *unheld* executable.
+    let unsafe_attributes = 0x400 | 0x1000 | 0x40000 | 0x400000;
+    held.file_type().is_file()
+        && path.file_type().is_file()
+        && held.file_attributes() & unsafe_attributes == 0
+        && path.file_attributes() & unsafe_attributes == 0
+        && (
+            held.creation_time(),
+            held.last_write_time(),
+            held.file_size(),
+        ) == (
+            path.creation_time(),
+            path.last_write_time(),
+            path.file_size(),
+        )
+}
+#[cfg(not(any(unix, windows)))]
+fn same_cloudflared_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    false
+}
+
+/// One-shot in-process approval of the exact held picker selection and new
+/// saved generation. Normal CLI/Core restarts never contain this receipt.
+pub struct CloudflaredStartApproval {
+    selection: CloudflaredSelection,
+    config: ManualOriginSettings,
+    expires_at: std::time::Instant,
+}
+
+impl CloudflaredStartApproval {
+    pub(crate) fn admit(self, settings: &Settings, profile: &Path) -> Option<CloudflaredSelection> {
+        if std::time::Instant::now() >= self.expires_at
+            || !self.selection.current(settings, profile)
+            || settings.connection_settings.manual_origin.as_ref() != Some(&self.config)
+            || !Settings::load(profile).is_ok_and(|current| {
+                current.connection_settings.manual_origin.as_ref() == Some(&self.config)
+            })
+        {
+            return None;
+        }
+        Some(self.selection)
+    }
+}
+
+#[cfg(windows)]
+fn hold_windows_cloudflared(path: &Path) -> Option<(fs::File, Vec<fs::File>)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+    const UNSAFE_ATTRS: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
+    let mut parent_paths: Vec<_> = path.ancestors().skip(1).collect();
+    parent_paths.reverse();
+    let mut parents = Vec::with_capacity(parent_paths.len());
+    for parent in parent_paths {
+        let held = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(
+                FILE_FLAG_BACKUP_SEMANTICS
+                    | FILE_FLAG_OPEN_REPARSE_POINT
+                    | FILE_FLAG_OPEN_NO_RECALL,
+            )
+            .open(parent)
+            .ok()?;
+        let meta = held.metadata().ok()?;
+        if !meta.file_type().is_dir() || meta.file_attributes() & UNSAFE_ATTRS != 0 {
+            return None;
+        }
+        parents.push(held);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & UNSAFE_ATTRS != 0 {
+        return None;
+    }
+    Some((file, parents))
 }
 
 /// Validated v5 profile settings. The default is an unconfigured profile.
@@ -416,6 +583,165 @@ impl Settings {
             .manual_origin
             .as_ref()
             .map(|mode| mode.local_port)
+    }
+
+    /// Optional explicitly owner-selected Quick Tunnel helper for the same
+    /// filtered origin. A manual-only origin never starts a provider.
+    #[must_use]
+    pub fn cloudflared_configured(&self) -> bool {
+        self.connection_settings
+            .manual_origin
+            .as_ref()
+            .is_some_and(|mode| mode.cloudflared_binary.is_some())
+    }
+
+    #[must_use]
+    pub fn cloudflared_setup_available(&self, profile: &Path) -> bool {
+        cfg!(any(target_os = "linux", windows))
+            && Self::private_setup_storage_available(profile)
+            && !self.connections.openai_tunnel
+            && !self.connections.zrok2
+    }
+
+    /// Hold the selected local executable and its Windows canonical
+    /// parents before the native consent is displayed. The returned object
+    /// is not an authorization; only the trusted native controller can
+    /// consume it after owner confirmation and a successful edit.
+    pub fn select_cloudflared_helper(
+        &self,
+        profile: &Path,
+        port: u16,
+        binary: &Path,
+    ) -> Option<CloudflaredSelection> {
+        if port < 1024 || !self.cloudflared_setup_available(profile) {
+            return None;
+        }
+        let binary = self.validate_cloudflared_binary(profile, binary).ok()?;
+        #[cfg(windows)]
+        let (file, parents) = hold_windows_cloudflared(&binary)?;
+        #[cfg(not(windows))]
+        let file = fs::File::open(&binary).ok()?;
+        let selection = CloudflaredSelection {
+            profile: profile.to_owned(),
+            profile_identity: directory_identity(profile).ok()?,
+            binary,
+            port,
+            file,
+            #[cfg(windows)]
+            _parents: parents,
+        };
+        selection.current(self, profile).then_some(selection)
+    }
+
+    /// Trusted in-process owner controller only, after affirmative native
+    /// confirmation of this exact held picker selection and settings edit.
+    pub fn owner_cloudflared_start_approval(
+        &self,
+        profile: &Path,
+        selection: CloudflaredSelection,
+    ) -> Option<CloudflaredStartApproval> {
+        let admitted = self.cloudflared_binary(profile)?;
+        if self.manual_origin_port() != Some(selection.port)
+            || Path::new(admitted.path()) != selection.path()
+            || !selection.current(self, profile)
+        {
+            return None;
+        }
+        Some(CloudflaredStartApproval {
+            selection,
+            config: self.connection_settings.manual_origin.clone()?,
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        })
+    }
+
+    pub(crate) fn cloudflared_binary(&self, profile: &Path) -> Option<comgu_tunnel::LocatedBinary> {
+        let path = self
+            .connection_settings
+            .manual_origin
+            .as_ref()?
+            .cloudflared_binary
+            .as_deref()?;
+        if !self.cloudflared_setup_available(profile) {
+            return None;
+        }
+        // Revalidate the actual local executable every startup, including
+        // new workspace shares after the original native owner selection.
+        let validated = self
+            .validate_cloudflared_binary(profile, Path::new(path))
+            .ok()?;
+        (validated == Path::new(path)).then(|| comgu_tunnel::LocatedBinary::new(path))?
+    }
+
+    fn validate_cloudflared_binary(
+        &self,
+        profile: &Path,
+        binary: &Path,
+    ) -> Result<PathBuf, SettingsError> {
+        let invalid = SettingsError::ProviderConfigurationUnavailable;
+        let text = binary.to_str().ok_or(invalid)?;
+        if !binary.is_absolute()
+            || text.starts_with(r"\\")
+            || text.starts_with("//")
+            || text.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(invalid);
+        }
+        let metadata = fs::symlink_metadata(binary).map_err(|_| invalid)?;
+        if !metadata.file_type().is_file() {
+            return Err(invalid);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // Same owner-executable model as the existing saved OpenAI
+            // helper. No writable-by-group/other executable trust.
+            let uid = rustix::process::geteuid().as_raw();
+            let executable = if metadata.uid() == uid {
+                metadata.mode() & 0o100 != 0
+            } else if metadata.uid() == 0 {
+                metadata.mode() & 0o001 != 0
+            } else {
+                false
+            };
+            if !executable || metadata.mode() & 0o022 != 0 {
+                return Err(invalid);
+            }
+        }
+        #[cfg(windows)]
+        if !binary
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(invalid);
+        }
+        let canonical = normalize_canonical(fs::canonicalize(binary).map_err(|_| invalid)?)
+            .map_err(|_| invalid)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let uid = rustix::process::geteuid().as_raw();
+            // A mode-0755 directory owned by another user still permits
+            // that user to replace children. Only root/current ancestors.
+            for ancestor in canonical.ancestors().skip(1) {
+                let meta = fs::symlink_metadata(ancestor).map_err(|_| invalid)?;
+                if !meta.file_type().is_dir()
+                    || !matches!(meta.uid(), 0) && meta.uid() != uid
+                    || meta.mode() & 0o022 != 0
+                {
+                    return Err(invalid);
+                }
+            }
+        }
+        if is_contained(profile, &canonical)
+            || self
+                .approved_roots
+                .iter()
+                .any(|root| is_contained(&root.path, &canonical))
+        {
+            return Err(invalid);
+        }
+        Ok(canonical)
     }
 
     pub(crate) fn manual_origin_guard(
@@ -634,7 +960,8 @@ impl Settings {
         let manual_origin = match connections_object.get("manual_origin") {
             None | Some(Value::Bool(false)) => None,
             Some(value) => {
-                let (enabled, object) = channel_object(value, &["local_port", "generation"])?;
+                let (enabled, object) =
+                    channel_object(value, &["local_port", "generation", "cloudflared_binary"])?;
                 let local_port = optional_u64(object, "local_port")?
                     .and_then(|port| u16::try_from(port).ok())
                     .filter(|port| *port >= 1024)
@@ -650,9 +977,11 @@ impl Settings {
                 if !enabled {
                     return Err(SettingsError::InvalidValue);
                 }
+                let cloudflared_binary = optional_string(object, "cloudflared_binary")?;
                 Some(ManualOriginSettings {
                     local_port,
                     generation,
+                    cloudflared_binary,
                 })
             }
         };
@@ -752,6 +1081,12 @@ pub enum SettingsEdit {
     /// Replace/retire one explicitly owner-approved local-only manual origin.
     /// Native consent is required by the desktop owner for a new port.
     ManualOrigin(Option<u16>),
+    /// Start the explicitly selected local Quick Tunnel helper on the same
+    /// filtered origin. Native owner confirmation is separate from selection.
+    ConfigureCloudflared {
+        port: u16,
+        binary: PathBuf,
+    },
     /// Change the enable bit of exactly one already saved provider.
     ProviderEnabled {
         name: String,
@@ -1622,6 +1957,22 @@ impl Settings {
                     _ => return Err(SettingsError::InvalidValue),
                 };
             }
+            SettingsEdit::ConfigureCloudflared { port, binary } => {
+                if !before.cloudflared_setup_available(profile) || port < 1024 {
+                    return Err(SettingsError::ProviderSetupUnavailable);
+                }
+                let binary = before.validate_cloudflared_binary(profile, &binary)?;
+                let binary = binary
+                    .to_str()
+                    .ok_or(SettingsError::ProviderConfigurationUnavailable)?;
+                let mut generation = [0u8; 16];
+                getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+                doc["connections"]["manual_origin"] = json!({
+                    "enabled": true, "local_port": port,
+                    "generation": comgu_gemini_gateway::crypto::hex(&generation),
+                    "cloudflared_binary": binary
+                });
+            }
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id,
                 desktop_tunnel_id,
@@ -1723,6 +2074,12 @@ impl Settings {
                 // openai_tunnel is the Core channel switch. Its optional
                 // Desktop lane has separate checked readiness and is refused
                 // independently; an invalid second ID must not disable Core.
+                if enabled
+                    && matches!(name.as_str(), "openai_tunnel" | "zrok2")
+                    && before.cloudflared_configured()
+                {
+                    return Err(SettingsError::DisableProviderFirst);
+                }
                 if enabled && !before.saved_provider_ready(&name) {
                     return Err(SettingsError::ProviderConfigurationUnavailable);
                 }
@@ -2514,6 +2871,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn held_cloudflared_executable_refuses_replace_and_can_launch_native_fixture() {
+        // Pure native Windows fixture: no provider binary, account, network
+        // or external side effects. The copied current test harness only
+        // lists tests while the exact canonical path is held against writes
+        // and deletion. A sharing incompatibility must be reported by CI,
+        // never bypassed by an unlocked fallback.
+        let scratch = Scratch::new("cloudflared-held-exe");
+        let helper = scratch.0.join("cloudflared-fixture.exe");
+        fs::copy(std::env::current_exe().unwrap(), &helper).unwrap();
+        let helper = normalize_canonical(fs::canonicalize(helper).unwrap()).unwrap();
+        let (file, parents) =
+            hold_windows_cloudflared(&helper).expect("safe native executable path");
+        assert!(fs::OpenOptions::new().write(true).open(&helper).is_err());
+        assert!(fs::rename(&helper, helper.with_extension("changed")).is_err());
+        let status = std::process::Command::new(&helper)
+            .arg("--list")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("native process start under the exact held path");
+        assert!(status.success());
+        assert!(same_cloudflared_file(
+            &file.metadata().unwrap(),
+            &fs::symlink_metadata(&helper).unwrap()
+        ));
+        drop(file);
+        drop(parents);
     }
 
     #[cfg(unix)]

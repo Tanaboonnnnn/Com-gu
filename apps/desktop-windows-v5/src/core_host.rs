@@ -65,6 +65,7 @@ struct Finished {
     shutdown_completed: AtomicBool,
     hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
     manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
+    cloudflared: Mutex<Option<comgu_core_runtime::CloudflaredAccess>>,
     owner_session: Arc<()>,
     desktop_backend_available: AtomicBool,
 }
@@ -80,6 +81,7 @@ impl Finished {
             shutdown_completed: AtomicBool::new(false),
             hosted_zrok: Mutex::new(None),
             manual_origin: Mutex::new(None),
+            cloudflared: Mutex::new(None),
             owner_session: Arc::new(()),
             desktop_backend_available: AtomicBool::new(false),
         }
@@ -124,6 +126,9 @@ impl Finished {
         }
         if let Ok(mut origin) = self.manual_origin.lock() {
             *origin = None;
+        }
+        if let Ok(mut worker) = self.cloudflared.lock() {
+            *worker = None;
         }
         let mut done = self
             .done
@@ -224,6 +229,14 @@ impl CoreHost {
         self.serving().then_some(access)
     }
 
+    pub(crate) fn cloudflared_access(&self) -> Option<comgu_core_runtime::CloudflaredAccess> {
+        if !self.serving() {
+            return None;
+        }
+        let access = self.finished.cloudflared.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(access)
+    }
+
     pub fn finished(&self) -> bool {
         self.finished.wait(Duration::ZERO)
     }
@@ -257,7 +270,10 @@ impl CoreHost {
         Ok(())
     }
 
-    pub(crate) fn spawn(state: ActivityState) -> Self {
+    pub(crate) fn spawn(
+        state: ActivityState,
+        approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+    ) -> Self {
         let finished = Arc::new(Finished::new());
         let thread_finished = Arc::clone(&finished);
         let thread_state = state.clone();
@@ -265,7 +281,7 @@ impl CoreHost {
             .name("comgu-core-host".into())
             .spawn(move || {
                 let completed =
-                    run(thread_state, Arc::clone(&thread_finished)) == ExitCode::SUCCESS;
+                    run(thread_state, Arc::clone(&thread_finished), approval) == ExitCode::SUCCESS;
                 if !completed {
                     thread_finished
                         .shutdown_completed
@@ -329,7 +345,11 @@ impl CoreHost {
     }
 }
 
-fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
+fn run(
+    state: ActivityState,
+    finished: Arc<Finished>,
+    approval: Option<comgu_core_runtime::CloudflaredStartApproval>,
+) -> ExitCode {
     run_own_local_core_hosted(move |defaults| {
         let lease = match defaults {
             LocalCoreDefaults::Existing(defaults) => {
@@ -347,7 +367,8 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
         }
         let lease = Arc::new(lease);
         let mut config = CoreRuntimeConfig::new(&profile)
-            .with_capabilities(comgu_core_runtime::desktop_capabilities());
+            .with_capabilities(comgu_core_runtime::desktop_capabilities())
+            .with_cloudflared_start_approval(approval);
         if let Some(backend) = comgu_core_runtime::cua_desktop_backend() {
             config = config.with_desktop_backend(backend);
             finished
@@ -363,6 +384,9 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
         }
         if let Ok(mut origin) = finished.manual_origin.lock() {
             *origin = runtime.manual_origin_access();
+        }
+        if let Ok(mut worker) = finished.cloudflared.lock() {
+            *worker = runtime.cloudflared_access();
         }
         let dispatch = runtime.dispatch();
         let shared = Arc::new(Mutex::new(RuntimeSlot {

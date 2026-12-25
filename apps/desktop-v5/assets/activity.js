@@ -147,7 +147,17 @@
       'route.setupSaved': 'Saved configuration. OpenAI remains disabled.',
       'route.setupFailed': 'Could not save the private provider configuration. Check the ID, key, executable and owner status, then enter them again.',
       'route.setupUnavailable': 'New credential entry is unavailable because private settings-file storage has not been verified for this platform.',
-      'route.manualTitle': 'Manual / external Cloudflared',
+      'route.cloudflaredStart': 'Start Cloudflared Quick Tunnel',
+      'route.cloudflaredDetails': 'Show private public URLs',
+      'route.cloudflaredStarting': 'Cloudflared helper starting',
+      'route.cloudflaredReady': 'Cloudflared helper reports ready (external route unverified)',
+      'route.cloudflaredStopped': 'Saved Cloudflared helper stopped. Start requires fresh native confirmation.',
+      'route.cloudflaredOriginClosed': 'Saved Quick Tunnel origin is closed until fresh native confirmation.',
+      'route.cloudflaredLimit': 'Quick Tunnels are temporary, do not support SSE, and have no uptime guarantee. Live connector compatibility is unverified.',
+      'route.cloudflaredUnavailable': 'Cloudflared helper unavailable or configuration refused.',
+      'route.cloudflaredCleanup': 'Cloudflared owned-child cleanup not confirmed; do not restart until resolved.',
+      'route.cloudflaredConflict': 'Disable the active saved OpenAI or zrok2 Core publication before choosing Quick Tunnel.',
+      'route.manualTitle': 'Manual / Cloudflared',
       'route.manualInfo': 'A separate private-path loopback origin for your own HTTPS proxy. Core and Desktop only, never Gemini. No external provider is started or verified.',
       'route.manualPort': 'Local origin port',
       'route.manualEnable': 'Enable local origin',
@@ -488,7 +498,17 @@
       'route.setupSaved': 'บันทึกการตั้งค่าแล้ว OpenAI ยังปิดอยู่',
       'route.setupFailed': 'บันทึกการตั้งค่าส่วนตัวไม่สำเร็จ ตรวจสอบ ID คีย์ ไฟล์โปรแกรม และสิทธิ์เจ้าของ จากนั้นกรอกใหม่',
       'route.setupUnavailable': 'ยังไม่สามารถกรอกคีย์ใหม่ได้ เพราะยังไม่ได้ตรวจยืนยันการปกป้องไฟล์ตั้งค่าบนระบบนี้',
-      'route.manualTitle': 'Manual / Cloudflared ภายนอก',
+      'route.cloudflaredStart': 'เริ่ม Cloudflared Quick Tunnel',
+      'route.cloudflaredDetails': 'แสดง URL สาธารณะแบบลับ',
+      'route.cloudflaredStarting': 'กำลังเริ่ม Cloudflared',
+      'route.cloudflaredReady': 'Cloudflared รายงานว่าพร้อม (ยังไม่ตรวจเส้นทางภายนอก)',
+      'route.cloudflaredStopped': 'Cloudflared ที่บันทึกไว้หยุดทำงาน ต้องยืนยันผ่านหน้าต่างระบบใหม่ก่อนเริ่ม',
+      'route.cloudflaredOriginClosed': 'origin ของ Quick Tunnel ปิดอยู่จนกว่าจะยืนยันผ่านหน้าต่างระบบใหม่',
+      'route.cloudflaredLimit': 'Quick Tunnel เป็น URL ชั่วคราว ไม่รองรับ SSE และไม่รับประกัน uptime ยังไม่ได้ตรวจสอบการเชื่อมต่อจริง',
+      'route.cloudflaredUnavailable': 'Cloudflared ไม่พร้อมหรือการตั้งค่าไม่ผ่านการตรวจสอบ',
+      'route.cloudflaredCleanup': 'ยังยืนยันการปิด process ของ Cloudflared ไม่ได้ อย่าเริ่มใหม่จนกว่าจะแก้ไข',
+      'route.cloudflaredConflict': 'ปิดการเผยแพร่ Core ผ่าน OpenAI หรือ zrok2 ที่บันทึกไว้ก่อนเลือก Quick Tunnel',
+      'route.manualTitle': 'Manual / Cloudflared',
       'route.manualInfo': 'ช่องทาง loopback แยกแบบใช้พาธลับ สำหรับ HTTPS proxy ที่คุณจัดการเอง เฉพาะ Core และ Desktop ไม่รวม Gemini ไม่เปิดหรือตรวจสอบผู้ให้บริการภายนอก',
       'route.manualPort': 'พอร์ต origin ในเครื่อง',
       'route.manualEnable': 'เปิด origin ในเครื่อง',
@@ -2012,7 +2032,9 @@
       return row;
     }
     const enabled = Number.isInteger(mode.local_port);
-    row.append(hint(t(mode.ready ? 'route.manualReady' : enabled ? 'route.manualRefused' : 'route.manualDisabled')));
+    row.append(hint(t(mode.ready ? 'route.manualReady'
+      : mode.cloudflared_configured && mode.cloudflared_state==='stopped' ? 'route.cloudflaredOriginClosed'
+      : enabled ? 'route.manualRefused' : 'route.manualDisabled')));
     const field = document.createElement('input');
     field.type = 'number';
     field.min = '1024';
@@ -2029,6 +2051,34 @@
     });
     enable.dataset.focus = 'manual-origin-enable';
     row.append(field, enable);
+    const cloudState = mode.cloudflared_state;
+    const cloudLabels = {
+      starting:'route.cloudflaredStarting',ready:'route.cloudflaredReady',
+      stopped:'route.cloudflaredStopped',unavailable:'route.cloudflaredUnavailable',
+      cleanup_unconfirmed:'route.cloudflaredCleanup'
+    };
+    if (mode.cloudflared_configured && cloudLabels[cloudState]) row.append(hint(t(cloudLabels[cloudState])),hint(t('route.cloudflaredLimit')));
+    if (mode.cloudflared_setup_available && cloudState !== 'cleanup_unconfirmed') {
+      const startCloud = editButton(t('route.cloudflaredStart'), () => {
+        if (!canEdit() || !state.editor?.manual_origin?.cloudflared_setup_available
+          || state.editor?.manual_origin?.cloudflared_state==='cleanup_unconfirmed') return;
+        const port = Number(field.value);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) return;
+        return saveSetting(() => invoke('configure_cloudflared_origin',{localPort:port}));
+      });
+      startCloud.dataset.focus = 'cloudflared-origin-start';
+      row.append(startCloud);
+    } else if (mode.cloudflared_setup_available === false) {
+      row.append(hint(t('route.cloudflaredConflict')));
+    }
+    if (cloudState==='ready') {
+      const details = editButton(t('route.cloudflaredDetails'), () => {
+        if (!canEdit() || state.editor?.manual_origin?.cloudflared_state!=='ready') return;
+        return invoke('show_cloudflared_origin').catch(error=>toast(typeof error==='string'?error:t('edit.failed')));
+      });
+      details.dataset.focus='cloudflared-origin-details';
+      row.append(details);
+    }
     if (enabled) {
       const stop = editButton(t('route.manualDisable'), () => {
         if (!canEdit() || !Number.isInteger(state.editor?.manual_origin?.local_port)) return;

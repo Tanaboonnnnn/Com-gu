@@ -55,8 +55,9 @@ fn main() -> std::process::ExitCode {
     };
     let state = activity::ActivityState::new(profile);
     let target = state.clone();
-    let lifecycle =
-        lifecycle::Lifecycle::new(hosted, move || core_host::CoreHost::spawn(target.clone()));
+    let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
+        core_host::CoreHost::spawn(target.clone(), approval)
+    });
     let setup_lifecycle = lifecycle.clone();
     let title = if hosted { "ComGu 5" } else { status.title() };
     let result = tauri::Builder::default()
@@ -81,6 +82,8 @@ fn main() -> std::process::ExitCode {
             lifecycle::set_permission,
             lifecycle::set_provider_enabled,
             lifecycle::configure_manual_origin,
+            lifecycle::configure_cloudflared_origin,
+            lifecycle::show_cloudflared_origin,
             lifecycle::show_manual_origin,
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,

@@ -1161,3 +1161,24 @@ test('manual origin setup submits only native owner intent; details and disable 
   revoke(); await poll();
   assert.ok(!d.querySelector('[data-focus=manual-origin-enable]') || d.querySelector('[data-focus=manual-origin-enable]').disabled);
 });
+
+test('saved Cloudflared remains stopped until an explicit native picker/confirmation action', async t => {
+  const mode = { setup_available:true, local_port:43830, ready:true,
+    cloudflared_configured:true, cloudflared_setup_available:true, cloudflared_state:'stopped' };
+  const { d, calls, poll } = await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[],manual_origin:{...mode}}),
+    configure_cloudflared_origin:({localPort})=>{assert.equal(localPort,43830);mode.cloudflared_state='starting';return true;},
+    show_cloudflared_origin:()=>true,
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();await poll();
+  assert.match(d.querySelector('#setup-body').textContent,/requires fresh native confirmation/);
+  assert.ok(!calls.some(c=>c.command==='configure_cloudflared_origin'));
+  assert.ok(!calls.some(c=>c.command==='show_cloudflared_origin'));
+  d.querySelector('[data-focus=cloudflared-origin-start]').click();await settle();
+  const action=calls.find(c=>c.command==='configure_cloudflared_origin');
+  assert.deepEqual(JSON.parse(JSON.stringify(action.args)),{localPort:43830});
+  mode.cloudflared_state='ready';await poll();
+  assert.match(d.querySelector('#setup-body').textContent,/helper reports ready/);
+  d.querySelector('[data-focus=cloudflared-origin-details]').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='show_cloudflared_origin').length,1);
+});

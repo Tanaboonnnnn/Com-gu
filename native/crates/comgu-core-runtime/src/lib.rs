@@ -51,6 +51,7 @@ mod windows_gemini_edit_endpoint_test;
 
 pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
 pub use comgu_mcp_server::SharedOriginAccess;
+pub use comgu_tunnel::CloudflaredState;
 pub use connections::{
     ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
     ConnectionsHandle, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
@@ -61,8 +62,9 @@ use control::RuntimeSettings;
 pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_capabilities};
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
-    ApprovedRoot, GeminiCommandSelection, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES,
-    MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
+    ApprovedRoot, CloudflaredSelection, CloudflaredStartApproval, GeminiCommandSelection,
+    MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION,
+    Settings, SettingsEdit, SettingsError,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
@@ -161,6 +163,7 @@ pub struct CoreRuntimeConfig {
     pub desktop_backend: Option<Arc<dyn DesktopBackend>>,
     pub connections: ConnectionConfig,
     pub settings: Option<Settings>,
+    cloudflared_start_approval: Option<CloudflaredStartApproval>,
 }
 
 impl CoreRuntimeConfig {
@@ -175,7 +178,18 @@ impl CoreRuntimeConfig {
             desktop_backend: None,
             connections: ConnectionConfig::new(),
             settings: None,
+            cloudflared_start_approval: None,
         }
+    }
+
+    /// An explicit single-generation native owner approval. Normal starts,
+    /// even with a saved helper, never implicitly publish a new Quick Tunnel.
+    pub fn with_cloudflared_start_approval(
+        mut self,
+        approval: Option<CloudflaredStartApproval>,
+    ) -> Self {
+        self.cloudflared_start_approval = approval;
+        self
     }
 
     /// Use already loaded profile settings instead of loading
@@ -276,6 +290,8 @@ impl HealthState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownStep {
+    CloudflaredStopped,
+    CloudflaredCleanupUnconfirmed,
     OpenAiDesktopTunnelStopped,
     OpenAiTunnelStopped,
     ZrokStopped,
@@ -297,7 +313,8 @@ const CORE_SHUTDOWN_STEPS: [ShutdownStep; 4] = [
     ShutdownStep::LeaseReleased,
 ];
 
-const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 5] = [
+const CONNECTION_SHUTDOWN_ORDER: [ShutdownStep; 6] = [
+    ShutdownStep::CloudflaredStopped,
     ShutdownStep::OpenAiDesktopTunnelStopped,
     ShutdownStep::OpenAiTunnelStopped,
     ShutdownStep::ZrokStopped,
@@ -384,6 +401,28 @@ impl DesktopBackend for SharedDesktopBackend {
     }
 }
 
+/// Secret-free local status, and explicit owner-only private URL retrieval
+/// through the actual current worker. No worker means a saved/off or
+/// unavailable configuration, never a claimed established connection.
+#[derive(Clone)]
+pub struct CloudflaredAccess {
+    worker: Option<comgu_tunnel::CloudflaredHandle>,
+    idle: CloudflaredState,
+}
+
+impl CloudflaredAccess {
+    pub fn status(&self) -> CloudflaredState {
+        self.worker
+            .as_ref()
+            .map_or(self.idle, comgu_tunnel::CloudflaredHandle::status)
+    }
+    pub fn public_urls(
+        &self,
+    ) -> Option<(comgu_tunnel::PublicUrl, Option<comgu_tunnel::PublicUrl>)> {
+        self.worker.as_ref()?.public_urls()
+    }
+}
+
 pub struct CoreRuntime {
     profile: PathBuf,
     lease: Option<Arc<ProfileLease>>,
@@ -393,6 +432,8 @@ pub struct CoreRuntime {
     backend: Option<NativeCoreBackend>,
     mcp: Option<RunningServer>,
     connections: ConnectionManager,
+    cloudflared: Option<comgu_tunnel::CloudflaredWorker>,
+    cloudflared_idle: Option<CloudflaredState>,
     control_token: ControlToken,
     tokens: RouteTokens,
     capabilities: EffectiveCapabilities,
@@ -600,7 +641,17 @@ impl CoreRuntime {
                 server = server.with_gemini_desktop_authority(initial, authority);
             }
         }
-        if let Some(port) = settings.manual_origin_port()
+        // A saved Cloudflared port must not even bind without a fresh
+        // native generation receipt. A previous unconfirmed child could
+        // otherwise resurrect an old public URL against the same tokens.
+        // Manual-only mode retains the explicit stable local port.
+        let enablement = connections.effective_enablement();
+        let cloudflared_selection = config
+            .cloudflared_start_approval
+            .and_then(|approval| approval.admit(&settings, &config.profile));
+        if (!settings.cloudflared_configured()
+            || (cloudflared_selection.is_some() && !enablement.openai_tunnel && !enablement.zrok2))
+            && let Some(port) = settings.manual_origin_port()
             && let Some(guard) = settings.manual_origin_guard(&config.profile)
         {
             server = server
@@ -624,7 +675,6 @@ impl CoreRuntime {
         health.mcp_running.store(true, Ordering::Release);
         // The explicit owner lane is mutually exclusive with an already
         // configured Gemini gateway or the legacy zrok mock lifecycle.
-        let enablement = connections.effective_enablement();
         #[cfg(any(target_os = "linux", windows))]
         let hosted_grant = gateway_grant.clone();
         let mut connections = ConnectionManager::start_owned(
@@ -655,6 +705,67 @@ impl CoreRuntime {
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (&mut connections, enablement);
+        // Owner-managed manual mode has no helper. An explicitly selected
+        // Cloudflared Quick Tunnel starts only after its exact filtered
+        // listener binds, before reporting provider readiness. No automatic
+        // replacement of another already configured Core public provider.
+        let (cloudflared, cloudflared_idle) = if let Some(selection) = cloudflared_selection {
+            let outcome = (|| {
+                if enablement.openai_tunnel || enablement.zrok2 {
+                    return None;
+                }
+                let binary = settings.cloudflared_binary(&config.profile)?;
+                if Path::new(binary.path()) != selection.path() {
+                    return None;
+                }
+                let origin = mcp.shared_origin_access()?;
+                let (core_url, desktop_url) = origin.local_urls()?;
+                let core = comgu_tunnel::LoopbackTarget::parse(&core_url).ok()?;
+                let desktop = desktop_url
+                    .as_deref()
+                    .map(comgu_tunnel::LoopbackTarget::parse)
+                    .transpose()
+                    .ok()?;
+                let plan = comgu_tunnel::plan_cloudflared_tunnel(binary, &core);
+                let guard = Arc::clone(&health);
+                let result = comgu_tunnel::CloudflaredWorker::start(
+                    plan,
+                    desktop,
+                    Arc::new(move || {
+                        !guard.shutting_down.load(Ordering::Acquire) && origin.is_current()
+                    }),
+                );
+                // Retain the no-write/no-delete leaf and parent guards
+                // through the real CreateProcess/child spawn boundary.
+                drop(selection);
+                Some(result)
+            })();
+            match outcome {
+                Some(Ok(worker)) => {
+                    log.event("cloudflared_state", "state=starting");
+                    (Some(worker), Some(CloudflaredState::Stopped))
+                }
+                Some(Err(comgu_tunnel::CloudflaredError::CleanupUnconfirmed)) => {
+                    log.event("cloudflared_state", "state=cleanup_unconfirmed");
+                    (None, Some(CloudflaredState::CleanupUnconfirmed))
+                }
+                _ => {
+                    log.event(
+                        "cloudflared_state",
+                        "state=unavailable reason=configuration_or_origin_refused",
+                    );
+                    (None, Some(CloudflaredState::Unavailable))
+                }
+            }
+        } else if settings.cloudflared_configured() {
+            log.event(
+                "cloudflared_state",
+                "state=stopped reason=fresh_native_owner_approval_required",
+            );
+            (None, Some(CloudflaredState::Stopped))
+        } else {
+            (None, None)
+        };
         log.event(
             "core_started",
             &format!(
@@ -675,6 +786,8 @@ impl CoreRuntime {
             backend: Some(backend),
             mcp: Some(mcp),
             connections,
+            cloudflared,
+            cloudflared_idle,
             control_token,
             tokens,
             capabilities,
@@ -709,6 +822,17 @@ impl CoreRuntime {
     /// filtered route. No local control or MCP wire returns these tokens.
     pub fn manual_origin_access(&self) -> Option<comgu_mcp_server::SharedOriginAccess> {
         self.mcp.as_ref()?.shared_origin_access()
+    }
+
+    /// Trusted local owner handle, not a serialized control/API channel.
+    pub fn cloudflared_access(&self) -> Option<CloudflaredAccess> {
+        Some(CloudflaredAccess {
+            worker: self
+                .cloudflared
+                .as_ref()
+                .map(comgu_tunnel::CloudflaredWorker::handle),
+            idle: self.cloudflared_idle?,
+        })
     }
 
     pub fn gemini_url(&self) -> Option<&str> {
@@ -793,6 +917,23 @@ impl CoreRuntime {
         let mut steps = Vec::new();
         self.health.shutting_down.store(true, Ordering::Release);
 
+        if let Some(mut worker) = self.cloudflared.take() {
+            if worker.stop() {
+                steps.push(ShutdownStep::CloudflaredStopped);
+                self.log.event("shutdown_step", "cloudflared_stopped");
+            } else {
+                steps.push(ShutdownStep::CloudflaredCleanupUnconfirmed);
+                self.log
+                    .event("shutdown_step", "cloudflared_cleanup_unconfirmed");
+            }
+        } else if self.cloudflared_idle == Some(CloudflaredState::CleanupUnconfirmed) {
+            // The child may have been started even if worker construction
+            // failed. Preserve the actual unconfirmed cleanup and never
+            // report a clean restart to the Desktop owner.
+            steps.push(ShutdownStep::CloudflaredCleanupUnconfirmed);
+            self.log
+                .event("shutdown_step", "cloudflared_cleanup_unconfirmed");
+        }
         steps.extend(self.connections.shutdown());
 
         if let Some(server) = self.mcp.take() {
@@ -842,6 +983,7 @@ impl CoreRuntime {
 impl Drop for CoreRuntime {
     fn drop(&mut self) {
         if self.mcp.is_some()
+            || self.cloudflared.is_some()
             || self.exec.is_some()
             || self.gemini_command.is_some()
             || self.backend.is_some()

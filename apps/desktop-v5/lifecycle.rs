@@ -21,7 +21,9 @@ const CANDIDATE_ELIGIBILITY_TTL: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 pub(crate) struct Lifecycle {
     slot: Arc<Mutex<Option<CoreHost>>>,
-    launch: Option<Arc<dyn Fn() -> CoreHost + Send + Sync>>,
+    launch: Option<
+        Arc<dyn Fn(Option<comgu_core_runtime::CloudflaredStartApproval>) -> CoreHost + Send + Sync>,
+    >,
     close_state: Arc<AtomicU8>,
     // Serializes native consent/dialogs and one explicit hosted zrok action.
     // The ordinary Core slot is not held while waiting for user input.
@@ -32,7 +34,13 @@ pub(crate) struct Lifecycle {
 }
 
 impl Lifecycle {
-    pub fn new(hosted: bool, launch: impl Fn() -> CoreHost + Send + Sync + 'static) -> Self {
+    pub fn new(
+        hosted: bool,
+        launch: impl Fn(Option<comgu_core_runtime::CloudflaredStartApproval>) -> CoreHost
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         Self {
             slot: Arc::default(),
             launch: hosted.then(|| Arc::new(launch) as _),
@@ -60,7 +68,7 @@ impl Lifecycle {
         if let Some(launch) = &self.launch {
             let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if self.is_open() {
-                slot.get_or_insert_with(|| launch());
+                slot.get_or_insert_with(|| launch(None));
             }
         }
     }
@@ -104,7 +112,7 @@ impl Lifecycle {
             if slot.as_ref().is_some_and(|host| !host.finished()) {
                 return Err("Core is already active.".into());
             }
-            let host = slot.insert(launch());
+            let host = slot.insert(launch(None));
             if !host.wait_ready() {
                 return Err("Core startup could not be confirmed. Check Status.".into());
             }
@@ -288,6 +296,26 @@ impl Lifecycle {
         host.manual_origin_access()
     }
 
+    fn cloudflared_access(
+        &self,
+        state: &ActivityState,
+        owner: &OwnerIdentity,
+    ) -> Option<comgu_core_runtime::CloudflaredAccess> {
+        if !self.is_open() {
+            return None;
+        }
+        let slot = self.slot.try_lock().ok()?;
+        let host = slot.as_ref()?;
+        let profile = state.current_profile()?;
+        if !host
+            .owner_marker()
+            .is_some_and(|marker| owner.matches(&profile, &marker))
+        {
+            return None;
+        }
+        host.cloudflared_access()
+    }
+
     fn apply(&self, state: &ActivityState, edit: SettingsEdit) -> Result<(), String> {
         self.apply_for_owner(state, edit, None)
     }
@@ -297,6 +325,16 @@ impl Lifecycle {
         state: &ActivityState,
         edit: SettingsEdit,
         expected: Option<&OwnerIdentity>,
+    ) -> Result<(), String> {
+        self.apply_for_owner_selected(state, edit, expected, None)
+    }
+
+    fn apply_for_owner_selected(
+        &self,
+        state: &ActivityState,
+        edit: SettingsEdit,
+        expected: Option<&OwnerIdentity>,
+        selection: Option<comgu_core_runtime::CloudflaredSelection>,
     ) -> Result<(), String> {
         let launch = self.launch.as_ref().ok_or("Client-only window.")?;
         let mut slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
@@ -313,7 +351,11 @@ impl Lifecycle {
         {
             return Err("Core changed. Approve the permission again.".into());
         }
-        if matches!(&edit, SettingsEdit::ManualOrigin(Some(_))) && expected.is_none() {
+        if matches!(
+            &edit,
+            SettingsEdit::ManualOrigin(Some(_)) | SettingsEdit::ConfigureCloudflared { .. }
+        ) && expected.is_none()
+        {
             return Err("Manual origin native owner consent missing.".into());
         }
         if matches!(&edit, SettingsEdit::GeminiDesktopEnabled(true))
@@ -326,7 +368,24 @@ impl Lifecycle {
             return Err("Gemini project command native owner consent missing.".into());
         }
         self.require_open()?;
+        if matches!(&edit, SettingsEdit::ConfigureCloudflared { .. }) {
+            let admitted = selection
+                .as_ref()
+                .ok_or("Held native Cloudflared selection required.")?;
+            if !matches!(&edit,SettingsEdit::ConfigureCloudflared{port,binary}
+                if *port==admitted.port() && binary==admitted.path())
+            {
+                return Err("Cloudflared owner selection changed.".into());
+            }
+        }
         Settings::edit(&profile, edit).map_err(|e| e.to_string())?;
+        let approval = if let Some(selection) = selection {
+            Some(Settings::load(&profile).map_err(|e|e.to_string())?
+                .owner_cloudflared_start_approval(&profile,selection)
+                .ok_or("Saved, but the exact held Cloudflared owner selection could not be admitted.")?)
+        } else {
+            None
+        };
         // Drain existing sessions before acknowledging any change. The new
         // runtime rebuilds roots, grants and discovery caches from disk.
         host.stop_and_wait().map_err(
@@ -336,7 +395,7 @@ impl Lifecycle {
             *slot = None; // Prior Core has already confirmed its shutdown.
             return Err("Saved. Desktop is closing; Core was not restarted.".into());
         }
-        if !slot.insert(launch()).wait_ready() {
+        if !slot.insert(launch(approval)).wait_ready() {
             return Err("Saved, but Core startup could not be confirmed. Check Status.".into());
         }
         Ok(())
@@ -642,7 +701,21 @@ pub async fn folder_list(
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
         });
+        let cloudflared_configured = settings.cloudflared_configured();
+        let cloudflared = lifecycle.cloudflared_access(&state, &owner).map(|access| access.status());
+        let cloudflared_state = match cloudflared {
+            Some(comgu_core_runtime::CloudflaredState::Starting) => "starting",
+            Some(comgu_core_runtime::CloudflaredState::Ready) => "ready",
+            Some(comgu_core_runtime::CloudflaredState::Unavailable) => "unavailable",
+            Some(comgu_core_runtime::CloudflaredState::Stopped) => "stopped",
+            Some(comgu_core_runtime::CloudflaredState::CleanupUnconfirmed) => "cleanup_unconfirmed",
+            None if cloudflared_configured => "stopped",
+            None => "not_configured",
+        };
         let manual_origin = serde_json::json!({
+            "cloudflared_configured":cloudflared_configured,
+            "cloudflared_setup_available":settings.cloudflared_setup_available(&profile),
+            "cloudflared_state":cloudflared_state,
             "setup_available": settings.manual_origin_setup_available(&profile),
             "local_port": settings.manual_origin_port(),
             "ready": lifecycle.manual_origin_access(&state, &owner).is_some_and(|access| access.is_current())
@@ -674,6 +747,7 @@ pub async fn folder_list(
 enum PickerKind {
     Folder,
     OpenAiExecutable,
+    CloudflaredExecutable,
 }
 
 fn show_native_picker(
@@ -685,6 +759,9 @@ fn show_native_picker(
         PickerKind::OpenAiExecutable => {
             ("Select trusted OpenAI tunnel-client executable", "Select")
         }
+        PickerKind::CloudflaredExecutable => {
+            ("Select trusted installed Cloudflared executable", "Select")
+        }
     };
     #[cfg(target_os = "linux")]
     {
@@ -692,7 +769,9 @@ fn show_native_picker(
         let parent = window.gtk_window().map_err(|_| "Window unavailable.")?;
         let action = match kind {
             PickerKind::Folder => gtk::FileChooserAction::SelectFolder,
-            PickerKind::OpenAiExecutable => gtk::FileChooserAction::Open,
+            PickerKind::OpenAiExecutable | PickerKind::CloudflaredExecutable => {
+                gtk::FileChooserAction::Open
+            }
         };
         let picker = gtk::FileChooserNative::new(
             Some(title),
@@ -713,7 +792,9 @@ fn show_native_picker(
         let picker = rfd::FileDialog::new().set_parent(window).set_title(title);
         Ok(match kind {
             PickerKind::Folder => picker.pick_folder(),
-            PickerKind::OpenAiExecutable => picker.add_filter("Executable", &["exe"]).pick_file(),
+            PickerKind::OpenAiExecutable | PickerKind::CloudflaredExecutable => {
+                picker.add_filter("Executable", &["exe"]).pick_file()
+            }
         })
     }
 }
@@ -779,7 +860,7 @@ pub async fn configure_manual_origin(
         if !native_owner_dialog(
             window,
             "Enable manual local MCP origin",
-            format!("Bind a separate filtered Core/Desktop origin at 127.0.0.1:{port}? It uses the existing secret paths and owner permissions. Gemini is excluded. Core will restart. This does NOT start Cloudflared, publish a service or verify any external route. You manage the external HTTPS proxy yourself. Previously authorized paths remain credentials; never share them publicly."),
+            format!("Bind a separate filtered Core/Desktop origin at 127.0.0.1:{port}? It uses the existing secret paths and owner permissions. Gemini is excluded. Core will restart and stop any currently owned Cloudflared worker. This does NOT start Cloudflared, publish a service or verify any external route. You manage the external HTTPS proxy yourself. Previously authorized paths remain credentials; never share them publicly."),
             OwnerDialogKind::Confirm,
             move || check_lifecycle.owner_current(&check_state, &check_owner)
         ).await? {
@@ -837,6 +918,118 @@ pub async fn show_manual_origin(
         move || lifecycle.owner_current(&state, &owner),
     )
     .await
+}
+
+// Unlike manual mode this publishes through a real explicitly approved
+// Quick Tunnel child. No automatic binary download, path supplied by JS,
+// credential or named-account provisioning. Native owner may select it only
+// when existing Core public provider configuration does not conflict.
+#[tauri::command]
+pub async fn configure_cloudflared_origin(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    local_port: u16,
+) -> Result<bool, String> {
+    if local_port < 1024 {
+        return Err("Choose a local port from 1024 to 65535.".into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = Arc::new(lifecycle.begin_picker_action()?);
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let profile = owner.profile.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Settings::load(&profile).map_err(|e|e.to_string())?.cloudflared_setup_available(&profile) {
+            return Err("Private owner setup unavailable, or disable the existing Core public provider first.".to_owned());
+        }
+        Ok(())
+    }).await.map_err(|_|"Could not check Cloudflared setup.".to_owned())??;
+    let Some(binary) = native_picker(
+        window.clone(),
+        lifecycle.clone(),
+        state.clone(),
+        Arc::clone(&owner),
+        Arc::clone(&action),
+        PickerKind::CloudflaredExecutable,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let profile = owner.profile.clone();
+    let selection = tauri::async_runtime::spawn_blocking(move || {
+        Settings::load(&profile)
+            .map_err(|e| e.to_string())?
+            .select_cloudflared_helper(&profile, local_port, &binary)
+            .ok_or(
+                "Selected trusted local Cloudflared executable could not be held safely."
+                    .to_owned(),
+            )
+    })
+    .await
+    .map_err(|_| "Could not hold Cloudflared executable selection.".to_owned())??;
+    let check_lifecycle = lifecycle.clone();
+    let check_state = state.clone();
+    let check_owner = Arc::clone(&owner);
+    let description = format!(
+        "Start the Cloudflared Quick Tunnel executable you selected at {} using ONLY ComGu’s filtered Core/Desktop origin 127.0.0.1:{local_port}? This creates a temporary public HTTPS origin, protected by existing secret MCP paths and owner permissions. Gemini cannot traverse this origin. Core restarts for this one approved generation. A later restart never publishes a new Quick Tunnel without a fresh native confirmation. Quick Tunnel URLs may change, have no uptime guarantee, and do not support SSE. Modern JSON MCP may work; legacy SSE and live connector interoperability are not verified. No API key or named Cloudflare service is provisioned.",
+        selection.path().display()
+    );
+    if !native_owner_dialog(
+        window,
+        "Allow Cloudflared Quick Tunnel?",
+        description,
+        OwnerDialogKind::Confirm,
+        move || check_lifecycle.owner_current(&check_state, &check_owner),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let binary = selection.path().to_path_buf();
+        lifecycle.apply_for_owner_selected(
+            &state,
+            SettingsEdit::ConfigureCloudflared {
+                port: local_port,
+                binary,
+            },
+            Some(&owner),
+            Some(selection),
+        )?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Cloudflared owner setup failed.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn show_cloudflared_origin(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let access = lifecycle
+        .cloudflared_access(&state, &owner)
+        .ok_or("Cloudflared helper is not available.")?;
+    let check_access = access.clone();
+    let (core, desktop) = tauri::async_runtime::spawn_blocking(move || {
+        access
+            .public_urls()
+            .ok_or("Cloudflared has not reported current readiness.")
+    })
+    .await
+    .map_err(|_| "Cloudflared details unavailable.".to_owned())??;
+    let desktop = desktop.map_or_else(|| "Unavailable at startup".to_owned(), |url| url.as_str());
+    native_owner_dialog(window, "Current private Cloudflared MCP URLs",
+        format!("Core MCP URL (secret): {}\nDesktop MCP URL (secret): {desktop}\n\nThe local helper reports a ready Quick Tunnel. External request and account connection have NOT been verified. Quick Tunnels do not support SSE, have no uptime guarantee, and URLs may change on restart; keep them private.",core.as_str()),
+        OwnerDialogKind::Details, move || lifecycle.owner_current(&state,&owner)
+            && check_access.status()==comgu_core_runtime::CloudflaredState::Ready).await
 }
 
 // The key is write-only. The frontend cannot provide an executable path;
@@ -1299,7 +1492,7 @@ mod close_tests {
 
     #[test]
     fn close_times_out_without_taking_a_contested_slot_or_relaunching() {
-        let lifecycle = Lifecycle::new(true, || panic!("closing Desktop must not launch Core"));
+        let lifecycle = Lifecycle::new(true, |_| panic!("closing Desktop must not launch Core"));
         let guard = lifecycle.slot.lock().unwrap();
         let start = Instant::now();
         assert!(!lifecycle.close_with_timeout(Duration::from_millis(40)));
@@ -1316,8 +1509,9 @@ mod close_tests {
 
     #[test]
     fn hosted_zrok_actions_serialize_and_never_admit_client_only_or_closed_host() {
-        let lifecycle =
-            Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
+        let lifecycle = Lifecycle::new(false, |_| {
+            panic!("client-only Desktop must not launch Core")
+        });
         assert!(lifecycle.hosted_zrok_session().is_err());
         let active = lifecycle.begin_hosted_zrok_action().unwrap();
         assert!(lifecycle.begin_hosted_zrok_action().is_err());
@@ -1331,8 +1525,9 @@ mod close_tests {
     #[test]
     fn gemini_desktop_owner_consent_refuses_client_only_and_changed_incarnation() {
         let state = ActivityState::new(Some(PathBuf::from("fixture-comgu5")));
-        let lifecycle =
-            Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
+        let lifecycle = Lifecycle::new(false, |_| {
+            panic!("client-only Desktop must not launch Core")
+        });
         assert!(lifecycle.owner_identity(&state).is_err());
         let active = lifecycle.begin_gemini_desktop_action().unwrap();
         assert!(lifecycle.begin_gemini_desktop_action().is_err());
@@ -1361,7 +1556,7 @@ mod close_tests {
 
     #[test]
     fn close_waits_for_inflight_slot_and_busy_never_grants_controls() {
-        let lifecycle = Lifecycle::new(true, || panic!("closing Desktop must not launch Core"));
+        let lifecycle = Lifecycle::new(true, |_| panic!("closing Desktop must not launch Core"));
         let worker = lifecycle.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let (release, released) = std::sync::mpsc::sync_channel(1);
@@ -1422,7 +1617,8 @@ mod close_tests {
 
     #[test]
     fn native_picker_claim_remains_until_all_holders_release() {
-        let lifecycle = Lifecycle::new(false, || panic!("client-only window must not launch Core"));
+        let lifecycle =
+            Lifecycle::new(false, |_| panic!("client-only window must not launch Core"));
         let action = Arc::new(lifecycle.begin_picker_action().unwrap());
         let dialog = Arc::clone(&action);
         drop(action);
@@ -1433,7 +1629,7 @@ mod close_tests {
 
     #[test]
     fn no_owned_core_closes_once_and_cannot_later_launch() {
-        let lifecycle = Lifecycle::new(true, || panic!("closed Desktop must not launch Core"));
+        let lifecycle = Lifecycle::new(true, |_| panic!("closed Desktop must not launch Core"));
         assert!(lifecycle.close_with_timeout(Duration::ZERO));
         assert!(lifecycle.close_with_timeout(Duration::ZERO));
         assert_eq!(lifecycle.controls(), (false, false));

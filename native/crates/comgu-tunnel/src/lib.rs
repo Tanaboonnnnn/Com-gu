@@ -34,7 +34,8 @@ pub mod zrok;
 mod zrok_hosted;
 
 pub use cloudflared::{
-    CLOUDFLARED, CLOUDFLARED_STARTUP_TIMEOUT_MS, CloudflaredLaunchPlan, plan_cloudflared_tunnel,
+    CLOUDFLARED, CLOUDFLARED_STARTUP_TIMEOUT_MS, CloudflaredError, CloudflaredHandle,
+    CloudflaredLaunchPlan, CloudflaredState, CloudflaredWorker, plan_cloudflared_tunnel,
 };
 pub use connection::{
     AvailableBinaries, ConnectionInputs, ConnectionPlan, ConnectionState, CorePlan, CoreTransport,

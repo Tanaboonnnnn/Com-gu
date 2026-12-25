@@ -1907,14 +1907,14 @@ jobs:
           cb411f07560426d1bf28988b1af1c66a03f9dd5f451404b9a7bf019633f52383  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
           a73ecfccc8397de27e00da65ee4703b557714ccd45e223f091ddeccece024058  apps/desktop-linux-v5/tauri.conf.json
-          c9baac27723786cc1f745ee3f326a29b1619df2c9b2bd8999bfc1beda0274659  apps/desktop-linux-v5/src/main.rs
+          24d38d47c2cf0ceaf6f8b599a6232cf68f79667b0e03618ebd707baec2dee722  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
           a5b97face69059b755528442bdce7038d854aa539ffc314cc4cb29637b7c7d7e  apps/desktop-linux-v5/src/activity.rs
-          9581f96bbf4ecc8a48672a4f6fd011d5838dfe2f72ef57a33707816fd0d78170  apps/desktop-linux-v5/src/core_host.rs
+          c027ac51d2df1f9753aeedbee4cb2dac9d40d306b608769f5ed665bced061b6e  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          f716ac8585bee8c6a7bb3bf207935d6efaad4cf62fb53105dd822039da7dba30  apps/desktop-v5/lifecycle.rs
+          0393cb410eafaed133a800cf945736b55dfa64b32a533890d8a2eb1349ae0c2d  apps/desktop-v5/lifecycle.rs
           ffe08ad51c0437b0e022e7e699acf50ccddb49b9d6e71a6a349d2de95448f280  apps/desktop-v5/assets/index.html
-          d054e3687689fa7fa3c782386f2b92f10a08cac69a9265cea3815de0b4633850  apps/desktop-v5/assets/activity.js
+          41a77a9ed0c38152f983ff69af51edebd6dedfce4022edbcc10cf6d8b75fa8e3  apps/desktop-v5/assets/activity.js
           57a64d3dd7df003a92456820414cc3f01ba2ab5b5b9061eab20f6943966473e1  apps/desktop-v5/assets/activity.css
           62058760872e1d726f95c204ed49ca21beb15a090c907b91c7378396d6f1c049  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
@@ -2589,7 +2589,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f594dfad17923a5c04e8d81ef8b2f71e6bbbe51078446cec338f41a44eeb94c2') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '48bfe749b0e706633b97800d16074407acccdc2a416d19c7622f69fd3d3e6b87') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2604,7 +2604,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f50fc68b89ada35d2661b822b3126301c1b16c3af865fd892abd463b6ce1fb8a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f52c7839810b3b876ca6363cb0b3a5eccf98d8578a5d38433c7f5023512dcb56') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2620,7 +2620,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5b1890cce8de713d3fc253f0276c39d3c47847d708fcd7cbe229f4f9957c97fd') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8a8f0781ba6b4714fffbaed09a0a3185c7391f9fecd349147f0fda29b87653a7') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path
