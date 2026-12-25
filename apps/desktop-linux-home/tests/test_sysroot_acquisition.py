@@ -1,5 +1,7 @@
 """Synthetic regular-file and shape tests. No downloaded bytes or external processes."""
 import hashlib
+from unittest.mock import patch
+import io
 import os
 from pathlib import Path
 import signal
@@ -10,7 +12,36 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from sysroot_acquisition import (Refused, base_files_expected, verify_archives,
-                                 exit_family, stderr_family)
+                                 exit_family, stderr_family, bounded_stock_stdout, attest_apt)
+
+
+class StockProbeTests(unittest.TestCase):
+    @patch("sysroot_acquisition.subprocess.Popen")
+    def test_failures_are_distinct_and_bounded(self, popen):
+        child = popen.return_value.__enter__.return_value
+        for status, reason in [(124, "TIMEOUT"), (1, "EXIT_1"), (2, "EXIT_2"),
+                               (-15, "SIGNAL_15"), (137, "SIGNAL_9")]:
+            with self.subTest(status=status):
+                child.stdout = io.BytesIO(b"")
+                child.wait.return_value = status
+                with self.assertRaisesRegex(Refused, "^QUERY_" + reason + "$"):
+                    bounded_stock_stdout("timeout", ["query"], {}, "QUERY")
+                self.assertEqual(popen.call_args.args[0][2], "5s")
+
+    @patch("sysroot_acquisition.subprocess.Popen")
+    def test_only_owner_search_gets_longer_budget_and_wrong_owner_is_rejected(self, popen):
+        child = popen.return_value.__enter__.return_value
+        child.wait.return_value = 0
+        rows = b"".join(name + b"|2.8.4ubuntu0.1|amd64|ok|installed\n"
+                        for name in (b"apt", b"libapt-pkg6.0t64"))
+        def probe(*args, **kwargs):
+            child.stdout = io.BytesIO(rows if "-W" in args[0] else b"other: /usr/bin/apt-get\n")
+            return popen.return_value
+        popen.side_effect = probe
+        with patch("pathlib.Path.lstat", return_value=Path(__file__).lstat()):
+            with self.assertRaisesRegex(Refused, "PACKAGE_OWNER_MISMATCH"):
+                attest_apt(Path("/usr/bin/apt-get"), "timeout", lambda path: path, {})
+        self.assertEqual([call.args[0][2] for call in popen.call_args_list], ["5s", "20s"])
 
 
 class PrivateArchiveTests(unittest.TestCase):

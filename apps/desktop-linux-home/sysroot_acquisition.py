@@ -143,15 +143,21 @@ def check_private_locks(root, *, absent=False):
              "ACQUISITION_PRIVATE_LOCK_PROFILE")
 
 
-def bounded_stock_stdout(timeout, command, env, why):
-    with subprocess.Popen([timeout, "--kill-after=2s", "5s", *command], env=env,
+def bounded_stock_stdout(timeout, command, env, why, *, budget="5s"):
+    with subprocess.Popen([timeout, "--kill-after=2s", budget, *command], env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as probe:
         data = probe.stdout.read(4097)
         if len(data) > 4096:
             probe.kill()
             raise Refused(why + "_OUTPUT_CAP")
-        need(probe.wait() == 0, why + "_COMMAND")
+        status = probe.wait()
+        # GNU timeout uses 124 for expiry and 128 + signal for a signalled child.
+        if status == 124:
+            raise Refused(why + "_TIMEOUT")
+        if status < 0 or 128 < status < 128 + signal.NSIG:
+            raise Refused(f"{why}_SIGNAL_{-status if status < 0 else status - 128}")
+        need(status == 0, f"{why}_EXIT_{status}")
         return data
 
 
@@ -169,7 +175,10 @@ def attest_apt(apt, timeout, protected, env):
                 for name in (b"apt", b"libapt-pkg6.0t64")}
     rows = packages.splitlines()
     need(len(rows) == 2 and set(rows) == expected, "ACQUISITION_APT_PACKAGE_TUPLE_MISMATCH")
-    owner = bounded_stock_stdout(timeout, [*query, "-S", "--", str(apt)], env, "ACQUISITION_APT_PACKAGE_OWNER")
+    # -S scans installed package file lists. A cold hosted runner can spend
+    # the entire five-second budget here even when the status query is fast.
+    owner = bounded_stock_stdout(timeout, [*query, "-S", "--", str(apt)], env,
+                                 "ACQUISITION_APT_PACKAGE_OWNER", budget="20s")
     need(owner in (b"apt: /usr/bin/apt-get\n", b"apt:amd64: /usr/bin/apt-get\n"),
          "ACQUISITION_APT_PACKAGE_OWNER_MISMATCH")
     banner = bounded_stock_stdout(timeout, [apt, "--version"], env, "ACQUISITION_APT_BINARY_BANNER")
