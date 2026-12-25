@@ -1,6 +1,26 @@
 # Release readiness
 
-## ComGu 5.0.1 (release pending)
+## ComGu 5.0.2 (development candidate)
+
+The user-approved UX and native fixes were verified at `fba9031` in the
+previous PR: [CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51820357538)
+and [Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51820357553)
+passed all five required checks. Actual native Linux fresh/Stop/Start/clean
+close and six-root screenshots passed. An optional Activity screenshot was
+NOT_VERIFIED; the Windows development window was captured without ordinary
+installed-owner admission. These results apply to the previous 5.0.1-versioned
+source only, not the new 5.0.2 package.
+
+The new candidate bumps actual native Core/CLI/Desktop and packaging versions
+to 5.0.2. A new exact CI run, existing native probe and release package
+verification are required before claiming 5.0.2 ready. The previous checksum-
+pinned 5.0.1 MSI/DEB is the installed-upgrade baseline, and real account/provider
+checks remain NOT_RUN. No publication is authorized by this record.
+The approved stable [5.0.1 release](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.1)
+was built in [run 51811364218](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51811364218)
+and is unchanged.
+
+## ComGu 5.0.1 (historical pre-publication record)
 
 The current development review state, exact hosted CI evidence and known
 limitations are recorded in [TASK_STATE.md](TASK_STATE.md). On `e235bf2`,

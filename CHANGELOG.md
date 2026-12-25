@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased — 5.0.1
+## Unreleased — 5.0.2
+
+- Consolidate Home tool permissions and compact workspace selection; keep Connections, Activity and Status, with explicit Updates checking on Status.
+- Restore typed native copy actions and clarify Core and Desktop tunnel labels. Retry Windows occupied local-control pipe connections only before a request is sent.
+- Offer an explicit Gemini equivalent-workspace grant for the same scoped Core tools as GPT, with a separate foreground Desktop opt-in. Preserve narrower legacy grants and refuse implicit widening.
+- Add branded Windows and Linux icons, a Start Menu shortcut, standard interactive MSI dialogs, and explicit owner-controlled login registration and close-to-tray. Default to normal close and graceful Core shutdown; tray behavior requires a supported native host.
+
+## [5.0.1]
 
 - Add the v4-style desktop UI with five tabs (Home, Connections, Activity, Tools, Status). The app opens on Connections, which leads through setup; the theme defaults to dark with a light toggle, the interface switches between English and Thai, and the layout is responsive. The same UI ships on Windows and Linux. The Status page includes an Updates card.
 - Merge Core and Desktop into one app: `ComGu5Desktop.exe` on Windows and `comgu5-desktop` on Linux host Core in-process on the installed or admitted profile, so a separate Core start is no longer required. The Windows MSI installs `ComGu5Desktop.exe` and the `comgu-cua-driver.exe` sidecar; the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`; launching with `--profile` still attaches to an external Core. On Windows the hosted Core runs headless so only the Tauri window is shown; the native Core window appears only for first-run Setup consent.

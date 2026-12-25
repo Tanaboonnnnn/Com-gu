@@ -54,8 +54,8 @@ function syntheticRoot() {
   write(root, 'native/crates/comgu-core/Cargo.toml', '[package]\nname = "comgu-core"\nversion = "0.1.0"\n');
   write(root, 'native/crates/comgu-linux-core-entry/Cargo.toml', '[package]\nname="comgu-linux-core-entry"\nversion="0.1.0"\n');
   write(root, 'native/crates/comgu-linux-location/Cargo.toml', '[package]\nname = "comgu-linux-location"\nversion = "0.1.0"\n');
-  write(root, 'apps/desktop-linux-v5/Cargo.toml', '[package]\nname = "comgu-v5-desktop"\nversion = "5.0.1"\n');
-  write(root, 'apps/desktop-windows-v5/Cargo.toml', '[package]\nname = "comgu-v5-desktop"\nversion = "5.0.1"\n');
+  write(root, 'apps/desktop-linux-v5/Cargo.toml', '[package]\nname = "comgu-v5-desktop"\nversion = "5.0.2"\n');
+  write(root, 'apps/desktop-windows-v5/Cargo.toml', '[package]\nname = "comgu-v5-desktop"\nversion = "5.0.2"\n');
   write(root, 'native/Cargo.lock', [
     'version = 4',
     '',
@@ -94,7 +94,7 @@ function syntheticRoot() {
     '',
     '[[package]]',
     'name = "comgu-v5-desktop"',
-    'version = "5.0.1"',
+    'version = "5.0.2"',
     'dependencies = [',
     ' "comgu-linux-location",',
     ' "serde",',
@@ -112,7 +112,7 @@ function syntheticRoot() {
     '',
     '[[package]]',
     'name = "comgu-v5-desktop"',
-    'version = "5.0.1"',
+    'version = "5.0.2"',
     'dependencies = [',
     ' "serde",',
     ']',
@@ -252,8 +252,8 @@ try {
       assert.ok(byRef.has('pkg:cargo/serde@1.0.230'));
       assert.ok(byRef.has('pkg:cargo/comgu-core@0.1.0?path=native%2Fcrates%2Fcomgu-core'));
       assert.ok(byRef.has('pkg:cargo/comgu-linux-location@0.1.0?path=native%2Fcrates%2Fcomgu-linux-location'));
-      assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-linux-v5'));
-      assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-windows-v5'));
+      assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-linux-v5'));
+      assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-windows-v5'));
       const serde = byRef.get('pkg:cargo/serde@1.0.230');
       assert.deepEqual(serde.hashes, [{ alg: 'SHA-256', content: 'a'.repeat(64) }]);
       assert.equal(serde.properties.find((p) => p.name === 'comgu:roles').value, 'core,desktop-linux,desktop-windows');
@@ -266,8 +266,8 @@ try {
       const rootRow = dependencies.find((row) => row.ref === 'comgu5');
       assert.deepEqual(rootRow.dependsOn, [
         'pkg:cargo/comgu-linux-core-entry@0.1.0?path=native%2Fcrates%2Fcomgu-linux-core-entry',
-        'pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-linux-v5',
-        'pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-windows-v5',
+        'pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-linux-v5',
+        'pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-windows-v5',
       ]);
       const core = dependencies.find((row) => row.ref === 'pkg:cargo/comgu-core@0.1.0?path=native%2Fcrates%2Fcomgu-core');
       assert.deepEqual(core.dependsOn, ['pkg:cargo/serde@1.0.230']);
@@ -331,8 +331,8 @@ try {
     const byRef = new Map(first.components.map((entry) => [entry['bom-ref'], entry]));
     assert.ok(byRef.has('pkg:cargo/serde@1.0.228'));
     assert.ok(byRef.has('pkg:cargo/comgu-linux-core-entry@0.1.0?path=native%2Fcrates%2Fcomgu-linux-core-entry'));
-    assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-linux-v5'));
-    assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.1?path=apps%2Fdesktop-windows-v5'));
+    assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-linux-v5'));
+    assert.ok(byRef.has('pkg:cargo/comgu-v5-desktop@5.0.2?path=apps%2Fdesktop-windows-v5'));
     const properties = new Map(first.metadata.component.properties.map((p) => [p.name, p.value]));
     assert.equal(properties.get('comgu:linux:package'), 'comgu5');
     assert.equal(properties.get('comgu:linux:architecture'), 'amd64');
@@ -364,7 +364,7 @@ try {
     const receipt = {
       format: 'comgu5-deb-build-receipt-v1',
       package: 'comgu5',
-      version: '5.0.1',
+      version: '5.0.2',
       depends: 'libc6 (>= 2.34), libgcc-s1 (>= 4.2)',
       deb: { sha256: 'c'.repeat(64), bytes: 123456 },
     };
@@ -406,7 +406,7 @@ try {
       writeFileSync(receipt, JSON.stringify({
         format: 'comgu5-deb-build-receipt-v1',
         package: 'comgu5',
-        version: '5.0.1',
+        version: '5.0.2',
         depends: 'libc6 (>= 2.34), libgcc-s1 (>= 4.2)',
         deb: { sha256: 'e'.repeat(64), bytes: 222 },
       }), 'utf8');

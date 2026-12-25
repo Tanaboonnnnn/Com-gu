@@ -8,7 +8,7 @@
 # reopen with only the hosted Home window and no Setup. No artifact is retained or
 # published.
 [CmdletBinding(PositionalBinding = $false)]
-param([switch]$UpgradeFrom500)
+param([switch]$UpgradeFrom501)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ $script:Phase = 'qualification'
 $script:Outcome = $null
 $script:Reason = $null
 $script:ExitCode = 0
-$script:UserName = if ($UpgradeFrom500) { 'comgu5upgrade' } else { 'comgu5proof' }
+$script:UserName = if ($UpgradeFrom501) { 'comgu5upgrade' } else { 'comgu5proof' }
 $script:PriorState = $null
 $script:ProofCli = $null
 $script:Password = $null
@@ -32,7 +32,7 @@ $script:CorePid = 0
 $script:CoreWindow = [IntPtr]::Zero
 $script:DesktopPid = 0
 $script:DesktopWindow = [IntPtr]::Zero
-$script:StagingDirectory = if ($UpgradeFrom500) { 'C:\Users\Public\ComGu5UpgradeProof' } else { 'C:\Users\Public\ComGu5Proof' }
+$script:StagingDirectory = if ($UpgradeFrom501) { 'C:\Users\Public\ComGu5UpgradeProof' } else { 'C:\Users\Public\ComGu5Proof' }
 $script:ProbeOutDirectory = Join-Path $script:StagingDirectory 'out'
 $script:ProfileDirectory = Join-Path 'C:\Users' $script:UserName
 $script:InstallDirectory = Join-Path $script:ProfileDirectory 'AppData\Local\ComGu5NativeProgram'
@@ -1213,26 +1213,26 @@ function Invoke-ProofStatus {
 function Invoke-PriorReleaseSetup {
     param([string]$Sid, [int]$SessionId, [string]$MsiExec)
     $script:Phase = 'upgrade_prior_artifact'
-    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.0.msi'
+    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.1.msi'
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_download_tool_unavailable' 0
         return $false
     }
-    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 4845568 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.0/ComGu5.msi'
+    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 6189056 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.1/ComGu5.msi'
     if ($LASTEXITCODE -ne 0) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_artifact_unavailable' 0
         return $false
     }
     $priorItem = Get-Item -LiteralPath $priorPath -Force
     if ($priorItem.PSIsContainer -or ($priorItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $priorItem.Length -ne 4845568 -or
+        $priorItem.Length -ne 6189056 -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $priorPath).Hash.ToLowerInvariant() -cne
-            '9e5d32a229edbcda5e1bc3b39eb9c23c8acb23ed299c11475bd30d9738df1f6a') {
+            'f8bba02234bb0be2f2f8ab48c442c6fd20ca0ddf67fc732e84cdad1620daee4a') {
         Set-Outcome 'FAIL' 'prior_artifact_identity_mismatch' 1
         return $false
     }
-    $script:Facts.prior_msi_sha256 = '9e5d32a229edbcda5e1bc3b39eb9c23c8acb23ed299c11475bd30d9738df1f6a'
+    $script:Facts.prior_msi_sha256 = 'f8bba02234bb0be2f2f8ab48c442c6fd20ca0ddf67fc732e84cdad1620daee4a'
     if ((Test-Path -LiteralPath $script:InstallDirectory) -or (Test-Path -LiteralPath $script:StateDirectory)) {
         Set-Outcome 'NOT_RUN' 'upgrade_disposable_user_not_fresh' 0
         return $false
@@ -1254,16 +1254,16 @@ function Invoke-PriorReleaseSetup {
     $script:Facts.prior_msi_exit = $priorExit
     $oldCore = Join-Path $script:InstallDirectory 'ComGu5Core.exe'
     $oldDesktop = Join-Path $script:InstallDirectory 'ComGu5Desktop.exe'
-    if ($priorExit -ne 0 -or -not (Test-Path -LiteralPath $oldCore -PathType Leaf) -or
+    if ($priorExit -ne 0 -or (Test-Path -LiteralPath $oldCore) -or
         -not (Test-Path -LiteralPath $oldDesktop -PathType Leaf)) {
         Set-Outcome 'FAIL' 'prior_msi_install_unconfirmed' 1
         return $false
     }
     $script:Phase = 'upgrade_prior_setup'
-    # v5.0.0 shipped the separate native Core. Its published source used
-    # exactly this window/Setup consent before opening the real Core runtime.
-    $priorCore = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $oldCore,
-        ('"' + $oldCore + '"'), $null, $false, $script:InstallDirectory)
+    # Published 5.0.1 hosts Core in the installed Desktop executable. It
+    # shows a transient native Setup consent window, then the actual Home.
+    $priorCore = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $oldDesktop,
+        ('"' + $oldDesktop + '"'), $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $priorCore.hProcess
     $script:CorePid = $priorCore.dwProcessId
     $h = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
@@ -1289,14 +1289,17 @@ function Invoke-PriorReleaseSetup {
         return $false
     }
     [void][ComGu5ProofNative]::ClickDialogYes($dialog)
-    $homeButton = Wait-ChildButton $h 'Open ComGu 5 Home' 20
-    # The original owner Setup commits the private state before the actual
-    # Core runtime exposes Home. No new record is seeded or fabricated.
-    if ($homeButton -eq [IntPtr]::Zero -or -not (Wait-HostedPipe 20) -or -not (Invoke-ProofStatus)) {
+    $setupHidden = Wait-WindowHidden $h 10
+    $home = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    # Verify the same actual 5.0.1 hosted process, authenticated local
+    # status and committed owner state. No new record is seeded.
+    if (-not $setupHidden -or $home -eq [IntPtr]::Zero -or
+        -not [ComGu5ProofNative]::IsWindowVisible($home) -or
+        -not (Wait-HostedPipe 20) -or -not (Invoke-ProofStatus)) {
         Set-Outcome 'FAIL' 'prior_core_setup_runtime_unconfirmed' 1
         return $false
     }
-    [void][ComGu5ProofNative]::CloseWindow($h)
+    [void][ComGu5ProofNative]::CloseWindow($home)
     $priorCoreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
     if ($priorCoreExit -ne 0) {
         Set-Outcome 'FAIL' 'prior_core_clean_stop_unconfirmed' 1
@@ -1614,7 +1617,7 @@ function Invoke-Proof {
             Set-Outcome 'FAIL' 'release_cli_stage_hash_mismatch' 1
             return
         }
-    } elseif ($UpgradeFrom500) {
+    } elseif ($UpgradeFrom501) {
         Set-Outcome 'NOT_RUN' 'exact_release_copy_required_for_upgrade' 0
         return
     }
@@ -1817,7 +1820,7 @@ class RecordProbe {
     } else {
         $script:Facts.record_probe = 'csc_absent'
     }
-    if ($UpgradeFrom500 -and -not (Invoke-PriorReleaseSetup $sid $sessionId $msiexec)) { return }
+    if ($UpgradeFrom501 -and -not (Invoke-PriorReleaseSetup $sid $sessionId $msiexec)) { return }
     $missingMsi = Join-Path $script:StagingDirectory 'missing-probe.msi'
     $missingCommand = '"' + $msiexec + '" /i "' + $missingMsi + '" /qn /norestart'
     $missingProbe = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $msiexec, $missingCommand, $null, $true, (Join-Path $env:SystemRoot 'System32'))
@@ -2170,7 +2173,7 @@ class RecordProbe {
     }
 
     $coreCommand = '"' + $desktopExe + '"'
-    if ($UpgradeFrom500) {
+    if ($UpgradeFrom501) {
         $afterInstall = ConvertFrom-RecordProbe (Invoke-RecordProbe 'upgrade-before-launch.txt' -IncludeRuntime)
         if ($afterInstall.ContainsKey('error')) {
             Set-Outcome 'FAIL' 'upgrade_private_state_unavailable' 1
@@ -2451,7 +2454,7 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'restart_core_close_failed' 1
         return
     }
-    if ($UpgradeFrom500) {
+    if ($UpgradeFrom501) {
         $afterReopen = ConvertFrom-RecordProbe (Invoke-RecordProbe 'upgrade-after-close.txt' -IncludeRuntime)
         if ($afterReopen.ContainsKey('error')) {
             Set-Outcome 'FAIL' 'upgrade_reopened_state_unavailable' 1
@@ -2482,7 +2485,7 @@ class RecordProbe {
 try {
     Add-Type -TypeDefinition $nativeSource -Language CSharp | Out-Null
 } catch {
-    $label = if ($UpgradeFrom500) { 'WINDOWS_V500_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
+    $label = if ($UpgradeFrom501) { 'WINDOWS_V501_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
     Write-Output ($label + ' FAIL reason=native_helper_compile_failed')
     exit 1
 }
@@ -2498,7 +2501,7 @@ try {
     Invoke-Cleanup
 }
 
-$label = if ($UpgradeFrom500) { 'WINDOWS_V500_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
+$label = if ($UpgradeFrom501) { 'WINDOWS_V501_UPGRADE_PROOF' } else { 'WINDOWS_FRESH_SETUP_PROOF' }
 $line = $label + ' ' + $script:Outcome
 if ($script:Reason) { $line += ' reason=' + $script:Reason }
 if ($script:Outcome -eq 'FAIL') { $line += ' phase=' + $script:Phase }

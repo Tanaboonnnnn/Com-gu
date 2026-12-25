@@ -193,12 +193,12 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'b5f82df3b8411fa93bfa64f918a3528aaa82502b62b3a54413770b6e34fc8e0b'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '9754f30d1aebe29a2fc1043904e1f48dace087a803348fbefd0a0e9ea6fe295f'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7e2e20e9e50a5600d95b671cfc357de5af4b1cc5a66f25f15ec788148f4e9a33'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'cabe95b58f295e722c5daed9b86fb5e284ddff46ea894c86acd60eb45af7120a'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'a455685b1ead0ee81048419d36b28cbbc6938c301a10b312228458c51fd1557e'
         'apps/desktop-windows-v5/icons/icon.ico' = '7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a'
         'native/packaging/windows-v5/ComGu5.wxs' = 'b8587e4b11fb0e598ea6b31f65b75b256b114b356bff9f672e8dfb850eadc7e5'
         'native/packaging/windows-v5/verify_static_evidence.mjs' = '261ffacde1ffbdebac12e68414f055d2e218db0f985e6cebf1385cdd018464f7'
@@ -274,7 +274,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.1')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.2')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress

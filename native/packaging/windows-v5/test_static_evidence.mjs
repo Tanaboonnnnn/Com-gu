@@ -5,7 +5,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   const desktop = ["ComGu5Desktop.exe", 101, "a".repeat(64), "amd64", "pe32+"];
   const cuaDriver = ["comgu-cua-driver.exe", 202, "b".repeat(64), "amd64", "pe32+"];
   const code = "{AFE249E0-A551-445A-8EF2-FF5C097B4342}";
-  const build = () => ({ productCode: code, version: "5.0.1", payloads: [desktop.slice(), cuaDriver.slice()] });
+  const build = () => ({ productCode: code, version: "5.0.2", payloads: [desktop.slice(), cuaDriver.slice()] });
   const snapshot = () => ({
     summary: ["x64;1033", 10],
     tables: [
@@ -15,13 +15,13 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     properties: [
       ["ARPPRODUCTICON", "V5AppIcon.ico"],
       ["ProductName", "ComGu 5"], ["Manufacturer", "ComGu"], ["ProductCode", code],
-      ["ProductVersion", "5.0.1"], ["ProductLanguage", "1033"],
+      ["ProductVersion", "5.0.2"], ["ProductLanguage", "1033"],
       ["UpgradeCode", "{710B4979-2448-49B2-80FB-CC89287DA7C6}"],
       ["SecureCustomProperties", "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED"],
     ],
     upgrade: [
-      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", null, "5.0.1", null, 1, null, "WIX_UPGRADE_DETECTED"],
-      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", "5.0.1", null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", null, "5.0.2", null, 1, null, "WIX_UPGRADE_DETECTED"],
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", "5.0.2", null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
     ],
     launchConditions: [
       ["NOT WIX_DOWNGRADE_DETECTED", "A newer version of [ProductName] is already installed."],
@@ -198,7 +198,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     b.upgrade[0][0] = "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}";
   }, "major upgrade");
   failure("upgrade range must end at the product version", (_a, b) => {
-    b.upgrade[0][2] = "5.0.2";
+    b.upgrade[0][2] = "5.0.3";
   }, "major upgrade");
   failure("upgrade row must migrate features", (_a, b) => { b.upgrade[0][4] = 0; }, "major upgrade");
   failure("downgrade detection must start at the product version", (_a, b) => {

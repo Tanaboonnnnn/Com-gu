@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
     char *leaf = strrchr(path, '/');
     if (!leaf || strcmp(leaf + 1, "comgu")) return 9;
     if (!access("build-only-marker", F_OK)) return 9;
-    if (argc == 2 && !strcmp(argv[1], "version")) { puts("5.0.1"); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "version")) { puts("5.0.2"); return 0; }
     if (argc == 3 && !strcmp(argv[1], "status") && !strcmp(argv[2], "--json")) {
         fputs("Usage: --profile <path>\n", stderr); return 1;
     }

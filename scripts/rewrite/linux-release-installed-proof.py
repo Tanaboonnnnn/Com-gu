@@ -55,17 +55,9 @@ def cli_json(cli, profile, command):
     return json.loads(result.stdout)
 
 
-def stop_old(app, cli, profile):
-    result = subprocess.run([str(cli), "stop", "--profile", str(profile), "--no-color"],
-                            capture_output=True, timeout=8)
-    require(result.returncode == 0 and app.wait(timeout=20) == 0,
-            "installed v5.0.0 Core clean stop not confirmed")
-    require(smoke.core_stopped(cli, profile), "old Core lease/socket not released")
-
-
 def route_identity(profile):
     # Synthetic credentials are compared only in memory/private fixture
-    # outputs. Gemini raw scope may intentionally rotate in 5.0.1; GPT
+    # outputs. Gemini scope may intentionally rotate in 5.0.2; GPT
     # Core/Desktop credentials and owner token must remain stable.
     path = profile / "mcp-routes.json"
     file_digest(path)
@@ -87,9 +79,9 @@ def old_init(scratch, cli):
     project = scratch / "proofproject"
     profile.mkdir(mode=0o700)
     project.mkdir(mode=0o700)
-    # Published 5.0.0 requires this pre-admitted mode-0700 state directory;
-    # this is its documented setup prerequisite, not a fabricated runtime.
-    (profile / "native-state-v5").mkdir(mode=0o700)
+    # Use the previous published Desktop's real private profile bootstrap.
+    # Only synthetic workspace/settings are preselected; the old installed
+    # application creates the runtime state and credentials itself.
     settings = {
         "version": 1, "approved_roots": [{"alias": "proofproject", "path": str(project)}],
         "connections": {"gemini_gateway": False, "tailscale": False,
@@ -97,16 +89,7 @@ def old_init(scratch, cli):
     }
     (profile / "settings.json").write_text(json.dumps(settings))
     (profile / "settings.json").chmod(0o600)
-    app = subprocess.Popen(["/usr/lib/comgu5/comgu5-core", "--profile", str(profile)],
-                           start_new_session=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, env=environment(scratch))
-    try:
-        smoke.wait_for(app, "installed v5.0.0 Core startup not authenticated",
-                       lambda: smoke.status_is_running(smoke.cli_status(cli, profile)))
-        check_settings(cli, profile, project)
-        stop_old(app, cli, profile)
-    finally:
-        smoke.stop_process(app)
+    run_gui(scratch, cli, "old-init-inner")
     # Actual old installed Core generated these private files. Do not log
     # tokens or invent durable job rows; verify the DB is real and readable.
     names = ("settings.json", "control.token", "mcp-routes.json", "v5-jobs.sqlite3")
@@ -145,16 +128,16 @@ def check_before_launch(scratch):
     print("LINUX_RELEASE_PROOF package_profile_bytes_preserved=PASS", flush=True)
 
 
-def reopen(scratch, cli):
+def reopen(scratch, cli, prior=False):
     profile = scratch / "comgu5"
-    before = json.loads((scratch / "before.json").read_text())
+    before = None if prior else json.loads((scratch / "before.json").read_text())
     project = scratch / "proofproject"
     wm = app = None
     try:
         wm = subprocess.Popen(["openbox"], start_new_session=True,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # Reuse existing bounded same-owned-window X11/CLI checks. New Core
-        # is hosted by the actually installed Desktop, not a source build.
+        # Reuse the same bounded, same-owned-window X11/CLI checks for
+        # both prior and upgraded installed hosted Desktop executables.
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             import re
@@ -172,22 +155,33 @@ def reopen(scratch, cli):
         smoke.wait_for(app, "upgraded installed Core not authenticated",
                        lambda: smoke.status_is_running(smoke.cli_status(cli, profile)))
         check_settings(cli, profile, project)
-        require(file_digest(profile/"settings.json") == before["files"]["settings.json"]
-                and file_digest(profile/"control.token") == before["files"]["control.token"]
-                and route_identity(profile) == before["routes"], "old owner identity/settings lost on reopen")
+        if not prior:
+            require(file_digest(profile/"settings.json") == before["files"]["settings.json"]
+                    and file_digest(profile/"control.token") == before["files"]["control.token"]
+                    and route_identity(profile) == before["routes"], "old owner identity/settings lost on reopen")
         smoke.checked_command(["xdotool","windowactivate","--sync",window],"owned window activation failed")
         require(smoke.checked_command(["xdotool","getactivewindow"],"active window missing") == window
                 and smoke.window_id(app) == window, "owned window changed before close")
         smoke.checked_command(["xdotool","key","--clearmodifiers","alt+F4"],"owned window close failed")
         require(app.wait(timeout=20) == 0 and smoke.core_stopped(cli,profile), "upgraded app stop unconfirmed")
-        with sqlite3.connect(f"file:{profile/'v5-jobs.sqlite3'}?mode=ro",uri=True) as db:
-            require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-                    and db.execute("SELECT count(*) FROM jobs").fetchone()[0] == before["jobs"],
-                    "old durable job store changed or corrupted")
-        print("LINUX_RELEASE_PROOF upgraded_runtime=PASS state_preserved=PASS", flush=True)
+        if not prior:
+            with sqlite3.connect(f"file:{profile/'v5-jobs.sqlite3'}?mode=ro",uri=True) as db:
+                require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                        and db.execute("SELECT count(*) FROM jobs").fetchone()[0] == before["jobs"],
+                        "old durable job store changed or corrupted")
+            print("LINUX_RELEASE_PROOF upgraded_runtime=PASS state_preserved=PASS", flush=True)
     finally:
         smoke.stop_process(app)
         smoke.stop_process(wm)
+
+
+def run_gui(scratch, cli, mode):
+    require(mode in ("old-init-inner", "reopen-inner"), "unknown nested proof mode")
+    result = subprocess.run(["timeout","--signal=TERM","--kill-after=15s","100s",
+                             "xvfb-run","-a","-s","-screen 0 1280x900x24 -nolisten tcp",
+                             "dbus-run-session","--",sys.executable,"-B",str(Path(__file__).resolve()),
+                             mode,str(scratch),str(cli)],env=environment(scratch))
+    require(result.returncode == 0, "installed hosted Desktop proof failed")
 
 
 def main():
@@ -199,7 +193,7 @@ def main():
     require(scratch.is_dir() and not scratch.is_symlink() and scratch.stat().st_uid == os.getuid()
             and scratch.stat().st_mode & 0o777 == 0o700, "fixture root not private")
     require(cli.is_file() and os.access(cli, os.X_OK), "candidate CLI unavailable")
-    if mode == "reopen-inner":
+    if mode in ("old-init-inner", "reopen-inner"):
         # The qualified outer invocation supplies this app-owned nested X11
         # instance with an empty environment apart from synthetic HOME/XDG.
         require(bool(os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS")),
@@ -213,18 +207,14 @@ def main():
                     "XDG_RUNTIME_DIR", "TMPDIR", "COMGU_V5_DATA_HOME"):
             require(os.environ.get(key) == expected[key], "nested fixture HOME/XDG/profile identity mismatch")
         require(not (scratch / "comgu5").is_symlink(), "nested fixture profile is a symlink")
-        reopen(scratch, cli)
+        reopen(scratch, cli, prior=mode == "old-init-inner")
         return
     qualification()
     if mode == "old-init":
         old_init(scratch, cli)
     elif mode == "upgrade":
         check_before_launch(scratch)
-        result = subprocess.run(["timeout","--signal=TERM","--kill-after=15s","100s",
-                                 "xvfb-run","-a","-s","-screen 0 1280x900x24 -nolisten tcp",
-                                 "dbus-run-session","--",sys.executable,"-B",str(Path(__file__).resolve()),
-                                 "reopen-inner",str(scratch),str(cli)],env=environment(scratch))
-        require(result.returncode == 0, "installed upgrade reopen failed")
+        run_gui(scratch, cli, "reopen-inner")
     else:
         raise smoke.SmokeFailure("unknown proof mode")
 

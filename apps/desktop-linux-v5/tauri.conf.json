@@ -1,6 +1,6 @@
 {
   "productName": "ComGu 5 Desktop",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "identifier": "com.comgu.v5.desktop",
   "build": {
     "frontendDist": [

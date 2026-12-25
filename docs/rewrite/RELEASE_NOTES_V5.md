@@ -1,30 +1,42 @@
-# ComGu 5.0.1 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
+# ComGu 5.0.2 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
 
-ComGu 5.0.1 is the native rewrite of ComGu: a Rust/Tokio Core, a native
+ComGu 5.0.2 is the native rewrite of ComGu: a Rust/Tokio Core, a native
 ComGu-CLI and a thin Tauri 2 desktop app using the system WebView. Neither
 Electron nor a bundled Node.js runtime is part of the production Core. This
 release ships the Windows x64 per-user MSI and the Ubuntu 24.04 amd64 `.deb`;
 macOS is Core-only in V1 and has no installer in this release. The native CLI
 is built from the native workspace and is not included in these installers.
 
-## What's new in 5.0.1
+## What's new in 5.0.2
 
-- **v4-style desktop UI**: the desktop app uses the v4-style shell with five
-  tabs — Home, Connections, Activity, Tools, Status — and a bottom navigation
-  bar. The app opens on Connections, which leads through setup (pick a folder
-  to share, start Core, add the connector in ChatGPT, connect Gemini, optional
-  tunnel routing). The header shows the version, language selector
-  (English/ไทย), theme toggle (dark by default, light optional), live status
-  and power control. The layout is responsive and stacks below 900 px. The
-  same UI ships on Windows and Linux. The Profile tab is removed; the settings
-  summary and profile path are shown in Status, and Status includes an Updates
-  card.
+- **Refined desktop UI**: Home holds canonical tool permissions and compact
+  workspace selection; Connections, Activity and Status retain their distinct
+  jobs. The four-tab shell is responsive, defaults to dark, supports English
+  and Thai, and opens to Connections for setup. The version opens Updates in
+  Status; the application checks for updates only on explicit user action.
+- **Native copy and connection clarity**: contextual typed copy actions use
+  the current local owner and route, and separate Core and Desktop tunnel
+  labels. Occupied Windows local-control connections retry only before send.
+- **Equivalent Gemini workspace grant**: the owner can explicitly approve the
+  same scoped Core tools as GPT (read, view_image, find, apply_patch,
+  exec_command, write_stdin), subject to actual host capabilities and current
+  authorization. Foreground observe/computer need a separate Desktop opt-in.
+  Narrower older grants remain unchanged; no implicit expansion of authority.
+- **Login and tray preferences**: owner-controlled registration and close-to-tray
+  default off. Hiding requires an available native tray host and the same
+  running Core; Open reuses the window and Quit drains the owned Core.
+  OS login policy and tray support vary.
+- **Installer polish**: branded app icons, Windows Start Menu shortcut and
+  standard interactive MSI dialogs; no custom actions or automatic launch.
+
+## Retained native architecture
+
 - **Core and Desktop merged into one app**: `ComGu5Desktop.exe` on Windows
   and `comgu5-desktop` on Linux host Core in-process on the installed or
   admitted profile, so a separate Core start is no longer required. The
   Windows MSI installs `ComGu5Desktop.exe` and the `comgu-cua-driver.exe`
   sidecar; the Linux `.deb` installs `/usr/bin/comgu5-desktop` and
-  `/usr/bin/comgu-cua-driver`. Closing the app shuts down the hosted Core.
+  `/usr/bin/comgu-cua-driver`. Closing the app normally shuts down the hosted Core; the explicit close-to-tray preference is the supported exception.
   Launching with an explicit `--profile` still attaches to an external Core.
   On Windows the hosted Core runs headless so only the Tauri window is shown;
   the native Core window appears only for first-run Setup consent.
@@ -65,13 +77,14 @@ is built from the native workspace and is not included in these installers.
 
 | Asset | Platform | What it is |
 | --- | --- | --- |
-| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. No custom actions, services, shortcuts, elevation or launch. Unsigned. |
-| `comgu5_5.0.1_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop and cua-driver role ELFs against the verified Noble sysroot. Unsigned. |
+| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
+| `comgu5_5.0.2_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop and cua-driver role ELFs against the verified Noble sysroot. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
-| `comgu5_5.0.1_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
-| `NOT_RUN-macos-arm64.txt` | macOS arm64 | Explicit NOT_RUN record. macOS is Core-only V1 in the v5 native rewrite and no macOS packaging exists; no macOS artifact is attached. |
+| `comgu5_5.0.2_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
+| `ComGu-CLI-windows-x64.zip` | Windows x64 | Separate native CLI archive. |
+| `ComGu-CLI-linux-x64.tar.gz` | Ubuntu 24.04 amd64 | Separate native CLI archive. |
 
 ## What the release pipeline verifies for each build
 
@@ -103,7 +116,7 @@ is built from the native workspace and is not included in these installers.
 - **Release creation**: the workflow creates or updates an unpublished GitHub
   release and re-checks that it is still unpublished; it has no publish step,
   no tag push and no `--latest`. Publishing the release and tag is a manual
-  owner step. The tag `comgu5-5.0.1` does not start with `v`, so it does not
+  owner step. The tag `comgu5-5.0.2` does not start with `v`, so it does not
   trigger the v4 `publish.yml` `v*` tag workflow.
 
 The exact run id, source commit, run URL and per-asset hashes for the build are
@@ -117,8 +130,8 @@ recorded in the generated build record section of the release body.
 - **Windows MSI is per-user**: `InstallScope="perUser"`,
   `InstallPrivileges="limited"`, `Platform="x64"`. It installs
   `ComGu5Desktop.exe` and `comgu-cua-driver.exe` into
-  `%LOCALAPPDATA%\ComGu5NativeProgram`, with no shortcuts, services, elevation
-  or launch. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed
+  `%LOCALAPPDATA%\ComGu5NativeProgram`, with a Start Menu shortcut but no services, elevation
+  or automatic launch. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed
   UpgradeCode; downgrades and same-version reinstalls are refused; v4 is never
   detected or removed.
 - **No v4→v5 install-over and no v4→v5 migration**: v5 is a separate clean
@@ -148,14 +161,17 @@ recorded in the generated build record section of the release body.
 - **macOS arm64 packaging**: Core-only V1; no packaging exists; no macOS
   artifact is attached. macOS runtime remains NOT_RUN.
 - **Windows**: default ICE validation (the prototype uses `light -sval`),
-  ordinary-user install/uninstall, UAC outcome, first Setup, restart, actual
-  Core/Home pairing, signing/servicing, Windows ARM64, live providers and real
-  accounts.
-- **Linux**: installation on Ubuntu 24.04, Desktop launch/WebKit context, Core
-  start/IPC, live providers and real accounts, Linux ARM64.
+  signing/servicing, Windows ARM64, live providers and real accounts. Exact
+  ordinary-user fresh/upgrade and interactive installation evidence is
+  recorded separately by the hosted package workflow; do not infer it from
+  static readback or from the development candidate.
+- **Linux**: live providers and real accounts, Linux ARM64. Exact installed
+  Ubuntu fresh/upgrade and Core ownership evidence is recorded by the hosted
+  package workflow, not inferred from development tests.
 - **Desktop automation (CUA)**: the backend is wired and the driver sidecar
-  is packaged; live GUI sessions, real desktop capture/input on hosted runners
-  and per-capability settings remain NOT_RUN.
+  is packaged; live external-provider Desktop operation and real user sessions remain NOT_RUN.
+  Positive installed tray/login behavior is only claimed if a supported hosted
+  environment actually verifies it.
 - **Scope cut**: v4→v5 install-over and v4→v5 migration are cut; v5 is a clean
   separate install with fresh setup. v5→v5 updates are supported through the
   in-app updater.
@@ -164,23 +180,23 @@ recorded in the generated build record section of the release body.
 ## Install and verify
 
 1. Download the assets for your platform from the release page (tag
-   `comgu5-5.0.1`): `ComGu5.msi` for Windows x64,
-   `comgu5_5.0.1_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
+   `comgu5-5.0.2`): `ComGu5.msi` for Windows x64,
+   `comgu5_5.0.2_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
    SBOMs (`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json`), the
-   `.deb` receipt (`comgu5_5.0.1_amd64.receipt.json`) and the macOS
-   `NOT_RUN-macos-arm64.txt` record are attached to the same release.
+   `.deb` receipt (`comgu5_5.0.2_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
+   macOS packaging is NOT_RUN.
 2. Verify the checksums first: download the assets you need plus
    `SHA256SUMS.txt` into one directory and run
    `sha256sum -c SHA256SUMS.txt` on Linux, or compare
    `Get-FileHash -Algorithm SHA256` on Windows.
 3. **Windows x64**: run `ComGu5.msi` as the ordinary user (per-user, no
    elevation). It installs `ComGu5Desktop.exe` and `comgu-cua-driver.exe` to
-   `%LOCALAPPDATA%\ComGu5NativeProgram` and creates no shortcut and no launch.
+   `%LOCALAPPDATA%\ComGu5NativeProgram` with a Start Menu shortcut and no automatic launch.
    Start `ComGu5Desktop.exe` (do not use **Run as administrator**); it hosts
    Core in-process on the installed profile, shows only the Tauri window (the
    native Core window appears only for first-run Setup consent) and opens on
    Connections. The artifacts are unsigned.
-4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.1_amd64.deb` (or
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.2_amd64.deb` (or
    `sudo dpkg -i` followed by `sudo apt-get -f install`). When
    `COMGU_V5_DATA_HOME` is set it must be an explicit absolute, owned,
    non-symlink, mode-0700 directory with a literal `comgu5` component; when it
@@ -195,7 +211,7 @@ recorded in the generated build record section of the release body.
 
 ## Provenance
 
-- Workflow: `.github/workflows/v5-release.yml` on `main`.
+- Workflow: `.github/workflows/v5-release.yml` on `rewrite/v5-native`.
 - Packaging sources: `native/packaging/windows-v5/` (MSI) and
   `native/packaging/linux-v5/ubuntu24-amd64/` (`.deb`); SBOM generator
   `scripts/rewrite/generate-sbom.mjs`; bundle assembler
@@ -226,7 +242,8 @@ is built from the native workspace and is not included in these installers.
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
 | `comgu5_5.0.0_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
-| `NOT_RUN-macos-arm64.txt` | macOS arm64 | Explicit NOT_RUN record. macOS is Core-only V1 in the v5 native rewrite and no macOS packaging exists; no macOS artifact is attached. |
+| `ComGu-CLI-windows-x64.zip` | Windows x64 | Separate native CLI archive. |
+| `ComGu-CLI-linux-x64.tar.gz` | Ubuntu 24.04 amd64 | Separate native CLI archive. |
 
 ## What the release pipeline verifies for each build
 
@@ -311,8 +328,8 @@ recorded in the generated build record section of the release body.
    `comgu5-5.0.0`): `ComGu5.msi` for Windows x64,
    `comgu5_5.0.0_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
    SBOMs (`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json`), the
-   `.deb` receipt (`comgu5_5.0.0_amd64.receipt.json`) and the macOS
-   `NOT_RUN-macos-arm64.txt` record are attached to the same release.
+   `.deb` receipt (`comgu5_5.0.0_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
+   macOS packaging is NOT_RUN.
 2. Verify the checksums first: download the assets you need plus
    `SHA256SUMS.txt` into one directory and run
    `sha256sum -c SHA256SUMS.txt` on Linux, or compare

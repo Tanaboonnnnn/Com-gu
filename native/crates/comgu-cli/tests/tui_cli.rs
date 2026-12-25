@@ -4,7 +4,7 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_comgu-v5-cli-foundation");
-const VERSION: &[u8] = b"5.0.1\n";
+const VERSION: &[u8] = b"5.0.2\n";
 const USAGE: &[u8] = b"Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n";
 const PROFILE_USAGE: &[u8] = b"Usage: --profile <path>\n";
 const TUI_REQUIRES_TTY: &[u8] = b"comgu tui requires an interactive terminal.\n";

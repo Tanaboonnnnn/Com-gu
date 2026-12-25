@@ -13,7 +13,7 @@
 
 ## ComGu คืออะไร
 
-ComGu 5.0.1 คือ native rewrite ของ ComGu: Core เขียนด้วย Rust/Tokio, CLI เป็น native (Rust) และ desktop เป็น Tauri 2 บาง ๆ ที่ใช้ system WebView — ไม่มี Electron หรือ Node.js ใน production Core
+ComGu 5.0.2 คือ native rewrite ของ ComGu: Core เขียนด้วย Rust/Tokio, CLI เป็น native (Rust) และ desktop เป็น Tauri 2 บาง ๆ ที่ใช้ system WebView — ไม่มี Electron หรือ Node.js ใน production Core
 
 ComGu เป็น desktop bridge ที่ออกแบบให้ ChatGPT และ Gemini (ผ่าน gateway) เชื่อมกับเครื่องพัฒนาแบบควบคุมได้ผ่าน MCP โดย Core เป็นคนถือสิทธิ์จริงทั้งหมด ไม่ใช่เว็บ ChatGPT เอง: approved roots, read-only mode, local control channel และ OS confinement ถูกบังคับที่ฝั่ง Core
 
@@ -21,16 +21,16 @@ v5 เป็น clean install แยกจาก v4.1.7 — ไม่มี v4�
 
 ## Download
 
-ComGu 5.0.1 ยังไม่เผยแพร่ ตารางนี้แสดงไฟล์ที่วางแผนไว้สำหรับ `comgu5-5.0.1` กรุณาตรวจสอบรุ่นที่เปิดให้ดาวน์โหลดได้ใน [Releases](../../releases)
+ComGu 5.0.2 ยังไม่เผยแพร่ ตารางนี้แสดงไฟล์ที่วางแผนไว้สำหรับ `comgu5-5.0.2` กรุณาตรวจสอบรุ่นที่เปิดให้ดาวน์โหลดได้ใน [Releases](../../releases)
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; ไม่มี shortcut, service หรือ elevation |
-| **Ubuntu 24.04 amd64** | `comgu5_5.0.1_amd64.deb` | Package `comgu5` 5.0.1: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), desktop entry และ copyright; `Depends` derive จาก qualified desktop และ cua-driver role ELFs กับ verified Noble sysroot |
+| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; มี Start Menu shortcut และ standard install dialogs; ไม่มี service หรือ elevation |
+| **Ubuntu 24.04 amd64** | `comgu5_5.0.2_amd64.deb` | Package `comgu5` 5.0.2: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), desktop entry และ copyright; `Depends` derive จาก qualified desktop และ cua-driver role ELFs กับ verified Noble sysroot |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
 | **SBOM (Windows)** | `comgu5-windows-x64.cdx.json` | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
 | **SBOM (Linux)** | `comgu5-linux-x64.cdx.json` | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
-| **`.deb` receipt** | `comgu5_5.0.1_amd64.receipt.json` | Build/readback receipt ของ `.deb` (control fields, derived `Depends`, role ELF hashes, archive members) |
+| **`.deb` receipt** | `comgu5_5.0.2_amd64.receipt.json` | Build/readback receipt ของ `.deb` (control fields, derived `Depends`, role ELF hashes, archive members) |
 | Windows x64 CLI | `ComGu-CLI-windows-x64.zip` | `comgu.exe` |
 | Linux x64 CLI | `ComGu-CLI-linux-x64.tar.gz` | `comgu` |
 
@@ -39,7 +39,7 @@ ComGu 5.0.1 ยังไม่เผยแพร่ ตารางนี้แ�
 1. ดาวน์โหลด asset ที่ต้องการกับ `SHA256SUMS.txt` ไว้ในโฟลเดอร์เดียวกัน
 2. ตรวจ checksum ก่อน: `sha256sum -c SHA256SUMS.txt` บน Linux หรือเทียบ `Get-FileHash -Algorithm SHA256` บน Windows
 3. **Windows x64**: รัน `ComGu5.msi` ด้วยบัญชีผู้ใช้ปกติ (per-user ไม่ต้อง elevate) แล้วเปิด `ComGu5Desktop.exe` (ห้าม **Run as administrator**) — แอปเดียวนี้ host Core ไว้ในตัวและเปิดที่หน้า Connections ซึ่งพาไปตามขั้นตอน setup; บน Windows จะเห็นหน้าต่าง Tauri เดียว (หน้าต่าง Core native ปรากฏเฉพาะครั้งแรกที่ต้องยืนยัน Setup)
-4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.1_amd64.deb` (หรือ `sudo dpkg -i` แล้ว `sudo apt-get -f install`) — เปิด `comgu5-desktop` ได้เลยเพราะแอป host Core ไว้ในตัว; ถ้าตั้ง `COMGU_V5_DATA_HOME` ต้องเป็น absolute, owned, non-symlink, mode-0700 directory ที่มี literal `comgu5` component (ไม่มี v4 fallback) ถ้าไม่ตั้ง แอปจะใช้ default `$XDG_DATA_HOME/comgu5` (หรือ `$HOME/.local/share/comgu5`) และสร้างให้เองแบบ 0700; ถ้าต้องการต่อกับ Core แยกที่รันอยู่แล้ว ให้เปิด `comgu5-desktop --profile <path>`
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.2_amd64.deb` (หรือ `sudo dpkg -i` แล้ว `sudo apt-get -f install`) — เปิด `comgu5-desktop` ได้เลยเพราะแอป host Core ไว้ในตัว; ถ้าตั้ง `COMGU_V5_DATA_HOME` ต้องเป็น absolute, owned, non-symlink, mode-0700 directory ที่มี literal `comgu5` component (ไม่มี v4 fallback) ถ้าไม่ตั้ง แอปจะใช้ default `$XDG_DATA_HOME/comgu5` (หรือ `$HOME/.local/share/comgu5`) และสร้างให้เองแบบ 0700; ถ้าต้องการต่อกับ Core แยกที่รันอยู่แล้ว ให้เปิด `comgu5-desktop --profile <path>`
 5. ถ้ายังต้องใช้ v4.1.7 ให้เก็บไว้ได้เลย v5 ใช้ชื่อ package, executable และ data แยกจาก v4
 
 > Artifacts ของ v5 ยัง **unsigned** (ไม่มี code signing/notarization) ดังนั้น Windows SmartScreen หรือ package tool อาจเตือน; v5 มี auto-update ในแอป (ตรวจ GitHub Releases `comgu5-x.y.z` เท่านั้น, ตรวจ SHA-256 กับ `SHA256SUMS.txt`, ติดตั้งเมื่อผู้ใช้กด Install) — อัปเดตได้เฉพาะ v5→v5 และไม่แตะ v4
@@ -55,9 +55,9 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
 - **Approved roots + read-only** — `<profile>/settings.json` เป็นแหล่งตั้งค่าเดียวของ v5 (bounded 256 KiB, strict JSON, สูงสุด 32 canonical non-overlapping roots, connection flags/config และ `read_only`); `read_only: true` ปิด mutating capabilities (`create`, `edit`, `move_file`, `delete_file`, `command`, `control`, `clipboard_write`) โดยยังอ่าน/ค้นหา/metadata, screen observation และ `clipboard_read` ได้
 - **Authenticated local control** — per-profile lease, private Unix socket (`0600`) หรือ Windows named pipe, token 64-hex ต่อ frame และ bounded methods: `status`, `shutdown`, `activity.list`, `activity.detail`, `tools.state`, `connections.state`, `settings.summary`
 - **OS confinement** หากระบบยืนยัน sandbox ไม่ได้ Core จะปฏิเสธคำสั่งโดยไม่ลองรันซ้ำแบบไม่มี sandbox
-- **Desktop UI แบบ v4** — 5 แท็บ (Home, Connections, Activity, Tools, Status) พร้อม bottom nav; เปิดแอปที่หน้า Connections ซึ่งพาไปตามขั้นตอน setup (เลือกโฟลเดอร์ที่จะแชร์, เริ่ม Core, เพิ่มใน ChatGPT, เชื่อม Gemini, tunnel routing แบบไม่บังคับ); ค่าเริ่มต้นเป็นธีมมืดพร้อมปุ่มสลับธีมสว่าง; เลือกภาษา EN/ไทยได้; layout responsive (stack ใต้ 900px) และหน้าตาเหมือนกันบน Windows และ Linux; หน้า Status มีการ์ด Updates (ตรวจ/ติดตั้งอัปเดต v5→v5)
-- **Core + Desktop รวมเป็นแอปเดียว** — `ComGu5Desktop.exe` (Windows) และ `comgu5-desktop` (Linux) host Core ไว้ในโปรเซสเดียวกันบน installed/admitted profile (ไม่ต้องเริ่ม Core แยก); ปิดแอปแล้ว hosted Core จะ shutdown; การเปิดด้วย `--profile` ยังต่อกับ Core ภายนอกได้เหมือนเดิม; บน Windows hosted Core รันแบบ headless — แสดงหน้าต่าง Tauri เดียว และหน้าต่าง Core native จะปรากฏเฉพาะครั้งแรกที่ต้องยืนยัน Setup
-- **Desktop shell** — หน้า Home, Connections, Activity, Tools และ Status (สรุป settings กับ profile path อยู่ใน Status); webview ไม่แตะ local control pipe/token, CSP เป็น `default-src 'self'`, ไม่มี remote content
+- **Desktop UI แบบ v4** — 4 แท็บ (Home, Connections, Activity, Status) โดยควบคุม tools ที่ Home พร้อม bottom nav; เปิดแอปที่หน้า Connections ซึ่งพาไปตามขั้นตอน setup (เลือกโฟลเดอร์ที่จะแชร์, เริ่ม Core, เพิ่มใน ChatGPT, เชื่อม Gemini, tunnel routing แบบไม่บังคับ); ค่าเริ่มต้นเป็นธีมมืดพร้อมปุ่มสลับธีมสว่าง; เลือกภาษา EN/ไทยได้; layout responsive (stack ใต้ 900px) และหน้าตาเหมือนกันบน Windows และ Linux; หน้า Status มีการ์ด Updates (ตรวจ/ติดตั้งอัปเดต v5→v5)
+- **Core + Desktop รวมเป็นแอปเดียว** — `ComGu5Desktop.exe` (Windows) และ `comgu5-desktop` (Linux) host Core ไว้ในโปรเซสเดียวกันบน installed/admitted profile (ไม่ต้องเริ่ม Core แยก); ปิดแอปแล้ว hosted Core จะ shutdown ตามปกติ ยกเว้นเปิด close-to-tray เองและมี native tray host ที่รองรับ; Quit จะ shutdown Core; การเปิดด้วย `--profile` ยังต่อกับ Core ภายนอกได้เหมือนเดิม; บน Windows hosted Core รันแบบ headless — แสดงหน้าต่าง Tauri เดียว และหน้าต่าง Core native จะปรากฏเฉพาะครั้งแรกที่ต้องยืนยัน Setup
+- **Desktop shell** — หน้า Home, Connections, Activity และ Status (สรุป settings กับ profile path อยู่ใน Status); webview ไม่แตะ local control pipe/token, CSP เป็น `default-src 'self'`, ไม่มี remote content
 - **Durable jobs + Activity** — job store `v5-jobs.sqlite3` (SQLite) พร้อม startup recovery, Activity feed และ CLI TUI Jobs screen
 - **Connection layer** — Gemini OAuth 2.1 loopback gateway, OpenAI tunnel-client supervisor พร้อม optional Desktop tunnel ID แยกจาก Core, Tailscale observer (ไม่สร้าง Serve/Funnel), และ zrok2 hosted owner proof สำหรับ Reserved Name ที่ผู้ใช้ตั้งไว้แล้วบน Linux (ต้องยืนยันและ proof ก่อนเปิด; Windows hosted ยังไม่รองรับ, public route จริงยัง NOT_RUN) เปิด/ปิดตาม config และสิทธิ์เจ้าของ; หน้า Connections ตั้งค่า OpenAI แบบ write-only และ Tailscale observer บน Unix โดยบันทึกแบบปิดก่อน, ไม่เริ่ม tunnel อัตโนมัติ. Windows setup ต้องผ่านการตรวจ owner/DACL จริง; การเชื่อมต่อบัญชี/provider จริงยังเป็น NOT_RUN
 - **Desktop tools (CUA)** — shipped Core wire CUA backend; `observe`/`computer` ใช้งานผ่าน endpoint แยกที่มี token และสิทธิ์ Desktop ของเจ้าของ เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป; ตรวจสิทธิ์ปัจจุบันก่อน dispatch และปฏิเสธเมื่อไม่พร้อม (fail-closed); read-only ยังคง screen observation และ `clipboard_read`
@@ -74,7 +74,7 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
 
 ### Ubuntu 24.04 amd64
 
-1. `sudo apt install ./comgu5_5.0.1_amd64.deb`
+1. `sudo apt install ./comgu5_5.0.2_amd64.deb`
 2. ถ้าตั้ง `COMGU_V5_DATA_HOME` ให้ชี้ไปที่ directory ที่มีอยู่แล้ว: absolute, owned, non-symlink, mode `0700`, มี literal `comgu5` component และไม่มี legacy `comgu` component; ถ้าไม่ตั้ง แอปจะใช้ default `$XDG_DATA_HOME/comgu5` (หรือ `$HOME/.local/share/comgu5`) และสร้างให้เองแบบ 0700
 3. เปิด `comgu5-desktop` — แอปจะ host Core ไว้ในตัวบน admitted profile, bootstrap `native-state-v5` กับ `settings.json` เริ่มต้น (0600) ถ้ายังไม่มี และเปิดที่หน้า Connections; ปุ่ม Stop Core ส่ง authenticated `shutdown` ไปที่ Core
 4. ถ้าต้องการให้ Desktop ต่อกับ Core แยกที่รันอยู่แล้ว (เช่น `comgu start --profile <path>` จาก native CLI) ให้เปิด `comgu5-desktop --profile <path>`
@@ -171,15 +171,15 @@ cargo build --release --locked --manifest-path apps/desktop-linux-v5/Cargo.toml 
 cargo build --release --locked --manifest-path native/Cargo.toml -p comgu-cua-driver --bin comgu-cua-driver
 ```
 
-ใน 5.0.1 ทั้ง MSI และ `.deb` ส่งแอป Desktop (Core hosted in-process) พร้อม CUA driver sidecar `comgu-cua-driver`; entry ของ Core ยัง build ได้จาก native workspace สำหรับโหมดแยกหรือ headless
+ใน 5.0.2 ทั้ง MSI และ `.deb` ส่งแอป Desktop (Core hosted in-process) พร้อม CUA driver sidecar `comgu-cua-driver`; entry ของ Core ยัง build ได้จาก native workspace สำหรับโหมดแยกหรือ headless
 
 MSI authoring อยู่ใน `native/packaging/windows-v5/` (WiX 3.14.1 `candle.exe`/`light.exe`) และ `.deb` recipe อยู่ใน `native/packaging/linux-v5/ubuntu24-amd64/` (`build-deb.sh` ใช้ `dpkg-deb`/`dpkg-shlibdeps`/`readelf` และ verified Noble sysroot) — ดูรายละเอียดใน [`native/packaging/windows-v5/README.md`](native/packaging/windows-v5/README.md) และ [`native/packaging/linux-v5/ubuntu24-amd64/README.md`](native/packaging/linux-v5/ubuntu24-amd64/README.md)
 
 ## Project status
 
-ComGu 5.0.1 อยู่ระหว่างการตรวจสอบบน Windows x64 และ Ubuntu 24.04 amd64 ยังไม่มี release ที่ผ่านการตรวจสอบสำหรับรุ่นนี้
+ComGu 5.0.2 อยู่ระหว่างการตรวจสอบบน Windows x64 และ Ubuntu 24.04 amd64 ยังไม่มี release ที่ผ่านการตรวจสอบสำหรับรุ่นนี้
 
-5.0.1 เพิ่ม desktop UI แบบ v4 (5 แท็บ: Home, Connections, Activity, Tools, Status; เปิดที่ Connections; ธีมมืดเป็นค่าเริ่มต้นพร้อมสลับธีมสว่าง; EN/ไทย; responsive), รวม Core + Desktop เป็นแอปเดียว (Core hosted in-process, Windows หน้าต่างเดียว), เปิด OS confinement เป็นค่าเริ่มต้น, wire CUA desktop tools พร้อม sidecar, รองรับ channel config ใน `settings.json`, เพิ่ม auto-update v5→v5 และ Linux first setup (default location + fresh state bootstrap)
+5.0.2 ปรับ UI เป็น 4 แท็บ โดยควบคุม tools และ workspace ที่ Home, เพิ่ม Copy แบบ native, ตรวจอัปเดตจาก Status เมื่อผู้ใช้เลือก, เพิ่ม Gemini equivalent-workspace grant แบบ explicit (ไม่ขยายสิทธิ์เดิมอัตโนมัติ) และตัวเลือก launch on login / close-to-tray ที่ผู้ใช้ต้องเปิดเอง พร้อมปรับ icon และ MSI installer; Core, OS confinement และ CUA sidecar ยังใช้สถาปัตยกรรม native เดิม
 
 v5 เป็น clean install แยกจาก v4.1.7 (ไม่มี install-over / v4→v5 migration) และ macOS เป็น Core-only V1 (ไม่มี macOS installer) — รายละเอียดและรายการ NOT_RUN อยู่ใน [`docs/rewrite/RELEASE_NOTES_V5.md`](docs/rewrite/RELEASE_NOTES_V5.md) และ [`docs/rewrite/RELEASE_READINESS.md`](docs/rewrite/RELEASE_READINESS.md)
 

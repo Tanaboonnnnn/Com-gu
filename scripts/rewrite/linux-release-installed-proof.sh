@@ -31,7 +31,7 @@ sudo -n /usr/bin/true || not_run hosted_package_privilege_unavailable
 # Never remove/update an already installed package on an unknown host.
 [[ "$(dpkg-query -W -f='${db:Status-Status}' comgu5 2>/dev/null || true)" != installed ]] ||
   not_run existing_comgu5_package
-candidate="$RUNNER_TEMP/comgu5-release/linux-x64/comgu5_5.0.1_amd64.deb"
+candidate="$RUNNER_TEMP/comgu5-release/linux-x64/comgu5_5.0.2_amd64.deb"
 cli="$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-v5-cli-foundation"
 receipt="$candidate.sha256"
 [[ -f "$candidate" && ! -L "$candidate" && -f "$receipt" && ! -L "$receipt" &&
@@ -39,23 +39,23 @@ receipt="$candidate.sha256"
 phase=artifact_identity
 (cd "$(dirname "$candidate")" && sha256sum --check --strict "$(basename "$receipt")")
 [[ "$(dpkg-deb -f "$candidate" Package)" == comgu5 &&
-   "$(dpkg-deb -f "$candidate" Version)" == 5.0.1 &&
+   "$(dpkg-deb -f "$candidate" Version)" == 5.0.2 &&
    "$(dpkg-deb -f "$candidate" Architecture)" == amd64 ]]
 candidate_hash="$(sha256sum "$candidate" | cut -d' ' -f1)"
 scratch="$(mktemp -d /tmp/comgu5-release-proof-XXXXXXXX)"
 chmod 0700 "$scratch"
-old="$scratch/comgu5_5.0.0_amd64.deb"
+old="$scratch/comgu5_5.0.1_amd64.deb"
 phase=prior_artifact_download
 # Public immutable published asset, release notes record the expected size
 # and SHA-256. Never use a moving latest URL or unauthenticated bytes.
-url='https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.0/comgu5_5.0.0_amd64.deb'
+url='https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.1/comgu5_5.0.1_amd64.deb'
 curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
-  --max-redirs 5 --max-time 90 --max-filesize 3833438 --output "$old" "$url" ||
+  --max-redirs 5 --max-time 90 --max-filesize 5766144 --output "$old" "$url" ||
   not_run pinned_prior_artifact_unavailable
-[[ "$(stat -c '%s' "$old")" == 3833438 ]]
-printf '%s  %s\n' 'de7b4cbd68fe27e232726d74824ceaa4a4e7595d448abdfe194ded528a97a5c9' "$old" | sha256sum --check --strict --status
+[[ "$(stat -c '%s' "$old")" == 5766144 ]]
+printf '%s  %s\n' 'c35cbb2bc0b70c62e2259cf01b20227a4720d4c38fe3bb9bab67e80c9028d6ad' "$old" | sha256sum --check --strict --status
 [[ "$(dpkg-deb -f "$old" Package)" == comgu5 &&
-   "$(dpkg-deb -f "$old" Version)" == 5.0.0 &&
+   "$(dpkg-deb -f "$old" Version)" == 5.0.1 &&
    "$(dpkg-deb -f "$old" Architecture)" == amd64 ]]
 phase=hosted_test_dependencies
 # Existing PR GUI smoke dependencies; after artifact qualification, install
@@ -67,7 +67,7 @@ sudo -n apt-get install -y --no-install-recommends \
 phase=fresh_install
 owned=1
 sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
-[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.1 &&
+[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.2 &&
    -x /usr/bin/comgu5-desktop && -x /usr/bin/comgu-cua-driver &&
    ! -e /usr/lib/comgu5/comgu5-core ]]
 # Read back exact installed role bytes against the actual qualified archive.
@@ -83,16 +83,17 @@ sudo -n dpkg --remove comgu5
 [[ "$(dpkg-query -W -f='${db:Status-Status}' comgu5 2>/dev/null || true)" != installed ]]
 phase=prior_install
 sudo -n apt-get install -y --no-install-recommends --no-remove "$old"
-[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.0 && -x /usr/lib/comgu5/comgu5-core ]]
+[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.1 &&
+   -x /usr/bin/comgu5-desktop && ! -e /usr/lib/comgu5/comgu5-core ]]
 phase=prior_runtime
 /usr/bin/python3 -B scripts/rewrite/linux-release-installed-proof.py old-init "$scratch" "$cli"
 phase=package_upgrade
 sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
-[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.1 &&
+[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.2 &&
    ! -e /usr/lib/comgu5/comgu5-core ]]
 cmp -s /usr/bin/comgu5-desktop "$scratch/exact/usr/bin/comgu5-desktop"
 cmp -s /usr/bin/comgu-cua-driver "$scratch/exact/usr/bin/comgu-cua-driver"
 phase=upgraded_app
 /usr/bin/python3 -B scripts/rewrite/linux-release-installed-proof.py upgrade "$scratch" "$cli"
 printf 'LINUX_RELEASE_INSTALL_PROOF PASS fresh=PASS upgrade=PASS deb_sha256=%s prior_sha256=%s\n' \
-  "$candidate_hash" 'de7b4cbd68fe27e232726d74824ceaa4a4e7595d448abdfe194ded528a97a5c9'
+  "$candidate_hash" 'c35cbb2bc0b70c62e2259cf01b20227a4720d4c38fe3bb9bab67e80c9028d6ad'
