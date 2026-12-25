@@ -1290,16 +1290,16 @@ function Invoke-PriorReleaseSetup {
     }
     [void][ComGu5ProofNative]::ClickDialogYes($dialog)
     $setupHidden = Wait-WindowHidden $h 10
-    $home = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    $priorHomeWindow = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
     # Verify the same actual 5.0.1 hosted process, authenticated local
     # status and committed owner state. No new record is seeded.
-    if (-not $setupHidden -or $home -eq [IntPtr]::Zero -or
-        -not [ComGu5ProofNative]::IsWindowVisible($home) -or
+    if (-not $setupHidden -or $priorHomeWindow -eq [IntPtr]::Zero -or
+        -not [ComGu5ProofNative]::IsWindowVisible($priorHomeWindow) -or
         -not (Wait-HostedPipe 20) -or -not (Invoke-ProofStatus)) {
         Set-Outcome 'FAIL' 'prior_core_setup_runtime_unconfirmed' 1
         return $false
     }
-    [void][ComGu5ProofNative]::CloseWindow($home)
+    [void][ComGu5ProofNative]::CloseWindow($priorHomeWindow)
     $priorCoreExit = [ComGu5ProofNative]::WaitProcess($script:CoreProcess, 15000)
     if ($priorCoreExit -ne 0) {
         Set-Outcome 'FAIL' 'prior_core_clean_stop_unconfirmed' 1
