@@ -384,6 +384,39 @@ pub trait CoreBackend: Send + Sync + 'static {
         None
     }
 
+    /// Actual equivalent Core ceilings for explicitly owner-confirmed roots.
+    /// This is an in-process-only extension; raw HTTP callers cannot invoke it.
+    fn gemini_full_workspaces(&self) -> &[(String, EffectiveCapabilities)] {
+        &[]
+    }
+
+    /// Strict edit catalog may include separately qualified full roots only
+    /// for the authenticated, owner-bound in-process caller.
+    fn gemini_authenticated_edit_workspaces(&self) -> Option<&[String]> {
+        self.gemini_edit_workspaces()
+    }
+
+    fn call_gemini_authenticated<'a>(
+        &'a self,
+        _call: ToolCall<'a>,
+        _current: comgu_files::OwnerAuthority,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async {
+            ToolOutcome::error("TOOL_DISABLED: authenticated workspace backend unavailable.")
+        })
+    }
+
+    fn call_gemini_authenticated_patch<'a>(
+        &'a self,
+        _arguments: &'a Value,
+        _live: LiveContext,
+        _current: comgu_files::OwnerAuthority,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async {
+            ToolOutcome::error("TOOL_DISABLED: authenticated workspace editor unavailable.")
+        })
+    }
+
     /// A narrow workspace-edit extension; not a Core apply_patch alias.
     /// Only a host-owned, approved Gemini adapter with actual held native edit
     /// roots supplies this catalog.

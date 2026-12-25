@@ -10,9 +10,10 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     summary: ["x64;1033", 10],
     tables: [
       "Property", "Directory", "Feature", "FeatureComponents", "Component", "File", "Registry", "Media",
-      "RemoveFile", "Upgrade", "LaunchCondition",
+      "RemoveFile", "Upgrade", "LaunchCondition", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping",
     ],
     properties: [
+      ["ARPPRODUCTICON", "V5AppIcon.ico"],
       ["ProductName", "ComGu 5"], ["Manufacturer", "ComGu"], ["ProductCode", code],
       ["ProductVersion", "5.0.1"], ["ProductLanguage", "1033"],
       ["UpgradeCode", "{710B4979-2448-49B2-80FB-CC89287DA7C6}"],
@@ -28,12 +29,14 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     directories: [
       ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
       ["V5InstallDir", "LocalAppDataFolder", "C5NATIVE|ComGu5NativeProgram"],
+      ["ProgramMenuFolder", "TARGETDIR", "."],
     ],
     features: [["V5Product", "", 1, 8]],
-    featureComponents: [["V5Product", "V5DesktopComponent"], ["V5Product", "V5CuaDriverComponent"]],
+    featureComponents: [["V5Product", "V5DesktopComponent"], ["V5Product", "V5CuaDriverComponent"], ["V5Product", "V5StartMenuComponent"]],
     components: [
       ["V5DesktopComponent", "{D1A6E376-2498-4977-99B0-D052B137ED9F}", "V5InstallDir", 260, "V5DesktopMarker"],
       ["V5CuaDriverComponent", "{E20518CA-2C00-4378-83D0-1F8FD4ABC27C}", "V5InstallDir", 260, "V5CuaDriverMarker"],
+      ["V5StartMenuComponent", "{A793CBBC-CE69-43D1-A99A-5371B4C99C37}", "ProgramMenuFolder", 260, "V5StartMenuMarker"],
     ],
     files: [
       ["V5DesktopExe", "V5DesktopComponent", "C5HOME.EXE|ComGu5Desktop.exe", 101, 0x4200, 1],
@@ -42,6 +45,44 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     registry: [
       ["V5DesktopMarker", 1, "Software\\ComGu5Native\\Installer", "DesktopBinary", "#1", "V5DesktopComponent"],
       ["V5CuaDriverMarker", 1, "Software\\ComGu5Native\\Installer", "CuaDriverBinary", "#1", "V5CuaDriverComponent"],
+      ["V5StartMenuMarker", 1, "Software\\ComGu5Native\\Installer", "StartMenuShortcut", "#1", "V5StartMenuComponent"],
+    ],
+    // HKCU marker is package metadata, not runtime setup or autorun.
+    shortcuts: [
+      ["V5StartMenuShortcut", "ProgramMenuFolder", "C5START|ComGu 5", "V5StartMenuComponent", "[#V5DesktopExe]", null, "Open ComGu 5 Desktop", null, null, null, 1, "V5InstallDir", null, null, null, null],
+    ],
+    icons: [
+      ["V5AppIcon.ico", 53397, "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a"],
+    ],
+    dialogs: [
+      ["V5InstallDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Install", "Install", "Cancel"],
+      ["V5ProgressDlg", 50, 50, 320, 155, 5, "ComGu 5 Setup", "Cancel", null, "Cancel"],
+      ["V5CancelDlg", 50, 50, 240, 100, 7, "ComGu 5 Setup", "Continue", "Continue", "Continue"],
+      ["V5FinishDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Finish", "Finish", "Finish"],
+    ],
+    controls: [
+      ["V5InstallDlg", "Message", "Text", 20, 20, 280, 75, 3, null, "Install ComGu 5 for your Windows account. Your ComGu 4 installation and its data will not be changed.", null, null],
+      ["V5InstallDlg", "Install", "PushButton", 180, 125, 60, 18, 3, null, "Install", "Cancel", null],
+      ["V5InstallDlg", "Cancel", "PushButton", 245, 125, 60, 18, 3, null, "Cancel", "Install", null],
+      ["V5ProgressDlg", "Message", "Text", 20, 20, 280, 35, 3, null, "Installing ComGu 5. Please wait while Windows Installer completes setup.", null, null],
+      ["V5ProgressDlg", "Progress", "ProgressBar", 20, 65, 280, 12, 1, null, null, null, null],
+      ["V5ProgressDlg", "Cancel", "PushButton", 245, 125, 60, 18, 3, null, "Cancel", null, null],
+      ["V5CancelDlg", "Message", "Text", 15, 15, 210, 35, 3, null, "Cancel installation?", null, null],
+      ["V5CancelDlg", "Continue", "PushButton", 95, 70, 60, 18, 3, null, "Continue", "Cancel", null],
+      ["V5CancelDlg", "Cancel", "PushButton", 160, 70, 60, 18, 3, null, "Cancel", "Continue", null],
+      ["V5FinishDlg", "Message", "Text", 20, 20, 280, 75, 3, null, "ComGu 5 was installed successfully. Select Finish, then open ComGu 5 from the Start menu to configure your connections.", null, null],
+      ["V5FinishDlg", "Finish", "PushButton", 245, 125, 60, 18, 3, null, "Finish", null, null],
+    ],
+    controlEvents: [
+      ["V5InstallDlg", "Install", "EndDialog", "Return", "1", 1],
+      ["V5InstallDlg", "Cancel", "EndDialog", "Exit", "1", 1],
+      ["V5ProgressDlg", "Cancel", "SpawnDialog", "V5CancelDlg", "1", 1],
+      ["V5CancelDlg", "Continue", "EndDialog", "Return", "1", 1],
+      ["V5CancelDlg", "Cancel", "EndDialog", "Exit", "1", 1],
+      ["V5FinishDlg", "Finish", "EndDialog", "Return", "1", 1],
+    ],
+    eventMappings: [
+      ["V5ProgressDlg", "Progress", "SetProgress", "Progress"],
     ],
     media: [[1, 1, "#ComGu5Desktop.cab"], [2, 2, "#ComGu5CuaDriver.cab"]],
     removeFiles: [["V5EmptyBinaryDirectory", "V5DesktopComponent", null, "V5InstallDir", 2]],
@@ -188,5 +229,16 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   failure("launch condition table is required", (_a, b) => {
     b.tables = b.tables.filter(name => name !== "LaunchCondition");
   }, "tables");
+  failure("start menu target must be the exact desktop EXE", (_a,b) => {
+    b.shortcuts[0][4] = "[#V5CuaDriverExe]";
+  }, "start menu shortcut");
+  failure("start menu cannot supply arguments", (_a,b) => { b.shortcuts[0][5] = "--start"; }, "start menu shortcut");
+  failure("cannot replace another app icon", (_a,b) => { b.icons[0][2] = "a".repeat(64); }, "ARP icon");
+  failure("finish must not launch a process", (_a,b) => {
+    b.controlEvents.find(row => row[0] === "V5FinishDlg")[2] = "DoAction";
+  }, "installer control events");
+  failure("an extra UI control is refused", (_a,b) => { b.controls.push(b.controls[0]); }, "installer controls");
+  failure("no extra progress event", (_a,b) => { b.eventMappings[0][2] = "DoAction"; }, "installer progress");
+  failure("no extra dialog", (_a,b) => { b.dialogs.push(b.dialogs[0]); }, "installer dialogs");
   return passed;
 }

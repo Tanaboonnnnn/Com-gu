@@ -6,10 +6,10 @@ const MARKER_KEY = "Software\\ComGu5Native\\Installer";
 const FEATURE = "V5Product";
 const REQUIRED_TABLES = [
   "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition", "Media", "Property",
-  "Registry", "RemoveFile", "Upgrade",
+  "Registry", "RemoveFile", "Upgrade", "Shortcut", "Icon", "Dialog", "Control", "ControlEvent", "EventMapping",
 ];
 const PRODUCT_PROPERTIES = [
-  "ALLUSERS", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion",
+  "ALLUSERS", "ARPPRODUCTICON", "Manufacturer", "ProductCode", "ProductLanguage", "ProductName", "ProductVersion",
   "SecureCustomProperties", "UpgradeCode",
 ];
 const UPGRADE_PROPERTIES = "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED";
@@ -33,8 +33,13 @@ const ROLES = [
     value: "CuaDriverBinary",
   },
 ];
+const START_MENU = {
+  component: "V5StartMenuComponent", guid: "{A793CBBC-CE69-43D1-A99A-5371B4C99C37}",
+  marker: "V5StartMenuMarker", value: "StartMenuShortcut", directory: "ProgramMenuFolder",
+};
+const COMPONENTS = [...ROLES.map(role => ({ ...role, directory: INSTALL_DIR })), START_MENU];
 const RESERVED_CODES = [
-  UPGRADE_CODE, ...ROLES.map(role => role.guid),
+  UPGRADE_CODE, ...COMPONENTS.map(role => role.guid),
   "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", // retired ComGu5Core.exe component identity
   "{9015B47F-B2D6-5AD6-97A3-D1B4A5E93850}", // v4 NSIS installer identity
   "{7D043190-01B1-47A7-ABB0-EE1FB9031452}", // Home-only rehearsal MSI ProductCode
@@ -99,6 +104,7 @@ export function verifyStaticPackageEvidence(build, msi) {
   requireEvidence(keys(build, ["productCode", "version", "payloads"]) && keys(msi, [
     "summary", "tables", "properties", "upgrade", "launchConditions", "directories", "features",
     "featureComponents", "components", "files", "registry", "media", "removeFiles", "members",
+    "shortcuts", "icons", "dialogs", "controls", "controlEvents", "eventMappings",
   ]), "shape");
   const version = typeof build.version === "string" && build.version.length <= 11
     ? IDENTITY.exec(build.version) : null;
@@ -118,7 +124,8 @@ export function verifyStaticPackageEvidence(build, msi) {
     && props.get("ProductVersion") === build.version && props.get("ProductName") === "ComGu 5"
     && props.get("ProductLanguage") === "1033" && props.get("Manufacturer") === "ComGu"
     && props.get("UpgradeCode") === UPGRADE_CODE && (props.get("ALLUSERS") ?? "") === ""
-    && props.get("SecureCustomProperties") === UPGRADE_PROPERTIES, "product");
+    && props.get("SecureCustomProperties") === UPGRADE_PROPERTIES
+    && props.get("ARPPRODUCTICON") === "V5AppIcon.ico", "product");
   // Major upgrade: every older ComGu 5 (same UpgradeCode) is removed and replaced; the same or a
   // newer version is only detected and blocked by the launch condition. No downgrade is allowed.
   exactRows(msi.upgrade, [
@@ -131,21 +138,58 @@ export function verifyStaticPackageEvidence(build, msi) {
   exactRows(msi.directories, [
     ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
     [INSTALL_DIR, "LocalAppDataFolder", "C5NATIVE|ComGu5NativeProgram"],
+    ["ProgramMenuFolder", "TARGETDIR", "."],
   ], "directories");
   exactRows(msi.features, [[FEATURE, "", 1, 8]], "features");
-  exactRows(msi.featureComponents, ROLES.map(role => [FEATURE, role.component]), "feature components");
+  exactRows(msi.featureComponents, COMPONENTS.map(role => [FEATURE, role.component]), "feature components");
   // 260 is the Win64 bit plus RegistryKeyPath, not a file key path or a permanent component.
-  exactRows(msi.components, ROLES.map(role => [
-    role.component, role.guid, INSTALL_DIR, 260, role.marker,
+  exactRows(msi.components, COMPONENTS.map(role => [
+    role.component, role.guid, role.directory, 260, role.marker,
   ]), "components");
   exactRows(msi.files, ROLES.map(role => [
     role.key, role.component, role.alias + "|" + role.file,
     payloads.get(role.file).bytes, FILE_COMPRESSED_VITAL, role.disk,
   ]), "files");
-  exactRows(msi.registry, ROLES.map(role => [
+  exactRows(msi.registry, COMPONENTS.map(role => [
     role.marker, 1, MARKER_KEY, role.value, "#1", role.component,
   ]), "registry");
   exactRows(msi.media, ROLES.map(role => [role.disk, role.disk, "#" + role.cabinet]), "media");
+  exactRows(msi.shortcuts, [
+    ["V5StartMenuShortcut", "ProgramMenuFolder", "C5START|ComGu 5", "V5StartMenuComponent", "[#V5DesktopExe]", null, "Open ComGu 5 Desktop", null, null, null, 1, "V5InstallDir", null, null, null, null],
+  ], "start menu shortcut");
+  exactRows(msi.icons, [
+    ["V5AppIcon.ico", 53397, "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a"],
+  ], "ARP icon");
+  exactRows(msi.dialogs, [
+    ["V5InstallDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Install", "Install", "Cancel"],
+    ["V5ProgressDlg", 50, 50, 320, 155, 5, "ComGu 5 Setup", "Cancel", null, "Cancel"],
+    ["V5CancelDlg", 50, 50, 240, 100, 7, "ComGu 5 Setup", "Continue", "Continue", "Continue"],
+    ["V5FinishDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Finish", "Finish", "Finish"],
+  ], "installer dialogs");
+  exactRows(msi.controls, [
+    ["V5InstallDlg", "Message", "Text", 20, 20, 280, 75, 3, null, "Install ComGu 5 for your Windows account. Your ComGu 4 installation and its data will not be changed.", null, null],
+    ["V5InstallDlg", "Install", "PushButton", 180, 125, 60, 18, 3, null, "Install", "Cancel", null],
+    ["V5InstallDlg", "Cancel", "PushButton", 245, 125, 60, 18, 3, null, "Cancel", "Install", null],
+    ["V5ProgressDlg", "Message", "Text", 20, 20, 280, 35, 3, null, "Installing ComGu 5. Please wait while Windows Installer completes setup.", null, null],
+    ["V5ProgressDlg", "Progress", "ProgressBar", 20, 65, 280, 12, 1, null, null, null, null],
+    ["V5ProgressDlg", "Cancel", "PushButton", 245, 125, 60, 18, 3, null, "Cancel", null, null],
+    ["V5CancelDlg", "Message", "Text", 15, 15, 210, 35, 3, null, "Cancel installation?", null, null],
+    ["V5CancelDlg", "Continue", "PushButton", 95, 70, 60, 18, 3, null, "Continue", "Cancel", null],
+    ["V5CancelDlg", "Cancel", "PushButton", 160, 70, 60, 18, 3, null, "Cancel", "Continue", null],
+    ["V5FinishDlg", "Message", "Text", 20, 20, 280, 75, 3, null, "ComGu 5 was installed successfully. Select Finish, then open ComGu 5 from the Start menu to configure your connections.", null, null],
+    ["V5FinishDlg", "Finish", "PushButton", 245, 125, 60, 18, 3, null, "Finish", null, null],
+  ], "installer controls");
+  exactRows(msi.controlEvents, [
+    ["V5InstallDlg", "Install", "EndDialog", "Return", "1", 1],
+    ["V5InstallDlg", "Cancel", "EndDialog", "Exit", "1", 1],
+    ["V5ProgressDlg", "Cancel", "SpawnDialog", "V5CancelDlg", "1", 1],
+    ["V5CancelDlg", "Continue", "EndDialog", "Return", "1", 1],
+    ["V5CancelDlg", "Cancel", "EndDialog", "Exit", "1", 1],
+    ["V5FinishDlg", "Finish", "EndDialog", "Return", "1", 1],
+  ], "installer control events");
+  exactRows(msi.eventMappings, [
+    ["V5ProgressDlg", "Progress", "SetProgress", "Progress"],
+  ], "installer progress");
   // A genuine SQL NULL FileName restricts this row to the empty owned leaf only.
   exactRows(msi.removeFiles, [
     ["V5EmptyBinaryDirectory", "V5DesktopComponent", null, INSTALL_DIR, 2],

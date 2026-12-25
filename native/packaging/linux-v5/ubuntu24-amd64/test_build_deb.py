@@ -235,6 +235,15 @@ class LayoutChecks(unittest.TestCase):
             with self.assertRaises(build_deb.Refused):
                 build_deb.render_desktop_entry(bad)
 
+    def test_icon_uses_the_checked_in_artwork(self):
+        raw = build_deb.checked_icon(REPO)
+        self.assertEqual(build_deb.sha256_bytes(raw), build_deb.ICON_SHA256)
+        self.assertIn("Icon=" + build_deb.ICON_NAME, DESKTOP_TEMPLATE)
+        self.assertIn(("desktop-icon", build_deb.ICON_PATH, 0o644), build_deb.ROLE_FILES)
+        with self.assertRaises(build_deb.Refused):
+            build_deb.render_desktop_entry(DESKTOP_TEMPLATE.replace(
+                "Icon=" + build_deb.ICON_NAME, "Icon=com.comgu.app"))
+
     def test_layout_paths_have_no_v4_paths(self):
         paths = [path for _, path, _ in build_deb.ROLE_FILES]
         build_deb.validate_no_v4_paths(paths)
@@ -263,7 +272,7 @@ class LayoutChecks(unittest.TestCase):
         self.assertEqual(CONTRACT["qualifiedRoles"]["state"], "STATIC_QUALIFIED")
         self.assertEqual(
             [role for role, _, _ in build_deb.ROLE_FILES],
-            ["desktop", "cua-driver", "desktop-entry", "legal-data"],
+            ["desktop", "cua-driver", "desktop-entry", "legal-data", "desktop-icon"],
         )
         self.assertEqual(build_deb.CUA_DRIVER_EXEC, "/usr/bin/comgu-cua-driver")
         self.assertIn(

@@ -8,11 +8,10 @@
 //! failure is closed.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+use comgu_local_control::transport::windows::{PipeExchangeError, exchange_frame};
 
 use crate::home_status_reply::{
     STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report,
@@ -22,9 +21,6 @@ pub(crate) use comgu_local_control::state;
 #[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]
 mod windows_client;
 pub(crate) use comgu_local_control::activity as wire;
-
-const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
-const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 #[derive(Clone, Default)]
 pub struct ActivityState {
@@ -110,53 +106,22 @@ fn settings_summary_frame(token: &str) -> String {
     format!("{{\"token\":\"{token}\",\"method\":\"settings.summary\"}}\n")
 }
 
-enum ExchangeError {
-    Io,
-    TooLarge,
-    Invalid,
-}
-
-fn open_pipe(profile: &Path) -> Result<File, String> {
-    let name = windows_client::pipe_name(profile);
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-        .open(&name)
-        .map_err(|_| "Core not connected.".to_owned())
-}
-
-fn exchange(pipe: &mut File, frame: &[u8], limit: usize) -> Result<Vec<u8>, ExchangeError> {
-    pipe.write_all(frame).map_err(|_| ExchangeError::Io)?;
-    pipe.flush().map_err(|_| ExchangeError::Io)?;
-    let mut reply = Vec::with_capacity(1024);
-    let mut chunk = [0_u8; 4096];
-    loop {
-        if reply.len() > limit {
-            return Err(ExchangeError::TooLarge);
+fn exchange_error(error: PipeExchangeError, reply_kind: &str) -> String {
+    match error {
+        PipeExchangeError::Busy => "Core control pipe busy.".to_owned(),
+        PipeExchangeError::Connect => "Core not connected.".to_owned(),
+        PipeExchangeError::BeforeWriteRefused => "Core request no longer authorized.".to_owned(),
+        PipeExchangeError::Write | PipeExchangeError::Read => {
+            "Core control exchange failed.".to_owned()
         }
-        let read = pipe.read(&mut chunk).map_err(|_| ExchangeError::Io)?;
-        if read == 0 {
-            break;
-        }
-        reply.extend_from_slice(&chunk[..read]);
-        if let Some(position) = reply.iter().position(|byte| *byte == b'\n') {
-            if position + 1 != reply.len() {
-                return Err(ExchangeError::Invalid);
-            }
-            return Ok(reply);
-        }
+        PipeExchangeError::TooLarge => format!("{reply_kind} reply was too large."),
+        PipeExchangeError::Invalid => format!("{reply_kind} reply was invalid."),
     }
-    Ok(reply)
 }
 
 fn request(profile: &Path, frame: &[u8]) -> Result<Vec<u8>, String> {
-    let mut pipe = open_pipe(profile)?;
-    exchange(&mut pipe, frame, wire::ACTIVITY_REPLY_LIMIT).map_err(|error| match error {
-        ExchangeError::Io => "Core control exchange failed.".to_owned(),
-        ExchangeError::TooLarge => "Activity reply was too large.".to_owned(),
-        ExchangeError::Invalid => "Activity reply was invalid.".to_owned(),
-    })
+    exchange_frame(profile, frame, wire::ACTIVITY_REPLY_LIMIT, || true)
+        .map_err(|error| exchange_error(error, "Activity"))
 }
 
 fn decode_error(error: wire::ActivityDecodeError) -> String {
@@ -193,12 +158,8 @@ pub fn detail(profile: &Path, id: &str) -> Result<wire::ActivityJobDetail, Strin
 }
 
 fn state_request(profile: &Path, frame: &str) -> Result<Vec<u8>, String> {
-    let mut pipe = open_pipe(profile)?;
-    exchange(&mut pipe, frame.as_bytes(), state::STATE_REPLY_LIMIT).map_err(|error| match error {
-        ExchangeError::Io => "Core control exchange failed.".to_owned(),
-        ExchangeError::TooLarge => "Core state reply was too large.".to_owned(),
-        ExchangeError::Invalid => "Core state reply was invalid.".to_owned(),
-    })
+    exchange_frame(profile, frame.as_bytes(), state::STATE_REPLY_LIMIT, || true)
+        .map_err(|error| exchange_error(error, "Core state"))
 }
 
 fn state_error(error: state::StateDecodeError) -> String {
@@ -254,6 +215,8 @@ pub fn settings_summary_for(profile: &Path) -> Result<state::SettingsSummaryData
 enum StatusFailure {
     TokenUnavailable,
     NotConnected,
+    Busy,
+    BeforeWriteRefused,
     Exchange,
     Invalid,
 }
@@ -263,6 +226,8 @@ impl StatusFailure {
         match self {
             Self::TokenUnavailable => "Control token unavailable.",
             Self::NotConnected => "Core not connected.",
+            Self::Busy => "Core control pipe busy.",
+            Self::BeforeWriteRefused => "Core stop already requested or no longer authorized.",
             Self::Exchange => "Core control exchange failed.",
             Self::Invalid => "Core status reply was invalid.",
         }
@@ -272,21 +237,28 @@ impl StatusFailure {
         match self {
             Self::TokenUnavailable => "token_unavailable",
             Self::NotConnected => "not_connected",
-            Self::Exchange | Self::Invalid => "unavailable",
+            Self::Busy => "busy",
+            Self::BeforeWriteRefused | Self::Exchange | Self::Invalid => "unavailable",
         }
     }
 }
 
 fn status_reply(profile: &Path, frame: &str) -> Result<StatusReport, StatusFailure> {
-    let mut pipe = open_pipe(profile).map_err(|_| StatusFailure::NotConnected)?;
-    status_exchange(&mut pipe, frame)
+    status_exchange(profile, frame, || true)
 }
 
-fn status_exchange(pipe: &mut File, frame: &str) -> Result<StatusReport, StatusFailure> {
-    let reply =
-        exchange(pipe, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
-            ExchangeError::Io => StatusFailure::Exchange,
-            ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
+fn status_exchange(
+    profile: &Path,
+    frame: &str,
+    begin_write: impl FnOnce() -> bool,
+) -> Result<StatusReport, StatusFailure> {
+    let reply = exchange_frame(profile, frame.as_bytes(), STATUS_REPLY_LIMIT, begin_write)
+        .map_err(|error| match error {
+            PipeExchangeError::Busy => StatusFailure::Busy,
+            PipeExchangeError::Connect => StatusFailure::NotConnected,
+            PipeExchangeError::BeforeWriteRefused => StatusFailure::BeforeWriteRefused,
+            PipeExchangeError::Write | PipeExchangeError::Read => StatusFailure::Exchange,
+            PipeExchangeError::TooLarge | PipeExchangeError::Invalid => StatusFailure::Invalid,
         })?;
     decode_status_report(&reply).map_err(|_| StatusFailure::Invalid)
 }
@@ -299,13 +271,9 @@ fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
 pub(crate) fn stop(profile: &Path, begin_write: impl FnOnce() -> bool) -> Result<(), String> {
     let token =
         windows_client::read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
-    let mut pipe = open_pipe(profile)?;
-    // Token or pipe-open failures are definitely unsent. A write attempt can
-    // have an ambiguous result even when write_all, flush or read fails.
-    if !begin_write() {
-        return Err("Core stop already requested or no longer authorized.".into());
-    }
-    match status_exchange(&mut pipe, &stop_frame(&token)) {
+    // The shared transport waits only for definitely unsent pipe contention.
+    // The owner claim is called once immediately before the first write.
+    match status_exchange(profile, &stop_frame(&token), begin_write) {
         Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(()),
         Ok(_) => Err("Core refused the stop request.".to_owned()),
         Err(failure) => Err(failure.message().to_owned()),
@@ -609,6 +577,9 @@ mod tests {
             "Core status reply was invalid."
         );
         assert_eq!(StatusFailure::NotConnected.state(), "not_connected");
+        assert_eq!(StatusFailure::Busy.state(), "busy");
+        assert_eq!(StatusFailure::Busy.message(), "Core control pipe busy.");
+        assert_eq!(StatusFailure::BeforeWriteRefused.state(), "unavailable");
         assert_eq!(StatusFailure::TokenUnavailable.state(), "token_unavailable");
         assert_eq!(StatusFailure::Exchange.state(), "unavailable");
         assert_eq!(StatusFailure::Invalid.state(), "unavailable");

@@ -22,6 +22,7 @@ const ROOT_PACKAGES = {
 const LINUX_PACKAGING = 'native/packaging/linux-v5/ubuntu24-amd64';
 const WINDOWS_PACKAGING = 'native/packaging/windows-v5';
 const MSI_SOURCE_FILES = [
+  'apps/desktop-windows-v5/icons/icon.ico',
   `${WINDOWS_PACKAGING}/ComGu5.wxs`,
   `${WINDOWS_PACKAGING}/ComGu5Core.exe.manifest`,
   `${WINDOWS_PACKAGING}/ProductCabinetMember.cs`,
@@ -33,6 +34,7 @@ const MSI_SOURCE_FILES = [
   'scripts/rewrite/windows-product-msi-prototype.ps1',
 ];
 const LINUX_METADATA_FILES = [
+  'apps/desktop-linux-v5/icons/icon.png',
   `${LINUX_PACKAGING}/control.in`,
   `${LINUX_PACKAGING}/comgu5.desktop.in`,
   `${LINUX_PACKAGING}/copyright`,

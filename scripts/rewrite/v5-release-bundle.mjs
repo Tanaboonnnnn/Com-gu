@@ -281,7 +281,11 @@ export function assembleBundle(options) {
     !Object.hasOwn(receipt.roles, 'desktop') ||
     !Object.hasOwn(receipt.roles, 'cua-driver') ||
     !receiptPaths.has('/usr/bin/comgu5-desktop') ||
-    !receiptPaths.has('/usr/bin/comgu-cua-driver')
+    !receiptPaths.has('/usr/bin/comgu-cua-driver') ||
+    !receipt.files.some((entry) =>
+      entry?.path === '/usr/share/icons/hicolor/256x256/apps/com.comgu.v5.desktop.png' &&
+      entry.mode === '0644' && entry.bytes === 29675 &&
+      entry.sha256 === '78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23')
   ) {
     refuse('deb receipt does not list the desktop and cua-driver roles');
   }

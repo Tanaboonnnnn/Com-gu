@@ -21,10 +21,14 @@ public static class ComGuProductMsiReadback
     private static readonly string[] Names = { "ComGu5Desktop.exe", "comgu-cua-driver.exe" };
     private static readonly string[] Keys = { "V5DesktopExe", "V5CuaDriverExe" };
     private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5CuaDriver.cab" };
+    private const string IconName = "V5AppIcon.ico";
+    private const int IconBytes = 53397;
+    private const string IconSha = "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a";
     private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
         "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition",
-        "Media", "Property", "Registry", "RemoveFile", "Upgrade",
+        "Media", "Property", "Registry", "RemoveFile", "Upgrade", "Shortcut", "Icon",
+        "Dialog", "Control", "ControlEvent", "EventMapping",
     };
     private static readonly string[] NonActionMetadata = {
         "ActionText", "Error", "MsiFileHash", "UIText", "_Validation",
@@ -54,6 +58,7 @@ public static class ComGuProductMsiReadback
             ("CostFinalize", 1000),
             ("InstallValidate", 1400),
             ("InstallInitialize", 1500),
+            ("CreateShortcuts", 4500),
             ("PublishFeatures", 6300),
             ("PublishProduct", 6400),
             ("InstallFinalize", 6600),
@@ -72,8 +77,10 @@ public static class ComGuProductMsiReadback
             ("ProcessComponents", 1600),
             ("UnpublishFeatures", 1800),
             ("RemoveRegistryValues", 2600),
+            ("RemoveShortcuts", 3200),
             ("RemoveFiles", 3500),
             ("InstallFiles", 4000),
+            ("CreateShortcuts", 4500),
             ("WriteRegistryValues", 5000),
             ("RegisterUser", 6000),
             ("RegisterProduct", 6100),
@@ -89,7 +96,10 @@ public static class ComGuProductMsiReadback
             ("FileCost", 900),
             ("CostFinalize", 1000),
             ("MigrateFeatureStates", 1200),
+            ("V5InstallDlg", 1250),
+            ("V5ProgressDlg", 1280),
             ("ExecuteAction", 1300),
+            ("V5FinishDlg", -1),
         }),
     };
 
@@ -201,11 +211,12 @@ public static class ComGuProductMsiReadback
         return n;
     }
 
-    private static byte[] Stream(uint r, uint i)
+    private static byte[] Stream(uint r, uint i, int exactIconBytes = 0)
     {
         uint n = 0;
         Require(!MsiRecordIsNull(r, i) && MsiRecordReadStream(r, i, null, ref n) == 0 &&
-            n >= 60 && n <= ComGuProductCabinet.MaxBytes, "bounded CAB stream extent");
+            (exactIconBytes != 0 ? n == exactIconBytes : n >= 60 && n <= ComGuProductCabinet.MaxBytes),
+            "bounded binary stream extent");
         var bytes = new byte[(int)n];
         uint actual = n;
         Require(MsiRecordReadStream(r, i, bytes, ref actual) == 0 && actual == n, "complete CAB stream");
@@ -213,6 +224,14 @@ public static class ComGuProductMsiReadback
         uint tail = 1;
         Require(MsiRecordReadStream(r, i, extra, ref tail) == 0 && tail == 0, "CAB stream end");
         return bytes;
+    }
+
+    private static string CheckedIcon(uint record)
+    {
+        byte[] icon = Stream(record, 2, IconBytes);
+        string hash = Convert.ToHexString(SHA256.HashData(icon)).ToLowerInvariant();
+        Require(Same(hash, IconSha), "exact checked-in ComGu icon");
+        return hash;
     }
 
     private static string Quoted(string s) => "`" + s + "`";
@@ -325,8 +344,12 @@ public static class ComGuProductMsiReadback
             Rows(db, scope.Table, want.Count, "sSi", r =>
             {
                 string name = Text(r, 1);
-                Require(MsiRecordIsNull(r, 2) && want.Remove(name, out int order) &&
-                    Integer(r, 3) == order, "closed standard action and NULL condition");
+                bool authoredUi = scope.Table == "InstallUISequence" &&
+                    (name == "V5InstallDlg" || name == "V5ProgressDlg" || name == "V5FinishDlg");
+                Require((authoredUi ? !MsiRecordIsNull(r, 2) && Text(r, 2) == "NOT Installed"
+                        : MsiRecordIsNull(r, 2)) &&
+                    want.Remove(name, out int order) && Integer(r, 3) == order,
+                    "closed standard action or exact authored UI action/condition");
             }, "Action", "Condition", "Sequence");
             Require(want.Count == 0, "missing standard action");
         }
@@ -525,17 +548,39 @@ public static class ComGuProductMsiReadback
         {
             ["summary"] = summary,
             ["tables"] = tables.OrderBy(s => s, StringComparer.Ordinal).ToArray(),
-            ["properties"] = Data(d, "Property", 7, "ss", "Property", "Value"),
+            ["properties"] = Data(d, "Property", 8, "ss", "Property", "Value"),
             ["upgrade"] = Data(d, "Upgrade", 2, "sSSSiSs",
                 "UpgradeCode", "VersionMin", "VersionMax", "Language", "Attributes", "Remove", "ActionProperty"),
             ["launchConditions"] = Data(d, "LaunchCondition", 1, "ss", "Condition", "Description"),
-            ["directories"] = Data(d, "Directory", 3, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
-            ["featureComponents"] = Data(d, "FeatureComponents", 2, "ss", "Feature_", "Component_"),
-            ["registry"] = Data(d, "Registry", 2, "sissss",
+            ["directories"] = Data(d, "Directory", 4, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
+            ["featureComponents"] = Data(d, "FeatureComponents", 3, "ss", "Feature_", "Component_"),
+            ["registry"] = Data(d, "Registry", 3, "sissss",
                 "Registry", "Root", "Key", "Name", "Value", "Component_"),
+            ["shortcuts"] = Data(d, "Shortcut", 1, "sssssSSISIISSISI",
+                "Shortcut", "Directory_", "Name", "Component_", "Target", "Arguments", "Description",
+                "Hotkey", "Icon_", "IconIndex", "ShowCmd", "WkDir", "DisplayResourceDLL",
+                "DisplayResourceId", "DescriptionResourceDLL", "DescriptionResourceId"),
+            ["dialogs"] = Data(d, "Dialog", 4, "siiiiissSS",
+                "Dialog", "HCentering", "VCentering", "Width", "Height", "Attributes", "Title",
+                "Control_First", "Control_Default", "Control_Cancel"),
+            ["controls"] = Data(d, "Control", 11, "sssiiiiiSSSS",
+                "Dialog_", "Control", "Type", "X", "Y", "Width", "Height", "Attributes",
+                "Property", "Text", "Control_Next", "Help"),
+            ["controlEvents"] = Data(d, "ControlEvent", 6, "sssssi",
+                "Dialog_", "Control_", "Event", "Argument", "Condition", "Ordering"),
+            ["eventMappings"] = Data(d, "EventMapping", 1, "ssss",
+                "Dialog_", "Control_", "Event", "Attribute"),
             ["removeFiles"] = Data(d, "RemoveFile", 1, "ssSsi",
                 "FileKey", "Component_", "FileName", "DirProperty", "InstallMode"),
         };
+        var icons = new List<object[]>(1);
+        Rows(d, "Icon", 1, "sb", r =>
+        {
+            Require(Text(r, 1) == IconName, "exact ARP icon name");
+            icons.Add(new object[] { IconName, IconBytes, CheckedIcon(r) });
+        }, "Name", "Data");
+        Require(icons.Count == 1, "missing ARP icon");
+        observed["icons"] = icons.ToArray();
         var dirs = (object?[][])observed["directories"];
         foreach (var row in dirs) if (Equals(row[0], "TARGETDIR") && row[1] == null) row[1] = "";
 
@@ -546,10 +591,10 @@ public static class ComGuProductMsiReadback
         if (feature[0][1] == null) feature[0][1] = "";
         observed["features"] = TakeColumns(feature, 4);
 
-        var components = Data(d, "Component", 2, "sssisS",
+        var components = Data(d, "Component", 3, "sssisS",
             "Component", "ComponentId", "Directory_", "Attributes", "KeyPath", "Condition");
         // KeyPath is the fixed HKCU value (secondary exact comparison by projection).
-        Require(components.Length == 2 && components.All(r => r[5] == null), "component condition");
+        Require(components.Length == 3 && components.All(r => r[5] == null), "component condition");
         observed["components"] = TakeColumns(components, 5);
 
         var media = Data(d, "Media", 2, "iisSSS",
@@ -588,7 +633,8 @@ public static class ComGuProductMsiReadback
         trace.Boundary = ReadbackBoundary.CabinetInventory;
         var members = new List<object[]>(2);
         var remaining = new HashSet<string>(Cabs, StringComparer.Ordinal);
-        ReadRows(d, "_Streams", 3, "sb", r =>
+        bool sawIconStream = false;
+        ReadRows(d, "_Streams", 4, "sb", r =>
         {
             trace.Boundary = ReadbackBoundary.CabinetInventoryName;
             string name = CabinetStreamName(r);
@@ -598,6 +644,13 @@ public static class ComGuProductMsiReadback
                 trace.Boundary = ReadbackBoundary.CabinetInventoryDuplicate;
                 Require(!trace.SawSummaryStreamMetadata, "duplicate standard summary stream");
                 trace.SawSummaryStreamMetadata = true;
+                return;
+            }
+            if (Same(name, "Icon." + IconName))
+            {
+                Require(!sawIconStream, "duplicate icon stream");
+                sawIconStream = true;
+                _ = CheckedIcon(r);
                 return;
             }
             trace.Boundary = ReadbackBoundary.CabinetInventoryUnexpected;

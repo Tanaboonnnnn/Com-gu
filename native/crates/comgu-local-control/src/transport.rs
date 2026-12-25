@@ -370,10 +370,95 @@ pub mod windows {
         StatusReply, StatusWriteError, decode_status_reply, write_request,
     };
     use crate::{Challenge, Method, Reply, Request};
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-    use tokio::net::windows::named_pipe::ClientOptions;
-    use tokio::time::timeout;
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+    use tokio::time::{Instant, sleep_until, timeout};
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
+    /// Windows transport phase, not a claim about the Core's lifecycle.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum PipeExchangeError {
+        Busy,
+        Connect,
+        BeforeWriteRefused,
+        Write,
+        Read,
+        TooLarge,
+        Invalid,
+    }
+
+    async fn connect_pipe(name: &str) -> Result<NamedPipeClient, PipeExchangeError> {
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut backoff = Duration::from_millis(4);
+        loop {
+            match ClientOptions::new()
+                // Tokio supplies SECURITY_SQOS_PRESENT itself.
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(name)
+            {
+                Ok(client) => return Ok(client),
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(PipeExchangeError::Busy);
+                    }
+                    // Only confirmed occupied local instances are retried,
+                    // exclusively before a frame or mutation claim is sent.
+                    sleep_until((now + backoff).min(deadline)).await;
+                    if Instant::now() >= deadline {
+                        return Err(PipeExchangeError::Busy);
+                    }
+                    backoff = (backoff * 2).min(Duration::from_millis(32));
+                }
+                Err(_) => return Err(PipeExchangeError::Connect),
+            }
+        }
+    }
+
+    /// Exchange exactly one already-encoded authenticated local frame. The
+    /// native owner callback is called once, after connection and before any
+    /// write. Nothing is retried after that boundary.
+    pub fn exchange_frame(
+        profile: &Path,
+        frame: &[u8],
+        limit: usize,
+        before_write: impl FnOnce() -> bool,
+    ) -> Result<Vec<u8>, PipeExchangeError> {
+        if frame.len() > crate::FRAME_LIMIT
+            || limit
+                > crate::activity::ACTIVITY_REPLY_LIMIT
+                    .max(crate::state::STATE_REPLY_LIMIT)
+                    .max(STATUS_REPLY_LIMIT)
+        {
+            return Err(PipeExchangeError::Invalid);
+        }
+        let name = pipe_name(profile);
+        let runtime = runtime().map_err(|_| PipeExchangeError::Connect)?;
+        runtime.block_on(async move {
+            let mut client = connect_pipe(&name).await?;
+            if !before_write() {
+                return Err(PipeExchangeError::BeforeWriteRefused);
+            }
+            timeout(IO_TIMEOUT, async {
+                client.write_all(frame).await?;
+                client.flush().await
+            })
+            .await
+            .map_err(|_| PipeExchangeError::Write)?
+            .map_err(|_| PipeExchangeError::Write)?;
+            timeout(IO_TIMEOUT, read_line_bounded_async(&mut client, limit))
+                .await
+                .map_err(|_| PipeExchangeError::Read)?
+                .map_err(|error| match error {
+                    LineReadError::TransportUnavailable => PipeExchangeError::Read,
+                    LineReadError::TooLarge => PipeExchangeError::TooLarge,
+                    LineReadError::TrailingData => PipeExchangeError::Invalid,
+                })
+        })
+    }
 
     /// Deterministic local pipe name for one profile path. The name is not a
     /// credential; the 64-hex token authenticates every frame.
@@ -394,34 +479,31 @@ pub mod windows {
         secret: &str,
         method: Method,
     ) -> Result<StatusReply, RequestError> {
-        let name = pipe_name(profile);
         let mut frame = Vec::new();
         write_request(secret, method, &mut frame)
             .map_err(|error| RequestError::Exchange(ExchangeError::Write(error)))?;
-        let runtime = runtime().map_err(|_| RequestError::Connect)?;
-        runtime.block_on(async move {
-            let mut client = ClientOptions::new()
-                .open(&name)
-                .map_err(|_| RequestError::Connect)?;
-            timeout(IO_TIMEOUT, async {
-                client.write_all(&frame).await?;
-                client.flush().await
-            })
-            .await
-            .map_err(|_| {
-                RequestError::Exchange(ExchangeError::Write(StatusWriteError::TransportUnavailable))
-            })?
-            .map_err(|_| {
-                RequestError::Exchange(ExchangeError::Write(StatusWriteError::TransportUnavailable))
-            })?;
-            timeout(IO_TIMEOUT, read_reply_async(&mut client))
-                .await
-                .map_err(|_| {
-                    RequestError::Exchange(ExchangeError::Read(
+        let bytes =
+            exchange_frame(profile, &frame, STATUS_REPLY_LIMIT, || true).map_err(|error| {
+                match error {
+                    PipeExchangeError::Busy | PipeExchangeError::Connect => RequestError::Connect,
+                    PipeExchangeError::BeforeWriteRefused | PipeExchangeError::Write => {
+                        RequestError::Exchange(ExchangeError::Write(
+                            StatusWriteError::TransportUnavailable,
+                        ))
+                    }
+                    PipeExchangeError::Read => RequestError::Exchange(ExchangeError::Read(
                         ReplyReadError::TransportUnavailable,
-                    ))
-                })?
-                .map_err(|error| RequestError::Exchange(ExchangeError::Read(error)))
+                    )),
+                    PipeExchangeError::TooLarge => RequestError::Exchange(ExchangeError::Read(
+                        ReplyReadError::Decode(StatusDecodeError::TooLarge),
+                    )),
+                    PipeExchangeError::Invalid => RequestError::Exchange(ExchangeError::Read(
+                        ReplyReadError::Decode(StatusDecodeError::TrailingData),
+                    )),
+                }
+            })?;
+        decode_status_reply(&bytes).map_err(|error| {
+            RequestError::Exchange(ExchangeError::Read(ReplyReadError::Decode(error)))
         })
     }
 
@@ -461,23 +543,12 @@ pub mod windows {
         frame: &[u8],
         limit: usize,
     ) -> Result<Vec<u8>, RawError> {
-        let name = pipe_name(profile);
-        let runtime = runtime().map_err(|_| RawError::Connect)?;
-        runtime.block_on(async move {
-            let mut client = ClientOptions::new()
-                .open(&name)
-                .map_err(|_| RawError::Connect)?;
-            timeout(IO_TIMEOUT, async {
-                client.write_all(frame).await?;
-                client.flush().await
-            })
-            .await
-            .map_err(|_| RawError::Exchange)?
-            .map_err(|_| RawError::Exchange)?;
-            timeout(IO_TIMEOUT, read_line_bounded_async(&mut client, limit))
-                .await
-                .map_err(|_| RawError::Decode)?
-                .map_err(|_| RawError::Decode)
+        exchange_frame(profile, frame, limit, || true).map_err(|error| match error {
+            PipeExchangeError::Busy | PipeExchangeError::Connect => RawError::Connect,
+            PipeExchangeError::BeforeWriteRefused | PipeExchangeError::Write => RawError::Exchange,
+            PipeExchangeError::Read | PipeExchangeError::TooLarge | PipeExchangeError::Invalid => {
+                RawError::Decode
+            }
         })
     }
 
@@ -497,6 +568,9 @@ pub mod windows {
                 Err(_) => return Err(LineReadError::TransportUnavailable),
             };
             filled += read;
+            if filled > limit {
+                return Err(LineReadError::TooLarge);
+            }
             if let Some(position) = buffer[..filled].iter().position(|byte| *byte == b'\n') {
                 if position + 1 != filled {
                     return Err(LineReadError::TrailingData);
@@ -508,20 +582,48 @@ pub mod windows {
         buffer.truncate(filled);
         Ok(buffer)
     }
+    #[cfg(test)]
+    mod occupied_tests {
+        use super::*;
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        use tokio::net::windows::named_pipe::ServerOptions;
 
-    async fn read_reply_async(
-        reader: &mut (impl AsyncRead + Unpin),
-    ) -> Result<StatusReply, ReplyReadError> {
-        let bytes = read_line_bounded_async(reader, STATUS_REPLY_LIMIT)
-            .await
-            .map_err(|error| match error {
-                LineReadError::TransportUnavailable => ReplyReadError::TransportUnavailable,
-                LineReadError::TooLarge => ReplyReadError::Decode(StatusDecodeError::TooLarge),
-                LineReadError::TrailingData => {
-                    ReplyReadError::Decode(StatusDecodeError::TrailingData)
-                }
-            })?;
-        decode_status_reply(&bytes).map_err(ReplyReadError::Decode)
+        #[test]
+        fn occupied_pipe_waits_for_real_available_instance() {
+            let mut nonce = [0_u8; 8];
+            getrandom::fill(&mut nonce).unwrap();
+            let name = format!(
+                r"\\.\pipe\comgu5-busy-test-{:016x}",
+                u64::from_le_bytes(nonce)
+            );
+            runtime().unwrap().block_on(async {
+                let server = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .max_instances(1)
+                    .reject_remote_clients(true)
+                    .create(&name)
+                    .unwrap();
+                let occupied = ClientOptions::new().open(&name).unwrap();
+                server.connect().await.unwrap();
+                let mut waiting = Box::pin(connect_pipe(&name));
+                // Force the exact ERROR_PIPE_BUSY transition before releasing
+                // this instance instead of relying on a scheduling sleep.
+                assert!(
+                    waiting
+                        .as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+                server.disconnect().unwrap();
+                drop(occupied);
+                let waiting = timeout(IO_TIMEOUT, waiting).await.unwrap().unwrap();
+                server.connect().await.unwrap();
+                drop(waiting);
+            });
+        }
     }
 }
 
@@ -936,6 +1038,131 @@ mod tests {
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
         assert_eq!(server.join().unwrap(), Ok(()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_control_fanout_is_not_false_disconnection() {
+        use crate::host::{ControlHost, HostReply};
+        use std::sync::{Arc, Barrier, mpsc};
+        let scratch = Scratch::new();
+        let profile = scratch.0.clone();
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        let (ready, observed) = mpsc::sync_channel(0);
+        let server = thread::spawn(move || {
+            ControlHost::new(&challenge, |request: Request| {
+                let (reply, stop) = state_handler(request);
+                let reply = HostReply::from_reply(reply);
+                if stop { reply.stop() } else { reply }
+            })
+            .serve_windows_with_ready(&profile, || ready.send(()).unwrap())
+        });
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        const ROUNDS: usize = 8;
+        let start = Arc::new(Barrier::new(6));
+        let workers: Vec<_> = (0..6)
+            .map(|method| {
+                let profile = scratch.0.clone();
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    let mut all_ok = true;
+                    for _ in 0..ROUNDS {
+                        start.wait();
+                        // Collect before asserting to avoid stranding other
+                        // participants at a subsequent barrier.
+                        let ok = match method {
+                            0 | 1 => request_status_report(&profile, TOKEN).is_ok_and(|report| {
+                                report.reply == StatusReply::LeaseHeldStorageNotOpened
+                            }),
+                            2 | 3 => request_tools_state(&profile, TOKEN) == Ok(sample_tools()),
+                            4 => request_settings_summary(&profile, TOKEN) == Ok(sample_settings()),
+                            _ => {
+                                request_connections_state(&profile, TOKEN)
+                                    == Ok(sample_connections())
+                            }
+                        };
+                        all_ok &= ok;
+                    }
+                    all_ok
+                })
+            })
+            .collect();
+        let all_ok = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            request_tools_state(&scratch.0, WRONG),
+            Err(StateClientError::Refused(StateError::Denied))
+        );
+        assert_eq!(
+            request(&scratch.0, TOKEN, Method::Shutdown),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert_eq!(server.join().unwrap(), Ok(()));
+        assert!(all_ok.into_iter().all(|ok| ok));
+        assert_eq!(
+            request(&scratch.0, TOKEN, Method::Status),
+            Err(RequestError::Connect)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_busy_connection_never_claims_or_replays_a_write() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        let scratch = Scratch::new();
+        let name = windows::pipe_name(&scratch.0);
+        let runtime = windows::runtime().unwrap();
+        let (_server, _occupied) = runtime.block_on(async {
+            let server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .max_instances(1)
+                .reject_remote_clients(true)
+                .create(&name)
+                .unwrap();
+            let occupied = ClientOptions::new().open(&name).unwrap();
+            server.connect().await.unwrap();
+            (server, occupied)
+        });
+        let mut frame = Vec::new();
+        crate::status_client::write_request(TOKEN, Method::Shutdown, &mut frame).unwrap();
+        let began = Instant::now();
+        assert_eq!(
+            windows::exchange_frame(&scratch.0, &frame, STATUS_REPLY_LIMIT, || {
+                panic!("occupied pipe must not claim or send a shutdown")
+            }),
+            Err(windows::PipeExchangeError::Busy)
+        );
+        assert!(began.elapsed() >= IO_TIMEOUT);
+        assert!(began.elapsed() < IO_TIMEOUT + Duration::from_secs(5));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ready_never_signals_for_occupied_foreign_listener() {
+        use crate::host::{ControlHost, HostReply};
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let scratch = Scratch::new();
+        let name = windows::pipe_name(&scratch.0);
+        let runtime = windows::runtime().unwrap();
+        let _existing = runtime.block_on(async {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&name)
+                .unwrap()
+        });
+        let challenge = Challenge::from_verified_profile(TOKEN).unwrap();
+        assert_eq!(
+            ControlHost::new(&challenge, |_request: Request| -> HostReply {
+                panic!("failed bind cannot dispatch")
+            })
+            .serve_windows_with_ready(&scratch.0, || {
+                panic!("failed bind cannot announce readiness")
+            }),
+            Err(TransportError::Unavailable),
+        );
     }
 
     #[cfg(windows)]

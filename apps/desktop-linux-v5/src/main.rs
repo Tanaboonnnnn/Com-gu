@@ -4,8 +4,16 @@ compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/desktop_os_preferences.rs"]
+mod desktop_os_preferences;
+#[path = "../../desktop-v5/desktop_policy.rs"]
+mod desktop_policy;
+#[path = "../../desktop-v5/desktop_session.rs"]
+mod desktop_session;
 #[path = "../../desktop-v5/lifecycle.rs"]
 mod lifecycle;
+#[path = "../../desktop-v5/native_clipboard.rs"]
+mod native_clipboard;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
@@ -47,6 +55,8 @@ fn main() -> ExitCode {
     let result = tauri::Builder::default()
         .manage(activity::ActivityState::new(Some(profile)))
         .manage(lifecycle.clone())
+        .manage(desktop_session::DesktopSession::new(hosted))
+        .on_window_event(desktop_session::on_window_event)
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
@@ -61,6 +71,7 @@ fn main() -> ExitCode {
             lifecycle::folder_list,
             lifecycle::folder_add,
             lifecycle::folder_share,
+            lifecycle::folder_share_equivalent,
             lifecycle::folder_remove,
             lifecycle::folder_rename,
             lifecycle::set_permission,
@@ -69,6 +80,7 @@ fn main() -> ExitCode {
             lifecycle::configure_cloudflared_origin,
             lifecycle::show_cloudflared_origin,
             lifecycle::show_manual_origin,
+            lifecycle::copy_connection_field,
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,
@@ -78,6 +90,9 @@ fn main() -> ExitCode {
             lifecycle::set_read_only,
             lifecycle::set_gemini_desktop,
             lifecycle::set_gemini_command,
+            desktop_session::desktop_preferences,
+            desktop_session::set_desktop_preference,
+            desktop_session::desktop_quit,
             updater::update_status,
             updater::update_check,
             updater::update_install
@@ -86,6 +101,8 @@ fn main() -> ExitCode {
             WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title(display.title())
                 .data_directory(data_directory.clone())
+                // Match the packaged dark initial page without hiding native setup.
+                .background_color(tauri::webview::Color(9, 9, 11, 255))
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -93,6 +110,7 @@ fn main() -> ExitCode {
                 .on_download(|_, _| false)
                 .build()?;
             // Do not start a hosted Core if window construction was refused.
+            desktop_session::install(app.handle());
             setup_lifecycle.launch_initial();
             Ok(())
         })
@@ -106,7 +124,13 @@ fn main() -> ExitCode {
     };
     // App::run (and Builder::run) exits the process directly. Use the
     // returning event loop so the in-process Core can drain before exit.
-    let code = app.run_return(|_, _| {});
+    let code = app.run_return(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !desktop_session::begin_shutdown(app) {
+                api.prevent_exit();
+            }
+        }
+    });
     if !lifecycle.close() {
         use std::io::Write as _;
         let _ = writeln!(

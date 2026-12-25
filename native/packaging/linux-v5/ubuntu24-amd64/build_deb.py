@@ -32,12 +32,17 @@ LEGACY_APP_ID = "com.comgu.app"
 DESKTOP_EXEC = "/usr/bin/comgu5-desktop"
 CUA_DRIVER_EXEC = "/usr/bin/comgu-cua-driver"
 DESKTOP_PATH = "/usr/share/applications/com.comgu.v5.desktop"
+ICON_NAME = "com.comgu.v5.desktop"
+ICON_PATH = f"/usr/share/icons/hicolor/256x256/apps/{ICON_NAME}.png"
+ICON_SOURCE = "apps/desktop-linux-v5/icons/icon.png"
+ICON_SHA256 = "78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23"
 COPYRIGHT_PATH = "/usr/share/doc/comgu5/copyright"
 ROLE_FILES = (
     ("desktop", DESKTOP_EXEC, 0o755),
     ("cua-driver", CUA_DRIVER_EXEC, 0o755),
     ("desktop-entry", DESKTOP_PATH, 0o644),
     ("legal-data", COPYRIGHT_PATH, 0o644),
+    ("desktop-icon", ICON_PATH, 0o644),
 )
 ALLOWED_CONTROL_FIELDS = (
     "Package",
@@ -68,6 +73,7 @@ DESKTOP_KEYS = {
     "Comment": "ComGu 5 native desktop",
     "Exec": DESKTOP_EXEC,
     "TryExec": DESKTOP_EXEC,
+    "Icon": ICON_NAME,
     "Terminal": "false",
     "DBusActivatable": "false",
     "Categories": "Utility;",
@@ -387,6 +393,7 @@ def validate_role_contract(contract):
     need(by_role["cua-driver"].get("targetAdmission") == "STATIC_QUALIFIED", "CONTRACT_ADMISSION")
     need(by_role["desktop-entry"].get("template") == "comgu5.desktop.in", "CONTRACT_TEMPLATE")
     need(by_role["legal-data"].get("source") == "copyright", "CONTRACT_COPYRIGHT")
+    need(by_role["desktop-icon"].get("source") == ICON_SOURCE, "CONTRACT_ICON")
     for key in (
         "packageAuthoredMaintainerScripts",
         "packageAuthoredTriggers",
@@ -403,8 +410,22 @@ def validate_role_contract(contract):
     need(desktop.get("arguments") == [] and desktop.get("handlers") == [], "CONTRACT_DESKTOP")
     need(desktop.get("dbusActivatable") is False, "CONTRACT_DESKTOP")
     need(desktop.get("terminal") is False, "CONTRACT_DESKTOP")
+    need(desktop.get("icon") == ICON_NAME, "CONTRACT_ICON")
     need(desktop.get("mayStartCore") is True, "CONTRACT_DESKTOP")
     validate_no_v4_paths([path for _, path, _ in ROLE_FILES])
+
+
+def checked_icon(root):
+    # Fixed checkout resource: no package-builder argument or runtime path override.
+    path = root / ICON_SOURCE
+    st = path.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+         and 0 < st.st_size <= 512 * 1024, "ICON_FILE")
+    raw = path.read_bytes()
+    need(len(raw) == st.st_size and sha256_bytes(raw) == ICON_SHA256, "ICON_DIGEST")
+    need(raw[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+         and raw[16:24] == b"\x00\x00\x01\x00" * 2, "ICON_FORMAT")
+    return raw
 
 
 def product_version(root):
@@ -511,6 +532,7 @@ def stage_package(
     control_text,
     desktop_text,
     copyright_bytes,
+    icon_bytes,
 ):
     stage = scratch / "stage"
     need(not stage.exists() and not stage.is_symlink(), "STAGE_EXISTS")
@@ -523,6 +545,10 @@ def stage_package(
         "usr/share/applications",
         "usr/share/doc",
         "usr/share/doc/comgu5",
+        "usr/share/icons",
+        "usr/share/icons/hicolor",
+        "usr/share/icons/hicolor/256x256",
+        "usr/share/icons/hicolor/256x256/apps",
     ):
         directory = stage / rel
         directory.mkdir(mode=0o755)
@@ -544,6 +570,7 @@ def stage_package(
     os.chmod(stage / CUA_DRIVER_EXEC.lstrip("/"), 0o755)
     write_staged(stage / DESKTOP_PATH.lstrip("/"), desktop_text.encode("utf-8"), 0o644)
     write_staged(stage / COPYRIGHT_PATH.lstrip("/"), copyright_bytes, 0o644)
+    write_staged(stage / ICON_PATH.lstrip("/"), icon_bytes, 0o644)
     for current, dirs, files in os.walk(stage, topdown=False):
         for name in files + dirs:
             os.utime(Path(current) / name, (FIXED_MTIME, FIXED_MTIME), follow_symlinks=False)
@@ -554,6 +581,7 @@ def stage_package(
         CUA_DRIVER_EXEC.lstrip("/"): (0o755, None),
         DESKTOP_PATH.lstrip("/"): (0o644, desktop_text.encode("utf-8")),
         COPYRIGHT_PATH.lstrip("/"): (0o644, copyright_bytes),
+        ICON_PATH.lstrip("/"): (0o644, icon_bytes),
     }
     observed = {}
     for current, dirs, files in os.walk(stage):
@@ -715,6 +743,7 @@ def build(args):
     control_template = read_text_lf(packaging / "control.in", "CONTROL_ENCODING")
     desktop_template = read_text_lf(packaging / "comgu5.desktop.in", "DESKTOP_ENCODING")
     desktop_text = render_desktop_entry(desktop_template)
+    icon_bytes = checked_icon(root)
     copyright_path = (
         Path(os.path.abspath(args.copyright))
         if args.copyright
@@ -765,6 +794,7 @@ def build(args):
                 cua_driver_elf["bytes"],
                 len(desktop_text.encode("utf-8")),
                 len(copyright_bytes),
+                len(icon_bytes),
             ]
         )
         control_text = render_control(
@@ -784,6 +814,7 @@ def build(args):
             control_text,
             desktop_text,
             copyright_bytes,
+            icon_bytes,
         )
         env = {
             "PATH": "/usr/bin:/bin",
@@ -825,6 +856,7 @@ def build(args):
                 sha256_bytes(copyright_bytes),
                 len(copyright_bytes),
             ),
+            ICON_PATH.lstrip("/"): (0o644, sha256_bytes(icon_bytes), len(icon_bytes)),
         }
         readback_deb(out, scratch, control_text, expected_files, qualify)
         deb_bytes = out.read_bytes()

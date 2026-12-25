@@ -63,8 +63,8 @@ pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_c
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
     ApprovedRoot, CloudflaredSelection, CloudflaredStartApproval, GeminiCommandSelection,
-    MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION,
-    Settings, SettingsEdit, SettingsError,
+    GeminiFullGrant, GeminiSharedSelection, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES,
+    MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 

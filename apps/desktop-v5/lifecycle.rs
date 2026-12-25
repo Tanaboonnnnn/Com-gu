@@ -78,6 +78,13 @@ impl Lifecycle {
         (owned, can_start)
     }
 
+    pub(crate) fn can_hide_to_tray(&self) -> bool {
+        self.controls().0
+            && !self.hosted_zrok_action.load(Ordering::Acquire)
+            && !self.gemini_desktop_action.load(Ordering::Acquire)
+            && !self.picker_action.load(Ordering::Acquire)
+    }
+
     // Busy does not mean a different Core owns the profile. It also never
     // conveys owner authority: both control booleans remain false.
     pub(crate) fn controls_with_busy(&self) -> (bool, bool, bool) {
@@ -197,6 +204,7 @@ struct CandidateEligibility {
     marker: Arc<()>,
     roots: Vec<ApprovedRoot>,
     allowed: Vec<bool>,
+    equivalent: Vec<bool>,
     expires: Instant,
 }
 
@@ -211,42 +219,49 @@ impl Lifecycle {
         &self,
         owner: &OwnerIdentity,
         settings: &Settings,
-    ) -> std::collections::BTreeMap<String, bool> {
+    ) -> std::collections::BTreeMap<String, (bool, bool)> {
         let ceiling = comgu_core_runtime::desktop_capabilities();
-        let caps = settings.restrict(ceiling);
         let Ok(mut cache) = self.candidate_eligibility.try_lock() else {
             return Default::default(); // concurrent lookup: fail closed, no extra handles
         };
-        if !cfg!(any(windows, target_os = "linux")) || !caps.read || !caps.edit {
+        if !cfg!(any(windows, target_os = "linux")) || settings.read_only {
             *cache = None;
             return Default::default();
         }
-        let roots: Vec<_> = settings
-            .approved_roots
-            .iter()
-            .filter(|root| root.gemini != "edit")
-            .cloned()
-            .collect();
+        let roots = settings.approved_roots.clone();
         if !cache
             .as_ref()
             .is_some_and(|entry| entry.valid_for(owner, &roots, Instant::now()))
         {
             let allowed = roots
                 .iter()
-                .map(|root| settings.gemini_edit_available(&root.alias, ceiling))
+                .map(|root| {
+                    root.gemini != "edit" && settings.gemini_edit_available(&root.alias, ceiling)
+                })
+                .collect();
+            // A positive hint cannot issue the native one-use receipt.
+            let equivalent = roots
+                .iter()
+                .map(|root| settings.gemini_equivalent_available(&root.alias, ceiling))
                 .collect();
             *cache = Some(CandidateEligibility {
                 marker: Arc::clone(&owner.marker),
                 roots,
                 allowed,
+                equivalent,
                 expires: Instant::now() + CANDIDATE_ELIGIBILITY_TTL,
             });
         }
         cache
             .as_ref()
             .into_iter()
-            .flat_map(|entry| entry.roots.iter().zip(&entry.allowed))
-            .map(|(root, allowed)| (root.alias.clone(), *allowed))
+            .flat_map(|entry| {
+                entry
+                    .roots
+                    .iter()
+                    .zip(entry.allowed.iter().zip(&entry.equivalent))
+            })
+            .map(|(root, (allowed, equivalent))| (root.alias.clone(), (*allowed, *equivalent)))
             .collect()
     }
 
@@ -366,6 +381,13 @@ impl Lifecycle {
         if matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. }) && expected.is_none()
         {
             return Err("Gemini project command native owner consent missing.".into());
+        }
+        if let SettingsEdit::GeminiShared { desktop, .. } = &edit
+            && (expected.is_none() || (*desktop && !host.desktop_backend_available()))
+        {
+            return Err(
+                "Gemini shared permission native consent or Desktop backend unavailable.".into(),
+            );
         }
         self.require_open()?;
         if matches!(&edit, SettingsEdit::ConfigureCloudflared { .. }) {
@@ -515,6 +537,227 @@ fn hosted_zrok_error(error: HostedZrokOwnerError) -> String {
     error.to_string()
 }
 
+/// Connector registration names shown/copied by the setup UI. These are
+/// explicitly distinct from the legacy MCP wire server_name/IDs.
+const CORE_COPY_NAME: &str = "ComGu Core";
+const CORE_COPY_DESCRIPTION: &str = "Read, search, view images and edit files in locally shared workspaces, and run commands in a real terminal within current ComGu permissions. Use for project files, patches, builds, tests and long-running terminal sessions.";
+const DESKTOP_COPY_NAME: &str = "ComGu Desktop";
+const DESKTOP_COPY_DESCRIPTION: &str = "View and control the active desktop using screenshots, window inspection, foreground mouse and keyboard actions, and clipboard access. Only tools and actions permitted by the current separate ComGu Desktop grants are available.";
+const GEMINI_COPY_NAME: &str = "ComGu Gemini";
+const GEMINI_COPY_DESCRIPTION: &str = "One authenticated Gemini MCP connector for owner-approved workspace files and separately enabled project commands or Desktop automation. Use only the tools available under the current Gemini OAuth pairing and local ComGu permissions.";
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectionCopyField {
+    CoreName,
+    CoreDescription,
+    DesktopName,
+    DesktopDescription,
+    GeminiName,
+    GeminiDescription,
+    ManualCoreUrl,
+    ManualDesktopUrl,
+    CloudflaredCoreUrl,
+    CloudflaredDesktopUrl,
+    GeminiUrl,
+}
+
+impl ConnectionCopyField {
+    fn is_url(self) -> bool {
+        matches!(
+            self,
+            Self::ManualCoreUrl
+                | Self::ManualDesktopUrl
+                | Self::CloudflaredCoreUrl
+                | Self::CloudflaredDesktopUrl
+                | Self::GeminiUrl
+        )
+    }
+    fn is_desktop(self) -> bool {
+        matches!(
+            self,
+            Self::DesktopName
+                | Self::DesktopDescription
+                | Self::ManualDesktopUrl
+                | Self::CloudflaredDesktopUrl
+        )
+    }
+    fn metadata(self, desktop: bool) -> Option<&'static str> {
+        if self.is_desktop() && !desktop {
+            return None;
+        }
+        match self {
+            Self::CoreName => Some(CORE_COPY_NAME),
+            Self::CoreDescription => Some(CORE_COPY_DESCRIPTION),
+            Self::DesktopName => Some(DESKTOP_COPY_NAME),
+            Self::DesktopDescription => Some(DESKTOP_COPY_DESCRIPTION),
+            Self::GeminiName => Some(GEMINI_COPY_NAME),
+            Self::GeminiDescription => Some(GEMINI_COPY_DESCRIPTION),
+            _ => None,
+        }
+    }
+}
+
+fn connector_copy_projection(desktop: bool) -> serde_json::Value {
+    let entry = |name, description| serde_json::json!({"name":name,"description":description});
+    serde_json::json!({
+        "core":entry(CORE_COPY_NAME,CORE_COPY_DESCRIPTION),
+        "desktop":desktop.then(||entry(DESKTOP_COPY_NAME,DESKTOP_COPY_DESCRIPTION)),
+        "gemini":entry(GEMINI_COPY_NAME,GEMINI_COPY_DESCRIPTION)
+    })
+}
+
+fn desktop_url_allowed(settings: &Settings, owner: &OwnerIdentity) -> bool {
+    let caps = settings.restrict(comgu_core_runtime::desktop_capabilities());
+    owner.desktop_available
+        && (caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write)
+}
+
+fn connection_copy_value(
+    lifecycle: &Lifecycle,
+    state: &ActivityState,
+    owner: &OwnerIdentity,
+    field: ConnectionCopyField,
+) -> Result<String, String> {
+    const UNAVAILABLE: &str = "That current connector copy field is unavailable.";
+    if !lifecycle.owner_current(state, owner) {
+        return Err(UNAVAILABLE.into());
+    }
+    if let Some(value) = field.metadata(owner.desktop_available) {
+        return Ok(value.to_owned());
+    }
+    let settings = Settings::load(&owner.profile).map_err(|_| UNAVAILABLE.to_owned())?;
+    if field.is_desktop() && !desktop_url_allowed(&settings, owner) {
+        return Err(UNAVAILABLE.into());
+    }
+    let result = match field {
+        ConnectionCopyField::ManualCoreUrl | ConnectionCopyField::ManualDesktopUrl
+            if !settings.cloudflared_configured() =>
+        {
+            let (core, desktop) = lifecycle
+                .manual_origin_access(state, owner)
+                .and_then(|access| access.local_urls())
+                .ok_or(UNAVAILABLE)?;
+            if field.is_desktop() {
+                desktop
+            } else {
+                Some(core)
+            }
+        }
+        ConnectionCopyField::CloudflaredCoreUrl | ConnectionCopyField::CloudflaredDesktopUrl
+            if settings.cloudflared_configured() =>
+        {
+            let (core, desktop) = lifecycle
+                .cloudflared_access(state, owner)
+                .and_then(|access| access.public_urls())
+                .ok_or(UNAVAILABLE)?;
+            if field.is_desktop() {
+                desktop.map(|url| url.as_str())
+            } else {
+                Some(core.as_str())
+            }
+        }
+        ConnectionCopyField::GeminiUrl => lifecycle
+            .with_hosted_zrok(&owner.marker, |host| host.connection_details())
+            .ok()
+            .map(|details| details.mcp_url),
+        _ => None,
+    }
+    .ok_or(UNAVAILABLE)?;
+    if !lifecycle.owner_current(state, owner) {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(result)
+}
+
+/// Schedule a bounded write on the native UI thread. No write can occur if
+/// the request times out before dispatch; an unconfirmed late callback
+/// never claims success, returns secret text or retries a native write.
+async fn native_copy_value(
+    window: tauri::WebviewWindow,
+    value: String,
+    still_current: impl FnOnce() -> bool + Send + 'static,
+) -> Result<(), String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let dialog_window = window.clone();
+    // 0 pending, 1 dispatched, 2 retired/timeout. Claim the one native
+    // write immediately before dispatch. A timeout can retire a queued
+    // request but cannot fabricate certainty about an admitted write.
+    let active = Arc::new(AtomicU8::new(0));
+    let pending = Arc::clone(&active);
+    window
+        .run_on_main_thread(move || {
+            if pending.load(Ordering::Acquire) != 0
+                || !still_current()
+                || pending
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                let _ = sender.send(Err("Connector copy authorization changed."));
+                return;
+            }
+            crate::native_clipboard::write(&dialog_window, value, move |result| {
+                let _ = sender.send(result);
+            });
+        })
+        .map_err(|_| "Native clipboard unavailable.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver.recv_timeout(Duration::from_secs(5)).map_err(|_| {
+            "Clipboard copy could not be confirmed; the clipboard may have changed.".to_owned()
+        });
+        active.store(2, Ordering::Release);
+        result?.map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "Clipboard copy failed.".to_owned())?
+}
+
+/// Only a fixed visible field selector crosses IPC. A private route first
+/// requires explicit native confirmation, then is resolved again from the
+/// same current owner and compared immediately before the clipboard write.
+#[tauri::command]
+pub async fn copy_connection_field(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    field: ConnectionCopyField,
+) -> Result<bool, String> {
+    if window.label() != "home" || !window.is_focused().unwrap_or(false) {
+        return Err("Use the active local ComGu window to copy.".into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let worker_lifecycle = lifecycle.clone();
+    let worker_state = state.clone();
+    let worker_owner = Arc::clone(&owner);
+    let value = tauri::async_runtime::spawn_blocking(move || {
+        connection_copy_value(&worker_lifecycle, &worker_state, &worker_owner, field)
+    })
+    .await
+    .map_err(|_| "Current connector field unavailable.".to_owned())??;
+    if field.is_url() {
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        if !native_owner_dialog(
+            window.clone(),"Copy private connector URL?",
+            format!("Copy this current connector URL to the local system clipboard? It may contain a bearer credential. Other applications and clipboard history may retain it. Paste it only into your intended connector setup.\n\n{value}"),
+            OwnerDialogKind::Confirm,move||check_lifecycle.owner_current(&check_state,&check_owner)
+        ).await? {return Ok(false);}
+    }
+    let exact = value.clone();
+    let focus_window = window.clone();
+    native_copy_value(window, value, move || {
+        (field.is_url() || focus_window.is_focused().unwrap_or(false))
+            && connection_copy_value(&lifecycle, &state, &owner, field)
+                .is_ok_and(|current| current == exact)
+    })
+    .await?;
+    Ok(true)
+}
+
 #[derive(Clone, Copy)]
 enum OwnerDialogKind {
     Confirm,
@@ -600,6 +843,238 @@ fn show_native_owner_dialog(
     }
 }
 
+#[derive(Clone, Copy)]
+enum PairCopyField {
+    Url,
+    ClientId,
+    ClientSecret,
+    Pin,
+}
+
+impl PairCopyField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Url => "URL",
+            Self::ClientId => "client ID",
+            Self::ClientSecret => "client secret",
+            Self::Pin => "PIN",
+        }
+    }
+    fn value(self, pair: &comgu_core_runtime::HostedZrokPairing) -> String {
+        match self {
+            Self::Url => pair.mcp_url.clone(),
+            Self::ClientId => pair.client_id.clone(),
+            Self::ClientSecret => pair.client_secret.clone(),
+            Self::Pin => pair.pin.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PairMenuChoice {
+    Copy(PairCopyField),
+    More,
+    Done,
+}
+
+fn pairing_menu_buttons(page: u8) -> [(&'static str, PairMenuChoice); 3] {
+    match page {
+        0 => [
+            ("Copy MCP URL", PairMenuChoice::Copy(PairCopyField::Url)),
+            ("More fields…", PairMenuChoice::More),
+            ("Done", PairMenuChoice::Done),
+        ],
+        1 => [
+            (
+                "Copy client ID",
+                PairMenuChoice::Copy(PairCopyField::ClientId),
+            ),
+            ("More fields…", PairMenuChoice::More),
+            ("Done", PairMenuChoice::Done),
+        ],
+        _ => [
+            (
+                "Copy client secret",
+                PairMenuChoice::Copy(PairCopyField::ClientSecret),
+            ),
+            ("Copy PIN", PairMenuChoice::Copy(PairCopyField::Pin)),
+            ("Done", PairMenuChoice::Done),
+        ],
+    }
+}
+
+fn show_native_pairing_choice(
+    window: &tauri::WebviewWindow,
+    description: &str,
+    page: u8,
+) -> Option<PairMenuChoice> {
+    let buttons = pairing_menu_buttons(page);
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let Ok(parent) = window.gtk_window() else {
+            return None;
+        };
+        let dialog = gtk::MessageDialog::new(
+            Some(&parent),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Info,
+            gtk::ButtonsType::None,
+            description,
+        );
+        dialog.set_title("Gemini OAuth pairing (one-time details)");
+        for (index, (label, _)) in buttons.iter().enumerate() {
+            dialog.add_button(label, gtk::ResponseType::Other(index as u16));
+        }
+        dialog.set_default_response(gtk::ResponseType::Other(2));
+        if let Ok(area) = dialog.message_area().downcast::<gtk::Box>() {
+            for child in area.children() {
+                if let Ok(label) = child.downcast::<gtk::Label>() {
+                    label.set_selectable(true);
+                }
+            }
+        }
+        let result = dialog.run();
+        dialog.close();
+        Some(match result {
+            gtk::ResponseType::Other(index) => buttons
+                .get(index as usize)
+                .map_or(PairMenuChoice::Done, |entry| entry.1),
+            _ => PairMenuChoice::Done,
+        })
+    }
+    #[cfg(windows)]
+    {
+        // The pinned rfd Windows native TaskDialog maps custom button
+        // labels to MessageDialogResult::Custom; unmatched/fallback means
+        // cancel, never infer a clipboard action from a generic Yes/No.
+        let result = rfd::MessageDialog::new()
+            .set_parent(window)
+            .set_title("Gemini OAuth pairing (one-time details)")
+            .set_description(description)
+            .set_level(rfd::MessageLevel::Info)
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                buttons[0].0.into(),
+                buttons[1].0.into(),
+                buttons[2].0.into(),
+            ))
+            .show();
+        Some(if let rfd::MessageDialogResult::Custom(label) = result {
+            buttons
+                .iter()
+                .find(|(text, _)| *text == label)
+                .map_or(PairMenuChoice::Done, |entry| entry.1)
+        } else {
+            PairMenuChoice::Done
+        })
+    }
+}
+
+struct PairingCopyContext {
+    lifecycle: Lifecycle,
+    marker: Arc<()>,
+    deadline: Instant,
+    action: Arc<OwnerAction>,
+}
+
+impl PairingCopyContext {
+    fn current(&self, url: &str, field: Option<PairCopyField>) -> bool {
+        Instant::now() < self.deadline
+            && self
+                .lifecycle
+                .with_hosted_zrok(&self.marker, |owner| owner.connection_details())
+                .is_ok_and(|details| {
+                    details.mcp_url == url
+                        && (matches!(field, Some(PairCopyField::Url))
+                            || (!details.paired && !details.resumable))
+                })
+    }
+}
+
+async fn native_pairing_copy_details(
+    window: tauri::WebviewWindow,
+    lifecycle: Lifecycle,
+    marker: Arc<()>,
+    action: Arc<OwnerAction>,
+    pair: comgu_core_runtime::HostedZrokPairing,
+) -> Result<bool, String> {
+    // All credential strings remain in this one native command invocation;
+    // no subsequent renderer action can request a PIN/client secret.
+    let context = Arc::new(PairingCopyContext {
+        lifecycle,
+        marker,
+        deadline: Instant::now() + Duration::from_secs(120),
+        action,
+    });
+    let mut page = 0;
+    let mut notice = String::new();
+    loop {
+        let remaining = context.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("The native pairing details window is no longer current.".into());
+        }
+        let description = format!(
+            "Gemini MCP URL: {}\nOAuth client ID: {}\nOAuth client secret: {}\nApproval PIN: {}\n\nChoose a native Copy button for just that field. Other applications and clipboard history may retain copied credentials. Keep them private.\n{notice}",
+            pair.mcp_url, pair.client_id, pair.client_secret, pair.pin
+        );
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let native_context = Arc::clone(&context);
+        let native_window = window.clone();
+        let url = pair.mcp_url.clone();
+        window
+            .run_on_main_thread(move || {
+                // Retain the owner action even if this native modal outlasts the
+                // async timeout; no newer pairing can replace its credentials.
+                let _action = Arc::clone(&native_context.action);
+                let result = if native_context.current(&url, None) {
+                    show_native_pairing_choice(&native_window, &description, page)
+                        .ok_or("Native pairing details unavailable.")
+                } else {
+                    Err("The pairing or current owner authorization changed before details were shown.")
+                };
+                let _ = sender.send(result);
+            })
+            .map_err(|_| "Native pairing details unavailable.".to_owned())?;
+        let choice = tauri::async_runtime::spawn_blocking(move || {
+            receiver
+                .recv_timeout(remaining)
+                .map_err(|_| "The native pairing details window was not completed.".to_owned())?
+                .map_err(str::to_owned)
+        })
+        .await
+        .map_err(|_| "Native pairing details failed.".to_owned())??;
+        match choice {
+            PairMenuChoice::Done => return Ok(true),
+            PairMenuChoice::More => {
+                page = (page + 1).min(2);
+                notice.clear();
+            }
+            PairMenuChoice::Copy(field) => {
+                let check = Arc::clone(&context);
+                let url = pair.mcp_url.clone();
+                if !context.current(&url, Some(field)) {
+                    return Err("The pairing or current owner authorization changed.".into());
+                }
+                let label = field.label();
+                notice = match native_copy_value(window.clone(), field.value(&pair), move || {
+                    check.current(&url, Some(field))
+                })
+                .await
+                {
+                    Ok(()) => format!("Copied {label}."),
+                    Err(_) => {
+                        "Clipboard copy could not be confirmed; the clipboard may have changed."
+                            .to_owned()
+                    }
+                };
+                // Keep showing the same native one-time credentials so the
+                // owner can copy another field without re-arming OAuth.
+                page = 0;
+            }
+        }
+    }
+}
+
 async fn hosted_zrok_dialog(
     window: tauri::WebviewWindow,
     lifecycle: Lifecycle,
@@ -677,10 +1152,12 @@ pub async fn folder_list(
                     "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini,
                     "gemini_edit_available": if r.gemini == "edit" {
                         settings.gemini_edit_available(&r.alias, host_ceiling)
-                    } else { candidates.get(&r.alias).copied().unwrap_or(false) },
+                    } else { candidates.get(&r.alias).is_some_and(|hint| hint.0) },
                     "gemini_command": r.gemini_command,
                     "gemini_command_available": settings.gemini_command_available(&r.alias, host_ceiling),
-                    "gemini_command_active": r.gemini_command && settings.gemini_command_active_for(&r.alias, host_ceiling)
+                    "gemini_command_active": r.gemini_command && settings.gemini_command_active_for(&r.alias, host_ceiling),
+                    "gemini_equivalent_available": candidates.get(&r.alias).is_some_and(|hint| hint.1),
+                    "gemini_equivalent_active": settings.gemini_equivalent_active_for(&r.alias, host_ceiling)
                 })
             })
             .collect();
@@ -720,6 +1197,16 @@ pub async fn folder_list(
             "local_port": settings.manual_origin_port(),
             "ready": lifecycle.manual_origin_access(&state, &owner).is_some_and(|access| access.is_current())
         });
+        let connector_copy=connector_copy_projection(owner.desktop_available);
+        let manual_ready=!cloudflared_configured && manual_origin["ready"].as_bool()==Some(true);
+        let cloud_ready=cloudflared_configured && cloudflared_state=="ready";
+        let desktop_ready=desktop_url_allowed(&settings,&owner);
+        let gemini_ready=hosted_zrok.as_ref().is_some_and(|value| value["proof_ready"].as_bool()==Some(true));
+        let connector_copy_urls=serde_json::json!({
+            "manual_core_url":manual_ready,"manual_desktop_url":manual_ready&&desktop_ready,
+            "cloudflared_core_url":cloud_ready,"cloudflared_desktop_url":cloud_ready&&desktop_ready,
+            "gemini_url":gemini_ready
+        });
         if !lifecycle.owner_current(&state, &owner) {
             return Err("Local Core required.".into());
         }
@@ -730,6 +1217,8 @@ pub async fn folder_list(
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
             "manual_origin":manual_origin,
+            "connector_copy":connector_copy,
+            "connector_copy_urls":connector_copy_urls,
             "openai_setup_available":settings.openai_setup_available(&profile),
             "tailscale_setup_available":settings.tailscale_setup_available(&profile),
             "saved_providers":{
@@ -1224,7 +1713,7 @@ pub async fn arm_hosted_zrok_pairing(
     lifecycle: State<'_, Lifecycle>,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
-    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, _) = lifecycle.hosted_zrok_session()?;
     if !hosted_zrok_dialog(window.clone(), lifecycle.clone(), Arc::clone(&marker),
         "Create Gemini OAuth pairing",
@@ -1239,22 +1728,9 @@ pub async fn arm_hosted_zrok_pairing(
     })
     .await
     .map_err(|_| "Gemini pairing credentials unavailable.".to_owned())??;
-    // Secret strings remain in native memory; no serde, renderer roundtrip,
-    // log, status snapshot, telemetry or implicit clipboard write.
-    let description = format!(
-        "Gemini MCP URL: {}\nOAuth client ID: {}\nOAuth client secret: {}\nApproval PIN: {}\n\nThe initial pairing window is five minutes. Keep these private.",
-        pairing.mcp_url, pairing.client_id, pairing.client_secret, pairing.pin,
-    );
-    hosted_zrok_dialog(
-        window,
-        lifecycle,
-        marker,
-        "Gemini OAuth pairing (one-time details)",
-        description,
-        OwnerDialogKind::Details,
-        true,
-    )
-    .await
+    // Only this native one-time dialog owns the newly armed credentials.
+    // Individual clipboard writes require explicit native field buttons.
+    native_pairing_copy_details(window, lifecycle, marker, action, pairing).await
 }
 
 #[tauri::command]
@@ -1432,6 +1908,136 @@ pub async fn folder_share(
         .await
 }
 
+// This IPC supplies only intent for an already-approved local workspace.
+// The exact scope, physical root, owner, and permission snapshot are resolved
+// natively. Neither selecting Gemini/Both nor a renderer dialog is authority.
+#[tauri::command]
+pub async fn folder_share_equivalent(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    alias: String,
+    chatgpt: bool,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_gemini_desktop_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let mut host_ceiling = comgu_core_runtime::desktop_capabilities();
+    if !owner.desktop_available {
+        // Do not represent unavailable native Desktop actions as part of
+        // this approval. An independently saved Desktop grant is untouched.
+        host_ceiling.screen = false;
+        host_ceiling.control = false;
+        host_ceiling.clipboard_read = false;
+        host_ceiling.clipboard_write = false;
+    }
+    let check_owner = Arc::clone(&owner);
+    let check_alias = alias.clone();
+    let selection = tauri::async_runtime::spawn_blocking(move || {
+        let settings = Settings::load(&check_owner.profile)
+            .map_err(|_| "ComGu settings refused.".to_owned())?;
+        settings
+            .gemini_shared_selection(&check_alias, host_ceiling)
+            .ok_or_else(|| {
+                "Gemini shared workspace or native Core capabilities unavailable.".to_owned()
+            })
+    })
+    .await
+    .map_err(|_| "Could not check the selected workspace.".to_owned())??;
+    let caps = selection.capabilities();
+    let labels = |items: &[(&str, bool)]| {
+        items
+            .iter()
+            .filter_map(|(label, enabled)| enabled.then_some(*label))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let core = labels(&[
+        ("browse / ดูรายการ", caps.browse),
+        ("search / ค้นหา", caps.search),
+        ("read files/images / อ่านไฟล์และภาพ", caps.read),
+        ("metadata / ข้อมูลไฟล์", caps.metadata),
+        ("create / สร้าง", caps.create),
+        ("edit / แก้ไข", caps.edit),
+        ("move / ย้าย", caps.move_file),
+        ("delete / ลบ", caps.delete_file),
+        ("terminal commands / รันคำสั่ง", caps.command),
+    ]);
+    let desktop = owner.desktop_available
+        && (caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write);
+    let gui = if desktop {
+        format!(
+            "Separate global Full Desktop grant (NOT limited to this folder): {}. Foreground only; may expose private screen/clipboard contents or modify other apps.
+สิทธิ์เดสก์ท็อปแยกต่างหาก ครอบคลุมทั้งหน้าจอ ไม่จำกัดเฉพาะโฟลเดอร์นี้ อาจเห็นข้อมูลส่วนตัวหรือแก้ไขแอปอื่นได้ ไม่อนุญาตการควบคุมเบื้องหลัง",
+            labels(&[
+                ("view screen / ดูหน้าจอ", caps.screen),
+                ("select windows and control foreground / เลือกและควบคุมหน้าต่างเบื้องหน้า", caps.control),
+                ("read clipboard / อ่านคลิปบอร์ด", caps.clipboard_read),
+                ("write clipboard / เขียนคลิปบอร์ด", caps.clipboard_write),
+            ])
+        )
+    } else {
+        "No additional Full Desktop grant (existing independent choice unchanged).
+ไม่เพิ่มสิทธิ์เดสก์ท็อป คงสิทธิ์ที่อนุญาตไว้แยกต่างหาก"
+            .to_owned()
+    };
+    let command_warning = if caps.command {
+        "
+Terminal confinement is the existing ChatGPT Core policy; Windows does not confine all reads/network, Linux does not separately confine GUI/IPC. Commands can change data.
+การจำกัดคำสั่งเหมือน ChatGPT Core: Windows ไม่จำกัดการอ่านหรือเครือข่ายทั้งหมด Linux ไม่จำกัด GUI/IPC แยกต่างหาก คำสั่งอาจเปลี่ยนข้อมูล"
+    } else {
+        ""
+    };
+    let description = format!(
+        "Approved workspace: /{alias} ({})
+ChatGPT sharing after save: {}
+
+Allow the authorized Gemini OAuth client the listed current ChatGPT Core capabilities on this workspace?
+{core}{command_warning}
+
+{gui}
+
+Unavailable/disabled permissions are not granted; native scope and platform enforcement still apply to every tool call. Changes restart Core and may require pairing Gemini again. You can revoke these permissions in ComGu.
+อนุญาตให้ Gemini ที่ผ่าน OAuth ใช้สิทธิ์ Core ตามรายการในโฟลเดอร์นี้? ไม่อนุญาตสิทธิ์ที่ปิดหรือไม่พร้อม การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ได้ใน ComGu",
+        selection.path().display(),
+        if chatgpt { "enabled / เปิด" } else { "disabled / ปิด" },
+    );
+    let check_lifecycle = lifecycle.clone();
+    let check_state = state.clone();
+    let check_owner = Arc::clone(&owner);
+    if !native_owner_dialog(
+        window,
+        "Allow Gemini shared Core permissions? / อนุญาตสิทธิ์ร่วม Core ของ Gemini?",
+        description,
+        OwnerDialogKind::Confirm,
+        move || check_lifecycle.owner_current(&check_state, &check_owner),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    // The opaque receipt is compared under Settings::edit's existing
+    // mutation claim, and the original owner incarnation is checked under
+    // the lifecycle slot before any state changes or restart.
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(
+            &state,
+            SettingsEdit::GeminiShared {
+                alias,
+                chatgpt,
+                host_ceiling,
+                selection,
+                desktop,
+            },
+            Some(&owner),
+        )?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Gemini shared permission update failed.".to_owned())?
+}
+
 #[tauri::command]
 pub async fn folder_remove(
     state: State<'_, ActivityState>,
@@ -1589,12 +2195,14 @@ mod close_tests {
             gemini: "read".into(),
             gemini_command: false,
             gemini_command_identity: None,
+            gemini_full_grant: None,
         };
         let now = Instant::now();
         let entry = CandidateEligibility {
             marker: Arc::clone(&owner.marker),
             roots: vec![root.clone()],
             allowed: vec![true],
+            equivalent: vec![true],
             expires: now + CANDIDATE_ELIGIBILITY_TTL,
         };
         assert!(entry.valid_for(&owner, std::slice::from_ref(&root), now));
@@ -1635,5 +2243,72 @@ mod close_tests {
         assert_eq!(lifecycle.controls(), (false, false));
         assert!(lifecycle.change(false, true).is_err());
         lifecycle.launch_initial();
+    }
+
+    #[test]
+    fn connector_copy_selectors_are_bounded_and_match_canonical_visible_metadata() {
+        use serde_json::{from_value, json};
+        let snapshot = connector_copy_projection(true);
+        for (selector, surface, key) in [
+            ("core_name", "core", "name"),
+            ("core_description", "core", "description"),
+            ("desktop_name", "desktop", "name"),
+            ("desktop_description", "desktop", "description"),
+            ("gemini_name", "gemini", "name"),
+            ("gemini_description", "gemini", "description"),
+        ] {
+            let field: ConnectionCopyField = from_value(json!(selector)).unwrap();
+            assert_eq!(field.metadata(true), snapshot[surface][key].as_str());
+            assert!(!field.is_url());
+        }
+        assert_eq!(snapshot["core"]["name"], "ComGu Core");
+        assert_eq!(snapshot["desktop"]["name"], "ComGu Desktop");
+        assert_eq!(snapshot["gemini"]["name"], "ComGu Gemini");
+        assert!(connector_copy_projection(false)["desktop"].is_null());
+        assert!(ConnectionCopyField::DesktopName.metadata(false).is_none());
+        for selector in [
+            "manual_core_url",
+            "manual_desktop_url",
+            "cloudflared_core_url",
+            "cloudflared_desktop_url",
+            "gemini_url",
+        ] {
+            let field: ConnectionCopyField = from_value(json!(selector)).unwrap();
+            assert!(field.is_url());
+            assert!(field.metadata(true).is_none());
+        }
+        for refused in [
+            json!("arbitrary clipboard text"),
+            json!("pin"),
+            json!("client_secret"),
+            json!("openai_url"),
+            json!({"field":"core_name","value":"arbitrary"}),
+        ] {
+            assert!(from_value::<ConnectionCopyField>(refused).is_err());
+        }
+    }
+
+    #[test]
+    fn pairing_copy_buttons_resolve_one_exact_native_field_not_combined_credentials() {
+        let fixture = comgu_core_runtime::HostedZrokPairing {
+            mcp_url: "fixture-url".into(),
+            client_id: "fixture-id".into(),
+            client_secret: "fixture-secret".into(),
+            pin: "fixture-pin".into(),
+        };
+        let mut values = Vec::new();
+        for page in 0..=2 {
+            let buttons = pairing_menu_buttons(page);
+            assert!(matches!(buttons[2].1, PairMenuChoice::Done));
+            for (_, choice) in buttons {
+                if let PairMenuChoice::Copy(field) = choice {
+                    values.push(field.value(&fixture));
+                }
+            }
+        }
+        assert_eq!(
+            values,
+            ["fixture-url", "fixture-id", "fixture-secret", "fixture-pin"]
+        );
     }
 }

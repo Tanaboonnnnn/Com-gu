@@ -26,7 +26,7 @@
       <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
       <h1 class="title">ComGu <span id="subtitle">Desktop</span></h1>
       <span class="state">
-        <span class="version-btn" id="version">v5</span>
+        <button class="btn version-btn" id="version" type="button" title="Open Updates" aria-label="Open Updates">v5</button>
         <label class="locale-picker">
           <select id="locale-select" aria-label="Language">
             <option value="en">EN</option>
@@ -49,7 +49,13 @@
         <div class="panel-grid">
           <section class="card perms">
             <h2><span data-i18n="home.perms">Permissions</span><span class="acts"><span id="read-only-tag" class="tag">not reported</span></span></h2>
-            <div class="scroll" id="perms-body"></div>
+            <div class="scroll">
+              <div id="perms-body"></div>
+              <details class="individual-permissions">
+                <summary><span data-i18n="tl.capabilities">Capabilities</span> <span id="caps-count" class="tag">—</span></summary>
+                <div id="caps-list"></div>
+              </details>
+            </div>
           </section>
           <section class="card folders">
             <h2><span data-i18n="home.folders">Folders</span><span class="acts"><span id="folders-count" class="tag">—</span></span></h2>
@@ -58,6 +64,21 @@
           <section class="card health">
             <h2><span data-i18n="home.health">Health</span></h2>
             <div class="scroll" id="health-body"></div>
+          </section>
+          <section class="card tools-card">
+            <h2><span data-i18n="tl.title">Tools</span><span class="acts"><span id="tools-count" class="tag">—</span></span></h2>
+            <div class="scroll">
+              <div class="toolbar">
+                <span class="seg" id="surface-seg" role="group" aria-label="Surface">
+                  <button type="button" data-surface="core" class="is-sel" data-i18n="surface.core">Core</button>
+                  <button type="button" data-surface="desktop" data-i18n="surface.desktop">Desktop</button>
+                  <button type="button" data-surface="gemini" data-i18n="surface.gemini">Gemini</button>
+                </span>
+                <span class="spacer"></span>
+                <span class="tag" id="server-name">not reported</span>
+              </div>
+              <div id="tools-list" role="list"></div>
+            </div>
           </section>
           <section class="card activity">
             <h2><span data-i18n="home.activity">Activity</span></h2>
@@ -70,13 +91,13 @@
         <div id="connections-error" class="activity-error" role="alert" hidden></div>
         <div class="panel-grid">
           <section class="card setup">
-            <h2><span data-i18n="cn.setup">Set up</span><span class="acts"><span id="setup-count" class="tag">—</span></span></h2>
+            <h2><span data-i18n="cn.setup">Set up</span><span class="acts"><span id="setup-count" class="tag">—</span><button type="button" class="btn btn-solid" id="connections-refresh" data-i18n="cn.refresh">Check status</button></span></h2>
             <div class="scroll" id="setup-body"></div>
           </section>
-          <section class="card channels">
-            <h2><span data-i18n="cn.channels">Channels</span><span class="acts"><span id="channels-count" class="tag">—</span><button type="button" class="btn btn-solid" id="connections-refresh" data-i18n="cn.refresh">Check status</button></span></h2>
+          <details class="card channels">
+            <summary class="advanced-heading"><span data-i18n="cn.advanced">Advanced status</span><span class="acts"><span id="channels-count" class="tag">—</span></span></summary>
             <div class="scroll" id="channels-body" role="list"></div>
-          </section>
+          </details>
         </div>
       </section>
 
@@ -99,29 +120,6 @@
           <section class="card detail" id="detail-card">
             <h2><span data-i18n="act.detail">Job detail</span><span class="acts"><span id="detail-tag" class="tag is-mono"></span></span></h2>
             <div class="detail-body" id="detail-body"></div>
-          </section>
-        </div>
-      </section>
-
-      <section class="panel" data-panel="tools" aria-label="Tools">
-        <div id="tools-error" class="activity-error" role="alert" hidden></div>
-        <div class="panel-grid">
-          <div class="toolbar">
-            <span class="seg" id="surface-seg" role="group" aria-label="Surface">
-              <button type="button" data-surface="core" class="is-sel" data-i18n="surface.core">Core</button>
-              <button type="button" data-surface="desktop" data-i18n="surface.desktop">Desktop</button>
-              <button type="button" data-surface="gemini" data-i18n="surface.gemini">Gemini</button>
-            </span>
-            <span class="spacer"></span>
-            <span class="tag is-mono" id="server-name">not reported</span>
-          </div>
-          <section class="card tools-card">
-            <h2><span data-i18n="tl.title">Tools</span><span class="acts"><span id="tools-count" class="tag">—</span></span></h2>
-            <div class="scroll" id="tools-list" role="list"></div>
-          </section>
-          <section class="card caps-card">
-            <h2><span data-i18n="tl.capabilities">Capabilities</span><span class="acts"><span id="caps-count" class="tag">—</span></span></h2>
-            <div class="scroll" id="caps-list"></div>
           </section>
         </div>
       </section>
@@ -149,7 +147,6 @@
       <button class="nav-btn" type="button" data-page="home"><svg class="ico" viewBox="0 0 24 24"><use href="#i-home" /></svg><span data-i18n="nav.home">Home</span></button>
       <button class="nav-btn is-sel" type="button" data-page="connections" aria-current="page"><svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="nav.connections">Connections</span></button>
       <button class="nav-btn" type="button" data-page="activity"><svg class="ico" viewBox="0 0 24 24"><use href="#i-pulse" /></svg><span data-i18n="nav.activity">Activity</span></button>
-      <button class="nav-btn" type="button" data-page="tools"><svg class="ico" viewBox="0 0 24 24"><use href="#i-terminal" /></svg><span data-i18n="nav.tools">Tools</span></button>
       <button class="nav-btn" type="button" data-page="status"><svg class="ico" viewBox="0 0 24 24"><use href="#i-bolt" /></svg><span data-i18n="nav.status">Status</span></button>
     </nav>
   </div>

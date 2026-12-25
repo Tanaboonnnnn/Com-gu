@@ -46,6 +46,7 @@ class ActivityPage(HTMLParser):
             "script": {"src", "defer"}, "main": set(),
             "section": {"class", "data-panel", "aria-label", "id"},
             "nav": set(), "em": {"id"},
+            "details": {"class"}, "summary": {"class"},
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
             raise ValueError("unexpected element or attribute")
@@ -139,6 +140,46 @@ class SourceChecks(unittest.TestCase):
         ):
             self.assertNotIn(item, rust)
 
+    def test_native_tray_uses_owned_core_and_one_existing_window(self):
+        main = (APP / "src/main.rs").read_text(encoding="utf-8")
+        session = (APP / "../desktop-v5/desktop_session.rs").read_text(encoding="utf-8")
+        lifecycle = (APP / "../desktop-v5/lifecycle.rs").read_text(encoding="utf-8")
+        for item in ("desktop_session::DesktopSession::new(hosted)",
+                     "desktop_session::desktop_preferences",
+                     "desktop_session::set_desktop_preference",
+                     "desktop_session::desktop_quit",
+                     ".on_window_event(desktop_session::on_window_event)",
+                     "desktop_session::begin_shutdown(app)",
+                     ".background_color(tauri::webview::Color(9, 9, 11, 255))"):
+            self.assertIn(item, main)
+        self.assertLess(main.index("desktop_session::install(app.handle())"),
+                        main.index("setup_lifecycle.launch_initial()"))
+        self.assertIn("installed_host = hosted && os::installed()", session)
+        self.assertIn("lifecycle.can_hide_to_tray()", session)
+        self.assertIn("os::read(Preference::CloseToTray)", session)
+        self.assertIn("session.current_close_preference(),", session)
+        self.assertNotIn("close_to_tray: AtomicBool", session)
+        self.assertIn("&& window.hide().is_ok()", session)
+        self.assertLess(session.index("window.hide().is_ok()"),
+                        session.index("api.prevent_close()"))
+        for item in ('get_webview_window("home")', "window.close().is_ok()",
+                     "default_window_icon()", "IsStatusNotifierHostRegistered",
+                     "StatusNotifierHostUnregistered", "NO_AUTO_START",
+                     "watcher_epoch", "os::write(preference, enabled)",
+                     "window.is_focused().unwrap_or(false)"):
+            self.assertIn(item, session)
+        self.assertLess(session.index("let closed = lifecycle.close()"),
+                        session.index("route.exit(exit_code)"))
+        self.assertLess(session.index("let closed = lifecycle.close()"),
+                        session.index("app.exit(exit_code)"))
+        self.assertIn("if !session.quit_drained.load(Ordering::Acquire)", session)
+        self.assertIn("api.prevent_exit()", main)
+        for item in ("std::process::exit(", "WebviewWindowBuilder::new",
+                     "CoreHost::spawn", "Command::new"):
+            self.assertNotIn(item, session)
+        self.assertIn("self.controls().0", lifecycle)
+        self.assertIn("!self.picker_action.load(Ordering::Acquire)", lifecycle)
+
     def test_desktop_event_loop_returns_before_hosted_core_close(self):
         rust = (APP / "src/main.rs").read_text(encoding="utf-8")
         self.assertNotIn(".run(tauri::generate_context!())", rust)
@@ -175,8 +216,8 @@ class SourceChecks(unittest.TestCase):
             '#[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]',
             'pub(crate) use comgu_local_control::state;',
             "windows_client::admit_profile", "windows_client::read_token",
-            "windows_client::pipe_name", "OpenOptions", "security_qos_flags",
-            "SECURITY_SQOS_PRESENT", "SECURITY_IDENTIFICATION", "decode_list_reply",
+            "comgu_local_control::transport::windows", "exchange_frame", "PipeExchangeError",
+            "decode_list_reply",
             "decode_detail_reply", "ACTIVITY_REPLY_LIMIT", "spawn_blocking",
             "activity_list", "activity_detail", "parse_profile_arg", "valid_job_id",
             "status_frame", "stop_frame", "decode_status_report", "STATUS_REPLY_LIMIT",
@@ -196,6 +237,12 @@ class SourceChecks(unittest.TestCase):
             "ensure_token",
         ):
             self.assertNotIn(item, rust)
+
+        transport = (APP.parents[1] / "native/crates/comgu-local-control/src/transport.rs").read_text(encoding="utf-8")
+        self.assertIn(".security_qos_flags(SECURITY_IDENTIFICATION)", transport)
+        self.assertIn("Some(ERROR_PIPE_BUSY)", transport)
+        self.assertIn("before_write()", transport)
+        self.assertNotIn("OpenOptions", rust)
 
     def test_tauri_config_keeps_build_authority_off_and_strict_csp(self):
         c = json.loads((APP / "tauri.conf.json").read_text(encoding="utf-8"))
@@ -226,10 +273,10 @@ class SourceChecks(unittest.TestCase):
         self.assertEqual(csp.count("http://"), 1)
         self.assertIn("http://ipc.localhost", csp)
         self.assertEqual(c["bundle"], {
-            "active": False, "resources": [], "externalBin": [], "icon": [],
+            "active": False, "resources": [], "externalBin": [], "icon": ["icons/icon.ico"],
         })
 
-    def test_packaged_page_has_five_tabs_landing_on_connections_with_local_assets(self):
+    def test_packaged_page_has_four_tabs_landing_on_connections_with_local_assets(self):
         html = (APP / "../desktop-v5/assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
@@ -238,21 +285,21 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
-        self.assertEqual(page.pages, ["home", "connections", "activity", "tools", "status"])
-        self.assertEqual(page.panels, ["home", "connections", "activity", "tools", "status"])
+        self.assertEqual(page.pages, ["home", "connections", "activity", "status"])
+        self.assertEqual(page.panels, ["home", "connections", "activity", "status"])
         self.assertEqual(page.active_panels, ["connections"])
         self.assertEqual(page.current_pages, ["connections"])
         self.assertEqual(page.filters, ["all", "problems"])
         self.assertEqual(page.surfaces, ["core", "desktop", "gemini"])
-        for key in ("nav.home", "nav.connections", "nav.activity", "nav.tools", "nav.status",
+        for key in ("nav.home", "nav.connections", "nav.activity", "nav.status",
                     "home.perms", "home.folders", "home.health", "home.activity",
-                    "cn.setup", "cn.channels", "act.running", "act.history", "act.detail",
+                    "cn.setup", "cn.advanced", "act.running", "act.history", "act.detail",
                     "act.all", "act.problems", "tl.title", "tl.capabilities",
                     "st.core", "st.settings", "up.title", "surface.core",
                     "surface.desktop", "surface.gemini"):
             self.assertIn(key, page.i18n_keys)
         for item in ("Home", "Connections", "Activity", "Tools", "Status",
-                     "Permissions", "Folders", "Health", "Set up", "Channels",
+                     "Permissions", "Folders", "Health", "Set up", "Advanced status",
                      "Running", "History", "Job detail", "All", "Problems",
                      "Capabilities", "Core", "Settings", "Updates", "EN", "ไทย",
                      "not reported",
@@ -265,7 +312,7 @@ class SourceChecks(unittest.TestCase):
                      "channels-count", "channels-body",
                      "activity-error", "running-count", "running-list", "history-list",
                      "detail-card", "detail-tag", "detail-body",
-                     "tools-error", "server-name", "tools-count", "tools-list",
+                     "server-name", "tools-count", "tools-list",
                      "caps-count", "caps-list",
                      "status-error", "core-tag", "core-body", "settings-tag",
                      "settings-body", "update-tag", "update-body",

@@ -24,6 +24,10 @@ class SmokeFailure(Exception):
     """Fixed diagnostic; never contains private paths, tokens or raw stderr."""
 
 
+class SmokeInterruption(BaseException):
+    """Do not turn an interrupted smoke into optional visual evidence failure."""
+
+
 def require(condition, stage):
     if not condition:
         raise SmokeFailure(stage)
@@ -166,6 +170,10 @@ def descendants(node):
 
 
 def button_action(pyatspi, label):
+    return matching_button_action(pyatspi, lambda name: name == label)
+
+
+def matching_button_action(pyatspi, matches):
     try:
         desktop = pyatspi.Registry.getDesktop(0)
         frames = [node for node in descendants(desktop)
@@ -173,7 +181,7 @@ def button_action(pyatspi, label):
         if len(frames) != 1:
             return None
         for node in descendants(frames[0]):
-            if node.getRole() != pyatspi.ROLE_PUSH_BUTTON or node.name.strip() != label:
+            if node.getRole() != pyatspi.ROLE_PUSH_BUTTON or not matches((node.name or '').strip()):
                 continue
             state = node.getState()
             if not all(state.contains(flag) for flag in (
@@ -190,7 +198,7 @@ def button_action(pyatspi, label):
     return None
 
 
-def capture(app, wanted_window, output, scratch, label):
+def capture(app, wanted_window, output, scratch, label, seconds=15):
     process_ok(app, "Capture")
     require(window_id(app) == wanted_window, "Owned visible window changed before capture")
     checked_command(["xdotool", "windowactivate", "--sync", wanted_window],
@@ -201,7 +209,7 @@ def capture(app, wanted_window, output, scratch, label):
     valid_in_sequence = 0
     previous_bounds = None
     captured = False
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         process_ok(app, "Capture")
         require(window_id(app) == wanted_window, "Owned visible window changed during capture")
@@ -247,6 +255,168 @@ def capture(app, wanted_window, output, scratch, label):
     raise SmokeFailure(f"Desktop display did not produce nonblank evidence: {label} ({last_result})")
 
 
+def roots_match(raw, expected):
+    """Accept precisely the real CLI's complete approved-root projection."""
+    try:
+        roots = json.loads(raw)
+        if not isinstance(roots, list) or len(roots) != len(expected):
+            return False
+        actual = {}
+        for root in roots:
+            if not isinstance(root, dict) or set(root) != {"name", "path"}:
+                return False
+            if not isinstance(root["name"], str) or not isinstance(root["path"], str):
+                return False
+            if root["name"] in actual:
+                return False
+            actual[root["name"]] = root["path"]
+        return actual == expected
+    except (TypeError, ValueError):
+        return False
+
+
+def add_review_roots(cli, profile, scratch, deadline):
+    """Only use the real offline owner CLI while the fresh Core is stopped.
+
+    No settings JSON is modified directly, and no existing real user's path
+    or provider is involved. The mandatory existing lifecycle checks remain
+    independent of these optional visual review fixtures.
+    """
+    require(core_stopped(cli, profile), "Review roots require confirmed stopped Core")
+    workspace = scratch / "visual-review-roots"
+    workspace.mkdir(mode=0o700)
+    expected = {}
+    for index in range(1, 7):
+        if time.monotonic() + 4 >= deadline:
+            raise SmokeFailure("Review root preparation time budget exhausted")
+        alias = f"example{index:02d}"
+        root = workspace / alias
+        root.mkdir(mode=0o700)
+        receipt = checked_command([str(cli), "roots", "add", str(root),
+                                   "--profile", str(profile), "--json"],
+                                  "Native offline root add refused", timeout=4)
+        require(json.loads(receipt) == {"saved": True, "runtime": "not_started"},
+                "Native offline root receipt unavailable")
+        expected[alias] = str(root)
+    require(core_stopped(cli, profile), "Offline root edit unexpectedly started Core")
+    return expected
+
+
+def review_text_visible(pyatspi, text):
+    """Inspect only the test app's accessible tree; no DOM injection."""
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        frames = [node for node in descendants(desktop)
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu 5"]
+        if len(frames) != 1:
+            return False
+        for node in descendants(frames[0]):
+            try:
+                state = node.getState()
+                if not all(state.contains(flag) for flag in
+                           (pyatspi.STATE_SHOWING, pyatspi.STATE_VISIBLE)):
+                    continue
+                if text in (node.name or ""):
+                    return True
+                try:
+                    content = node.queryText()
+                    if text in content.getText(0, min(content.characterCount, 4096)):
+                        return True
+                except Exception:
+                    continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
+                   expected_roots, deadline):
+    """Best-effort actual GUI evidence, not a new mandatory release gate."""
+    roots_verified = False
+    if expected_roots:
+        try:
+            raw = checked_command([str(cli), "roots", "list", "--profile",
+                                   str(profile), "--json"],
+                                  "Authenticated review root projection failed", timeout=5)
+            require(roots_match(raw, expected_roots), "Review root projection did not match owner edits")
+            roots_verified = True
+            print("PASS: visual review roots verified through authenticated native CLI", flush=True)
+        except (SmokeFailure, ValueError):
+            print("FAIL: review root projection; populated Home is not verified", flush=True)
+    else:
+        print("NOT_RUN: populated Home review fixture unavailable", flush=True)
+
+    def remaining():
+        return max(0.0, deadline - time.monotonic())
+
+    def optional_screen(label, navigate, ready, confirm_roots=False):
+        if remaining() < 4:
+            print(f"NOT_RUN: optional visual evidence {label} (time budget)", flush=True)
+            return
+        try:
+            process_ok(app, "Optional visual review")
+            require(window_id(app) == owned_window, "Review window unavailable")
+            action = wait_for(app, "Review navigation unavailable", navigate,
+                              seconds=min(6, remaining()))
+            require(action[0].doAction(action[1]), "Review navigation refused")
+            wait_for(app, "Review target not visible", ready, seconds=min(6, remaining()))
+            if confirm_roots:
+                if roots_verified and review_text_visible(pyatspi, "/example01"):
+                    print("PASS: real Home exposes a fixture folder in accessibility tree", flush=True)
+                else:
+                    print("NOT_RUN: fixture folder not confirmed in Home accessibility tree; see actual screenshot only", flush=True)
+            if remaining() < 3:
+                print(f"NOT_RUN: optional visual capture {label} (time budget)", flush=True)
+                return
+            capture(app, owned_window, output, scratch, label,
+                    seconds=min(7, remaining()))
+        except SmokeFailure as exc:
+            # Preserve actual screenshot failures honestly without converting
+            # them into an extra mandatory release gate.
+            print(f"FAIL: optional visual evidence {label} ({exc})", flush=True)
+        except Exception as exc:
+            # An AT-SPI node can disappear between discovery and doAction;
+            # do not promote a review-only capture to a mandatory failure.
+            print(f"FAIL: optional visual evidence {label} ({type(exc).__name__})", flush=True)
+
+    optional_screen("linux-home-review",
+                    lambda: button_action(pyatspi, "Home"),
+                    lambda: button_action(pyatspi, "Add folder"),
+                    confirm_roots=True)
+    optional_screen("linux-connections-review",
+                    lambda: button_action(pyatspi, "Connections"),
+                    lambda: button_action(pyatspi, "Check status"))
+    optional_screen("linux-activity-review",
+                    lambda: button_action(pyatspi, "Activity"),
+                    lambda: button_action(pyatspi, "All"))
+    # The version action opens the existing update view. It reads local
+    # status only; do not invoke the explicit Check or Install buttons.
+    optional_screen("linux-status-updates-review",
+                    lambda: matching_button_action(pyatspi,
+                        lambda name: name.startswith("Open Updates · v5")),
+                    lambda: button_action(pyatspi, "Check for updates"))
+    if remaining() < 8:
+        print("NOT_RUN: narrow Home visual review (time budget)", flush=True)
+        return
+    try:
+        checked_command(["xdotool", "windowsize", "--sync", owned_window, "620", "760"],
+                        "Could not size the owned narrow test window", timeout=5)
+        checked_command(["xdotool", "windowmove", "--sync", owned_window, "50", "50"],
+                        "Could not position the owned narrow test window", timeout=5)
+        bounds = client_bounds(checked_command(["xwininfo", "-id", owned_window],
+                                               "Narrow window geometry unavailable"))
+        require(500 <= bounds[2] <= 700, "Native window did not reach narrow width")
+        optional_screen("linux-home-narrow-review",
+                        lambda: button_action(pyatspi, "Home"),
+                        lambda: button_action(pyatspi, "Add folder"))
+    except SmokeFailure as exc:
+        print(f"FAIL: optional narrow visual evidence ({exc})", flush=True)
+    except Exception as exc:
+        print(f"FAIL: optional narrow visual evidence ({type(exc).__name__})", flush=True)
+
+
 def stop_process(process):
     if process is None or process.poll() is not None:
         return
@@ -267,6 +437,7 @@ def inner_session(scratch, desktop, cli, output):
     profile = Path(os.environ["XDG_DATA_HOME"]) / "comgu5"
     require(not profile.exists(), "Expected a fresh, uncreated Desktop profile")
     app = wm = None
+    session_started = time.monotonic()
     try:
         import pyatspi
         pyatspi.Registry.getDesktop(0)  # Start accessibility discovery before WebKit.
@@ -317,6 +488,17 @@ def inner_session(scratch, desktop, cli, output):
         capture(app, owned_window, output, scratch, "linux-desktop-stopped")
         print("PASS: GUI Stop action and independent CLI/socket cessation", flush=True)
 
+        # Only after the original mandatory real Stop/lease cessation can
+        # the native CLI act as a temporary offline owner of this fixture.
+        expected_roots = None
+        if time.monotonic() + 8 < session_started + 75:
+            try:
+                expected_roots = add_review_roots(cli, profile, scratch, session_started + 75)
+            except Exception as exc:
+                print(f"FAIL: optional visual root preparation ({type(exc).__name__}); no populated screenshot claim", flush=True)
+        else:
+            print("NOT_RUN: optional visual root preparation (time budget)", flush=True)
+
         start = wait_for(app, "Visible Start Core action unavailable after capture",
                          lambda: button_action(pyatspi, "Start Core"))
         require(start[0].doAction(start[1]), "Accessible Start Core action refused")
@@ -326,6 +508,17 @@ def inner_session(scratch, desktop, cli, output):
                  lambda: button_action(pyatspi, "Stop Core"))
         capture(app, owned_window, output, scratch, "linux-desktop-restarted")
         print("PASS: GUI Start action restored Core without reopening Desktop", flush=True)
+
+        # Bound optional rendering evidence independently, leaving time for
+        # the original mandatory owned-window close and independent CLI check.
+        if time.monotonic() + 8 < session_started + 135:
+            try:
+                review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
+                               expected_roots, session_started + 135)
+            except Exception as exc:
+                print(f"FAIL: optional visual review ({type(exc).__name__})", flush=True)
+        else:
+            print("NOT_RUN: optional visual review (time budget)", flush=True)
 
         require(window_id(app) == owned_window, "Owned window unavailable before close")
         # Window-manager close (not a CLI stop) tests actual Desktop shutdown.
@@ -381,7 +574,7 @@ def outer_session(desktop, cli, output):
 
 def main():
     def interrupted(signum, _frame):
-        raise SmokeFailure(f"Received smoke interruption signal {signum}")
+        raise SmokeInterruption(f"Received smoke interruption signal {signum}")
     signal.signal(signal.SIGTERM, interrupted)
     if len(sys.argv) == 6 and sys.argv[1] == "--session":
         inner_session(*(Path(arg) for arg in sys.argv[2:]))
@@ -394,7 +587,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except SmokeFailure as exc:
+    except (SmokeFailure, SmokeInterruption) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:

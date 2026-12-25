@@ -338,6 +338,14 @@ try {
     assert.equal(properties.get('comgu:linux:architecture'), 'amd64');
     assert.equal(properties.get('comgu:linux:roles'), 'cua-driver,desktop');
     assert.equal(properties.get('comgu:linux:desktop-entry'), 'com.comgu.v5.desktop');
+    assert.equal(
+      properties.get('comgu:windows:msi:source:apps/desktop-windows-v5/icons/icon.ico'),
+      sha256(readFileSync(path.join(repoRoot, 'apps/desktop-windows-v5/icons/icon.ico'))),
+    );
+    assert.equal(
+      properties.get('comgu:linux:source:apps/desktop-linux-v5/icons/icon.png'),
+      sha256(readFileSync(path.join(repoRoot, 'apps/desktop-linux-v5/icons/icon.png'))),
+    );
     assert.match(properties.get('comgu:linux:depends'), /^libc6 \(>= 2\.39\), .*libwebkit2gtk-4\.1-0 \(>= 2\.39\.91\)$/);
     assert.equal(properties.get('comgu:windows:msi:product'), 'ComGu 5');
     assert.equal(properties.get('comgu:windows:msi:upgrade-code'), '{710B4979-2448-49B2-80FB-CC89287DA7C6}');

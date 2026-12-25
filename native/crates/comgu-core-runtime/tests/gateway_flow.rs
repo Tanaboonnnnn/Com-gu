@@ -2079,3 +2079,195 @@ fn gemini_scoped_native_terminal_survives_oauth_refresh_without_replaying_job() 
     }
     assert!(runtime.shutdown().completed());
 }
+
+/// Real OAuth and native single-root backend on the disposable hosted runner.
+/// No real account, tunnel or user computer is involved.
+#[cfg(target_os = "linux")]
+#[test]
+fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
+    use comgu_profile::ProfileLease;
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let scratch = Scratch::new("equivalent-oauth");
+    let profile = scratch.profile();
+    let lease = ProfileLease::try_acquire(&profile).unwrap();
+    let alpha = scratch.dir("alpha");
+    let beta = scratch.dir("beta");
+    let legacy = scratch.file("alpha/legacy.txt", b"legacy unchanged\n");
+    let full = scratch.file("beta/full.txt", b"full original\n");
+    scratch.file("beta/pixel.png", PNG);
+    for root in [&alpha, &beta] {
+        Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
+    }
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "alpha".into(),
+            chatgpt: true,
+            gemini: "read".into(),
+        },
+    )
+    .unwrap();
+    let host = comgu_core_runtime::core_capabilities();
+    let selection = Settings::load(&profile)
+        .unwrap()
+        .gemini_shared_selection("beta", host)
+        .unwrap();
+    Settings::edit(
+        &profile,
+        SettingsEdit::GeminiShared {
+            alias: "beta".into(),
+            chatgpt: true,
+            host_ceiling: host,
+            selection,
+            desktop: false,
+        },
+    )
+    .unwrap();
+    let clock = TestClock::new(1_700_000_000_000);
+    let runtime = CoreRuntime::start(
+        CoreRuntimeConfig::new(&profile)
+            .with_connections(ConnectionConfig::new().with_gateway(manual_gateway(&clock))),
+        lease,
+    )
+    .unwrap();
+    let gateway = runtime.gateway().unwrap();
+    let client = TestClient::new(gateway.port());
+    let pin = gateway.arm().unwrap().pin;
+    let registration = register_client(&client, &[], "client_secret_post").json();
+    let tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        registration["client_id"].as_str().unwrap(),
+        registration["client_secret"].as_str().unwrap(),
+        &pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    let listed = client.mcp(Some(&tokens.access), &list_body(), &[]).rpc();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
+    let patch = tools
+        .iter()
+        .find(|tool| tool["name"] == "apply_patch")
+        .unwrap();
+    assert_eq!(
+        patch["inputSchema"]["properties"]["workspace"]["enum"],
+        json!(["beta"])
+    );
+    let call = |name: &str, args| {
+        client
+            .mcp(Some(&tokens.access), &call_body(json!(21), name, args), &[])
+            .rpc()
+    };
+    let read = call("read", json!({"workspace":"beta","paths":["/beta"]}));
+    assert_ne!(read["result"]["isError"], true, "{read}");
+    assert!(read.to_string().contains("full.txt"));
+    assert!(!read.to_string().contains("legacy.txt"));
+    let digest = call(
+        "read",
+        json!({"workspace":"beta","paths":["full.txt"],"text_digest":true}),
+    );
+    assert!(
+        digest
+            .to_string()
+            .contains(&comgu_gemini_gateway::crypto::digest_hex(
+                b"full original\n"
+            ))
+    );
+    let image = call("view_image", json!({"workspace":"beta","path":"pixel.png"}));
+    assert_eq!(image["result"]["content"][0]["mimeType"], "image/png");
+    let find = call(
+        "find",
+        json!({"workspace":"beta","query":"full.txt","mode":"name"}),
+    );
+    assert!(find.to_string().contains("full.txt"));
+    let created = call(
+        "apply_patch",
+        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Add File: new.txt\n+new content\n*** End Patch"}),
+    );
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    assert_eq!(
+        std::fs::read(beta.join("new.txt")).unwrap(),
+        b"new content\n"
+    );
+    let moved = call(
+        "apply_patch",
+        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Update File: new.txt\n*** Move to: moved.txt\n@@\n-new content\n+moved content\n*** End Patch"}),
+    );
+    assert_ne!(moved["result"]["isError"], true, "{moved}");
+    assert!(!beta.join("new.txt").exists());
+    assert_eq!(
+        std::fs::read(beta.join("moved.txt")).unwrap(),
+        b"moved content\n"
+    );
+    let deleted = call(
+        "apply_patch",
+        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: moved.txt\n*** End Patch"}),
+    );
+    assert_ne!(deleted["result"]["isError"], true, "{deleted}");
+    assert!(!beta.join("moved.txt").exists());
+    let denied = call(
+        "apply_patch",
+        json!({"workspace":"alpha","patch":"*** Begin Patch\n*** Delete File: legacy.txt\n*** End Patch"}),
+    );
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    let denied = call(
+        "apply_patch",
+        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: /alpha/legacy.txt\n*** End Patch"}),
+    );
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    let raw = support::post_json(runtime.mcp_port().unwrap(),
+        &format!("/mcp/gemini/{}", runtime.route_tokens().gemini()),
+        &call_body(json!(22), "apply_patch", json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: full.txt\n*** End Patch"}))).rpc();
+    assert!(
+        raw.get("error").is_some() || raw["result"]["isError"] == true,
+        "{raw}"
+    );
+    assert_eq!(std::fs::read(&full).unwrap(), b"full original\n");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy unchanged\n");
+    Settings::edit(
+        &profile,
+        SettingsEdit::Share {
+            alias: "beta".into(),
+            chatgpt: true,
+            gemini: "off".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        client
+            .mcp(
+                Some(&tokens.access),
+                &call_body(
+                    json!(23),
+                    "read",
+                    json!({"workspace":"beta","paths":["full.txt"]})
+                ),
+                &[]
+            )
+            .status,
+        401
+    );
+    assert_eq!(std::fs::read(&full).unwrap(), b"full original\n");
+    runtime.shutdown();
+}

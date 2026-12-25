@@ -4,6 +4,8 @@
            Name="ComGu 5" Language="1033" Version="$(var.ProductVersion)" Manufacturer="ComGu">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
              InstallPrivileges="limited" Platform="x64"/>
+    <Icon Id="V5AppIcon.ico" SourceFile="ComGu5App.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="V5AppIcon.ico"/>
     <Media Id="1" Cabinet="ComGu5Desktop.cab" EmbedCab="yes"/>
     <Media Id="2" Cabinet="ComGu5CuaDriver.cab" EmbedCab="yes"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
@@ -25,10 +27,65 @@
           </Component>
         </Directory>
       </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="V5StartMenuComponent" Guid="{A793CBBC-CE69-43D1-A99A-5371B4C99C37}" Win64="yes">
+          <Shortcut Id="V5StartMenuShortcut" Name="ComGu 5" ShortName="C5START"
+                    Target="[#V5DesktopExe]" WorkingDirectory="V5InstallDir"
+                    Description="Open ComGu 5 Desktop" Show="normal" Advertise="no"/>
+          <RegistryValue Id="V5StartMenuMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                         Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
     </Directory>
     <Feature Id="V5Product" Title="ComGu 5" Level="1" AllowAdvertise="no">
       <ComponentRef Id="V5DesktopComponent"/>
       <ComponentRef Id="V5CuaDriverComponent"/>
+      <ComponentRef Id="V5StartMenuComponent"/>
     </Feature>
+    <!-- Full interactive MSI only. Standard MSI controls/events, no scripts, custom
+         actions or auto-launch. Silent/basic installs continue using engine UI. -->
+    <UI>
+      <Dialog Id="V5InstallDlg" Width="320" Height="155" Title="ComGu 5 Setup">
+        <Control Id="Message" Type="Text" X="20" Y="20" Width="280" Height="75"
+                 Text="Install ComGu 5 for your Windows account. Your ComGu 4 installation and its data will not be changed."/>
+        <Control Id="Install" Type="PushButton" X="180" Y="125" Width="60" Height="18" Default="yes" Text="Install">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="245" Y="125" Width="60" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+      </Dialog>
+      <Dialog Id="V5ProgressDlg" Width="320" Height="155" Title="ComGu 5 Setup" Modeless="yes">
+        <Control Id="Message" Type="Text" X="20" Y="20" Width="280" Height="35"
+                 Text="Installing ComGu 5. Please wait while Windows Installer completes setup."/>
+        <Control Id="Progress" Type="ProgressBar" X="20" Y="65" Width="280" Height="12">
+          <Subscribe Event="SetProgress" Attribute="Progress"/>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="245" Y="125" Width="60" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="V5CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+      <Dialog Id="V5CancelDlg" Width="240" Height="100" Title="ComGu 5 Setup">
+        <Control Id="Message" Type="Text" X="15" Y="15" Width="210" Height="35" Text="Cancel installation?"/>
+        <Control Id="Continue" Type="PushButton" X="95" Y="70" Width="60" Height="18" Default="yes" Cancel="yes" Text="Continue">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="160" Y="70" Width="60" Height="18" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+      </Dialog>
+      <Dialog Id="V5FinishDlg" Width="320" Height="155" Title="ComGu 5 Setup">
+        <Control Id="Message" Type="Text" X="20" Y="20" Width="280" Height="75"
+                 Text="ComGu 5 was installed successfully. Select Finish, then open ComGu 5 from the Start menu to configure your connections."/>
+        <Control Id="Finish" Type="PushButton" X="245" Y="125" Width="60" Height="18" Default="yes" Cancel="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="V5InstallDlg" Sequence="1250">NOT Installed</Show>
+        <Show Dialog="V5ProgressDlg" Sequence="1280">NOT Installed</Show>
+        <Show Dialog="V5FinishDlg" OnExit="success">NOT Installed</Show>
+      </InstallUISequence>
+    </UI>
   </Product>
 </Wix>

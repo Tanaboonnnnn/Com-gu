@@ -68,7 +68,7 @@ test('arrow navigation is scoped to the page buttons and leaves Gemini permissio
   const { d, w, calls } = await setup(t);
   const press = (el, key, params) => el.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...params }));
   const page = () => d.querySelector('[aria-current=page]').dataset.page;
-  const mode = d.querySelector('#folders-body select');
+  const mode = d.querySelector('#folders-body [data-focus=gemini-demo]');
   assert.deepEqual(Array.from(mode.options, o => o.value), ['off', 'read']);
   press(mode, 'ArrowRight');
   press(d.querySelector('[role=switch]'), 'ArrowLeft');
@@ -127,9 +127,12 @@ test('fresh setup points to the actionable Core step before the disabled folder 
 });
 
 test('owner wizard counts a Gemini-only grant from the authenticated folder editor', async t => {
-  const { d } = await setup(t, false, false, { root: { chatgpt: false, gemini: 'read' } });
+  const { d, w } = await setup(t, false, false, { root: { chatgpt: false, gemini: 'read' } });
   d.querySelector('.nav-btn[data-page=connections]').click();
   await settle();
+  const route = d.querySelector('#setup-route');
+  route.value = 'zrok2';
+  route.dispatchEvent(new w.Event('change'));
   const folderStep = [...d.querySelectorAll('.step')].find(s => s.querySelector('h3').textContent === 'Pick a folder to share');
   assert.ok(folderStep.classList.contains('is-done'));
   assert.match(folderStep.textContent, /1 folder/);
@@ -235,7 +238,7 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
           tools: ['read', 'find'].map(name => ({ name, live: true })) }] }),
     },
   });
-  const mode = () => d.querySelector('#folders-body select');
+  const mode = () => d.querySelector('#folders-body [data-focus=gemini-demo]');
   const nav = async page => {
     d.querySelector('.nav-btn[data-page=' + page + ']').click();
     await settle();
@@ -258,7 +261,7 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
     assert.match(setup, words.scope);
     assert.match(setup, words.desc);
     assert.doesNotMatch(setup, /combined Core \+ Desktop|รวม Core \+ Desktop/);
-    await nav('tools');
+    await nav('home');
     d.querySelector('[data-surface=gemini]').click();
     assert.match(d.querySelector('#tools-list').textContent, words.desc);
     assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read', 'find']);
@@ -415,7 +418,8 @@ test('optional Desktop tunnel uses different ID and independent reported status 
   const configured=calls.find(c=>c.command==='configure_openai_core');
   assert.equal(configured.args.desktopTunnelId,desktopTunnelId);
   assert.ok(!d.querySelector('[data-focus=toggle-provider-oai_desktop_tunnel]'));
-  assert.match(d.querySelector('#channels-body').textContent,/OpenAI Desktop tunnel/);
+  assert.match(d.querySelector('#setup-body').textContent,/OpenAI Desktop tunnel/);
+  assert.match(d.querySelector('#channels-body').textContent,/oai_desktop_tunnel/);
   assert.match(d.querySelector('#channels-body').textContent,/desktop tunnel independently refused/);
   assert.match(d.querySelector('#channels-count').textContent,/\/ 8/);
 });
@@ -483,7 +487,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
     },
   };
   const { d, w, calls, poll } = await setup(t, false, false, options);
-  const mode = () => d.querySelector('#folders-body select');
+  const mode = () => d.querySelector('#folders-body [data-focus=gemini-demo]');
   const nav = async page => {
     d.querySelector('.nav-btn[data-page=' + page + ']').click();
     await settle();
@@ -526,7 +530,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
   assert.match(d.querySelector('#setup-body').textContent, /live scoped existing-file edit tools: files_patch_v1/);
   assert.match(d.querySelector('#setup-body').textContent, /Each request still requires authorization/);
-  await nav('tools');
+  await nav('home');
   d.querySelector('[data-surface=gemini]').click();
   assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','view_image','files_patch_v1']);
 
@@ -557,7 +561,7 @@ test('unqualified Windows, unsupported platform, and read-only roots never offer
     {root: { gemini: 'read', gemini_edit_available: true }, editor: {gemini_edit_backend_supported:true}, readOnly:true},
   ]) {
     const {d, w, calls} = await setup(t, false, false, options);
-    const mode = d.querySelector('#folders-body select');
+    const mode = d.querySelector('#folders-body [data-focus=gemini-demo]');
     assert.deepEqual([...mode.options].map(o => o.value), ['off','read']);
     mode.value = 'edit';
     mode.dispatchEvent(new w.Event('change'));
@@ -706,7 +710,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.match(status('home'), /Off · no saved Gemini Desktop grant/);
   assert.match(d.getElementById('gemini-desktop-note-home').textContent,/entire desktop.*switching windows.*clipboard.*pairing again.*revoke/i);
   assert.ok(!calls.some(c => c.command === 'set_gemini_desktop'));
-  await nav('tools');
+  await nav('home');
   d.querySelector('[data-surface=gemini]').click();
   assert.doesNotMatch(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
   assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'false');
@@ -731,7 +735,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.match(status('connections'), /Core reports authorized Desktop tools: observe \(screen viewing\), computer \(foreground mouse and keyboard\), computer \(clipboard read\)/);
   assert.doesNotMatch(status('connections'),/clipboard write/);
   assert.match(status('connections'),/not proof of a live Gemini client connection/);
-  await nav('tools');
+  await nav('home');
   assert.match(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
   assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'true');
   assert.equal(d.querySelector('[data-focus=tool-control]').disabled,true);
@@ -883,7 +887,7 @@ test('read-only Home revokes an active mixed Desktop group and never enables a d
 
 test('read-only Tools permit screen and clipboard-read revocation only under actual non-Gemini owner authority', async t => {
   const {d,w,calls,poll,revoke}=await setup(t,false,false,readOnlyDesktopOptions());
-  d.querySelector('.nav-btn[data-page=tools]').click();await settle();
+  d.querySelector('.nav-btn[data-page=home]').click();await settle();
   const surface=id=>d.querySelector('[data-surface='+id+']');
   const chip=id=>d.querySelector('[data-focus=tool-'+id+']');
   const dispatched=button=>button.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true}));
@@ -1036,11 +1040,14 @@ for (const [lane, command, failStatus] of [
       w.confirm=()=>true;
       form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
     }
-    await settle();assert.ok(resolveStatus);
+    await settle();
+    assert.equal(resolveStatus, undefined, 'status read must wait for the in-flight activity pipe read');
+    assert.equal(power.disabled, true);
     assert.equal(calls.filter(c=>c.command===command).length,1);
-    // An already in-flight poll completes independently of the status read.
-    // It renders the header and wizard using the state at this instant.
+    // Reconciliation waits for the old read to settle; the old epoch cannot
+    // restore authority even if it completes before the new status read.
     holdActivity=false;releaseActivity({running:[],history:[],revision:2});await settle();
+    assert.ok(resolveStatus);
     const headerLocked=power.disabled;
     const wizardPower=d.querySelector('#setup-body .step-actions button');
     const wizardLocked=wizardPower?.disabled;
@@ -1181,4 +1188,271 @@ test('saved Cloudflared remains stopped until an explicit native picker/confirma
   assert.match(d.querySelector('#setup-body').textContent,/helper reports ready/);
   d.querySelector('[data-focus=cloudflared-origin-details]').click();await settle();
   assert.equal(calls.filter(c=>c.command==='show_cloudflared_origin').length,1);
+});
+
+
+test('four-tab Home is the single tool inventory and version opens existing Updates', async t => {
+  const {d, calls} = await setup(t, false, false, {responses:{
+    core_status:()=>({owned:true,can_start:false,core:'running',admitted:true,profile:'fixture',version:'5.0.1'}),
+    update_status:()=>({state:'idle',current_version:'5.0.1'}),
+    desktop_preferences:()=>({autostart_available:false,autostart_enabled:false,tray_available:false,close_to_tray:false}),
+  }});
+  assert.deepEqual([...d.querySelectorAll('nav [data-page]')].map(x=>x.dataset.page),['home','connections','activity','status']);
+  assert.equal(d.querySelectorAll('#tools-list').length,1);
+  assert.equal(d.querySelector('#tools-list').closest('.panel').dataset.panel,'home');
+  assert.equal(d.querySelector('#version').textContent,'v5.0.1');
+  d.querySelector('#version').click(); await settle();
+  assert.equal(d.querySelector('.panel.is-active').dataset.panel,'status');
+  assert.ok(calls.some(c=>c.command==='update_status'));
+  assert.ok(!calls.some(c=>['update_check','update_install'].includes(c.command)));
+});
+
+test('compact sharing only widens through explicit native full grant and preserves custom scope', async t => {
+  const root={alias:'demo',path:'/demo',chatgpt:true,gemini:'off',gemini_command:false,gemini_equivalent_available:true,gemini_equivalent_active:false};
+  let approve=false;
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[root],connections:{}}),
+    folder_list:()=>({roots:[{...root}],gemini_edit_backend_supported:true}),
+    folder_share_equivalent:({alias,chatgpt})=>{
+      assert.equal(alias,'demo');
+      if (!approve) return false;
+      root.chatgpt=chatgpt;root.gemini='full';root.gemini_equivalent_active=true;return true;
+    },
+    folder_share:({alias,chatgpt,gemini})=>{
+      assert.equal(alias,'demo');root.chatgpt=chatgpt;root.gemini=gemini;
+      if(gemini==='off')root.gemini_command=false;
+    },
+  }});
+  const picker=()=>d.querySelector('[data-focus=provider-demo]');
+  const change=async value=>{picker().value=value;picker().dispatchEvent(new w.Event('change'));await settle();};
+  assert.deepEqual([...picker().options].map(o=>o.value),['gpt','gemini','both','off']);
+  await change('both');
+  assert.equal(picker().value,'gpt');
+  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,1);
+  assert.equal(calls.filter(c=>c.command==='folder_share').length,0);
+  approve=true;await change('both');
+  assert.equal(picker().value,'both');assert.match(d.querySelector('#folders-body').textContent,/Same scoped access saved/);
+  assert.equal(d.querySelector('[data-focus=gemini-command-demo]'),null);
+  await change('gemini');
+  assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'full');
+  await change('off');assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'off');
+  // A pre-existing custom narrow mode is never silently promoted by
+  // switching the independent GPT sharing bit or polling.
+  root.gemini='read';root.gemini_equivalent_active=false;await poll();
+  const before=calls.filter(c=>c.command==='folder_share_equivalent').length;
+  await change('both');
+  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,before);
+  assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'read');
+  assert.match(d.querySelector('#folders-body').textContent,/Custom Gemini: Read/);
+  d.querySelector('[data-focus=equivalent-demo]').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,before+1);
+});
+
+test('busy owner status keeps last-known folder but disables all stale owner actions and serializes reads', async t => {
+  let status='running', runningReads=0, maxReads=0, delay=false, release;
+  const roots=[{alias:'private-demo',path:'/fixture/private',chatgpt:true,gemini:'read'}];
+  const checked=fn=>async()=>{runningReads++;maxReads=Math.max(maxReads,runningReads);try{return await fn();}finally{runningReads--;}};
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    core_status:checked(()=>({owned:status!=='not_connected',can_start:status==='not_connected',owner_busy:status==='busy',core:status,admitted:true,profile:'fixture'})),
+    settings_summary:checked(()=>({profile:'fixture',read_only:false,approved_roots:roots,connections:{}})),
+    folder_list:checked(()=>({roots})),
+    connections_state:checked(()=>delay?new Promise(resolve=>{release=resolve;}):{channels:[]}),
+    tools_state:checked(()=>({surfaces:[{surface:'core',capabilities:{read:true}}]})),
+    activity_list:checked(()=>({running:[],history:[],revision:1})),
+  }});
+  assert.match(d.querySelector('#folders-body').textContent,/private-demo/);
+  status='busy';await poll();
+  assert.match(d.querySelector('#live-state').textContent,/last known/);
+  assert.doesNotMatch(d.querySelector('#live').className,/is-offline|is-connected/);
+  assert.equal(d.querySelector('#power').disabled,true);
+  assert.match(d.querySelector('#folders-body').textContent,/private-demo/);
+  assert.equal(d.querySelector('[data-focus=provider-private-demo]').disabled,true);
+  d.querySelector('#power').dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+  assert.ok(!calls.some(c=>c.command==='core_stop'));
+  status='running';await poll();assert.equal(d.querySelector('#power').disabled,false);
+  delay=true;await poll();assert.ok(release);
+  d.querySelector('.nav-btn[data-page=connections]').click();
+  await poll();await poll();assert.equal(maxReads,1);
+  delay=false;release({channels:[]});await settle();
+  assert.equal(maxReads,1);
+  status='not_connected';await poll();
+  assert.doesNotMatch(d.querySelector('#folders-body').textContent,/private-demo/);
+});
+
+test('native copy uses typed fields and does not copy arbitrary wire values', async t => {
+  const {d,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[],connector_copy:{core:{name:'ComGu Core',description:'Owner-approved workspace'}},connector_copy_urls:{gemini_url:false}}),
+    tools_state:()=>({surfaces:[{surface:'core',server_name:'legacy_core',capabilities:{}}]}),
+    copy_connection_field:({field})=>{assert.ok(['core_name','core_description'].includes(field));return true;},
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  const field=d.querySelector('[data-field-key=core-name]');
+  assert.equal(field.value,'ComGu Core');
+  field.closest('.field-row').querySelector('button').click();await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='copy_connection_field').args)), {field:'core_name'});
+  assert.match(d.querySelector('#toast').textContent,/Copied/);
+  assert.equal(d.querySelector('[data-field-key=core-wire]').value,'legacy_core');
+});
+
+test('selected provider readiness reports four items and does not activate routes', async t => {
+  const channels=[{channel:'chatgpt_core',state:'listening',request_seen:true,detail:'local'},{channel:'oai_tunnel',state:'running',detail:'local only'}];
+  const {d,w,calls}=await setup(t,false,false,{responses:{connections_state:()=>({channels})}});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  assert.match(d.querySelector('#setup-count').textContent,/4 \/ 4.*ChatGPT/);
+  const route=d.querySelector('#setup-route');route.value='zrok2';route.dispatchEvent(new w.Event('change'));
+  assert.match(d.querySelector('#setup-count').textContent,/1 \/ 4.*Gemini/);
+  assert.ok(!calls.some(c=>['set_provider_enabled','configure_openai_core','connect_hosted_zrok'].includes(c.command)));
+  assert.equal(d.querySelector('#channels-body').closest('details').open,false);
+});
+
+test('desktop preferences use only reported native support and Quit is explicit', async t => {
+  const prefs={autostart_available:true,autostart_enabled:false,tray_available:false,close_to_tray:false};
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    desktop_preferences:()=>({...prefs}),
+    set_desktop_preference:({name,enabled})=>{assert.equal(name,'autostart');prefs.autostart_enabled=enabled;return {...prefs};},
+    desktop_quit:()=>true,
+  }});
+  d.querySelector('.nav-btn[data-page=status]').click();await settle();
+  const start=()=>d.querySelector('[data-focus=desktop-preference-autostart]');
+  assert.equal(start().getAttribute('aria-checked'),'false');
+  assert.equal(d.querySelector('[data-focus=desktop-preference-close_to_tray]').disabled,true);
+  start().click();await settle();assert.equal(start().getAttribute('aria-checked'),'true');
+  const reads=calls.filter(c=>c.command==='desktop_preferences').length;
+  await poll();assert.equal(calls.filter(c=>c.command==='desktop_preferences').length,reads);
+  w.confirm=()=>false;d.querySelector('[data-focus=desktop-quit]').click();await settle();
+  assert.ok(!calls.some(c=>c.command==='desktop_quit'));
+  w.confirm=()=>true;d.querySelector('[data-focus=desktop-quit]').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='desktop_quit').length,1);
+});
+
+
+test('retained tray setting can be revoked even when the tray host is unavailable', async t => {
+  const prefs={autostart_available:true,autostart_enabled:true,tray_available:false,close_to_tray:true};
+  const {d,calls}=await setup(t,false,false,{responses:{
+    desktop_preferences:()=>({...prefs}),
+    set_desktop_preference:({name,enabled})=>{
+      assert.deepEqual({name,enabled},{name:'close_to_tray',enabled:false});
+      prefs.close_to_tray=false;return {...prefs};
+    },
+  }});
+  d.querySelector('.nav-btn[data-page=status]').click();await settle();
+  const tray=()=>d.querySelector('[data-focus=desktop-preference-close_to_tray]');
+  assert.equal(tray().disabled,false);
+  assert.equal(tray().getAttribute('aria-checked'),'true');
+  assert.match(d.querySelector('#settings-body').textContent,/tray unavailable now/i);
+  assert.match(d.querySelector('#settings-body').textContent,/system login policy may override/i);
+  tray().click();await settle();
+  assert.equal(tray().disabled,true);
+  assert.equal(tray().getAttribute('aria-checked'),'false');
+  assert.equal(calls.filter(c=>c.command==='set_desktop_preference').length,1);
+});
+
+
+test('canceled first setup without a profile permits only a deliberate fresh Start retry', async t => {
+  let core='no_profile', canStart=true, starts=0;
+  const {d,w,calls,poll}=await setup(t,true,true,{responses:{
+    core_status:()=>({core,owned:false,owner_busy:core==='busy',can_start:canStart,profile:core==='refused'?'fixture':null,admitted:false}),
+    core_start:()=>{starts++;throw 'First setup canceled.';},
+  }});
+  const power=d.querySelector('#power');
+  assert.equal(power.disabled,false);
+  power.click();await settle();assert.equal(starts,1);
+  assert.equal(power.disabled,false,'fresh native no_profile response permits deliberate retry');
+  power.click();await settle();assert.equal(starts,2);
+  core='busy';await poll();assert.equal(power.disabled,true);
+  power.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));assert.equal(starts,2);
+  core='refused';canStart=false;await poll();assert.equal(power.disabled,true);
+  power.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));assert.equal(starts,2);
+  assert.ok(!calls.some(c=>['core_stop','folder_share','folder_add'].includes(c.command)));
+});
+
+
+test('busy and same-profile confirmed Stop retain only labeled last-known running jobs and freeze elapsed', async t => {
+  let core='running', profile='fixture', clock=3000;
+  const running={id:'active-job',kind:'command',state:'running',started_at:1000,created_at:1000,preview:'active fixture',command:'fixture private cmd',output:'last output'};
+  const ended={id:'done-job',kind:'command',state:'succeeded',started_at:1000,finished_at:2000,created_at:1000,preview:'completed fixture'};
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    core_status:()=>({core,profile,owned:core==='running',can_start:core==='not_connected',owner_busy:core==='busy',admitted:true}),
+    activity_list:()=>({running:[running],history:[ended],revision:1}),
+    activity_detail:()=>running,
+  }});
+  w.Date.now=()=>clock;
+  d.querySelector('.nav-btn[data-page=activity]').click();await settle();
+  await poll();
+  assert.equal(d.querySelector('#running-list .job-side').textContent,'2s');
+  assert.ok(d.querySelector('#running-list .job-dot.is-running'));
+  assert.match(d.querySelector('#detail-body').textContent,/last output/);
+  const activityReads=calls.filter(c=>c.command==='activity_list').length;
+  core='busy';clock=7000;await poll();
+  assert.match(d.querySelector('#running-list').textContent,/Last reported activity/);
+  assert.match(d.querySelector('#running-count').textContent,/last reported/i);
+  assert.equal(d.querySelector('#running-list .job-side').textContent,'2s');
+  assert.equal(d.querySelector('#running-list .job-dot.is-running'),null);
+  assert.match(d.querySelector('#detail-body').textContent,/Last reported job detail/);
+  assert.equal(calls.filter(c=>c.command==='activity_list').length,activityReads);
+  core='running';clock=8000;await poll();
+  assert.equal(d.querySelector('#running-list .job-side').textContent,'7s');
+  core='not_connected';clock=13000;await poll();
+  assert.match(d.querySelector('#history-list').textContent,/completed fixture/);
+  assert.match(d.querySelector('#running-list').textContent,/Current running state is unknown/);
+  assert.equal(d.querySelector('#running-list .job-side').textContent,'7s');
+  clock=18000;await poll();assert.equal(d.querySelector('#running-list .job-side').textContent,'7s');
+  const detailReads=calls.filter(c=>c.command==='activity_detail').length;
+  d.querySelector('#running-list .job').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='activity_detail').length,detailReads);
+  profile='other';await poll();
+  assert.doesNotMatch(d.querySelector('#running-list').textContent,/active fixture/);
+  assert.doesNotMatch(d.querySelector('#detail-body').textContent,/fixture private cmd|last output/);
+});
+
+
+test('retained hosted and manual route details are last-reported on busy and readiness does not stay green', async t => {
+  let core='running';
+  const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'read'}];
+  const {d,w,poll}=await setup(t,false,false,{responses:{
+    core_status:()=>({core,profile:'fixture',owned:true,owner_busy:core==='busy',can_start:false,admitted:true}),
+    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:roots,connections:{}}),
+    folder_list:()=>({roots,openai_setup_available:true,saved_providers:{oai_tunnel:{enabled:false,saved_ready:false}},hosted_zrok:{available:true,saved_ready:true,proof_ready:true,paired:true,resumable:true},
+      manual_origin:{setup_available:true,local_port:43830,ready:true,cloudflared_configured:true,cloudflared_state:'ready'}}),
+    connections_state:()=>({channels:[{channel:'gemini_gateway',state:'listening',request_seen:true,detail:'local'}]}),
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  const route=d.querySelector('#setup-route');route.value='zrok2';route.dispatchEvent(new w.Event('change'));
+  assert.match(d.querySelector('#setup-count').textContent,/4 \/ 4.*Gemini/);
+  const other=d.querySelector('[data-step=other-routes]');
+  other.open=true;
+  const draft=other.querySelector('[data-openai-setup]');
+  draft.open=true;await settle();
+  const key=draft.querySelector('input[type=password]');key.value='fixture-draft';
+  other.open=false;other.dispatchEvent(new w.Event('toggle'));await settle();
+  assert.equal(key.value,'');
+  assert.equal(draft.open,false);
+  core='busy';await poll();
+  assert.match(d.querySelector('#setup-count').textContent,/0 \/ 4.*Gemini/);
+  assert.match(d.querySelector('#setup-body').textContent,/public route proof succeeded.*last reported/i);
+  assert.match(d.querySelector('#setup-body').textContent,/Local origin listening.*last reported/i);
+  assert.match(d.querySelector('#setup-body').textContent,/Cloudflared helper reports ready.*last reported/i);
+  assert.equal(d.querySelector('[data-focus=hosted-zrok-url]').disabled,true);
+});
+
+
+test('entering Status or clicking version only reads updater; explicit Check is single-flight', async t => {
+  let finish;
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    update_status:()=>({state:'idle',current_version:'5.0.1'}),
+    update_check:()=>new Promise(resolve=>{finish=resolve;}),
+  }});
+  d.querySelector('.nav-btn[data-page=status]').click();await settle();
+  await poll();
+  d.querySelector('#version').click();await settle();
+  assert.ok(calls.some(c=>c.command==='update_status'));
+  assert.ok(!calls.some(c=>['update_check','update_install'].includes(c.command)));
+  const check=()=>[...d.querySelectorAll('#update-body button')].find(b=>b.textContent==='Check for updates');
+  check().click();await settle();assert.ok(finish);
+  const pendingCheck=check();if(pendingCheck)pendingCheck.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));
+  await poll();
+  assert.equal(calls.filter(c=>c.command==='update_check').length,1);
+  finish({state:'up_to_date',current_version:'5.0.1'});
+  await settle();
+  assert.ok(!calls.some(c=>c.command==='update_install'));
 });

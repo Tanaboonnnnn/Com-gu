@@ -394,7 +394,9 @@ fn run(
             shutdown_completed: false,
         }));
         let pipe_outcome = Arc::new(AtomicU8::new(PIPE_RUNNING));
-        finished.mark_started();
+        // Runtime ownership already exists, but the control endpoint is
+        // not ready until the exclusive named-pipe listener actually binds.
+        finished.ever_owned.store(true, Ordering::Release);
 
         let pipe_shared = Arc::clone(&shared);
         let pipe_profile = profile.clone();
@@ -406,7 +408,9 @@ fn run(
                 let stopped = match read_token(&pipe_profile) {
                     Ok(token) => match token.challenge() {
                         Ok(challenge) => ControlHost::new(&challenge, dispatch)
-                            .serve_windows(&pipe_profile)
+                            .serve_windows_with_ready(&pipe_profile, || {
+                                pipe_finished.mark_started()
+                            })
                             .is_ok(),
                         Err(_) => false,
                     },

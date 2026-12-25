@@ -203,10 +203,20 @@ mod windows {
         /// Serve authenticated requests over one private local named pipe
         /// until a dispatch returns stop or the pipe fails.
         pub fn serve_windows(self, profile: &Path) -> Result<(), TransportError> {
+            self.serve_windows_with_ready(profile, || {})
+        }
+
+        /// Signal the local owner only when the first exclusive pipe
+        /// instance has actually been created. Never signal on bind failure.
+        pub fn serve_windows_with_ready(
+            self,
+            profile: &Path,
+            ready: impl FnOnce(),
+        ) -> Result<(), TransportError> {
             let name = crate::transport::windows::pipe_name(profile);
             let runtime =
                 crate::transport::windows::runtime().map_err(|_| TransportError::Unavailable)?;
-            runtime.block_on(serve_pipe(self, &name))
+            runtime.block_on(serve_pipe(self, &name, ready))
         }
 
         async fn serve_connection(&mut self, mut pipe: NamedPipeServer) -> bool {
@@ -228,12 +238,14 @@ mod windows {
     async fn serve_pipe<D: Dispatch>(
         mut host: ControlHost<'_, D>,
         name: &str,
+        ready: impl FnOnce(),
     ) -> Result<(), TransportError> {
         let mut server = ServerOptions::new()
             .first_pipe_instance(true)
             .reject_remote_clients(true)
             .create(name)
             .map_err(|_| TransportError::Unavailable)?;
+        ready();
         loop {
             server
                 .connect()

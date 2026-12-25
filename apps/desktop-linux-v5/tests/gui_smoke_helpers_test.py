@@ -1,11 +1,15 @@
 """Unit tests for smoke evidence checks; not a real GUI launch claim."""
 import subprocess
+import contextlib
+import io
+import time
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from gui_smoke import SmokeFailure, client_bounds, crop_visible_client, inspect_capture, status_is_running, valid_capture
+from gui_smoke import SmokeFailure, SmokeInterruption, review_screens, client_bounds, crop_visible_client, inspect_capture, roots_match, status_is_running, valid_capture
 
 
 class GuiSmokeHelperTests(unittest.TestCase):
@@ -64,6 +68,37 @@ class GuiSmokeHelperTests(unittest.TestCase):
                 crop_visible_client(root, (300, 80, 1100, 760), client)
             with self.assertRaises(SmokeFailure):
                 crop_visible_client(root, (-1, 80, 1100, 760), client)
+
+    def test_review_roots_require_exact_authenticated_projection(self):
+        expected = {"example01": "/fixture/example01", "example02": "/fixture/example02"}
+        self.assertTrue(roots_match('[{"name":"example02","path":"/fixture/example02"},{"name":"example01","path":"/fixture/example01"}]', expected))
+        self.assertFalse(roots_match('[{"name":"example01","path":"/fixture/example01"}]', expected))
+        self.assertFalse(roots_match('[{"name":"example01","path":"/fixture/example01"},{"name":"example01","path":"/fixture/example01"}]', expected))
+        self.assertFalse(roots_match('[{"name":"example01","path":"/fixture/example01"},{"name":"example02","path":"/outside"}]', expected))
+        self.assertFalse(roots_match('{"approved_roots":[]}', expected))
+        self.assertFalse(roots_match('invalid json', expected))
+
+    def test_optional_accessibility_failure_does_not_break_mandatory_smoke_or_swallow_interruption(self):
+        class StaleButton:
+            def doAction(self, _index):
+                raise RuntimeError("private synthetic diagnostic")
+
+        output = io.StringIO()
+        with patch("gui_smoke.process_ok"), patch("gui_smoke.window_id", return_value="fixture-window"), \
+             patch("gui_smoke.wait_for", return_value=(StaleButton(), 0)), \
+             patch("gui_smoke.checked_command", side_effect=RuntimeError("private synthetic diagnostic")), \
+             contextlib.redirect_stdout(output):
+            review_screens(None, "fixture-window", None, None, None, None, None,
+                           None, time.monotonic() + 30)
+        self.assertIn("optional visual evidence linux-home-review (RuntimeError)", output.getvalue())
+        self.assertIn("optional narrow visual evidence (RuntimeError)", output.getvalue())
+        self.assertNotIn("private synthetic diagnostic", output.getvalue())
+        with patch("gui_smoke.process_ok"), patch("gui_smoke.window_id", return_value="fixture-window"), \
+             patch("gui_smoke.wait_for", side_effect=SmokeInterruption("fixture interruption")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SmokeInterruption):
+                review_screens(None, "fixture-window", None, None, None, None, None,
+                               None, time.monotonic() + 30)
 
     def test_status_requires_successful_authenticated_running_and_held(self):
         def result(code, payload):

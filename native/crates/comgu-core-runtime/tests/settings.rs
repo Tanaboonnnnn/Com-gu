@@ -103,6 +103,7 @@ fn load_accepts_valid_settings_and_canonicalizes_roots() {
             gemini: "off".into(),
             gemini_command: false,
             gemini_command_identity: None,
+            gemini_full_grant: None,
             alias: "project".to_owned(),
             path: canonical(&other),
         }]

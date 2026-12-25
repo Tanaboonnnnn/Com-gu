@@ -63,6 +63,7 @@ The build stages in privately owned scratch and uses stock Noble
 | Desktop | `/usr/bin/comgu5-desktop` | 0755 | Real Linux/Tauri GUI target; the single app, which hosts the Core runtime in-process when launched without `--profile`. |
 | CUA driver | `/usr/bin/comgu-cua-driver` | 0755 | Console sidecar built from `native/crates/comgu-cua-driver`; the Core starts it lazily from the sibling path for Desktop tools (fail-closed `TOOL_UNAVAILABLE` when absent). |
 | Desktop entry | `/usr/share/applications/com.comgu.v5.desktop` | 0644 | Rendered from `comgu5.desktop.in`; `Exec`/`TryExec` are identical absolute paths with no arguments, field codes, shell, handler or D-Bus activation. |
+| Launcher icon | `/usr/share/icons/hicolor/256x256/apps/com.comgu.v5.desktop.png` | 0644 | Exact checked-in 256×256 RGBA ComGu artwork; matched by the launcher Icon name. |
 | Legal data | `/usr/share/doc/comgu5/copyright` | 0644 | Provisional MIT notice from the repository `LICENSE`. |
 
 No maintainer scripts, package-authored triggers, conffiles, host lifecycle

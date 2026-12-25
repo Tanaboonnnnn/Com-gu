@@ -471,7 +471,9 @@ impl McpProxy for CoreMcpProxy {
                     )
                 });
         if let Some(handle) = self.authenticated_desktop.clone()
-            && (catalog || refused.is_some())
+            && (catalog
+                || refused.is_some()
+                || (request.method == "POST" && handle.has_equivalent_files()))
         {
             let headers = match comgu_mcp_server::http::parse_head(
                 proxy_request_head(&self.target, &request).as_bytes(),

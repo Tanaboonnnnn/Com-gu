@@ -67,7 +67,7 @@ impl ApprovedEditRoot {
             })?;
         // Actual verified bytes from the retained native descriptor, not a
         // hypothetical plan. The common claim still excludes grant saves.
-        if !monitor.grant.is_current() {
+        if !monitor.current() {
             return Err(EditError::Unconfirmed);
         }
         prepared
@@ -82,9 +82,8 @@ struct WindowsMonitor<'a, 'b> {
 }
 impl WorkspaceEditAuthority for WindowsMonitor<'_, '_> {
     fn revalidate(&self, root: &[u8; 24]) -> bool {
-        let valid = root == &self.identity
-            && self.monitor.caps.require().is_ok()
-            && self.monitor.grant.is_current();
+        let valid =
+            root == &self.identity && self.monitor.caps.require().is_ok() && self.monitor.current();
         self.validated.set(valid);
         valid
     }
@@ -92,7 +91,13 @@ impl WorkspaceEditAuthority for WindowsMonitor<'_, '_> {
         // All supported owner settings changes hold the outer same-process
         // mutation claim. Windows retains the whole no-delete-share ancestry,
         // so this final check requires no I/O or waiting.
-        self.validated.get() && self.monitor.caps.require().is_ok()
+        self.validated.get()
+            && self.monitor.caps.require().is_ok()
+            && self
+                .monitor
+                .session
+                .as_ref()
+                .is_none_or(|current| current())
     }
 }
 use crate::{ApprovedRoot, EffectiveCapabilities, Settings, SettingsError};
@@ -170,9 +175,18 @@ impl GeminiWorkspaceEditor {
         for root in settings
             .approved_roots
             .iter()
-            .filter(|root| root.gemini == "edit")
+            .filter(|root| root.gemini == "edit" || root.gemini == "full")
         {
-            let Some(held) = qualify_approved_root(root, live) else {
+            let qualified = if root.gemini == "full" {
+                let Some(caps) = settings.gemini_full_capabilities(&root.alias, host_ceiling)
+                else {
+                    continue;
+                };
+                caps
+            } else {
+                live
+            };
+            let Some(held) = qualify_approved_root(root, qualified) else {
                 continue;
             };
             let Ok(identity) = held.identity() else {
@@ -224,6 +238,15 @@ impl GeminiWorkspaceEditor {
     /// grant has already admitted the MCP request. Whole transaction claim
     /// serializes native ChatGPT V4A and supported owner Settings::edit calls.
     pub(crate) fn patch(&self, args: &Value, live: EffectiveCapabilities) -> ToolOutcome {
+        self.patch_authorized(args, live, None)
+    }
+
+    pub(crate) fn patch_authorized(
+        &self,
+        args: &Value,
+        live: EffectiveCapabilities,
+        session: Option<comgu_files::OwnerAuthority>,
+    ) -> ToolOutcome {
         let Some(mut input) = args.as_object().cloned() else {
             return ToolOutcome::error(PatchError::InvalidArguments.message());
         };
@@ -264,6 +287,7 @@ impl GeminiWorkspaceEditor {
         let monitor = Monitor {
             grant: &self.grant,
             caps,
+            session,
         };
         match editor.root.apply(&args, &monitor) {
             Ok(result) => ToolOutcome {
@@ -288,4 +312,10 @@ impl GeminiWorkspaceEditor {
 struct Monitor<'a> {
     grant: &'a PairingGrant,
     caps: EditGrant,
+    session: Option<comgu_files::OwnerAuthority>,
+}
+impl Monitor<'_> {
+    fn current(&self) -> bool {
+        self.grant.is_current() && self.session.as_ref().is_none_or(|current| current())
+    }
 }

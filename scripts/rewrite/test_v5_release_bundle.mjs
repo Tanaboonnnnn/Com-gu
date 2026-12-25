@@ -81,6 +81,7 @@ function fixture(label) {
       { path: '/usr/bin/comgu-cua-driver' },
       { path: '/usr/share/applications/com.comgu.v5.desktop' },
       { path: '/usr/share/doc/comgu5/copyright' },
+      { path: '/usr/share/icons/hicolor/256x256/apps/com.comgu.v5.desktop.png', mode: '0644', bytes: 29675, sha256: '78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23' },
     ],
     deb: { sha256: debSha, bytes: deb.length },
   };

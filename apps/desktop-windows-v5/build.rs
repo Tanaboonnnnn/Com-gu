@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{env, fs, path::PathBuf};
 use tauri_build::{Attributes, WindowsAttributes};
 
-const ICON: &str = include_str!("../desktop-windows-home/icons/icon.ico.b64");
+// Resized from artwork/app-icon-source.png; the same asset is used by Tauri.
+const ICON: &[u8] = include_bytes!("icons/icon.ico");
 const MANIFEST: &str = include_str!("ComGu5Desktop.exe.manifest");
 
 fn main() {
@@ -18,13 +18,16 @@ fn main() {
         "ComGu 5 Desktop does not allow a Tauri config override"
     );
 
-    let icon = ICON.strip_suffix('\n').expect("checked-in icon line");
-    let bytes = STANDARD.decode(icon).expect("checked-in icon base64");
-    assert_eq!(bytes.len(), 1150, "checked-in icon extent");
-    assert_eq!(STANDARD.encode(&bytes), icon, "checked-in icon encoding");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    assert_eq!(ICON.len(), 53397, "checked-in icon extent");
+    assert_eq!(
+        &ICON[..6],
+        &[0, 0, 1, 0, 9, 0],
+        "ICO header and nine image sizes"
+    );
     let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"))
         .join("comgu5-desktop.ico");
-    fs::write(&path, bytes).expect("write the app resource in Cargo output");
+    fs::write(&path, ICON).expect("write the app resource in Cargo output");
 
     let windows = WindowsAttributes::new()
         .window_icon_path(path)

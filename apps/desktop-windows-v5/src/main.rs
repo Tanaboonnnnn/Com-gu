@@ -6,11 +6,20 @@ compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/desktop_os_preferences.rs"]
+mod desktop_os_preferences;
+#[path = "../../desktop-v5/desktop_policy.rs"]
+mod desktop_policy;
+#[path = "../../desktop-v5/desktop_session.rs"]
+mod desktop_session;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
 use comgu_local_control::status_client as home_status_reply;
 #[path = "../../desktop-v5/lifecycle.rs"]
 mod lifecycle;
+#[allow(unsafe_code)] // bounded native clipboard ownership and verification only
+#[path = "../../desktop-v5/native_clipboard.rs"]
+mod native_clipboard;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
 mod updater;
@@ -63,6 +72,8 @@ fn main() -> std::process::ExitCode {
     let result = tauri::Builder::default()
         .manage(state)
         .manage(lifecycle.clone())
+        .manage(desktop_session::DesktopSession::new(hosted))
+        .on_window_event(desktop_session::on_window_event)
         .manage(updater::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
@@ -77,6 +88,7 @@ fn main() -> std::process::ExitCode {
             lifecycle::folder_list,
             lifecycle::folder_add,
             lifecycle::folder_share,
+            lifecycle::folder_share_equivalent,
             lifecycle::folder_remove,
             lifecycle::folder_rename,
             lifecycle::set_permission,
@@ -85,6 +97,7 @@ fn main() -> std::process::ExitCode {
             lifecycle::configure_cloudflared_origin,
             lifecycle::show_cloudflared_origin,
             lifecycle::show_manual_origin,
+            lifecycle::copy_connection_field,
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,
@@ -94,18 +107,18 @@ fn main() -> std::process::ExitCode {
             lifecycle::set_read_only,
             lifecycle::set_gemini_desktop,
             lifecycle::set_gemini_command,
+            desktop_session::desktop_preferences,
+            desktop_session::set_desktop_preference,
+            desktop_session::desktop_quit,
             updater::update_status,
             updater::update_check,
             updater::update_install
         ])
         .setup(move |app| {
-            let base = app
-                .path()
-                .cache_dir()
-                .map_err(|_| {
-                    windows_cache::report_refusal("OS_CACHE_BASE_UNAVAILABLE");
-                    io::Error::other("Local Home cache unavailable")
-                })?;
+            let base = app.path().cache_dir().map_err(|_| {
+                windows_cache::report_refusal("OS_CACHE_BASE_UNAVAILABLE");
+                io::Error::other("Local Home cache unavailable")
+            })?;
             let cache = windows_cache::PrivateWebCache::create(&base)?;
             let path = cache.path().to_path_buf();
             if !app.manage(cache) {
@@ -121,6 +134,8 @@ fn main() -> std::process::ExitCode {
                 .browser_extensions_enabled(false)
                 .data_directory(path)
                 .incognito(true)
+                // Match the packaged dark initial page without hiding native setup.
+                .background_color(tauri::webview::Color(9, 9, 11, 255))
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -132,6 +147,7 @@ fn main() -> std::process::ExitCode {
                     io::Error::other("Local Home window unavailable")
                 })?;
 
+            desktop_session::install(app.handle());
             setup_lifecycle.launch_initial();
             Ok(())
         })
@@ -147,7 +163,13 @@ fn main() -> std::process::ExitCode {
     };
     // App::run (and Builder::run) exits the process directly. Use the
     // returning event loop so the in-process Core can drain before exit.
-    let code = app.run_return(|_, _| {});
+    let code = app.run_return(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !desktop_session::begin_shutdown(app) {
+                api.prevent_exit();
+            }
+        }
+    });
     if !lifecycle.close() {
         use std::io::Write as _;
         let _ = writeln!(io::stderr().lock(), "COMGU_DESKTOP_SHUTDOWN_INCOMPLETE");

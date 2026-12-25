@@ -193,14 +193,15 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'bed0e086142c39bab08ad9d9e6b4ea00d05fe9b089793169049107994cea9891'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '8c3eedc6a67ff402dbede31154529524ebc84e4ec7b7456e00a9135369dbcff6'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '0cb28e17945f3c709b4bd8eb117a2da9005144476358e1854dfcf17a846137c9'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '7e2e20e9e50a5600d95b671cfc357de5af4b1cc5a66f25f15ec788148f4e9a33'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
         'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'cabe95b58f295e722c5daed9b86fb5e284ddff46ea894c86acd60eb45af7120a'
-        'native/packaging/windows-v5/ComGu5.wxs' = '54e022ab9f154d1ae9bb0624a412465e5901641b1fb283c49f5206a5dab4cbd9'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = '1690b16f5e5853ef4fbaf6a4e9d8ab7bf36060539087bc1738b547d124a0979b'
+        'apps/desktop-windows-v5/icons/icon.ico' = '7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a'
+        'native/packaging/windows-v5/ComGu5.wxs' = 'b8587e4b11fb0e598ea6b31f65b75b256b114b356bff9f672e8dfb850eadc7e5'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = '261ffacde1ffbdebac12e68414f055d2e218db0f985e6cebf1385cdd018464f7'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -247,6 +248,21 @@ try {
         $destination.Dispose()
     }
     Require-Hash (Hold-Read (Inspect-Plain $wxsOut $false) 1MB $heldInputs) ($pin['native/packaging/windows-v5/ComGu5.wxs'])
+
+    # The ARP icon is MSI metadata, never a third installed executable or CAB payload.
+    $icon = $source['apps/desktop-windows-v5/icons/icon.ico']
+    $iconOut = Join-Path $work.FullName 'ComGu5App.ico'
+    $destination = [IO.FileStream]::new($iconOut, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $icon.Position = 0
+        $icon.CopyTo($destination, 32768)
+        if ($icon.Position -ne $icon.Length -or $destination.Length -ne $icon.Length) {
+            throw 'The copied product icon was not exact.'
+        }
+    } finally {
+        $destination.Dispose()
+    }
+    Require-Hash (Hold-Read (Inspect-Plain $iconOut $false) 1MB $heldInputs) ($pin['apps/desktop-windows-v5/icons/icon.ico'])
 
     $phase = 'wix_static_prototype'
     $productCode = [guid]::NewGuid().ToString('B').ToUpperInvariant()

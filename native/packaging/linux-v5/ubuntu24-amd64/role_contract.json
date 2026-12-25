@@ -53,6 +53,15 @@
         "uid": 0,
         "gid": 0,
         "source": "copyright"
+      },
+      {
+        "role": "desktop-icon",
+        "path": "/usr/share/icons/hicolor/256x256/apps/com.comgu.v5.desktop.png",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "apps/desktop-linux-v5/icons/icon.png"
       }
     ],
     "packageAuthoredMaintainerScripts": [],
@@ -71,7 +80,8 @@
     "handlers": [],
     "dbusActivatable": false,
     "terminal": false,
-    "mayStartCore": true
+    "mayStartCore": true,
+    "icon": "com.comgu.v5.desktop"
   },
   "roleEvidence": {
     "state": "STATIC_QUALIFIED",

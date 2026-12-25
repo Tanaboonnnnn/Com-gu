@@ -12,6 +12,53 @@
   const STR = {
     en: {
       'edit.add': 'Add folder',
+      'edit.provider': 'Share with',
+      'edit.providerOff': 'Off',
+      'edit.providerGpt': 'GPT / Dotmai',
+      'edit.providerGemini': 'Gemini',
+      'edit.providerBoth': 'Both',
+      'edit.advanced': 'Folder settings',
+      'edit.sameAccess': 'Match GPT rights…',
+      'edit.sameAccessSaved': 'Same scoped access saved',
+      'edit.sameAccessPending': 'Same-access grant saved · currently unavailable',
+      'edit.sameAccessUnavailable': 'Equivalent access is not available for this folder.',
+      'edit.customAccess': 'Custom Gemini: {mode}',
+      'edit.customCommand': ' · commands',
+      'edit.commonScope': 'One folder scope and local permission ceiling. New Gemini sharing asks for native confirmation of equivalent GPT rights. Existing narrower grants are unchanged until explicitly upgraded. Full Desktop and commands use the actual eligible host scope.',
+      'cn.target': 'Connection',
+      'cn.gptTarget': 'ChatGPT / Dotmai',
+      'cn.geminiTarget': 'Gemini',
+      'cn.routeChoice': 'Route',
+      'cn.routeHint': 'Choose a setup view. This does not enable or disable any provider.',
+      'cn.advanced': 'Advanced status',
+      'cn.wireName': 'Wire server name',
+      'cn.pasteName': 'Connector name',
+      'cn.description': 'Description',
+      'cn.routeReady': 'Route reports locally ready',
+      'cn.routeUnverified': 'Route is not verified',
+      'cn.otherRoutes': 'Other route settings',
+      'cn.readySelected': '{ready} / 4 · {target}',
+      'ui.copy': 'Copy',
+      'ui.copied': 'Copied',
+      'ui.copyFailed': 'Could not copy; check current Core and owner status.',
+      'route.copyUrl': 'Copy verified MCP URL…',
+      'route.copyCoreUrl': 'Copy Core URL…',
+      'route.copyDesktopUrl': 'Copy Desktop URL…',
+      'route.localCopyCore': 'Copy local Core URL…',
+      'route.localCopyDesktop': 'Copy local Desktop URL…',
+      'up.open': 'Open Updates',
+      'cn.observation': 'observation',
+      'prefs.title': 'Desktop preferences',
+      'prefs.autostart': 'Start ComGu on login',
+      'prefs.tray': 'Close to tray · keep Core running',
+      'prefs.quit': 'Quit ComGu',
+      'prefs.unavailable': 'Not available on this installation.',
+      'prefs.trayRetained': 'Saved on · tray unavailable now. Turn off to revoke.',
+      'prefs.loginRegistered': 'Registered with the OS; system login policy may override.',
+      'prefs.loading': 'Checking desktop preferences…',
+      'prefs.saved': 'Desktop preference saved.',
+      'prefs.failed': 'Could not change the desktop preference.',
+      'prefs.note': 'Off by default. Quit stops the owned Core and exits ComGu; closing the window keeps Core only when a supported tray mode is active.',
       'edit.rename': 'Rename',
       'edit.remove': 'Remove',
       'edit.confirm': 'Stop sharing',
@@ -37,6 +84,11 @@
       'live.up': 'Live',
       'live.off': 'Offline',
       'live.updated': 'updated {time}',
+      'live.stale': 'Checking · last known',
+      'sub.stale': 'Core status temporarily unavailable',
+      'health.lastKnown': '{state} (last reported)',
+      'st.lastKnown': 'Last reported · status unavailable; controls disabled',
+      'core.busy': 'Core busy; checking again',
       'header.stop': 'Stop Core',
       'header.start': 'Start Core',
       'theme.toLight': 'Switch to light mode',
@@ -134,7 +186,7 @@
       'step.routing': 'Route through a tunnel (optional)',
       'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
       'route.setupOpenAi': 'Set up OpenAI Core tunnel',
-      'route.setupId': 'Tunnel ID',
+      'route.setupId': 'OpenAI Core Tunnel ID',
       'route.setupDesktopId': 'Optional separate Desktop tunnel ID',
       'route.enableBothConfirm': 'Enable the saved OpenAI Core and separate Desktop tunnels? This restarts Core, may publish two authorized MCP surfaces, and stops current jobs.',
       'route.desktopInvalid': 'The saved optional Desktop tunnel ID is invalid. Repair the saved provider after disabling it; the existing valid Core tunnel can still be used.',
@@ -252,6 +304,8 @@
       'act.loading': 'Loading job detail…',
       'act.loadingList': 'Loading…',
       'act.unavailable': 'Activity unavailable.',
+      'act.staleSnapshot': 'Last reported activity. Current running state is unknown; elapsed times are frozen.',
+      'act.staleDetail': 'Last reported job detail. Current status and output are not verified.',
       'act.detailUnavailable': 'Job detail unavailable.',
       'act.state': 'State',
       'act.kind': 'Kind',
@@ -363,6 +417,53 @@
     },
     th: {
       'edit.add': 'เพิ่มโฟลเดอร์',
+      'edit.provider': 'แชร์ให้',
+      'edit.providerOff': 'ปิด',
+      'edit.providerGpt': 'GPT / Dotmai',
+      'edit.providerGemini': 'Gemini',
+      'edit.providerBoth': 'ทั้งคู่',
+      'edit.advanced': 'ตั้งค่าโฟลเดอร์',
+      'edit.sameAccess': 'ใช้สิทธิ์เท่า GPT…',
+      'edit.sameAccessSaved': 'บันทึกสิทธิ์แบบเดียวกันแล้ว',
+      'edit.sameAccessPending': 'บันทึกสิทธิ์แบบเดียวกันแล้ว · ยังใช้ไม่ได้ในตอนนี้',
+      'edit.sameAccessUnavailable': 'โฟลเดอร์นี้ยังไม่รองรับสิทธิ์แบบเดียวกัน',
+      'edit.customAccess': 'Gemini แบบกำหนดเอง: {mode}',
+      'edit.customCommand': ' · คำสั่ง',
+      'edit.commonScope': 'ใช้ขอบเขตโฟลเดอร์และเพดานสิทธิ์ของเครื่องเดียวกัน การเปิด Gemini ใหม่ต้องยืนยันสิทธิ์เท่า GPT ในหน้าต่างระบบ สิทธิ์เดิมที่จำกัดกว่าจะไม่เปลี่ยนเอง Desktop และคำสั่งใช้ได้ตามสิทธิ์ที่เครื่องรองรับจริง',
+      'cn.target': 'การเชื่อมต่อ',
+      'cn.gptTarget': 'ChatGPT / Dotmai',
+      'cn.geminiTarget': 'Gemini',
+      'cn.routeChoice': 'เส้นทางเชื่อมต่อ',
+      'cn.routeHint': 'เลือกหน้าตั้งค่าเท่านั้น ไม่ได้เปิดหรือปิดผู้ให้บริการ',
+      'cn.advanced': 'สถานะขั้นสูง',
+      'cn.wireName': 'ชื่อเซิร์ฟเวอร์ในโปรโตคอล',
+      'cn.pasteName': 'ชื่อ Connector',
+      'cn.description': 'คำอธิบาย',
+      'cn.routeReady': 'เส้นทางรายงานว่าพร้อมในเครื่อง',
+      'cn.routeUnverified': 'ยังไม่ได้ยืนยันเส้นทาง',
+      'cn.otherRoutes': 'ตั้งค่าเส้นทางอื่น',
+      'cn.readySelected': '{ready} / 4 · {target}',
+      'ui.copy': 'คัดลอก',
+      'ui.copied': 'คัดลอกแล้ว',
+      'ui.copyFailed': 'คัดลอกไม่ได้ ตรวจสอบ Core และสิทธิ์เจ้าของเครื่อง',
+      'route.copyUrl': 'คัดลอก MCP URL ที่ตรวจแล้ว…',
+      'route.copyCoreUrl': 'คัดลอก Core URL…',
+      'route.copyDesktopUrl': 'คัดลอก Desktop URL…',
+      'route.localCopyCore': 'คัดลอก Core URL ในเครื่อง…',
+      'route.localCopyDesktop': 'คัดลอก Desktop URL ในเครื่อง…',
+      'up.open': 'เปิดหน้าอัปเดต',
+      'cn.observation': 'สังเกตสถานะ',
+      'prefs.title': 'การทำงานของ Desktop',
+      'prefs.autostart': 'เปิด ComGu เมื่อลงชื่อเข้าเครื่อง',
+      'prefs.tray': 'ย่อไปที่ System Tray · ให้ Core ทำงานต่อ',
+      'prefs.quit': 'ออกจาก ComGu',
+      'prefs.unavailable': 'การติดตั้งนี้ยังไม่รองรับ',
+      'prefs.trayRetained': 'บันทึกว่าเปิดไว้ · ยังใช้ Tray ไม่ได้ในตอนนี้ ปิดเพื่อถอนการตั้งค่าได้',
+      'prefs.loginRegistered': 'ลงทะเบียนกับระบบปฏิบัติการแล้ว นโยบายการลงชื่อเข้าเครื่องอาจควบคุมการเปิดจริง',
+      'prefs.loading': 'กำลังตรวจสอบค่าของ Desktop…',
+      'prefs.saved': 'บันทึกค่าของ Desktop แล้ว',
+      'prefs.failed': 'เปลี่ยนค่าของ Desktop ไม่สำเร็จ',
+      'prefs.note': 'ปิดเป็นค่าเริ่มต้น การออกจาก ComGu จะหยุด Core ที่โปรแกรมดูแลอยู่ ส่วนการปิดหน้าต่างจะให้ Core ทำงานต่อเมื่อโหมด Tray ที่รองรับทำงานอยู่เท่านั้น',
       'edit.rename': 'เปลี่ยนชื่อ',
       'edit.remove': 'นำออก',
       'edit.confirm': 'ยืนยันเลิกแชร์',
@@ -388,6 +489,11 @@
       'live.up': 'ออนไลน์',
       'live.off': 'ออฟไลน์',
       'live.updated': 'อัปเดต {time}',
+      'live.stale': 'กำลังตรวจสอบ · สถานะล่าสุด',
+      'sub.stale': 'ยังตรวจสอบสถานะ Core ไม่ได้ชั่วคราว',
+      'health.lastKnown': '{state} (ข้อมูลล่าสุดที่ได้รับ)',
+      'st.lastKnown': 'ข้อมูลล่าสุด · ยังตรวจสถานะไม่ได้ ปิดการควบคุมไว้',
+      'core.busy': 'Core ไม่ว่าง กำลังตรวจสอบอีกครั้ง',
       'header.stop': 'หยุด Core',
       'header.start': 'เริ่ม Core',
       'theme.toLight': 'เปลี่ยนเป็นโหมดสว่าง',
@@ -485,7 +591,7 @@
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
       'step.routingDesc': 'จัดการการตั้งค่า OpenAI การตรวจ Tailscale หรือ zrok2 ที่บันทึกไว้ สถานะเชื่อมต่อจริงตรวจสอบแยกกัน',
       'route.setupOpenAi': 'ตั้งค่าทันเนล OpenAI Core',
-      'route.setupId': 'Tunnel ID',
+      'route.setupId': 'OpenAI Core Tunnel ID',
       'route.setupKey': 'API key (กรอกได้อย่างเดียว)',
       'route.setupDesktopId': 'Tunnel ID แยกของ Desktop (ไม่บังคับ)',
       'route.enableBothConfirm': 'เปิดใช้ทันเนล Core และ Desktop ของ OpenAI ที่บันทึกไว้หรือไม่? Core จะเริ่มใหม่ อาจเผยแพร่ MCP ที่ได้รับอนุญาตสองเส้นทางและทำให้งานปัจจุบันหยุด',
@@ -603,6 +709,8 @@
       'act.loading': 'กำลังโหลดรายละเอียดงาน…',
       'act.loadingList': 'กำลังโหลด…',
       'act.unavailable': 'กิจกรรมไม่พร้อมใช้งาน',
+      'act.staleSnapshot': 'กิจกรรมที่รายงานล่าสุด ยังไม่ทราบว่างานกำลังทำอยู่หรือไม่ เวลาที่ใช้หยุดไว้ชั่วคราว',
+      'act.staleDetail': 'รายละเอียดงานที่รายงานล่าสุด ยังไม่ได้ตรวจสอบสถานะและผลลัพธ์ปัจจุบัน',
       'act.detailUnavailable': 'รายละเอียดงานไม่พร้อมใช้งาน',
       'act.state': 'สถานะ',
       'act.kind': 'ประเภท',
@@ -741,6 +849,7 @@
     token_unavailable: 'core.token_unavailable',
     refused: 'core.refused',
     unavailable: 'core.unavailable',
+    busy: 'core.busy',
     no_profile: 'core.no_profile',
   };
 
@@ -828,7 +937,6 @@
     detailCard: document.getElementById('detail-card'),
     detailTag: document.getElementById('detail-tag'),
     detailBody: document.getElementById('detail-body'),
-    toolsError: document.getElementById('tools-error'),
     serverName: document.getElementById('server-name'),
     toolsCount: document.getElementById('tools-count'),
     toolsList: document.getElementById('tools-list'),
@@ -854,10 +962,13 @@
     page: 'connections',
     core: null,
     coreError: null,
+    coreFresh: false,
     tools: null,
     toolsError: null,
+    toolsFresh: false,
     connections: null,
     connectionsError: null,
+    connectionsFresh: false,
     settings: null,
     editor: null,
     editorFresh: false,
@@ -865,14 +976,18 @@
     settingsError: null,
     activity: null,
     activityError: null,
+    activityFresh: false,
+    activityAt: 0,
     selectedId: null,
     detail: null,
     detailError: null,
+    detailFresh: false,
     detailLoading: false,
     detailState: null,
     detailAt: 0,
     filter: 'all',
     surface: 'core',
+    route: 'oai_tunnel',
     stopping: false,
     actionMessage: '',
     actionError: null,
@@ -880,7 +995,9 @@
     update: null,
     updateError: null,
     updateAction: null,
-    updateAutoChecked: false,
+    desktopPrefs: null,
+    desktopPrefsError: false,
+    desktopPrefsBusy: false,
   };
 
   const busy = {
@@ -891,12 +1008,15 @@
     activity: false,
     update: false,
     updateAction: false,
+    desktopPrefs: false,
   };
   let actionEpoch = 0;
   let ownerEpoch = 0;
   let detailRequest = 0;
   let pageGeneration = 0;
   let updatePollTimer = null;
+  let projectionTail = Promise.resolve();
+  let activeCycle = null;
   const rendered = {};
   let toastTimer = null;
 
@@ -1009,12 +1129,14 @@
   }
 
   function channelDotClass(value) {
+    if (!state.connectionsFresh) return '';
     if (isActiveState(value)) return 'is-on';
     if (value === 'refused') return 'is-bad';
     return '';
   }
 
   function channelTagClass(value) {
+    if (!state.connectionsFresh) return '';
     if (isActiveState(value)) return 'is-live';
     if (value === 'refused') return 'is-bad';
     return '';
@@ -1110,10 +1232,13 @@
   function renderHeader() {
     const running = coreRunning();
     const hasCore = !!state.core;
-    const offline = !running && (hasCore || !!state.coreError);
+    const stale = !state.coreFresh && (hasCore || !!state.coreError);
+    const offline = state.coreFresh && state.core?.core === 'not_connected';
 
     let subtitle;
-    if (!hasCore && !state.coreError) {
+    if (stale) {
+      subtitle = t('sub.stale');
+    } else if (!hasCore && !state.coreError) {
       subtitle = t('sub.checking');
     } else if (running) {
       const roots = state.settings && Array.isArray(state.settings.approved_roots)
@@ -1124,14 +1249,18 @@
       subtitle = t('sub.notConnected');
     }
     setText(elements.subtitle, subtitle);
-    setText(elements.version, hasCore && state.core.version ? 'v' + state.core.version : 'v5');
+    const installed = state.core?.version || state.update?.current_version;
+    setText(elements.version, installed ? 'v' + installed : 'v5');
+    elements.version.title = t('up.open');
+    elements.version.setAttribute('aria-label', t('up.open') + ' · ' + elements.version.textContent);
 
-    elements.live.classList.toggle('is-connected', running);
+    elements.live.classList.toggle('is-connected', running && state.coreFresh);
+    elements.live.classList.toggle('is-stale', stale);
     elements.live.classList.toggle('is-offline', offline);
-    setText(elements.liveState, running ? t('live.up') : (offline ? t('live.off') : t('live.checking')));
+    setText(elements.liveState, stale ? t('live.stale') : running ? t('live.up') : offline ? t('live.off') : hasCore ? coreStateLabel(state.core.core) : t('live.checking'));
     setText(
       elements.liveNote,
-      running && state.lastStatusAt ? t('live.updated', { time: formatClock(state.lastStatusAt) }) : '',
+      state.lastStatusAt && (running || stale) ? t('live.updated', { time: formatClock(state.lastStatusAt) }) : '',
     );
 
     elements.power.classList.toggle('is-running', running);
@@ -1151,7 +1280,8 @@
   }
 
   function canEdit() {
-    return !!(coreRunning() && state.core?.owned && state.editor && state.editorFresh && !state.stopping);
+    return !!(state.coreFresh && coreRunning() && state.core?.owned && !state.core?.owner_busy
+      && state.editor && state.editorFresh && !state.settingsError && !state.stopping);
   }
 
   function editButton(label, action) {
@@ -1182,7 +1312,8 @@
       toast(typeof error === 'string' ? error : t('edit.failed'));
     } finally {
       const coreFresh = await reconcileOwnerAction();
-      const [settingsFresh] = coreFresh ? await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]) : [false];
+      const settingsFresh = coreFresh && await refreshSettings();
+      if (coreFresh) { await refreshTools(); await refreshConnections(); }
       if (coreFresh && ownerActionEpoch === actionEpoch && generation === pageGeneration
           && panel?.classList.contains('is-active') && document.activeElement === document.body) {
         if (failed && settingsFresh && restoreFailure?.(panel)) return;
@@ -1205,7 +1336,7 @@
   }
 
   function geminiDesktopRights() {
-    if (!coreRunning() || state.stopping || state.toolsError || state.core?.owner_busy || (state.core?.owned && (geminiDesktopGrant() !== true || state.editor?.gemini_desktop_available !== true))) return [];
+    if (!state.coreFresh || !state.toolsFresh || !coreRunning() || state.stopping || state.toolsError || state.core?.owner_busy || (state.core?.owned && (geminiDesktopGrant() !== true || state.editor?.gemini_desktop_available !== true))) return [];
     const gemini = pickSurface(state.tools, 'gemini');
     const caps = gemini?.capabilities;
     if (!caps || !Array.isArray(gemini.tools)) return [];
@@ -1272,7 +1403,7 @@
 
   function geminiLiveTool(name, grant) {
     const gemini = pickSurface(state.tools, 'gemini');
-    return coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError
+    return state.coreFresh && state.toolsFresh && coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError
       && gemini?.capabilities?.[grant] === true && Array.isArray(gemini.tools)
       && gemini.tools.some(tool => tool.name === name && tool.live === true);
   }
@@ -1337,22 +1468,78 @@
   }
 
   function folderControls(root) {
+    const group = document.createElement('div');
+    group.className = 'folder-controls';
     const row = document.createElement('div');
     row.className = 'row-actions';
     const alias = root.alias;
-    const share = (chatgpt, gemini) => saveSetting(() => invoke('folder_share', { alias, chatgpt, gemini }));
-    const gpt = editButton('ChatGPT', () => share(!root.chatgpt, root.gemini));
-    gpt.setAttribute('aria-pressed', String(root.chatgpt));
-    gpt.dataset.focus = 'gpt-' + alias;
+    const currentRoot = () => {
+      const current = state.editor?.roots?.find(candidate => candidate.alias === alias);
+      return canEdit() && current && current.path === root.path && current.chatgpt === root.chatgpt
+        && current.gemini === root.gemini && current.gemini_command === root.gemini_command ? current : null;
+    };
+    const share = (chatgpt, gemini) => {
+      if (!currentRoot()) return;
+      return saveSetting(() => invoke('folder_share', { alias, chatgpt, gemini }));
+    };
+    const equivalent = chatgpt => {
+      if (currentRoot()?.gemini_equivalent_available !== true) return;
+      return saveSetting(() => invoke('folder_share_equivalent', { alias, chatgpt }));
+    };
+    const provider = document.createElement('select');
+    provider.className = 'folder-provider';
+    provider.dataset.focus = 'provider-' + alias;
+    provider.setAttribute('aria-label', t('edit.provider') + ' /' + alias);
+    const hasGemini = ['read','edit','full'].includes(root.gemini);
+    const providerValue = root.chatgpt ? (hasGemini ? 'both' : 'gpt') : (hasGemini ? 'gemini' : 'off');
+    for (const [value, key] of [['gpt','Gpt'],['gemini','Gemini'],['both','Both'],['off','Off']]) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = t('edit.provider' + key);
+      option.disabled = !hasGemini && ['gemini','both'].includes(value) && root.gemini_equivalent_available !== true;
+      provider.append(option);
+    }
+    provider.value = providerValue;
+    provider.disabled = !canEdit();
+    provider.addEventListener('change', () => {
+      const selected = provider.value;
+      // Report only saved grants, not an optimistic new selection while a
+      // trusted native confirmation dialog is pending or gets cancelled.
+      provider.value = providerValue;
+      if (!currentRoot() || !['gpt','gemini','both','off'].includes(selected) || selected === providerValue) return;
+      const gpt = selected === 'gpt' || selected === 'both';
+      const gemini = selected === 'gemini' || selected === 'both';
+      if (!gemini) return share(gpt, 'off');
+      if (hasGemini) return share(gpt, root.gemini);
+      // No narrower or broader fallback after owner refusal.
+      return equivalent(gpt);
+    });
+    const compact = document.createElement('div');
+    compact.className = 'folder-provider-row';
+    const scope = document.createElement('span');
+    scope.className = 'folder-scope';
+    scope.textContent = root.gemini === 'full'
+      ? t(root.gemini_equivalent_active === true ? 'edit.sameAccessSaved' : 'edit.sameAccessPending')
+      : hasGemini ? t('edit.customAccess', { mode: t('edit.' + root.gemini) })
+        + (root.gemini_command === true ? t('edit.customCommand') : '') : '';
+    compact.append(scope, provider);
+    group.append(compact);
+    const advanced = document.createElement('details');
+    advanced.className = 'folder-advanced';
+    advanced.dataset.folderAdvanced = alias;
+    const summary = document.createElement('summary');
+    summary.textContent = t('edit.advanced');
+    advanced.append(summary, row);
+    group.append(advanced);
     const mode = document.createElement('select');
     mode.setAttribute('aria-label', 'Gemini /' + alias);
     mode.dataset.focus = 'gemini-' + alias;
     const editOffered = geminiEditOffer(root);
-    for (const value of ['off', 'read', 'edit']) {
+    for (const value of ['off', 'read', 'edit', ...(root.gemini === 'full' ? ['full'] : [])]) {
       if (value === 'edit' && root.gemini !== 'edit' && !editOffered) continue;
       const option = document.createElement('option');
       option.value = value;
-      option.textContent = 'Gemini · ' + t(value === 'edit' && !editOffered
+      option.textContent = 'Gemini · ' + t(value === 'full' ? 'edit.sameAccessSaved' : value === 'edit' && !editOffered
         ? 'edit.geminiRetained' : value === 'edit' ? 'edit.geminiEditExisting' : 'edit.' + value);
       mode.append(option);
     }
@@ -1369,16 +1556,27 @@
     const grantNote = hint(t(grantHint));
     grantNote.id = 'gemini-grant-limit-' + alias;
     grantNote.classList.add('gemini-grant-note');
-    mode.setAttribute('aria-describedby', grantNote.id);
+    if (root.gemini !== 'full') mode.setAttribute('aria-describedby', grantNote.id);
     mode.addEventListener('change', () => {
-      if (!['off', 'read', 'edit'].includes(mode.value)) return;
+      if (!canEdit() || !['off', 'read', 'edit'].includes(mode.value)) { mode.value = root.gemini; return; }
       if (mode.value === 'edit' && root.gemini !== 'edit' && !geminiEditOffer(root)) {
         mode.value = root.gemini;
         return;
       }
       share(root.chatgpt, mode.value);
     });
-    const commandControls = folderCommandControls(root);
+    // The normal full-access row has no duplicate Edit/Command toggles.
+    // Advanced mode still supports explicit downgrade/revocation; existing
+    // narrower settings remain editable and are never upgraded on load.
+    const commandControls = root.gemini === 'full' ? [] : folderCommandControls(root);
+    const upgrade = editButton(t('edit.sameAccess'), () => equivalent(root.chatgpt));
+    upgrade.dataset.focus = 'equivalent-' + alias;
+    upgrade.disabled ||= root.gemini_equivalent_available !== true;
+    const upgradeControls = root.gemini === 'full' && root.gemini_equivalent_active === true ? []
+      : hasGemini && root.gemini_equivalent_available === true ? [upgrade] : [];
+    if (!hasGemini && root.gemini_equivalent_available !== true) provider.title = t('edit.sameAccessUnavailable');
+    const existingControls = () => [mode, ...upgradeControls, rename, remove, ...commandControls,
+      ...(root.gemini === 'full' ? [] : [grantNote])];
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
       input.value = alias;
@@ -1404,7 +1602,7 @@
       });
       input.dataset.focus = 'rename-input-' + alias;
       submit.dataset.focus = 'rename-' + alias;
-      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove, ...commandControls, grantNote); rename.focus(); };
+      const cancel = () => { row.replaceChildren(...existingControls()); rename.focus(); };
       input.addEventListener('keydown', event => {
         if (event.key === 'Enter') submit.click();
         if (event.key === 'Escape') cancel();
@@ -1416,12 +1614,12 @@
     rename.dataset.focus = 'rename-' + alias;
     const remove = editButton(t('edit.remove'), () => {
       const confirm = editButton(t('edit.confirm'), () => saveSetting(() => invoke('folder_remove', { alias })));
-      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove, ...commandControls, grantNote); remove.focus(); });
+      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(...existingControls()); remove.focus(); });
       row.replaceChildren(confirm, cancel);
       cancel.focus();
     });
-    row.append(gpt, mode, rename, remove, ...commandControls, grantNote);
-    return row;
+    row.append(...existingControls());
+    return group;
   }
 
   function homePermissionCaps() {
@@ -1437,7 +1635,7 @@
     // Read-only mode may still preserve read/screen/clipboard-read grants.
     // Revocation must remain possible, but no grant can be enabled while
     // read-only is on (or when its current state is not known).
-    return canEdit() && !state.core?.owner_busy && !!state.settings && !state.toolsError
+    return canEdit() && state.toolsFresh && !state.core?.owner_busy && !!state.settings && !state.toolsError
       && (!enabled || state.settings.read_only === false);
   }
 
@@ -1445,6 +1643,7 @@
     elements.permsBody.replaceChildren();
     const caps = homePermissionCaps();
     if (state.editorStatus) elements.permsBody.append(hint(t('edit.owner' + state.editorStatus)));
+    if (state.tools && !state.toolsFresh) elements.permsBody.append(hint(t('st.lastKnown')));
     if (!caps) {
       elements.permsBody.append(empty(t('perm.none')), geminiDesktopPermission('home'));
       return;
@@ -1502,7 +1701,8 @@
   }
 
   function renderHomeFolders() {
-    elements.foldersBody.replaceChildren(addFolderButton('home'));
+    const open = new Set([...elements.foldersBody.querySelectorAll('details[data-folder-advanced][open]')].map(node => node.dataset.folderAdvanced));
+    elements.foldersBody.replaceChildren(addFolderButton('home'), hint(t('edit.commonScope')));
     if (state.editorStatus) elements.foldersBody.append(hint(t('edit.owner' + state.editorStatus)));
     const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
@@ -1529,7 +1729,11 @@
       path.title = root.path;
       head.append(alias, path);
       row.append(head);
-      if (state.editor) row.append(folderControls(root));
+      if (state.editor) {
+        const controls = folderControls(root);
+        controls.querySelector('details').open = open.has(root.alias);
+        row.append(controls);
+      }
       elements.foldersBody.append(row);
     }
   }
@@ -1553,8 +1757,8 @@
     const core = state.core;
     addFact(
       t('health.core'),
-      core ? coreStateLabel(core.core) : t('st.notReported'),
-      core ? core.core !== 'running' : false,
+      core ? (state.coreFresh ? coreStateLabel(core.core) : t('health.lastKnown', { state: coreStateLabel(core.core) })) : t('st.notReported'),
+      core ? state.coreFresh && core.core !== 'running' : false,
     );
     addFact(t('health.coreVersion'), core && core.core_version ? core.core_version : t('st.notReported'));
     addFact(t('health.desktopVersion'), core && core.version ? core.version : t('st.notReported'));
@@ -1564,7 +1768,8 @@
       t('health.admission'),
       core ? (core.admitted ? t('health.admitted') : t('health.notAdmitted')) : t('st.notReported'),
     );
-    addFact(t('health.channels'), channelSummary());
+    addFact(t('health.channels'), state.connections && !state.connectionsFresh
+      ? t('health.lastKnown', { state: channelSummary() }) : channelSummary());
     addFact(t('health.profile'), core && core.profile ? core.profile : t('st.notSet'));
     elements.healthBody.append(facts);
   }
@@ -1578,6 +1783,7 @@
       );
       return;
     }
+    if (!state.activityFresh) elements.feedBody.append(hint(t('act.staleSnapshot')));
     const jobs = (data.running || []).concat(data.history || []);
     jobs.sort((a, b) => {
       const left = a.started_at || a.created_at || 0;
@@ -1614,17 +1820,17 @@
     const key = lang + '|' + JSON.stringify([
       state.tools, state.toolsError,
       state.settings, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
-      state.core, state.coreError,
-      state.connections, state.connectionsError,
-      state.activity, state.activityError,
+      state.core, state.coreError, state.coreFresh,
+      state.connections, state.connectionsError, state.connectionsFresh, state.toolsFresh,
+      state.activity, state.activityError, state.activityFresh,
     ]);
     if (!changed('home', key)) return;
     // Refresh telemetry without replacing focused controls or an unsaved alias.
-    if (changed('home-perms', JSON.stringify([lang, state.tools, state.settings?.read_only, canEdit(), state.editorStatus, geminiDesktopGrant(), state.editor?.gemini_desktop_available, geminiDesktopStatus()]))) {
+    if (changed('home-perms', JSON.stringify([lang, state.tools, state.toolsFresh, state.coreFresh, state.settings?.read_only, canEdit(), state.editorStatus, geminiDesktopGrant(), state.editor?.gemini_desktop_available, geminiDesktopStatus()]))) {
       renderHomePerms();
     }
     if (changed('home-folders', JSON.stringify([
-      lang, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
+      lang, state.coreFresh, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
       state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
       !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy,
     ]))) {
@@ -1642,7 +1848,29 @@
   }
 
   // Selection is entirely local; keep native WebView permission denial intact.
-  function selectableField(label, value, fieldKey) {
+  function nativeCopyButton(label, field, enabled) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-solid';
+    button.textContent = label;
+    button.disabled = !canEdit() || !enabled;
+    button.addEventListener('click', async () => {
+      if (!canEdit() || button.disabled) return;
+      button.disabled = true;
+      try {
+        if (await invoke('copy_connection_field', { field }) === true) toast(t('ui.copied'));
+      } catch (_) { toast(t('ui.copyFailed')); }
+      finally { button.disabled = !canEdit() || !enabled; }
+    });
+    return button;
+  }
+
+  function copyUrlButton(label, field) {
+    return state.editor?.connector_copy_urls?.[field] === true
+      ? nativeCopyButton(t(label), field, true) : null;
+  }
+
+  function selectableField(label, value, fieldKey, copyField = null) {
     const field = document.createElement('div');
     field.className = 'field';
     const title = document.createElement('span');
@@ -1668,12 +1896,12 @@
       input.select();
       toast(t('ui.selected'));
     });
-    row.append(input, select);
+    row.append(input, copyField ? nativeCopyButton(t('ui.copy'), copyField, !!value) : select);
     field.append(title, row);
     return field;
   }
 
-  function connectorCard(name, tagText, serverName, channel) {
+  function connectorCard(surface, name, tagText, serverName, channel) {
     const card = document.createElement('div');
     card.className = 'connector';
     const head = document.createElement('div');
@@ -1681,17 +1909,33 @@
     const title = document.createElement('b');
     title.textContent = name;
     head.append(title, tag(tagText));
-    if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+    if (channel) head.append(tag(state.connectionsFresh ? channelStateLabel(channel.state) : t('health.lastKnown', { state: channelStateLabel(channel.state) }), state.connectionsFresh ? channelTagClass(channel.state) : ''));
     else head.append(tag(t('cn.notReported')));
     card.append(head);
-
-    card.append(selectableField(t('cn.serverName'), serverName, name));
+    const copy = state.editor?.connector_copy?.[surface];
+    if (typeof copy?.name === 'string' && typeof copy?.description === 'string') {
+      card.append(selectableField(t('cn.pasteName'), copy.name, surface + '-name', surface + '_name'));
+      card.append(selectableField(t('cn.description'), copy.description, surface + '-description', surface + '_description'));
+      const raw = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = t('cn.wireName');
+      raw.append(summary, selectableField(t('cn.wireName'), serverName, surface + '-wire'));
+      card.append(raw);
+    } else {
+      // Only show the actual wire name when canonical owner copy data isn't
+      // available. Don't claim a copy feature or invent a URL.
+      card.append(selectableField(t('cn.wireName'), serverName, surface + '-wire'));
+    }
+    if (surface === 'gemini') {
+      const copyUrl = copyUrlButton('route.copyUrl', 'gemini_url');
+      if (copyUrl) card.append(copyUrl);
+    }
 
     const detail = document.createElement('p');
     detail.className = 'hint';
     detail.textContent = channel ? channel.detail : t('cn.notReported');
     card.append(detail);
-    if (channel) card.append(tag(t(channel.request_seen ? 'cn.seen' : 'cn.wait')));
+    if (channel) card.append(tag(state.connectionsFresh ? t(channel.request_seen ? 'cn.seen' : 'cn.wait') : t('health.lastKnown', {state: t(channel.request_seen ? 'cn.seen' : 'cn.wait')})));
     return card;
   }
 
@@ -1878,7 +2122,7 @@
 
   function hostedGeminiRoots() {
     return Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => ['read','edit'].includes(root.gemini)) : [];
+      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini)) : [];
   }
 
   async function hostedZrokAction(command, args, successKey) {
@@ -1976,6 +2220,12 @@
     return details;
   }
 
+  function ownerRouteText(key) {
+    const description = t(key);
+    return state.coreFresh && state.editorFresh && !state.stopping
+      ? description : t('health.lastKnown', {state: description});
+  }
+
   function hostedZrokControls(preserved) {
     const status = hostedZrokStatus();
     if (!status) {
@@ -1989,15 +2239,15 @@
     const title = document.createElement('b');
     title.textContent = t('route.zrokHostedTitle');
     box.append(title, hint(t('route.zrokHostedSeparate')));
-    box.append(hint(t(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
+    box.append(hint(ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
     if (status.proof_ready) {
       const url = editButton(t('route.zrokHostedShowUrl'), () => {
         if (hostedZrokStatus()?.proof_ready) return hostedZrokAction('show_hosted_zrok_url');
       });
       url.dataset.focus = 'hosted-zrok-url';
       box.append(url);
-      if (status.paired) box.append(hint(t('route.zrokHostedPaired')));
-      if (status.resumable) box.append(hint(t('route.zrokHostedResumable')));
+      if (status.paired) box.append(hint(ownerRouteText('route.zrokHostedPaired')));
+      if (status.resumable) box.append(hint(ownerRouteText('route.zrokHostedResumable')));
       else {
         const pair = editButton(t('route.zrokHostedArm'), () => {
           const live = hostedZrokStatus();
@@ -2032,7 +2282,7 @@
       return row;
     }
     const enabled = Number.isInteger(mode.local_port);
-    row.append(hint(t(mode.ready ? 'route.manualReady'
+    row.append(hint(ownerRouteText(mode.ready ? 'route.manualReady'
       : mode.cloudflared_configured && mode.cloudflared_state==='stopped' ? 'route.cloudflaredOriginClosed'
       : enabled ? 'route.manualRefused' : 'route.manualDisabled')));
     const field = document.createElement('input');
@@ -2057,7 +2307,7 @@
       stopped:'route.cloudflaredStopped',unavailable:'route.cloudflaredUnavailable',
       cleanup_unconfirmed:'route.cloudflaredCleanup'
     };
-    if (mode.cloudflared_configured && cloudLabels[cloudState]) row.append(hint(t(cloudLabels[cloudState])),hint(t('route.cloudflaredLimit')));
+    if (mode.cloudflared_configured && cloudLabels[cloudState]) row.append(hint(ownerRouteText(cloudLabels[cloudState])),hint(t('route.cloudflaredLimit')));
     if (mode.cloudflared_setup_available && cloudState !== 'cleanup_unconfirmed') {
       const startCloud = editButton(t('route.cloudflaredStart'), () => {
         if (!canEdit() || !state.editor?.manual_origin?.cloudflared_setup_available
@@ -2078,6 +2328,9 @@
       });
       details.dataset.focus='cloudflared-origin-details';
       row.append(details);
+      for (const [label, field] of [['route.copyCoreUrl','cloudflared_core_url'], ['route.copyDesktopUrl','cloudflared_desktop_url']]) {
+        const copy = copyUrlButton(label, field); if (copy) row.append(copy);
+      }
     }
     if (enabled) {
       const stop = editButton(t('route.manualDisable'), () => {
@@ -2094,6 +2347,9 @@
       });
       details.dataset.focus = 'manual-origin-details';
       row.append(details);
+      for (const [label, field] of [['route.localCopyCore','manual_core_url'], ['route.localCopyDesktop','manual_desktop_url']]) {
+        const copy = copyUrlButton(label, field); if (copy) row.append(copy);
+      }
     }
     return row;
   }
@@ -2108,7 +2364,7 @@
     const name = document.createElement('b');
     name.textContent = t(CHANNEL_NAMES[id]);
     head.append(dot, name);
-    if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+    if (channel) head.append(tag(state.connectionsFresh ? channelStateLabel(channel.state) : t('health.lastKnown', { state: channelStateLabel(channel.state) }), channelTagClass(channel.state)));
     else head.append(tag(t('cn.notReported')));
     const detail = document.createElement('p');
     detail.className = 'conn-reason' + (channel && channel.state === 'refused' ? ' is-bad' : '');
@@ -2148,7 +2404,8 @@
   }
 
   function renderConnectionsSetup() {
-    const openSteps = new Set([...elements.setupBody.querySelectorAll('details[open]')].map(node => node.dataset.step));
+    const priorSteps = new Map([...elements.setupBody.querySelectorAll('details[data-step]')].filter(node => node.dataset.step).map(node => [node.dataset.step, node.open]));
+    const openSteps = new Set([...priorSteps].filter(([,open]) => open).map(([step]) => step));
     const scroll = elements.setupBody.scrollTop;
     const previousOpenAi = elements.setupBody.querySelector('details[data-openai-setup]');
     const preservedOpenAi = previousOpenAi?.open && !previousOpenAi.closest('details:not([open])') && canEdit()
@@ -2185,7 +2442,7 @@
     } : null;
     elements.setupBody.replaceChildren();
     const roots = (state.core?.owned || state.core?.owner_busy) && Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit'].includes(root.gemini))
+      ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit', 'full'].includes(root.gemini))
       : state.settings && Array.isArray(state.settings.approved_roots)
         ? state.settings.approved_roots
         : null;
@@ -2201,7 +2458,52 @@
       id,
       channel: channels[id] || null,
     }));
-    const routingActive = routing.some((item) => item.channel && isActiveState(item.channel.state));
+    const routeTarget = ['tailscale','zrok2'].includes(state.route) ? 'gemini' : 'gpt';
+    const selectedRoute = channels[state.route];
+    const routeFresh = state.coreFresh && state.connectionsFresh;
+    const routingActive = routeFresh && (state.route === 'zrok2'
+      ? state.editorFresh && hostedStatus?.proof_ready === true
+      : state.route === 'manual'
+        ? state.editorFresh && state.editor?.manual_origin?.ready === true
+        : selectedRoute && isActiveState(selectedRoute.state));
+    const selectedRoots = roots?.filter(root => routeTarget === 'gpt'
+      ? root.chatgpt !== false : ['read','edit','full'].includes(root.gemini));
+    const routeChooser = document.createElement('div');
+    routeChooser.className = 'route-chooser';
+    const routeLabel = document.createElement('label');
+    routeLabel.textContent = t('cn.routeChoice');
+    routeLabel.htmlFor = 'setup-route';
+    const selectRoute = document.createElement('select');
+    selectRoute.id = 'setup-route';
+    for (const [value, label] of [
+      ['oai_tunnel', t('cn.gptTarget') + ' · OpenAI'],
+      ['manual', t('cn.gptTarget') + ' · ' + t('route.manualTitle')],
+      ['tailscale', t('cn.geminiTarget') + ' · Tailscale (' + t('cn.observation') + ')'],
+      ['zrok2', t('cn.geminiTarget') + ' · zrok2'],
+    ]) {
+      const option = document.createElement('option');
+      option.value = value; option.textContent = label;
+      selectRoute.append(option);
+    }
+    selectRoute.value = state.route;
+    selectRoute.addEventListener('change', () => {
+      if (!['oai_tunnel','manual','tailscale','zrok2'].includes(selectRoute.value)) return;
+      // Switching setup views clears any write-only provider form drafts.
+      elements.setupBody.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
+      elements.setupBody.querySelectorAll('form.route-setup').forEach(form => {
+        form.reset();
+        const disclosure = form.closest('details');
+        if (disclosure) disclosure.open = false;
+      });
+      state.route = selectRoute.value;
+      const routeDetails = elements.setupBody.querySelector('details[data-step=routing]');
+      if (routeDetails) routeDetails.open = true;
+      delete rendered['connection-setup'];
+      renderConnections();
+      document.getElementById('setup-route')?.focus();
+    });
+    routeChooser.append(routeLabel, selectRoute, hint(t('cn.routeHint')));
+    elements.setupBody.append(routeChooser);
 
     const steps = [
       {
@@ -2210,7 +2512,7 @@
         desc: core
           ? (core.message || coreStateLabel(core.core))
           : (state.coreError || t('step.coreWaiting')),
-        done: running,
+        done: running && state.coreFresh,
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'step-actions';
@@ -2221,10 +2523,10 @@
       {
         id: 'folder',
         title: t('step.folder'),
-        desc: roots === null
+        desc: selectedRoots == null
           ? t('step.folderWaiting')
-          : (roots.length ? t('step.folderDescCount', { n: roots.length }) : t('step.folderDesc')),
-        done: roots !== null && roots.length > 0 && !state.editorStatus,
+          : (selectedRoots.length ? t('step.folderDescCount', { n: selectedRoots.length }) : t('step.folderDesc')),
+        done: !!(selectedRoots?.length && !state.editorStatus && state.coreFresh),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'step-actions';
@@ -2243,42 +2545,61 @@
       },
       {
         id: 'chatgpt',
-        title: t('step.chatgpt'),
+        title: t('cn.gptTarget'),
         desc: t('step.chatgptDesc'),
-        done: !!(running && coreChannel && isActiveState(coreChannel.state) && coreChannel.request_seen),
+        done: !!(running && routeFresh && coreChannel && isActiveState(coreChannel.state) && coreChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
-          wrap.append(connectorCard('ComGu Core', t('cn.required'), surfaceServer('core'), coreChannel));
-          wrap.append(connectorCard('ComGu Desktop', t('cn.optional'), surfaceServer('desktop'), desktopChannel));
+          wrap.append(connectorCard('core', 'ComGu Core', t('cn.required'), surfaceServer('core'), coreChannel));
+          wrap.append(connectorCard('desktop', 'ComGu Desktop', t('cn.optional'), surfaceServer('desktop'), desktopChannel));
           return wrap;
         },
       },
       {
         id: 'gemini',
-        title: t('step.gemini'),
+        title: t('cn.geminiTarget'),
         desc: geminiDescription() + ' ' + geminiDesktopStatus(),
-        done: !!(running && geminiChannel && isActiveState(geminiChannel.state) && geminiChannel.request_seen),
+        done: !!(running && routeFresh && geminiChannel && isActiveState(geminiChannel.state) && geminiChannel.request_seen),
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'connectors';
-          wrap.append(connectorCard('ComGu Gemini', geminiConnectorTag(), surfaceServer('gemini'), geminiChannel), geminiDesktopPermission('connections'));
+          wrap.append(connectorCard('gemini', 'ComGu Gemini', geminiConnectorTag(), surfaceServer('gemini'), geminiChannel), geminiDesktopPermission('connections'));
           return wrap;
         },
       },
       {
         id: 'routing',
-        title: t('step.routing'),
-        desc: t('step.routingDesc'),
+        title: t('cn.routeChoice'),
+        desc: t(routingActive ? 'cn.routeReady' : 'cn.routeUnverified') + ' · ' + t('step.routingDesc'),
         done: routingActive,
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'routes';
+          const other = document.createElement('details');
+          other.dataset.step = 'other-routes';
+          other.open = openSteps.has('other-routes');
+          const summary = document.createElement('summary');
+          summary.textContent = t('cn.otherRoutes');
+          other.append(summary);
           for (const item of routing) {
-            wrap.append(routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
-              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null));
+            const row = routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
+              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null);
+            const selected = item.id === state.route || (state.route === 'oai_tunnel' && item.id === 'oai_desktop_tunnel');
+            (selected ? wrap : other).append(row);
           }
-          wrap.append(manualOriginRow());
+          (state.route === 'manual' ? wrap : other).append(manualOriginRow());
+          other.addEventListener('toggle', () => {
+            if (!other.open) {
+              other.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
+              other.querySelectorAll('form.route-setup').forEach(form => {
+                form.reset();
+                const disclosure = form.closest('details');
+                if (disclosure && disclosure !== other) disclosure.open = false;
+              });
+            }
+          });
+          wrap.append(other);
           return wrap;
         },
       },
@@ -2286,12 +2607,14 @@
 
     let firstOpen = null;
     let doneCount = 0;
+    const chosenConnector = routeTarget === 'gpt' ? 'chatgpt' : 'gemini';
     for (const step of steps) {
-      if (step.id === 'routing') continue; // Optional transport.
-      if (step.done) doneCount += 1;
+      if (['chatgpt','gemini'].includes(step.id) && step.id !== chosenConnector) continue;
+      const ready = step.id === 'folder' ? !!(selectedRoots?.length && !state.editorStatus && state.coreFresh) : step.done;
+      if (ready) doneCount += 1;
       else if (!firstOpen) firstOpen = step;
     }
-    setText(elements.setupCount, doneCount + ' / ' + (steps.length - 1));
+    setText(elements.setupCount, t('cn.readySelected', { ready: doneCount, target: t(routeTarget === 'gpt' ? 'cn.gptTarget' : 'cn.geminiTarget') }));
 
     const list = document.createElement('ol');
     list.className = 'wizard';
@@ -2312,10 +2635,10 @@
       body.append(heading, paragraph);
       // Users must be able to inspect previously completed connections, not
       // mistake a historical request for current provider authentication.
-      if (step.done && ['chatgpt', 'gemini', 'routing'].includes(step.id)) {
+      if (step.id === 'routing' || (step.done && ['chatgpt', 'gemini'].includes(step.id))) {
         const disclosure = document.createElement('details');
         disclosure.dataset.step = step.id;
-        disclosure.open = openSteps.has(step.id);
+        disclosure.open = priorSteps.has(step.id) ? priorSteps.get(step.id) : !step.done;
         const summary = document.createElement('summary');
         summary.textContent = t('cn.details');
         disclosure.append(summary, step.body());
@@ -2363,7 +2686,7 @@
   function renderConnectionsChannels() {
     elements.channelsBody.replaceChildren();
     const channels = channelLookup();
-    const scope = hint(t('cn.scopeNote'));
+    const scope = hint(t('cn.scopeNote') + (state.connections && !state.connectionsFresh ? ' ' + t('st.lastKnown') : ''));
     scope.className = 'hint channel-scope';
     elements.channelsBody.append(scope);
     let active = 0;
@@ -2381,48 +2704,40 @@
       dot.className = 'conn-dot' + (channel ? ' ' + channelDotClass(channel.state) : '');
       const name = document.createElement('span');
       name.className = 'chan-name';
-      name.textContent = t(CHANNEL_NAMES[id]);
+      name.textContent = id;
       head.append(dot, name);
-      if (channel) head.append(tag(channelStateLabel(channel.state), channelTagClass(channel.state)));
+      if (channel) head.append(tag(state.connectionsFresh ? channelStateLabel(channel.state) : t('health.lastKnown', { state: channelStateLabel(channel.state) }), channelTagClass(channel.state)));
       else head.append(tag(t('cn.notReported')));
       row.append(head);
 
-      const kv = document.createElement('div');
-      kv.className = 'kv';
-      kv.append(
-        kvRow(t('cn.channel'), id),
-        kvRow(t('cn.state'), channel ? channel.state : t('cn.notReported')),
-      );
-      row.append(kv);
-
-      const detail = document.createElement('p');
-      detail.className = 'chan-detail' + (channel && channel.state === 'refused' ? ' is-bad' : '');
-      detail.textContent = channel ? channel.detail : t('cn.notReported');
-      row.append(detail);
-      if (channel && ['chatgpt_core', 'chatgpt_desktop', 'gemini_gateway'].includes(id)) {
-        row.append(tag(t(channel.request_seen ? 'cn.seen' : 'cn.wait')));
-      }
+      // Advanced diagnostics retain exact machine values (including raw
+      // request_seen), not a second set of main setup status cards.
+      const machine = document.createElement('code');
+      machine.className = 'machine-status';
+      machine.textContent = channel ? JSON.stringify(channel) : t('cn.notReported');
+      row.append(machine);
       elements.channelsBody.append(row);
     }
     setText(
       elements.channelsCount,
-      state.connections ? active + ' / ' + ids.length : '—',
+      state.connections ? (state.connectionsFresh ? active + ' / ' + ids.length : t('health.lastKnown', {state: active + ' / ' + ids.length})) : '—',
     );
   }
 
   function renderConnections() {
-    const setupKey = lang + '|' + JSON.stringify([
-      state.core, state.coreError,
+    const setupKey = lang + '|' + JSON.stringify([state.route,
+      state.core, state.coreError, state.coreFresh, state.toolsFresh, state.connectionsFresh,
       state.settings?.approved_roots, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.connections, state.connectionsError,
       SURFACES.map(surfaceServer), geminiDescription(), geminiDesktopStatus(),
     ]);
     if (changed('connection-setup', setupKey)) renderConnectionsSetup();
-    if (changed('connection-channels', JSON.stringify([lang, state.connections]))) renderConnectionsChannels();
+    if (changed('connection-channels', JSON.stringify([lang, state.connections, state.connectionsFresh]))) renderConnectionsChannels();
   }
 
   function jobMeta(job, section) {
-    const label = jobStateLabel(job.state);
+    const label = section === 'running' && !state.activityFresh
+      ? t('health.lastKnown', {state: jobStateLabel(job.state)}) : jobStateLabel(job.state);
     if (section === 'running') {
       if (job.started_at) {
         return label + ' · ' + t('act.started') + ' ' + formatTime(job.started_at);
@@ -2438,7 +2753,7 @@
 
   function jobSide(job, section) {
     if (section === 'running') {
-      return job.started_at ? formatDuration(job.started_at, null) : jobStateLabel(job.state);
+      return job.started_at ? formatDuration(job.started_at, state.activityFresh ? null : state.activityAt) : jobStateLabel(job.state);
     }
     return job.outcome_code || jobStateLabel(job.state);
   }
@@ -2453,7 +2768,7 @@
 
     const dot = document.createElement('span');
     dot.className = 'job-dot'
-      + (job.state === 'running' ? ' is-running' : (problem ? ' is-bad' : ''));
+      + (state.activityFresh && job.state === 'running' ? ' is-running' : (problem ? ' is-bad' : ''));
     dot.setAttribute('aria-hidden', 'true');
 
     const main = document.createElement('span');
@@ -2469,7 +2784,7 @@
     const side = document.createElement('span');
     side.className = 'job-side' + (problem ? ' is-bad' : '');
     side.textContent = jobSide(job, section);
-    if (section === 'running' && job.started_at) side.dataset.startedAt = String(job.started_at);
+    if (section === 'running' && state.activityFresh && job.started_at) side.dataset.startedAt = String(job.started_at);
 
     row.append(dot, main, side);
     row.addEventListener('click', () => { selectJob(job.id); });
@@ -2506,7 +2821,7 @@
     const data = state.activity;
     const running = data && Array.isArray(data.running) ? data.running : [];
     const history = data && Array.isArray(data.history) ? data.history : [];
-    setText(elements.runningCount, data ? String(running.length) : '—');
+    setText(elements.runningCount, data ? (state.activityFresh ? String(running.length) : t('health.lastKnown', {state: String(running.length)})) : '—');
     const listEmpty = state.activityError ? t('act.unavailable') : t('act.loadingList');
     renderJobList(
       elements.runningList,
@@ -2514,12 +2829,14 @@
       'running',
       data ? t('act.emptyRunning') : listEmpty,
     );
+    if (data && !state.activityFresh) elements.runningList.prepend(hint(t('act.staleSnapshot')));
     const shown = state.filter === 'problems' ? history.filter(isProblem) : history;
     let historyEmpty;
     if (!data) historyEmpty = listEmpty;
     else if (state.filter === 'problems') historyEmpty = t('act.emptyProblems');
     else historyEmpty = t('act.emptyHistory');
     renderJobList(elements.historyList, shown, 'history', historyEmpty);
+    if (data && !state.activityFresh) elements.historyList.prepend(hint(t('act.staleSnapshot')));
     if (data?.truncated) {
       elements.historyList.prepend(hint(t('act.truncated', { n: data.running.length + data.history.length })));
     }
@@ -2596,8 +2913,10 @@
 
     const problem = isProblem(job);
     const running = job.state === 'running' || job.state === 'queued';
-    tagElement.textContent = job.outcome_code || jobStateLabel(job.state);
-    tagElement.className = 'tag is-mono' + (problem ? ' is-bad' : (running ? ' is-live' : ''));
+    const fresh = state.detailFresh && state.activityFresh;
+    const labelState = job.outcome_code || jobStateLabel(job.state);
+    tagElement.textContent = fresh ? labelState : t('health.lastKnown', {state: labelState});
+    tagElement.className = 'tag is-mono' + (fresh ? (problem ? ' is-bad' : (running ? ' is-live' : '')) : '');
 
     const head = document.createElement('div');
     head.className = 'detail-head';
@@ -2612,9 +2931,10 @@
     if (job.started_at) meta.append(metaItem(t('act.started'), formatTime(job.started_at)));
     if (job.finished_at) meta.append(metaItem(t('act.finished'), formatTime(job.finished_at)));
     if (job.started_at) {
-      meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at)));
+      meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at || (fresh ? null : state.detailAt))));
     }
     head.append(selectableField(t('act.id'), job.id), command, meta);
+    if (!fresh) head.append(hint(t('act.staleDetail')));
     if (job.command_truncated) {
       const note = document.createElement('p');
       note.className = 'detail-note';
@@ -2640,14 +2960,14 @@
   }
 
   function renderActivity() {
-    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.filter]);
+    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh, state.filter]);
     if (changed('activityLists', listKey)) renderActivityLists();
     else updateJobSelection();
     for (const elapsed of elements.runningList.querySelectorAll('[data-started-at]')) {
-      setText(elapsed, formatDuration(Number(elapsed.dataset.startedAt), null));
+      if (state.activityFresh) setText(elapsed, formatDuration(Number(elapsed.dataset.startedAt), null));
     }
     const detailKey = lang + '|' + JSON.stringify([
-      state.selectedId, state.detail, state.detailError, state.detail?.id !== state.selectedId && state.detailLoading,
+      state.selectedId, state.detail, state.detailError, state.detailFresh, state.activityFresh, state.detail?.id !== state.selectedId && state.detailLoading,
     ]);
     if (changed('activityDetail', detailKey)) renderActivityDetail();
   }
@@ -2659,7 +2979,9 @@
       button.classList.toggle('is-sel', selected);
       button.setAttribute('aria-pressed', selected ? 'true' : 'false');
     }
-    setText(elements.serverName, surface ? surface.server_name : t('tl.notReported'));
+    const canonical = { core:'ComGu Core', desktop:'ComGu Desktop', gemini:'ComGu Gemini' };
+    setText(elements.serverName, surface ? canonical[state.surface] : t('tl.notReported'));
+    elements.serverName.title = surface?.server_name || '';
     elements.toolsList.replaceChildren();
     elements.capsList.replaceChildren();
     if (!surface) {
@@ -2672,6 +2994,7 @@
     if (state.surface === 'gemini') elements.toolsList.append(hint(geminiDescription()), hint(geminiDesktopStatus()));
     const tools = Array.isArray(surface.tools) ? surface.tools : [];
     const desktopRights = state.surface === 'gemini' ? geminiDesktopRights() : null;
+    const fresh = state.coreFresh && state.toolsFresh;
     const isLive = tool => tool.live === true && (!desktopRights || (tool.name === 'observe'
       ? desktopRights.includes('screen') : tool.name === 'computer'
         ? desktopRights.some(right => right !== 'screen') : true));
@@ -2679,7 +3002,8 @@
     for (const tool of tools) {
       if (isLive(tool)) live += 1;
     }
-    setText(elements.toolsCount, t('tl.count', { live, disabled: tools.length - live }));
+    setText(elements.toolsCount, fresh ? t('tl.count', { live, disabled: tools.length - live }) : t('health.lastKnown', { state: t('tl.count', { live, disabled: tools.length - live }) }));
+    if (!fresh) elements.toolsList.append(hint(t('st.lastKnown')));
     if (!tools.length) {
       elements.toolsList.append(empty(t('tl.empty')));
     } else {
@@ -2692,7 +3016,7 @@
         name.textContent = tool.name;
         const side = document.createElement('span');
         side.className = 'tool-side';
-        side.append(tag(isLive(tool) ? t('tl.live') : t('tl.disabled'), isLive(tool) ? 'is-live' : 'is-bad'));
+        side.append(tag(fresh ? (isLive(tool) ? t('tl.live') : t('tl.disabled')) : t('health.lastKnown', { state: tool.live ? t('tl.live') : t('tl.disabled') }), fresh ? (isLive(tool) ? 'is-live' : 'is-bad') : ''));
         row.append(name, side);
         elements.toolsList.append(row);
       }
@@ -2704,7 +3028,7 @@
     for (const grant of grantNames) {
       if (grantLive(grant)) granted += 1;
     }
-    setText(elements.capsCount, t('tl.capsCount', { on: granted, total: grantNames.length }));
+    setText(elements.capsCount, fresh ? t('tl.capsCount', { on: granted, total: grantNames.length }) : t('health.lastKnown', {state: t('tl.capsCount', {on: granted, total: grantNames.length})}));
     const chips = document.createElement('div');
     chips.className = 'chips';
     const selectedSurface = state.surface;
@@ -2716,7 +3040,7 @@
             || !canSetPermission(!on) || (current[grant] === true) !== on) return;
         return saveSetting(() => invoke('set_permission', { name: grant, enabled: !on }));
       });
-      chip.className = 'tag is-mono' + (on ? ' is-live' : '');
+      chip.className = 'tag is-mono' + (on && fresh ? ' is-live' : '');
       chip.dataset.focus = 'tool-' + grant;
       chip.setAttribute('aria-pressed', String(on));
       chip.disabled = selectedSurface === 'gemini' || !canSetPermission(!on);
@@ -2729,9 +3053,97 @@
   }
 
   function renderTools() {
-    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface, state.editor, state.editorFresh, state.editorStatus, state.stopping, state.core?.owned, state.settings?.read_only, geminiDesktopStatus()]);
+    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.toolsFresh, state.coreFresh, state.surface, state.editor, state.editorFresh, state.editorStatus, state.stopping, state.core?.owned, state.settings?.read_only, geminiDesktopStatus()]);
     if (!changed('tools', key)) return;
     renderToolsView();
+  }
+
+  function desktopPreferencesPane() {
+    const panel = document.createElement('section');
+    panel.className = 'desktop-preferences';
+    const title = document.createElement('h3');
+    title.textContent = t('prefs.title');
+    panel.append(title, hint(t('prefs.note')));
+    const prefs = state.desktopPrefs;
+    if (!prefs) {
+      panel.append(hint(t(state.desktopPrefsError ? 'prefs.unavailable' : 'prefs.loading')));
+      return panel;
+    }
+    for (const [name, available, enabled, key] of [
+      ['autostart', prefs.autostart_available, prefs.autostart_enabled, 'prefs.autostart'],
+      ['close_to_tray', prefs.tray_available, prefs.close_to_tray, 'prefs.tray'],
+    ]) {
+      const row = document.createElement('div');
+      row.className = 'perm';
+      const label = document.createElement('span');
+      label.className = 'perm-main';
+      const text = document.createElement('span');
+      text.className = 'perm-name';
+      text.textContent = t(key);
+      label.append(text);
+      const retainedTray = name === 'close_to_tray' && enabled === true && available !== true;
+      if (available !== true) label.append(hint(t(retainedTray ? 'prefs.trayRetained' : 'prefs.unavailable')));
+      if (name === 'autostart' && available === true && enabled === true) label.append(hint(t('prefs.loginRegistered')));
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.dataset.focus = 'desktop-preference-' + name;
+      toggle.className = 'switch' + (enabled === true && (available === true || retainedTray) ? ' is-on' : '');
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-label', t(key));
+      toggle.setAttribute('aria-checked', String(enabled === true && (available === true || retainedTray)));
+      toggle.disabled = (available !== true && !retainedTray) || typeof enabled !== 'boolean' || state.desktopPrefsBusy || busy.desktopPrefs || state.desktopPrefsError;
+      toggle.addEventListener('click', async () => {
+        if (state.desktopPrefs !== prefs || toggle.disabled || state.desktopPrefsBusy) return;
+        state.desktopPrefsBusy = true;
+        render();
+        try {
+          state.desktopPrefs = await invoke('set_desktop_preference', { name, enabled: !enabled });
+          state.desktopPrefsError = false;
+          toast(t('prefs.saved'));
+        } catch (_) {
+          state.desktopPrefsError = true;
+          toast(t('prefs.failed'));
+        } finally {
+          state.desktopPrefsBusy = false;
+          await refreshDesktopPreferences();
+          render();
+        }
+      });
+      row.append(label, toggle);
+      panel.append(row);
+    }
+    const quit = document.createElement('button');
+    quit.type = 'button';
+    quit.className = 'btn btn-solid';
+    quit.textContent = t('prefs.quit');
+    quit.dataset.focus = 'desktop-quit';
+    quit.disabled = state.desktopPrefsBusy;
+    quit.addEventListener('click', async () => {
+      if (state.desktopPrefsBusy || !window.confirm(t('prefs.note'))) return;
+      state.desktopPrefsBusy = true;
+      render();
+      try { await invoke('desktop_quit'); }
+      catch (_) { state.desktopPrefsBusy = false; toast(t('prefs.failed')); render(); }
+    });
+    panel.append(quit);
+    return panel;
+  }
+
+  async function refreshDesktopPreferences() {
+    if (busy.desktopPrefs || state.desktopPrefsBusy) return;
+    busy.desktopPrefs = true;
+    try {
+      const prefs = await invoke('desktop_preferences');
+      state.desktopPrefs = prefs && typeof prefs.autostart_available === 'boolean'
+        && typeof prefs.tray_available === 'boolean' ? prefs : null;
+      state.desktopPrefsError = !state.desktopPrefs;
+    } catch (_) {
+      state.desktopPrefsError = true;
+      state.desktopPrefs = null;
+    } finally {
+      busy.desktopPrefs = false;
+      render();
+    }
   }
 
   function renderStatusView() {
@@ -2743,15 +3155,15 @@
       elements.coreBody.append(empty(state.coreError || t('st.checking')));
     } else {
       const running = core.core === 'running';
-      elements.coreTag.textContent = coreStateLabel(core.core);
-      elements.coreTag.className = 'tag ' + (running ? 'is-live' : 'is-bad');
+      elements.coreTag.textContent = state.coreFresh ? coreStateLabel(core.core) : t('health.lastKnown', { state: coreStateLabel(core.core) });
+      elements.coreTag.className = 'tag ' + (state.coreFresh ? (running ? 'is-live' : 'is-bad') : '');
       const pad = document.createElement('div');
       pad.className = 'pad';
       const stateLine = document.createElement('div');
       stateLine.className = 'state-line';
       const dot = document.createElement('span');
-      dot.className = 'dot ' + (running ? 'is-on' : 'is-off');
-      stateLine.append(dot, document.createTextNode(coreStateLabel(core.core)));
+      dot.className = 'dot ' + (state.coreFresh ? (running ? 'is-on' : 'is-off') : '');
+      stateLine.append(dot, document.createTextNode(state.coreFresh ? coreStateLabel(core.core) : t('st.lastKnown')));
       const muted = document.createElement('span');
       muted.className = 'muted';
       muted.textContent = core.message || '';
@@ -2775,7 +3187,7 @@
         restart.type = 'button';
         restart.className = 'btn';
         restart.textContent = t('st.restart');
-        restart.disabled = state.stopping;
+        restart.disabled = !canChangeCore();
         restart.addEventListener('click', () => changeCore('restart'));
         actions.append(restart);
       }
@@ -2802,8 +3214,8 @@
         empty(state.settingsError || t('st.settingsWaiting')),
       );
     } else {
-      elements.settingsTag.textContent = t(state.editorStatus === 'Stale' ? 'st.checking' : 'st.settingsReported');
-      elements.settingsTag.className = state.editorStatus === 'Stale' ? 'tag' : 'tag is-live';
+      elements.settingsTag.textContent = t(state.editorStatus === 'Stale' || !state.coreFresh ? 'st.checking' : 'st.settingsReported');
+      elements.settingsTag.className = state.editorStatus === 'Stale' || !state.coreFresh ? 'tag' : 'tag is-live';
       const pad = document.createElement('div');
       pad.className = 'pad';
       const kv = document.createElement('div');
@@ -2822,13 +3234,15 @@
       if (state.editorStatus) pad.append(hint(t('edit.owner' + state.editorStatus)));
       elements.settingsBody.append(pad);
     }
+    elements.settingsBody.append(desktopPreferencesPane());
   }
 
   function renderStatus() {
     const key = lang + '|' + JSON.stringify([
-      state.core, state.coreError,
+      state.core, state.coreError, state.coreFresh,
       state.settings, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.stopping, state.actionMessage, state.actionError,
+      state.desktopPrefs, state.desktopPrefsError, state.desktopPrefsBusy, busy.desktopPrefs,
     ]);
     if (!changed('status', key)) return;
     renderStatusView();
@@ -2958,7 +3372,6 @@
       state.connectionsError, state.coreError, state.settingsError, state.toolsError,
     ]);
     setBanner(elements.activityError, [state.activityError]);
-    setBanner(elements.toolsError, [state.toolsError]);
     setBanner(elements.statusError, [state.coreError, state.settingsError]);
   }
 
@@ -2973,9 +3386,20 @@
     renderBanners();
   }
 
+  function markActivityStale() {
+    state.activityFresh = false;
+    state.detailFresh = false;
+    // Pending old-profile/job details must never revive current-looking
+    // status after the owner is busy, stopped or taking a lifecycle action.
+    detailRequest += 1;
+    state.detailLoading = false;
+  }
+
   function invalidateOwnerReads(clear) {
     actionEpoch += 1;
+    markActivityStale();
     state.editorFresh = false;
+    state.toolsFresh = state.connectionsFresh = false;
     if (clear) {
       state.editor = state.settings = state.tools = state.connections = null;
       state.editorStatus = null;
@@ -2984,6 +3408,15 @@
 
   const coreReadEpoch = () => actionEpoch;
   const ownerReadEpoch = () => actionEpoch + ':' + ownerEpoch;
+
+  // The owner pipe handles one projection request at a time. Serialize
+  // distinct read kinds too, and keep at most one coalesced request per kind.
+  // This queue never repeats or retries any mutation command.
+  function serializedProjection(read) {
+    const result = projectionTail.then(read);
+    projectionTail = result.catch(() => {});
+    return result;
+  }
 
   // At most one transport read of each kind at a time. Multiple poll/navigation
   // requests share the in-flight result; a mutation or owner transition cannot
@@ -3001,7 +3434,10 @@
     const pending = { epoch: generation(), promise: null };
     busy[kind] = pending;
     pending.promise = (async () => {
-      try { return await read(pending.epoch); }
+      try { return await serializedProjection(() => {
+        if (pending.epoch !== generation() || (state.stopping && !reconcileLifecycle)) return false;
+        return read(pending.epoch);
+      }); }
       finally { if (busy[kind] === pending) busy[kind] = false; }
     })();
     return pending.promise;
@@ -3014,10 +3450,33 @@
       catch (error) { failure = typeof error === 'string' ? error : t('st.coreUnavailable'); }
       if (epoch !== coreReadEpoch()) return false;
       const prior = state.core;
+      // A failed transport read or an explicitly busy same-profile owner
+      // cannot prove a stop. Keep only last-known data, never current rights.
+      const transient = failure || (data?.core === 'busy' && (!prior || data.profile === prior.profile));
+      if (transient) {
+        if (!prior && data) state.core = data;
+        if (state.coreFresh) ownerEpoch += 1;
+        state.coreFresh = false;
+        state.editorFresh = state.toolsFresh = state.connectionsFresh = false;
+        markActivityStale();
+        state.editorStatus = state.editor ? 'Stale' : null;
+        state.coreError = failure || t('core.busy');
+        render();
+        return false;
+      }
       if (prior?.profile !== data?.profile || prior?.core !== data?.core || prior?.owned !== data?.owned || prior?.owner_busy !== data?.owner_busy) {
         ownerEpoch += 1;
-        state.editorFresh = false;
+        state.editorFresh = state.toolsFresh = state.connectionsFresh = false;
         const sameProfile = data?.profile && prior?.profile === data.profile;
+        if (!sameProfile || data?.core !== 'running' || (!data?.owned && prior?.owned)) markActivityStale();
+        if (!sameProfile) {
+          state.activity = state.detail = null;
+          state.activityAt = state.detailAt = 0;
+          state.activityError = state.detailError = null;
+          state.detailState = null;
+          state.selectedId = null;
+          state.detailLoading = false;
+        }
         if (!sameProfile || data?.core !== 'running' || (!data?.owned && !data?.owner_busy)) {
           if (sameProfile && data?.owner_busy) {
             state.editorStatus = state.editor ? 'Stale' : null;
@@ -3029,6 +3488,7 @@
         } else if (state.editor) state.editorStatus = 'Stale';
       }
       state.core = data;
+      state.coreFresh = !!data && data.core !== 'busy';
       state.coreError = failure;
       if (!failure) state.lastStatusAt = Date.now();
       render();
@@ -3048,6 +3508,7 @@
     if (!fresh) {
       invalidateOwnerReads(true);
       state.core = null;
+      state.coreFresh = false;
       state.coreError ||= t('st.coreUnavailable');
     }
     state.stopping = false;
@@ -3061,7 +3522,8 @@
       try { data = await invoke('tools_state'); }
       catch (error) { failure = typeof error === 'string' ? error : t('st.stateUnavailable'); }
       if (epoch !== ownerReadEpoch()) return false;
-      state.tools = data;
+      if (!failure) state.tools = data;
+      state.toolsFresh = !failure && state.coreFresh;
       state.toolsError = failure;
       render();
       return !failure;
@@ -3074,7 +3536,8 @@
       try { data = await invoke('connections_state'); }
       catch (error) { failure = typeof error === 'string' ? error : t('st.stateUnavailable'); }
       if (epoch !== ownerReadEpoch()) return false;
-      state.connections = data;
+      if (!failure) state.connections = data;
+      state.connectionsFresh = !failure && state.coreFresh;
       state.connectionsError = failure;
       render();
       return !failure;
@@ -3089,9 +3552,9 @@
       catch (error) {
         if (epoch !== ownerReadEpoch()) return false;
         state.editorFresh = false;
-        if (state.core?.owner_busy && state.editor && priorProfile === state.core.profile) {
+        if ((state.core?.owned || state.core?.owner_busy) && state.editor && priorProfile === state.core.profile) {
           state.editorStatus = 'Stale';
-          state.settingsError = null;
+          state.settingsError = typeof error === 'string' ? error : t('st.settingsUnavailable');
         } else {
           state.settings = state.editor = null;
           state.editorStatus = null;
@@ -3118,8 +3581,8 @@
         const editor = await invoke('folder_list');
         if (epoch !== ownerReadEpoch()) return false;
         state.editor = editor;
-        state.editorFresh = true;
-        state.editorStatus = null;
+        state.editorFresh = state.coreFresh && !state.core?.owner_busy;
+        state.editorStatus = state.editorFresh ? null : 'Stale';
       } catch (error) {
         if (epoch !== ownerReadEpoch()) return false;
         const transient = error === 'Local Core required.' || error === 'Core is busy.';
@@ -3142,12 +3605,12 @@
     if (state.update && (state.update.state === 'downloading' || state.update.state === 'installing')) {
       updatePollTimer = window.setTimeout(() => {
         updatePollTimer = null;
-        refreshUpdateStatus(true);
+        refreshUpdateStatus();
       }, 500);
     }
   }
 
-  async function refreshUpdateStatus(fromPoll) {
+  async function refreshUpdateStatus() {
     if (busy.update) return;
     busy.update = true;
     try {
@@ -3162,10 +3625,6 @@
     }
     render();
     scheduleUpdatePoll();
-    if (!fromPoll && state.update && state.update.state === 'idle' && !state.updateAutoChecked) {
-      state.updateAutoChecked = true;
-      updateCheck();
-    }
   }
 
   async function updateCheck() {
@@ -3219,21 +3678,28 @@
   }
 
   async function loadDetail(id) {
+    if (!state.activityFresh || !state.coreFresh || !coreRunning() || state.stopping) {
+      state.detailError = t('act.staleDetail');
+      render();
+      return;
+    }
+    const epoch = ownerReadEpoch();
     const request = ++detailRequest;
     state.detailLoading = true;
     state.detailError = null;
     render();
     try {
-      const job = await invoke('activity_detail', { id });
-      if (request !== detailRequest) return;
+      const job = await serializedProjection(() => request === detailRequest && epoch === ownerReadEpoch() && state.activityFresh && state.coreFresh && !state.stopping ? invoke('activity_detail', { id }) : null);
+      if (request !== detailRequest || epoch !== ownerReadEpoch() || !job) return;
       state.detail = job;
+      state.detailFresh = true;
       state.detailState = job.state;
       state.detailAt = Date.now();
       state.detailLoading = false;
       state.detailError = null;
     } catch (error) {
-      if (request !== detailRequest) return;
-      state.detail = null;
+      if (request !== detailRequest || epoch !== ownerReadEpoch()) return;
+      state.detailFresh = false;
       state.detailLoading = false;
       state.detailError = typeof error === 'string' ? error : t('act.detailUnavailable');
     }
@@ -3241,7 +3707,9 @@
   }
 
   function selectJob(id) {
+    if (!state.activityFresh && state.detail?.id === id) { render(); return; }
     state.selectedId = id;
+    state.detailFresh = false;
     state.detail = null;
     state.detailError = null;
     state.detailState = null;
@@ -3259,9 +3727,13 @@
   async function refreshActivity() {
     if (busy.activity) return;
     busy.activity = true;
+    const epoch = ownerReadEpoch();
     try {
-      const data = await invoke('activity_list');
+      const data = await serializedProjection(() => !state.stopping && epoch === ownerReadEpoch() ? invoke('activity_list') : null);
+      if (!data || epoch !== ownerReadEpoch()) return;
       state.activity = data;
+      state.activityFresh = state.coreFresh && coreRunning();
+      state.activityAt = Date.now();
       state.activityError = null;
       if (!state.selectedId) {
         const first = (data.running && data.running[0]) || (data.history && data.history[0]);
@@ -3273,17 +3745,18 @@
         }
       }
     } catch (error) {
-      state.activity = null;
+      if (epoch !== ownerReadEpoch()) return;
+      markActivityStale();
       state.activityError = typeof error === 'string' ? error : t('act.unavailable');
     } finally {
       busy.activity = false;
     }
     render();
-    if (state.selectedId && !state.detailLoading) {
+    if (state.activityFresh && state.selectedId && !state.detailLoading) {
       const job = findJob(state.selectedId);
       if (job) {
         const running = job.state === 'running' || job.state === 'queued';
-        const stale = job.state !== state.detailState;
+        const stale = !state.detailFresh || job.state !== state.detailState;
         const tick = running && Date.now() - state.detailAt >= 2000;
         if (stale || tick) loadDetail(state.selectedId);
       }
@@ -3291,7 +3764,10 @@
   }
 
   function canChangeCore() {
-    return !!(state.core && !state.core.owner_busy && !state.stopping && (coreRunning() ? state.core.owned : state.core.can_start));
+    // Native can_start includes the no_profile state after a canceled setup.
+    // A fresh native owner response, not a renderer status-name heuristic,
+    // determines whether another deliberate Start is available.
+    return !!(state.coreFresh && state.core && !state.core.owner_busy && !state.stopping && (coreRunning() ? state.core.owned : state.core.can_start));
   }
 
   function powerButton() {
@@ -3331,28 +3807,35 @@
     }
   }
 
-  async function refreshActive(coreAlreadyFresh = false) {
-    if (state.stopping) return;
-    if (!coreAlreadyFresh) await refreshCore();
-    if (state.stopping) return;
-    if (state.page === 'home') {
-      refreshTools();
-      refreshSettings();
-      refreshConnections();
-      refreshActivity();
-    } else if (state.page === 'connections') {
-      refreshSettings();
-      refreshConnections();
-      refreshTools();
-    } else if (state.page === 'activity') {
-      refreshActivity();
-    } else if (state.page === 'tools') {
-      refreshSettings();
-      refreshTools();
-    } else if (state.page === 'status') {
-      refreshSettings();
-      refreshUpdateStatus(false);
-    }
+  function refreshActive(coreAlreadyFresh = false) {
+    if (state.stopping) return Promise.resolve(false);
+    if (activeCycle) return activeCycle;
+    activeCycle = (async () => {
+      // Coalesce interval/navigation/visibility into one active cycle. A
+      // navigation during a read gets one fresh pass, not a parallel storm.
+      let generation;
+      do {
+        generation = pageGeneration;
+        if (!coreAlreadyFresh && !await refreshCore()) break;
+        coreAlreadyFresh = false;
+        if (state.stopping || !state.coreFresh) break;
+        const page = state.page;
+        if (!coreRunning()) {
+          if (page === 'status') await refreshUpdateStatus();
+          continue;
+        }
+        if (page === 'home' || page === 'connections' || page === 'status') await refreshSettings();
+        if (state.stopping || generation !== pageGeneration) continue;
+        if (page === 'home' || page === 'connections') await refreshConnections();
+        if (state.stopping || generation !== pageGeneration) continue;
+        if (page === 'home' || page === 'connections') await refreshTools();
+        if (state.stopping || generation !== pageGeneration) continue;
+        if (page === 'home' || page === 'activity') await refreshActivity();
+        if (page === 'status') await refreshUpdateStatus();
+      } while (!state.stopping && generation !== pageGeneration);
+      return state.coreFresh;
+    })().finally(() => { activeCycle = null; });
+    return activeCycle;
   }
 
   function showPage(page) {
@@ -3375,6 +3858,7 @@
       }
     }
     state.page = page;
+    if (page === 'status') refreshDesktopPreferences();
     for (const panel of elements.panels) {
       panel.classList.toggle('is-active', panel.dataset.panel === page);
     }
@@ -3416,9 +3900,14 @@
     applyLocale();
     render();
   });
+  elements.version.addEventListener('click', () => {
+    showPage('status');
+    elements.updateBody.closest('section')?.scrollIntoView?.({ block: 'nearest' });
+  });
   elements.power.addEventListener('click', toggleCore);
   document.getElementById('connections-refresh').addEventListener('click', async () => {
-    const result = await refreshConnections();
+    const verified = state.coreFresh || await refreshCore();
+    const result = verified && coreRunning() && await refreshConnections();
     toast(t(result === null ? 'cn.checking' : result ? 'cn.refreshed' : 'cn.refreshFailed'));
   });
   document.addEventListener('visibilitychange', () => {
@@ -3429,7 +3918,7 @@
     // Arrow keys belong to the active widget; only the page navigation cycles pages.
     if (!event.target?.closest?.('nav .nav-btn') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    const ids = ['home', 'connections', 'activity', 'tools', 'status'];
+    const ids = ['home', 'connections', 'activity', 'status'];
     const index = ids.indexOf(state.page);
     if (index < 0) return;
     const next = event.key === 'ArrowRight'
