@@ -743,7 +743,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-native-home-graph.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '52b43e581bb368aec794e5126b1cc4ca78684a6c8e1bd542c186c999c3c5f20a') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '29e012e2e7d229e40f2248367c83384547f2bc1365345dcc6534488ca4a32061') {
             throw 'Windows Home graph NOT_RUN: exact runner helper was not verified.'
           }
           & $path
@@ -1909,12 +1909,12 @@ jobs:
           a73ecfccc8397de27e00da65ee4703b557714ccd45e223f091ddeccece024058  apps/desktop-linux-v5/tauri.conf.json
           7bf4212347bdb1b3e4cd3bbbf17ef800f3fd8d68ed348cc99eed4083f1a0326d  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
-          350e5338f6811ec8fc83fc9e80804a3d8a17dab9342435a9427599d047022b43  apps/desktop-linux-v5/src/activity.rs
-          140fda11f82f2427430426ab4e453c7f83056272e787c4523551e60bcc28f16e  apps/desktop-linux-v5/src/core_host.rs
+          a5b97face69059b755528442bdce7038d854aa539ffc314cc4cb29637b7c7d7e  apps/desktop-linux-v5/src/activity.rs
+          1c90caecdcac52dad75431abe7b5415367ca60ffde59f6d1b1f7ceacbac72c9d  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          ea257c75a7c3639a5273829b3b3dc10e5b99ed0f7b6fbe40f29166656fbf2109  apps/desktop-v5/lifecycle.rs
+          7b0e167c8b64dd79aa44eafc58ca92e3eb17240b0eb38689b4324af342a562ff  apps/desktop-v5/lifecycle.rs
           ffe08ad51c0437b0e022e7e699acf50ccddb49b9d6e71a6a349d2de95448f280  apps/desktop-v5/assets/index.html
-          1caf12c64d0ca3c1769eca83b43fb26c78670ce01a79b79ba24b5e6931028988  apps/desktop-v5/assets/activity.js
+          b5e6ef21a195e220666757535e13a977410ec24a8b5e4854301ff861412c99c6  apps/desktop-v5/assets/activity.js
           57a64d3dd7df003a92456820414cc3f01ba2ab5b5b9061eab20f6943966473e1  apps/desktop-v5/assets/activity.css
           62058760872e1d726f95c204ed49ca21beb15a090c907b91c7378396d6f1c049  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
@@ -2589,7 +2589,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '7f51a51607f903d4ee5542d99c84cc3596760950b58160e1ab02e8ae07f2bf82') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '60125b7e491c5a3a3d59a04cd311fd01e3cf97bdd565dd56a5e451e457f319fe') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2604,7 +2604,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'e309f03bb8454339b18f53012bb59f16adabcf36d661c550f915981afb91281d') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd8ef43e29b0c19c7738ff94b823393e3e7707bb2421feeeff9694642c8e71d29') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path

@@ -638,7 +638,6 @@ fn settings_edits_preserve_channel_configuration_and_reject_invalid_renames() {
 
 #[test]
 fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
-    use comgu_core_runtime::{Settings, SettingsEdit};
     let scratch = Scratch::new("gemini-selection");
     let profile = scratch.profile();
     let left = scratch.dir("left");
@@ -686,17 +685,14 @@ fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
         [false; 4],
         false,
     );
-    for (alias, grant) in [("left", "read"), ("right", "edit")] {
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: alias.to_owned(),
-                chatgpt: true,
-                gemini: grant.to_owned(),
-            },
-        )
-        .unwrap();
-    }
+    // Synthetic imported cross-platform preference. Unix must expose only
+    // read/find even when earlier settings contain an edit preference. Do
+    // not use the production owner share API to create unsupported rights.
+    let path = profile.join(SETTINGS_FILE);
+    let mut fixture: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    fixture["approved_roots"][0]["gemini"] = json!("read");
+    fixture["approved_roots"][1]["gemini"] = json!("edit");
+    fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
     let runtime = CoreRuntime::start(
         runtime_config(&profile),
         ProfileLease::try_acquire(&profile).unwrap(),

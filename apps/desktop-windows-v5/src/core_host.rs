@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 const PIPE_RUNNING: u8 = 0;
 const PIPE_STOPPED: u8 = 1;
 const PIPE_FAILED: u8 = 2;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 struct RuntimeSlot {
     runtime: Option<CoreRuntime>,
@@ -97,9 +97,13 @@ impl Finished {
         self.started.load(Ordering::Acquire)
     }
 
-    fn close_can_request_stop(&self) -> bool {
-        // A previous UI stop may have reached the Core even if its reply
-        // timed out. Closing must wait for that result, not send it again.
+    fn can_request_stop(&self) -> bool {
+        !self.stop_attempted.load(Ordering::Acquire)
+    }
+
+    fn begin_stop_write(&self) -> bool {
+        // Only reserve at the first possible write. A previous write may
+        // have reached the Core despite an ambiguous reply; never repeat it.
         !self.stop_attempted.swap(true, Ordering::AcqRel)
     }
 
@@ -220,10 +224,19 @@ impl CoreHost {
             return Err("Host no longer active.".into());
         }
         let profile = self.state.current_profile().ok_or("Profile unavailable.")?;
-        self.finished.stop_attempted.store(true, Ordering::Release);
-        crate::activity::stop(&profile)?;
+        let mut send_error = None;
+        if self.finished.can_request_stop()
+            && let Err(error) = crate::activity::stop(&profile, || {
+                self.finished.started() && self.finished.begin_stop_write()
+            })
+        {
+            if self.finished.can_request_stop() {
+                return Err(error); // definitely never reached the write boundary
+            }
+            send_error = Some(error); // ambiguous; reconcile from actual host completion
+        }
         if !self.finished.wait(SHUTDOWN_WAIT) {
-            return Err("Core is still stopping.".into());
+            return Err(send_error.unwrap_or_else(|| "Core is still stopping.".into()));
         }
         if !self.finished.shutdown_completed.load(Ordering::Acquire) {
             return Err("Core stopped, but clean shutdown could not be confirmed. Check local core.log before restarting.".into());
@@ -241,7 +254,9 @@ impl CoreHost {
                 let completed =
                     run(thread_state, Arc::clone(&thread_finished)) == ExitCode::SUCCESS;
                 if !completed {
-                    thread_finished.shutdown_completed.store(false, Ordering::Release);
+                    thread_finished
+                        .shutdown_completed
+                        .store(false, Ordering::Release);
                 }
                 thread_finished.mark();
             });
@@ -264,7 +279,7 @@ impl CoreHost {
             && self.finished.started()
             && Instant::now() < deadline
             && let Some(profile) = self.state.current_profile()
-            && self.finished.close_can_request_stop()
+            && self.finished.can_request_stop()
         {
             let finished = Arc::clone(&self.finished);
             // Named-pipe reads may block. Supervise exactly one stop request
@@ -276,7 +291,11 @@ impl CoreHost {
                         && !finished.wait(Duration::ZERO)
                         && finished.started()
                     {
-                        let _ = crate::activity::stop(&profile);
+                        let _ = crate::activity::stop(&profile, || {
+                            Instant::now() < deadline
+                                && finished.started()
+                                && finished.begin_stop_write()
+                        });
                     }
                 })
                 .ok()
@@ -422,11 +441,12 @@ mod tests {
     #[test]
     fn close_does_not_repeat_a_previously_attempted_stop() {
         let finished = Finished::new();
-        assert!(finished.close_can_request_stop());
-        assert!(!finished.close_can_request_stop());
-        let prior_ui_stop = Finished::new();
-        prior_ui_stop.stop_attempted.store(true, Ordering::Release);
-        assert!(!prior_ui_stop.close_can_request_stop());
+        // Looking for a usable transport is not a write attempt.
+        assert!(finished.can_request_stop());
+        assert!(finished.can_request_stop());
+        assert!(finished.begin_stop_write());
+        assert!(!finished.can_request_stop());
+        assert!(!finished.begin_stop_write());
     }
 
     #[test]

@@ -329,10 +329,122 @@ mod linux {
         })
     }
 
+    // Observational channel status only. A published hosted session gets one
+    // interruptible, low-frequency refresh through its existing local proof
+    // checks; there is no timer when inactive. Authorization still uses the
+    // live receipt/pairing callbacks on every relevant operation.
+    const OBSERVATION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+    struct StatusObserver {
+        stop: std::sync::mpsc::Sender<()>,
+        stopped: std::sync::mpsc::Receiver<()>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+    impl StatusObserver {
+        fn start(
+            inner: &Arc<Inner>,
+            publication: Arc<AtomicBool>,
+            authority: comgu_tunnel::ZrokForwardAuthority,
+        ) -> Option<Self> {
+            let owner = Arc::downgrade(inner);
+            let (stop, receiver) = std::sync::mpsc::channel();
+            let (did_stop, stopped) = std::sync::mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("comgu-hosted-zrok-observation".into())
+                .spawn(move || {
+                    struct NotifyExit(std::sync::mpsc::Sender<()>);
+                    impl Drop for NotifyExit {
+                        fn drop(&mut self) {
+                            let _ = self.0.send(());
+                        }
+                    }
+                    let _notify = NotifyExit(did_stop);
+                    loop {
+                        match receiver.recv_timeout(OBSERVATION_INTERVAL) {
+                            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        if !publication.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let Some(inner) = owner.upgrade() else {
+                            break;
+                        };
+                        if !inner.alive.load(Ordering::Acquire) {
+                            break;
+                        }
+                        // Receipt evaluates real owner/publication proof
+                        // outside both admission and session mutexes.
+                        let grant_current = inner.grant.is_current();
+                        if grant_current && authority.is_current() {
+                            continue;
+                        }
+                        let owner = HostedZrokOwner { inner };
+                        // Brief lock only to publish a revoked observation for
+                        // this same session. Never overwrite a newer route or Stop.
+                        let Ok(slot) = owner.inner.slot.try_lock() else {
+                            continue;
+                        };
+                        if publication.load(Ordering::Acquire)
+                            && owner.inner.alive.load(Ordering::Acquire)
+                            && slot
+                                .as_ref()
+                                .is_some_and(|session| Arc::ptr_eq(&session.publish, &publication))
+                        {
+                            if grant_current {
+                                owner.set_status(
+                                    ConnectionStatus::refused(
+                                        "hosted zrok proof no longer current",
+                                    ),
+                                    ConnectionStatus::refused(
+                                        "gemini hosted proof no longer current",
+                                    ),
+                                );
+                            } else {
+                                owner.set_status(
+                                    ConnectionStatus::refused("hosted zrok scope revoked"),
+                                    ConnectionStatus::refused("gemini hosted scope revoked"),
+                                );
+                            }
+                        }
+                        break;
+                    }
+                })
+                .ok()?;
+            Some(Self {
+                stop,
+                stopped,
+                thread: Some(thread),
+            })
+        }
+    }
+    impl Drop for StatusObserver {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
+            if let Some(thread) = self.thread.take()
+                && thread.thread().id() != std::thread::current().id()
+            {
+                // This observer is not authority. Publication/alive have
+                // already been withdrawn, and a stale worker cannot update
+                // another session. A stalled disk/owner observation must not
+                // hold up Stop or Quit: wait at most 100 ms for the exit.
+                if thread.is_finished()
+                    || self
+                        .stopped
+                        .recv_timeout(std::time::Duration::from_millis(100))
+                        .is_ok()
+                {
+                    let _ = thread.join();
+                }
+            }
+        }
+    }
+
     struct Session {
         gateway: RunningGateway,
         area: Arc<Area>,
         publish: Arc<AtomicBool>,
+        observer: Option<StatusObserver>,
     }
     struct Inner {
         profile: PathBuf,
@@ -456,17 +568,14 @@ mod linux {
                 self.inner.log.event("zrok_owner_state", zrok.reason);
             }
         }
+        /// Explicit owner observation, read-only. Generic connections.state
+        /// serves the last channel snapshot, not this detailed filesystem
+        /// traversal; active observers update that snapshot independently.
         pub fn status(&self) -> HostedZrokStatus {
             let Ok(slot) = self.inner.slot.try_lock() else {
                 return HostedZrokStatus::default();
             };
             let Ok(lease) = self.lease() else {
-                if slot.is_some() {
-                    self.set_status(
-                        ConnectionStatus::refused("hosted zrok scope revoked"),
-                        ConnectionStatus::refused("gemini hosted scope revoked"),
-                    );
-                }
                 return HostedZrokStatus::default();
             };
             let Ok(saved_area) = Area::open(&self.inner.profile, &lease, false) else {
@@ -494,11 +603,6 @@ mod linux {
                         status.paired = pair.paired;
                         status.resumable = pair.resumable;
                     }
-                } else {
-                    self.set_status(
-                        ConnectionStatus::refused("hosted zrok proof no longer current"),
-                        ConnectionStatus::refused("gemini hosted proof no longer current"),
-                    );
                 }
             }
             status
@@ -654,13 +758,28 @@ mod linux {
                 return Err(Fault::ScopeChanged);
             }
             publish.store(true, Ordering::Release);
-            let session = Session {
+            let mut session = Session {
                 gateway,
                 area,
                 publish,
+                observer: None,
             };
             match Self::details(&session) {
                 Ok(details) => {
+                    session.observer =
+                        session
+                            .gateway
+                            .zrok_forward_authority()
+                            .and_then(|authority| {
+                                StatusObserver::start(
+                                    &self.inner,
+                                    session.publish.clone(),
+                                    authority,
+                                )
+                            });
+                    if session.observer.is_none() {
+                        self.inner.log.event("zrok_owner_observation_unavailable", "live authorization remains enforced; channel refresh worker could not start");
+                    }
                     *slot = Some(session);
                     self.set_status(
                         ConnectionStatus::running(if details.resumable {
@@ -711,8 +830,9 @@ mod linux {
                 return Err(Fault::Closed);
             }
             let lease = self.inner.lease.upgrade().ok_or(Fault::Closed)?;
-            let result = if let Some(session) = slot.take() {
+            let result = if let Some(mut session) = slot.take() {
                 session.publish.store(false, Ordering::Release);
+                drop(session.observer.take());
                 let result = session.area.stop_intent();
                 session.gateway.stop();
                 result
@@ -742,8 +862,9 @@ mod linux {
                 .slot
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(session) = slot.take() {
+            if let Some(mut session) = slot.take() {
                 session.publish.store(false, Ordering::Release);
+                drop(session.observer.take());
                 session.gateway.stop();
                 self.set_status(
                     ConnectionStatus::stopped("hosted zrok owner stopped"),
@@ -1173,6 +1294,96 @@ mod linux {
                 404
             );
             assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(runtime.shutdown().completed());
+        }
+
+        #[test]
+        fn connections_snapshot_is_pure_and_hosted_observer_refreshes_retirement() {
+            use crate::{ConnectionState, CoreRuntime, CoreRuntimeConfig, SettingsEdit};
+            use std::time::{Duration, Instant};
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            settings(&profile.0, &workspace.0);
+            let runtime = CoreRuntime::start(
+                CoreRuntimeConfig::new(&profile.0),
+                ProfileLease::try_acquire(&profile.0).unwrap(),
+            )
+            .unwrap();
+            let host = runtime.hosted_zrok_owner().expect("owner hosted route");
+            let issuer = "https://owner.shares.zrok.io";
+            host.connect_with(
+                issuer,
+                "docs",
+                || true,
+                |gateway, current| {
+                    assert!(current());
+                    let proof = gateway.zrok_begin_proof().unwrap();
+                    assert_eq!(
+                        local_get(gateway, &proof.path)
+                            .split_once("\r\n\r\n")
+                            .unwrap()
+                            .1,
+                        proof.response
+                    );
+                    gateway.zrok_complete_proof(true).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let handle = runtime.connections_handle();
+            assert_eq!(handle.state().gateway.state, ConnectionState::Running);
+            // Deterministically pause the observer so getter/query side effects
+            // cannot be confused with an already scheduled observation tick.
+            let observer = host
+                .inner
+                .slot
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .observer
+                .take()
+                .expect("one active observer");
+            drop(observer);
+            Settings::edit(
+                &profile.0,
+                SettingsEdit::Share {
+                    alias: "docs".into(),
+                    chatgpt: false,
+                    gemini: "off".into(),
+                },
+            )
+            .unwrap();
+            assert!(
+                !host.status().proof_ready,
+                "explicit detailed query sees real revocation"
+            );
+            for _ in 0..100 {
+                assert_eq!(
+                    handle.state().gateway.state,
+                    ConnectionState::Running,
+                    "cheap snapshot must not perform a status refresh or mutate/log on a getter"
+                );
+            }
+            {
+                let mut slot = host.inner.slot.lock().unwrap();
+                let session = slot.as_mut().unwrap();
+                let authority = session.gateway.zrok_forward_authority().unwrap();
+                session.observer =
+                    StatusObserver::start(&host.inner, session.publish.clone(), authority);
+                assert!(session.observer.is_some());
+            }
+            let deadline = Instant::now() + OBSERVATION_INTERVAL + Duration::from_secs(2);
+            while handle.state().gateway.state == ConnectionState::Running
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(handle.state().gateway.state, ConnectionState::Refused);
+            assert_eq!(handle.state().zrok.state, ConnectionState::Refused);
             assert!(runtime.shutdown().completed());
         }
 

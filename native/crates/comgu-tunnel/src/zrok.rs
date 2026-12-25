@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -411,6 +412,52 @@ pub struct ZrokRequest<'a> {
 
 type OwnerCurrent = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Opaque admitted forwarding generation. Creation is purely structural;
+/// callers capture it while holding the ingress gate and MUST evaluate
+/// `is_current` after releasing that gate. Owner/publication predicates may
+/// read private disk state and must remain current for every action.
+#[derive(Clone)]
+pub struct ZrokForwardAuthority {
+    generation: Arc<AtomicBool>,
+    owner: Option<OwnerCurrent>,
+    publication: Option<OwnerCurrent>,
+    retired: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for ZrokForwardAuthority {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ZrokForwardAuthority(<redacted>)")
+    }
+}
+
+impl ZrokForwardAuthority {
+    /// An off/on structural transition is a different forwarding generation,
+    /// even when the underlying OAuth session or legacy proof is retained.
+    #[must_use]
+    pub fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &other.generation)
+    }
+
+    /// Never wait on the admission mutex, and never cache current owner
+    /// authority. Once this receipt sees revocation, it cannot recover.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        if self.retired.load(Ordering::Acquire) {
+            return false;
+        }
+        let valid = self.generation.load(Ordering::Acquire)
+            && self.owner.as_ref().is_none_or(|owner| owner())
+            && self.publication.as_ref().is_none_or(|publish| publish())
+            && self.generation.load(Ordering::Acquire);
+        if !valid {
+            // Retire this admitted request (and its clones), not an
+            // uncommitted gate whose publication may still be withheld.
+            self.retired.store(true, Ordering::Release);
+        }
+        valid && self.generation.load(Ordering::Acquire) && !self.retired.load(Ordering::Acquire)
+    }
+}
+
 struct PendingProof {
     path: String,
     response: String,
@@ -431,6 +478,7 @@ pub struct ZrokAdmission {
     granted_owner: Option<OwnerCurrent>,
     publication: Option<OwnerCurrent>,
     pending: Option<PendingProof>,
+    forward_generation: Option<Arc<AtomicBool>>,
 }
 
 impl ZrokAdmission {
@@ -447,6 +495,7 @@ impl ZrokAdmission {
             granted_owner: None,
             publication: None,
             pending: None,
+            forward_generation: None,
         })
     }
 
@@ -454,7 +503,9 @@ impl ZrokAdmission {
     /// durable route intent is committed; the anonymous pending challenge is
     /// deliberately unaffected.
     pub fn with_publication_gate(mut self, gate: OwnerCurrent) -> Self {
+        self.retire_forward_generation();
         self.publication = Some(gate);
+        self.refresh_forward_generation();
         self
     }
 
@@ -481,10 +532,44 @@ impl ZrokAdmission {
                 .is_none_or(|owner| owner())
     }
 
-    /// Models the owner's current scope check. A false value withholds both
-    /// proof completion and forwarding until the owner proves it again.
+    fn retire_forward_generation(&mut self) {
+        if let Some(generation) = self.forward_generation.take() {
+            generation.store(false, Ordering::Release);
+        }
+    }
+
+    fn refresh_forward_generation(&mut self) {
+        if self.listening && self.live && self.granted && self.forward_generation.is_none() {
+            self.forward_generation = Some(Arc::new(AtomicBool::new(true)));
+        }
+    }
+
+    /// Snapshot the structurally granted generation without executing any
+    /// owner/publication predicate under an admission lock. This is not a
+    /// successful current-root/token check; obtain only after Forward and
+    /// evaluate the receipt outside the admission lock before any use.
+    #[must_use]
+    pub fn forward_authority(&self) -> Option<ZrokForwardAuthority> {
+        if !self.listening || !self.live || !self.granted {
+            return None;
+        }
+        Some(ZrokForwardAuthority {
+            generation: Arc::clone(self.forward_generation.as_ref()?),
+            owner: self.granted_owner.clone(),
+            publication: self.publication.clone(),
+            retired: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Models the owner's current scope check. A false value withholds
+    /// proof completion and retires all existing forwarding receipts. The
+    /// legacy gate may reopen on a true value, but with a new generation.
     pub fn set_live(&mut self, live: bool) {
+        if !live {
+            self.retire_forward_generation();
+        }
         self.live = live;
+        self.refresh_forward_generation();
     }
 
     pub fn begin_proof(&mut self, path: &str, response: &str) -> Result<(), ZrokAdmissionError> {
@@ -600,14 +685,22 @@ impl ZrokAdmission {
         }
         self.granted_owner = pending.owner;
         self.granted = true;
+        self.refresh_forward_generation();
         Ok(())
     }
 
     pub fn close(&mut self) {
+        self.retire_forward_generation();
         self.listening = false;
         self.granted = false;
         self.granted_owner = None;
         self.pending = None;
+    }
+}
+
+impl Drop for ZrokAdmission {
+    fn drop(&mut self) {
+        self.retire_forward_generation();
     }
 }
 

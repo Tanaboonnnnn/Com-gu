@@ -1,5 +1,53 @@
 # Rewrite task state
 
+## PR #31 review remediation checkpoint (2026-12-25)
+
+**IN_PROGRESS — final combined development candidate, not release approval.**
+The prior exact `5a61b5ed383bc11aedba6ad924086f16bc59e29b` passed all five
+applicable hosted checks ([CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51769291608),
+[Security](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51769291622)).
+The owner's reviewer returned three review sets with six should-fix findings
+and ten nits. The owner explicitly authorized all sixteen fixes and the
+existing CI. The development branch and main policy are unchanged.
+
+| Review finding | Remediation in combined candidate |
+| --- | --- |
+| Gemini read/find data after revocation | Raw and OAuth gateway result delivery recheck current grant/session; redact file content and preserve only safe mutation outcome, no replay. |
+| Hosted zrok mutex contention | Immutable forwarding-generation receipt, live predicates outside admission locks; real owner/publication retirement remains sticky. |
+| Expensive mutable connections.state polling | Cheap shared snapshot getter; one bounded observer while hosted route active; authorization remains live. |
+| Windows settings failed rename stage cleanup | Distinguish definite synchronous refusal from unknown receipt; verified held-stage cleanup only. |
+| Unused delete-sharing argument | Removed; existing sharing protection retained. |
+| Hosted DNS first-address failure | Validate every resolved answer; bounded unique ordered public candidate fallback under existing absolute deadline, no re-resolution or after-HTTP retry. |
+| Legacy proof can never complete hosted pending | Direct regression ensures refusal leaves pending owner proof intact. |
+| Nonqualified Gemini Edit promotion | One native owner preflight gate; no legacy promotion through unqualified API. |
+| Invalid OpenAI Desktop ID | Single validation; explicit Desktop refusal, valid Core lane remains independent. |
+| Close coordination vs stop/start | Bounded 15s coordination and truthful owner shutdown. |
+| Synchronous picker/setup UI stall | Native picker on main thread; blocking post-picker and setup work off UI thread, original owner/profile recheck. |
+| Transient settings poll errors | Retain labelled stale display; disable mutation, discard late epoch, coalesce refresh. |
+| SID string bound comment | Explicit maximum length calculation. |
+| Duplicate completed-step description | Single description. |
+| Repeated root edit-eligibility opens | Bounded candidate hint cache keyed to owner/root; actual edit commit requalifies held root. |
+| Stop attempt before send | Distinguish known-unsent from possibly sent; no automatic replay of ambiguous stop. |
+
+Original external review links:
+[Core and gateway](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506827677),
+[tunnel/MCP/owner FS](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506827430),
+[Desktop](https://github.com/Tanaboonnnnn/Com-gu/pull/31#pullrequestreview-6506832943).
+Combined independent source review: GO for development CI. The exact combined
+local workspace format/check and targeted tunnel, Gemini gateway, MCP server,
+Core lib, CUA bridge, gateway flow, settings and ChatGPT Desktop route suites
+passed. DOM 27/27, platform source checks 22/22, release static 17/17 and GUI
+helper 3/3 passed. Windows owner-settings MSVC cross-check passed on the
+isolated change; actual native Windows failure-cleanup tests await hosted CI.
+Local Unix control socket restrictions reproduced on the old base for three
+settings-loopback tests; hosted CI must qualify them. Local Clippy unavailable.
+Combined hosted CI must verify the new exact head before handoff; previous green
+CI cannot qualify new source. Live accounts,
+ordinary-user installed package tests, and remaining parity limitations
+listed below are unchanged.
+
+---
+
 ## PR #31 current qualification checkpoint (2026-12-25, 17:17 ICT)
 
 **IN_PROGRESS — new owner-approved scope, pending consolidated review.**

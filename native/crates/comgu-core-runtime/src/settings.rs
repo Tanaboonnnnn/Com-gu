@@ -297,21 +297,43 @@ impl Settings {
         core_id: &str,
         desktop_id: Option<&str>,
     ) -> Result<(), SettingsError> {
-        if let Some(id) = desktop_id
-            && (id == core_id || comgu_tunnel::TunnelId::parse(id).is_err())
-        {
-            return Err(SettingsError::InvalidValue);
+        if let Some(id) = desktop_id {
+            let core =
+                comgu_tunnel::TunnelId::parse(core_id).map_err(|_| SettingsError::InvalidValue)?;
+            checked_openai_desktop_id(&core, id).map_err(|_| SettingsError::InvalidValue)?;
         }
         Ok(())
     }
 
-    /// A nonsecret hint for the local owner only; not a published Desktop route.
+    /// A nonsecret local owner readiness hint, not merely ID presence or a
+    /// published Desktop route. Core remains independently usable when the
+    /// optional second tunnel is invalid or unavailable.
     #[must_use]
     pub fn openai_desktop_saved(&self) -> bool {
-        self.connection_settings
-            .openai_tunnel
+        crate::connections::saved_openai_desktop_ready(&self.connection_settings.openai_tunnel)
+    }
+
+    /// An attempted optional Desktop ID that cannot be validated against a
+    /// distinct valid Core ID. Keep the private original setting for owner
+    /// repair; never represent it as an enabled/ready Desktop route.
+    #[must_use]
+    pub fn openai_desktop_invalid(&self) -> bool {
+        let stored = &self.connection_settings.openai_tunnel;
+        let Some(id) = stored
             .desktop_tunnel_id
-            .is_some()
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        let Some(core) = stored
+            .tunnel_id
+            .as_deref()
+            .and_then(|id| comgu_tunnel::TunnelId::parse(id).ok())
+        else {
+            return true;
+        };
+        checked_openai_desktop_id(&core, id).is_err()
     }
 
     /// Verify the actual local credential-storage boundary without returning
@@ -567,6 +589,9 @@ pub enum SettingsEdit {
         replacement: String,
     },
     Remove(String),
+    /// Compatibility mode for read/off and retaining an already persisted
+    /// edit preference. Without a trusted host ceiling this cannot promote
+    /// a folder to edit; use ShareQualified for an explicit owner promotion.
     Share {
         alias: String,
         chatgpt: bool,
@@ -1089,6 +1114,9 @@ impl Settings {
                 if !matches!(name.as_str(), "openai_tunnel" | "tailscale" | "zrok2") {
                     return Err(SettingsError::InvalidValue);
                 }
+                // openai_tunnel is the Core channel switch. Its optional
+                // Desktop lane has separate checked readiness and is refused
+                // independently; an invalid second ID must not disable Core.
                 if enabled && !before.saved_provider_ready(&name) {
                     return Err(SettingsError::ProviderConfigurationUnavailable);
                 }
@@ -1148,29 +1176,13 @@ impl Settings {
                 alias,
                 chatgpt,
                 gemini,
-            } => set_root_share(roots, &alias, chatgpt, &gemini)?,
+            } => set_root_share(&before, roots, &alias, chatgpt, &gemini, None)?,
             SettingsEdit::ShareQualified {
                 alias,
                 chatgpt,
                 gemini,
                 host_ceiling,
-            } => {
-                // The current root is resolved from the snapshot loaded while
-                // holding the same mutation claim as this settings save. Never
-                // authorize a promotion from a stale renderer's alias lookup.
-                let previous = before
-                    .approved_roots
-                    .iter()
-                    .find(|root| root.alias == alias)
-                    .ok_or(SettingsError::InvalidRoot)?;
-                if gemini == "edit"
-                    && previous.gemini != "edit"
-                    && !before.gemini_edit_available(&alias, host_ceiling)
-                {
-                    return Err(SettingsError::GeminiEditUnavailable);
-                }
-                set_root_share(roots, &alias, chatgpt, &gemini)?;
-            }
+            } => set_root_share(&before, roots, &alias, chatgpt, &gemini, Some(host_ceiling))?,
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
         let after = Self::parse(&bytes)?;
@@ -1239,11 +1251,28 @@ struct DesktopDiskScope {
 }
 
 fn set_root_share(
+    before: &Settings,
     roots: &mut [Value],
     alias: &str,
     chatgpt: bool,
     gemini: &str,
+    host_ceiling: Option<crate::EffectiveCapabilities>,
 ) -> Result<(), SettingsError> {
+    // All persisted share entry points use the same transaction-held current
+    // root, not a stale renderer lookup. Absent host authority never promotes
+    // a new edit. Retaining an existing preference grants no new capability:
+    // the runtime still requires live, held native root and pairing admission.
+    let previous = before
+        .approved_roots
+        .iter()
+        .find(|root| root.alias == alias)
+        .ok_or(SettingsError::InvalidRoot)?;
+    if gemini == "edit"
+        && previous.gemini != "edit"
+        && !host_ceiling.is_some_and(|host| before.gemini_edit_available(alias, host))
+    {
+        return Err(SettingsError::GeminiEditUnavailable);
+    }
     let root = roots
         .iter_mut()
         .find(|root| root["alias"] == alias)
@@ -1392,6 +1421,22 @@ fn optional_u64(
         None => Ok(None),
         Some(value) => value.as_u64().map(Some).ok_or(SettingsError::InvalidValue),
     }
+}
+
+/// One optional Desktop ID validator for saved readiness, first setup and
+/// actual runtime lane construction. Parsing a hand-edited invalid optional
+/// ID preserves its private string for repair and allows the valid Core lane
+/// to function; only the second lane is refused. No ID is included in errors.
+pub(crate) fn checked_openai_desktop_id(
+    core: &comgu_tunnel::TunnelId,
+    id: &str,
+) -> Result<comgu_tunnel::TunnelId, &'static str> {
+    let desktop =
+        comgu_tunnel::TunnelId::parse(id).map_err(|_| "openai desktop tunnel id invalid")?;
+    if core == &desktop {
+        return Err("openai desktop requires a distinct tunnel id");
+    }
+    Ok(desktop)
 }
 
 fn parse_openai(value: &Value) -> Result<(bool, OpenAiTunnelSettings), SettingsError> {

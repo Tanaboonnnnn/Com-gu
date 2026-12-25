@@ -1704,3 +1704,130 @@ fn expect_100_continue_is_answered_before_the_body() {
     assert_eq!(response.status, 200);
     assert_eq!(tool_names(&response), ["read", "view_image", "find"]);
 }
+
+#[test]
+fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    struct Delayed {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl Delayed {
+        fn delayed(&self, patch: bool) -> BoxFuture<'static, ToolOutcome> {
+            let entered = self.entered.clone();
+            let finish = self.finish.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                if patch {
+                    ToolOutcome {
+                        content: vec![ToolContent::Text("secret-patch-data".into())],
+                        is_error: false,
+                        structured_content: Some(
+                            json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
+                        ),
+                    }
+                } else {
+                    ToolOutcome::text("secret-workspace-file-content")
+                }
+            })
+        }
+    }
+    impl CoreBackend for Delayed {
+        fn gemini_read_workspaces(&self) -> Option<&[String]> {
+            static WORKSPACES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            Some(WORKSPACES.get_or_init(|| vec!["docs".into()]))
+        }
+        fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+            self.gemini_read_workspaces()
+        }
+        fn call_gemini_patch<'a>(
+            &'a self,
+            _: &'a serde_json::Value,
+            _: LiveContext,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(true)
+        }
+        fn call<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(false)
+        }
+    }
+    for tool in ["read", "find", "files_patch_v1"] {
+        let grant = Arc::new(AtomicBool::new(true));
+        let guard = Arc::clone(&grant);
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+        let caps = EffectiveCapabilities {
+            read: true,
+            search: true,
+            edit: true,
+            ..Default::default()
+        };
+        let server = McpServer::new(
+            McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+            move || LiveContext { capabilities: caps },
+            SyntheticBackend::new(),
+        )
+        .with_gemini_backend(
+            caps,
+            Delayed {
+                entered: entered_tx,
+                finish: Arc::new(Mutex::new(finish_rx)),
+            },
+        )
+        .with_gemini_guard(move || guard.load(Ordering::Acquire))
+        .start()
+        .unwrap();
+        let port = server.port();
+        let path = format!("/mcp/gemini/{GEMINI}");
+        let host = format!("127.0.0.1:{port}");
+        let worker = std::thread::spawn(move || {
+            post_json(port, &host, &path, &call_body(json!(44), tool, json!({})))
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        grant.store(false, Ordering::Release);
+        finish_tx.send(()).unwrap();
+        let result = worker.join().unwrap();
+        assert_eq!(result.status, 200);
+        let value = result.sse_json();
+        assert_eq!(value["result"]["isError"], true);
+        assert!(!value.to_string().contains("secret-"), "{value}");
+        if tool == "files_patch_v1" {
+            assert_eq!(
+                value["result"]["structuredContent"],
+                json!({"status":"updated","result_withheld":true})
+            );
+            assert!(value.to_string().contains("Do not replay"));
+        } else {
+            assert!(
+                value
+                    .to_string()
+                    .contains("authorization revoked before result delivery")
+            );
+        }
+        let next = post_json(
+            port,
+            &format!("127.0.0.1:{port}"),
+            &format!("/mcp/gemini/{GEMINI}"),
+            &call_body(json!(45), tool, json!({})),
+        );
+        assert_eq!(next.status, 404);
+        server.stop();
+    }
+}

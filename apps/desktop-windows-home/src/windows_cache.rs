@@ -251,7 +251,9 @@ fn cache_descriptor() -> io::Result<LocalAllocation> {
         let mut units = Vec::new();
         for offset in 0..192 {
             // SAFETY: successful ConvertSidToStringSidW returns a complete
-            // terminated UTF-16 string; stop at the first NUL, with a bound.
+            // terminated UTF-16 string. Maximum: "S-1-" (4) + authority
+            // (15 digits) + 15 × (dash + 10-digit subauthority) = 184
+            // UTF-16 units, plus NUL = 185 <= 192. Stop at the first NUL.
             let unit = unsafe { *result.add(offset) };
             if unit == 0 {
                 let text = String::from_utf16(&units).map_err(|_| denied())?;

@@ -906,6 +906,82 @@ fn optional_openai_desktop_id_must_be_distinct_and_well_formed() {
     assert!(Settings::validate_openai_desktop_id(DUMMY_TUNNEL_ID, Some(DUMMY_TUNNEL_ID)).is_err());
     assert!(Settings::validate_openai_desktop_id(DUMMY_TUNNEL_ID, Some("invalid")).is_err());
 }
+#[cfg(any(unix, windows))]
+#[test]
+fn saved_openai_desktop_id_validation_refuses_only_invalid_optional_lane() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("settings-desktop-id-validation");
+    let profile = scratch.profile();
+    #[cfg(unix)]
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    #[cfg(windows)]
+    let _fixture_lock = windows_settings_fixture_lock(&profile);
+    // Actual locally owned executable, never launched or contacted.
+    let binary = std::env::current_exe().unwrap();
+    let path = profile.join(SETTINGS_FILE);
+    let valid_id = "tunnel_abcdef0123456789abcdef0123456789";
+    for (id, invalid, ready) in [
+        (None, false, false),
+        (Some(""), false, false),
+        (Some("malformed"), true, false),
+        (Some(DUMMY_TUNNEL_ID), true, false),
+        (Some(valid_id), false, true),
+    ] {
+        let mut channels = serde_json::json!({
+            "gemini_gateway": false, "tailscale": false, "zrok2": false,
+            "openai_tunnel": {"enabled": false, "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary.to_string_lossy(), "surface": "core"}
+        });
+        if let Some(id) = id {
+            channels["openai_tunnel"]["desktop_tunnel_id"] = serde_json::json!(id);
+        }
+        write_connections(&profile, channels.clone());
+        let saved = Settings::load(&profile).unwrap();
+        assert!(saved.saved_provider_ready("openai_tunnel"));
+        assert_eq!(saved.openai_desktop_invalid(), invalid);
+        assert_eq!(saved.openai_desktop_saved(), ready);
+        assert!(saved.connection_config().openai.is_none());
+        assert!(saved.connection_config().openai_desktop.is_none());
+        // There is no separate arbitrary Desktop enable mutation.
+        let before = fs::read(&path).unwrap();
+        assert!(
+            Settings::edit(
+                &profile,
+                SettingsEdit::ProviderEnabled {
+                    name: "openai_desktop".into(),
+                    enabled: true
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        Settings::edit(
+            &profile,
+            SettingsEdit::ProviderEnabled {
+                name: "openai_tunnel".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        channels["openai_tunnel"]["enabled"] = serde_json::json!(true);
+        let enabled = Settings::load(&profile).unwrap();
+        assert!(enabled.connections.openai_tunnel);
+        assert_eq!(enabled.openai_desktop_invalid(), invalid);
+        assert_eq!(enabled.openai_desktop_saved(), ready);
+        let config = enabled.connection_config();
+        assert!(config.openai.is_some(), "valid Core must stay usable");
+        assert_eq!(config.openai_desktop.is_some(), ready);
+        let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            doc["connections"], channels,
+            "preserve the private optional ID for repair"
+        );
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            assert!(!format!("{enabled:?}").contains(id));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn first_openai_setup_writes_only_disabled_private_configuration() {

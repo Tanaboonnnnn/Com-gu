@@ -339,13 +339,15 @@ fn status_reply(profile: &Path, frame: &str) -> Result<StatusReport, StatusFailu
         OpenError::NotConnected => StatusFailure::NotConnected,
         OpenError::Exchange => StatusFailure::Exchange,
     })?;
+    status_exchange(&mut stream, frame)
+}
+
+fn status_exchange(stream: &mut UnixStream, frame: &str) -> Result<StatusReport, StatusFailure> {
     let reply =
-        exchange(&mut stream, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(
-            |error| match error {
-                ExchangeError::Io => StatusFailure::Exchange,
-                ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
-            },
-        )?;
+        exchange(stream, frame.as_bytes(), STATUS_REPLY_LIMIT).map_err(|error| match error {
+            ExchangeError::Io => StatusFailure::Exchange,
+            ExchangeError::TooLarge | ExchangeError::Invalid => StatusFailure::Invalid,
+        })?;
     decode_status_report(&reply).map_err(|_| StatusFailure::Invalid)
 }
 
@@ -354,9 +356,23 @@ fn status(profile: &Path) -> Result<StatusReport, StatusFailure> {
     status_reply(profile, &status_frame(&token))
 }
 
-pub(crate) fn stop(profile: &Path) -> Result<(), String> {
+pub(crate) fn stop(profile: &Path, begin_write: impl FnOnce() -> bool) -> Result<(), String> {
     let token = read_token(profile).map_err(|_| "Control token unavailable.".to_owned())?;
-    match status_reply(profile, &stop_frame(&token)) {
+    let mut stream = open_socket(profile).map_err(|error| {
+        match error {
+            OpenError::NotConnected => StatusFailure::NotConnected,
+            OpenError::Exchange => StatusFailure::Exchange,
+        }
+        .message()
+        .to_owned()
+    })?;
+    // No bytes were sent before token + authenticated socket admission. Mark
+    // immediately before the first possible write, not after a reply: a
+    // partial/failed write can leave execution ambiguous.
+    if !begin_write() {
+        return Err("Core stop already requested or no longer authorized.".into());
+    }
+    match status_exchange(&mut stream, &stop_frame(&token)) {
         Ok(report) if report.reply == StatusReply::LeaseHeldStorageNotOpened => Ok(()),
         Ok(_) => Err("Core refused the stop request.".to_owned()),
         Err(failure) => Err(failure.message().to_owned()),
@@ -465,6 +481,7 @@ pub struct DesktopStatus {
     status: CoreStatus,
     owned: bool,
     can_start: bool,
+    owner_busy: bool,
 }
 
 #[tauri::command]
@@ -476,11 +493,12 @@ pub async fn core_status(
     let status = tauri::async_runtime::spawn_blocking(move || core_status_for(profile.as_deref()))
         .await
         .map_err(|_| "Core status request failed.".to_owned())?;
-    let (owned, can_start) = lifecycle.controls();
+    let (owned, can_start, owner_busy) = lifecycle.controls_with_busy();
     Ok(DesktopStatus {
         status,
         owned,
         can_start,
+        owner_busy,
     })
 }
 
@@ -650,6 +668,37 @@ mod tests {
         fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&other, &path).unwrap();
         assert!(read_token(&scratch.0).is_err());
+    }
+
+    #[test]
+    fn stop_marks_only_once_the_first_write_is_possible() {
+        let scratch = Scratch::new();
+        let attempted = std::cell::Cell::new(false);
+        let begin = || {
+            attempted.set(true);
+            true
+        };
+        assert!(stop(&scratch.0, begin).is_err());
+        assert!(!attempted.get());
+        let path = scratch.0.join("control.token");
+        fs::write(&path, TOKEN).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(stop(&scratch.0, begin).is_err()); // no listening socket
+        assert!(!attempted.get());
+        let socket = scratch.0.join("control.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut frame = Vec::new();
+            // Receive the actual stop, then close with no answer: ambiguous.
+            std::io::BufRead::read_until(&mut std::io::BufReader::new(stream), b'\n', &mut frame)
+                .unwrap();
+            assert_eq!(frame, stop_frame(TOKEN).as_bytes());
+        });
+        assert!(stop(&scratch.0, begin).is_err());
+        assert!(attempted.get());
+        server.join().unwrap();
     }
 
     #[test]

@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use comgu_tunnel::{
     HostedZrokProofError, IssuerKind, ZROK_LOOPBACK_PORT, ZrokAdmission, ZrokAdmissionError,
-    ZrokProof as TransportZrokProof, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord,
-    ZrokSavedRoute, ZrokServeDecision, classify_issuer, verify_zrok_proof_hosted,
+    ZrokForwardAuthority, ZrokProof as TransportZrokProof, ZrokRequest, ZrokResumeIntent,
+    ZrokResumeRecord, ZrokSavedRoute, ZrokServeDecision, classify_issuer, verify_zrok_proof_hosted,
 };
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -93,7 +93,7 @@ pub struct AuthenticatedProxyAuthority {
     revoke_epoch: Arc<AtomicU64>,
     admitted_epoch: u64,
     retired: Arc<AtomicBool>,
-    zrok: Option<Arc<Mutex<ZrokAdmission>>>,
+    zrok: Option<ZrokForwardAuthority>,
 }
 
 impl fmt::Debug for AuthenticatedProxyAuthority {
@@ -114,6 +114,11 @@ impl AuthenticatedProxyAuthority {
             && Arc::ptr_eq(&self.revoke_epoch, &other.revoke_epoch)
             && self.admitted_epoch == other.admitted_epoch
             && Arc::ptr_eq(&self.store, &other.store)
+            && match (&self.zrok, &other.zrok) {
+                (None, None) => true,
+                (Some(left), Some(right)) => left.same_generation(right),
+                _ => false,
+            }
             && self.principal == other.principal
             && ct_eq(
                 self.access_digest.as_bytes(),
@@ -132,13 +137,11 @@ impl AuthenticatedProxyAuthority {
             self.admitted_epoch & 1 == 0
                 && self.revoke_epoch.load(Ordering::Acquire) == self.admitted_epoch
                 && self.listener_live.load(Ordering::Acquire)
-                // Hosted Stop first withdraws publication, then persists its
-                // intent and stops the listener. An already admitted request
-                // must obey that same current ingress/proof boundary. Never
-                // wait recursively on a possibly held owner-admission lock.
-                && self.zrok.as_ref().is_none_or(|zrok| {
-                    zrok.try_lock().is_ok_and(|admission| admission.ready())
-                })
+                // An exact receipt was captured from the admitted ingress
+                // generation. Its current owner/publication callbacks run
+                // outside the admission mutex. Lock contention is not proof
+                // of revocation, but actual structural/proof loss is sticky.
+                && self.zrok.as_ref().is_none_or(ZrokForwardAuthority::is_current)
         };
         let valid = current_epoch()
             && self
@@ -985,14 +988,24 @@ impl RunningGateway {
             .map_err(GatewayError::Zrok)
     }
 
+    /// Clone only the structural proof generation under the admission lock.
+    /// Readiness and current owner/publication callbacks must be evaluated
+    /// outside the mutex; this receipt is not an OAuth or Desktop grant.
+    #[must_use]
+    pub fn zrok_forward_authority(&self) -> Option<ZrokForwardAuthority> {
+        self.zrok.as_ref().and_then(|zrok| {
+            zrok.lock()
+                .ok()
+                .and_then(|admission| admission.forward_authority())
+        })
+    }
+
     #[must_use]
     pub fn zrok_ready(&self) -> bool {
         self.store.grant_current()
             && self
-                .zrok
-                .as_ref()
-                .and_then(|zrok| zrok.lock().ok().map(|admission| admission.ready()))
-                .unwrap_or(false)
+                .zrok_forward_authority()
+                .is_some_and(|authority| authority.is_current())
     }
 
     pub fn stop(mut self) {
@@ -1229,6 +1242,7 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
     }
     let path = url.path().to_owned();
     let query = url.query().map(str::to_owned);
+    let mut route_authority = None;
     if let Some(zrok) = &context.zrok {
         let request = ZrokRequest {
             method: &head.method,
@@ -1241,7 +1255,13 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
         };
         let decision = if context.store.grant_current() {
             match zrok.lock() {
-                Ok(mut admission) => admission.serve(&request),
+                Ok(mut admission) => {
+                    let decision = admission.serve(&request);
+                    if matches!(decision, ZrokServeDecision::Forward) {
+                        route_authority = admission.forward_authority();
+                    }
+                    decision
+                }
                 Err(_) => ZrokServeDecision::NotFound,
             }
         } else {
@@ -1259,7 +1279,16 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
                     .with_header("Cache-Control", "no-store")
                     .with_header("X-Content-Type-Options", "nosniff");
             }
-            ZrokServeDecision::Forward => {}
+            ZrokServeDecision::Forward => {
+                if route_authority
+                    .as_ref()
+                    .is_none_or(|authority| !authority.is_current())
+                {
+                    return Response::empty(404)
+                        .with_header("Cache-Control", "no-store")
+                        .with_header("X-Content-Type-Options", "nosniff");
+                }
+            }
         }
     }
     let phase = match (head.method.as_str(), path.as_str()) {
@@ -1317,7 +1346,7 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
         return handle_token(context, head, &body, &phase);
     }
     if path == "/mcp" {
-        return handle_mcp(context, head, body).await;
+        return handle_mcp(context, head, body, route_authority).await;
     }
     not_found()
 }
@@ -1853,7 +1882,12 @@ fn parse_bearer(value: &str) -> Option<&str> {
     }
 }
 
-async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>) -> Response {
+async fn handle_mcp(
+    context: &GatewayContext,
+    head: &RequestHead,
+    body: Vec<u8>,
+    route_authority: Option<ZrokForwardAuthority>,
+) -> Response {
     let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
     let authorization = head.headers.get("authorization");
     let token = authorization.and_then(parse_bearer);
@@ -1903,6 +1937,13 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         .filter(|(name, _)| name != "authorization" && name != "cookie")
         .cloned()
         .collect();
+    if context.zrok.is_some()
+        && route_authority
+            .as_ref()
+            .is_none_or(|authority| !authority.is_current())
+    {
+        return Response::json_error(401, "invalid_token");
+    }
     let authority = AuthenticatedProxyAuthority {
         principal: principal.clone(),
         access_digest: digest_b64(token.as_bytes()),
@@ -1911,7 +1952,7 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         revoke_epoch: Arc::clone(&context.revoke_epoch),
         admitted_epoch,
         retired: Arc::new(AtomicBool::new(false)),
-        zrok: context.zrok.as_ref().map(Arc::clone),
+        zrok: route_authority,
     };
     let request = ProxyRequest {
         method: head.method.clone(),
@@ -2051,8 +2092,91 @@ fn approved_page(next_href: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod authority_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_zrok_authority_survives_mutex_contention_but_not_actual_proof_retirement() {
+        use super::authority_fixture as fixture;
+        let dir = fixture::TempDir::new("zrok-receipt-contention");
+        let clock = fixture::TestClock::new(1_700_000_000_000);
+        let proxy = fixture::StubProxy::new();
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: fixture::ZROK_ISSUER.into(),
+                },
+                0,
+                dir.path(),
+            )
+            .with_clock(clock.clock()),
+            proxy.clone().into_proxy(),
+        )
+        .unwrap();
+        let client = fixture::TestClient::new(gateway.port());
+        let proof = gateway.zrok_begin_proof().unwrap();
+        let served = client.get_with(&proof.path, fixture::ZROK_HEADERS);
+        assert_eq!(served.status, 200);
+        assert_eq!(served.text(), proof.response);
+        gateway.zrok_complete_proof(true).unwrap();
+        let armed = gateway.arm_manual().unwrap();
+        let credentials = armed.client.unwrap();
+        let tokens = fixture::authorize_and_exchange(
+            &client,
+            fixture::ZROK_ISSUER,
+            &credentials.client_id,
+            &credentials.client_secret,
+            &armed.pin,
+            "client_secret_basic",
+            fixture::ZROK_HEADERS,
+            fixture::ZROK_ORIGIN,
+        );
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(1, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        let admitted = proxy.authorities().pop().unwrap();
+        // Deliberately hold the same admission mutex while a valid proof is
+        // rechecked. The former try_lock() path retired it permanently here.
+        {
+            let mut unrelated_admission = gateway.zrok.as_ref().unwrap().lock().unwrap();
+            assert!(
+                admitted.is_current(),
+                "normal ingress lock contention is not revocation"
+            );
+            unrelated_admission.set_live(false);
+            unrelated_admission.set_live(true);
+            assert!(
+                !admitted.is_current(),
+                "actual retired generation cannot resurrect"
+            );
+        }
+        assert!(!admitted.is_current());
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(2, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        let new = proxy.authorities().pop().unwrap();
+        assert!(new.is_current() && !new.same_session(&admitted));
+        gateway.stop();
+        assert!(!new.is_current());
+    }
 
     #[test]
     fn hosted_owner_attempt_requires_exact_served_challenge_and_current_scope() {

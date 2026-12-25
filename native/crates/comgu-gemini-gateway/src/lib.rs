@@ -25,6 +25,10 @@
 //! recorded in a bounded `handshake-status.ndjson` with fixed reason labels.
 #![forbid(unsafe_code)]
 
+// Reuse the actual synthetic OAuth fixture from crate-internal tests.
+#[cfg(test)]
+extern crate self as comgu_gemini_gateway;
+
 pub mod crypto;
 pub mod gateway;
 pub mod http;

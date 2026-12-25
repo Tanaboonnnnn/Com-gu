@@ -35,9 +35,10 @@ use windows_sys::{
     Win32::{
         Foundation::{
             GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE_FLAG_INHERIT,
-            INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
-            STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
-            STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SUCCESS, UNICODE_STRING,
+            INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, STATUS_ACCESS_DENIED,
+            STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_PENDING,
+            STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SHARING_VIOLATION, STATUS_SUCCESS,
+            UNICODE_STRING,
         },
         Security::{
             Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
@@ -77,16 +78,14 @@ pub fn private_settings_setup_available(profile: &Path) -> bool {
     let Ok((area, owner)) = open_installed(profile, true) else {
         return false;
     };
-    check_subject(profile, &owner).is_ok()
-        && area.revalidate().is_ok()
-        && area.current(false).is_ok()
+    check_subject(profile, &owner).is_ok() && area.revalidate().is_ok() && area.current().is_ok()
 }
 
 /// Read a bounded snapshot only after verifying its actual held regular file
 /// and exact private owner/DACL. No data is read from unqualified objects.
 pub fn read_private_settings(profile: &Path) -> Result<Option<Vec<u8>>, FirstRunRefusal> {
     let (area, owner) = open_installed(profile, false)?;
-    let Some(mut current) = area.current(false)? else {
+    let Some(mut current) = area.current()? else {
         return Ok(None);
     };
     check_subject(profile, &owner)?;
@@ -142,15 +141,10 @@ impl SettingsArea {
         let exact = ExactDacl::for_object(&self.account, Role::Directory)?;
         verify_security(directory, self.account.checked_bytes()?, &exact)
     }
-    fn current(&self, allow_delete_sharing: bool) -> Result<Option<File>, FirstRunRefusal> {
+    fn current(&self) -> Result<Option<File>, FirstRunRefusal> {
         self.revalidate()?;
-        let share = FILE_SHARE_READ
-            | if allow_delete_sharing {
-                FILE_SHARE_DELETE
-            } else {
-                0
-            };
-        let file = self.open_leaf(&FINAL, FILE_READ_DATA, share, None)?;
+        // Keep the observed file protected against delete/write through comparison.
+        let file = self.open_leaf(&FINAL, FILE_READ_DATA, FILE_SHARE_READ, None)?;
         if let Some(ref file) = file {
             self.inspect(file, &FINAL, true)?;
         }
@@ -347,7 +341,7 @@ impl SettingsArea {
             return Err(FirstRunRefusal::Unsafe);
         }
         owner_check()?;
-        let mut old = self.current(false)?;
+        let mut old = self.current()?;
         let previous = old
             .as_mut()
             .map(|file| self.snapshot(file, &FINAL, true))
@@ -374,7 +368,7 @@ impl SettingsArea {
         if initial.size != 0 {
             return Err(FirstRunRefusal::Unsafe);
         }
-        let mut publish_attempted = false;
+        let mut cleanup_allowed = true;
         let result = (|| {
             stage
                 .write_all(after)
@@ -391,7 +385,7 @@ impl SettingsArea {
                 if latest.stamp != expected.stamp || latest.bytes != expected.bytes {
                     return Err(FirstRunRefusal::Busy);
                 }
-            } else if self.current(false)?.is_some() {
+            } else if self.current()?.is_some() {
                 return Err(FirstRunRefusal::Busy);
             }
             // The old no-delete/no-write share protected the observed object
@@ -401,8 +395,17 @@ impl SettingsArea {
             owner_check()?;
             self.revalidate()?;
             drop(old.take());
-            publish_attempted = true;
-            rename_to_settings(&stage, previous.is_some())?;
+            cleanup_allowed = false;
+            match rename_to_settings(&stage, previous.is_some()) {
+                RenameOutcome::Published => {}
+                RenameOutcome::Refused => {
+                    // The synchronous native call definitely refused the rename.
+                    // Cleanup still requires the original held stage identity/name.
+                    cleanup_allowed = true;
+                    return Err(FirstRunRefusal::Unavailable);
+                }
+                RenameOutcome::Uncertain => return Err(FirstRunRefusal::Unavailable),
+            }
             let final_readback = self.snapshot(&mut stage, &FINAL, false)?;
             if final_readback.stamp.identity != initial.identity || final_readback.bytes != after {
                 return Err(FirstRunRefusal::Unsafe);
@@ -424,10 +427,11 @@ impl SettingsArea {
             owner_check()?;
             Ok(())
         })();
-        // Delete only the known owned stage by its actual handle before any
-        // publication attempt; after an uncertain rename, never delete/retry.
+        // Delete only the known owned stage by its actual handle before a
+        // rename or after a definite synchronous refusal. An uncertain or
+        // successful publication is never cleaned up or retried here.
         if result.is_err()
-            && !publish_attempted
+            && cleanup_allowed
             && owner_check().is_ok()
             && self
                 .inspect(&stage, &name, false)
@@ -435,7 +439,8 @@ impl SettingsArea {
         {
             let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
             // SAFETY: this is the same verified create-only stage, with DELETE
-            // access and no sharing of deletion, and no rename has been issued.
+            // access and no sharing of deletion. Its exact original name and
+            // identity were reverified; no rename succeeded or remains pending.
             let _ = unsafe {
                 SetFileInformationByHandle(
                     stage.as_raw_handle(),
@@ -497,7 +502,35 @@ const _: () = {
     assert!(std::mem::align_of::<RenameInput>() >= std::mem::align_of::<FILE_RENAME_INFORMATION>());
     assert!(NAME_AT + size_of_val(&FINAL) <= RENAME_BYTES);
 };
-fn rename_to_settings(stage: &File, replace: bool) -> Result<(), FirstRunRefusal> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RenameOutcome {
+    Published,
+    Refused,
+    Uncertain,
+}
+
+fn rename_outcome(status: i32, completion: i32, information: usize) -> RenameOutcome {
+    if status == STATUS_SUCCESS && completion == STATUS_SUCCESS {
+        return RenameOutcome::Published;
+    }
+    // The synchronous return status is authoritative unless STATUS_PENDING.
+    // Recognize only explicit, ordinary rename refusals, with a compatible
+    // error receipt or its untouched sentinel; never classify a contradictory
+    // receipt, unknown error, warning, or pending operation as safe to delete.
+    // NTFS can refuse an open replacement target with ACCESS_DENIED rather
+    // than SHARING_VIOLATION. See MS-FSA FileRenameInformation and IO_STATUS_BLOCK.
+    if matches!(
+        status,
+        STATUS_ACCESS_DENIED | STATUS_SHARING_VIOLATION | STATUS_OBJECT_NAME_COLLISION
+    ) && information == 0
+        && (completion == status || completion == STATUS_PENDING)
+    {
+        return RenameOutcome::Refused;
+    }
+    RenameOutcome::Uncertain
+}
+
+fn rename_to_settings(stage: &File, replace: bool) -> RenameOutcome {
     // Standard ReplaceIfExists BOOLEAN; RootDirectory stays NULL, so this is
     // only the fixed destination in the source's existing directory.
     // No POSIX, force, bypass, or arbitrary destination flags.
@@ -521,14 +554,18 @@ fn rename_to_settings(stage: &File, replace: bool) -> Result<(), FirstRunRefusal
             FileRenameInformation,
         )
     };
-    if status != STATUS_SUCCESS {
-        return Err(FirstRunRefusal::Unavailable);
+    // The stage was opened FILE_SYNCHRONOUS_IO_NONALERT. A pending return
+    // would be unexpected; never use its completion receipt for cleanup.
+    if status == STATUS_PENDING {
+        return RenameOutcome::Uncertain;
     }
-    // SAFETY: synchronous returned success initializes the completion status.
-    if unsafe { receipt.Anonymous.Status } != STATUS_SUCCESS {
-        return Err(FirstRunRefusal::Unavailable);
-    }
-    Ok(())
+    // SAFETY: receipt was initialized to the sentinel, and this synchronous
+    // return is nonpending. An early refusal may leave the sentinel intact.
+    rename_outcome(
+        status,
+        unsafe { receipt.Anonymous.Status },
+        receipt.Information,
+    )
 }
 
 #[cfg(test)]
@@ -593,9 +630,9 @@ mod tests {
     fn fresh_private_settings_are_verified_then_atomically_replaced() {
         let fixture = Fixture::new();
         let area = fixture.area();
-        assert!(area.current(false).unwrap().is_none());
+        assert!(area.current().unwrap().is_none());
         area.write(None, b"synthetic first", || Ok(())).unwrap();
-        let mut first = area.current(false).unwrap().unwrap();
+        let mut first = area.current().unwrap().unwrap();
         let snapshot = area.snapshot(&mut first, &FINAL, true).unwrap();
         assert_eq!(snapshot.bytes, b"synthetic first");
         let first_id = snapshot.stamp.identity;
@@ -606,10 +643,112 @@ mod tests {
         );
         area.write(Some(b"synthetic first"), b"synthetic second", || Ok(()))
             .unwrap();
-        let mut final_file = area.current(false).unwrap().unwrap();
+        let mut final_file = area.current().unwrap().unwrap();
         let saved = area.snapshot(&mut final_file, &FINAL, true).unwrap();
         assert!(saved.stamp.identity != first_id);
         assert_eq!(saved.bytes, b"synthetic second");
+    }
+
+    #[test]
+    fn rename_receipts_allow_only_definite_ordinary_refusals() {
+        for status in [
+            STATUS_ACCESS_DENIED,
+            STATUS_SHARING_VIOLATION,
+            STATUS_OBJECT_NAME_COLLISION,
+        ] {
+            assert_eq!(rename_outcome(status, status, 0), RenameOutcome::Refused);
+            assert_eq!(
+                rename_outcome(status, STATUS_PENDING, 0),
+                RenameOutcome::Refused
+            );
+            assert_eq!(
+                rename_outcome(status, STATUS_SUCCESS, 0),
+                RenameOutcome::Uncertain
+            );
+            assert_eq!(rename_outcome(status, status, 1), RenameOutcome::Uncertain);
+        }
+        assert_eq!(
+            rename_outcome(STATUS_SUCCESS, STATUS_SUCCESS, 0),
+            RenameOutcome::Published
+        );
+        assert_eq!(
+            rename_outcome(STATUS_SUCCESS, STATUS_PENDING, 0),
+            RenameOutcome::Uncertain
+        );
+        assert_eq!(
+            rename_outcome(STATUS_PENDING, STATUS_ACCESS_DENIED, 0),
+            RenameOutcome::Uncertain
+        );
+        assert_eq!(
+            rename_outcome(
+                STATUS_REPARSE_POINT_ENCOUNTERED,
+                STATUS_REPARSE_POINT_ENCOUNTERED,
+                0
+            ),
+            RenameOutcome::Uncertain
+        );
+    }
+
+    #[test]
+    fn open_replacement_refuses_rename_and_cleans_only_own_stage() {
+        let fixture = Fixture::new();
+        let area = fixture.area();
+        area.write(None, b"synthetic original", || Ok(())).unwrap();
+        // A second ordinary read handle shares neither write nor delete.
+        // Unlike the writer's own old handle, it remains open through rename,
+        // causing NTFS to refuse replacement without touching the old bytes.
+        let mut blocker = area.current().unwrap().unwrap();
+        let original = area.snapshot(&mut blocker, &FINAL, true).unwrap();
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            area.write(Some(b"synthetic original"), b"must not publish", || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            }),
+            Err(FirstRunRefusal::Unavailable)
+        );
+        // Four owner checks precede native rename; a fifth authorizes cleanup
+        // after a definite refusal. This catches an early precondition failure.
+        assert_eq!(checks.get(), 5);
+        let still_old = area.snapshot(&mut blocker, &FINAL, true).unwrap();
+        assert_eq!(still_old.bytes, original.bytes);
+        assert!(still_old.stamp.identity == original.stamp.identity);
+        drop(blocker);
+        let mut named = area.current().unwrap().unwrap();
+        let named_old = area.snapshot(&mut named, &FINAL, true).unwrap();
+        assert_eq!(named_old.bytes, original.bytes);
+        assert!(named_old.stamp.identity == original.stamp.identity);
+        // No leftover .settings-stage-* file. Enumeration is confined to this
+        // synthetic private fixture and never used for production cleanup.
+        let names = fs::read_dir(&fixture.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn post_publication_refusal_never_deletes_new_settings() {
+        let fixture = Fixture::new();
+        let area = fixture.area();
+        area.write(None, b"synthetic original", || Ok(())).unwrap();
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            area.write(Some(b"synthetic original"), b"already published", || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 5 {
+                    return Err(FirstRunRefusal::Unsafe);
+                }
+                Ok(())
+            }),
+            Err(FirstRunRefusal::Unsafe)
+        );
+        assert_eq!(checks.get(), 5);
+        let mut named = area.current().unwrap().unwrap();
+        assert_eq!(
+            area.snapshot(&mut named, &FINAL, true).unwrap().bytes,
+            b"already published"
+        );
     }
 
     // Test-only diagnostics on a disposable, empty fixture. No SID bytes,
@@ -747,7 +886,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let mut protected = area.current(false).unwrap().unwrap();
+        let mut protected = area.current().unwrap().unwrap();
         assert_eq!(
             area.snapshot(&mut protected, &FINAL, false).unwrap().bytes,
             b"synthetic protected"

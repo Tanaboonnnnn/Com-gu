@@ -165,6 +165,7 @@ test('connection status check never claims provider login, preserves completed d
   assert.match(d.querySelector('#channels-body').textContent, /not a verified live provider sign-in/);
   assert.equal(d.querySelector('details[data-step=gemini]'), null);
   details.open = true;
+  assert.equal((details.closest('.step').textContent.match(/Add the Core connector in ChatGPT; the Desktop connector is optional\./g) || []).length, 1);
   const selector = details.querySelector('.field-row button');
   selector.click();
   const input = details.querySelector('input');
@@ -490,7 +491,7 @@ test('only a locally qualified Windows root offers explicit Gemini edit and labe
   assert.deepEqual([...mode().options].map(o => o.value), ['off','read','edit']);
   assert.equal(mode().value, 'read');
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent,
-    /qualifies for explicit scoped text edits/);
+    /recently qualified for explicit scoped text edits/);
   assert.ok(!calls.some(c => c.command === 'folder_share'));
 
   // An explicit edit promotion invokes only the existing owner command.
@@ -745,4 +746,85 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.ok(!calls.some(c=>['folder_share','set_permission','set_read_only'].includes(c.command)));
   revoke(); await poll();
   assert.equal(toggle('connections'),null);
+});
+
+
+test('transient owner folder-list errors keep authenticated summary and last owner grants disabled; confirmed loss clears private roots', async t => {
+  let owned=true, ownerBusy=false, fail=null;
+  const roots=[{alias:'gemini-private',path:'/fixture/gemini-private',chatgpt:false,gemini:'read',gemini_edit_available:true}];
+  const {d,poll,calls}=await setup(t,false,false,{responses:{
+    core_status:()=>({owned,owner_busy:ownerBusy,can_start:false,core:'running',admitted:true,profile:'fixture'}),
+    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[],connections:{}}),
+    folder_list:()=>{if(fail) throw fail;return {roots,gemini_edit_backend_supported:true,gemini_desktop_enabled:true,gemini_desktop_available:true};},
+  }});
+  const folders=()=>d.querySelector('#folders-body');
+  assert.match(folders().textContent,/gemini-private/);
+  assert.equal(folders().querySelector('select').disabled,false);
+  fail='Core is busy.'; await poll();
+  assert.match(folders().textContent,/gemini-private/);
+  assert.match(folders().textContent,/last reported folders and grants, with editing disabled/);
+  assert.equal(folders().querySelector('select').disabled,true);
+  assert.equal(d.querySelector('[data-focus=gemini-desktop-home]').disabled,true);
+  assert.ok(![...folders().querySelectorAll('button')].some(b=>!b.disabled));
+  d.querySelector('.nav-btn[data-page=status]').click(); await settle();
+  assert.match(d.querySelector('#settings-body').textContent,/fixture/);
+  assert.doesNotMatch(d.querySelector('#settings-body').textContent,/Core is busy/);
+  d.querySelector('.nav-btn[data-page=home]').click(); await settle();
+  owned=false;ownerBusy=true;await poll();
+  assert.match(folders().textContent,/gemini-private/);
+  assert.equal(folders().querySelector('select').disabled,true);
+  ownerBusy=false;await poll();
+  assert.doesNotMatch(folders().textContent,/gemini-private/);
+  assert.equal(folders().querySelector('select'),null);
+  assert.equal(d.querySelector('[data-focus=gemini-desktop-home]'),null);
+  owned=true;fail=null;await poll();
+  assert.match(folders().textContent,/gemini-private/);
+  assert.equal(folders().querySelector('select').disabled,false);
+  assert.ok(!calls.some(c=>['folder_share','set_gemini_desktop'].includes(c.command)));
+});
+
+test('poll waits for fresh Core authority and discards delayed owner lists across Stop', async t => {
+  let owned=true, core='running', delayCore=false, delayFolder=false, releaseCore, releaseFolder;
+  const privateRoots=[{alias:'gemini-private',path:'/private-fixture',chatgpt:false,gemini:'read'}];
+  const report=()=>({owned,owner_busy:false,can_start:!owned,core,admitted:true,profile:'fixture'});
+  const {d,poll,calls}=await setup(t,false,false,{responses:{
+    core_status:()=> delayCore ? new Promise(resolve=>{releaseCore=resolve;}) : report(),
+    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[],connections:{}}),
+    folder_list:()=> delayFolder ? new Promise(resolve=>{releaseFolder=resolve;}) : {roots:privateRoots},
+    core_stop:()=>{owned=false;core='not_connected';},
+  }});
+  const folderCalls=()=>calls.filter(c=>c.command==='folder_list').length;
+  const folders=()=>d.querySelector('#folders-body');
+  assert.match(folders().textContent,/gemini-private/);
+  const before=folderCalls();
+  delayCore=true;await poll();
+  assert.equal(folderCalls(),before);
+  await poll(); // coalesce, do not ask status or settings again blindly
+  assert.equal(folderCalls(),before);
+  delayCore=false;releaseCore(report());await settle();
+  assert.equal(folderCalls(),before+1);
+  delayFolder=true;await poll();
+  assert.ok(releaseFolder);
+  d.querySelector('#power').click();await settle();
+  assert.doesNotMatch(folders().textContent,/gemini-private/);
+  delayFolder=false;releaseFolder({roots:privateRoots});await settle();
+  assert.doesNotMatch(folders().textContent,/gemini-private/);
+  assert.equal(folders().querySelector('select'),null);
+  assert.equal(calls.filter(c=>c.command==='core_stop').length,1);
+});
+
+test('invalid optional OpenAI Desktop ID shows repair hint and offers only Core confirmation', async t => {
+  const saved={enabled:false,saved_ready:true,desktop_saved:false,desktop_invalid:true};
+  const {d,w,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[],saved_providers:{oai_tunnel:saved}}),
+    set_provider_enabled:({enabled})=>{saved.enabled=enabled;},
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  assert.match(d.querySelector('#setup-body').textContent,/optional Desktop tunnel ID is invalid/);
+  let message;
+  w.confirm=text=>{message=text;return false;};
+  d.querySelector('[data-focus=toggle-provider-oai_tunnel]').click();
+  assert.ok(message);
+  assert.doesNotMatch(message,/both Core and Desktop|both tunnel/i);
+  assert.ok(!calls.some(c=>c.command==='set_provider_enabled'));
 });

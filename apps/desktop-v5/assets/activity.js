@@ -57,6 +57,8 @@
       'perm.enabled': '{on} of {total} permissions enabled',
       'perm.none': 'No capability data reported yet.',
       'folders.waiting': 'Waiting for settings.summary…',
+      'edit.ownerStale': 'Local owner settings temporarily unavailable; showing the last reported folders and grants, with editing disabled.',
+      'edit.ownerUnavailable': 'Local owner settings unavailable. Editing is disabled until the next successful check.',
       'folders.notReported': 'not reported by Core yet',
       'folders.empty': 'No folders approved yet.',
       'health.core': 'Core',
@@ -82,7 +84,7 @@
       'edit.geminiUnqualifiedLimit': 'Edit is unavailable for this folder under the current native path, permissions or read-only limits.',
       'edit.geminiRetainedUnqualifiedLimit': 'Saved Edit grant retained; editing is currently unavailable for this folder under native path, permission or read-only limits.',
       'step.geminiUnknownDesc': 'Core has not reported a live Gemini edit tool. Read and find depend on the reported tools and folder grants. Opening image files and running commands are unavailable.',
-      'edit.geminiOfferLimit': 'This Windows folder qualifies for explicit scoped text edits. Selecting Edit saves a folder grant only; Gemini pairing and each request still require authorization.',
+      'edit.geminiOfferLimit': 'This Windows folder recently qualified for explicit scoped text edits. Selecting Edit checks the current folder again and saves a folder grant only; Gemini pairing and each request still require authorization.',
       'edit.geminiQualifiedSaved': 'Saved Edit grant; this folder qualifies for scoped text edits. Live Gemini pairing and each request are checked separately.',
       'step.geminiQualifiedDesc': 'Windows can grant scoped text edits to qualifying folders. No live files_patch_v1 tool is reported for this Core session yet. Opening image files and running commands are unavailable.',
       'step.geminiEditDesc': 'Core reports a live scoped text files_patch_v1 tool for explicitly granted, qualified Gemini folders. Each request still requires authorization. Opening image files and running commands are unavailable.',
@@ -120,6 +122,7 @@
       'route.setupId': 'Tunnel ID',
       'route.setupDesktopId': 'Optional separate Desktop tunnel ID',
       'route.enableBothConfirm': 'Enable the saved OpenAI Core and separate Desktop tunnels? This restarts Core, may publish two authorized MCP surfaces, and stops current jobs.',
+      'route.desktopInvalid': 'The saved optional Desktop tunnel ID is invalid. Repair the saved provider after disabling it; the existing valid Core tunnel can still be used.',
       'route.desktopSaved': 'A separate Desktop tunnel ID is saved. It uses its own status when the master OpenAI provider is enabled.',
       'route.desktopDistinct': 'Use a different tunnel ID for Desktop or leave it blank.',
       'route.setupKey': 'API key (write only)',
@@ -368,6 +371,8 @@
       'perm.enabled': 'เปิดแล้ว {on} จาก {total} สิทธิ์',
       'perm.none': 'ยังไม่มีการรายงานข้อมูลสิทธิ์',
       'folders.waiting': 'รอ settings.summary…',
+      'edit.ownerStale': 'การตั้งค่าของเจ้าของในเครื่องไม่พร้อมชั่วคราว แสดงโฟลเดอร์และสิทธิ์ที่รายงานล่าสุด โดยปิดการแก้ไขไว้',
+      'edit.ownerUnavailable': 'การตั้งค่าของเจ้าของในเครื่องไม่พร้อม ปิดการแก้ไขไว้จนกว่าจะตรวจสอบสำเร็จ',
       'folders.notReported': 'Core ยังไม่รายงาน',
       'folders.empty': 'ยังไม่มีโฟลเดอร์ที่อนุมัติ',
       'health.core': 'Core',
@@ -393,7 +398,7 @@
       'edit.geminiUnqualifiedLimit': 'โฟลเดอร์นี้ยังใช้การแก้ไขไม่ได้ภายใต้การตรวจสอบตำแหน่งไฟล์ สิทธิ์ หรือข้อจำกัดแบบอ่านอย่างเดียวในปัจจุบัน',
       'edit.geminiRetainedUnqualifiedLimit': 'เก็บสิทธิ์แก้ไขเดิมไว้ แต่ตอนนี้โฟลเดอร์นี้ยังแก้ไขไม่ได้ภายใต้การตรวจสอบตำแหน่งไฟล์ สิทธิ์ หรือข้อจำกัดแบบอ่านอย่างเดียว',
       'step.geminiUnknownDesc': 'Core ยังไม่รายงานเครื่องมือแก้ไข Gemini ที่ใช้งานได้ การอ่านและค้นหาขึ้นอยู่กับเครื่องมือและสิทธิ์โฟลเดอร์ที่รายงาน ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
-      'edit.geminiOfferLimit': 'โฟลเดอร์ Windows นี้ผ่านเงื่อนไขสำหรับการอนุมัติแก้ไขข้อความแบบจำกัด การเลือกแก้ไขจะบันทึกเฉพาะสิทธิ์โฟลเดอร์ การเชื่อมต่อ Gemini และทุกคำขอยังต้องผ่านการตรวจสิทธิ์',
+      'edit.geminiOfferLimit': 'โฟลเดอร์ Windows นี้ผ่านการตรวจเงื่อนไขการแก้ไขข้อความแบบจำกัดล่าสุด การเลือกแก้ไขจะตรวจโฟลเดอร์ปัจจุบันอีกครั้งและบันทึกเฉพาะสิทธิ์โฟลเดอร์ การเชื่อมต่อ Gemini และทุกคำขอยังต้องผ่านการตรวจสิทธิ์',
       'edit.geminiQualifiedSaved': 'บันทึกสิทธิ์แก้ไขแล้ว โฟลเดอร์นี้ผ่านเงื่อนไขการแก้ไขข้อความแบบจำกัด การเชื่อมต่อ Gemini และแต่ละคำขอจะตรวจสิทธิ์แยกกัน',
       'step.geminiQualifiedDesc': 'Windows อนุญาตการแก้ไขข้อความแบบจำกัดในโฟลเดอร์ที่ผ่านเงื่อนไขได้ รอบ Core นี้ยังไม่รายงานเครื่องมือ files_patch_v1 ที่ใช้งานได้ ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
       'step.geminiEditDesc': 'Core รายงานเครื่องมือ files_patch_v1 สำหรับแก้ไขข้อความแบบจำกัดในโฟลเดอร์ Gemini ที่อนุมัติและผ่านเงื่อนไข ทุกคำขอยังต้องตรวจสิทธิ์ ยังไม่รองรับการเปิดไฟล์รูปภาพหรือรันคำสั่ง',
@@ -432,6 +437,7 @@
       'route.setupKey': 'API key (กรอกได้อย่างเดียว)',
       'route.setupDesktopId': 'Tunnel ID แยกของ Desktop (ไม่บังคับ)',
       'route.enableBothConfirm': 'เปิดใช้ทันเนล Core และ Desktop ของ OpenAI ที่บันทึกไว้หรือไม่? Core จะเริ่มใหม่ อาจเผยแพร่ MCP ที่ได้รับอนุญาตสองเส้นทางและทำให้งานปัจจุบันหยุด',
+      'route.desktopInvalid': 'ID แยกสำหรับ Desktop ที่บันทึกไว้ไม่ถูกต้อง ให้แก้การตั้งค่าหลังปิดผู้ให้บริการ โดยยังใช้ Core tunnel ที่ถูกต้องได้',
       'route.desktopSaved': 'มี ID แยกสำหรับ Desktop ที่บันทึกไว้ โดยจะแสดงสถานะแยกเมื่อเปิดผู้ให้บริการ OpenAI',
       'route.desktopDistinct': 'ใช้ Tunnel ID ของ Desktop ที่ต่างจาก Core หรือเว้นว่างไว้',
       'route.setupSave': 'บันทึกแบบปิดใช้และเลือกไฟล์โปรแกรม…',
@@ -780,6 +786,8 @@
     connectionsError: null,
     settings: null,
     editor: null,
+    editorFresh: false,
+    editorStatus: null,
     settingsError: null,
     activity: null,
     activityError: null,
@@ -810,6 +818,8 @@
     update: false,
     updateAction: false,
   };
+  let actionEpoch = 0;
+  let ownerEpoch = 0;
   let detailRequest = 0;
   let pageGeneration = 0;
   let updatePollTimer = null;
@@ -1067,7 +1077,7 @@
   }
 
   function canEdit() {
-    return !!(state.core?.owned && state.editor && !state.stopping);
+    return !!(coreRunning() && state.core?.owned && state.editor && state.editorFresh && !state.stopping);
   }
 
   function editButton(label, action) {
@@ -1083,6 +1093,7 @@
   async function saveSetting(save, restoreFailure) {
     if (!canEdit()) return;
     state.stopping = true;
+    invalidateOwnerReads(false);
     const panel = document.querySelector('.panel.is-active');
     const generation = pageGeneration;
     let failed = false;
@@ -1115,11 +1126,11 @@
   // view, not browser OS detection, a projected tool or a saved edit mode.
   function geminiDesktopGrant() {
     const saved = state.editor?.gemini_desktop_enabled;
-    return state.core?.owned && typeof saved === 'boolean' ? saved : null;
+    return state.core?.owned && state.editorFresh && typeof saved === 'boolean' ? saved : null;
   }
 
   function geminiDesktopRights() {
-    if (!coreRunning() || state.stopping || state.toolsError || (state.core?.owned && (geminiDesktopGrant() !== true || state.editor?.gemini_desktop_available !== true))) return [];
+    if (!coreRunning() || state.stopping || state.toolsError || state.core?.owner_busy || (state.core?.owned && (geminiDesktopGrant() !== true || state.editor?.gemini_desktop_available !== true))) return [];
     const gemini = pickSurface(state.tools, 'gemini');
     const caps = gemini?.capabilities;
     if (!caps || !Array.isArray(gemini.tools)) return [];
@@ -1160,7 +1171,8 @@
     note.textContent = t('geminiDesktop.note');
     main.append(name, status, note);
     row.append(main);
-    const saved = geminiDesktopGrant();
+    const saved = geminiDesktopGrant() ?? ((state.core?.owned || state.core?.owner_busy)
+      && typeof state.editor?.gemini_desktop_enabled === 'boolean' ? state.editor.gemini_desktop_enabled : null);
     if (saved !== null) {
       const toggle = editButton('', () => {
         if (!canEdit() || geminiDesktopGrant() !== saved || (!saved && state.editor?.gemini_desktop_available !== true)) return;
@@ -1185,15 +1197,15 @@
 
   function geminiEditReported() {
     const gemini = pickSurface(state.tools, 'gemini');
-    return coreRunning() && !state.toolsError && state.settings?.read_only !== true && gemini?.capabilities?.edit === true
+    return coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError && state.settings?.read_only !== true && gemini?.capabilities?.edit === true
       && Array.isArray(gemini.tools)
       && gemini.tools.some(tool => tool.name === 'files_patch_v1' && tool.live === true);
   }
 
   function geminiSummaryKey() {
     if (geminiEditReported()) return 'Edit';
-    if (state.editor?.gemini_edit_backend_supported === true) return 'Qualified';
-    if (state.editor?.gemini_edit_backend_supported === false) return '';
+    if (state.editorFresh && state.editor?.gemini_edit_backend_supported === true) return 'Qualified';
+    if (state.editorFresh && state.editor?.gemini_edit_backend_supported === false) return '';
     return 'Unknown';
   }
 
@@ -1230,7 +1242,7 @@
     }
     mode.value = root.gemini;
     mode.disabled = !canEdit();
-    const qualified = state.editor?.gemini_edit_backend_supported === true
+    const qualified = state.editorFresh && state.editor?.gemini_edit_backend_supported === true
       && state.settings?.read_only === false && root.gemini_edit_available === true;
     const windowsBackend = state.editor?.gemini_edit_backend_supported === true;
     const grantHint = root.gemini === 'edit'
@@ -1300,6 +1312,7 @@
     const surface = pickSurface(state.tools, 'core')
       || (state.tools && Array.isArray(state.tools.surfaces) ? state.tools.surfaces[0] : null);
     const caps = surface && surface.capabilities ? surface.capabilities : null;
+    if (state.editorStatus) elements.permsBody.append(hint(t('edit.owner' + state.editorStatus)));
     if (!caps) {
       elements.permsBody.append(empty(t('perm.none')), geminiDesktopPermission('home'));
       return;
@@ -1344,6 +1357,7 @@
 
   function renderHomeFolders() {
     elements.foldersBody.replaceChildren(addFolderButton('home'));
+    if (state.editorStatus) elements.foldersBody.append(hint(t('edit.owner' + state.editorStatus)));
     const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
     if (!roots) {
@@ -1453,20 +1467,20 @@
   function renderHome() {
     const key = lang + '|' + JSON.stringify([
       state.tools, state.toolsError,
-      state.settings, state.settingsError, state.editor, state.stopping,
+      state.settings, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.core, state.coreError,
       state.connections, state.connectionsError,
       state.activity, state.activityError,
     ]);
     if (!changed('home', key)) return;
     // Refresh telemetry without replacing focused controls or an unsaved alias.
-    if (changed('home-perms', JSON.stringify([lang, state.tools, state.settings?.read_only, canEdit(), geminiDesktopGrant(), state.editor?.gemini_desktop_available, geminiDesktopStatus()]))) {
+    if (changed('home-perms', JSON.stringify([lang, state.tools, state.settings?.read_only, canEdit(), state.editorStatus, geminiDesktopGrant(), state.editor?.gemini_desktop_available, geminiDesktopStatus()]))) {
       renderHomePerms();
     }
     if (changed('home-folders', JSON.stringify([
       lang, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
       state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
-      !!state.settingsError, canEdit(),
+      !!state.settingsError, state.editorStatus, canEdit(),
     ]))) {
       renderHomeFolders();
     }
@@ -1599,6 +1613,7 @@
       tunnel.value = '';
       desktop.value = '';
       state.stopping = true;
+      invalidateOwnerReads(false);
       render();
       try {
         const saved = await invoke('configure_openai_core', { tunnelId, desktopTunnelId, apiKey });
@@ -1608,6 +1623,7 @@
         toast(t('route.setupFailed'));
       } finally {
         state.stopping = false;
+        await refreshCore();
         await refreshSettings();
         await refreshConnections();
         render();
@@ -1688,6 +1704,7 @@
       const args = {issuer:issuer.value, selectedRoot:root.value, localPort};
       form.reset();
       state.stopping = true;
+      invalidateOwnerReads(false);
       render();
       try {
         await invoke('configure_tailscale_observer', args);
@@ -1696,6 +1713,7 @@
         toast(t('route.tsFailed'));
       } finally {
         state.stopping = false;
+        await refreshCore();
         await refreshSettings();
         await refreshConnections();
         render();
@@ -1720,6 +1738,7 @@
   async function hostedZrokAction(command, args, successKey) {
     if (!canEdit()) return;
     state.stopping = true;
+    invalidateOwnerReads(false);
     render();
     try {
       // Each action is owner-gated by the native host. The command returns
@@ -1889,6 +1908,7 @@
       action.disabled ||= target && !saved.saved_ready;
       row.append(action);
       if (id === 'oai_tunnel' && saved.desktop_saved) row.append(hint(t('route.desktopSaved')));
+      if (id === 'oai_tunnel' && saved.desktop_invalid) row.append(hint(t('route.desktopInvalid')));
       if (id === 'oai_tunnel' && !saved.enabled) {
         if (!saved.saved_ready && state.editor?.openai_setup_available) row.append(hint(t('route.setupMissing')));
         row.append(openAiSetup(preservedDraft));
@@ -1940,7 +1960,7 @@
       key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
     } : null;
     elements.setupBody.replaceChildren();
-    const roots = state.core?.owned && Array.isArray(state.editor?.roots)
+    const roots = (state.core?.owned || state.core?.owner_busy) && Array.isArray(state.editor?.roots)
       ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit'].includes(root.gemini))
       : state.settings && Array.isArray(state.settings.approved_roots)
         ? state.settings.approved_roots
@@ -1980,14 +2000,15 @@
         desc: roots === null
           ? t('step.folderWaiting')
           : (roots.length ? t('step.folderDescCount', { n: roots.length }) : t('step.folderDesc')),
-        done: roots !== null && roots.length > 0,
+        done: roots !== null && roots.length > 0 && !state.editorStatus,
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'step-actions';
           wrap.append(addFolderButton('connections'));
+          if (state.editorStatus) wrap.append(hint(t('edit.owner' + state.editorStatus)));
           if (roots && roots.length) {
             for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
-            if (!state.core?.owned || !state.editor) wrap.append(hint(t('step.folderObserver')));
+            if (!canEdit()) wrap.append(hint(t('step.folderObserver')));
           } else if (roots === null) {
             wrap.append(hint(t('folders.notReported')));
           } else {
@@ -2072,7 +2093,7 @@
         disclosure.open = openSteps.has(step.id);
         const summary = document.createElement('summary');
         summary.textContent = t('cn.details');
-        disclosure.append(summary, paragraph.cloneNode(true), step.body());
+        disclosure.append(summary, step.body());
         if (step.id === 'routing') {
           disclosure.addEventListener('toggle', () => {
             if (!disclosure.open) {
@@ -2167,7 +2188,7 @@
   function renderConnections() {
     const setupKey = lang + '|' + JSON.stringify([
       state.core, state.coreError,
-      state.settings?.approved_roots, state.settingsError, state.editor, state.stopping,
+      state.settings?.approved_roots, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.connections, state.connectionsError,
       SURFACES.map(surfaceServer), geminiSummaryKey(), geminiDesktopStatus(),
     ]);
@@ -2476,7 +2497,7 @@
   }
 
   function renderTools() {
-    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface, state.editor, state.stopping, state.core?.owned, state.settings?.read_only, geminiDesktopStatus()]);
+    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface, state.editor, state.editorFresh, state.editorStatus, state.stopping, state.core?.owned, state.settings?.read_only, geminiDesktopStatus()]);
     if (!changed('tools', key)) return;
     renderToolsView();
   }
@@ -2549,8 +2570,8 @@
         empty(state.settingsError || t('st.settingsWaiting')),
       );
     } else {
-      elements.settingsTag.textContent = t('st.settingsReported');
-      elements.settingsTag.className = 'tag is-live';
+      elements.settingsTag.textContent = t(state.editorStatus === 'Stale' ? 'st.checking' : 'st.settingsReported');
+      elements.settingsTag.className = state.editorStatus === 'Stale' ? 'tag' : 'tag is-live';
       const pad = document.createElement('div');
       pad.className = 'pad';
       const kv = document.createElement('div');
@@ -2566,6 +2587,7 @@
       kv.append(kvRow(t('st.lease'), settings.lease));
       kv.append(kvRow(t('st.connections'), connectionFlagsText(settings.connections)));
       pad.append(kv);
+      if (state.editorStatus) pad.append(hint(t('edit.owner' + state.editorStatus)));
       elements.settingsBody.append(pad);
     }
   }
@@ -2573,7 +2595,7 @@
   function renderStatus() {
     const key = lang + '|' + JSON.stringify([
       state.core, state.coreError,
-      state.settings, state.settingsError, state.editor, state.stopping,
+      state.settings, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.stopping, state.actionMessage, state.actionError,
     ]);
     if (!changed('status', key)) return;
@@ -2719,70 +2741,146 @@
     renderBanners();
   }
 
-  async function refreshCore() {
-    if (busy.core) return;
-    busy.core = true;
-    try {
-      const data = await invoke('core_status');
+  function invalidateOwnerReads(clear) {
+    actionEpoch += 1;
+    state.editorFresh = false;
+    if (clear) {
+      state.editor = state.settings = state.tools = state.connections = null;
+      state.editorStatus = null;
+    } else if (state.editor) state.editorStatus = 'Stale';
+  }
+
+  const coreReadEpoch = () => actionEpoch;
+  const ownerReadEpoch = () => actionEpoch + ':' + ownerEpoch;
+
+  // At most one transport read of each kind at a time. Multiple poll/navigation
+  // requests share the in-flight result; a mutation or owner transition cannot
+  // restore state from an earlier epoch. A new epoch waits for the prior read
+  // to settle before asking again, instead of spawning overlapping requests.
+  async function coalescedRead(kind, generation, read) {
+    if (busy[kind]) {
+      const pending = busy[kind];
+      const result = await pending.promise;
+      if (pending.epoch === generation()) return result;
+      if (state.stopping) return false;
+      return coalescedRead(kind, generation, read);
+    }
+    if (state.stopping) return false;
+    const pending = { epoch: generation(), promise: null };
+    busy[kind] = pending;
+    pending.promise = (async () => {
+      try { return await read(pending.epoch); }
+      finally { if (busy[kind] === pending) busy[kind] = false; }
+    })();
+    return pending.promise;
+  }
+
+  function refreshCore() {
+    return coalescedRead('core', coreReadEpoch, async epoch => {
+      let data = null, failure = null;
+      try { data = await invoke('core_status'); }
+      catch (error) { failure = typeof error === 'string' ? error : t('st.coreUnavailable'); }
+      if (epoch !== coreReadEpoch()) return false;
+      const prior = state.core;
+      if (prior?.profile !== data?.profile || prior?.core !== data?.core || prior?.owned !== data?.owned || prior?.owner_busy !== data?.owner_busy) {
+        ownerEpoch += 1;
+        state.editorFresh = false;
+        const sameProfile = data?.profile && prior?.profile === data.profile;
+        if (!sameProfile || data?.core !== 'running' || (!data?.owned && !data?.owner_busy)) {
+          if (sameProfile && data?.owner_busy) {
+            state.editorStatus = state.editor ? 'Stale' : null;
+          } else {
+            state.editor = null;
+            state.editorStatus = null;
+            if (!sameProfile || data?.core !== 'running') state.settings = state.tools = state.connections = null;
+          }
+        } else if (state.editor) state.editorStatus = 'Stale';
+      }
       state.core = data;
-      state.coreError = null;
-      state.lastStatusAt = Date.now();
-    } catch (error) {
-      state.core = null;
-      state.coreError = typeof error === 'string' ? error : t('st.coreUnavailable');
-    } finally {
-      busy.core = false;
-    }
-    render();
-    return state.coreError === null;
+      state.coreError = failure;
+      if (!failure) state.lastStatusAt = Date.now();
+      render();
+      return !failure;
+    });
   }
 
-  async function refreshTools() {
-    if (busy.tools) return;
-    busy.tools = true;
-    try {
-      state.tools = await invoke('tools_state');
-      state.toolsError = null;
-    } catch (error) {
-      state.tools = null;
-      state.toolsError = typeof error === 'string' ? error : t('st.stateUnavailable');
-    } finally {
-      busy.tools = false;
-    }
-    render();
+  function refreshTools() {
+    return coalescedRead('tools', ownerReadEpoch, async epoch => {
+      let data = null, failure = null;
+      try { data = await invoke('tools_state'); }
+      catch (error) { failure = typeof error === 'string' ? error : t('st.stateUnavailable'); }
+      if (epoch !== ownerReadEpoch()) return false;
+      state.tools = data;
+      state.toolsError = failure;
+      render();
+      return !failure;
+    });
   }
 
-  async function refreshConnections() {
-    if (busy.connections) return null;
-    busy.connections = true;
-    try {
-      state.connections = await invoke('connections_state');
-      state.connectionsError = null;
-    } catch (error) {
-      state.connections = null;
-      state.connectionsError = typeof error === 'string' ? error : t('st.stateUnavailable');
-    } finally {
-      busy.connections = false;
-    }
-    render();
-    return state.connections !== null;
+  function refreshConnections() {
+    return coalescedRead('connections', ownerReadEpoch, async epoch => {
+      let data = null, failure = null;
+      try { data = await invoke('connections_state'); }
+      catch (error) { failure = typeof error === 'string' ? error : t('st.stateUnavailable'); }
+      if (epoch !== ownerReadEpoch()) return false;
+      state.connections = data;
+      state.connectionsError = failure;
+      render();
+      return !failure;
+    });
   }
 
-  async function refreshSettings() {
-    if (busy.settings || state.stopping) return;
-    busy.settings = true;
-    try {
-      state.settings = await invoke('settings_summary');
-      state.editor = state.core?.owned ? await invoke('folder_list') : null;
+  function refreshSettings() {
+    return coalescedRead('settings', ownerReadEpoch, async epoch => {
+      const priorProfile = state.settings?.profile;
+      let summary;
+      try { summary = await invoke('settings_summary'); }
+      catch (error) {
+        if (epoch !== ownerReadEpoch()) return false;
+        state.editorFresh = false;
+        if (state.core?.owner_busy && state.editor && priorProfile === state.core.profile) {
+          state.editorStatus = 'Stale';
+          state.settingsError = null;
+        } else {
+          state.settings = state.editor = null;
+          state.editorStatus = null;
+          state.settingsError = typeof error === 'string' ? error : t('st.settingsUnavailable');
+        }
+        render();
+        return false;
+      }
+      if (epoch !== ownerReadEpoch()) return false;
+      const sameProfile = summary?.profile && summary.profile === priorProfile;
+      state.settings = summary;
       state.settingsError = null;
-    } catch (error) {
-      state.settings = state.editor = null;
-      state.settingsError = typeof error === 'string' ? error : t('st.settingsUnavailable');
-    } finally {
-      busy.settings = false;
-    }
-    render();
-    return state.settingsError === null;
+      if (!sameProfile) state.editor = null;
+      if (!state.core?.owned) {
+        // An explicit native busy indication is not ownership loss; retain only
+        // same-profile previously reported data and never permit mutation.
+        if (!state.core?.owner_busy) state.editor = null;
+        state.editorFresh = false;
+        state.editorStatus = state.editor ? 'Stale' : null;
+        render();
+        return !state.core?.owner_busy;
+      }
+      try {
+        const editor = await invoke('folder_list');
+        if (epoch !== ownerReadEpoch()) return false;
+        state.editor = editor;
+        state.editorFresh = true;
+        state.editorStatus = null;
+      } catch (error) {
+        if (epoch !== ownerReadEpoch()) return false;
+        const transient = error === 'Local Core required.' || error === 'Core is busy.';
+        if (!transient || !sameProfile) state.editor = null;
+        state.editorFresh = false;
+        state.editorStatus = state.editor ? 'Stale' : 'Unavailable';
+        render();
+        return false;
+      }
+      render();
+      return true;
+    });
   }
 
   function scheduleUpdatePoll() {
@@ -2962,6 +3060,7 @@
   async function changeCore(action) {
     if (!canChangeCore()) return;
     state.stopping = true;
+    invalidateOwnerReads(true);
     state.actionError = null;
     state.actionMessage = t('st.busy');
     render();
@@ -2970,8 +3069,7 @@
       else if (action === 'restart') await invoke('core_restart');
       else await invoke('core_start');
       state.actionMessage = t(action === 'stop' ? 'st.stopped' : 'st.started');
-      state.tools = state.connections = state.settings = null;
-      await refreshCore();
+      state.tools = state.connections = state.settings = state.editor = null;
     } catch (error) {
       const message = typeof error === 'string' ? error : t('st.stopFailed');
       state.actionMessage = '';
@@ -2984,8 +3082,10 @@
     }
   }
 
-  function refreshActive() {
-    refreshCore();
+  async function refreshActive() {
+    if (state.stopping) return;
+    await refreshCore();
+    if (state.stopping) return;
     if (state.page === 'home') {
       refreshTools();
       refreshSettings();

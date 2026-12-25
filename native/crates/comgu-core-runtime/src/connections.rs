@@ -122,14 +122,12 @@ impl ConnectionsState {
 #[derive(Clone)]
 pub struct ConnectionsHandle {
     state: Arc<Mutex<ConnectionsState>>,
-    hosted_zrok: Option<crate::HostedZrokOwner>,
 }
 
 impl Default for ConnectionsHandle {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(ConnectionsState::all_not_configured())),
-            hosted_zrok: None,
         }
     }
 }
@@ -137,17 +135,11 @@ impl Default for ConnectionsHandle {
 impl ConnectionsHandle {
     #[cfg(test)]
     pub(crate) fn from_state(state: Arc<Mutex<ConnectionsState>>) -> Self {
-        Self {
-            state,
-            hosted_zrok: None,
-        }
+        Self { state }
     }
 
     #[must_use]
     pub fn state(&self) -> ConnectionsState {
-        if let Some(owner) = &self.hosted_zrok {
-            let _ = owner.status();
-        }
         *self
             .state
             .lock()
@@ -349,12 +341,9 @@ impl OpenAiConfig {
     /// Build the explicit second tunnel from an already admitted Core
     /// helper and API key. Never replace the Core ID or target.
     pub fn for_desktop_tunnel_id(&self, id: &str) -> Result<Self, &'static str> {
-        let tunnel_id = TunnelId::parse(id).map_err(|_| "openai desktop tunnel id invalid")?;
+        let tunnel_id = crate::settings::checked_openai_desktop_id(&self.tunnel_id, id)?;
         if self.surface != McpSurface::Core {
             return Err("openai desktop requires a separately configured core tunnel");
-        }
-        if self.tunnel_id == tunnel_id {
-            return Err("openai desktop requires a distinct tunnel id");
         }
         Ok(Self {
             binary: self.binary.clone(),
@@ -666,6 +655,21 @@ pub(crate) fn saved_provider_ready(
         }
         _ => false,
     }
+}
+
+/// Validate the optional second lane independently of Core readiness. The
+/// exact checked constructor also used by runtime admission verifies ID
+/// shape, distinctness and the actual local Core helper/credentials. This
+/// is a local hint, not a provider call or an enable action.
+pub(crate) fn saved_openai_desktop_ready(stored: &OpenAiTunnelSettings) -> bool {
+    let Some(id) = stored
+        .desktop_tunnel_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    else {
+        return false;
+    };
+    openai_from_settings(stored).is_ok_and(|core| core.for_desktop_tunnel_id(id).is_ok())
 }
 
 fn channel_surface(
@@ -1038,7 +1042,6 @@ impl ConnectionManager {
     pub fn handle(&self) -> ConnectionsHandle {
         ConnectionsHandle {
             state: Arc::clone(&self.state),
-            hosted_zrok: self.hosted_zrok.clone(),
         }
     }
 

@@ -11,7 +11,12 @@ const OPEN: u8 = 0;
 const CLOSING: u8 = 1;
 const CLOSED: u8 = 2;
 const CLOSE_FAILED: u8 = 3;
-const CLOSE_COORDINATION_WAIT: Duration = Duration::from_secs(5);
+// A save/restart can hold the slot through both shutdown and readiness,
+// plus settings/transport I/O. Windows synchronous I/O can still stall;
+// retain a bounded close deadline rather than dropping an owned host.
+const CLOSE_COORDINATION_WAIT: Duration =
+    Duration::from_secs(2 * crate::core_host::SHUTDOWN_WAIT.as_secs() + 5);
+const CANDIDATE_ELIGIBILITY_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub(crate) struct Lifecycle {
@@ -22,6 +27,8 @@ pub(crate) struct Lifecycle {
     // The ordinary Core slot is not held while waiting for user input.
     hosted_zrok_action: Arc<AtomicBool>,
     gemini_desktop_action: Arc<AtomicBool>,
+    picker_action: Arc<AtomicBool>,
+    candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
 }
 
 impl Lifecycle {
@@ -32,6 +39,8 @@ impl Lifecycle {
             close_state: Arc::new(AtomicU8::new(OPEN)),
             hosted_zrok_action: Arc::new(AtomicBool::new(false)),
             gemini_desktop_action: Arc::new(AtomicBool::new(false)),
+            picker_action: Arc::new(AtomicBool::new(false)),
+            candidate_eligibility: Arc::default(),
         }
     }
 
@@ -57,15 +66,24 @@ impl Lifecycle {
     }
 
     pub fn controls(&self) -> (bool, bool) {
-        let Ok(slot) = self.slot.try_lock() else {
-            return (false, false);
+        let (owned, can_start, _) = self.controls_with_busy();
+        (owned, can_start)
+    }
+
+    // Busy does not mean a different Core owns the profile. It also never
+    // conveys owner authority: both control booleans remain false.
+    pub(crate) fn controls_with_busy(&self) -> (bool, bool, bool) {
+        let slot = match self.slot.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::WouldBlock) => return (false, false, self.is_open()),
+            Err(TryLockError::Poisoned(_)) => return (false, false, false),
         };
         if !self.is_open() {
-            return (false, false);
+            return (false, false, false);
         }
         let owned = slot.as_ref().is_some_and(CoreHost::serving);
         let idle = slot.as_ref().is_none_or(CoreHost::finished);
-        (owned, idle && self.launch.is_some())
+        (owned, idle && self.launch.is_some(), false)
     }
 
     pub(crate) fn change(&self, stop: bool, start: bool) -> Result<(), String> {
@@ -106,12 +124,10 @@ impl Lifecycle {
     }
 
     fn close_with_timeout(&self, wait: Duration) -> bool {
-        if let Err(previous) = self.close_state.compare_exchange(
-            OPEN,
-            CLOSING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        if let Err(previous) =
+            self.close_state
+                .compare_exchange(OPEN, CLOSING, Ordering::AcqRel, Ordering::Acquire)
+        {
             return previous == CLOSED;
         }
         // An in-flight settings edit or stop may hold the slot while an
@@ -146,7 +162,9 @@ impl Lifecycle {
 }
 
 use crate::activity::ActivityState;
-use comgu_core_runtime::{HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit};
+use comgu_core_runtime::{
+    ApprovedRoot, HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit,
+};
 use tauri::State;
 
 // A native confirmation belongs to the exact admitted profile and Core
@@ -163,7 +181,75 @@ impl OwnerIdentity {
     }
 }
 
+// UI hints only: no held handles, secrets or native authority are cached.
+// A candidate can be changed only through ShareQualified, which repeats
+// actual qualification under the settings mutation claim. Already-enabled
+// Edit roots are checked live, so saved-but-unavailable status is accurate.
+struct CandidateEligibility {
+    marker: Arc<()>,
+    roots: Vec<ApprovedRoot>,
+    allowed: Vec<bool>,
+    expires: Instant,
+}
+
+impl CandidateEligibility {
+    fn valid_for(&self, owner: &OwnerIdentity, roots: &[ApprovedRoot], now: Instant) -> bool {
+        Arc::ptr_eq(&self.marker, &owner.marker) && self.roots == roots && now < self.expires
+    }
+}
+
 impl Lifecycle {
+    fn candidate_eligibility(
+        &self,
+        owner: &OwnerIdentity,
+        settings: &Settings,
+    ) -> std::collections::BTreeMap<String, bool> {
+        let ceiling = comgu_core_runtime::desktop_capabilities();
+        let caps = settings.restrict(ceiling);
+        let Ok(mut cache) = self.candidate_eligibility.try_lock() else {
+            return Default::default(); // concurrent lookup: fail closed, no extra handles
+        };
+        if !cfg!(windows) || !caps.read || !caps.edit {
+            *cache = None;
+            return Default::default();
+        }
+        let roots: Vec<_> = settings
+            .approved_roots
+            .iter()
+            .filter(|root| root.gemini != "edit")
+            .cloned()
+            .collect();
+        if !cache
+            .as_ref()
+            .is_some_and(|entry| entry.valid_for(owner, &roots, Instant::now()))
+        {
+            let allowed = roots
+                .iter()
+                .map(|root| settings.gemini_edit_available(&root.alias, ceiling))
+                .collect();
+            *cache = Some(CandidateEligibility {
+                marker: Arc::clone(&owner.marker),
+                roots,
+                allowed,
+                expires: Instant::now() + CANDIDATE_ELIGIBILITY_TTL,
+            });
+        }
+        cache
+            .as_ref()
+            .into_iter()
+            .flat_map(|entry| entry.roots.iter().zip(&entry.allowed))
+            .map(|(root, allowed)| (root.alias.clone(), *allowed))
+            .collect()
+    }
+
+    fn begin_picker_action(&self) -> Result<OwnerAction, String> {
+        self.require_open()?;
+        if self.picker_action.swap(true, Ordering::AcqRel) {
+            return Err("A native picker is already open.".into());
+        }
+        Ok(OwnerAction(Arc::clone(&self.picker_action)))
+    }
+
     fn owner_identity(&self, state: &ActivityState) -> Result<OwnerIdentity, String> {
         self.require_open()?;
         let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
@@ -233,6 +319,7 @@ impl Lifecycle {
         &self,
         state: &ActivityState,
         edit: SettingsEdit,
+        expected: Option<&OwnerIdentity>,
     ) -> Result<(), String> {
         // Recheck the original in-process Core owner after the native picker.
         // Saving a disabled configuration has no live transport effect and
@@ -240,11 +327,18 @@ impl Lifecycle {
         let _launch = self.launch.as_ref().ok_or("Client-only window.")?;
         let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
         self.require_open()?;
-        let _host = slot
+        let host = slot
             .as_ref()
             .filter(|h| h.serving())
             .ok_or("Start the local Core first.")?;
         let profile = state.current_profile().ok_or("No profile admitted.")?;
+        if let Some(expected) = expected
+            && !host
+                .owner_marker()
+                .is_some_and(|marker| expected.matches(&profile, &marker))
+        {
+            return Err("Core changed. Approve the permission again.".into());
+        }
         let runtime = crate::activity::settings_summary_for(&profile)?;
         let provider_enabled = match &edit {
             SettingsEdit::ConfigureOpenAiCore { .. } => runtime.connections.openai_tunnel,
@@ -488,13 +582,16 @@ pub async fn folder_list(
         }
         let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
         let host_ceiling = comgu_core_runtime::desktop_capabilities();
+        let candidates = lifecycle.candidate_eligibility(&owner, &settings);
         let roots: Vec<_> = settings
             .approved_roots
             .iter()
             .map(|r| {
                 serde_json::json!({
                     "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini,
-                    "gemini_edit_available": settings.gemini_edit_available(&r.alias, host_ceiling)
+                    "gemini_edit_available": if r.gemini == "edit" {
+                        settings.gemini_edit_available(&r.alias, host_ceiling)
+                    } else { candidates.get(&r.alias).copied().unwrap_or(false) }
                 })
             })
             .collect();
@@ -505,6 +602,7 @@ pub async fn folder_list(
         };
         let mut openai = provider("openai_tunnel", settings.connections.openai_tunnel);
         openai["desktop_saved"] = serde_json::json!(settings.openai_desktop_saved());
+        openai["desktop_invalid"] = serde_json::json!(settings.openai_desktop_invalid());
         let hosted_zrok = lifecycle.hosted_zrok_session().ok().and_then(|(marker, owner)| {
             let status = owner.status();
             // No saved URL, proof path/response, PIN or OAuth client returned.
@@ -536,10 +634,96 @@ pub async fn folder_list(
     .map_err(|_| "Could not read folders.".to_owned())?
 }
 
+#[derive(Clone, Copy)]
+enum PickerKind {
+    Folder,
+    OpenAiExecutable,
+}
+
+fn show_native_picker(
+    window: &tauri::WebviewWindow,
+    kind: PickerKind,
+) -> Result<Option<PathBuf>, String> {
+    let (title, accept) = match kind {
+        PickerKind::Folder => ("Share folder with ChatGPT", "Share"),
+        PickerKind::OpenAiExecutable => {
+            ("Select trusted OpenAI tunnel-client executable", "Select")
+        }
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let parent = window.gtk_window().map_err(|_| "Window unavailable.")?;
+        let action = match kind {
+            PickerKind::Folder => gtk::FileChooserAction::SelectFolder,
+            PickerKind::OpenAiExecutable => gtk::FileChooserAction::Open,
+        };
+        let picker = gtk::FileChooserNative::new(
+            Some(title),
+            Some(&parent),
+            action,
+            Some(accept),
+            Some("Cancel"),
+        );
+        Ok(if picker.run() == gtk::ResponseType::Accept {
+            picker.filename()
+        } else {
+            None
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = accept;
+        let picker = rfd::FileDialog::new().set_parent(window).set_title(title);
+        Ok(match kind {
+            PickerKind::Folder => picker.pick_folder(),
+            PickerKind::OpenAiExecutable => picker.add_filter("Executable", &["exe"]).pick_file(),
+        })
+    }
+}
+
+async fn native_picker(
+    window: tauri::WebviewWindow,
+    lifecycle: Lifecycle,
+    state: ActivityState,
+    owner: Arc<OwnerIdentity>,
+    action: Arc<OwnerAction>,
+    kind: PickerKind,
+) -> Result<Option<PathBuf>, String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let dialog_window = window.clone();
+    let active = Arc::new(AtomicBool::new(true));
+    let dialog_active = Arc::clone(&active);
+    window
+        .run_on_main_thread(move || {
+            // Retain the picker claim even if its async caller times out
+            // before the native modal itself is dismissed.
+            let _action = action;
+            let result = if dialog_active.load(Ordering::Acquire)
+                && lifecycle.owner_current(&state, &owner)
+            {
+                show_native_picker(&dialog_window, kind)
+            } else {
+                Err("Local Core changed before selection.".into())
+            };
+            let _ = sender.send(result);
+        })
+        .map_err(|_| "Native picker unavailable.".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver
+            .recv_timeout(Duration::from_secs(120))
+            .map_err(|_| "Native picker was not completed.".to_owned());
+        active.store(false, Ordering::Release);
+        result?
+    })
+    .await
+    .map_err(|_| "Native picker failed.".to_owned())?
+}
+
 // The key is write-only. The frontend cannot provide an executable path;
 // the owner must select the trusted helper in the native file picker.
 #[tauri::command]
-pub fn configure_openai_core(
+pub async fn configure_openai_core(
     window: tauri::WebviewWindow,
     state: State<'_, ActivityState>,
     lifecycle: State<'_, Lifecycle>,
@@ -547,56 +731,48 @@ pub fn configure_openai_core(
     desktop_tunnel_id: Option<String>,
     api_key: String,
 ) -> Result<bool, String> {
-    if !lifecycle.controls().0 {
-        return Err("Start the local Core first.".into());
-    }
-    let profile = state.current_profile().ok_or("No profile admitted.")?;
-    if !Settings::load(&profile)
-        .map_err(|e| e.to_string())?
-        .openai_setup_available(&profile)
-    {
-        return Err("Verified private credential storage is unavailable, or the provider must be disabled first.".to_owned());
-    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = Arc::new(lifecycle.begin_picker_action()?);
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let profile = owner.profile.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !Settings::load(&profile).map_err(|e| e.to_string())?.openai_setup_available(&profile) {
+            return Err("Verified private credential storage is unavailable, or the provider must be disabled first.".to_owned());
+        }
+        Ok(())
+    }).await.map_err(|_| "Could not check provider setup.".to_owned())??;
     Settings::validate_openai_credentials(&tunnel_id, &api_key).map_err(|e| e.to_string())?;
     let desktop_tunnel_id = desktop_tunnel_id.filter(|id| !id.is_empty());
     Settings::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())
         .map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let selection = {
-        use gtk::prelude::*;
-        let parent = window.gtk_window().map_err(|_| "Window unavailable.")?;
-        let picker = gtk::FileChooserNative::new(
-            Some("Select trusted OpenAI tunnel-client executable"),
-            Some(&parent),
-            gtk::FileChooserAction::Open,
-            Some("Select"),
-            Some("Cancel"),
-        );
-        if picker.run() == gtk::ResponseType::Accept {
-            picker.filename()
-        } else {
-            None
-        }
-    };
-    #[cfg(windows)]
-    let selection = rfd::FileDialog::new()
-        .set_parent(&window)
-        .set_title("Select trusted OpenAI tunnel-client executable")
-        .add_filter("Executable", &["exe"])
-        .pick_file();
-    let Some(binary) = selection else {
+    let Some(binary) = native_picker(
+        window,
+        lifecycle.clone(),
+        state.clone(),
+        Arc::clone(&owner),
+        Arc::clone(&action),
+        PickerKind::OpenAiExecutable,
+    )
+    .await?
+    else {
         return Ok(false);
     };
-    lifecycle.save_disabled_provider(
-        &state,
-        SettingsEdit::ConfigureOpenAiCore {
-            tunnel_id,
-            desktop_tunnel_id,
-            api_key,
-            binary,
-        },
-    )?;
-    Ok(true)
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.save_disabled_provider(
+            &state,
+            SettingsEdit::ConfigureOpenAiCore {
+                tunnel_id,
+                desktop_tunnel_id,
+                api_key,
+                binary,
+            },
+            Some(&owner),
+        )?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not save provider setup.".to_owned())?
 }
 
 // Save a local observation target through the same owner/profile lease.
@@ -619,6 +795,7 @@ pub async fn configure_tailscale_observer(
                 selected_root,
                 local_port,
             },
+            None,
         )
     })
     .await
@@ -890,45 +1067,37 @@ pub async fn folder_rename(
 }
 
 // Only the native picker supplies a path. The webview cannot grant arbitrary
-// filesystem locations by posting a string.
+// filesystem locations by posting a string. The picker runs on the main
+// thread; all filesystem and Core lifecycle work is on a blocking worker.
 #[tauri::command]
-pub fn folder_add(
+pub async fn folder_add(
     window: tauri::WebviewWindow,
     state: State<'_, ActivityState>,
     lifecycle: State<'_, Lifecycle>,
 ) -> Result<bool, String> {
-    if !lifecycle.controls().0 {
-        return Err("Start the local Core first.".into());
-    }
-    #[cfg(target_os = "linux")]
-    let selection = {
-        use gtk::prelude::*;
-        let parent = window.gtk_window().map_err(|_| "Window unavailable.")?;
-        let picker = gtk::FileChooserNative::new(
-            Some("Share folder with ChatGPT"),
-            Some(&parent),
-            gtk::FileChooserAction::SelectFolder,
-            Some("Share"),
-            Some("Cancel"),
-        );
-        if picker.run() == gtk::ResponseType::Accept {
-            picker.filename()
-        } else {
-            None
-        }
-    };
-    #[cfg(windows)]
-    let selection = rfd::FileDialog::new()
-        .set_parent(&window)
-        .set_title("Share folder with ChatGPT")
-        .pick_folder();
-    let Some(path) = selection else {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = Arc::new(lifecycle.begin_picker_action()?);
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let Some(path) = native_picker(
+        window,
+        lifecycle.clone(),
+        state.clone(),
+        Arc::clone(&owner),
+        Arc::clone(&action),
+        PickerKind::Folder,
+    )
+    .await?
+    else {
         return Ok(false);
     };
-    lifecycle.apply(&state, SettingsEdit::Add(path))?;
-    Ok(true)
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(&state, SettingsEdit::Add(path), Some(&owner))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not add folder.".to_owned())?
 }
-
 
 #[cfg(test)]
 mod close_tests {
@@ -953,7 +1122,8 @@ mod close_tests {
 
     #[test]
     fn hosted_zrok_actions_serialize_and_never_admit_client_only_or_closed_host() {
-        let lifecycle = Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
+        let lifecycle =
+            Lifecycle::new(false, || panic!("client-only Desktop must not launch Core"));
         assert!(lifecycle.hosted_zrok_session().is_err());
         let active = lifecycle.begin_hosted_zrok_action().unwrap();
         assert!(lifecycle.begin_hosted_zrok_action().is_err());
@@ -993,6 +1163,76 @@ mod close_tests {
         );
         assert!(lifecycle.close_with_timeout(Duration::ZERO));
         assert!(lifecycle.begin_gemini_desktop_action().is_err());
+    }
+
+    #[test]
+    fn close_waits_for_inflight_slot_and_busy_never_grants_controls() {
+        let lifecycle = Lifecycle::new(true, || panic!("closing Desktop must not launch Core"));
+        let worker = lifecycle.clone();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (release, released) = std::sync::mpsc::sync_channel(1);
+        let handle = thread::spawn(move || {
+            let _guard = worker.slot.lock().unwrap();
+            sender.send(()).unwrap();
+            released.recv().unwrap();
+            thread::sleep(Duration::from_millis(20));
+        });
+        receiver.recv().unwrap();
+        assert_eq!(lifecycle.controls_with_busy(), (false, false, true));
+        assert!(CLOSE_COORDINATION_WAIT > 2 * crate::core_host::SHUTDOWN_WAIT);
+        release.send(()).unwrap();
+        assert!(lifecycle.close_with_timeout(Duration::from_secs(2)));
+        handle.join().unwrap();
+        assert_eq!(lifecycle.controls_with_busy(), (false, false, false));
+    }
+
+    #[test]
+    fn edit_candidate_hint_expires_and_is_bound_to_exact_owner_and_roots() {
+        let owner = OwnerIdentity {
+            profile: PathBuf::from("fixture-comgu5"),
+            marker: Arc::new(()),
+            desktop_available: false,
+        };
+        let root = ApprovedRoot {
+            alias: "project".into(),
+            path: PathBuf::from("fixture-root"),
+            chatgpt: true,
+            gemini: "read".into(),
+        };
+        let now = Instant::now();
+        let entry = CandidateEligibility {
+            marker: Arc::clone(&owner.marker),
+            roots: vec![root.clone()],
+            allowed: vec![true],
+            expires: now + CANDIDATE_ELIGIBILITY_TTL,
+        };
+        assert!(entry.valid_for(&owner, std::slice::from_ref(&root), now));
+        assert!(!entry.valid_for(
+            &owner,
+            std::slice::from_ref(&root),
+            now + CANDIDATE_ELIGIBILITY_TTL
+        ));
+        let different = ApprovedRoot {
+            path: PathBuf::from("replacement"),
+            ..root.clone()
+        };
+        assert!(!entry.valid_for(&owner, &[different], now));
+        let new_owner = OwnerIdentity {
+            marker: Arc::new(()),
+            ..owner
+        };
+        assert!(!entry.valid_for(&new_owner, &[root], now));
+    }
+
+    #[test]
+    fn native_picker_claim_remains_until_all_holders_release() {
+        let lifecycle = Lifecycle::new(false, || panic!("client-only window must not launch Core"));
+        let action = Arc::new(lifecycle.begin_picker_action().unwrap());
+        let dialog = Arc::clone(&action);
+        drop(action);
+        assert!(lifecycle.begin_picker_action().is_err());
+        drop(dialog);
+        assert!(lifecycle.begin_picker_action().is_ok());
     }
 
     #[test]

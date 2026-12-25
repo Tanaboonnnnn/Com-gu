@@ -237,7 +237,7 @@ impl McpProxy for CoreMcpProxy {
             });
         }
         let Some(response) = refused else {
-            return self.forward_workspace(request);
+            return self.forward_authenticated_workspace(request, authority);
         };
         let grant = self.grant.clone();
         Box::pin(async move {
@@ -264,6 +264,41 @@ impl CoreMcpProxy {
         let target = self.target.clone();
         Box::pin(async move {
             match tokio::task::spawn_blocking(move || forward_blocking(&target, &request)).await {
+                Ok(response) => response,
+                Err(_) => ProxyResponse::text(502, "bad gateway"),
+            }
+        })
+    }
+
+    fn forward_authenticated_workspace(
+        &self,
+        request: ProxyRequest,
+        authority: AuthenticatedProxyAuthority,
+    ) -> BoxFuture<'static, ProxyResponse> {
+        let target = self.target.clone();
+        let grant = self.grant.clone();
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(move || {
+                let matching_principal = authority.principal() == request.principal;
+                let current = || matching_principal && authority.is_current() && grant.is_current();
+                // Revalidate on the blocking worker, including after connect
+                // and before sending any HTTP bytes. A raw Core credential
+                // authorizes only its workspace; it cannot substitute for
+                // the current OAuth session or hosted ingress proof.
+                let (response, attempted) = forward_blocking_checked(&target, &request, &current);
+                if !attempted || current() {
+                    response
+                } else {
+                    // A read or catalog response may contain private paths,
+                    // text or images, even in error details. Never deliver
+                    // those bytes after a known revocation. A mutation may
+                    // already have completed: render only the data-free
+                    // confirmed/unknown receipt, never a retryable failure.
+                    withheld_workspace_response(&target, &request, &response)
+                }
+            })
+            .await
+            {
                 Ok(response) => response,
                 Err(_) => ProxyResponse::text(502, "bad gateway"),
             }
@@ -303,29 +338,125 @@ fn into_proxy_response(response: comgu_mcp_server::http::Response) -> ProxyRespo
     }
 }
 
+fn invalid_proxy_authority() -> ProxyResponse {
+    ProxyResponse::json(401, &serde_json::json!({"error":"invalid_token"}))
+}
+
 fn forward_blocking(target: &LoopbackTarget, request: &ProxyRequest) -> ProxyResponse {
+    forward_blocking_checked(target, request, &|| true).0
+}
+
+/// Track whether bytes could have reached the raw backend. A network error
+/// after write is not proof that a side-effecting operation did not execute.
+fn forward_blocking_checked(
+    target: &LoopbackTarget,
+    request: &ProxyRequest,
+    current: &dyn Fn() -> bool,
+) -> (ProxyResponse, bool) {
     if request.method != "POST" {
-        return ProxyResponse::text(405, "method not allowed");
+        return (ProxyResponse::text(405, "method not allowed"), false);
+    }
+    if !current() {
+        return (invalid_proxy_authority(), false);
     }
     let Some(addr) = target_addr(target) else {
-        return ProxyResponse::text(502, "bad gateway");
+        return (ProxyResponse::text(502, "bad gateway"), false);
     };
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, PROXY_CONNECT_TIMEOUT) else {
-        return ProxyResponse::text(502, "bad gateway");
+        return (ProxyResponse::text(502, "bad gateway"), false);
     };
     let _ = stream.set_read_timeout(Some(PROXY_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PROXY_IO_TIMEOUT));
     let head = proxy_request_head(target, request);
+    if !current() {
+        return (invalid_proxy_authority(), false);
+    }
     if stream.write_all(head.as_bytes()).is_err()
         || stream.write_all(&request.body).is_err()
         || stream.flush().is_err()
     {
-        return ProxyResponse::text(502, "bad gateway");
+        return (ProxyResponse::text(502, "bad gateway"), true);
     }
-    match read_response(&mut stream) {
-        Some(response) => response,
-        None => ProxyResponse::text(502, "bad gateway"),
+    (
+        read_response(&mut stream).unwrap_or_else(|| ProxyResponse::text(502, "bad gateway")),
+        true,
+    )
+}
+
+fn confirmed_workspace_patch(request: &ProxyRequest, response: &ProxyResponse) -> bool {
+    if response.status != 200 {
+        return false;
     }
+    let Ok(request) = comgu_mcp_server::strict_json::parse(&request.body) else {
+        return false;
+    };
+    let Some(id) = request.get("id") else {
+        return false;
+    };
+    // The raw MCP server emits either one compact SSE data frame or JSON.
+    // Never interpret arbitrary backend text, only exact receipt fields.
+    let body = match response.content_type.as_deref() {
+        Some("application/json") => response.body.as_slice(),
+        Some("text/event-stream") => {
+            let Some(body) = response
+                .body
+                .strip_prefix(b"event: message\ndata: ")
+                .and_then(|body| body.strip_suffix(b"\n\n"))
+            else {
+                return false;
+            };
+            body
+        }
+        _ => return false,
+    };
+    let Ok(value) = comgu_mcp_server::strict_json::parse(body) else {
+        return false;
+    };
+    if value.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0")
+        || value.get("id") != Some(id)
+    {
+        return false;
+    }
+    let Some(result) = value.get("result").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let Some(receipt) = result
+        .get("structuredContent")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return false;
+    };
+    receipt.get("status").and_then(serde_json::Value::as_str) == Some("updated")
+        && match result.get("isError") {
+            None | Some(serde_json::Value::Bool(false)) => true,
+            Some(serde_json::Value::Bool(true)) => {
+                receipt
+                    .get("result_withheld")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            }
+            _ => false,
+        }
+}
+
+fn withheld_workspace_response(
+    target: &LoopbackTarget,
+    request: &ProxyRequest,
+    response: &ProxyResponse,
+) -> ProxyResponse {
+    let Ok(head) =
+        comgu_mcp_server::http::parse_head(proxy_request_head(target, request).as_bytes())
+    else {
+        return invalid_proxy_authority();
+    };
+    let confirmed = confirmed_workspace_patch(request, response);
+    comgu_mcp_server::server::withheld_gemini_patch_response(
+        &head.headers,
+        &request.body,
+        confirmed,
+        crate::SERVER_VERSION,
+    )
+    .map_or_else(invalid_proxy_authority, into_proxy_response)
 }
 
 // Reuse exactly the existing allowlist and normalization for both ordinary

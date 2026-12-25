@@ -1259,6 +1259,180 @@ fn stale_hosted_proof_cannot_consume_replacement_challenge() {
 }
 
 #[test]
+fn legacy_complete_proof_refuses_hosted_owner_pending_without_consuming_it() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    let current = Arc::new(AtomicBool::new(true));
+    let owner = Arc::clone(&current);
+    gate.begin_hosted_proof(
+        &path,
+        "hosted-response",
+        Arc::new(move || owner.load(Ordering::Acquire)),
+    )
+    .unwrap();
+    assert!(gate.forward_authority().is_none());
+    assert_eq!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed {
+            response: "hosted-response".into(),
+        }
+    );
+    assert_eq!(
+        gate.complete_proof(true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.complete_proof(false),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert!(!gate.ready());
+    assert!(gate.forward_authority().is_none());
+    assert_eq!(
+        gate.begin_proof(&path, "replacement"),
+        Err(ZrokAdmissionError::ProofPending)
+    );
+    // Exact pending owner generation remains available only to the proper
+    // hosted completion API; neither stale path nor local seam may consume it.
+    assert_eq!(
+        gate.complete_owned_proof(&path, "wrong-response", true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.complete_owned_proof(&path, "hosted-response", true),
+        Ok(())
+    );
+    assert!(gate.ready());
+    assert!(gate.forward_authority().unwrap().is_current());
+    current.store(false, Ordering::Release);
+    assert!(!gate.ready());
+}
+
+#[test]
+fn forwarding_receipt_checks_live_owner_outside_admission_lock_and_retires_generation() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let owner_live = Arc::new(AtomicBool::new(true));
+    let owner_calls = Arc::new(AtomicUsize::new(0));
+    let publish = Arc::new(AtomicBool::new(false));
+    let p = Arc::clone(&publish);
+    let mut gate = ZrokAdmission::new(ZROK)
+        .unwrap()
+        .with_publication_gate(Arc::new(move || p.load(Ordering::Acquire)));
+    let owner = Arc::clone(&owner_live);
+    let count = Arc::clone(&owner_calls);
+    let path = proof_path();
+    gate.begin_hosted_proof(
+        &path,
+        "response",
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            owner.load(Ordering::Acquire)
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed {
+            response: "response".into()
+        }
+    );
+    gate.complete_owned_proof(&path, "response", true).unwrap();
+    assert!(!gate.ready());
+    let before = owner_calls.load(Ordering::Relaxed);
+    // Construction is structural only: no disk-backed owner callback under
+    // lock. An early receipt withheld by publication remains retired.
+    let withheld = gate.forward_authority().unwrap();
+    assert_eq!(owner_calls.load(Ordering::Relaxed), before);
+    assert!(!withheld.is_current());
+    publish.store(true, Ordering::Release);
+    assert!(!withheld.is_current());
+    assert_eq!(
+        gate.serve(&request("POST", "/mcp")),
+        ZrokServeDecision::Forward
+    );
+    let receipt = gate.forward_authority().unwrap();
+    assert!(receipt.is_current());
+    let locked_gate = Mutex::new(gate);
+    let guard = locked_gate.lock().unwrap();
+    let outside = receipt.clone();
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        sender.send(outside.is_current()).unwrap();
+    });
+    // The actual action's owner check must not spuriously revoke because
+    // an unrelated request or status read currently holds the gate.
+    let checked = receiver.recv_timeout(Duration::from_secs(1));
+    drop(guard);
+    worker.join().unwrap();
+    assert!(checked.unwrap());
+    assert!(receipt.is_current());
+    let mut gate = locked_gate.into_inner().unwrap();
+
+    // Withdrawing publication and restoring it cannot revive the receipt
+    // that saw it withdrawn, even if a faulty fixture toggles it back.
+    publish.store(false, Ordering::Release);
+    assert!(!receipt.is_current());
+    publish.store(true, Ordering::Release);
+    assert!(!receipt.is_current());
+    let new_receipt = gate.forward_authority().unwrap();
+    assert!(new_receipt.is_current());
+    assert!(new_receipt.same_generation(&receipt));
+
+    // A current owner callback is evaluated live, and an old receipt cannot
+    // be reused once it observed a changed owner grant.
+    owner_live.store(false, Ordering::Release);
+    assert!(!new_receipt.is_current());
+    owner_live.store(true, Ordering::Release);
+    assert!(!new_receipt.is_current());
+    let old_generation = gate.forward_authority().unwrap();
+    assert!(old_generation.is_current());
+    gate.set_live(false);
+    assert!(gate.forward_authority().is_none());
+    gate.set_live(true);
+    // The legacy gate may return to ready, but its existing actions never
+    // reuse the old structural generation even across a rapid off/on.
+    let renewed = gate.forward_authority().unwrap();
+    assert!(!old_generation.same_generation(&renewed));
+    assert!(!old_generation.is_current());
+    assert!(renewed.is_current());
+    assert!(!format!("{renewed:?}").contains(ZROK));
+    gate.close();
+    assert!(!renewed.is_current());
+    assert!(gate.forward_authority().is_none());
+}
+
+#[test]
+fn forwarding_receipt_retires_on_admission_drop_or_publication_gate_replacement() {
+    use std::sync::Arc;
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let path = proof_path();
+    gate.begin_proof(&path, "response").unwrap();
+    assert!(matches!(
+        gate.serve(&request("GET", &path)),
+        ZrokServeDecision::ChallengeServed { .. }
+    ));
+    gate.complete_proof(true).unwrap();
+    let before = gate.forward_authority().unwrap();
+    assert!(before.is_current());
+    let gate = gate.with_publication_gate(Arc::new(|| true));
+    let after = gate.forward_authority().unwrap();
+    assert!(!before.same_generation(&after));
+    assert!(!before.is_current());
+    assert!(after.is_current());
+    drop(gate);
+    assert!(!after.is_current());
+}
+
+#[test]
 fn zrok_stop_plan_is_explicit_and_preserves_legacy_files() {
     assert_eq!(
         plan_zrok_stop(true, true),

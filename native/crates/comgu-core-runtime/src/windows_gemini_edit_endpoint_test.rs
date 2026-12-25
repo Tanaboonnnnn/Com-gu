@@ -378,6 +378,29 @@ fn windows_production_gemini_composition_preserves_v2_and_requires_disk_edit_and
     assert_eq!(
         Settings::edit(
             &profile,
+            SettingsEdit::Share {
+                alias: "workspace".into(),
+                chatgpt: true,
+                gemini: "edit".into(),
+            }
+        ),
+        Err(crate::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::ShareQualified {
+                alias: "workspace".into(),
+                chatgpt: true,
+                gemini: "edit".into(),
+                host_ceiling: crate::EffectiveCapabilities::default(),
+            }
+        ),
+        Err(crate::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(
+        Settings::edit(
+            &profile,
             SettingsEdit::ShareQualified {
                 alias: "workspace".into(),
                 chatgpt: true,
@@ -463,4 +486,38 @@ fn windows_production_gemini_composition_preserves_v2_and_requires_disk_edit_and
             .digest()
     );
     assert_eq!(fs::read(file).unwrap(), b"ordinary original\n");
+    Settings::edit(&profile, SettingsEdit::ReadOnly(false)).unwrap();
+    share("read");
+    let after_downgrade = fs::read(profile.join(crate::SETTINGS_FILE)).unwrap();
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "workspace".into(),
+                chatgpt: true,
+                gemini: "edit".into(),
+            }
+        ),
+        Err(crate::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(
+        fs::read(profile.join(crate::SETTINGS_FILE)).unwrap(),
+        after_downgrade
+    );
+    Settings::edit(
+        &profile,
+        SettingsEdit::ShareQualified {
+            alias: "workspace".into(),
+            chatgpt: true,
+            gemini: "edit".into(),
+            host_ceiling: host,
+        },
+    )
+    .unwrap();
+    assert!(
+        GeminiFiles::from_profile(&Settings::load(&profile).unwrap(), &profile, host)
+            .unwrap()
+            .fixture_editor()
+            .is_some()
+    );
 }

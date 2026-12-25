@@ -705,18 +705,25 @@ fn unsupported_platform_production_edit_grant_keeps_read_find_only() {
         Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
     );
     assert_eq!(Settings::load(&profile).unwrap(), original);
-    // A stored existing edit preference from another platform remains
-    // readable/configurable; no new edit grant can be promoted by this UI.
-    Settings::edit(
-        &profile,
-        SettingsEdit::Share {
-            alias: "project".into(),
-            chatgpt: true,
-            gemini: "edit".into(),
-        },
-    )
-    .unwrap();
+    let legacy_share = |mode: &str| SettingsEdit::Share {
+        alias: "project".into(),
+        chatgpt: true,
+        gemini: mode.into(),
+    };
+    let settings_path = profile.join(comgu_core_runtime::SETTINGS_FILE);
+    let before = std::fs::read(&settings_path).unwrap();
+    assert_eq!(
+        Settings::edit(&profile, legacy_share("edit")),
+        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(std::fs::read(&settings_path).unwrap(), before);
+    // Explicit synthetic persisted preference from another platform: no
+    // production edit API may create this on an unsupported platform.
+    let mut fixture: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    fixture["approved_roots"][0]["gemini"] = json!("edit");
+    std::fs::write(&settings_path, serde_json::to_vec(&fixture).unwrap()).unwrap();
     Settings::edit(&profile, owner_share()).unwrap();
+    Settings::edit(&profile, legacy_share("edit")).unwrap();
     let settings = Settings::load(&profile).unwrap();
     assert!(!settings.gemini_edit_available("project", comgu_core_runtime::core_capabilities()));
     let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
@@ -733,6 +740,19 @@ fn unsupported_platform_production_edit_grant_keeps_read_find_only() {
     assert_eq!(denied["error"]["code"], -32602);
     assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
     runtime.shutdown();
+    let _lease = ProfileLease::try_acquire(&profile).unwrap();
+    Settings::edit(&profile, legacy_share("read")).unwrap();
+    let after_downgrade = std::fs::read(&settings_path).unwrap();
+    assert_eq!(
+        Settings::edit(&profile, legacy_share("edit")),
+        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(
+        Settings::edit(&profile, owner_share()),
+        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(std::fs::read(&settings_path).unwrap(), after_downgrade);
+    Settings::edit(&profile, legacy_share("off")).unwrap();
 }
 
 #[cfg(unix)]
@@ -911,4 +931,152 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
             .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
     );
     runtime.shutdown();
+}
+
+#[test]
+fn oauth_workspace_revoke_mid_forward_withholds_read_find_and_confirmed_patch_receipts() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, EffectiveCapabilities, ToolCall, ToolContent, ToolOutcome,
+    };
+    use std::sync::{Mutex, mpsc};
+    struct PausedWorkspace {
+        entered: mpsc::SyncSender<()>,
+        proceed: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl PausedWorkspace {
+        fn delayed(&self, patch: bool) -> BoxFuture<'static, ToolOutcome> {
+            let entered = self.entered.clone();
+            let proceed = self.proceed.clone();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    proceed
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+                .unwrap();
+                if patch {
+                    ToolOutcome {
+                        content: vec![ToolContent::Text("secret-patch-response".into())],
+                        is_error: false,
+                        structured_content: Some(
+                            json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
+                        ),
+                    }
+                } else {
+                    ToolOutcome::text("secret-workspace-result")
+                }
+            })
+        }
+    }
+    impl CoreBackend for PausedWorkspace {
+        fn gemini_read_workspaces(&self) -> Option<&[String]> {
+            static ROOTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            Some(ROOTS.get_or_init(|| vec!["project".into()]))
+        }
+        fn gemini_edit_workspaces(&self) -> Option<&[String]> {
+            self.gemini_read_workspaces()
+        }
+        fn call_gemini_patch<'a>(
+            &'a self,
+            _: &'a serde_json::Value,
+            _: LiveContext,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(true)
+        }
+        fn call<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(false)
+        }
+    }
+    for tool in ["read", "find", "files_patch_v1"] {
+        let scratch = Scratch::new("oauth-workspace-revoke");
+        let profile = scratch.profile();
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (proceed_tx, proceed_rx) = mpsc::sync_channel(1);
+        let caps = EffectiveCapabilities {
+            read: true,
+            search: true,
+            edit: true,
+            ..Default::default()
+        };
+        let server = McpServer::new(
+            McpServerConfig::new(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                "5.0.1-test",
+            )
+            .unwrap(),
+            move || LiveContext { capabilities: caps },
+            NativeCoreBackend::new(Arc::new(ApprovedRoots::new())),
+        )
+        .with_gemini_backend(
+            caps,
+            PausedWorkspace {
+                entered: entered_tx,
+                proceed: Arc::new(Mutex::new(proceed_rx)),
+            },
+        )
+        .with_gemini_guard(|| true)
+        .start()
+        .unwrap();
+        // The raw workspace owner grant stays current. Only this authenticated
+        // OAuth access session is revoked while the backend has the request.
+        let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+        let clock = TestClock::new(1_700_000_000_000);
+        let mut manager = ConnectionManager::start(
+            ConnectionConfig::new().with_gateway(manual_gateway(&clock)),
+            Some(comgu_gemini_gateway::PairingGrant::new([7; 32], || true)),
+            &profile,
+            &server,
+            &log,
+        );
+        let gateway = manager.gateway().unwrap();
+        let port = gateway.port();
+        let client = TestClient::new(port);
+        let pin = gateway.arm().unwrap().pin;
+        let registration = register_client(&client, &[], "client_secret_post").json();
+        let tokens = authorize_and_exchange(
+            &client,
+            MANUAL_ISSUER,
+            registration["client_id"].as_str().unwrap(),
+            registration["client_secret"].as_str().unwrap(),
+            &pin,
+            "client_secret_post",
+            &[],
+            &[],
+        );
+        let worker = std::thread::spawn(move || {
+            TestClient::new(port).mcp(
+                Some(&tokens.access),
+                &call_body(json!(91), tool, json!({})),
+                &[],
+            )
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("raw backend call admitted");
+        gateway.revoke().expect("explicit owner OAuth disconnect");
+        proceed_tx.send(()).unwrap();
+        let response = worker.join().unwrap();
+        assert!(!response.text().contains("secret-"), "{}", response.text());
+        if tool == "files_patch_v1" {
+            assert_eq!(response.status, 200);
+            let rpc = response.rpc();
+            assert_eq!(rpc["result"]["isError"], true);
+            assert_eq!(
+                rpc["result"]["structuredContent"],
+                json!({"status":"updated","result_withheld":true})
+            );
+            assert!(rpc.to_string().contains("Do not replay"));
+        } else {
+            assert_eq!(response.status, 401);
+            assert_eq!(response.json()["error"], "invalid_token");
+        }
+        assert_eq!(manager.shutdown(), vec![ShutdownStep::GatewayStopped]);
+        server.stop();
+    }
 }

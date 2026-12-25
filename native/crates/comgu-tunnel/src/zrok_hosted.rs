@@ -96,15 +96,24 @@ fn public_address(addr: SocketAddr) -> bool {
     }
 }
 
-fn select_public_address(addrs: impl IntoIterator<Item = SocketAddr>) -> Option<SocketAddr> {
-    let mut first = None;
+fn select_public_addresses(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+) -> Option<ResolvedSocketAddrs> {
+    let mut retained = ResolvedSocketAddrs::from_fn(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
     for addr in addrs {
+        // Inspect EVERY DNS result, even duplicates and those beyond the
+        // pinned connector's fixed capacity. A late private/malformed answer
+        // invalidates the entire lookup, not just the candidate subset.
         if !public_address(addr) {
             return None;
         }
-        first.get_or_insert(addr);
+        if !retained.contains(&addr) {
+            // ureq's pinned resolver array holds at most sixteen addresses.
+            // Keep unique candidates in DNS order; never truncate validation.
+            let _ = retained.try_push(addr);
+        }
     }
-    first
+    (!retained.is_empty()).then_some(retained)
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, HostedZrokProofError> {
@@ -133,7 +142,7 @@ fn resolve_public(
     hostname: &str,
     deadline: Instant,
     still_current: &impl Fn() -> bool,
-) -> Result<SocketAddr, HostedZrokProofError> {
+) -> Result<ResolvedSocketAddrs, HostedZrokProofError> {
     current(still_current)?;
     remaining(deadline)?;
     if DNS_ACTIVE
@@ -149,17 +158,17 @@ fn resolve_public(
         .name("comgu-zrok-dns".to_owned())
         .spawn(move || {
             let _slot = slot;
-            let addr = (hostname.as_str(), 443)
+            let addresses = (hostname.as_str(), 443)
                 .to_socket_addrs()
                 .ok()
-                .and_then(select_public_address);
-            let _ = sender.send(addr);
+                .and_then(select_public_addresses);
+            let _ = sender.send(addresses);
         })
         .map_err(|_| HostedZrokProofError::Unreachable)?;
     loop {
         current(still_current)?;
         match receiver.recv_timeout(remaining(deadline)?.min(DNS_CANCEL_POLL)) {
-            Ok(Some(addr)) => return Ok(addr),
+            Ok(Some(addresses)) => return Ok(addresses),
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 return Err(HostedZrokProofError::Unreachable);
             }
@@ -170,7 +179,7 @@ fn resolve_public(
 
 struct PinnedResolver {
     hostname: String,
-    address: SocketAddr,
+    addresses: ResolvedSocketAddrs,
 }
 impl fmt::Debug for PinnedResolver {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -187,12 +196,19 @@ impl Resolver for PinnedResolver {
         if uri.scheme_str() != Some("https")
             || uri.host() != Some(self.hostname.as_str())
             || !matches!(uri.port_u16(), None | Some(443))
-            || !public_address(self.address)
+            || self.addresses.is_empty()
+            || !self.addresses.iter().copied().all(public_address)
         {
             return Err(ureq::Error::HostNotFound);
         }
         let mut resolved = self.empty();
-        resolved.push(self.address);
+        for addr in &self.addresses {
+            // Same bounded type as the validated source. No DNS lookup,
+            // hostname rewriting, or retry against an unvalidated address.
+            resolved
+                .try_push(*addr)
+                .map_err(|_| ureq::Error::HostNotFound)?;
+        }
         Ok(resolved)
     }
 }
@@ -361,18 +377,22 @@ pub fn verify_zrok_proof_hosted(
         .filter(|i| i.kind() == IssuerKind::Zrok2Reserved)
         .ok_or(HostedZrokProofError::Invalid)?;
     let deadline = Instant::now() + DEADLINE;
-    let address = resolve_public(issuer.host(), deadline, &still_current)?;
+    let addresses = resolve_public(issuer.host(), deadline, &still_current)?;
     current(&still_current)?;
     let config = proof_config(remaining(deadline)?);
     // The chain intentionally has no proxy connectors, even if HTTP(S)_PROXY,
-    // ALL_PROXY or platform proxy configuration is present.
+    // ALL_PROXY or platform proxy configuration is present. The reviewed
+    // pinned ureq TcpConnector tries address-specific TCP failures across
+    // this immutable ordered address set within its ONE global timeout.
+    // Only the chosen TCP socket reaches TLS and the single HTTPS GET;
+    // certificate/HTTP/proof failures are not retried on another address.
     let direct_tls = ().chain(TcpConnector::default()).chain(RustlsConnector::default());
     let agent = ureq::Agent::with_parts(
         config,
         direct_tls,
         PinnedResolver {
             hostname: issuer.host().to_owned(),
-            address,
+            addresses,
         },
     );
     let url = format!("{}{}", proof.issuer(), proof.path());
@@ -416,14 +436,19 @@ mod tests {
     #[test]
     fn all_dns_answers_are_checked_not_only_first_or_first_sixteen() {
         let public = addr("8.8.8.8");
-        assert_eq!(
-            select_public_address([public, addr("2606:4700:4700::1111")]),
-            Some(public)
-        );
-        assert_eq!(select_public_address([]), None);
-        let mut many = vec![public; 17];
+        let v6 = addr("2606:4700:4700::1111");
+        let selected = select_public_addresses([v6, public, v6]).unwrap();
+        assert_eq!(&selected[..], &[v6, public]);
+        assert!(select_public_addresses([]).is_none());
+        // Sixteen unique public answers fill the bounded connector array.
+        // A seventeenth is not retained but must still be validated.
+        let mut many: Vec<_> = (1..=17)
+            .map(|last| addr(&format!("8.8.8.{last}")))
+            .collect();
+        let bounded = select_public_addresses(many.iter().copied()).unwrap();
+        assert_eq!(&bounded[..], &many[..16]);
         many.push(addr("127.0.0.1"));
-        assert_eq!(select_public_address(many), None);
+        assert!(select_public_addresses(many).is_none());
         for denied in [
             "0.1.2.3",
             "10.0.0.1",
@@ -470,15 +495,38 @@ mod tests {
             config.tls_config().root_certs(),
             RootCerts::WebPki
         ));
+        let addresses = [addr("2606:4700:4700::1111"), addr("8.8.8.8")];
         let resolver = PinnedResolver {
             hostname: "owner.shares.zrok.io".into(),
-            address: addr("8.8.8.8"),
+            addresses: select_public_addresses(addresses).unwrap(),
         };
         let resolve =
             |url: &str| resolver.resolve(&url.parse().unwrap(), &config, NextTimeout::default());
         assert_eq!(
-            resolve("https://owner.shares.zrok.io/path").unwrap()[0],
-            resolver.address
+            &resolve("https://owner.shares.zrok.io/path").unwrap()[..],
+            &addresses
+        );
+        // Repeated resolver calls on this agent cannot re-resolve or change
+        // the ordered set. Another proof gets its own immutable candidate set.
+        assert_eq!(
+            &resolve("https://owner.shares.zrok.io/another-path").unwrap()[..],
+            &addresses
+        );
+        let mut corrupt = resolver.empty();
+        corrupt.push(addresses[0]);
+        corrupt.push(addr("127.0.0.1"));
+        let invalid = PinnedResolver {
+            hostname: resolver.hostname.clone(),
+            addresses: corrupt,
+        };
+        assert!(
+            invalid
+                .resolve(
+                    &"https://owner.shares.zrok.io/path".parse().unwrap(),
+                    &config,
+                    NextTimeout::default()
+                )
+                .is_err()
         );
         for url in [
             "http://owner.shares.zrok.io/path",
@@ -489,6 +537,104 @@ mod tests {
             assert!(resolve(url).is_err());
         }
         assert!(!format!("{resolver:?}").contains("owner.shares"));
+    }
+
+    #[test]
+    fn pinned_ureq_tcp_connector_falls_back_before_http_without_a_second_lookup() {
+        // Production refuses loopback answers (tested above). This separate
+        // resolver exists ONLY in the unit test to exercise the exact pinned
+        // ureq TCP connector locally without contacting any hosted service.
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct FixtureResolver {
+            first: SocketAddr,
+            second: SocketAddr,
+            calls: Arc<AtomicUsize>,
+        }
+        impl Resolver for FixtureResolver {
+            fn resolve(
+                &self,
+                uri: &Uri,
+                _: &Config,
+                _: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+                if uri.host() != Some("fixture.invalid") || uri.scheme_str() != Some("http") {
+                    return Err(ureq::Error::HostNotFound);
+                }
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                let mut resolved = self.empty();
+                resolved.push(self.first);
+                resolved.push(self.second);
+                Ok(resolved)
+            }
+        }
+
+        for _ in 0..2 {
+            // Hold both distinct ephemeral ports until the failed first
+            // endpoint has been selected, then close only that listener.
+            let refused = TcpListener::bind("127.0.0.1:0").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let first = refused.local_addr().unwrap();
+            let second = listener.local_addr().unwrap();
+            drop(refused);
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "fallback server never received request"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("fixture listener failed: {error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 512];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0 && request.len() + n < 4096);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                assert!(request.starts_with(b"GET /proof HTTP/1.1\r\n"));
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            });
+            let calls = Arc::new(AtomicUsize::new(0));
+            let config = ureq::Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .max_idle_connections(0)
+                .timeout_global(Some(Duration::from_secs(2)))
+                .build();
+            let agent = ureq::Agent::with_parts(
+                config,
+                ().chain(TcpConnector::default()),
+                FixtureResolver {
+                    first,
+                    second,
+                    calls: Arc::clone(&calls),
+                },
+            );
+            let started = Instant::now();
+            let response = agent.get("http://fixture.invalid/proof").call();
+            server.join().unwrap();
+            assert_eq!(response.unwrap().body_mut().read_to_string().unwrap(), "ok");
+            assert!(started.elapsed() < DEADLINE);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
     }
 
     #[test]

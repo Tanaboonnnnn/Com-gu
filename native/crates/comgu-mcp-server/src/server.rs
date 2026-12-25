@@ -1850,6 +1850,51 @@ fn revoked_desktop_result(
     )
 }
 
+// Only confirmed mutation status survives authorization loss. Never echo
+// file paths, hashes, snippets, clipboard data or backend error details.
+fn withheld_gemini_patch_outcome(confirmed: bool) -> ToolOutcome {
+    let mut outcome = ToolOutcome::error(if confirmed {
+        "PATCH_APPLIED_RESULT_WITHHELD: the patch was confirmed applied; authorization was revoked before result delivery. Do not replay; inspect the file when authorized."
+    } else {
+        "PATCH_UNCONFIRMED: authorization was revoked before result delivery. A prior mutation may have occurred. Do not replay; inspect the file when authorized."
+    });
+    if confirmed {
+        outcome.structured_content = Some(json!({"status":"updated", "result_withheld":true}));
+    }
+    outcome
+}
+
+/// A trusted in-process OAuth proxy can withhold a delayed workspace patch
+/// receipt using the same exact RPC envelope and a data-free status. No raw
+/// result or user-provided principal enters this renderer.
+#[must_use]
+pub fn withheld_gemini_patch_response(
+    headers: &Headers,
+    body: &[u8],
+    confirmed: bool,
+    server_version: &str,
+) -> Option<Response> {
+    let value = strict_json::parse(body).ok()?;
+    let object = value.as_object()?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || object.get("method").and_then(Value::as_str) != Some("tools/call")
+    {
+        return None;
+    }
+    let id = parse_rpc_id(object).ok()?;
+    let params = object.get("params").and_then(Value::as_object)?;
+    let call = validate_tool_call(headers, id, Some(params)).ok()?;
+    if call.name != GEMINI_PATCH_NAME {
+        return None;
+    }
+    Some(rpc_success_outcome(
+        call.id,
+        &withheld_gemini_patch_outcome(confirmed),
+        call.modern,
+        &SurfaceProfile::of(Surface::Gemini).server_info(server_version),
+    ))
+}
+
 async fn handle_tools_call(
     context: &ConnectionContext,
     surface: Surface,
@@ -1919,7 +1964,12 @@ async fn handle_tools_call(
             return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
         }
         let outcome = if live.capabilities.read && live.capabilities.edit {
-            backend.call_gemini_patch(arguments, live).await
+            let outcome = backend.call_gemini_patch(arguments, live).await;
+            if gemini_grant_current(context, surface).await {
+                outcome
+            } else {
+                withheld_gemini_patch_outcome(!outcome.is_error)
+            }
         } else {
             ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
         };
@@ -1955,6 +2005,19 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
+                let outcome = if surface == Surface::Gemini
+                    && matches!(tool, CoreTool::Read | CoreTool::Find)
+                    && !gemini_grant_current(context, surface).await
+                {
+                    // Owner scope may have changed while glob/search/read
+                    // was in flight. Withhold even error text from the data
+                    // backend rather than letting stale authority see it.
+                    ToolOutcome::error(
+                        "TOOL_DISABLED: Gemini workspace authorization revoked before result delivery.",
+                    )
+                } else {
+                    outcome
+                };
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },
