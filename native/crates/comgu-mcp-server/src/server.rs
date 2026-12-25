@@ -243,9 +243,9 @@ impl SurfaceProjectionHandle {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .snapshot(profile.cache_surface());
-                let effective = if profile.cache_surface() == Surface::Core && !core_current {
-                    EffectiveCapabilities::default()
-                } else if profile.cache_surface() == Surface::Gemini && !equivalent_current {
+                let effective = if (profile.cache_surface() == Surface::Core && !core_current)
+                    || (profile.cache_surface() == Surface::Gemini && !equivalent_current)
+                {
                     EffectiveCapabilities::default()
                 } else if profile.cache_surface() == Surface::Gemini {
                     self.gemini_caps
