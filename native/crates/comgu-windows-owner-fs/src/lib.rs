@@ -9,12 +9,13 @@
 #[cfg(any(test, windows))]
 mod policy;
 
+#[cfg(any(windows, test))]
+mod workspace_edit_contract;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
 
-#[cfg(windows)]
-pub use windows::workspace_directory_identity;
 #[cfg(windows)]
 pub use windows::{
     ApprovedDisabledConnectorDefaults, ApprovedLocalWorkspacePreview, ApprovedPrepareLocalCoreMcp,
@@ -37,6 +38,11 @@ pub use windows::{
     LocalWorkspacePublishHold, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
     qualify_local_home_core_peer,
+};
+#[cfg(windows)]
+pub use windows::{
+    HeldEditRoot, VerifiedWorkspaceEdit, WorkspaceEditAuthority, WorkspaceEditFailure,
+    workspace_directory_identity,
 };
 
 #[cfg(windows)]

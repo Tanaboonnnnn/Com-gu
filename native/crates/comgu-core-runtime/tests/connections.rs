@@ -277,6 +277,124 @@ fn zrok_provider_reserves_shares_proves_and_releases() {
 }
 
 #[test]
+fn zrok_provider_reports_unconfirmed_cleanup_without_releasing_active_share() {
+    for (refuse_stop, refuse_release, reason) in [
+        (true, false, "zrok share stop unconfirmed"),
+        (false, true, "zrok reservation release unconfirmed"),
+    ] {
+        let scratch = Scratch::new("conn-zrok-cleanup-failure");
+        let profile = scratch.profile();
+        let (server, _root) = start_server(&scratch);
+        let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+        let mock = ZrokMock::start().unwrap();
+        mock.set_proof(PROOF_PATH, PROOF_RESPONSE);
+        let mut manager = ConnectionManager::start(
+            ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+            None,
+            &profile,
+            &server,
+            &log,
+        );
+        assert_eq!(
+            manager.state().zrok,
+            ConnectionStatus::running("zrok route proven")
+        );
+        mock.refuse_cleanup(refuse_stop, refuse_release);
+        assert_eq!(
+            manager.shutdown(),
+            vec![ShutdownStep::ZrokCleanupUnconfirmed]
+        );
+        assert_eq!(manager.state().zrok, ConnectionStatus::refused(reason));
+        assert!(manager.shutdown().is_empty());
+        let requests = mock.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|line| line.starts_with("DELETE /v2/share/"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|line| line.starts_with("DELETE /v2/reserve/"))
+                .count(),
+            usize::from(!refuse_stop)
+        );
+        assert_eq!(mock.reservations().len(), 1);
+        let text = std::fs::read_to_string(profile.join("core.log")).unwrap();
+        assert!(text.contains(reason));
+        assert!(text.contains("connection_cleanup_unconfirmed"));
+        assert!(!text.contains("connection_stopped"));
+        assert!(!text.contains(DUMMY_ZROK_TOKEN));
+    }
+}
+
+#[test]
+fn zrok_startup_rollback_is_not_claimed_complete_when_cleanup_fails() {
+    let scratch = Scratch::new("conn-zrok-startup-cleanup");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let mock = ZrokMock::start().unwrap();
+    mock.set_proof(PROOF_PATH, &"B".repeat(43));
+    mock.refuse_cleanup(true, false);
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    assert_eq!(
+        manager.state().zrok,
+        ConnectionStatus::refused("zrok share stop unconfirmed")
+    );
+    assert_eq!(
+        manager.shutdown(),
+        vec![ShutdownStep::ZrokCleanupUnconfirmed]
+    );
+    assert!(manager.shutdown().is_empty());
+    assert_eq!(mock.reservations().len(), 1);
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|line| line.starts_with("DELETE /v2/reserve/"))
+    );
+}
+
+#[test]
+fn zrok_cleanup_failure_does_not_skip_core_shutdown_or_claim_completion() {
+    let scratch = Scratch::new("conn-zrok-runtime-cleanup");
+    let profile = scratch.profile();
+    let mock = ZrokMock::start().unwrap();
+    mock.set_proof(PROOF_PATH, PROOF_RESPONSE);
+    let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let config = comgu_core_runtime::CoreRuntimeConfig::new(&profile)
+        .with_connections(ConnectionConfig::new().with_zrok(zrok_config(&mock)));
+    let runtime = comgu_core_runtime::CoreRuntime::start(config, lease).unwrap();
+    assert_eq!(
+        runtime.connections().zrok,
+        ConnectionStatus::running("zrok route proven")
+    );
+    mock.refuse_cleanup(true, false);
+    let report = runtime.shutdown();
+    assert_eq!(
+        report.steps,
+        [
+            ShutdownStep::ZrokCleanupUnconfirmed,
+            ShutdownStep::McpServerStopped,
+            ShutdownStep::ExecStopped,
+            ShutdownStep::JobsStopped,
+            ShutdownStep::LeaseReleased,
+        ]
+    );
+    assert!(!report.completed());
+    assert!(comgu_profile::ProfileLease::try_acquire(&profile).is_ok());
+}
+
+#[test]
 fn zrok_provider_refuses_unproven_routes_and_leaves_nothing() {
     let scratch = Scratch::new("conn-zrok-refused");
     let profile = scratch.profile();

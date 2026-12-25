@@ -60,6 +60,7 @@ struct Finished {
     done: Mutex<bool>,
     ready: Condvar,
     started: AtomicBool,
+    shutdown_completed: AtomicBool,
 }
 
 impl Finished {
@@ -68,6 +69,7 @@ impl Finished {
             done: Mutex::new(false),
             ready: Condvar::new(),
             started: AtomicBool::new(false),
+            shutdown_completed: AtomicBool::new(false),
         }
     }
 
@@ -164,6 +166,9 @@ impl CoreHost {
         crate::activity::stop(&profile)?;
         if !self.finished.wait(SHUTDOWN_WAIT) {
             return Err("Core is still stopping.".into());
+        }
+        if !self.finished.shutdown_completed.load(Ordering::Acquire) {
+            return Err("Core stopped, but clean shutdown could not be confirmed. Check local core.log before restarting.".into());
         }
         Ok(())
     }
@@ -270,7 +275,10 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
                     if stopped { PIPE_STOPPED } else { PIPE_FAILED },
                     Ordering::Release,
                 );
-                let _ = shutdown_runtime(&pipe_shared);
+                let completed = shutdown_runtime(&pipe_shared);
+                pipe_finished
+                    .shutdown_completed
+                    .store(stopped && completed, Ordering::Release);
                 pipe_finished.mark();
             });
         let pipe = match pipe {
@@ -326,6 +334,21 @@ mod tests {
         assert!(finished.started());
         finished.mark();
         assert!(finished.wait(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn finished_without_cleanup_confirmation_is_not_successful_shutdown() {
+        let finished = Finished::new();
+        finished.mark_started();
+        finished.mark();
+        assert!(finished.wait(Duration::ZERO));
+        assert!(!finished.shutdown_completed.load(Ordering::Acquire));
+        let confirmed = Finished::new();
+        confirmed.mark_started();
+        confirmed.shutdown_completed.store(true, Ordering::Release);
+        confirmed.mark();
+        assert!(confirmed.wait(Duration::ZERO));
+        assert!(confirmed.shutdown_completed.load(Ordering::Acquire));
     }
 
     #[test]

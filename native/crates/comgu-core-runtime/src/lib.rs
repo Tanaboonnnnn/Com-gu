@@ -263,6 +263,9 @@ impl HealthState {
 pub enum ShutdownStep {
     OpenAiTunnelStopped,
     ZrokStopped,
+    /// The local runtime continued its shutdown, but the provider did not
+    /// confirm the owned share/reservation cleanup.
+    ZrokCleanupUnconfirmed,
     TailscaleStopped,
     GatewayStopped,
     McpServerStopped,
@@ -294,6 +297,7 @@ pub struct ShutdownReport {
 impl ShutdownReport {
     /// True when the core steps appear exactly once in order at the end and
     /// the connection steps before them follow the reverse startup order.
+    /// An unconfirmed provider cleanup is deliberately not a completed shutdown.
     pub fn completed(&self) -> bool {
         let Some(split) = self.steps.len().checked_sub(CORE_SHUTDOWN_STEPS.len()) else {
             return false;

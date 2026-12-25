@@ -535,8 +535,9 @@ fn volume_root(
     Ok((file, actual[..length].into()))
 }
 
-// Scope confined to the separately explicit direct workspace read. Reuses
-// the existing no-create directory access, not the fresh app-data authority.
+// Held metadata-only ancestry for the explicit direct read and separately
+// host-approved edit root. Neither grants content authority by its existence;
+// both use the existing no-create directory access, not fresh app-data rights.
 pub(super) struct HeldWorkspaceDirectory {
     chain: Vec<(File, Identity, Vec<u16>)>,
 }
@@ -551,12 +552,49 @@ impl HeldWorkspaceDirectory {
         if parts.len() != 3 || query_local_volume(drive)? != *mapped {
             return Err(FirstRunRefusal::Unsafe);
         }
+        Self::open_chain(
+            drive,
+            parts.into_iter().chain(std::iter::once(project)),
+            mapped,
+        )
+    }
+
+    /// Only a trusted host-supplied canonical approved path and the exact
+    /// previously approved object ID may enter the edit root walker. Never
+    /// construct this from a remote request's root selector.
+    pub(super) fn open_trusted_edit(
+        path: &std::path::Path,
+        expected: &[u8; 24],
+    ) -> Result<Self, FirstRunRefusal> {
+        use std::os::windows::ffi::OsStrExt;
+        let candidate: Vec<_> = path.as_os_str().encode_wide().collect();
+        if candidate.len() >= 1024 {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let (drive, parts) = local_parts(&candidate)?;
+        let mapped = query_local_volume(drive)?;
+        let held = Self::open_chain(drive, parts, &mapped)?;
+        let (_, actual, _) = held.project()?;
+        let mut identity = [0u8; 24];
+        identity[..8].copy_from_slice(&actual.volume.to_be_bytes());
+        identity[8..].copy_from_slice(&actual.id);
+        if &identity != expected {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        Ok(held)
+    }
+
+    fn open_chain<'a>(
+        drive: &[u16],
+        parts: impl IntoIterator<Item = &'a [u16]>,
+        mapped: &LocalVolumeName,
+    ) -> Result<Self, FirstRunRefusal> {
         let usage = ParentUse::ExistingRead;
         let (root, guid) = volume_root(mapped, usage)?;
         let root_id = workspace_directory_identity(&root)?;
         let mut canonical = guid.into_vec();
         let mut chain = vec![(root, root_id, canonical.clone())];
-        for part in parts.into_iter().chain(std::iter::once(project)) {
+        for part in parts {
             let (parent, parent_id, _) = chain.last().ok_or(FirstRunRefusal::Unsafe)?;
             let child = open_directory(
                 DirectoryAt::Relative {

@@ -219,12 +219,15 @@ impl ZrokProvider {
         let share = match client.share(&config.reserved_name, &target) {
             Ok(share) => share,
             Err(error) => {
-                let _ = client.release(&config.reserved_name);
-                update_zrok(
-                    state,
-                    ConnectionStatus::refused(zrok_api_reason(error)),
-                    log,
-                );
+                if client.release(&config.reserved_name).is_err() {
+                    note_zrok_cleanup_failure(state, log, "zrok reservation release unconfirmed");
+                } else {
+                    update_zrok(
+                        state,
+                        ConnectionStatus::refused(zrok_api_reason(error)),
+                        log,
+                    );
+                }
                 return None;
             }
         };
@@ -235,20 +238,26 @@ impl ZrokProvider {
         ) {
             Ok(proof) => proof,
             Err(_) => {
-                let _ = client.stop(share.token());
-                let _ = client.release(&config.reserved_name);
-                update_zrok(state, ConnectionStatus::refused("zrok proof refused"), log);
+                if let Err(reason) =
+                    cleanup_zrok_share(&client, share.token(), &config.reserved_name)
+                {
+                    note_zrok_cleanup_failure(state, log, reason);
+                } else {
+                    update_zrok(state, ConnectionStatus::refused("zrok proof refused"), log);
+                }
                 return None;
             }
         };
         if let Err(error) = verify_zrok_proof_loopback(&config.proof_base_url, &proof) {
-            let _ = client.stop(share.token());
-            let _ = client.release(&config.reserved_name);
-            update_zrok(
-                state,
-                ConnectionStatus::refused(zrok_proof_reason(error)),
-                log,
-            );
+            if let Err(reason) = cleanup_zrok_share(&client, share.token(), &config.reserved_name) {
+                note_zrok_cleanup_failure(state, log, reason);
+            } else {
+                update_zrok(
+                    state,
+                    ConnectionStatus::refused(zrok_proof_reason(error)),
+                    log,
+                );
+            }
             return None;
         }
         update_zrok(state, ConnectionStatus::running("zrok route proven"), log);
@@ -259,12 +268,44 @@ impl ZrokProvider {
         })
     }
 
-    pub(crate) fn stop(self, state: &Arc<Mutex<ConnectionsState>>, log: &BoundedLog) {
-        let _ = self.client.stop(&self.share_token);
-        let _ = self.client.release(&self.reserved_name);
-        update_zrok(state, ConnectionStatus::stopped("zrok route stopped"), log);
-        log.event("connection_stopped", "zrok");
+    pub(crate) fn stop(self, state: &Arc<Mutex<ConnectionsState>>, log: &BoundedLog) -> bool {
+        if let Err(reason) =
+            cleanup_zrok_share(&self.client, &self.share_token, &self.reserved_name)
+        {
+            note_zrok_cleanup_failure(state, log, reason);
+            false
+        } else {
+            update_zrok(state, ConnectionStatus::stopped("zrok route stopped"), log);
+            log.event("connection_stopped", "zrok");
+            true
+        }
     }
+}
+
+fn cleanup_zrok_share(client: &ZrokApiClient, token: &str, name: &str) -> Result<(), &'static str> {
+    // Only release the reservation after the owned share has definitely
+    // stopped. A failed/ambiguous stop is not permission to free its name.
+    client
+        .stop(token)
+        .map_err(|_| "zrok share stop unconfirmed")?;
+    client
+        .release(name)
+        .map_err(|_| "zrok reservation release unconfirmed")?;
+    Ok(())
+}
+
+pub(crate) fn zrok_cleanup_unconfirmed(status: ConnectionStatus) -> bool {
+    status == ConnectionStatus::refused("zrok share stop unconfirmed")
+        || status == ConnectionStatus::refused("zrok reservation release unconfirmed")
+}
+
+fn note_zrok_cleanup_failure(
+    state: &Arc<Mutex<ConnectionsState>>,
+    log: &BoundedLog,
+    reason: &'static str,
+) {
+    update_zrok(state, ConnectionStatus::refused(reason), log);
+    log.event("connection_cleanup_unconfirmed", "zrok");
 }
 
 fn update_zrok(state: &Arc<Mutex<ConnectionsState>>, status: ConnectionStatus, log: &BoundedLog) {

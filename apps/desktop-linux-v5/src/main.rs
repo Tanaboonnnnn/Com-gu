@@ -63,6 +63,7 @@ fn main() -> ExitCode {
             lifecycle::folder_remove,
             lifecycle::folder_rename,
             lifecycle::set_permission,
+            lifecycle::set_provider_enabled,
             lifecycle::set_read_only,
             updater::update_status,
             updater::update_check,

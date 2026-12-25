@@ -55,19 +55,52 @@ def wait_for(app, stage, probe, seconds=30):
     raise SmokeFailure(stage)
 
 
-def valid_capture(path):
+def inspect_capture(path):
     # Reject a uniform client area even when X11 reports successful capture.
     # This is not a substitute for visual review of the retained real PNGs.
     try:
         with Image.open(path) as image:
             width, height = image.size
+            dimensions = f"{width}x{height}"
             if width < 500 or height < 350:
-                return False
+                return False, f"undersized {dimensions}"
             crop = image.convert("RGB").crop((width//10, height//5, 9*width//10, 9*height//10))
             colors = crop.getcolors(256)
-            return colors is None or len(colors) >= 3
+            if colors is None:
+                return True, f"{dimensions}, interior colors >256"
+            return len(colors) >= 3, f"{dimensions}, interior colors {len(colors)}"
     except (OSError, ValueError):
-        return False
+        return False, "unreadable image"
+
+
+def valid_capture(path):
+    return inspect_capture(path)[0]
+
+
+def client_bounds(xwininfo):
+    """Root-relative client rectangle from xwininfo's C-locale output."""
+    fields = []
+    for label in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"):
+        match = re.search(r"^\s*" + re.escape(label) + r":\s*(-?\d+)\s*$",
+                          xwininfo, re.MULTILINE)
+        if match is None:
+            raise SmokeFailure("Could not establish owned client geometry")
+        fields.append(int(match.group(1)))
+    x, y, width, height = fields
+    require(width > 0 and height > 0 and
+            re.search(r"^\s*Map State:\s*IsViewable\s*$", xwininfo, re.MULTILINE),
+            "Owned client is not viewable")
+    return x, y, width, height
+
+
+def crop_visible_client(screen, rect, image_path):
+    """Crop actual displayed pixels, never pad a partly off-screen window."""
+    with Image.open(screen) as display:
+        x, y, width, height = rect
+        require(x >= 0 and y >= 0 and width > 0 and height > 0 and
+                x + width <= display.width and y + height <= display.height,
+                "Owned client is clipped outside the Xvfb display")
+        display.crop((x, y, x + width, y + height)).save(image_path)
 
 
 def status_is_running(result):
@@ -163,12 +196,55 @@ def capture(app, wanted_window, output, scratch, label):
     checked_command(["xdotool", "windowactivate", "--sync", wanted_window],
                     "Could not activate the owned test window")
     image = scratch / f"{label}.png"
-    checked_command(["import", "-silent", "-window", wanted_window, str(image)],
-                    "X11 window capture failed")
-    require(window_id(app) == wanted_window, "Owned visible window changed during capture")
-    require(valid_capture(image), "Blank, invalid or undersized Desktop capture")
-    shutil.copyfile(image, output / f"{label}.png")
-    print(f"Captured real visible Desktop PNG: {label}", flush=True)
+    screen = scratch / f"{label}-screen.png"
+    last_result = "no verified client frame captured"
+    valid_in_sequence = 0
+    previous_bounds = None
+    captured = False
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        process_ok(app, "Capture")
+        require(window_id(app) == wanted_window, "Owned visible window changed during capture")
+        require(checked_command(["xdotool", "getactivewindow"], "Active window unavailable")
+                == wanted_window, "Owned window is not active during capture")
+        bounds = client_bounds(checked_command(["xwininfo", "-id", wanted_window],
+                                               "Owned window geometry unavailable"))
+        # WebKitGTK may draw accelerated content onto child surfaces; asking
+        # X11 for only the parent drawable can yield a blank result although
+        # the actual display is painted. Capture visible pixels on the
+        # disposable root display and crop to the verified client geometry.
+        screen.unlink(missing_ok=True)  # Prior owned test frame cannot satisfy this capture.
+        checked_command(["import", "-silent", "-window", "root", str(screen)],
+                        "X11 display capture failed")
+        require(window_id(app) == wanted_window, "Owned visible window changed during capture")
+        require(checked_command(["xdotool", "getactivewindow"], "Active window unavailable")
+                == wanted_window, "Owned window lost focus during capture")
+        after_bounds = client_bounds(checked_command(["xwininfo", "-id", wanted_window],
+                                                     "Owned window geometry unavailable"))
+        if bounds != after_bounds:
+            valid_in_sequence = 0
+            last_result = "client geometry was changing"
+            time.sleep(0.25)
+            continue
+        crop_visible_client(screen, bounds, image)
+        captured = True
+        valid, last_result = inspect_capture(image)
+        if bounds != previous_bounds:
+            valid_in_sequence = 0
+        previous_bounds = bounds
+        valid_in_sequence = valid_in_sequence + 1 if valid else 0
+        # Accessibility readiness can precede final WebKit painting. Require
+        # two qualifying actual frames, not a fixed sleep or accepting blank.
+        if valid_in_sequence >= 2:
+            shutil.copyfile(image, output / f"{label}.png")
+            print(f"Captured real visible Desktop PNG: {label} ({last_result})", flush=True)
+            return
+        time.sleep(0.35)
+    if captured:
+        # Preserve actual failed evidence under an unmistakably different
+        # filename. It is never counted as a passing screenshot.
+        shutil.copyfile(image, output / f"{label}-UNVERIFIED.png")
+    raise SmokeFailure(f"Desktop display did not produce nonblank evidence: {label} ({last_result})")
 
 
 def stop_process(process):
@@ -213,6 +289,10 @@ def inner_session(scratch, desktop, cli, output):
                                 lambda: window_id(app))
         checked_command(["xdotool", "windowsize", "--sync", owned_window, "1100", "760"],
                         "Could not size the owned test window")
+        # Resizing a centered default window can leave its right/bottom edge
+        # off-screen; position explicitly and check actual bounds at capture.
+        checked_command(["xdotool", "windowmove", "--sync", owned_window, "50", "50"],
+                        "Could not position the owned test window")
         wait_for(app, "Fresh hosted Core did not authenticate over private control",
                  lambda: status_is_running(cli_status(cli, profile)))
         # Check that actual first run created only an unconfigured synthetic
@@ -223,18 +303,22 @@ def inner_session(scratch, desktop, cli, output):
         require(settings.get("approved_roots") == [] and
                 settings.get("connections") == {"gemini_gateway": False, "tailscale": False,
                     "zrok2": False, "openai_tunnel": False}, "Expected no live connector or granted folder")
-        stop = wait_for(app, "Visible Stop Core action not present in real accessibility tree",
-                        lambda: button_action(pyatspi, "Stop Core"))
+        wait_for(app, "Visible Stop Core action not present in real accessibility tree",
+                 lambda: button_action(pyatspi, "Stop Core"))
         capture(app, owned_window, output, scratch, "linux-desktop-ready")
         print("PASS: first-run Desktop, private profile, real authenticated Core readiness", flush=True)
 
+        stop = wait_for(app, "Visible Stop Core action unavailable after capture",
+                        lambda: button_action(pyatspi, "Stop Core"))
         require(stop[0].doAction(stop[1]), "Accessible Stop Core action refused")
         wait_for(app, "GUI Stop did not remove Core ownership", lambda: core_stopped(cli, profile))
-        start = wait_for(app, "Visible Start Core action did not follow Stop",
-                         lambda: button_action(pyatspi, "Start Core"))
+        wait_for(app, "Visible Start Core action did not follow Stop",
+                 lambda: button_action(pyatspi, "Start Core"))
         capture(app, owned_window, output, scratch, "linux-desktop-stopped")
         print("PASS: GUI Stop action and independent CLI/socket cessation", flush=True)
 
+        start = wait_for(app, "Visible Start Core action unavailable after capture",
+                         lambda: button_action(pyatspi, "Start Core"))
         require(start[0].doAction(start[1]), "Accessible Start Core action refused")
         wait_for(app, "GUI Start did not restore authenticated Core readiness",
                  lambda: status_is_running(cli_status(cli, profile)))

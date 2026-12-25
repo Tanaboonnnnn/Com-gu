@@ -94,7 +94,13 @@
       'step.gemini': 'Connect Gemini',
       'step.geminiDesc': 'This build supports finding and reading approved Gemini text files. Image viewing, file writes, commands and desktop control are unavailable through Gemini.',
       'step.routing': 'Route through a tunnel (optional)',
-      'step.routingDesc': 'OpenAI tunnel, Tailscale, or zrok2 routing reported by Core.',
+      'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
+      'route.enableSaved': 'Enable saved provider',
+      'route.disableSaved': 'Disable saved provider',
+      'route.enableConfirm': 'Enable this saved provider? This restarts Core and may publish the authorized MCP route. Current jobs will stop.',
+      'route.disableConfirm': 'Disable the saved start preference? This restarts local Core and may interrupt active jobs. It does not independently verify remote route revocation.',
+      'route.noSaved': 'Saved provider configuration is missing or invalid. New credentials cannot be entered here.',
+      'route.tsObserveOnly': 'Tailscale controls local observation only. This does not edit Serve or Funnel.',
       'ch.chatgpt_core': 'ChatGPT · Core connector',
       'ch.chatgpt_desktop': 'ChatGPT · Desktop connector',
       'ch.dotmai': 'Dotmai',
@@ -324,7 +330,13 @@
       'step.gemini': 'เชื่อมต่อ Gemini',
       'step.geminiDesc': 'รุ่นนี้รองรับการค้นหาและอ่านไฟล์ข้อความในโฟลเดอร์ที่อนุมัติให้ Gemini ยังเปิดดูรูปภาพ เขียนไฟล์ รันคำสั่ง หรือควบคุมเดสก์ท็อปผ่าน Gemini ไม่ได้',
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
-      'step.routingDesc': 'เส้นทางผ่านทันเนล OpenAI, Tailscale หรือ zrok2 ตามที่ Core รายงาน',
+      'step.routingDesc': 'จัดการการตั้งค่า OpenAI การตรวจ Tailscale หรือ zrok2 ที่บันทึกไว้ สถานะเชื่อมต่อจริงตรวจสอบแยกกัน',
+      'route.enableSaved': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้',
+      'route.disableSaved': 'ปิดใช้ผู้ให้บริการที่บันทึกไว้',
+      'route.enableConfirm': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้นี้หรือไม่? Core จะเริ่มใหม่และอาจเผยแพร่เส้นทาง MCP ที่ได้รับอนุญาต งานที่กำลังทำจะหยุด',
+      'route.disableConfirm': 'ปิดการเริ่มผู้ให้บริการที่บันทึกไว้หรือไม่? Core ในเครื่องจะเริ่มใหม่และอาจทำให้งานหยุดลง การทำเช่นนี้ไม่ได้ยืนยันแยกต่างหากว่าเส้นทางภายนอกถูกยกเลิกแล้ว',
+      'route.noSaved': 'ไม่พบการตั้งค่าที่บันทึกไว้หรือการตั้งค่าไม่ถูกต้อง ยังป้อนข้อมูลเชื่อมต่อใหม่ในหน้านี้ไม่ได้',
+      'route.tsObserveOnly': 'Tailscale ควบคุมเฉพาะการตรวจสอบจากเครื่องนี้ ไม่แก้ไข Serve หรือ Funnel',
       'ch.chatgpt_core': 'ChatGPT · คอนเนกเตอร์ Core',
       'ch.chatgpt_desktop': 'ChatGPT · คอนเนกเตอร์ Desktop',
       'ch.dotmai': 'Dotmai',
@@ -1272,6 +1284,23 @@
     detail.className = 'conn-reason' + (channel && channel.state === 'refused' ? ' is-bad' : '');
     detail.textContent = channel ? channel.detail : t('cn.notReported');
     row.append(head, detail);
+    const saved = state.editor?.saved_providers?.[id];
+    if (saved && typeof saved.enabled === 'boolean' && typeof saved.saved_ready === 'boolean') {
+      const target = !saved.enabled;
+      const action = editButton(t(target ? 'route.enableSaved' : 'route.disableSaved'), () => {
+        if (!canEdit() || state.editor.saved_providers[id]?.enabled !== saved.enabled) return;
+        if (!window.confirm(t(target ? 'route.enableConfirm' : 'route.disableConfirm'))) return;
+        const name = id === 'oai_tunnel' ? 'openai_tunnel' : id;
+        return saveSetting(() => invoke('set_provider_enabled', { name, enabled: target }));
+      });
+      action.dataset.focus = 'toggle-provider-' + id;
+      // Incomplete/invalid saved configuration cannot be enabled. An enabled
+      // but broken provider can always be disabled by its local owner.
+      action.disabled ||= target && !saved.saved_ready;
+      row.append(action);
+      if (target && !saved.saved_ready) row.append(hint(t('route.noSaved')));
+      if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
+    }
     return row;
   }
 

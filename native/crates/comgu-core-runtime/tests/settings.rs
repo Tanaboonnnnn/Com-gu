@@ -701,6 +701,216 @@ fn disabled_channels_with_stored_config_stay_not_configured() {
     assert!(manager.shutdown().is_empty());
 }
 
+#[test]
+fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("settings-toggle-provider");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let tailscale = TailscaleMock::start_tcp().unwrap();
+    tailscale.set_serve_config(shared_serve_config(TAILSCALE_HOST, LOCAL_PORT));
+    let zrok = ZrokMock::start().unwrap();
+    zrok.set_proof(PROOF_PATH, PROOF_RESPONSE);
+    // The fixture tunnel client is local only and the other two adapters
+    // contact the explicit loopback test services above.
+    let binary = support::mock_tunnel_client_binary();
+    let initial = serde_json::json!({
+        "gemini_gateway": false,
+        "tailscale": {
+            "enabled": false, "issuer": TAILSCALE_SHARED,
+            "selected_root": "comgu-root", "local_port": LOCAL_PORT,
+            "endpoint": format!("http://127.0.0.1:{}", tailscale.addr().port())
+        },
+        "zrok2": {
+            "enabled": false, "api_base_url": zrok.base_url(), "account_token": DUMMY_ZROK_TOKEN,
+            "reserved_name": RESERVED_NAME, "surface": "core", "proof_base_url": zrok.base_url(),
+            "proof_path": PROOF_PATH, "proof_response": PROOF_RESPONSE
+        },
+        "openai_tunnel": {
+            "enabled": false, "tunnel_id": DUMMY_TUNNEL_ID,
+            "api_key": DUMMY_OPENAI_API_KEY, "binary_path": binary.to_string_lossy(), "surface": "core"
+        }
+    });
+    write_connections(&profile, initial.clone());
+    let channels = ["tailscale", "zrok2", "openai_tunnel"];
+    let saved = Settings::load(&profile).unwrap();
+    for channel in channels {
+        assert!(saved.saved_provider_ready(channel));
+    }
+    assert_eq!(saved.connections, ConnectionEnablement::default());
+    assert!(zrok.reservations().is_empty());
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    let mut expected = initial.clone();
+    for channel in channels {
+        Settings::edit(
+            &profile,
+            SettingsEdit::ProviderEnabled {
+                name: channel.into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        expected[channel]["enabled"] = serde_json::json!(true);
+    }
+    // Only the enable bits change, not secrets, endpoints, surface selection
+    // or a different provider's configuration.
+    let read_channels = || {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&fs::read(profile.join(SETTINGS_FILE)).unwrap()).unwrap();
+        doc["connections"].clone()
+    };
+    assert_eq!(read_channels(), expected);
+    let mut manager = ConnectionManager::start(
+        Settings::load(&profile).unwrap().connection_config(),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    wait_for_state(&manager, |state| {
+        state.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    assert_eq!(
+        manager.state().zrok,
+        ConnectionStatus::running("zrok route proven")
+    );
+    assert_eq!(
+        manager.state().tailscale,
+        ConnectionStatus::running("tailscale serve mapping matches")
+    );
+    assert!(profile.join(OPENAI_HEALTH_FILE).exists());
+    assert_eq!(zrok.reservations(), vec![RESERVED_NAME.to_owned()]);
+    for channel in channels {
+        Settings::edit(
+            &profile,
+            SettingsEdit::ProviderEnabled {
+                name: channel.into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(read_channels(), initial);
+    manager.shutdown();
+    // Like the desktop owner Lifecycle, shut down the existing generation
+    // before starting the next one from the newly saved settings.
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    assert!(zrok.reservations().is_empty());
+    let mut stopped = ConnectionManager::start(
+        Settings::load(&profile).unwrap().connection_config(),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    assert_eq!(stopped.state(), ConnectionsState::all_not_configured());
+    assert!(stopped.shutdown().is_empty());
+}
+
+#[test]
+fn saved_provider_toggle_rejects_unknown_incomplete_and_raw_gemini_configuration() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("settings-provider-toggle-refusal");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let path = profile.join(SETTINGS_FILE);
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway": false, "tailscale": false, "zrok2": true,
+            "openai_tunnel": {
+                "enabled": false, "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": support::mock_tunnel_client_binary().to_string_lossy(),
+                "surface": "gemini"
+            }
+        }),
+    );
+    let original = fs::read(&path).unwrap();
+    let ready = Settings::load(&profile).unwrap();
+    for name in [
+        "openai_tunnel",
+        "tailscale",
+        "zrok2",
+        "gemini_gateway",
+        "unknown",
+    ] {
+        assert!(!ready.saved_provider_ready(name));
+        assert!(
+            Settings::edit(
+                &profile,
+                SettingsEdit::ProviderEnabled {
+                    name: name.into(),
+                    enabled: true
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    // Disable is permitted even if the existing provider config is broken.
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "zrok2".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    assert!(!Settings::load(&profile).unwrap().connections.zrok2);
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_openai_helper_requires_owner_execute_permission() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-provider-execute");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = scratch.file("tunnel-client", b"fixture only; not executed");
+    let path = profile.join(SETTINGS_FILE);
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway": false, "tailscale": false, "zrok2": false,
+            "openai_tunnel": {
+                "enabled": false, "tunnel_id": DUMMY_TUNNEL_ID,
+                "api_key": DUMMY_OPENAI_API_KEY,
+                "binary_path": binary.to_string_lossy(), "surface": "core"
+            }
+        }),
+    );
+    let unchanged = fs::read(&path).unwrap();
+    for mode in [0o600, 0o611] {
+        fs::set_permissions(&binary, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(
+            !Settings::load(&profile)
+                .unwrap()
+                .saved_provider_ready("openai_tunnel")
+        );
+        assert_eq!(
+            Settings::edit(
+                &profile,
+                SettingsEdit::ProviderEnabled {
+                    name: "openai_tunnel".into(),
+                    enabled: true
+                }
+            ),
+            Err(SettingsError::ProviderConfigurationUnavailable)
+        );
+        assert_eq!(fs::read(&path).unwrap(), unchanged);
+    }
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        Settings::load(&profile)
+            .unwrap()
+            .saved_provider_ready("openai_tunnel")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn secrets_settings_file_with_group_or_world_access_is_refused() {

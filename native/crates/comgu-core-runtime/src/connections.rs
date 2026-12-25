@@ -12,7 +12,7 @@
 use crate::ShutdownStep;
 use crate::gateway::GatewayProvider;
 use crate::log::BoundedLog;
-use crate::providers::{OpenAiProvider, TailscaleProvider, ZrokProvider};
+use crate::providers::{OpenAiProvider, TailscaleProvider, ZrokProvider, zrok_cleanup_unconfirmed};
 use crate::settings::{OpenAiTunnelSettings, TailscaleSettings, ZrokSettings};
 use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
 use comgu_mcp_server::RunningServer;
@@ -542,6 +542,23 @@ impl ConnectionConfig {
     }
 }
 
+/// Validates only the requested existing provider configuration. No provider
+/// is started or contacted here. Raw Gemini paths remain OAuth-gateway only.
+pub(crate) fn saved_provider_ready(
+    stored: &crate::settings::ConnectionSettings,
+    name: &str,
+) -> bool {
+    match name {
+        "openai_tunnel" => openai_from_settings(&stored.openai_tunnel)
+            .is_ok_and(|config| config.surface == McpSurface::Core),
+        "tailscale" => tailscale_from_settings(&stored.tailscale).is_ok(),
+        "zrok2" => {
+            zrok_from_settings(&stored.zrok2).is_ok_and(|config| config.surface == McpSurface::Core)
+        }
+        _ => false,
+    }
+}
+
 fn channel_surface(
     stored: Option<&str>,
     invalid: &'static str,
@@ -728,6 +745,11 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
         if metadata.uid() != rustix::process::geteuid().as_raw() {
             return Err("openai tunnel client binary owner refused");
         }
+        // Ownership was just established: group/other execute bits do not
+        // establish that this owner can execute the saved helper.
+        if metadata.mode() & 0o100 == 0 {
+            return Err("openai tunnel client binary is not executable by its owner");
+        }
     }
     let binary =
         LocatedBinary::new(binary_path).ok_or("openai tunnel client binary is not configured")?;
@@ -738,12 +760,13 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
 ///
 /// Startup order is gateway, Tailscale, zrok2, OpenAI; shutdown stops them in
 /// reverse order (OpenAI child, zrok2 share, Tailscale observer, gateway
-/// listener). Each stop is bounded by the adapter's own timeouts and leaves
-/// no child process, share or listener behind.
+/// listener). Each stop is bounded by the adapter's own timeouts. A refused
+/// provider cleanup is reported as unconfirmed, not as a successful stop.
 pub struct ConnectionManager {
     state: Arc<Mutex<ConnectionsState>>,
     tailscale: Option<TailscaleProvider>,
     zrok: Option<ZrokProvider>,
+    zrok_startup_cleanup_unconfirmed: bool,
     openai: Option<OpenAiProvider>,
     gateway: Option<GatewayProvider>,
     log: BoundedLog,
@@ -835,10 +858,18 @@ impl ConnectionManager {
                 None
             }
         };
+        let zrok_startup_cleanup_unconfirmed = zrok.is_none()
+            && zrok_cleanup_unconfirmed(
+                state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .zrok,
+            );
         Self {
             state,
             tailscale,
             zrok,
+            zrok_startup_cleanup_unconfirmed,
             openai,
             gateway,
             log: log.clone(),
@@ -876,8 +907,13 @@ impl ConnectionManager {
             steps.push(ShutdownStep::OpenAiTunnelStopped);
         }
         if let Some(zrok) = self.zrok.take() {
-            zrok.stop(&self.state, &self.log);
-            steps.push(ShutdownStep::ZrokStopped);
+            steps.push(if zrok.stop(&self.state, &self.log) {
+                ShutdownStep::ZrokStopped
+            } else {
+                ShutdownStep::ZrokCleanupUnconfirmed
+            });
+        } else if std::mem::take(&mut self.zrok_startup_cleanup_unconfirmed) {
+            steps.push(ShutdownStep::ZrokCleanupUnconfirmed);
         }
         if let Some(tailscale) = self.tailscale.take() {
             tailscale.stop(&self.state, &self.log);

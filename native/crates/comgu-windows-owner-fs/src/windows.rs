@@ -5,6 +5,8 @@ mod fresh_setup;
 mod reopen;
 mod setup_state;
 mod workspace_preview;
+// Host-only held editor; exporting the primitive does not expose an MCP tool.
+mod workspace_edit;
 pub use foreground_evidence::{
     ApprovedForegroundEvidenceRead, ForegroundFolderEvidence, ForegroundFolderRefusal,
     observe_foreground_folders,
@@ -38,6 +40,10 @@ pub use setup_state::{
     CommittedFreshLocalDefaults, DisabledConnectorOutcome, DisabledConnectorWriteError,
     FreshLocalDefaultsError, PrepareLocalMcpError, PreparedLocalCoreMcp,
     VerifiedDisabledConnectorDefaults, VerifiedLocalCoreMcp, VerifyLocalMcpError,
+};
+pub use workspace_edit::{
+    EditAuthority as WorkspaceEditAuthority, EditFailure as WorkspaceEditFailure, HeldEditRoot,
+    VerifiedBytes as VerifiedWorkspaceEdit,
 };
 pub use workspace_preview::{
     CompletedLocalWorkspaceRead, HeldLocalWorkspaceQualification, LocalWorkspacePreview,

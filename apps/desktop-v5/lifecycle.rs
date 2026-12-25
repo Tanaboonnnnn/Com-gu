@@ -88,7 +88,7 @@ impl Lifecycle {
         // Drain existing sessions before acknowledging any change. The new
         // runtime rebuilds roots, grants and discovery caches from disk.
         host.stop_and_wait().map_err(
-            |_| "Saved, but the old Core has not stopped. Close the app before reconnecting.",
+            |_| "Saved, but Core shutdown or provider cleanup could not be confirmed. Check local core.log before restarting.",
         )?;
         if !slot.insert(launch()).wait_ready() {
             return Err("Saved, but Core startup could not be confirmed. Check Status.".into());
@@ -125,10 +125,36 @@ pub async fn folder_list(
                 })
             })
             .collect();
-        Ok(serde_json::json!({"roots":roots, "disabled":settings.disabled_permissions}))
+        // Report only local readiness and the enable bit (never an issuer,
+        // API key, executable path, route token, proof value or saved JSON).
+        let provider = |name: &str, enabled: bool| {
+            serde_json::json!({"enabled": enabled, "saved_ready": settings.saved_provider_ready(name)})
+        };
+        Ok(serde_json::json!({
+            "roots":roots, "disabled":settings.disabled_permissions,
+            "saved_providers":{
+                "oai_tunnel":provider("openai_tunnel", settings.connections.openai_tunnel),
+                "tailscale":provider("tailscale", settings.connections.tailscale),
+                "zrok2":provider("zrok2", settings.connections.zrok2)
+            }
+        }))
     })
     .await
     .map_err(|_| "Could not read folders.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn set_provider_enabled(
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    // Existing owner Lifecycle serializes the settings edit and drains the
+    // old runtime before a new one can start. This command accepts no secrets.
+    lifecycle
+        .save(&state, SettingsEdit::ProviderEnabled { name, enabled })
+        .await
 }
 
 #[tauri::command]

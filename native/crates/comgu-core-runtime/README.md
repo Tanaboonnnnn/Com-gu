@@ -122,7 +122,10 @@ are not configured`) instead of `NotConfigured`. Disabled components stay
   one-time route proof (`verify_zrok_proof_loopback`) → `Running`. A failed
   proof stops the share and releases the reservation before reporting
   `Refused`. Stop performs `DELETE /v2/share/<token>` and
-  `DELETE /v2/reserve/<name>`.
+  `DELETE /v2/reserve/<name>`. The reservation is released only after the
+  share stop is confirmed. If either request fails, report a fixed
+  `Refused` cleanup-unconfirmed status and a distinct shutdown step; the
+  remaining Core shutdown continues without claiming provider completion.
 - **OpenAI tunnel** (`OpenAiConfig`): builds the launch plan with a health URL
   file under the profile (`openai-tunnel-health.url`), spawns the
   `tunnel-client` child, waits boundedly for `/readyz`, then supervises the
@@ -206,10 +209,22 @@ currently instantiates only the single configured OpenAI child, read-only
 Tailscale observation and loopback zrok2 fixtures. There is no distinct Dotmai
 provider in v4.1.7. A local MCP listener is not a remote connection.
 
-The owner-only settings format can store provider credentials, but
-`SettingsEdit` and the Tauri lifecycle controller do not yet provide a
-provider-specific configure/start/stop or a safely scoped endpoint-copy
-operation. That UI requires write-only inputs with explicit owner consent,
+The owner-only settings format can store provider credentials. The hosted
+owner's Connections screen now supports explicitly enabling or disabling
+an already saved OpenAI Core, Tailscale observer or zrok2 provider. It
+validates the saved fields locally, preserves the exact existing secrets,
+and uses the existing SettingsEdit/lifecycle stop-and-restart sequence.
+Only the enable bit and nonsecret local-config readiness are presented to
+the renderer. This is not proof of a live route. Missing/invalid configs
+cannot be enabled; an enabled but invalid config can be disabled. On Unix,
+an owner-owned OpenAI helper must also have the owner's execute bit. The
+saved configuration predicate is not proof that a binary can run on
+Windows. The hosted settings controller does not automatically start a
+new Core after unconfirmed old-Core/provider cleanup. Disabling is a
+saved-start preference change, not independent verification of public
+route removal.
+There is not yet a safe credential-entry or endpoint-copy operation. That UI
+requires write-only inputs with explicit owner consent,
 a trusted native executable picker, settings validation and the existing
 owner lifecycle/lease boundaries. Neither `connections.state` nor
 `settings.summary` should expose token-bearing paths or API keys.

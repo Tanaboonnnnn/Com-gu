@@ -6,7 +6,10 @@ use std::path::Path;
 mod native_state;
 
 #[cfg(windows)]
-pub use comgu_windows_owner_fs::workspace_directory_identity;
+pub use comgu_windows_owner_fs::{
+    HeldEditRoot, VerifiedWorkspaceEdit, WorkspaceEditAuthority, WorkspaceEditFailure,
+    workspace_directory_identity,
+};
 pub use native_state::{NativeStateDir, NativeStateDirError};
 
 #[cfg(windows)]

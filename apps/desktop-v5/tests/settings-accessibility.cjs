@@ -274,3 +274,41 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
   assert.equal(shares.length, 1);
   assert.equal(shares[0].args.gemini, 'read');
 });
+
+test('saved routing can be enabled or disabled only with owner confirmation and valid setup', async t => {
+  const saved = {
+    oai_tunnel: { enabled: false, saved_ready: true },
+    tailscale: { enabled: false, saved_ready: false },
+    zrok2: { enabled: true, saved_ready: false },
+  };
+  const { d, w, calls, poll, revoke } = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots:[], saved_providers:saved}),
+    set_provider_enabled: ({name,enabled}) => {
+      const key = name === 'openai_tunnel' ? 'oai_tunnel' : name;
+      saved[key].enabled = enabled;
+    },
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click();
+  await settle();
+  let confirmations = 0;
+  w.confirm = () => { confirmations++; return false; };
+  const action = id => d.querySelector('[data-focus=toggle-provider-' + id + ']');
+  assert.equal(action('tailscale').disabled, true);
+  assert.equal(action('oai_tunnel').disabled, false);
+  assert.equal(action('zrok2').disabled, false);
+  action('oai_tunnel').click();
+  assert.equal(confirmations, 1);
+  assert.ok(!calls.some(c => c.command === 'set_provider_enabled'));
+  w.confirm = () => { confirmations++; return true; };
+  action('oai_tunnel').click(); await settle();
+  action('zrok2').click(); await settle();
+  const actions = calls.filter(c => c.command === 'set_provider_enabled')
+    .map(c => JSON.stringify(c.args));
+  assert.deepEqual(actions, [
+    JSON.stringify({name:'openai_tunnel', enabled:true}),
+    JSON.stringify({name:'zrok2', enabled:false})
+  ]);
+  assert.equal(action('oai_tunnel').textContent, 'Disable saved provider');
+  revoke(); await poll();
+  assert.ok(!action('oai_tunnel') || action('oai_tunnel').disabled);
+});

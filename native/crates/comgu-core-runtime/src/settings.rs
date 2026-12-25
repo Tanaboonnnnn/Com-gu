@@ -38,6 +38,7 @@ pub enum SettingsError {
     Malformed,
     UnknownField,
     InvalidValue,
+    ProviderConfigurationUnavailable,
     InvalidRoot,
     InsecurePermissions,
     Unavailable,
@@ -51,6 +52,9 @@ impl fmt::Display for SettingsError {
             Self::Malformed => "the settings file is not valid JSON",
             Self::UnknownField => "the settings file contains an unknown field",
             Self::InvalidValue => "the settings file contains an invalid value",
+            Self::ProviderConfigurationUnavailable => {
+                "the saved provider configuration is missing, invalid or unavailable"
+            }
             Self::InvalidRoot => "an approved root is invalid",
             Self::InsecurePermissions => {
                 "the settings file stores channel configuration and is accessible to other users"
@@ -243,6 +247,13 @@ impl Settings {
             .collect()
     }
 
+    /// Whether an existing provider configuration passes local setup validation.
+    /// This is not proof of provider reachability or live route authorization.
+    #[must_use]
+    pub fn saved_provider_ready(&self, name: &str) -> bool {
+        crate::connections::saved_provider_ready(&self.connection_settings, name)
+    }
+
     /// Connection configuration derived from the enablement flags and stored
     /// channel configuration.
     #[must_use]
@@ -385,6 +396,11 @@ impl Settings {
 /// credentials are never round-tripped through any client.
 pub enum SettingsEdit {
     ReadOnly(bool),
+    /// Change the enable bit of exactly one already saved provider.
+    ProviderEnabled {
+        name: String,
+        enabled: bool,
+    },
     Permission {
         name: String,
         enabled: bool,
@@ -606,6 +622,23 @@ impl Settings {
             .ok_or(SettingsError::InvalidRoot)?;
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
+            SettingsEdit::ProviderEnabled { name, enabled } => {
+                // Never accept an arbitrary JSON key or permit raw Gemini
+                // exposure. The saved provider's configuration is read
+                // locally and stays entirely outside renderer/IPC messages.
+                if !matches!(name.as_str(), "openai_tunnel" | "tailscale" | "zrok2") {
+                    return Err(SettingsError::InvalidValue);
+                }
+                if enabled && !before.saved_provider_ready(&name) {
+                    return Err(SettingsError::ProviderConfigurationUnavailable);
+                }
+                let channel = &mut doc["connections"][&name];
+                if channel.is_object() {
+                    channel["enabled"] = json!(enabled);
+                } else {
+                    *channel = json!(enabled);
+                }
+            }
             SettingsEdit::Permission { name, enabled } => {
                 let single = [name.as_str()];
                 let group: &[&str] = match name.as_str() {
