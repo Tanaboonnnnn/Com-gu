@@ -69,9 +69,6 @@ fn is_regular_driver_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.file_type().is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -79,7 +76,7 @@ fn is_regular_driver_file(path: &Path) -> bool {
             return false;
         }
     }
-    true
+    meta.file_type().is_file()
 }
 
 /// Constructs the CUA Desktop backend when the sibling driver binary exists.
