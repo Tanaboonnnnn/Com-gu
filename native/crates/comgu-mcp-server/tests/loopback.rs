@@ -1967,3 +1967,288 @@ fn core_mid_call_authority_loss_preserves_dispatch_refusal_and_withholds_result(
         }
     }
 }
+
+#[test]
+fn optional_shared_origin_reuses_core_desktop_only_and_excludes_gemini() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    use std::sync::{Arc, Mutex};
+
+    let backend = SyntheticBackend::new();
+    let desktop = SyntheticDesktopBackend::new();
+    let live = Arc::new(Mutex::new(all_on_live()));
+    let live_source = Arc::clone(&live);
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        move || *live_source.lock().unwrap(),
+        backend.clone(),
+    )
+    .with_desktop_backend(desktop.clone())
+    .with_shared_origin(0)
+    .start()
+    .unwrap();
+    let core = format!("/mcp/core/{CORE}");
+    let desk = format!("/mcp/desktop/{DESKTOP}");
+    let gemini = format!("/mcp/gemini/{GEMINI}");
+    let shared_url = server.shared_core_url().unwrap();
+    let shared_host = shared_url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&core)
+        .unwrap();
+    let shared_port: u16 = shared_host.rsplit_once(':').unwrap().1.parse().unwrap();
+    assert_ne!(shared_port, server.port());
+    assert_eq!(
+        server.shared_desktop_url().unwrap(),
+        format!("http://{shared_host}{desk}")
+    );
+    let primary_host = format!("127.0.0.1:{}", server.port());
+    // Both listeners use the same backend and permissions, not separate
+    // state/runtime/job queues.
+    for (port, host) in [
+        (server.port(), primary_host.as_str()),
+        (shared_port, shared_host),
+    ] {
+        let response = post_json(
+            port,
+            host,
+            &core,
+            &call_body(json!(1), "read", json!({"paths":["/project/a.txt"]})),
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.sse_json()["result"]["content"][0]["text"],
+            "synthetic:read:none"
+        );
+    }
+    assert_eq!(backend.call_count(), 2);
+    assert_eq!(
+        post_json(shared_port, shared_host, &desk, &list_body(false)).status,
+        200
+    );
+    assert_eq!(
+        get(
+            shared_port,
+            shared_host,
+            &format!("/.well-known/oauth-protected-resource{core}")
+        )
+        .json()["resource"],
+        shared_url
+    );
+    assert_eq!(
+        post_json(server.port(), &primary_host, &gemini, &list_body(false)).status,
+        200
+    );
+    // Even the exact valid private token cannot reach the internal Gemini
+    // MCP listener or the corresponding metadata through the new origin.
+    assert_eq!(
+        post_json(shared_port, shared_host, &gemini, &list_body(false)).status,
+        404
+    );
+    assert_eq!(
+        get(
+            shared_port,
+            shared_host,
+            &format!("/.well-known/oauth-protected-resource{gemini}")
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        post_json(
+            shared_port,
+            shared_host,
+            &format!("/mcp/core/{GEMINI}"),
+            &list_body(false)
+        )
+        .status,
+        404
+    );
+    // A credential on one listener does not relax the checked Host.
+    assert_ne!(
+        post_json(shared_port, &primary_host, &core, &list_body(false)).status,
+        200
+    );
+    live.lock().unwrap().capabilities.read = false;
+    for (port, host) in [
+        (server.port(), primary_host.as_str()),
+        (shared_port, shared_host),
+    ] {
+        let refused = post_json(
+            port,
+            host,
+            &core,
+            &call_body(json!(2), "read", json!({"paths":["/project/a.txt"]})),
+        );
+        assert_eq!(refused.sse_json()["result"]["isError"], true);
+    }
+    assert_eq!(backend.call_count(), 2);
+}
+
+#[test]
+fn shared_origin_is_opt_in_and_refuses_bound_fixed_port_without_breaking_core() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    let plain = TestServer::start(all_on_live());
+    assert!(plain.server.shared_core_url().is_none());
+    assert!(plain.server.shared_desktop_url().is_none());
+    let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let fixed = occupied.local_addr().unwrap().port();
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        all_on_live,
+        SyntheticBackend::new(),
+    )
+    .with_shared_origin(fixed)
+    .start()
+    .unwrap();
+    assert!(server.shared_core_url().is_none());
+    assert!(server.shared_desktop_url().is_none());
+    assert_eq!(
+        post_json(
+            server.port(),
+            &format!("127.0.0.1:{}", server.port()),
+            &format!("/mcp/core/{CORE}"),
+            &list_body(false)
+        )
+        .status,
+        200
+    );
+}
+
+#[test]
+fn manual_origin_current_guard_retires_without_affecting_primary() {
+    use comgu_mcp_server::{McpServer, McpServerConfig};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let current = Arc::new(AtomicBool::new(true));
+    let guard = Arc::clone(&current);
+    let backend = SyntheticBackend::new();
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION.to_owned()).unwrap(),
+        all_on_live,
+        backend.clone(),
+    )
+    .with_shared_origin(0)
+    .with_shared_origin_guard(Arc::new(move || guard.load(Ordering::Acquire)))
+    .start()
+    .unwrap();
+    let handle = server.shared_origin_access().unwrap();
+    let (url, desktop) = handle.local_urls().unwrap();
+    assert!(desktop.is_none(), "no unwired Desktop URL disclosure");
+    let path = format!("/mcp/core/{CORE}");
+    let host = url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&path)
+        .unwrap();
+    let port = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    current.store(false, Ordering::Release);
+    assert!(handle.local_urls().is_none());
+    let request = call_body(json!(1), "read", json!({"paths":["/project/a.txt"]}));
+    assert_eq!(post_json(port, host, &path, &request).status, 404);
+    assert_eq!(backend.call_count(), 0);
+    assert_eq!(
+        post_json(
+            server.port(),
+            &format!("127.0.0.1:{}", server.port()),
+            &path,
+            &request
+        )
+        .status,
+        200
+    );
+    assert_eq!(backend.call_count(), 1);
+    server.stop();
+    current.store(true, Ordering::Release);
+    assert!(
+        handle.local_urls().is_none(),
+        "closed listener cannot revive"
+    );
+}
+
+#[test]
+fn filtered_origin_revoked_after_admitted_effect_returns_data_free_no_replay_receipt() {
+    use comgu_mcp_server::{
+        BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolOutcome,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+    struct Paused {
+        entered: mpsc::SyncSender<()>,
+        finish: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl CoreBackend for Paused {
+        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            assert_eq!(call.tool, CoreTool::ApplyPatch);
+            let entered = self.entered.clone();
+            let finish = Arc::clone(&self.finish);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    finish
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                    ToolOutcome::text("private-fixture-effect-confirmed")
+                })
+                .await
+                .unwrap()
+            })
+        }
+    }
+    let current = Arc::new(AtomicBool::new(true));
+    let check = Arc::clone(&current);
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (finish_tx, finish_rx) = mpsc::sync_channel(1);
+    let server = McpServer::new(
+        McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
+        all_on_live,
+        Paused {
+            entered: entered_tx,
+            finish: Arc::new(Mutex::new(finish_rx)),
+        },
+    )
+    .with_shared_origin(0)
+    .with_shared_origin_guard(Arc::new(move || check.load(Ordering::Acquire)))
+    .start()
+    .unwrap();
+    let path = format!("/mcp/core/{CORE}");
+    let host = server
+        .shared_core_url()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix(&path)
+        .unwrap()
+        .to_owned();
+    let port = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    let worker = std::thread::spawn(move || {
+        post_json(
+            port,
+            &host,
+            &path,
+            &call_body(
+                json!(51),
+                "apply_patch",
+                json!({"patch":"*** Begin Patch\n*** End Patch"}),
+            ),
+        )
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    current.store(false, Ordering::Release);
+    finish_tx.send(()).unwrap();
+    let result = worker.join().unwrap();
+    assert_eq!(result.status, 200, "not a replay-inviting HTTP refusal");
+    let rpc = result.sse_json();
+    assert_eq!(rpc["id"], 51);
+    let message = rpc["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("do not replay automatically"));
+    assert!(!rpc.to_string().contains("private-fixture"));
+    assert!(rpc["result"].get("structuredContent").is_none());
+}

@@ -242,8 +242,18 @@ impl fmt::Debug for ZrokSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConnectionSettings {
     pub openai_tunnel: OpenAiTunnelSettings,
+    pub manual_origin: Option<ManualOriginSettings>,
     pub tailscale: TailscaleSettings,
     pub zrok2: ZrokSettings,
+}
+
+/// Owner-approved fixed local-only origin for a manually managed reverse
+/// proxy. Generation prevents a disabled/re-enabled mapping reviving an old
+/// admitted listener, even if the port is unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualOriginSettings {
+    local_port: u16,
+    generation: String,
 }
 
 /// Validated v5 profile settings. The default is an unconfigured profile.
@@ -299,7 +309,8 @@ impl Settings {
     /// owner-only.
     #[cfg(unix)]
     fn contains_channel_config(&self) -> bool {
-        !self.connection_settings.openai_tunnel.is_empty()
+        self.connection_settings.manual_origin.is_some()
+            || !self.connection_settings.openai_tunnel.is_empty()
             || !self.connection_settings.tailscale.is_empty()
             || !self.connection_settings.zrok2.is_empty()
     }
@@ -390,6 +401,53 @@ impl Settings {
         cfg!(any(unix, windows))
             && !self.connections.tailscale
             && Self::private_setup_storage_available(profile)
+    }
+
+    /// Manual setup changes only a fixed local bind; no proxy, public
+    /// service or external account is contacted.
+    #[must_use]
+    pub fn manual_origin_setup_available(&self, profile: &Path) -> bool {
+        Self::private_setup_storage_available(profile)
+    }
+
+    #[must_use]
+    pub fn manual_origin_port(&self) -> Option<u16> {
+        self.connection_settings
+            .manual_origin
+            .as_ref()
+            .map(|mode| mode.local_port)
+    }
+
+    pub(crate) fn manual_origin_guard(
+        &self,
+        profile: &Path,
+    ) -> Option<comgu_files::OwnerAuthority> {
+        let expected = self.connection_settings.manual_origin.clone()?;
+        if !Self::private_setup_storage_available(profile) {
+            return None;
+        }
+        let identity = directory_identity(profile).ok()?;
+        let profile = profile.to_owned();
+        let retired = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        Some(std::sync::Arc::new(move || {
+            if retired.load(Ordering::Acquire) {
+                return false;
+            }
+            let valid = Self::private_setup_storage_available(&profile)
+                && directory_identity(&profile).ok().as_ref() == Some(&identity)
+                && Self::load_present_with_roots(&profile, RootPaths::SpellingOnly).is_ok_and(
+                    |current| {
+                        current.is_some_and(|current| {
+                            current.connection_settings.manual_origin.as_ref() == Some(&expected)
+                        })
+                    },
+                );
+            if !valid {
+                retired.store(true, Ordering::Release);
+            }
+            valid && !retired.load(Ordering::Acquire)
+        }))
     }
 
     fn private_setup_storage_available(profile: &Path) -> bool {
@@ -543,7 +601,7 @@ impl Settings {
         if connections_object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "gemini_gateway" | "tailscale" | "zrok2" | "openai_tunnel"
+                "gemini_gateway" | "tailscale" | "zrok2" | "openai_tunnel" | "manual_origin"
             )
         }) {
             return Err(SettingsError::UnknownField);
@@ -573,8 +631,34 @@ impl Settings {
             zrok2,
             openai_tunnel,
         };
+        let manual_origin = match connections_object.get("manual_origin") {
+            None | Some(Value::Bool(false)) => None,
+            Some(value) => {
+                let (enabled, object) = channel_object(value, &["local_port", "generation"])?;
+                let local_port = optional_u64(object, "local_port")?
+                    .and_then(|port| u16::try_from(port).ok())
+                    .filter(|port| *port >= 1024)
+                    .ok_or(SettingsError::InvalidValue)?;
+                let generation = optional_string(object, "generation")?
+                    .filter(|value| {
+                        value.len() == 32
+                            && value
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .ok_or(SettingsError::InvalidValue)?;
+                if !enabled {
+                    return Err(SettingsError::InvalidValue);
+                }
+                Some(ManualOriginSettings {
+                    local_port,
+                    generation,
+                })
+            }
+        };
         let connection_settings = ConnectionSettings {
             openai_tunnel: openai_settings,
+            manual_origin,
             tailscale: tailscale_settings,
             zrok2: zrok_settings,
         };
@@ -665,6 +749,9 @@ pub enum SettingsEdit {
         host_ceiling: crate::EffectiveCapabilities,
         selection: Option<GeminiCommandSelection>,
     },
+    /// Replace/retire one explicitly owner-approved local-only manual origin.
+    /// Native consent is required by the desktop owner for a new port.
+    ManualOrigin(Option<u16>),
     /// Change the enable bit of exactly one already saved provider.
     ProviderEnabled {
         name: String,
@@ -1519,6 +1606,21 @@ impl Settings {
                 } else {
                     clear_gemini_command(root);
                 }
+            }
+            SettingsEdit::ManualOrigin(port) => {
+                if !before.manual_origin_setup_available(profile) {
+                    return Err(SettingsError::ProviderSetupUnavailable);
+                }
+                doc["connections"]["manual_origin"] = match port {
+                    None => json!(false),
+                    Some(port) if port >= 1024 => {
+                        let mut generation = [0u8; 16];
+                        getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
+                        json!({"enabled":true, "local_port":port,
+                          "generation":comgu_gemini_gateway::crypto::hex(&generation)})
+                    }
+                    _ => return Err(SettingsError::InvalidValue),
+                };
             }
             SettingsEdit::ConfigureOpenAiCore {
                 tunnel_id,

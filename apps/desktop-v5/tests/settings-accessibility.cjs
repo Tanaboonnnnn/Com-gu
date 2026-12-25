@@ -1132,3 +1132,32 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   revoke();await poll();
   assert.ok(!toggle()||toggle().disabled);
 });
+
+test('manual origin setup submits only native owner intent; details and disable are explicit', async t => {
+  const mode = { setup_available:true, local_port:null, ready:false };
+  const { d, calls, poll, revoke } = await setup(t, false, false, {responses:{
+    folder_list: () => ({ roots:[], manual_origin:{...mode} }),
+    configure_manual_origin: ({localPort}) => { mode.local_port=localPort; mode.ready=localPort!==null; return true; },
+    show_manual_origin: () => true,
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  assert.ok(!calls.some(c=>c.command==='configure_manual_origin'));
+  const field = () => d.querySelector('[data-focus=manual-origin-port]');
+  field().value='1023';
+  d.querySelector('[data-focus=manual-origin-enable]').click(); await settle();
+  assert.ok(!calls.some(c=>c.command==='configure_manual_origin'));
+  field().value='43831';
+  d.querySelector('[data-focus=manual-origin-enable]').click(); await settle();
+  const configure=calls.find(c=>c.command==='configure_manual_origin');
+  assert.deepEqual(JSON.parse(JSON.stringify(configure.args)),{localPort:43831});
+  await poll();
+  assert.ok(d.querySelector('#setup-body').textContent.includes('external route unverified'));
+  assert.ok(!calls.some(c=>c.command==='show_manual_origin'));
+  d.querySelector('[data-focus=manual-origin-details]').click(); await settle();
+  assert.equal(calls.filter(c=>c.command==='show_manual_origin').length,1);
+  // No token/issuer/credentials travel back through ordinary folder_list.
+  d.querySelector('[data-focus=manual-origin-disable]').click(); await settle();
+  assert.equal(calls.filter(c=>c.command==='configure_manual_origin').at(-1).args.localPort,null);
+  revoke(); await poll();
+  assert.ok(!d.querySelector('[data-focus=manual-origin-enable]') || d.querySelector('[data-focus=manual-origin-enable]').disabled);
+});

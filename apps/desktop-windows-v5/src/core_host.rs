@@ -64,6 +64,7 @@ struct Finished {
     stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
     hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
+    manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
     owner_session: Arc<()>,
     desktop_backend_available: AtomicBool,
 }
@@ -78,6 +79,7 @@ impl Finished {
             stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
             hosted_zrok: Mutex::new(None),
+            manual_origin: Mutex::new(None),
             owner_session: Arc::new(()),
             desktop_backend_available: AtomicBool::new(false),
         }
@@ -119,6 +121,9 @@ impl Finished {
         // hosted lifetime ends. A replacement gets a fresh session marker.
         if let Ok(mut owner) = self.hosted_zrok.lock() {
             *owner = None;
+        }
+        if let Ok(mut origin) = self.manual_origin.lock() {
+            *origin = None;
         }
         let mut done = self
             .done
@@ -209,6 +214,14 @@ impl CoreHost {
             return None;
         }
         Some((Arc::clone(&self.finished.owner_session), owner))
+    }
+
+    pub(crate) fn manual_origin_access(&self) -> Option<comgu_core_runtime::SharedOriginAccess> {
+        if !self.serving() {
+            return None;
+        }
+        let access = self.finished.manual_origin.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(access)
     }
 
     pub fn finished(&self) -> bool {
@@ -347,6 +360,9 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
         };
         if let Ok(mut owner) = finished.hosted_zrok.lock() {
             *owner = runtime.hosted_zrok_owner();
+        }
+        if let Ok(mut origin) = finished.manual_origin.lock() {
+            *origin = runtime.manual_origin_access();
         }
         let dispatch = runtime.dispatch();
         let shared = Arc::new(Mutex::new(RuntimeSlot {

@@ -1293,3 +1293,62 @@ fn tailscale_observer_owner_setup_saves_disabled_stock_localapi_only() {
     );
     assert_eq!(fs::read(&path).unwrap(), before_replace);
 }
+
+#[cfg(unix)]
+#[test]
+fn owner_manual_origin_is_explicit_fixed_private_and_revocable() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, SettingsEdit};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("manual-origin");
+    let profile = scratch.profile();
+    let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    assert!(
+        Settings::load(&profile)
+            .unwrap()
+            .manual_origin_port()
+            .is_none()
+    );
+    assert!(Settings::edit(&profile, SettingsEdit::ManualOrigin(Some(0))).is_err());
+    assert!(Settings::edit(&profile, SettingsEdit::ManualOrigin(Some(1023))).is_err());
+    let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    Settings::edit(&profile, SettingsEdit::ManualOrigin(Some(port))).unwrap();
+    assert_eq!(
+        Settings::load(&profile).unwrap().manual_origin_port(),
+        Some(port)
+    );
+    assert_eq!(
+        fs::metadata(profile.join(SETTINGS_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    // Existing native fixture bootstrap stays separate from external provider
+    // or live account use. No remote share is created by this configuration.
+    let runtime = CoreRuntime::start(
+        CoreRuntimeConfig::new(profile.clone())
+            .with_capabilities(comgu_core_runtime::core_capabilities()),
+        lease,
+    )
+    .unwrap();
+    let access = runtime.manual_origin_access().expect("exact fixed bind");
+    let (url, desktop) = access.local_urls().unwrap();
+    assert_eq!(
+        url,
+        format!(
+            "http://127.0.0.1:{port}/mcp/core/{}",
+            runtime.route_tokens().core()
+        )
+    );
+    assert!(desktop.is_none());
+    Settings::edit(&profile, SettingsEdit::ManualOrigin(None)).unwrap();
+    assert!(access.local_urls().is_none());
+    // Even saving the same port creates a fresh generation; the currently
+    // retired listener can never regain access to this owner intent.
+    Settings::edit(&profile, SettingsEdit::ManualOrigin(Some(port))).unwrap();
+    assert!(access.local_urls().is_none());
+    assert!(runtime.shutdown().completed());
+}

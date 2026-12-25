@@ -80,6 +80,8 @@ fn main() -> std::process::ExitCode {
             lifecycle::folder_rename,
             lifecycle::set_permission,
             lifecycle::set_provider_enabled,
+            lifecycle::configure_manual_origin,
+            lifecycle::show_manual_origin,
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,

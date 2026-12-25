@@ -138,9 +138,36 @@ pub struct RunningServer {
     gemini_edit_catalog: bool,
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
+    shared_origin: Option<SharedOriginAccess>,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Local in-process owner access only. Never serialize or Debug the route
+/// credentials; the caller may display them in an explicitly requested native
+/// dialog while this exact listener and saved owner intent remain current.
+#[derive(Clone)]
+pub struct SharedOriginAccess {
+    listener_live: Arc<AtomicBool>,
+    guard: comgu_files::OwnerAuthority,
+    core_url: String,
+    desktop_url: Option<String>,
+}
+
+impl SharedOriginAccess {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.listener_live.load(Ordering::Acquire)
+            && (self.guard)()
+            && self.listener_live.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn local_urls(&self) -> Option<(String, Option<String>)> {
+        self.is_current()
+            .then(|| (self.core_url.clone(), self.desktop_url.clone()))
+    }
 }
 
 /// Cloneable read-only handle to the listener's per-surface exposure caches.
@@ -475,7 +502,15 @@ impl AuthenticatedGeminiDesktopHandle {
         {
             return Response::json_error(401, "invalid_token");
         }
-        handle_mcp(&self.context, Surface::Gemini, headers, body, Some(&scope)).await
+        handle_mcp(
+            &self.context,
+            Surface::Gemini,
+            headers,
+            body,
+            Some(&scope),
+            false,
+        )
+        .await
     }
 
     fn command_guard(&self, current: comgu_files::OwnerAuthority) -> comgu_files::OwnerAuthority {
@@ -508,6 +543,30 @@ impl RunningServer {
     #[must_use]
     pub fn core_url(&self) -> &str {
         self.endpoint(Surface::Core).url.as_str()
+    }
+
+    /// Optional owner-configured filtered whole-origin transport targets.
+    /// The shared listener uses the same Core/Desktop credential and state,
+    /// but can never admit the internal Gemini path or its metadata.
+    #[must_use]
+    pub fn shared_core_url(&self) -> Option<&str> {
+        self.shared_origin
+            .as_ref()
+            .filter(|access| access.is_current())
+            .map(|access| access.core_url.as_str())
+    }
+
+    #[must_use]
+    pub fn shared_desktop_url(&self) -> Option<&str> {
+        self.shared_origin
+            .as_ref()
+            .filter(|access| access.is_current())
+            .and_then(|access| access.desktop_url.as_deref())
+    }
+
+    #[must_use]
+    pub fn shared_origin_access(&self) -> Option<SharedOriginAccess> {
+        self.shared_origin.clone()
     }
 
     /// True only for a wired dedicated Desktop backend with at least one
@@ -635,6 +694,8 @@ pub struct McpServer {
     desktop_backend: Option<Arc<dyn DesktopBackend>>,
     gemini_desktop: Option<(EffectiveCapabilities, DesktopOwnerAuthority)>,
     gemini_command_backend: Option<Arc<dyn GeminiCommandBackend>>,
+    shared_origin_port: Option<u16>,
+    shared_origin_guard: comgu_files::OwnerAuthority,
 }
 
 impl McpServer {
@@ -653,6 +714,8 @@ impl McpServer {
             desktop_backend: None,
             gemini_desktop: None,
             gemini_command_backend: None,
+            shared_origin_port: None,
+            shared_origin_guard: Arc::new(|| true),
         }
     }
 
@@ -709,6 +772,21 @@ impl McpServer {
     #[must_use]
     pub fn with_gemini_command_backend(mut self, backend: Arc<dyn GeminiCommandBackend>) -> Self {
         self.gemini_command_backend = Some(backend);
+        self
+    }
+
+    /// Enable one local-only filtered origin for an explicit Core/Desktop
+    /// manual or whole-origin provider plan. Port 0 is a provider-owned
+    /// ephemeral target; fixed owner ports must be >=1024. No public
+    /// connection or provider is created here.
+    pub fn with_shared_origin(mut self, local_port: u16) -> Self {
+        self.shared_origin_port = Some(local_port);
+        self
+    }
+
+    /// Additional current owner intent for a configured filtered origin.
+    pub fn with_shared_origin_guard(mut self, guard: comgu_files::OwnerAuthority) -> Self {
+        self.shared_origin_guard = guard;
         self
     }
 
@@ -785,8 +863,17 @@ impl McpServer {
             ))
         }));
         let thread_caches = Arc::clone(&caches);
-        let (ready_tx, ready_rx) =
-            std::sync::mpsc::channel::<Result<(u16, Arc<ConnectionContext>), ServerError>>();
+        let source_guard = Arc::clone(&self.shared_origin_guard);
+        let source_live = Arc::clone(&listener_live);
+        let shared_guard: comgu_files::OwnerAuthority = Arc::new(move || {
+            source_live.load(Ordering::Acquire)
+                && source_guard()
+                && source_live.load(Ordering::Acquire)
+        });
+        let thread_guard = Arc::clone(&shared_guard);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<
+            Result<(u16, Option<u16>, Arc<ConnectionContext>), ServerError>,
+        >();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("comgu-mcp-server".to_owned())
@@ -826,9 +913,25 @@ impl McpServer {
                             return;
                         }
                     };
+                    // A refused shared port never tears down unrelated
+                    // Core/Gemini routes or silently substitutes another port.
+                    let shared_listener = match self.shared_origin_port {
+                        Some(port)
+                            if (port == 0 || port >= 1024) && (self.shared_origin_guard)() =>
+                        {
+                            bind_loopback_at(port).await.ok()
+                        }
+                        _ => None,
+                    };
+                    let shared_listener = shared_listener.and_then(|listener| {
+                        let port = listener.local_addr().ok()?.port();
+                        Some((listener, port))
+                    });
+                    let shared_port = shared_listener.as_ref().map(|(_, port)| *port);
                     let server_version = self.config.server_version.clone();
                     let context = Arc::new(ConnectionContext {
                         port,
+                        shared_origin_guard: thread_guard,
                         config: self.config,
                         live: self.live,
                         backend: self.backend,
@@ -844,12 +947,12 @@ impl McpServer {
                             PROFILES[index].server_info(&server_version)
                         }),
                     });
-                    let _ = ready_tx.send(Ok((port, Arc::clone(&context))));
-                    serve(listener, context, shutdown_rx).await;
+                    let _ = ready_tx.send(Ok((port, shared_port, Arc::clone(&context))));
+                    serve(listener, shared_listener, context, shutdown_rx).await;
                 });
             })
             .map_err(|_| ServerError::Thread)?;
-        let (port, context) = match ready_rx.recv() {
+        let (port, shared_port, context) = match ready_rx.recv() {
             Ok(Ok(ready)) => ready,
             Ok(Err(error)) => {
                 let _ = thread.join();
@@ -863,6 +966,24 @@ impl McpServer {
         let base = format!("http://127.0.0.1:{port}");
         let endpoints =
             std::array::from_fn(|index| PROFILES[index].endpoint(&base, &routes[index]));
+        let shared_origin = shared_port.map(|port| {
+            let base = format!("http://127.0.0.1:{port}");
+            SharedOriginAccess {
+                listener_live: Arc::clone(&listener_live),
+                guard: shared_guard,
+                core_url: PROFILES[Surface::Core.index()]
+                    .endpoint(&base, &routes[Surface::Core.index()])
+                    .url,
+                desktop_url: desktop_live
+                    .as_ref()
+                    .filter(|live| has_desktop_grant(live().capabilities))
+                    .map(|_| {
+                        PROFILES[Surface::Desktop.index()]
+                            .endpoint(&base, &routes[Surface::Desktop.index()])
+                            .url
+                    }),
+            }
+        });
         let authenticated_gemini_desktop = (gemini_desktop.is_some() || gemini_command.is_some())
             .then(|| AuthenticatedGeminiDesktopHandle {
                 context,
@@ -882,6 +1003,7 @@ impl McpServer {
             gemini_edit_catalog,
             port,
             endpoints,
+            shared_origin,
             caches,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
@@ -890,8 +1012,12 @@ impl McpServer {
 }
 
 async fn bind_loopback() -> Result<TcpListener, ServerError> {
+    bind_loopback_at(0).await
+}
+
+async fn bind_loopback_at(port: u16) -> Result<TcpListener, ServerError> {
     for attempt in 0..5u64 {
-        match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => return Ok(listener),
             Err(error) => {
                 let retryable = matches!(
@@ -910,6 +1036,7 @@ async fn bind_loopback() -> Result<TcpListener, ServerError> {
 
 struct ConnectionContext {
     port: u16,
+    shared_origin_guard: comgu_files::OwnerAuthority,
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
@@ -1205,12 +1332,44 @@ impl ConnectionContext {
     }
 }
 
+// Fairly poll both optional sockets in the same runtime and job/cache
+// state. No extra worker pool, proxy parser or provider process here.
+async fn accept_origin(
+    listener: &TcpListener,
+    shared: Option<&(TcpListener, u16)>,
+    primary_port: u16,
+    prefer_shared: bool,
+) -> std::io::Result<(TcpStream, std::net::SocketAddr, u16, bool)> {
+    use std::task::Poll;
+    std::future::poll_fn(|cx| {
+        if prefer_shared
+            && let Some((socket, port)) = shared
+            && let Poll::Ready(result) = socket.poll_accept(cx)
+        {
+            return Poll::Ready(result.map(|(stream, peer)| (stream, peer, *port, true)));
+        }
+        if let Poll::Ready(result) = listener.poll_accept(cx) {
+            return Poll::Ready(result.map(|(stream, peer)| (stream, peer, primary_port, false)));
+        }
+        if !prefer_shared
+            && let Some((socket, port)) = shared
+            && let Poll::Ready(result) = socket.poll_accept(cx)
+        {
+            return Poll::Ready(result.map(|(stream, peer)| (stream, peer, *port, true)));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 async fn serve(
     listener: TcpListener,
+    shared: Option<(TcpListener, u16)>,
     context: Arc<ConnectionContext>,
     mut shutdown: tokio::sync::oneshot::Receiver<()>,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
+    let mut prefer_shared = false;
     loop {
         while tasks.try_join_next().is_some() {}
         let stop = match shutdown.try_recv() {
@@ -1221,14 +1380,20 @@ async fn serve(
         if stop {
             break;
         }
-        match tokio::time::timeout(ACCEPT_POLL, listener.accept()).await {
-            Ok(Ok((stream, peer))) => {
+        match tokio::time::timeout(
+            ACCEPT_POLL,
+            accept_origin(&listener, shared.as_ref(), context.port, prefer_shared),
+        )
+        .await
+        {
+            Ok(Ok((stream, peer, local_port, filtered))) => {
+                prefer_shared = !filtered;
                 if !peer.ip().is_loopback() {
                     continue;
                 }
                 let context = Arc::clone(&context);
                 tasks.spawn(async move {
-                    handle_connection(stream, context).await;
+                    handle_connection(stream, context, local_port, filtered).await;
                 });
             }
             Ok(Err(_)) => {
@@ -1238,6 +1403,7 @@ async fn serve(
         }
     }
     drop(listener);
+    drop(shared);
     let drain = async { while tasks.join_next().await.is_some() {} };
     if tokio::time::timeout(SHUTDOWN_DRAIN, drain).await.is_err() {
         tasks.abort_all();
@@ -1245,7 +1411,12 @@ async fn serve(
     }
 }
 
-async fn handle_connection(mut stream: TcpStream, context: Arc<ConnectionContext>) {
+async fn handle_connection(
+    mut stream: TcpStream,
+    context: Arc<ConnectionContext>,
+    local_port: u16,
+    filtered: bool,
+) {
     let _ = stream.set_nodelay(true);
     let mut pending: Vec<u8> = Vec::new();
     let mut first = true;
@@ -1297,7 +1468,7 @@ async fn handle_connection(mut stream: TcpStream, context: Arc<ConnectionContext
         };
         let (response, next_pending) = match tokio::time::timeout(
             REQUEST_TIMEOUT,
-            handle_request(&context, &mut stream, &head, leftover),
+            handle_request(&context, &mut stream, &head, leftover, local_port, filtered),
         )
         .await
         {
@@ -1356,11 +1527,23 @@ async fn gemini_grant_current(context: &ConnectionContext, surface: Surface) -> 
         .unwrap_or(false)
 }
 
+async fn shared_origin_current(context: &ConnectionContext, filtered: bool) -> bool {
+    if !filtered {
+        return true;
+    }
+    let guard = Arc::clone(&context.shared_origin_guard);
+    tokio::task::spawn_blocking(move || guard())
+        .await
+        .unwrap_or(false)
+}
+
 async fn handle_request(
     context: &ConnectionContext,
     stream: &mut TcpStream,
     head: &RequestHead,
     leftover: Vec<u8>,
+    local_port: u16,
+    filtered: bool,
 ) -> (Response, Vec<u8>) {
     let path = match head.target.split_once('?') {
         Some((path, _)) => path,
@@ -1370,11 +1553,20 @@ async fn handle_request(
         Ok(admitted) => admitted,
         Err(_) => return (Response::json_error(404, "not_found"), Vec::new()),
     };
+    // The whole-origin transport never exposes the internal Gemini bearer
+    // path, including its resource metadata. Existing exact credential
+    // admission, host/origin checks and owner tool guards remain unchanged.
+    if filtered && admitted.surface() == Surface::Gemini {
+        return (Response::json_error(404, "not_found"), Vec::new());
+    }
     if let Some(response) = ambiguous_headers(&head.headers) {
         return (response, Vec::new());
     }
-    if let Err(response) = check_host_origin(context.port, &head.headers) {
+    if let Err(response) = check_host_origin(local_port, &head.headers) {
         return (response, Vec::new());
+    }
+    if !shared_origin_current(context, filtered).await {
+        return (Response::json_error(404, "not_found"), Vec::new());
     }
     if admitted.purpose() == Purpose::ProtectedResourceMetadata {
         if !gemini_grant_current(context, admitted.surface()).await {
@@ -1383,7 +1575,7 @@ async fn handle_request(
         let base_path = path.strip_prefix(PROTECTED_RESOURCE_PREFIX).unwrap_or(path);
         let resource_name = SurfaceProfile::of(admitted.surface()).resource_name();
         let body = json!({
-            "resource": format!("http://127.0.0.1:{}{}", context.port, base_path),
+            "resource": format!("http://127.0.0.1:{}{}", local_port, base_path),
             "resource_name": resource_name,
             "authorization_servers": [],
             "scopes_supported": [],
@@ -1476,7 +1668,18 @@ async fn handle_request(
     if !gemini_grant_current(context, admitted.surface()).await {
         return (Response::json_error(404, "not_found"), Vec::new());
     }
-    let mut response = handle_mcp(context, admitted.surface(), &head.headers, &body, None).await;
+    if !shared_origin_current(context, filtered).await {
+        return (Response::json_error(404, "not_found"), Vec::new());
+    }
+    let mut response = handle_mcp(
+        context,
+        admitted.surface(),
+        &head.headers,
+        &body,
+        None,
+        filtered,
+    )
+    .await;
     if wants_keep_alive && !response.drain {
         response.keep_alive = true;
         (response, remaining)
@@ -1849,6 +2052,7 @@ async fn handle_mcp(
     headers: &Headers,
     body: &[u8],
     authenticated: Option<&AuthenticatedGeminiScope>,
+    filtered: bool,
 ) -> Response {
     let value = match strict_json::parse(body) {
         Ok(value) => value,
@@ -1870,7 +2074,16 @@ async fn handle_mcp(
     }
     let params = object.get("params").and_then(Value::as_object);
     if method == "tools/call" {
-        return handle_tools_call(context, surface, headers, id, params, authenticated).await;
+        return handle_tools_call(
+            context,
+            surface,
+            headers,
+            id,
+            params,
+            authenticated,
+            filtered,
+        )
+        .await;
     }
     if object
         .get("params")
@@ -1904,7 +2117,7 @@ async fn handle_mcp(
         protocol_header,
         method_header,
     });
-    match decision {
+    let response = match decision {
         Decision::Reply { id, reply } => {
             let (mut live, _) = context.for_surface(surface);
             if !core_grant_current(context, surface).await {
@@ -1980,6 +2193,11 @@ async fn handle_mcp(
                 protocol_error(400, id, -32600, "Invalid Request")
             }
         }
+    };
+    if !shared_origin_current(context, filtered).await {
+        Response::json_error(404, "not_found")
+    } else {
+        response
     }
 }
 
@@ -2293,6 +2511,7 @@ async fn handle_tools_call(
     id: Option<Id<'_>>,
     params: Option<&serde_json::Map<String, Value>>,
     authenticated: Option<&AuthenticatedGeminiScope>,
+    filtered: bool,
 ) -> Response {
     let ValidToolCall {
         id,
@@ -2461,7 +2680,9 @@ async fn handle_tools_call(
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
-                if !core_grant_current(context, surface).await {
+                if !core_grant_current(context, surface).await
+                    || !shared_origin_current(context, filtered).await
+                {
                     return rpc_success_outcome(
                         id,
                         &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
@@ -2478,7 +2699,9 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
-                let outcome = if !core_grant_current(context, surface).await {
+                let outcome = if !core_grant_current(context, surface).await
+                    || !shared_origin_current(context, filtered).await
+                {
                     withheld_core_outcome(tool, &outcome)
                 } else if surface == Surface::Gemini
                     && matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage)
@@ -2505,6 +2728,29 @@ async fn handle_tools_call(
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
+                if !shared_origin_current(context, filtered).await {
+                    return rpc_success_outcome(
+                        id,
+                        &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
+                        modern,
+                        server_info,
+                    );
+                }
+                // The existing native Desktop backend intersects this
+                // optional authority with its own owner ceiling at every
+                // dispatched action. A retired filtered origin cannot make
+                // a newly queued native click/clipboard action admissible.
+                let owner_authority: Option<DesktopOwnerAuthority> = filtered.then(|| {
+                    let guard = Arc::clone(&context.shared_origin_guard);
+                    let live = Arc::clone(&context.live);
+                    Arc::new(move || {
+                        if guard() {
+                            live().capabilities
+                        } else {
+                            EffectiveCapabilities::default()
+                        }
+                    }) as DesktopOwnerAuthority
+                });
                 let request_id = request_id_header(headers);
                 let outcome = context
                     .desktop_backend
@@ -2513,9 +2759,14 @@ async fn handle_tools_call(
                         arguments,
                         request_id: request_id.as_deref(),
                         live,
-                        owner_authority: None,
+                        owner_authority,
                     })
                     .await;
+                let outcome = if !shared_origin_current(context, filtered).await {
+                    revoked_desktop_result(tool, arguments, &outcome)
+                } else {
+                    outcome
+                };
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },

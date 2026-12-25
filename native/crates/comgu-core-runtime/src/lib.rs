@@ -50,6 +50,7 @@ mod tokens;
 mod windows_gemini_edit_endpoint_test;
 
 pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
+pub use comgu_mcp_server::SharedOriginAccess;
 pub use connections::{
     ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
     ConnectionsHandle, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, McpSurface,
@@ -599,6 +600,13 @@ impl CoreRuntime {
                 server = server.with_gemini_desktop_authority(initial, authority);
             }
         }
+        if let Some(port) = settings.manual_origin_port()
+            && let Some(guard) = settings.manual_origin_guard(&config.profile)
+        {
+            server = server
+                .with_shared_origin(port)
+                .with_shared_origin_guard(guard);
+        }
         let mcp = match server.start() {
             Ok(server) => server,
             Err(_) => {
@@ -695,6 +703,12 @@ impl CoreRuntime {
 
     pub fn desktop_url(&self) -> Option<&str> {
         self.mcp.as_ref().map(RunningServer::desktop_url)
+    }
+
+    /// Trusted in-process owner access to the explicitly enabled local
+    /// filtered route. No local control or MCP wire returns these tokens.
+    pub fn manual_origin_access(&self) -> Option<comgu_mcp_server::SharedOriginAccess> {
+        self.mcp.as_ref()?.shared_origin_access()
     }
 
     pub fn gemini_url(&self) -> Option<&str> {

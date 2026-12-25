@@ -268,6 +268,26 @@ impl Lifecycle {
             .is_ok_and(|current| expected.matches(&current.profile, &current.marker))
     }
 
+    fn manual_origin_access(
+        &self,
+        state: &ActivityState,
+        owner: &OwnerIdentity,
+    ) -> Option<comgu_core_runtime::SharedOriginAccess> {
+        if !self.is_open() {
+            return None;
+        }
+        let slot = self.slot.try_lock().ok()?;
+        let host = slot.as_ref()?;
+        let profile = state.current_profile()?;
+        if !host
+            .owner_marker()
+            .is_some_and(|marker| owner.matches(&profile, &marker))
+        {
+            return None;
+        }
+        host.manual_origin_access()
+    }
+
     fn apply(&self, state: &ActivityState, edit: SettingsEdit) -> Result<(), String> {
         self.apply_for_owner(state, edit, None)
     }
@@ -292,6 +312,9 @@ impl Lifecycle {
                 .is_some_and(|marker| expected.matches(&profile, &marker))
         {
             return Err("Core changed. Approve the permission again.".into());
+        }
+        if matches!(&edit, SettingsEdit::ManualOrigin(Some(_))) && expected.is_none() {
+            return Err("Manual origin native owner consent missing.".into());
         }
         if matches!(&edit, SettingsEdit::GeminiDesktopEnabled(true))
             && (expected.is_none() || !host.desktop_backend_available())
@@ -619,6 +642,11 @@ pub async fn folder_list(
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
         });
+        let manual_origin = serde_json::json!({
+            "setup_available": settings.manual_origin_setup_available(&profile),
+            "local_port": settings.manual_origin_port(),
+            "ready": lifecycle.manual_origin_access(&state, &owner).is_some_and(|access| access.is_current())
+        });
         if !lifecycle.owner_current(&state, &owner) {
             return Err("Local Core required.".into());
         }
@@ -628,6 +656,7 @@ pub async fn folder_list(
             "gemini_desktop_enabled":settings.gemini_desktop_enabled,
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
+            "manual_origin":manual_origin,
             "openai_setup_available":settings.openai_setup_available(&profile),
             "tailscale_setup_available":settings.tailscale_setup_available(&profile),
             "saved_providers":{
@@ -725,6 +754,89 @@ async fn native_picker(
     })
     .await
     .map_err(|_| "Native picker failed.".to_owned())?
+}
+
+// A fixed port enables a FILTERED local listener only, never a provider or
+// public service. IPC supplies intent; the trusted native owner confirms it.
+#[tauri::command]
+pub async fn configure_manual_origin(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    local_port: Option<u16>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    if let Some(port) = local_port {
+        if port < 1024 {
+            return Err("Choose a local port from 1024 to 65535.".into());
+        }
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        if !native_owner_dialog(
+            window,
+            "Enable manual local MCP origin",
+            format!("Bind a separate filtered Core/Desktop origin at 127.0.0.1:{port}? It uses the existing secret paths and owner permissions. Gemini is excluded. Core will restart. This does NOT start Cloudflared, publish a service or verify any external route. You manage the external HTTPS proxy yourself. Previously authorized paths remain credentials; never share them publicly."),
+            OwnerDialogKind::Confirm,
+            move || check_lifecycle.owner_current(&check_state, &check_owner)
+        ).await? {
+            return Ok(false);
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(&state, SettingsEdit::ManualOrigin(local_port), Some(&owner))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Manual origin setup failed.".to_owned())?
+}
+
+// Credentials never enter ordinary renderer/IPC/history responses. Show
+// the exact current local target in a native owner dialog on explicit action.
+#[tauri::command]
+pub async fn show_manual_origin(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let access = lifecycle
+        .manual_origin_access(&state, &owner)
+        .ok_or("Manual local origin is not listening.")?;
+    let (core, desktop) = tauri::async_runtime::spawn_blocking(move || {
+        access
+            .local_urls()
+            .ok_or("Manual local origin is no longer admitted.")
+    })
+    .await
+    .map_err(|_| "Manual origin details unavailable.".to_owned())??;
+    let origin = core
+        .split_once("/mcp/core/")
+        .map(|(origin, _)| origin)
+        .ok_or("Manual origin details unavailable.")?;
+    let host = origin
+        .strip_prefix("http://")
+        .ok_or("Manual origin details unavailable.")?;
+    let desktop = desktop
+        .as_deref()
+        .unwrap_or("Unavailable: Desktop backend/grants not active at startup.");
+    let description = format!(
+        "Local filtered origin: {origin}\nCore MCP URL (secret): {core}\nDesktop MCP URL (secret): {desktop}\n\nFor your own HTTPS reverse proxy preserve the exact path and send Host: {host}. Do not forward ComGu's primary or Gemini port. If you already installed a trusted Cloudflared helper, you may manage it yourself using:\ncloudflared tunnel --no-autoupdate --url {origin} --http-host-header {host}\nReplace only the local origin in the secret Core/Desktop URL with your HTTPS origin. Remote reachability is NOT verified. ComGu does not start/stop this external proxy. Keep these URLs private."
+    );
+    native_owner_dialog(
+        window,
+        "Manual local MCP origin and private URLs",
+        description,
+        OwnerDialogKind::Details,
+        move || lifecycle.owner_current(&state, &owner),
+    )
+    .await
 }
 
 // The key is write-only. The frontend cannot provide an executable path;

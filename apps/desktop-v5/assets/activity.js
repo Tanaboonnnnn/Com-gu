@@ -147,6 +147,16 @@
       'route.setupSaved': 'Saved configuration. OpenAI remains disabled.',
       'route.setupFailed': 'Could not save the private provider configuration. Check the ID, key, executable and owner status, then enter them again.',
       'route.setupUnavailable': 'New credential entry is unavailable because private settings-file storage has not been verified for this platform.',
+      'route.manualTitle': 'Manual / external Cloudflared',
+      'route.manualInfo': 'A separate private-path loopback origin for your own HTTPS proxy. Core and Desktop only, never Gemini. No external provider is started or verified.',
+      'route.manualPort': 'Local origin port',
+      'route.manualEnable': 'Enable local origin',
+      'route.manualDisable': 'Disable local origin',
+      'route.manualDetails': 'Show private local URLs',
+      'route.manualReady': 'Local origin listening (external route unverified)',
+      'route.manualRefused': 'Saved port not listening; check the port and restart with a free port.',
+      'route.manualDisabled': 'Local origin disabled.',
+      'route.manualUnavailable': 'Private owner setup unavailable.',
       'route.setupMissing': 'No valid saved configuration yet. Use OpenAI Core setup.',
       'route.enableSaved': 'Enable saved provider',
       'route.disableSaved': 'Disable saved provider',
@@ -478,6 +488,16 @@
       'route.setupSaved': 'บันทึกการตั้งค่าแล้ว OpenAI ยังปิดอยู่',
       'route.setupFailed': 'บันทึกการตั้งค่าส่วนตัวไม่สำเร็จ ตรวจสอบ ID คีย์ ไฟล์โปรแกรม และสิทธิ์เจ้าของ จากนั้นกรอกใหม่',
       'route.setupUnavailable': 'ยังไม่สามารถกรอกคีย์ใหม่ได้ เพราะยังไม่ได้ตรวจยืนยันการปกป้องไฟล์ตั้งค่าบนระบบนี้',
+      'route.manualTitle': 'Manual / Cloudflared ภายนอก',
+      'route.manualInfo': 'ช่องทาง loopback แยกแบบใช้พาธลับ สำหรับ HTTPS proxy ที่คุณจัดการเอง เฉพาะ Core และ Desktop ไม่รวม Gemini ไม่เปิดหรือตรวจสอบผู้ให้บริการภายนอก',
+      'route.manualPort': 'พอร์ต origin ในเครื่อง',
+      'route.manualEnable': 'เปิด origin ในเครื่อง',
+      'route.manualDisable': 'ปิด origin ในเครื่อง',
+      'route.manualDetails': 'แสดง URL ลับในเครื่อง',
+      'route.manualReady': 'origin ในเครื่องพร้อม (ยังไม่ตรวจสอบเส้นทางภายนอก)',
+      'route.manualRefused': 'พอร์ตที่บันทึกไม่พร้อม ตรวจสอบแล้วเลือกพอร์ตที่ว่างเพื่อเริ่มใหม่',
+      'route.manualDisabled': 'ปิด origin ในเครื่องแล้ว',
+      'route.manualUnavailable': 'ไม่สามารถยืนยันสิทธิ์เจ้าของสำหรับการตั้งค่าได้',
       'route.setupMissing': 'ยังไม่มีการตั้งค่าที่ใช้ได้ ให้ใช้ขั้นตอนตั้งค่า OpenAI Core',
       'route.enableSaved': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้',
       'route.disableSaved': 'ปิดใช้ผู้ให้บริการที่บันทึกไว้',
@@ -1980,6 +2000,54 @@
     return box;
   }
 
+  function manualOriginRow() {
+    const row = document.createElement('div');
+    row.className = 'route-row';
+    const title = document.createElement('b');
+    title.textContent = t('route.manualTitle');
+    row.append(title, hint(t('route.manualInfo')));
+    const mode = state.editor?.manual_origin;
+    if (!mode?.setup_available) {
+      row.append(hint(t('route.manualUnavailable')));
+      return row;
+    }
+    const enabled = Number.isInteger(mode.local_port);
+    row.append(hint(t(mode.ready ? 'route.manualReady' : enabled ? 'route.manualRefused' : 'route.manualDisabled')));
+    const field = document.createElement('input');
+    field.type = 'number';
+    field.min = '1024';
+    field.max = '65535';
+    field.value = String(mode.local_port || 43830);
+    field.setAttribute('aria-label', t('route.manualPort'));
+    field.dataset.focus = 'manual-origin-port';
+    field.disabled = !canEdit();
+    const enable = editButton(t('route.manualEnable'), () => {
+      if (!canEdit() || !state.editor?.manual_origin?.setup_available) return;
+      const port = Number(field.value);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) return;
+      return saveSetting(() => invoke('configure_manual_origin', { localPort: port }));
+    });
+    enable.dataset.focus = 'manual-origin-enable';
+    row.append(field, enable);
+    if (enabled) {
+      const stop = editButton(t('route.manualDisable'), () => {
+        if (!canEdit() || !Number.isInteger(state.editor?.manual_origin?.local_port)) return;
+        return saveSetting(() => invoke('configure_manual_origin', { localPort: null }));
+      });
+      stop.dataset.focus = 'manual-origin-disable';
+      row.append(stop);
+    }
+    if (mode.ready) {
+      const details = editButton(t('route.manualDetails'), () => {
+        if (!canEdit() || !state.editor?.manual_origin?.ready) return;
+        return invoke('show_manual_origin').catch(error => toast(typeof error === 'string' ? error : t('edit.failed')));
+      });
+      details.dataset.focus = 'manual-origin-details';
+      row.append(details);
+    }
+    return row;
+  }
+
   function routeRow(id, channel, preservedDraft) {
     const row = document.createElement('div');
     row.className = 'route-row';
@@ -2160,6 +2228,7 @@
             wrap.append(routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
               : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null));
           }
+          wrap.append(manualOriginRow());
           return wrap;
         },
       },
