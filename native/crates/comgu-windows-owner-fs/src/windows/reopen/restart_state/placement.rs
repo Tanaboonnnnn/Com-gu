@@ -53,7 +53,26 @@ use windows_sys::Win32::{
 const FILE_OPENED: usize = 1;
 const MAX_NT_UNITS: usize = 4096;
 
+/// Closed, native launch role, never supplied by a client or inferred from
+/// which executable happens to be present. The single-app host executes the
+/// same fixed Desktop leaf that the product installer ships.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InstalledCoreImage {
+    StandaloneCore,
+    HostedDesktop,
+}
+
+impl InstalledCoreImage {
+    fn child(self) -> Child {
+        match self {
+            Self::StandaloneCore => Child::Core,
+            Self::HostedDesktop => Child::Home,
+        }
+    }
+}
+
 pub(super) struct HeldProgramPlacement {
+    image: InstalledCoreImage,
     program: File,
     program_id: Identity,
     directory: File,
@@ -66,8 +85,9 @@ impl HeldProgramPlacement {
         owner: &Subject,
         local: &[u16],
         volume: &LocalVolumeName,
+        image: InstalledCoreImage,
     ) -> Result<Self, FirstRunRefusal> {
-        let installed = Self::qualify_program_files(owner, local, volume)?;
+        let installed = Self::qualify_program_files(owner, local, volume, image)?;
         installed.revalidate()?;
         same_subject(owner)?;
         Ok(installed)
@@ -77,6 +97,7 @@ impl HeldProgramPlacement {
         owner: &Subject,
         local: &[u16],
         volume: &LocalVolumeName,
+        image: InstalledCoreImage,
     ) -> Result<Self, FirstRunRefusal> {
         same_subject(owner)?;
         let account = owner.copy_account().map_err(|_| Unsafe)?;
@@ -88,12 +109,13 @@ impl HeldProgramPlacement {
         if !directory_id.is_distinct_child_of(parent.information) {
             return Err(Unsafe);
         }
-        let program = open_program_child(&directory, Child::Core)?;
+        let program = open_program_child(&directory, image.child())?;
         let program_id = observe_program(&program)?;
         if !program_id.is_distinct_child_of(directory_id) || program_id == parent.information {
             return Err(Unsafe);
         }
         let held = Self {
+            image,
             program,
             program_id,
             directory,
@@ -155,7 +177,8 @@ impl HeldProgramPlacement {
     }
 
     fn check_home_id(&self, observed: Identity) -> Result<(), FirstRunRefusal> {
-        if !observed.is_distinct_child_of(self.directory_id)
+        if self.image != InstalledCoreImage::StandaloneCore
+            || !observed.is_distinct_child_of(self.directory_id)
             || observed == self.parent.information
             || observed == self.program_id
         {
@@ -270,7 +293,12 @@ pub fn qualify_local_home_core_peer(
     check_live_process(core, core_pid)?;
     // Read only the already qualified ordinary v5 install directory and
     // fixed program metadata. No settings/profile directory or vault.
-    let installation = HeldProgramPlacement::qualify_program_files(&home_owner, &local, &volume)?;
+    let installation = HeldProgramPlacement::qualify_program_files(
+        &home_owner,
+        &local,
+        &volume,
+        InstalledCoreImage::StandaloneCore,
+    )?;
     let (home, home_id) = installation.hold_home_leaf()?;
     let held = HeldLocalHomeCorePeer {
         core,
@@ -555,4 +583,106 @@ fn open_program_child(parent: &File, child: Child) -> Result<File, FirstRunRefus
         return Err(Unavailable);
     }
     Ok(File::from(owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs::{self, OpenOptions},
+        os::windows::fs::OpenOptionsExt,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    // Disposable ordinary files exercise actual held relative leaf selection,
+    // not executable attestation or the installed owner/ProfileLease. The
+    // hosted MSI fresh/upgrade proof exercises those real product boundaries.
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "cg-win-placement-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(path.join("ComGu5NativeProgram")).unwrap();
+            Self(path)
+        }
+
+        fn directory(&self) -> File {
+            let parent = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.0)
+                .unwrap();
+            open_program_child(&parent, Child::Directory).unwrap()
+        }
+
+        fn program(&self, name: &str) -> PathBuf {
+            self.0.join("ComGu5NativeProgram").join(name)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn installed_single_app_role_uses_desktop_without_legacy_core() {
+        let fixture = Fixture::new();
+        fs::write(fixture.program("ComGu5Desktop.exe"), b"hosted").unwrap();
+        let directory = fixture.directory();
+        let desktop = open_program_child(&directory, InstalledCoreImage::HostedDesktop.child())
+            .expect("single-app product Desktop is the hosted image");
+        assert_eq!(desktop.metadata().unwrap().len(), 6);
+        assert!(observe_program(&desktop).is_ok());
+        assert!(
+            open_program_child(&directory, InstalledCoreImage::StandaloneCore.child()).is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_roles_stay_distinct_through_single_app_upgrade() {
+        let fixture = Fixture::new();
+        let core_path = fixture.program("ComGu5Core.exe");
+        let desktop_path = fixture.program("ComGu5Desktop.exe");
+        fs::write(&core_path, b"core").unwrap();
+        {
+            let directory = fixture.directory();
+            assert!(
+                open_program_child(&directory, InstalledCoreImage::HostedDesktop.child()).is_err()
+            );
+        }
+        fs::write(&desktop_path, b"home").unwrap();
+        {
+            let directory = fixture.directory();
+            let core =
+                open_program_child(&directory, InstalledCoreImage::StandaloneCore.child()).unwrap();
+            let home = open_program_child(&directory, Child::Home).unwrap();
+            let desktop =
+                open_program_child(&directory, InstalledCoreImage::HostedDesktop.child()).unwrap();
+            assert!(observe_program(&core).unwrap() != observe_program(&home).unwrap());
+            assert!(observe_program(&desktop).unwrap() == observe_program(&home).unwrap());
+        }
+        // MajorUpgrade removes the old standalone Core; retain only the new
+        // Desktop. Never infer the standalone role from the remaining leaf.
+        fs::remove_file(&core_path).unwrap();
+        fs::write(&desktop_path, b"hosted").unwrap();
+        let directory = fixture.directory();
+        let desktop =
+            open_program_child(&directory, InstalledCoreImage::HostedDesktop.child()).unwrap();
+        assert_eq!(desktop.metadata().unwrap().len(), 6);
+        assert!(
+            open_program_child(&directory, InstalledCoreImage::StandaloneCore.child()).is_err()
+        );
+    }
 }

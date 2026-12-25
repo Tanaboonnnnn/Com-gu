@@ -9,7 +9,8 @@ mod workspace_ui;
 use super::{
     AbsentOwnProfile, ApprovedInstalledV5DefaultsRead, ExistingLocalDefaultsError,
     HeldExistingLocalDefaults, MissingRootUse, OwnLocalDefaultsProbe,
-    placement::HeldProgramPlacement, probe_own_local_defaults,
+    placement::{HeldProgramPlacement, InstalledCoreImage},
+    probe_own_local_defaults,
 };
 use crate::{
     FirstRunRefusal,
@@ -1258,7 +1259,8 @@ fn run_local<T: Send + 'static>(
     let worker = thread::Builder::new()
         .name("comgu-local-core-start".into())
         .spawn(move || {
-            let (defaults, placement) = qualify_owner_defaults(owner, state, intake)?;
+            let (defaults, placement) =
+                qualify_owner_defaults(owner, state, intake, InstalledCoreImage::StandaloneCore)?;
             run(defaults, LocalCoreStop { receiver }, placement, home_worker)
         })
         .map_err(|_| activation_refused(Unavailable))?;
@@ -1296,7 +1298,12 @@ fn run_local_hosted<T: Send + 'static>(
     let worker = thread::Builder::new()
         .name("comgu-local-core-start".into())
         .spawn(move || {
-            let (defaults, placement) = qualify_owner_defaults(owner, state, Some(intake))?;
+            let (defaults, placement) = qualify_owner_defaults(
+                owner,
+                state,
+                Some(intake),
+                InstalledCoreImage::HostedDesktop,
+            )?;
             drop(placement);
             Ok(run(defaults))
         })
@@ -1344,6 +1351,7 @@ fn qualify_owner_defaults(
     owner: Subject,
     state: Arc<AtomicU8>,
     intake: Option<first_run::SetupWorker>,
+    image: InstalledCoreImage,
 ) -> Result<(LocalCoreDefaults, InstalledActivationPlacement), LocalCoreActivationError> {
     use FirstRunRefusal::Unavailable;
     use LocalCoreActivationError::{Confirmation, Existing, Setup};
@@ -1368,8 +1376,8 @@ fn qualify_owner_defaults(
     let (drive, _) = local_parts(&local).map_err(activation_refused)?;
     let volume = query_local_volume(drive).map_err(activation_refused)?;
     ensure_open()?;
-    let program =
-        HeldProgramPlacement::qualify(&owner, &local, &volume).map_err(activation_refused)?;
+    let program = HeldProgramPlacement::qualify(&owner, &local, &volume, image)
+        .map_err(activation_refused)?;
     let approval = Arc::new(ApprovedInstalledV5DefaultsRead {
         owner,
         local,
