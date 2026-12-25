@@ -12,18 +12,22 @@ use std::future::Future;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use comgu_tunnel::{
-    IssuerKind, ZROK_LOOPBACK_PORT, ZrokAdmission, ZrokAdmissionError, ZrokRequest,
-    ZrokResumeIntent, ZrokResumeRecord, ZrokSavedRoute, ZrokServeDecision, classify_issuer,
+    HostedZrokProofError, IssuerKind, ZROK_LOOPBACK_PORT, ZrokAdmission, ZrokAdmissionError,
+    ZrokProof as TransportZrokProof, ZrokRequest, ZrokResumeIntent, ZrokResumeRecord,
+    ZrokSavedRoute, ZrokServeDecision, classify_issuer, verify_zrok_proof_hosted,
 };
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
-use crate::crypto::{base64_standard_decode, base64url_encode, ct_eq, hmac_sha256, random_bytes};
+use crate::crypto::{
+    base64_standard_decode, base64url_encode, ct_eq, digest_b64, hmac_sha256, random_bytes,
+};
 use crate::http::{self, BodyError, HeadError, RequestHead, Response};
 use crate::issuer::{
     ROUTE_RECORD_MAX_BYTES, RouteInfo, RouteKind, RouteRecord, RouteSpec,
@@ -76,6 +80,56 @@ pub struct ProxyRequest {
     pub principal: String,
 }
 
+/// Opaque, in-process proof of this request's authenticated OAuth session.
+/// Only the gateway can issue one after validating the bearer. It retains
+/// the access record's digest, not the bearer, and must never be serialized
+/// to raw MCP, a client-controlled header, or a public tool argument.
+#[derive(Clone)]
+pub struct AuthenticatedProxyAuthority {
+    principal: String,
+    access_digest: String,
+    store: Arc<PairingStore>,
+    listener_live: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for AuthenticatedProxyAuthority {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AuthenticatedProxyAuthority(<redacted>)")
+    }
+}
+
+impl AuthenticatedProxyAuthority {
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    /// A refreshed or re-paired access session needs fresh local consent,
+    /// even if its stable issuer/client principal is unchanged.
+    pub fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.listener_live, &other.listener_live)
+            && Arc::ptr_eq(&self.store, &other.store)
+            && self.principal == other.principal
+            && ct_eq(
+                self.access_digest.as_bytes(),
+                other.access_digest.as_bytes(),
+            )
+    }
+
+    /// May read private local pairing/settings state; call from a blocking
+    /// worker before every consent/capture/dispatch boundary. A revoked,
+    /// expired, refreshed, replaced or unreadable token fails closed.
+    pub fn is_current(&self) -> bool {
+        self.listener_live.load(Ordering::Acquire)
+            && self
+                .store
+                .authenticate_digest(Some(&self.access_digest))
+                .is_ok_and(|(status, principal)| {
+                    status == VerifyStatus::Valid && principal.as_deref() == Some(&self.principal)
+                })
+            && self.listener_live.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProxyResponse {
     pub status: u16,
@@ -114,6 +168,18 @@ pub trait McpProxy: Send + Sync {
     /// capability ceiling must change this value.
     fn pairing_grant(&self) -> PairingGrant;
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse>;
+
+    /// Authenticated in-process extension boundary. Default workspace proxies
+    /// preserve their existing behavior and do not receive bearer material.
+    /// A scoped extension must use this opaque proof, not `request.principal`
+    /// supplied by a caller of the existing internal forwarding seam.
+    fn forward_authenticated(
+        &self,
+        request: ProxyRequest,
+        _authority: AuthenticatedProxyAuthority,
+    ) -> BoxFuture<'static, ProxyResponse> {
+        self.forward(request)
+    }
 }
 
 #[derive(Clone)]
@@ -244,10 +310,22 @@ impl From<Failure> for GatewayError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ZrokProof {
     pub path: String,
     pub response: String,
+}
+
+impl fmt::Debug for ZrokProof {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ZrokProof").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum HostedZrokVerificationError {
+    Admission(GatewayError),
+    Proof(HostedZrokProofError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,7 +339,18 @@ pub struct GatewayStatus {
     pub zrok_ready: Option<bool>,
 }
 
+// An unexpected listener thread failure must retire in-memory GUI authority
+// even though ordinary OAuth credentials intentionally survive restart.
+struct RetireProxyAuthority(Arc<AtomicBool>);
+
+impl Drop for RetireProxyAuthority {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct GatewayContext {
+    listener_live: Arc<AtomicBool>,
     port: u16,
     info: RouteInfo,
     store: Arc<PairingStore>,
@@ -276,6 +365,7 @@ struct GatewayContext {
 /// A bound, running Gemini gateway. Dropping it stops the listener and joins
 /// its thread.
 pub struct RunningGateway {
+    listener_live: Arc<AtomicBool>,
     port: u16,
     route: RouteInfo,
     state_dir: PathBuf,
@@ -353,11 +443,14 @@ impl RunningGateway {
         let thread_zrok = zrok.clone();
         let thread_clock = Arc::clone(&clock);
         let thread_proxy = Arc::clone(&proxy);
+        let listener_live = Arc::new(AtomicBool::new(true));
+        let thread_live = Arc::clone(&listener_live);
         let pin_style = config.pin_style;
         let bind_port = config.port;
         let thread = std::thread::Builder::new()
             .name("comgu-gemini-gateway".to_owned())
             .spawn(move || {
+                let _retire_proof = RetireProxyAuthority(Arc::clone(&thread_live));
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
@@ -386,6 +479,7 @@ impl RunningGateway {
                     };
                     let _ = ready_tx.send(Ok(port));
                     let context = Arc::new(GatewayContext {
+                        listener_live: thread_live,
                         port,
                         info: thread_info,
                         store: thread_store,
@@ -412,6 +506,7 @@ impl RunningGateway {
             }
         };
         Ok(Self {
+            listener_live,
             port,
             route: info,
             state_dir: config.state_dir,
@@ -639,12 +734,127 @@ impl RunningGateway {
         Ok(())
     }
 
-    /// Begins the one-time zrok2 route proof. The caller performs the outbound
-    /// check against the public issuer and then calls `zrok_complete_proof`.
+    /// Owner-only, authenticated local action after approval for this exact
+    /// Reserved Name and associated listener/route/scope generation. Does not
+    /// reserve, start, modify or release any external zrok share; this merely
+    /// proves the preconfigured share. Keep owner intent checks monotonic
+    /// across cancellation, settings changes and Stop. The retained callback
+    /// must be non-reentrant and must not invoke gateway methods. No automatic restore
+    /// caller may invoke this from route-file presence alone.
+    pub fn zrok_verify_hosted(
+        &self,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<(), HostedZrokVerificationError> {
+        // v4's external share targets the fixed owner-owned local ingress.
+        // Ephemeral listener ports remain only a local test seam.
+        if self.route.kind() != RouteKind::Zrok2 {
+            return Err(HostedZrokVerificationError::Admission(
+                GatewayError::NotZrok,
+            ));
+        }
+        if self.port != ZROK_LOOPBACK_PORT {
+            return Err(HostedZrokVerificationError::Admission(
+                GatewayError::InvalidPort,
+            ));
+        }
+        self.verify_zrok_attempt(still_current, |proof, current| {
+            verify_zrok_proof_hosted(proof, current)
+        })
+    }
+
+    fn verify_zrok_attempt(
+        &self,
+        still_current: impl Fn() -> bool + Send + Sync + 'static,
+        verify: impl FnOnce(&TransportZrokProof, &dyn Fn() -> bool) -> Result<(), HostedZrokProofError>,
+    ) -> Result<(), HostedZrokVerificationError> {
+        // Once any part of the owner check has failed, never resurrect this
+        // attempt on a later true result. The caller's generation check must
+        // likewise notice an A->B->A route or scope change.
+        let cancelled = AtomicBool::new(false);
+        let store = Arc::clone(&self.store);
+        let current: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            if !cancelled.load(Ordering::Acquire) && store.grant_current() && still_current() {
+                !cancelled.load(Ordering::Acquire)
+            } else {
+                cancelled.store(true, Ordering::Release);
+                false
+            }
+        });
+        if !current() {
+            return Err(HostedZrokVerificationError::Proof(
+                HostedZrokProofError::Cancelled,
+            ));
+        }
+        let local = self
+            .zrok_begin_with_owner(Some(Arc::clone(&current)))
+            .map_err(HostedZrokVerificationError::Admission)?;
+        // Cancel this exact attempt even on unexpected unwind. A stale guard
+        // must never clear a later challenge owned by another attempt.
+        struct Pending<'a> {
+            admission: &'a Mutex<ZrokAdmission>,
+            local: &'a ZrokProof,
+        }
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut gate) = self.admission.lock() {
+                    let _ =
+                        gate.complete_owned_proof(&self.local.path, &self.local.response, false);
+                }
+            }
+        }
+        let zrok = self
+            .zrok
+            .as_ref()
+            .ok_or(HostedZrokVerificationError::Admission(
+                GatewayError::NotZrok,
+            ))?;
+        let _pending = Pending {
+            admission: zrok,
+            local: &local,
+        };
+        let proof = TransportZrokProof::new(self.route.issuer(), &local.path, &local.response);
+        let verified = match proof {
+            Ok(proof) => verify(&proof, current.as_ref()),
+            Err(_) => Err(HostedZrokProofError::Invalid),
+        };
+        let admitted = verified.is_ok() && current();
+        let completion = self
+            .zrok
+            .as_ref()
+            .ok_or(GatewayError::NotZrok)
+            .and_then(|zrok| {
+                zrok.lock()
+                    .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))
+            })
+            .and_then(|mut admission| {
+                admission
+                    .complete_owned_proof(&local.path, &local.response, admitted)
+                    .map_err(GatewayError::Zrok)
+            });
+        verified.map_err(HostedZrokVerificationError::Proof)?;
+        if !admitted {
+            return Err(HostedZrokVerificationError::Proof(
+                HostedZrokProofError::Cancelled,
+            ));
+        }
+        completion.map_err(HostedZrokVerificationError::Admission)
+    }
+
+    /// Begins the local challenge seam; completion is not remote proof.
     pub fn zrok_begin_proof(&self) -> Result<ZrokProof, GatewayError> {
+        self.zrok_begin_with_owner(None)
+    }
+
+    fn zrok_begin_with_owner(
+        &self,
+        owner: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Result<ZrokProof, GatewayError> {
         let Some(zrok) = &self.zrok else {
             return Err(GatewayError::NotZrok);
         };
+        if !self.store.grant_current() {
+            return Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent));
+        }
         let mut path_bytes = [0_u8; 24];
         random_bytes(&mut path_bytes).map_err(|_| GatewayError::Crypto)?;
         let mut response_bytes = [0_u8; 32];
@@ -658,9 +868,11 @@ impl RunningGateway {
         let mut admission = zrok
             .lock()
             .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
-        admission
-            .begin_proof(&path, &response)
-            .map_err(GatewayError::Zrok)?;
+        match owner {
+            Some(check) => admission.begin_hosted_proof(&path, &response, check),
+            None => admission.begin_proof(&path, &response),
+        }
+        .map_err(GatewayError::Zrok)?;
         Ok(ZrokProof { path, response })
     }
 
@@ -672,16 +884,18 @@ impl RunningGateway {
             .lock()
             .map_err(|_| GatewayError::Zrok(ZrokAdmissionError::NotListening))?;
         admission
-            .complete_proof(still_current)
+            .complete_proof(still_current && self.store.grant_current())
             .map_err(GatewayError::Zrok)
     }
 
     #[must_use]
     pub fn zrok_ready(&self) -> bool {
-        self.zrok
-            .as_ref()
-            .and_then(|zrok| zrok.lock().ok().map(|admission| admission.ready()))
-            .unwrap_or(false)
+        self.store.grant_current()
+            && self
+                .zrok
+                .as_ref()
+                .and_then(|zrok| zrok.lock().ok().map(|admission| admission.ready()))
+                .unwrap_or(false)
     }
 
     pub fn stop(mut self) {
@@ -690,6 +904,7 @@ impl RunningGateway {
     }
 
     fn shutdown_inner(&mut self) {
+        self.listener_live.store(false, Ordering::Release);
         if let Some(sender) = self.shutdown.take() {
             let _ = sender.send(());
         }
@@ -920,14 +1135,20 @@ async fn handle_request(context: &GatewayContext, head: &RequestHead, body: Vec<
     if let Some(zrok) = &context.zrok {
         let request = ZrokRequest {
             method: &head.method,
-            path: &path,
+            // The one-time challenge is bound to the exact request target,
+            // including *absence* of a query, not a normalized URL path.
+            path: &head.target,
             has_authorization: head.headers.count("authorization") > 0,
             has_cookie: head.headers.count("cookie") > 0,
             has_origin: head.headers.count("origin") > 0,
         };
-        let decision = match zrok.lock() {
-            Ok(mut admission) => admission.serve(&request),
-            Err(_) => ZrokServeDecision::NotFound,
+        let decision = if context.store.grant_current() {
+            match zrok.lock() {
+                Ok(mut admission) => admission.serve(&request),
+                Err(_) => ZrokServeDecision::NotFound,
+            }
+        } else {
+            ZrokServeDecision::NotFound
         };
         match decision {
             ZrokServeDecision::ChallengeServed { response } => {
@@ -1564,7 +1785,7 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         return Response::json_error(401, "invalid_token")
             .with_header("WWW-Authenticate", challenge);
     }
-    let Some(principal) = principal else {
+    let (Some(principal), Some(token)) = (principal, token) else {
         return Response::json_error(401, "invalid_token");
     };
     if head.method != "POST" {
@@ -1584,6 +1805,12 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         .filter(|(name, _)| name != "authorization" && name != "cookie")
         .cloned()
         .collect();
+    let authority = AuthenticatedProxyAuthority {
+        principal: principal.clone(),
+        access_digest: digest_b64(token.as_bytes()),
+        store: Arc::clone(&context.store),
+        listener_live: Arc::clone(&context.listener_live),
+    };
     let request = ProxyRequest {
         method: head.method.clone(),
         path: "/mcp".to_owned(),
@@ -1591,7 +1818,10 @@ async fn handle_mcp(context: &GatewayContext, head: &RequestHead, body: Vec<u8>)
         body,
         principal,
     };
-    let response = context.proxy.forward(request).await;
+    let response = context
+        .proxy
+        .forward_authenticated(request, authority)
+        .await;
     let mut out = Response {
         status: response.status,
         headers: Vec::new(),
@@ -1721,6 +1951,159 @@ fn approved_page(next_href: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_owner_attempt_requires_exact_served_challenge_and_current_scope() {
+        use std::io::{Read, Write};
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        struct Proxy(PairingGrant);
+        impl McpProxy for Proxy {
+            fn pairing_grant(&self) -> PairingGrant {
+                self.0.clone()
+            }
+            fn forward(&self, _: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
+                Box::pin(async { ProxyResponse::text(200, "synthetic") })
+            }
+        }
+
+        const ISSUER: &str = "https://owner.shares.zrok.io";
+        let mut nonce = [0_u8; 16];
+        random_bytes(&mut nonce).unwrap();
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "comgu-zrok-hosted-test-{}",
+            base64url_encode(&nonce)
+        )));
+        std::fs::create_dir(&fixture.0).unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let grant_active = active.clone();
+        let gateway = RunningGateway::start(
+            GatewayConfig::new(
+                RouteSpec::Zrok2 {
+                    issuer: ISSUER.to_owned(),
+                },
+                0,
+                &fixture.0,
+            ),
+            Arc::new(Proxy(PairingGrant::new([8; 32], move || {
+                grant_active.load(Ordering::Acquire)
+            }))),
+        )
+        .unwrap();
+        let local_get = |path: &str| {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", gateway.port())).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: owner.shares.zrok.io\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        let discover = "/.well-known/oauth-authorization-server";
+        // Product hosted path refuses an ephemeral test listener without DNS.
+        assert_eq!(
+            gateway.zrok_verify_hosted(|| true),
+            Err(HostedZrokVerificationError::Admission(
+                GatewayError::InvalidPort
+            ))
+        );
+        assert!(local_get(discover).starts_with("HTTP/1.1 404"));
+        // A reported successful outbound check alone is not proof the bound
+        // listener actually served its current one-time challenge.
+        assert_eq!(
+            gateway.verify_zrok_attempt(|| true, |_, _| Ok(())),
+            Err(HostedZrokVerificationError::Admission(GatewayError::Zrok(
+                ZrokAdmissionError::ProofNotServed
+            )))
+        );
+
+        let served = |proof: &TransportZrokProof| {
+            assert!(local_get(&format!("{}?other=1", proof.path())).starts_with("HTTP/1.1 404"));
+            let response = local_get(proof.path());
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert_eq!(response.split_once("\r\n\r\n").unwrap().1, proof.response());
+            assert!(local_get(proof.path()).starts_with("HTTP/1.1 404"));
+        };
+        // The remote proof can fail, e.g. TLS or provider access warning,
+        // even if an inbound request consumed the local challenge.
+        assert_eq!(
+            gateway.verify_zrok_attempt(
+                || true,
+                |proof, _| {
+                    served(proof);
+                    Err(HostedZrokProofError::Access)
+                }
+            ),
+            Err(HostedZrokVerificationError::Proof(
+                HostedZrokProofError::Access
+            ))
+        );
+        assert!(!gateway.zrok_ready());
+        assert!(local_get(discover).starts_with("HTTP/1.1 404"));
+
+        let intent = Arc::new(AtomicBool::new(true));
+        let observed = intent.clone();
+        assert_eq!(
+            gateway.verify_zrok_attempt(
+                move || observed.load(Ordering::Acquire),
+                |proof, current| {
+                    served(proof);
+                    intent.store(false, Ordering::Release);
+                    assert!(!current());
+                    intent.store(true, Ordering::Release);
+                    assert!(!current(), "cancelled proof cannot resurrect");
+                    Ok(())
+                }
+            ),
+            Err(HostedZrokVerificationError::Proof(
+                HostedZrokProofError::Cancelled
+            ))
+        );
+        assert!(!gateway.zrok_ready());
+
+        // Positive synthetic protocol only, never a real hosted HTTPS check.
+        let route_active = Arc::new(AtomicBool::new(true));
+        let route_observed = route_active.clone();
+        gateway
+            .verify_zrok_attempt(
+                move || route_observed.load(Ordering::Acquire),
+                |proof, current| {
+                    served(proof);
+                    assert!(current());
+                    assert_eq!(
+                        gateway.zrok_complete_proof(true),
+                        Err(GatewayError::Zrok(ZrokAdmissionError::NotCurrent)),
+                        "legacy local completion cannot unlock hosted attempt"
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(gateway.zrok_ready());
+        assert!(local_get(discover).starts_with("HTTP/1.1 200"));
+        // Route intent and workspace authority are live, not just a stored proof.
+        route_active.store(false, Ordering::Release);
+        assert!(!gateway.zrok_ready());
+        assert!(local_get(discover).starts_with("HTTP/1.1 404"));
+        route_active.store(true, Ordering::Release);
+        assert!(!gateway.zrok_ready(), "stale owner intent cannot resurrect");
+        active.store(false, Ordering::Release);
+        assert!(!gateway.zrok_ready());
+        assert!(local_get(discover).starts_with("HTTP/1.1 404"));
+    }
 
     #[test]
     fn bearer_parser_is_strict() {

@@ -1322,6 +1322,18 @@ fn init_params(params: Option<&serde_json::Map<String, Value>>) -> InitParams<'_
     }
 }
 
+fn parse_rpc_id(object: &serde_json::Map<String, Value>) -> Result<Option<Id<'_>>, Response> {
+    Ok(match object.get("id") {
+        None => None,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(integer) => Some(Id::Integer(integer)),
+            None => return Err(protocol_error(400, None, -32600, "Invalid Request")),
+        },
+        Some(Value::String(text)) => Some(Id::String(text.as_str())),
+        Some(_) => return Err(protocol_error(400, None, -32600, "Invalid Request")),
+    })
+}
+
 async fn handle_mcp(
     context: &ConnectionContext,
     surface: Surface,
@@ -1336,14 +1348,9 @@ async fn handle_mcp(
         return protocol_error(400, None, -32600, "Invalid Request");
     };
     let jsonrpc_ok = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-    let id: Option<Id<'_>> = match object.get("id") {
-        None => None,
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(integer) => Some(Id::Integer(integer)),
-            None => return protocol_error(400, None, -32600, "Invalid Request"),
-        },
-        Some(Value::String(text)) => Some(Id::String(text.as_str())),
-        Some(_) => return protocol_error(400, None, -32600, "Invalid Request"),
+    let id = match parse_rpc_id(object) {
+        Ok(id) => id,
+        Err(response) => return response,
     };
     let Some(method) = object.get("method").and_then(Value::as_str) else {
         return protocol_error(400, id, -32600, "Invalid Request");
@@ -1434,50 +1441,60 @@ async fn handle_mcp(
     }
 }
 
-async fn handle_tools_call(
-    context: &ConnectionContext,
-    surface: Surface,
+struct ValidToolCall<'a> {
+    id: Id<'a>,
+    name: &'a str,
+    arguments: &'a Value,
+    modern: bool,
+}
+
+fn validate_tool_call<'a>(
     headers: &Headers,
-    id: Option<Id<'_>>,
-    params: Option<&serde_json::Map<String, Value>>,
-) -> Response {
+    id: Option<Id<'a>>,
+    params: Option<&'a serde_json::Map<String, Value>>,
+) -> Result<ValidToolCall<'a>, Response> {
     let Some(id) = id else {
-        return Response::empty(202);
+        return Err(Response::empty(202));
     };
     let Some(params) = params else {
-        return protocol_error(400, Some(id), -32602, "Invalid params");
+        return Err(protocol_error(400, Some(id), -32602, "Invalid params"));
     };
     if params
         .keys()
         .any(|key| !matches!(key.as_str(), "name" | "arguments" | "_meta"))
     {
-        return protocol_error(400, Some(id), -32602, "Invalid params");
+        return Err(protocol_error(400, Some(id), -32602, "Invalid params"));
     }
     let Some(name) = params.get("name").and_then(Value::as_str) else {
-        return protocol_error(400, Some(id), -32602, "Invalid params");
+        return Err(protocol_error(400, Some(id), -32602, "Invalid params"));
     };
     let arguments = match params.get("arguments") {
         None => &Value::Null,
         Some(value @ Value::Object(_)) => value,
-        Some(_) => return protocol_error(400, Some(id), -32602, "Invalid params"),
+        Some(_) => return Err(protocol_error(400, Some(id), -32602, "Invalid params")),
     };
     let claim = claim_from_params(Some(params));
     let protocol_header = headers.get("mcp-protocol-version");
     let method_header = headers.get("mcp-method");
     let name_header = headers.get("mcp-name");
     let modern = match claim {
-        Claim::Invalid => return protocol_error(400, Some(id), -32602, "Invalid envelope"),
+        Claim::Invalid => return Err(protocol_error(400, Some(id), -32602, "Invalid envelope")),
         Claim::Absent => {
             if protocol_header
                 .map(|header| header.trim_matches([' ', '\t']))
                 .is_some_and(|header| header >= MODERN_VERSION)
             {
-                return protocol_error(400, Some(id), -32602, "Invalid envelope");
+                return Err(protocol_error(400, Some(id), -32602, "Invalid envelope"));
             }
             if let Some(header) = protocol_header {
                 let header = header.trim_matches([' ', '\t']);
                 if !LEGACY_VERSIONS.contains(&header) {
-                    return protocol_error(400, None, -32000, "Invalid legacy protocol header");
+                    return Err(protocol_error(
+                        400,
+                        None,
+                        -32000,
+                        "Invalid legacy protocol header",
+                    ));
                 }
             }
             false
@@ -1490,16 +1507,82 @@ async fn handle_tools_call(
                 || method_header.is_some_and(|value| value != "tools/call")
                 || name_header.is_some_and(|value| value != name)
             {
-                return protocol_error(400, Some(id), -32020, "Header mismatch");
+                return Err(protocol_error(400, Some(id), -32020, "Header mismatch"));
             }
             if !MODERN_VERSIONS.contains(&version) {
-                return protocol_error(400, Some(id), -32022, "Unsupported protocol revision");
+                return Err(protocol_error(
+                    400,
+                    Some(id),
+                    -32022,
+                    "Unsupported protocol revision",
+                ));
             }
             if header.is_none() || method_header.is_none() || name_header.is_none() {
-                return protocol_error(400, Some(id), -32020, "Header mismatch");
+                return Err(protocol_error(400, Some(id), -32020, "Header mismatch"));
             }
             true
         }
+    };
+    Ok(ValidToolCall {
+        id,
+        name,
+        arguments,
+        modern,
+    })
+}
+
+/// Principal-preserving gateway extensions must not forward desktop work to
+/// a tokenized raw route. While no trusted native Gemini window consent/input
+/// backend exists, refuse recognized desktop calls here with the identical
+/// envelope checks and unregistered-tool response used by the normal MCP
+/// listener. Other valid methods remain on their existing workspace route.
+/// No backend runs and no desktop registration or grant is created.
+#[must_use]
+pub fn unregistered_gemini_desktop_call(headers: &Headers, body: &[u8]) -> Option<Response> {
+    let value = match strict_json::parse(body) {
+        Ok(value) => value,
+        Err(_) => return Some(Response::json_error(400, "invalid_json")),
+    };
+    let object = value.as_object()?;
+    if object.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let params = object.get("params").and_then(Value::as_object)?;
+    let name = params.get("name").and_then(Value::as_str)?;
+    crate::tools::DesktopTool::from_name(name)?;
+    let id = match parse_rpc_id(object) {
+        Ok(id) => id,
+        Err(response) => return Some(response),
+    };
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(protocol_error(400, id, -32600, "Invalid Request"));
+    }
+    Some(match validate_tool_call(headers, id, Some(params)) {
+        Ok(call) => rpc_error(
+            call.id,
+            -32602,
+            &format!("Tool {} not found", call.name),
+            call.modern,
+        ),
+        Err(response) => response,
+    })
+}
+
+async fn handle_tools_call(
+    context: &ConnectionContext,
+    surface: Surface,
+    headers: &Headers,
+    id: Option<Id<'_>>,
+    params: Option<&serde_json::Map<String, Value>>,
+) -> Response {
+    let ValidToolCall {
+        id,
+        name,
+        arguments,
+        modern,
+    } = match validate_tool_call(headers, id, params) {
+        Ok(call) => call,
+        Err(response) => return response,
     };
     let (live, backend) = context.for_surface(surface);
     let snapshot = context.snapshot(surface, live);

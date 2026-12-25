@@ -19,8 +19,8 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
   const responses = {
     core_status: () => ({ owned, can_start: !owned, core: stopped ? 'not_connected' : 'running', admitted: true, profile: 'fixture' }),
     tools_state: () => ({ surfaces: [{ surface: 'core', capabilities: {} }] }),
-    settings_summary: () => ({ profile: 'fixture', read_only: false, approved_roots: roots.filter(r => r.chatgpt), connections: {} }),
-    folder_list: () => ({ roots }),
+    settings_summary: () => ({ profile: 'fixture', read_only: options.readOnly ?? false, approved_roots: roots.filter(r => r.chatgpt), connections: {} }),
+    folder_list: () => ({ roots, gemini_edit_backend_supported: false, ...options.editor }),
     connections_state: () => ({ channels: [] }),
     activity_list: () => ({ running: [], history: [], revision: ++revision }),
     folder_add: () => new Promise(resolve => { resolveAdd = resolve; }),
@@ -463,4 +463,95 @@ test('Tailscale observer setup hides when owner private Unix storage is unavaila
   assert.equal(d.querySelector('[data-tailscale-setup]'),null);
   assert.match(d.querySelector('#setup-body').textContent,/Windows stock service pipe is not yet supported/);
   assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
+});
+
+test('only a locally qualified Windows root offers explicit Gemini edit and labels live tools truthfully', async t => {
+  let toolReported = null;
+  const options = {
+    root: { gemini: 'read', gemini_edit_available: true },
+    editor: { gemini_edit_backend_supported: true },
+    responses: {
+      tools_state: () => ({ surfaces: [
+        { surface: 'core', capabilities: {} },
+        { surface: 'gemini', server_name: 'fixture_gemini',
+          capabilities: { read: true, search: true, edit: Boolean(toolReported) },
+          tools: ['read','find', ...(toolReported ? [toolReported] : [])].map(name => ({name, live:true})) },
+      ] }),
+      connections_state: () => ({ channels: [{ channel: 'gemini_gateway', state: 'listening',
+        detail: 'Fixture listening', request_seen: false }] }),
+    },
+  };
+  const { d, w, calls, poll } = await setup(t, false, false, options);
+  const mode = () => d.querySelector('#folders-body select');
+  const nav = async page => {
+    d.querySelector('.nav-btn[data-page=' + page + ']').click();
+    await settle();
+  };
+  assert.deepEqual([...mode().options].map(o => o.value), ['off','read','edit']);
+  assert.equal(mode().value, 'read');
+  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent,
+    /qualifies for explicit scoped text edits/);
+  assert.ok(!calls.some(c => c.command === 'folder_share'));
+
+  // An explicit edit promotion invokes only the existing owner command.
+  mode().value = 'edit';
+  mode().dispatchEvent(new w.Event('change'));
+  await settle();
+  assert.equal(mode().value, 'edit');
+  assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
+  assert.equal(calls.find(c => c.command === 'folder_share').args.gemini, 'edit');
+  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /Saved Edit grant/);
+
+  await nav('connections');
+  assert.match(d.querySelector('#setup-body').textContent, /not reported live/);
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
+  // The generic ChatGPT patch name cannot establish Gemini readiness,
+  // even in a projection carrying a true edit capability.
+  toolReported = 'apply_patch';
+  await poll();
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
+  assert.match(d.querySelector('#setup-body').textContent, /No live files_patch_v1 tool/);
+  toolReported = 'files_patch_v1';
+  await poll();
+  assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
+  assert.match(d.querySelector('#setup-body').textContent, /live scoped text files_patch_v1 tool/);
+  assert.match(d.querySelector('#setup-body').textContent, /Each request still requires authorization/);
+  await nav('tools');
+  d.querySelector('[data-surface=gemini]').click();
+  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','files_patch_v1']);
+
+  const locale = d.querySelector('#locale-select');
+  locale.value = 'th';
+  locale.dispatchEvent(new w.Event('change'));
+  await nav('home');
+  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /บันทึกสิทธิ์แก้ไขแล้ว/);
+  await nav('connections');
+  assert.match(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
+  assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือ files_patch_v1/);
+  assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
+
+  // A global read-only update must fail closed even if stale eligibility
+  // and live-tool fields are still present from earlier state.
+  options.readOnly = true;
+  await nav('home'); await poll();
+  assert.equal(mode().value, 'edit');
+  assert.match(mode().selectedOptions[0].textContent, /สิทธิ์เดิม/);
+  await nav('connections');
+  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
+});
+
+test('unqualified Windows, unsupported platform, and read-only roots never offer a new edit grant', async t => {
+  for (const options of [
+    {root: { gemini: 'read', gemini_edit_available: false }, editor: {gemini_edit_backend_supported:true}},
+    {root: { gemini: 'read', gemini_edit_available: true }, editor: {gemini_edit_backend_supported:false}},
+    {root: { gemini: 'read', gemini_edit_available: true }, editor: {gemini_edit_backend_supported:true}, readOnly:true},
+  ]) {
+    const {d, w, calls} = await setup(t, false, false, options);
+    const mode = d.querySelector('#folders-body select');
+    assert.deepEqual([...mode.options].map(o => o.value), ['off','read']);
+    mode.value = 'edit';
+    mode.dispatchEvent(new w.Event('change'));
+    await settle();
+    assert.ok(!calls.some(c => c.command === 'folder_share'));
+  }
 });

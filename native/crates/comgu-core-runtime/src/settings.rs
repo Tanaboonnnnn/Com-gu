@@ -40,6 +40,7 @@ pub enum SettingsError {
     InvalidValue,
     ProviderConfigurationUnavailable,
     ProviderSetupUnavailable,
+    GeminiEditUnavailable,
     DisableProviderFirst,
     InvalidRoot,
     InsecurePermissions,
@@ -59,6 +60,9 @@ impl fmt::Display for SettingsError {
             }
             Self::ProviderSetupUnavailable => {
                 "private credential storage for setup is unavailable on this platform"
+            }
+            Self::GeminiEditUnavailable => {
+                "Gemini edit requires enabled read/change permissions and an available native editor for this folder"
             }
             Self::DisableProviderFirst => {
                 "disable the saved provider before replacing its configuration"
@@ -540,6 +544,15 @@ pub enum SettingsEdit {
         chatgpt: bool,
         gemini: String,
     },
+    /// Guided local owner change. The ceiling comes from the trusted native
+    /// host, never renderer/remote input. Only promotion to edit needs a new
+    /// native preflight; retaining or reducing existing settings stays possible.
+    ShareQualified {
+        alias: String,
+        chatgpt: bool,
+        gemini: String,
+        host_ceiling: crate::EffectiveCapabilities,
+    },
 }
 
 pub const PERMISSIONS: [&str; 13] = [
@@ -597,6 +610,29 @@ impl Settings {
             crate::read_only_capabilities(caps)
         } else {
             caps
+        }
+    }
+
+    /// Owner-only availability hint for promoting an already-approved folder
+    /// to Gemini edit. Uses the exact configured native root and effective
+    /// host read/edit ceiling. This neither grants permission nor mutates a
+    /// setting, and its native handles are dropped before returning. An owner
+    /// must still explicitly save the new folder grant and the runtime must
+    /// requalify the root and bind current persisted edit rights at startup.
+    #[must_use]
+    pub fn gemini_edit_available(
+        &self,
+        alias: &str,
+        host_ceiling: crate::EffectiveCapabilities,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            crate::gemini_edit_backend::edit_available(self, alias, host_ceiling)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (alias, host_ceiling);
+            false
         }
     }
 
@@ -1030,13 +1066,28 @@ impl Settings {
                 alias,
                 chatgpt,
                 gemini,
+            } => set_root_share(roots, &alias, chatgpt, &gemini)?,
+            SettingsEdit::ShareQualified {
+                alias,
+                chatgpt,
+                gemini,
+                host_ceiling,
             } => {
-                let root = roots
-                    .iter_mut()
-                    .find(|r| r["alias"] == alias)
+                // The current root is resolved from the snapshot loaded while
+                // holding the same mutation claim as this settings save. Never
+                // authorize a promotion from a stale renderer's alias lookup.
+                let previous = before
+                    .approved_roots
+                    .iter()
+                    .find(|root| root.alias == alias)
                     .ok_or(SettingsError::InvalidRoot)?;
-                root["chatgpt"] = json!(chatgpt);
-                root["gemini"] = json!(gemini);
+                if gemini == "edit"
+                    && previous.gemini != "edit"
+                    && !before.gemini_edit_available(&alias, host_ceiling)
+                {
+                    return Err(SettingsError::GeminiEditUnavailable);
+                }
+                set_root_share(roots, &alias, chatgpt, &gemini)?;
             }
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
@@ -1079,6 +1130,21 @@ struct DesktopDiskScope {
     present: bool,
     capabilities: crate::EffectiveCapabilities,
     generation: Option<String>,
+}
+
+fn set_root_share(
+    roots: &mut [Value],
+    alias: &str,
+    chatgpt: bool,
+    gemini: &str,
+) -> Result<(), SettingsError> {
+    let root = roots
+        .iter_mut()
+        .find(|root| root["alias"] == alias)
+        .ok_or(SettingsError::InvalidRoot)?;
+    root["chatgpt"] = serde_json::json!(chatgpt);
+    root["gemini"] = serde_json::json!(gemini);
+    Ok(())
 }
 
 // A canonical pathname alone is not a directory identity after replacement.

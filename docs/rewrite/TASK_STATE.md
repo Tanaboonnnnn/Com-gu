@@ -1,5 +1,37 @@
 # Rewrite task state
 
+## PR #31 current qualification checkpoint (2026-12-25, 16:45 ICT)
+
+**IN_PROGRESS — not a release-ready claim.** The last completely green hosted
+revision was `a2daaf907e7361213b94aec686624b9065e822e3`: [native CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51762991094)
+and [repository invariants](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51762991022).
+All five applicable checks passed: Windows and Ubuntu native/Verify, and Security.
+Ubuntu actual GUI first-run, authenticated Core, Stop/Start, and close passed.
+Windows native tests included scoped synthetic Gemini editing, reconnect, private
+settings create/replace and inherited-private-file fixtures; Windows Desktop
+31/31, compile and real window capture passed. The elevated runner window did
+not qualify ordinary-user installed Core setup.
+
+Following candidate changes require new hosted CI: Windows-only production
+`files_patch_v1` composition using the actual held native root and identical
+current grant for editor/OAuth/raw admission; an owner-only qualification
+helper and `ShareQualified` promotion gate; UI reports exact live
+`files_patch_v1` rather than generic ChatGPT `apply_patch`. Linux remains
+read/find only. Additional staged zrok HTTPS proof does not itself enable a
+hosted route. Gemini GUI stays unavailable because the existing drivers cannot
+prove window-incarnation and target-bound foreground input; the new authenticated
+principal/refusal boundary prevents accidental raw Desktop dispatch. See
+[GEMINI_CUA_SCOPE.md](GEMINI_CUA_SCOPE.md) and [ZROK_HOSTED_PROOF.md](ZROK_HOSTED_PROOF.md).
+
+Real provider accounts, ordinary-user Windows install/start, and exact final
+release installation remain **NOT_RUN**. Gemini project commands, Linux edits,
+Gemini GUI, real hosted zrok owner workflow, Windows Tailscale stock transport and
+separate Dotmai transport are not full parity; no approval is implied by the
+green previous checkpoint. Keep the same draft PR and require a consolidated
+review before release; no merge to main.
+
+---
+
 ## PR #31 current qualification checkpoint (2026-12-25, 16:26 ICT)
 
 **IN_PROGRESS — not a release or final-review handoff.** Development branch

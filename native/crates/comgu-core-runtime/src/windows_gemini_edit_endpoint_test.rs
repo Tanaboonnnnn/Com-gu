@@ -30,25 +30,22 @@ struct Endpoint {
     editor: Option<Arc<GeminiWorkspaceEditor>>,
 }
 impl Endpoint {
-    fn start(profile: &Path, restore: bool, permit_editor: bool) -> Self {
+    fn start(profile: &Path, restore: bool, expect_editor: bool) -> Self {
         let settings = Settings::load(profile).unwrap();
         let host = core_capabilities();
         let caps = settings.restrict(host);
-        let editor = if permit_editor {
-            // On hosted Windows CI this fixture MUST obtain a real qualified
-            // held native root. Do not silently fall back to read-only.
-            Some(Arc::new(
-                GeminiWorkspaceEditor::start(&settings, profile, host)
-                    .unwrap()
-                    .expect("Windows held editor fixture"),
-            ))
-        } else {
-            None
-        };
-        let grant = editor
-            .as_ref()
-            .map(|editor| editor.grant())
-            .unwrap_or_else(|| settings.live_pairing_grant(profile, host, &[]).unwrap());
+        // Invoke the same production CoreRuntime composition, never inject an
+        // editor or construct an alternate gateway grant from fixture state.
+        let gemini = GeminiFiles::from_profile(&settings, profile, host).unwrap();
+        let editor = gemini.fixture_editor();
+        assert_eq!(
+            editor.is_some(),
+            expect_editor,
+            "Windows production held-root qualification"
+        );
+        let grant = gemini
+            .pairing_grant()
+            .expect("current scoped production pairing grant");
         let tokens = RouteTokens::for_grant(profile, Some(grant.digest())).unwrap();
         let config = McpServerConfig::new(
             tokens.core(),
@@ -62,14 +59,11 @@ impl Endpoint {
             roots.add_root(&alias, &path).unwrap();
         }
         let backend = NativeCoreBackend::new(roots);
-        let gemini = GeminiFiles::from_settings(&settings.approved_roots)
-            .unwrap()
-            .with_editor(editor.clone());
-        let gemini_caps = gemini.capabilities(caps);
-        let raw_grant = grant.clone();
-        let server = McpServer::new(config, move || LiveContext { capabilities: caps }, backend)
-            .with_gemini_backend(gemini_caps, gemini)
-            .with_gemini_guard(move || raw_grant.is_current())
+        let server = gemini
+            .configure_server(
+                McpServer::new(config, move || LiveContext { capabilities: caps }, backend),
+                caps,
+            )
             .start()
             .unwrap();
         let gateway = if restore {
@@ -123,7 +117,7 @@ impl Endpoint {
 }
 
 #[test]
-fn windows_held_editor_authenticated_gateway_receipt_and_grant_revocation() {
+fn windows_production_held_editor_authenticated_gateway_receipt_and_grant_revocation() {
     let scratch = Scratch::new("windows-edit-endpoint");
     let profile = scratch.profile();
     assert!(matches!(
@@ -176,10 +170,11 @@ fn windows_held_editor_authenticated_gateway_receipt_and_grant_revocation() {
 
     Settings::edit(
         &profile,
-        SettingsEdit::Share {
+        SettingsEdit::ShareQualified {
             alias: "beta".into(),
             chatgpt: true,
             gemini: "edit".into(),
+            host_ceiling: core_capabilities(),
         },
     )
     .unwrap();
@@ -321,4 +316,151 @@ fn windows_held_editor_authenticated_gateway_receipt_and_grant_revocation() {
         b"\xef\xbb\xbfbeta changed\r\n"
     );
     editor.shutdown();
+}
+
+#[test]
+fn windows_production_gemini_composition_preserves_v2_and_requires_disk_edit_and_host_ceiling() {
+    let scratch = Scratch::new("windows-production-edit-grants");
+    let profile = scratch.profile();
+    let root = scratch.dir("workspace");
+    let file = scratch.file("workspace/note.txt", b"ordinary original\n");
+    let fixture_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(profile.join(".windows-endpoint-fixture.lock"))
+        .unwrap();
+    fixture_lock.try_lock().unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+    let share = |mode: &str| {
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "workspace".into(),
+                chatgpt: true,
+                gemini: mode.into(),
+            },
+        )
+        .unwrap()
+    };
+    share("read");
+    let host = core_capabilities();
+    let settings = Settings::load(&profile).unwrap();
+    // An approved read folder can be promoted but the hint must not mutate
+    // settings or expose patch until the local owner explicitly saves edit.
+    let before_hint = fs::read(profile.join(crate::SETTINGS_FILE)).unwrap();
+    assert!(settings.gemini_edit_available("workspace", host));
+    assert!(!settings.gemini_edit_available("missing", host));
+    assert_eq!(
+        fs::read(profile.join(crate::SETTINGS_FILE)).unwrap(),
+        before_hint
+    );
+    let mut unqualified = settings.clone();
+    unqualified.approved_roots[0].path = scratch.path.join("absent");
+    assert!(!unqualified.gemini_edit_available("workspace", host));
+    let v2 = settings.live_pairing_grant(&profile, host, &[]).unwrap();
+    let read = GeminiFiles::from_profile(&settings, &profile, host).unwrap();
+    let grant = read.pairing_grant();
+    assert!(read.fixture_editor().is_none());
+    assert!(!read.capabilities(host).edit);
+    assert_eq!(grant.unwrap().digest(), v2.digest());
+
+    // A host-only in-memory edit flag is not a disk matching owner grant.
+    let mut override_settings = settings;
+    override_settings.approved_roots[0].gemini = "edit".into();
+    let denied = GeminiFiles::from_profile(&override_settings, &profile, host).unwrap();
+    let grant = denied.pairing_grant();
+    assert!(denied.fixture_editor().is_none());
+    assert!(grant.is_none());
+    assert!(!denied.capabilities(host).edit);
+
+    let before_denied = fs::read(profile.join(crate::SETTINGS_FILE)).unwrap();
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::ShareQualified {
+                alias: "workspace".into(),
+                chatgpt: true,
+                gemini: "edit".into(),
+                host_ceiling: crate::EffectiveCapabilities {
+                    edit: false,
+                    ..host
+                },
+            }
+        ),
+        Err(crate::SettingsError::GeminiEditUnavailable)
+    );
+    // A denied promotion must not change settings or the pairing epoch.
+    assert_eq!(
+        fs::read(profile.join(crate::SETTINGS_FILE)).unwrap(),
+        before_denied
+    );
+    Settings::edit(
+        &profile,
+        SettingsEdit::ShareQualified {
+            alias: "workspace".into(),
+            chatgpt: true,
+            gemini: "edit".into(),
+            host_ceiling: host,
+        },
+    )
+    .unwrap();
+    let settings = Settings::load(&profile).unwrap();
+    for ceiling in [
+        crate::EffectiveCapabilities {
+            read: false,
+            ..host
+        },
+        crate::EffectiveCapabilities {
+            edit: false,
+            ..host
+        },
+    ] {
+        assert!(!settings.gemini_edit_available("workspace", ceiling));
+        let v2 = settings.live_pairing_grant(&profile, ceiling, &[]).unwrap();
+        let limited = GeminiFiles::from_profile(&settings, &profile, ceiling).unwrap();
+        let grant = limited.pairing_grant();
+        assert!(limited.fixture_editor().is_none());
+        assert!(!limited.capabilities(ceiling).edit);
+        assert_eq!(grant.unwrap().digest(), v2.digest());
+    }
+    let qualified = GeminiFiles::from_profile(&settings, &profile, host).unwrap();
+    let grant = qualified.pairing_grant();
+    assert!(
+        qualified.fixture_editor().is_some(),
+        "real native root must qualify"
+    );
+    assert!(qualified.capabilities(host).edit);
+    let grant = grant.unwrap();
+    assert!(grant.is_current());
+    let v2 = settings.live_pairing_grant(&profile, host, &[]).unwrap();
+    assert_ne!(grant.digest(), v2.digest());
+    Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+    assert!(!grant.is_current());
+    let readonly = Settings::load(&profile).unwrap();
+    assert!(!readonly.gemini_edit_available("workspace", host));
+    // The owner may retain an earlier edit preference without thereby
+    // acquiring write authority while read-only is active.
+    Settings::edit(
+        &profile,
+        SettingsEdit::ShareQualified {
+            alias: "workspace".into(),
+            chatgpt: true,
+            gemini: "edit".into(),
+            host_ceiling: host,
+        },
+    )
+    .unwrap();
+    let denied = GeminiFiles::from_profile(&readonly, &profile, host).unwrap();
+    let grant = denied.pairing_grant();
+    assert!(denied.fixture_editor().is_none());
+    assert!(!denied.capabilities(host).edit);
+    assert_eq!(
+        grant.unwrap().digest(),
+        readonly
+            .live_pairing_grant(&profile, host, &[])
+            .unwrap()
+            .digest()
+    );
+    assert_eq!(fs::read(file).unwrap(), b"ordinary original\n");
 }

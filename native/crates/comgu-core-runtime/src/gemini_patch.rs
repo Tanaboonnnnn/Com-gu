@@ -1,7 +1,7 @@
 //! Pure contract for v4.1.7 Gemini files_patch_v1.
 //!
-//! This module deliberately does not open or mutate files and is not registered
-//! on any MCP surface. A successful plan is neither permission nor a receipt.
+//! The planner deliberately cannot open or mutate a file. A successful plan
+//! is neither permission nor an MCP success receipt.
 //! Dispatch requires a handle-backed conditional-write primitive that preserves
 //! the v4 exact grant, content digest, identity and rollback checks.
 
@@ -194,6 +194,10 @@ fn adapt_newlines(text: &str, newline: &str) -> String {
 /// Intentionally no Debug implementation: plans contain private file contents.
 pub struct PatchPlan {
     relative: String,
+    // The Windows native primitive separately retains original bytes for
+    // verified rollback; avoid a duplicate snapshot in production.
+    #[cfg(test)]
+    #[allow(dead_code)] // exercised by the standalone contract tests
     before: Vec<u8>,
     after: Vec<u8>,
 }
@@ -246,11 +250,14 @@ impl PatchPlan {
         }
         Ok(Self {
             relative: args.relative.clone(),
+            #[cfg(test)]
             before: before.to_owned(),
             after,
         })
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)] // exercised by the standalone contract tests
     pub fn original_bytes(&self) -> &[u8] {
         &self.before
     }
@@ -274,6 +281,8 @@ impl PatchPlan {
     /// partial positional write, or divergent. The caller must separately prove
     /// the same descriptor/identity, prevent concurrent writes and recheck live
     /// authority. A plausible prefix alone is not permission to restore.
+    #[cfg(test)]
+    #[allow(dead_code)] // exercised by the standalone contract tests
     pub fn classify_failed_write(&self, current: &[u8]) -> RollbackEvidence {
         if current == self.before {
             return RollbackEvidence::Original;
@@ -300,6 +309,8 @@ impl PatchPlan {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)] // exercised by the standalone contract tests
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RollbackEvidence {
     Original,

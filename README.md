@@ -114,7 +114,7 @@ Core เปิด MCP listener บน loopback (`127.0.0.1:0`, ephemeral port) �
 | --- | --- | --- |
 | **ComGu Core** (`/mcp/core/<token>`) | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
 | **ComGu Desktop** (`/mcp/desktop/<token>`) | desktop observation/control | `observe`, `computer` — shipped Core wire CUA backend; ใช้งานผ่าน endpoint แยกที่มี token และสิทธิ์ Desktop ของเจ้าของ เมื่อมี `comgu-cua-driver[.exe]` sidecar ข้างแอป; ตรวจสิทธิ์ปัจจุบันก่อน dispatch และปฏิเสธเมื่อไม่พร้อม (fail-closed) |
-| **ComGu Gemini** (`/mcp/gemini/<token>`, ผ่าน gateway ที่ได้รับอนุญาต) | อ่านและค้นหาไฟล์ข้อความภายใน workspace ที่ผู้ใช้ให้สิทธิ์ | `read`, `find` เท่านั้นใน candidate ปัจจุบัน; ยังไม่เปิด image, write, command หรือ Computer Use สำหรับ Gemini |
+| **ComGu Gemini** (`/mcp/gemini/<token>`, ผ่าน gateway ที่ได้รับอนุญาต) | อ่านและค้นหาไฟล์ข้อความใน workspace ที่ผู้ใช้ให้สิทธิ์ | `read`, `find`; Windows candidate เปิด `files_patch_v1` เฉพาะ workspace ที่เจ้าของอนุญาต Edit และ native NTFS root ผ่านการตรวจจริง (รอ hosted verification ของ production composition); Linux หรือ root ที่ไม่ผ่านยัง read/find เท่านั้น; ยังไม่เปิด image, command หรือ Computer Use สำหรับ Gemini |
 
 `session` และ `agents` ไม่ได้ลงทะเบียนบน v5 Core surface — `tools/list` ไม่แสดงและ `tools/call` ตอบ `-32602 Tool <name> not found`; Dotmai ไม่มี transport แยกใน v5 และ `connections.state` รายงานเป็น `not_configured`
 

@@ -157,6 +157,23 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
     assert!(text.contains("alpha"), "{text}");
     assert!(!text.contains(&scratch.path.to_string_lossy().to_string()));
 
+    // A genuine OAuth bearer still does not establish local native window
+    // consent. The in-process desktop boundary refuses both legacy calls.
+    for tool in ["observe", "computer"] {
+        let refused = client.mcp(
+            Some(&tokens.access),
+            &call_body(json!(12), tool, json!({})),
+            &[],
+        );
+        assert_eq!(refused.status, 200);
+        assert_eq!(
+            refused.rpc()["error"]["message"],
+            format!("Tool {tool} not found")
+        );
+        let no_bearer = client.mcp(None, &call_body(json!(13), tool, json!({})), &[]);
+        assert_eq!(no_bearer.status, 401);
+    }
+
     let unauth = client.mcp(None, &list_body(), &[]);
     assert_eq!(unauth.status, 401);
     assert!(unauth.header("www-authenticate").is_some());
@@ -663,11 +680,11 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
     runtime.shutdown();
 }
 
-/// A production library build has no reviewed native mutation backend yet.
+/// Unix production builds have no qualified native mutation backend.
 /// Even a folder explicitly configured as edit must fail closed.
 #[cfg(unix)]
 #[test]
-fn production_gemini_edit_grant_does_not_advertise_unverified_patch() {
+fn unsupported_platform_production_edit_grant_keeps_read_find_only() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     let scratch = Scratch::new("edit-hold");
@@ -676,6 +693,20 @@ fn production_gemini_edit_grant_does_not_advertise_unverified_patch() {
     let file = scratch.file("project/a.txt", b"unchanged");
     let lease = ProfileLease::try_acquire(&profile).unwrap();
     Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
+    let original = Settings::load(&profile).unwrap();
+    let owner_share = || SettingsEdit::ShareQualified {
+        alias: "project".into(),
+        chatgpt: true,
+        gemini: "edit".into(),
+        host_ceiling: comgu_core_runtime::core_capabilities(),
+    };
+    assert_eq!(
+        Settings::edit(&profile, owner_share()),
+        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
+    );
+    assert_eq!(Settings::load(&profile).unwrap(), original);
+    // A stored existing edit preference from another platform remains
+    // readable/configurable; no new edit grant can be promoted by this UI.
     Settings::edit(
         &profile,
         SettingsEdit::Share {
@@ -685,6 +716,9 @@ fn production_gemini_edit_grant_does_not_advertise_unverified_patch() {
         },
     )
     .unwrap();
+    Settings::edit(&profile, owner_share()).unwrap();
+    let settings = Settings::load(&profile).unwrap();
+    assert!(!settings.gemini_edit_available("project", comgu_core_runtime::core_capabilities()));
     let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
     let port = runtime.mcp_port().unwrap();
     let path = support::url_path(runtime.gemini_url().unwrap(), port);

@@ -1,6 +1,6 @@
 # Gemini files_patch_v1: v4 contract and native dispatch boundary
 
-Status: **candidate planner and Windows held-endpoint qualification only; not registered in production**.
+Status: **Windows-only production composition candidate, contingent on native root qualification and current owner grant. Linux mutation remains unavailable.**
 Reference: v4.1.7, commit `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`,
 `src/main/mcp/workspace-edit.ts`, `src/main/text-match.ts`,
 `src/main/mcp/patch-claims.ts`, `src/main/gemini-connection.ts`.
@@ -32,7 +32,7 @@ v4 same-handle capability, conflict and conditional recovery contract.
 The new planner never calls either. No MCP registration should happen
 merely because the pure contract unit suite passes.
 
-## Additional integration before enabling
+## Required integration invariants
 
 - Bind the OAuth pairing to the exact workspace grant + edit-generation
   ceiling. Increment the persisted binding version and rotate on relevant
@@ -54,29 +54,43 @@ merely because the pure contract unit suite passes.
   overwrite somebody else's editor save.
 - Expose the v4 description/schema/annotations and exact per-folder
   edit eligibility in discovery, without advertising unavailable tools.
-  Record actual confirmed writes/uncertain failures in Activity.
-- Windows needs a reviewed safe native root-relative/no-reparse open,
-  volume/file identifier and true link-count checks, descriptor I/O and
-  appropriate write sharing/locking. Existing Windows owner ACL utilities
-  and ordinary write do not provide that contract. Windows support stays
-  NOT_RUN/blocked until implemented and tested on GitHub CI.
+  Return verified receipts; separate durable Activity attribution is not yet
+  restored for this Gemini operation.
+- Windows uses a native root-relative/no-reparse open, volume/file identifier
+  and true link-count checks, descriptor I/O and appropriate write
+  sharing/locking. The held primitive and authenticated scratch endpoint
+  passed hosted Windows tests before enabling the production composition;
+  the exact production change still requires its own hosted verification.
 - Linux support must independently qualify the guarded handle path and
   rollback behavior on its actual filesystem/kernel, including concurrent
   claims, changed grant/identity, malformed input and failure recovery.
   A Linux-only candidate is not Windows or live Gemini integration evidence.
 
-## Hosted Windows endpoint candidate
+## Windows production qualification and hosted endpoint
 
 The Windows held native opener retains verified no-delete-share directory
 ancestry and opens the identical ordinary single-link NTFS file by native ID.
-The private Windows unit fixture uses the actual held editor, existing
-OAuth gateway, scoped MCP descriptor and exact grant-bound raw route.
-It requires the real native editor to qualify; on failure it fails the
-fixture rather than claiming a read-only result is a write pass. The
-fixture uses a uniquely owned temporary profile with a fixture-only lock,
-not a claimed production Windows ProfileLease. Same-process mutation
-claim covers the test Gemini edit, ordinary ChatGPT V4A patch transaction
-and trusted Settings::edit save. Actual hosted Windows endpoint execution
-and independent integration review remain required before any activation.
+Core startup composes the scoped read/find engine and only adds an editor
+for Windows roots with an explicit persisted edit grant, live read/edit
+ceiling, and successful native held-root qualification at startup. The
+operation reopens the exact pinned native root and revalidates the current
+live grant before dispatch. Unqualified roots remain read-only; no qualified
+edit root retains the v2 read/find grant. If the edit binding disagrees with
+stored authority, Gemini admission is refused, not replaced by weaker
+binding. The exact qualified edit root identities are bound to the v3
+pairing and raw credential; no raw-route alternate grant is used. Core and
+Desktop credentials are unchanged by a Gemini scope change.
+
+The Windows unit fixture uses the same production backend/grant composition
+and guarded MCP server configuration as CoreRuntime, plus the actual OAuth
+gateway, held editor and scoped descriptor. It requires the real native
+editor to qualify; on failure it fails rather than claiming a read-only
+result is a write pass. The fixture uses a uniquely owned temporary profile
+with a fixture-only lock, not a claimed production Windows ProfileLease.
+The shared mutation claim covers Gemini edit, ordinary ChatGPT V4A patch
+transaction and trusted Settings::edit save. This is hosted synthetic
+endpoint evidence, not actual installation, installed-profile integration,
+real Google OAuth, or live user files. Exact hosted verification and
+independent review of the production composition are required.
 No Linux mutation primitive or endpoint is enabled here; ordinary Linux
 open handles cannot prevent an uncooperative external rename.

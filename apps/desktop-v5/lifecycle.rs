@@ -215,14 +215,21 @@ pub async fn folder_list(
         return Err("Local Core required.".into());
     }
     let profile = state.current_profile().ok_or("No profile admitted.")?;
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if !lifecycle.controls().0 || state.current_profile().as_ref() != Some(&profile) {
+            return Err("Local Core required.".into());
+        }
         let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
+        let host_ceiling = comgu_core_runtime::desktop_capabilities();
         let roots: Vec<_> = settings
             .approved_roots
             .iter()
             .map(|r| {
                 serde_json::json!({
-                    "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini
+                    "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini,
+                    "gemini_edit_available": settings.gemini_edit_available(&r.alias, host_ceiling)
                 })
             })
             .collect();
@@ -233,8 +240,12 @@ pub async fn folder_list(
         };
         let mut openai = provider("openai_tunnel", settings.connections.openai_tunnel);
         openai["desktop_saved"] = serde_json::json!(settings.openai_desktop_saved());
+        if !lifecycle.controls().0 || state.current_profile().as_ref() != Some(&profile) {
+            return Err("Local Core required.".into());
+        }
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
+            "gemini_edit_backend_supported": cfg!(windows),
             "openai_setup_available":settings.openai_setup_available(&profile),
             "tailscale_setup_available":settings.tailscale_setup_available(&profile),
             "saved_providers":{
@@ -385,10 +396,14 @@ pub async fn folder_share(
     lifecycle
         .save(
             &state,
-            SettingsEdit::Share {
+            // Requalify any new edit promotion under the Settings mutation
+            // claim, against the actual persisted root. UI eligibility is
+            // only an indication, never authority for writing.
+            SettingsEdit::ShareQualified {
                 alias,
                 chatgpt,
                 gemini,
+                host_ceiling: comgu_core_runtime::desktop_capabilities(),
             },
         )
         .await

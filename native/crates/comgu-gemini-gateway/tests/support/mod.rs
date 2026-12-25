@@ -89,6 +89,7 @@ impl TestClock {
 #[derive(Clone, Default)]
 pub struct StubProxy {
     inner: Arc<Mutex<Vec<ProxyRequest>>>,
+    authorities: Arc<Mutex<Vec<comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority>>>,
 }
 
 impl StubProxy {
@@ -100,6 +101,10 @@ impl StubProxy {
         self.inner.lock().unwrap().clone()
     }
 
+    pub fn authorities(&self) -> Vec<comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority> {
+        self.authorities.lock().unwrap().clone()
+    }
+
     pub fn into_proxy(self) -> Arc<dyn McpProxy> {
         Arc::new(self)
     }
@@ -108,6 +113,15 @@ impl StubProxy {
 impl McpProxy for StubProxy {
     fn pairing_grant(&self) -> comgu_gemini_gateway::PairingGrant {
         comgu_gemini_gateway::PairingGrant::new([1; 32], || true)
+    }
+    fn forward_authenticated(
+        &self,
+        request: ProxyRequest,
+        authority: comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority,
+    ) -> BoxFuture<'static, ProxyResponse> {
+        assert_eq!(request.principal, authority.principal());
+        self.authorities.lock().unwrap().push(authority);
+        self.forward(request)
     }
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
         let parsed: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);

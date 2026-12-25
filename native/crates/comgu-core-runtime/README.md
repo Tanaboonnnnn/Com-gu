@@ -162,10 +162,13 @@ immediately before request dispatch; a changed grant refuses both metadata
 and tool requests even while a previous Core instance drains. OAuth token
 issuance, refresh, and requests are checked against that same grant.
 
-The current Gemini catalog is file read/find only. Root identity, mode,
-grant generation and its effective read/search ceiling are bound; unrelated
-ChatGPT-only command/desktop permissions do not invalidate it. Expansion of
-Gemini permissions must version this binding and include the new authority.
+The Gemini catalog defaults to file read/find. The Windows candidate adds
+`files_patch_v1` only for an explicitly enabled edit grant whose native held
+NTFS root qualifies and whose effective disk and host grants match; the same
+versioned grant is bound to raw admission, OAuth and the editor. Unsupported
+platforms and unqualified editor roots retain read/find; Linux has no workspace
+mutation implementation. Unrelated ChatGPT-only command/desktop permissions do
+not invalidate these bindings. Gemini GUI and project commands remain unavailable.
 Unscoped v5 OAuth clients must pair once on upgrade; saved route records
 remain. Older strict v5 builds may refuse the new profile-file fields;
 keep profile backups for any explicit rollback, and do not restore unscoped

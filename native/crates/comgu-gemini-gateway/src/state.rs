@@ -741,6 +741,12 @@ impl PairingStore {
         write_private_atomic(&self.path, &bytes)
     }
 
+    /// The same immutable host-owned grant used for pairing, tokens and
+    /// proxy dispatch. Public ingress proof must not outlive it either.
+    pub(crate) fn grant_current(&self) -> bool {
+        self.grant.is_current()
+    }
+
     pub fn can_resume(&self) -> Result<bool, StateError> {
         let state = self.load()?;
         Ok(resumable(&state, self.now()) && self.grant.is_current())
@@ -1075,6 +1081,16 @@ impl PairingStore {
     /// Validates a bearer token with one state read and returns the status
     /// plus the stable principal when valid.
     pub fn authenticate(&self, token: &str) -> Result<(VerifyStatus, Option<String>), StateError> {
+        let digest = safe_token(token).then(|| digest_b64(token.as_bytes()));
+        self.authenticate_digest(digest.as_deref())
+    }
+
+    // Internal proof revalidation accepts only the digest held in an opaque
+    // authenticated request proof, never an HTTP argument or bearer header.
+    pub(crate) fn authenticate_digest(
+        &self,
+        digest: Option<&str>,
+    ) -> Result<(VerifyStatus, Option<String>), StateError> {
         let now = self.now();
         let state = self.load()?;
         let Some(tokens) = state.tokens.as_ref() else {
@@ -1083,11 +1099,8 @@ impl PairingStore {
         if !tokens_complete(&state) {
             return Ok((VerifyStatus::Invalid, None));
         }
-        let matches = safe_token(token)
-            && ct_eq(
-                tokens.access.as_bytes(),
-                digest_b64(token.as_bytes()).as_bytes(),
-            );
+        let matches =
+            digest.is_some_and(|digest| ct_eq(tokens.access.as_bytes(), digest.as_bytes()));
         if !matches {
             return Ok((VerifyStatus::Invalid, None));
         }

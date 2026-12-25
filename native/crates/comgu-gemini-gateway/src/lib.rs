@@ -33,8 +33,8 @@ pub mod state;
 pub mod status;
 
 pub use gateway::{
-    BoxFuture, GatewayConfig, GatewayError, GatewayStatus, McpProxy, ProxyRequest, ProxyResponse,
-    RestoreOptions, RunningGateway, ZrokProof,
+    BoxFuture, GatewayConfig, GatewayError, GatewayStatus, HostedZrokVerificationError, McpProxy,
+    ProxyRequest, ProxyResponse, RestoreOptions, RunningGateway, ZrokProof,
 };
 pub use issuer::{
     RouteError, RouteInfo, RouteKind, RouteRecord, RouteRecordError, RouteSpec, google_callback,

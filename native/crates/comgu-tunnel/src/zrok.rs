@@ -7,6 +7,7 @@
 //! pairing for the same issuer.
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::Deserialize;
 
@@ -408,10 +409,13 @@ pub struct ZrokRequest<'a> {
     pub has_origin: bool,
 }
 
+type OwnerCurrent = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct PendingProof {
     path: String,
     response: String,
     served: bool,
+    owner: Option<OwnerCurrent>,
 }
 
 /// One loopback listener's zrok admission gate. It starts with no HTTP
@@ -424,6 +428,7 @@ pub struct ZrokAdmission {
     listening: bool,
     live: bool,
     granted: bool,
+    granted_owner: Option<OwnerCurrent>,
     pending: Option<PendingProof>,
 }
 
@@ -438,6 +443,7 @@ impl ZrokAdmission {
             listening: true,
             live: true,
             granted: false,
+            granted_owner: None,
             pending: None,
         })
     }
@@ -453,7 +459,14 @@ impl ZrokAdmission {
     }
 
     fn permitted(&self) -> bool {
-        self.listening && self.live
+        self.listening
+            && self.live
+            && self.granted_owner.as_ref().is_none_or(|owner| owner())
+            && self
+                .pending
+                .as_ref()
+                .and_then(|p| p.owner.as_ref())
+                .is_none_or(|owner| owner())
     }
 
     /// Models the owner's current scope check. A false value withholds both
@@ -463,7 +476,27 @@ impl ZrokAdmission {
     }
 
     pub fn begin_proof(&mut self, path: &str, response: &str) -> Result<(), ZrokAdmissionError> {
-        if !self.permitted() {
+        self.begin_with_owner(path, response, None)
+    }
+
+    /// Real hosted verification binds the monotonic owner check to this
+    /// listener, both while the challenge is pending and after it is proven.
+    pub fn begin_hosted_proof(
+        &mut self,
+        path: &str,
+        response: &str,
+        owner: OwnerCurrent,
+    ) -> Result<(), ZrokAdmissionError> {
+        self.begin_with_owner(path, response, Some(owner))
+    }
+
+    fn begin_with_owner(
+        &mut self,
+        path: &str,
+        response: &str,
+        owner: Option<OwnerCurrent>,
+    ) -> Result<(), ZrokAdmissionError> {
+        if !self.permitted() || owner.as_ref().is_some_and(|check| !check()) {
             return Err(ZrokAdmissionError::NotListening);
         }
         if self.pending.is_some() {
@@ -482,6 +515,7 @@ impl ZrokAdmission {
             path: path.to_owned(),
             response: response.to_owned(),
             served: false,
+            owner,
         });
         Ok(())
     }
@@ -509,16 +543,50 @@ impl ZrokAdmission {
         ZrokServeDecision::NotFound
     }
 
+    /// Finish only this exact pending owner attempt. A stale outbound
+    /// response (including a failed/canceled probe) cannot consume or unlock
+    /// a replacement challenge.
+    pub fn complete_owned_proof(
+        &mut self,
+        path: &str,
+        response: &str,
+        still_current: bool,
+    ) -> Result<(), ZrokAdmissionError> {
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or(ZrokAdmissionError::NoProofPending)?;
+        if pending.path != path || pending.response != response {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        self.finish_proof(still_current)
+    }
+
     pub fn complete_proof(&mut self, still_current: bool) -> Result<(), ZrokAdmissionError> {
+        // The legacy local seam cannot finish a real hosted owner attempt.
+        // Hosted completion must carry the exact pending path and response.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|proof| proof.owner.is_some())
+        {
+            return Err(ZrokAdmissionError::NotCurrent);
+        }
+        self.finish_proof(still_current)
+    }
+
+    fn finish_proof(&mut self, still_current: bool) -> Result<(), ZrokAdmissionError> {
+        let permitted = self.permitted();
         let Some(pending) = self.pending.take() else {
             return Err(ZrokAdmissionError::NoProofPending);
         };
         if !pending.served {
             return Err(ZrokAdmissionError::ProofNotServed);
         }
-        if !self.permitted() || !still_current {
+        if !permitted || !still_current {
             return Err(ZrokAdmissionError::NotCurrent);
         }
+        self.granted_owner = pending.owner;
         self.granted = true;
         Ok(())
     }
@@ -526,6 +594,7 @@ impl ZrokAdmission {
     pub fn close(&mut self) {
         self.listening = false;
         self.granted = false;
+        self.granted_owner = None;
         self.pending = None;
     }
 }

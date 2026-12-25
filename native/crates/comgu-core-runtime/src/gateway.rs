@@ -8,6 +8,7 @@ use crate::connections::{
     ConnectionStatus, ConnectionsState, GATEWAY_STATE_DIR, GeminiGatewayConfig, set_gateway,
 };
 use crate::log::BoundedLog;
+use comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority;
 use comgu_gemini_gateway::{
     BoxFuture, GatewayConfig, GatewayError, McpProxy, PairingGrant, ProxyRequest, ProxyResponse,
     RestoreOptions, RunningGateway,
@@ -166,12 +167,82 @@ impl McpProxy for CoreMcpProxy {
         self.grant.clone()
     }
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
+        // The legacy internal seam carries no OAuth authority. It must never
+        // send desktop calls to the raw Gemini endpoint either.
+        if let Some(response) = self.unregistered_desktop_response(&request) {
+            return Box::pin(async move { response });
+        }
+        self.forward_workspace(request)
+    }
+
+    fn forward_authenticated(
+        &self,
+        request: ProxyRequest,
+        authority: AuthenticatedProxyAuthority,
+    ) -> BoxFuture<'static, ProxyResponse> {
+        let Some(response) = self.unregistered_desktop_response(&request) else {
+            return self.forward_workspace(request);
+        };
+        let grant = self.grant.clone();
+        Box::pin(async move {
+            // An actual GUI extension will receive this proof in-process,
+            // not a principal string or bearer forwarded to raw HTTP. Do not
+            // create a GUI grant until native exact-window lifetime and local
+            // owner-dialog confirmation are implemented. No GUI backend is
+            // installed here, so even a current proof receives an ordinary
+            // unregistered-tool response.
+            let current = tokio::task::spawn_blocking(move || {
+                authority.principal() == request.principal
+                    && authority.is_current()
+                    && grant.is_current()
+            })
+            .await
+            .unwrap_or(false);
+            if current {
+                response
+            } else {
+                ProxyResponse::json(401, &serde_json::json!({"error":"invalid_token"}))
+            }
+        })
+    }
+}
+
+impl CoreMcpProxy {
+    fn forward_workspace(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
         let target = self.target.clone();
         Box::pin(async move {
             match tokio::task::spawn_blocking(move || forward_blocking(&target, &request)).await {
                 Ok(response) => response,
                 Err(_) => ProxyResponse::text(502, "bad gateway"),
             }
+        })
+    }
+
+    fn unregistered_desktop_response(&self, request: &ProxyRequest) -> Option<ProxyResponse> {
+        if request.method != "POST" {
+            return None;
+        }
+        let head = proxy_request_head(&self.target, request);
+        let headers = match comgu_mcp_server::http::parse_head(head.as_bytes()) {
+            Ok(head) => head.headers,
+            Err(_) => {
+                return Some(ProxyResponse::json(
+                    400,
+                    &serde_json::json!({"error":"bad_request"}),
+                ));
+            }
+        };
+        let response =
+            comgu_mcp_server::server::unregistered_gemini_desktop_call(&headers, &request.body)?;
+        Some(ProxyResponse {
+            status: response.status,
+            content_type: response.content_type.map(str::to_owned),
+            headers: response
+                .extra_headers
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            body: response.body,
         })
     }
 }
@@ -188,6 +259,22 @@ fn forward_blocking(target: &LoopbackTarget, request: &ProxyRequest) -> ProxyRes
     };
     let _ = stream.set_read_timeout(Some(PROXY_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PROXY_IO_TIMEOUT));
+    let head = proxy_request_head(target, request);
+    if stream.write_all(head.as_bytes()).is_err()
+        || stream.write_all(&request.body).is_err()
+        || stream.flush().is_err()
+    {
+        return ProxyResponse::text(502, "bad gateway");
+    }
+    match read_response(&mut stream) {
+        Some(response) => response,
+        None => ProxyResponse::text(502, "bad gateway"),
+    }
+}
+
+// Reuse exactly the existing allowlist and normalization for both ordinary
+// workspace forwarding and the in-process disabled-desktop response.
+fn proxy_request_head(target: &LoopbackTarget, request: &ProxyRequest) -> String {
     let mut head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
         target.path(),
@@ -208,16 +295,7 @@ fn forward_blocking(target: &LoopbackTarget, request: &ProxyRequest) -> ProxyRes
         }
     }
     head.push_str("\r\n");
-    if stream.write_all(head.as_bytes()).is_err()
-        || stream.write_all(&request.body).is_err()
-        || stream.flush().is_err()
-    {
-        return ProxyResponse::text(502, "bad gateway");
-    }
-    match read_response(&mut stream) {
-        Some(response) => response,
-        None => ProxyResponse::text(502, "bad gateway"),
-    }
+    head
 }
 
 fn target_addr(target: &LoopbackTarget) -> Option<SocketAddr> {
@@ -384,6 +462,54 @@ mod tests {
         assert!(!raw.contains("Authorization"));
         assert!(!raw.contains("public.example.test"));
         assert!(raw.ends_with("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
+    }
+
+    #[test]
+    fn desktop_calls_never_reach_raw_loopback_even_without_oauth_proof() {
+        // A raw connection would fail with 502; these responses are generated
+        // in-process and cannot start the desktop backend.
+        let target = LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/secret-route").unwrap();
+        let proxy = CoreMcpProxy::new(target, PairingGrant::new([1; 32], || true));
+        let mut call = request();
+        call.headers.clear();
+        call.body =
+            br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"observe"}}"#
+                .to_vec();
+        let legacy = block_on(proxy.forward(call.clone()));
+        assert_eq!(legacy.status, 200);
+        assert_eq!(legacy.content_type.as_deref(), Some("text/event-stream"));
+        assert!(
+            String::from_utf8(legacy.body)
+                .unwrap()
+                .contains("Tool observe not found")
+        );
+        call.headers = vec![
+            ("mcp-protocol-version".into(), "2026-07-28".into()),
+            ("mcp-method".into(), "tools/call".into()),
+            ("mcp-name".into(), "computer".into()),
+        ];
+        call.body = br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"computer","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#.to_vec();
+        let modern = block_on(proxy.forward(call.clone()));
+        assert_eq!(modern.status, 200);
+        assert_eq!(modern.content_type.as_deref(), Some("application/json"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&modern.body).unwrap()["error"]["message"],
+            "Tool computer not found"
+        );
+        call.headers[2].1 = "observe".into();
+        let mismatch = block_on(proxy.forward(call.clone()));
+        assert_eq!(mismatch.status, 400);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&mismatch.body).unwrap()["error"]["code"],
+            -32020
+        );
+        call.headers.clear();
+        call.body = br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"read","name":"computer"}}"#.to_vec();
+        let ambiguous = block_on(proxy.forward(call.clone()));
+        assert_eq!(ambiguous.status, 400);
+        call.body =
+            br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"read"}}"#.to_vec();
+        assert_eq!(block_on(proxy.forward(call)).status, 502);
     }
 
     #[test]

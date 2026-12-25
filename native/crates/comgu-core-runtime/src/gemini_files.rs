@@ -2,24 +2,26 @@
 //! selected file engine contains just one approved root, even when a client
 //! supplies multiple paths/globs or searches without a path.
 
-use crate::{ApprovedRoot, RuntimeError};
+use crate::{ApprovedRoot, RuntimeError, Settings};
 use comgu_core_backend::{NativeCoreBackend, parse_read_args};
 use comgu_files::ApprovedRoots;
+use comgu_gemini_gateway::PairingGrant;
 use comgu_mcp_server::{
-    BoxFuture, CoreBackend, CoreTool, EffectiveCapabilities, ToolCall, ToolOutcome,
+    BoxFuture, CoreBackend, CoreTool, EffectiveCapabilities, McpServer, ToolCall, ToolOutcome,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 pub(crate) struct GeminiFiles {
     aliases: Vec<String>,
     engines: Vec<NativeCoreBackend>,
-    #[cfg(all(test, windows))]
+    grant: Option<PairingGrant>,
+    #[cfg(windows)]
     editor: Option<Arc<crate::gemini_edit_backend::GeminiWorkspaceEditor>>,
 }
 
 impl GeminiFiles {
-    pub(crate) fn from_settings(settings: &[ApprovedRoot]) -> Result<Self, RuntimeError> {
+    fn from_settings(settings: &[ApprovedRoot]) -> Result<Self, RuntimeError> {
         let scope = ApprovedRoots::new();
         for grant in settings
             .iter()
@@ -38,18 +40,60 @@ impl GeminiFiles {
         Ok(Self {
             aliases,
             engines,
-            #[cfg(all(test, windows))]
+            grant: None,
+            #[cfg(windows)]
             editor: None,
         })
     }
 
+    /// Compose the real host-owned workspace backend and the one grant used by
+    /// both raw route admission and OAuth. An unavailable native editor merely
+    /// keeps the existing v2 read/find capabilities. A scope disagreement while
+    /// qualifying edit is terminal for Gemini admission, not a weaker fallback.
+    pub(crate) fn from_profile(
+        settings: &Settings,
+        profile: &Path,
+        host: EffectiveCapabilities,
+    ) -> Result<Self, RuntimeError> {
+        let mut files = Self::from_settings(&settings.approved_roots)?;
+        #[cfg(windows)]
+        match crate::gemini_edit_backend::GeminiWorkspaceEditor::start(settings, profile, host) {
+            Ok(Some(editor)) => {
+                files.grant = Some(editor.grant());
+                files.editor = Some(Arc::new(editor));
+                return Ok(files);
+            }
+            Ok(None) => {}
+            Err(_) => return Ok(files),
+        }
+        files.grant = settings.live_pairing_grant(profile, host, &[]).ok();
+        Ok(files)
+    }
+
+    /// The host can clone this exact grant for OAuth issuance and raw route
+    /// credential rotation, but cannot provide a replacement guard.
+    pub(crate) fn pairing_grant(&self) -> Option<PairingGrant> {
+        self.grant.clone()
+    }
+
+    /// There is no raw-route alternate grant; the same scoped binding used
+    /// for gateway issuance is the live admission guard for this backend.
+    pub(crate) fn configure_server(
+        self,
+        server: McpServer,
+        host: EffectiveCapabilities,
+    ) -> McpServer {
+        let grant = self.pairing_grant();
+        server
+            .with_gemini_backend(self.capabilities(host), self)
+            .with_gemini_guard(move || grant.as_ref().is_some_and(|grant| grant.is_current()))
+    }
+
     #[cfg(all(test, windows))]
-    pub(crate) fn with_editor(
-        mut self,
-        editor: Option<Arc<crate::gemini_edit_backend::GeminiWorkspaceEditor>>,
-    ) -> Self {
-        self.editor = editor;
-        self
+    pub(crate) fn fixture_editor(
+        &self,
+    ) -> Option<Arc<crate::gemini_edit_backend::GeminiWorkspaceEditor>> {
+        self.editor.clone()
     }
 
     pub(crate) fn capabilities(&self, host: EffectiveCapabilities) -> EffectiveCapabilities {
@@ -91,12 +135,12 @@ impl CoreBackend for GeminiFiles {
         Some(&self.aliases)
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(windows)]
     fn gemini_edit_workspaces(&self) -> Option<&[String]> {
         self.editor.as_ref().map(|editor| editor.edit_aliases())
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(windows)]
     fn call_gemini_patch<'a>(
         &'a self,
         arguments: &'a Value,

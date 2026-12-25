@@ -1,4 +1,4 @@
-//! Windows synthetic endpoint edit backend. The host passes its admitted profile
+//! Windows held-handle workspace edit backend. The host passes its admitted profile
 //! and effective capability ceiling; only disk-matched explicit edit grants
 //! become held editor roots.
 
@@ -95,11 +95,38 @@ impl WorkspaceEditAuthority for WindowsMonitor<'_, '_> {
         self.validated.get() && self.monitor.caps.require().is_ok()
     }
 }
-use crate::{EffectiveCapabilities, Settings, SettingsError};
+use crate::{ApprovedRoot, EffectiveCapabilities, Settings, SettingsError};
 use comgu_gemini_gateway::PairingGrant;
 use comgu_mcp_server::ToolOutcome;
 use serde_json::Value;
 use std::path::Path;
+
+/// Shared local preflight: use the identical native identity qualification
+/// for owner availability and actual runtime editor composition. Merely being
+/// an approved path, or the owner hint being true, never grants a write.
+fn qualify_approved_root(
+    root: &ApprovedRoot,
+    live: EffectiveCapabilities,
+) -> Option<ApprovedEditRoot> {
+    if !live.read || !live.edit {
+        return None;
+    }
+    ApprovedEditRoot::from_trusted_path(&root.path).ok()
+}
+
+pub(crate) fn edit_available(
+    settings: &Settings,
+    alias: &str,
+    host: EffectiveCapabilities,
+) -> bool {
+    let live = settings.restrict(host);
+    settings
+        .approved_roots
+        .iter()
+        .find(|root| root.alias == alias)
+        .and_then(|root| qualify_approved_root(root, live))
+        .is_some()
+}
 
 struct HeldEditor {
     alias: String,
@@ -113,6 +140,7 @@ pub(crate) struct GeminiWorkspaceEditor {
     grant: PairingGrant,
     // Private fixture instrumentation: notify only when an admitted edit
     // has reached the common transaction claim, not merely HTTP submission.
+    #[cfg(test)]
     before_claim: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
@@ -143,7 +171,7 @@ impl GeminiWorkspaceEditor {
             .iter()
             .filter(|root| root.gemini == "edit")
         {
-            let Ok(held) = ApprovedEditRoot::from_trusted_path(&root.path) else {
+            let Some(held) = qualify_approved_root(root, live) else {
                 continue;
             };
             let Ok(identity) = held.identity() else {
@@ -168,6 +196,7 @@ impl GeminiWorkspaceEditor {
             edit_aliases,
             editors,
             grant,
+            #[cfg(test)]
             before_claim: std::sync::Mutex::new(None),
         }))
     }
@@ -180,6 +209,7 @@ impl GeminiWorkspaceEditor {
         self.grant.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn notify_next_claim(&self, signal: std::sync::mpsc::Sender<()>) {
         *self.before_claim.lock().unwrap() = Some(signal);
     }
@@ -218,6 +248,7 @@ impl GeminiWorkspaceEditor {
         if let Err(error) = caps.require() {
             return ToolOutcome::error(error.message());
         }
+        #[cfg(test)]
         if let Some(signal) = self.before_claim.lock().unwrap().take() {
             let _ = signal.send(());
         }

@@ -30,13 +30,11 @@ mod cua;
 mod gateway;
 mod gemini_files;
 mod gemini_read;
-// Windows-only private endpoint qualification; no production editor startup.
-#[cfg(all(test, windows))]
+// Only Windows has a qualified native held workspace editor. No Unix
+// mutation adapter or unscoped Core tool fallback is compiled here.
+#[cfg(windows)]
 mod gemini_edit_backend;
-#[cfg(all(test, windows))]
-// Recovery classification helpers are exercised by gemini_patch_contract.rs;
-// this fixture uses the native held editor's verified rollback instead.
-#[allow(dead_code)]
+#[cfg(windows)]
 mod gemini_patch;
 mod log;
 mod providers;
@@ -416,10 +414,12 @@ impl CoreRuntime {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
-        let gateway_grant = settings
-            .live_pairing_grant(&config.profile, config.capabilities, &[])
-            .ok();
-        let gemini_files = gemini_files::GeminiFiles::from_settings(&settings.approved_roots)?;
+        let gemini_files = gemini_files::GeminiFiles::from_profile(
+            &settings,
+            &config.profile,
+            config.capabilities,
+        )?;
+        let gateway_grant = gemini_files.pairing_grant();
         let control_token = load_control_token(&config.profile)?;
         let tokens = RouteTokens::for_grant(
             &config.profile,
@@ -513,12 +513,9 @@ impl CoreRuntime {
             move || LiveContext { capabilities },
             backend.clone(),
         );
-        // Never route Gemini through the unrestricted ChatGPT terminal or
-        // desktop adapter. Editing needs its own per-folder authorization.
-        let raw_grant = gateway_grant.clone();
-        server = server
-            .with_gemini_backend(gemini_files.capabilities(capabilities), gemini_files)
-            .with_gemini_guard(move || raw_grant.as_ref().is_some_and(|grant| grant.is_current()));
+        // Gemini uses its own root-scoped backend and the very same grant
+        // on raw admission and OAuth issuance, never generic ChatGPT patch.
+        server = gemini_files.configure_server(server, capabilities);
         if let Some(desktop) = config.desktop_backend.clone() {
             server = server.with_desktop_backend(SharedDesktopBackend {
                 backend: desktop,

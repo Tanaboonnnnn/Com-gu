@@ -9,8 +9,23 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+// A fixture uses a separate executable copy so the synthetic driver can find
+// its neighboring JSON. Concurrent copy + process spawn can leave a newly
+// copied executable open for writing in another forked child until exec,
+// making an otherwise valid launch fail with ETXTBSY on Linux. Coordinate
+// this test binary's fixture lifetimes, not the production driver or its
+// readiness/authorization checks. Missing-binary and echo fixtures also spawn.
+static SYNTHETIC_PROCESS_FIXTURE: Mutex<()> = Mutex::new(());
+
+fn synthetic_process_fixture() -> MutexGuard<'static, ()> {
+    SYNTHETIC_PROCESS_FIXTURE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
 
 // Real, compressed one-bit PNG fixtures with the dimensions reported by the driver.
 const WINDOW_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAZAAAAEsAQAAAADFzNhvAAAAJklEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAgKcBO8QAAfyeO9sAAAAASUVORK5CYII=";
@@ -98,9 +113,13 @@ fn synthetic_driver_binary() -> PathBuf {
 struct Bridge {
     backend: CuaDesktopBackend,
     _scratch: Scratch,
+    // Fields drop in declaration order: stop the child and remove its copy
+    // before releasing the guard for the next fixture.
+    _process_fixture: MutexGuard<'static, ()>,
 }
 
 fn bridge_with_fixture(label: &str, fixture: Value) -> Bridge {
+    let process_fixture = synthetic_process_fixture();
     let driver = synthetic_driver_binary();
     let scratch = Scratch::new(label);
     let copied = scratch.path.join(synthetic_driver_name());
@@ -115,6 +134,7 @@ fn bridge_with_fixture(label: &str, fixture: Value) -> Bridge {
     Bridge {
         backend,
         _scratch: scratch,
+        _process_fixture: process_fixture,
     }
 }
 
@@ -962,6 +982,7 @@ fn verify_and_observe_handle_absent_windows_and_controls() {
 
 #[test]
 fn capability_denials_fail_closed_before_the_driver_starts() {
+    let _process_fixture = synthetic_process_fixture();
     let scratch = Scratch::new("missing");
     let missing = scratch.path.join("comgu-cua-driver.exe");
     let backend = CuaDesktopBackend::new(&missing).expect("backend");
@@ -1099,6 +1120,7 @@ fn owner_grant_revocation_between_admission_and_dispatch_stops_batch() {
 
 #[test]
 fn synthetic_driver_echo_mode_and_capability_denials_against_a_real_driver() {
+    let _process_fixture = synthetic_process_fixture();
     let driver = synthetic_driver_binary();
     let backend = CuaDesktopBackend::new(&driver).expect("backend");
     let caps = desktop_capabilities();

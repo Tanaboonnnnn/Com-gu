@@ -580,8 +580,10 @@ dependencies = [
 name = "comgu-tunnel"
 version = "0.1.0"
 dependencies = [
+ "rustls",
  "serde",
  "serde_json",
+ "ureq",
  "url",
 ]
 

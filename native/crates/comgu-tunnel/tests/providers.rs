@@ -1231,6 +1231,34 @@ fn zrok_admission_gate_fails_closed_on_unserved_or_stale_proof() {
 }
 
 #[test]
+fn stale_hosted_proof_cannot_consume_replacement_challenge() {
+    let mut gate = ZrokAdmission::new(ZROK).unwrap();
+    let first = format!("{ZROK_PROOF_PREFIX}first");
+    let second = format!("{ZROK_PROOF_PREFIX}second");
+    gate.begin_proof(&first, "first-response").unwrap();
+    assert_eq!(
+        gate.complete_owned_proof(&first, "first-response", false),
+        Err(ZrokAdmissionError::ProofNotServed)
+    );
+    gate.begin_proof(&second, "second-response").unwrap();
+    assert_eq!(
+        gate.complete_owned_proof(&first, "first-response", true),
+        Err(ZrokAdmissionError::NotCurrent)
+    );
+    assert_eq!(
+        gate.serve(&request("GET", &second)),
+        ZrokServeDecision::ChallengeServed {
+            response: "second-response".to_owned(),
+        }
+    );
+    assert_eq!(
+        gate.complete_owned_proof(&second, "second-response", true),
+        Ok(())
+    );
+    assert!(gate.ready());
+}
+
+#[test]
 fn zrok_stop_plan_is_explicit_and_preserves_legacy_files() {
     assert_eq!(
         plan_zrok_stop(true, true),
