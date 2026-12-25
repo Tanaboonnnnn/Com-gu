@@ -1,11 +1,11 @@
 # Changelog
 
-## [5.0.1]
+## Unreleased — 5.0.1
 
 - Add the v4-style desktop UI with five tabs (Home, Connections, Activity, Tools, Status). The app opens on Connections, which leads through setup; the theme defaults to dark with a light toggle, the interface switches between English and Thai, and the layout is responsive. The same UI ships on Windows and Linux. The Status page includes an Updates card.
 - Merge Core and Desktop into one app: `ComGu5Desktop.exe` on Windows and `comgu5-desktop` on Linux host Core in-process on the installed or admitted profile, so a separate Core start is no longer required. The Windows MSI installs `ComGu5Desktop.exe` and the `comgu-cua-driver.exe` sidecar; the Linux `.deb` installs `/usr/bin/comgu5-desktop` and `/usr/bin/comgu-cua-driver`; launching with `--profile` still attaches to an external Core. On Windows the hosted Core runs headless so only the Tauri window is shown; the native Core window appears only for first-run Setup consent.
 - Remove the Profile tab; the settings summary and profile path are shown in Status.
-- Enable OS confinement by default for `exec_command` sessions: enforced when the OS mechanism is available, with an unconfined fallback only when the mechanism is unsupported (warning, `confinement: "unavailable"` and a `confinement_unavailable` log event); other preparation errors fail closed. `with_confinement` selects an explicit fail-closed policy and `without_confinement()` opts out.
+- Refuse command execution when OS confinement cannot be established. The default policy never retries a denied launch without confinement.
 - Wire the CUA desktop backend into the shipped Core: `observe` and `computer` are live when the sibling `comgu-cua-driver[.exe]` sidecar is present and return `TOOL_UNAVAILABLE` when it is absent. Read-only mode keeps screen observation and `clipboard_read`.
 - Allow channel configuration in `settings.json` (OpenAI tunnel, Tailscale, zrok2) with stored secrets redacted from Debug output and never written to `core.log` or `settings.summary`; on Unix a settings file with channel configuration must be owner-only.
 - Add v5→v5 auto-update from GitHub Releases (`comgu5-x.y.z` only): SHA-256 verification against `SHA256SUMS.txt`, silent `msiexec /qn` on Windows and `pkexec dpkg -i` on Linux, and an Updates card in Status. v4 is never detected or removed.

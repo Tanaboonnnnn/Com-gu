@@ -8,8 +8,7 @@ mod activity;
 mod core_host;
 #[allow(unsafe_code)] // exact pre-WebView native read of the two inherited roles
 mod home_bootstrap;
-#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
-mod home_status_reply;
+use comgu_local_control::status_client as home_status_reply;
 #[path = "../../desktop-v5/lifecycle.rs"]
 mod lifecycle;
 #[path = "../../desktop-windows-home/src/origin.rs"]
@@ -67,6 +66,13 @@ fn main() -> std::process::ExitCode {
             activity::tools_state,
             activity::connections_state,
             activity::settings_summary,
+            lifecycle::folder_list,
+            lifecycle::folder_add,
+            lifecycle::folder_share,
+            lifecycle::folder_remove,
+            lifecycle::folder_rename,
+            lifecycle::set_permission,
+            lifecycle::set_read_only,
             updater::update_status,
             updater::update_check,
             updater::update_install

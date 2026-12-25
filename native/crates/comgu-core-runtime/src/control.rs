@@ -80,7 +80,6 @@ impl RuntimeDispatch {
         let Some(projections) = self.projections.as_ref().filter(|_| health.mcp_running) else {
             return Reply::StateError(StateError::Unavailable);
         };
-        let capabilities = capability_grants(self.capabilities);
         let surfaces = projections
             .project(self.capabilities)
             .into_iter()
@@ -95,7 +94,7 @@ impl RuntimeDispatch {
                         live: tool.live,
                     })
                     .collect(),
-                capabilities,
+                capabilities: capability_grants(surface.capabilities),
             })
             .collect();
         Reply::ToolsState(ToolsStateData { surfaces })

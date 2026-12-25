@@ -491,6 +491,7 @@ dependencies = [
  "comgu-local-control",
  "comgu-profile",
  "comgu-updater",
+ "gtk",
  "rustix",
  "serde",
  "serde_json",

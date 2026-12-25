@@ -45,7 +45,7 @@ pub use cua::{CuaDesktopBackend, cua_desktop_backend, cua_driver_path, desktop_c
 pub use log::{BoundedLog, DEFAULT_LOG_LIMIT_BYTES, LOG_FILE_NAME};
 pub use settings::{
     ApprovedRoot, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES, MAX_SETTINGS_BYTES, SETTINGS_FILE,
-    SETTINGS_VERSION, Settings, SettingsError,
+    SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
@@ -365,6 +365,16 @@ impl CoreRuntime {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
+        let gemini_roots = Arc::new(ApprovedRoots::new());
+        for root in settings
+            .approved_roots
+            .iter()
+            .filter(|root| root.gemini != "off")
+        {
+            gemini_roots
+                .add_root(&root.alias, &root.path)
+                .map_err(|_| RuntimeError::ApprovedRoot)?;
+        }
         let control_token = load_control_token(&config.profile)?;
         let tokens =
             RouteTokens::load_or_create(&config.profile).map_err(|_| RuntimeError::RouteTokens)?;
@@ -372,10 +382,7 @@ impl CoreRuntime {
         let mut roots_config = settings.root_pairs();
         roots_config.extend(config.roots.iter().cloned());
         let connections = config.connections.merged_with(settings.connection_config());
-        let mut capabilities = config.capabilities;
-        if settings.read_only {
-            capabilities = read_only_capabilities(capabilities);
-        }
+        let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
             roots: roots_config.clone(),
             desktop_backend: config.desktop_backend.is_some(),
@@ -457,6 +464,12 @@ impl CoreRuntime {
             server_config,
             move || LiveContext { capabilities },
             backend.clone(),
+        );
+        // Never route Gemini through the unrestricted ChatGPT terminal or
+        // desktop adapter. Editing needs its own per-folder authorization.
+        server = server.with_gemini_backend(
+            read_only_capabilities(capabilities.intersection(core_capabilities())),
+            NativeCoreBackend::new(gemini_roots),
         );
         if let Some(desktop) = config.desktop_backend.clone() {
             server = server.with_desktop_backend(SharedDesktopBackend(desktop));

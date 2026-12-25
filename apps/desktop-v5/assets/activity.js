@@ -11,6 +11,19 @@
 
   const STR = {
     en: {
+      'edit.add': 'Add folder',
+      'edit.rename': 'Rename',
+      'edit.remove': 'Remove',
+      'edit.confirm': 'Stop sharing',
+      'edit.cancel': 'Cancel',
+      'edit.save': 'Save',
+      'edit.off': 'Off',
+      'edit.read': 'Read',
+      'edit.edit': 'Edit',
+      'edit.saved': 'Settings saved. Core restarted.',
+      'edit.failed': 'Could not save settings.',
+      'edit.note': 'Changes restart Core and interrupt active sessions.',
+      'edit.readonly': 'Read only',
       'nav.home': 'Home',
       'nav.connections': 'Connections',
       'nav.activity': 'Activity',
@@ -213,6 +226,19 @@
       'up.installFailed': 'Update install failed.',
     },
     th: {
+      'edit.add': 'เพิ่มโฟลเดอร์',
+      'edit.rename': 'เปลี่ยนชื่อ',
+      'edit.remove': 'นำออก',
+      'edit.confirm': 'ยืนยันเลิกแชร์',
+      'edit.cancel': 'ยกเลิก',
+      'edit.save': 'บันทึก',
+      'edit.off': 'ปิด',
+      'edit.read': 'อ่าน',
+      'edit.edit': 'แก้ไข',
+      'edit.saved': 'บันทึกแล้วและเริ่ม Core ใหม่แล้ว',
+      'edit.failed': 'บันทึกไม่ได้',
+      'edit.note': 'เมื่อบันทึก Core จะเริ่มใหม่และหยุดเซสชันที่กำลังทำงาน',
+      'edit.readonly': 'อ่านอย่างเดียว',
       'nav.home': 'หน้าแรก',
       'nav.connections': 'การเชื่อมต่อ',
       'nav.activity': 'กิจกรรม',
@@ -560,6 +586,7 @@
     connections: null,
     connectionsError: null,
     settings: null,
+    editor: null,
     settingsError: null,
     activity: null,
     activityError: null,
@@ -845,6 +872,90 @@
     if (elements.localeSelect.value !== lang) elements.localeSelect.value = lang;
   }
 
+  function canEdit() {
+    return !!(state.core?.owned && state.editor && !state.stopping);
+  }
+
+  function editButton(label, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-solid';
+    button.textContent = label;
+    button.disabled = !canEdit();
+    button.addEventListener('click', action);
+    return button;
+  }
+
+  async function saveSetting(save) {
+    if (!canEdit()) return;
+    state.stopping = true;
+    const focus = document.activeElement?.dataset.focus;
+    render();
+    try {
+      const result = await save();
+      if (result !== false) toast(t('edit.saved'));
+    } catch (error) {
+      toast(typeof error === 'string' ? error : t('edit.failed'));
+    } finally {
+      state.stopping = false;
+      await refreshCore();
+      await Promise.all([refreshSettings(), refreshTools(), refreshConnections()]);
+      if (focus) document.querySelector('[data-focus="' + CSS.escape(focus) + '"]')?.focus();
+    }
+  }
+
+  function addFolderButton() {
+    const button = editButton(t('edit.add'), () => saveSetting(() => invoke('folder_add')));
+    button.dataset.focus = 'add-' + state.page;
+    return button;
+  }
+
+  function folderControls(root) {
+    const row = document.createElement('div');
+    row.className = 'row-actions';
+    const alias = root.alias;
+    const share = (chatgpt, gemini) => saveSetting(() => invoke('folder_share', { alias, chatgpt, gemini }));
+    const gpt = editButton('ChatGPT', () => share(!root.chatgpt, root.gemini));
+    gpt.setAttribute('aria-pressed', String(root.chatgpt));
+    gpt.dataset.focus = 'gpt-' + alias;
+    const mode = document.createElement('select');
+    mode.setAttribute('aria-label', 'Gemini /' + alias);
+    mode.dataset.focus = 'gemini-' + alias;
+    for (const value of ['off', 'read', 'edit']) {
+      if (value === 'edit' && root.gemini !== 'edit') continue;
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = 'Gemini · ' + t('edit.' + value);
+      mode.append(option);
+    }
+    mode.value = root.gemini;
+    mode.disabled = !canEdit();
+    mode.addEventListener('change', () => share(root.chatgpt, mode.value));
+    const rename = editButton(t('edit.rename'), () => {
+      const input = document.createElement('input');
+      input.value = alias;
+      input.maxLength = 32;
+      input.setAttribute('aria-label', t('edit.rename'));
+      const submit = editButton(t('edit.save'), () => saveSetting(() =>
+        invoke('folder_rename', { alias, replacement: input.value.trim() })));
+      const cancel = () => { row.replaceChildren(gpt, mode, rename, remove); rename.focus(); };
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') submit.click();
+        if (event.key === 'Escape') cancel();
+      });
+      row.replaceChildren(input, submit, editButton(t('edit.cancel'), cancel));
+      input.select();
+    });
+    const remove = editButton(t('edit.remove'), () => {
+      const confirm = editButton(t('edit.confirm'), () => saveSetting(() => invoke('folder_remove', { alias })));
+      const cancel = editButton(t('edit.cancel'), () => { row.replaceChildren(gpt, mode, rename, remove); remove.focus(); });
+      row.replaceChildren(confirm, cancel);
+      cancel.focus();
+    });
+    row.append(gpt, mode, rename, remove);
+    return row;
+  }
+
   function renderHomePerms() {
     elements.permsBody.replaceChildren();
     const surface = pickSurface(state.tools, 'core')
@@ -854,6 +965,12 @@
       elements.permsBody.append(empty(t('perm.none')));
       return;
     }
+    elements.permsBody.append(hint(t('edit.note')));
+    const readonly = editButton(t('edit.readonly'), () => saveSetting(() =>
+      invoke('set_read_only', { enabled: !state.settings.read_only })));
+    readonly.dataset.focus = 'readonly';
+    readonly.setAttribute('aria-pressed', String(!!state.settings?.read_only));
+    elements.permsBody.append(readonly);
     for (const group of grantGroups) {
       const total = group.grants.length;
       let on = 0;
@@ -871,19 +988,23 @@
       sub.className = 'perm-sub';
       sub.textContent = t('perm.enabled', { on, total });
       main.append(name, sub);
-      const toggle = document.createElement('span');
+      const toggle = editButton('', () => saveSetting(() =>
+        invoke('set_permission', { name: group.id, enabled: on === 0 })));
+      toggle.dataset.focus = group.id;
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-label', t(group.nameKey));
+      toggle.setAttribute('aria-checked', String(on > 0));
+      if (state.settings?.read_only && group.id !== 'look') toggle.disabled = true;
       toggle.className = 'switch' + (on > 0 ? ' is-on' : '');
-      toggle.setAttribute('aria-hidden', 'true');
+
       row.append(main, toggle);
       elements.permsBody.append(row);
     }
   }
 
   function renderHomeFolders() {
-    elements.foldersBody.replaceChildren();
-    const roots = state.settings && Array.isArray(state.settings.approved_roots)
-      ? state.settings.approved_roots
-      : null;
+    elements.foldersBody.replaceChildren(addFolderButton());
+    const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
     if (!roots) {
       elements.foldersBody.append(
@@ -908,6 +1029,7 @@
       path.title = root.path;
       head.append(alias, path);
       row.append(head);
+      if (state.editor) row.append(folderControls(root));
       elements.foldersBody.append(row);
     }
   }
@@ -991,7 +1113,7 @@
   function renderHome() {
     const key = lang + '|' + JSON.stringify([
       state.tools, state.toolsError,
-      state.settings, state.settingsError,
+      state.settings, state.settingsError, state.editor, state.stopping,
       state.core, state.coreError,
       state.connections, state.connectionsError,
       state.activity, state.activityError,
@@ -1091,6 +1213,7 @@
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'step-actions';
+          wrap.append(addFolderButton());
           if (roots && roots.length) {
             for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
           } else if (roots === null) {
@@ -1230,7 +1353,7 @@
   function renderConnections() {
     const key = lang + '|' + JSON.stringify([
       state.core, state.coreError,
-      state.settings, state.settingsError,
+      state.settings, state.settingsError, state.editor, state.stopping,
       state.connections, state.connectionsError,
       state.tools, state.toolsError,
       state.stopping,
@@ -1497,7 +1620,12 @@
     chips.className = 'chips';
     for (const grant of grantNames) {
       const on = caps[grant] === true;
-      const chip = tag(grant, 'is-mono' + (on ? ' is-live' : ''));
+      const chip = editButton(grant, () => saveSetting(() =>
+        invoke('set_permission', { name: grant, enabled: !on })));
+      chip.className = 'tag is-mono' + (on ? ' is-live' : '');
+      chip.dataset.focus = 'tool-' + grant;
+      chip.setAttribute('aria-pressed', String(on));
+      if (state.surface === 'gemini' || state.settings?.read_only) chip.disabled = true;
       chip.title = on ? t('tl.granted') : t('tl.notGranted');
       chips.append(chip);
     }
@@ -1505,7 +1633,7 @@
   }
 
   function renderTools() {
-    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface]);
+    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.surface, state.editor, state.stopping, state.core?.owned, state.settings?.read_only]);
     if (!changed('tools', key)) return;
     renderToolsView();
   }
@@ -1602,7 +1730,7 @@
   function renderStatus() {
     const key = lang + '|' + JSON.stringify([
       state.core, state.coreError,
-      state.settings, state.settingsError,
+      state.settings, state.settingsError, state.editor, state.stopping,
       state.stopping, state.actionMessage, state.actionError,
     ]);
     if (!changed('status', key)) return;
@@ -1796,13 +1924,14 @@
   }
 
   async function refreshSettings() {
-    if (busy.settings) return;
+    if (busy.settings || state.stopping) return;
     busy.settings = true;
     try {
       state.settings = await invoke('settings_summary');
+      state.editor = state.core?.owned ? await invoke('folder_list') : null;
       state.settingsError = null;
     } catch (error) {
-      state.settings = null;
+      state.settings = state.editor = null;
       state.settingsError = typeof error === 'string' ? error : t('st.settingsUnavailable');
     } finally {
       busy.settings = false;
@@ -2023,6 +2152,7 @@
     } else if (state.page === 'activity') {
       refreshActivity();
     } else if (state.page === 'tools') {
+      refreshSettings();
       refreshTools();
     } else if (state.page === 'status') {
       refreshSettings();
@@ -2080,7 +2210,7 @@
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     const tagName = event.target && event.target.tagName ? event.target.tagName : '';
-    if (tagName === 'SELECT' || tagName === 'INPUT' || tagName === 'TEXTAREA') return;
+    if (tagName === 'INPUT' || tagName === 'SELECT' || tagName === 'TEXTAREA') return;
     const ids = ['home', 'connections', 'activity', 'tools', 'status'];
     const index = ids.indexOf(state.page);
     if (index < 0) return;

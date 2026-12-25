@@ -19,10 +19,8 @@ use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 
 use crate::status_reply::{STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report};
 
-#[path = "../../../native/crates/comgu-local-control/src/state.rs"]
-pub(crate) mod state;
-#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
-pub(crate) mod wire;
+pub(crate) use comgu_local_control::activity as wire;
+pub(crate) use comgu_local_control::state;
 
 const TOKEN_LEN: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -33,6 +31,9 @@ pub struct ActivityState {
 }
 
 impl ActivityState {
+    pub(crate) fn current_profile(&self) -> Option<PathBuf> {
+        self.profile.clone()
+    }
     pub fn new(profile: Option<PathBuf>) -> Self {
         Self { profile }
     }

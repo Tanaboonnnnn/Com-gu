@@ -65,6 +65,8 @@ impl std::error::Error for SettingsError {}
 /// One canonical approved root directory under a validated lowercase alias.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedRoot {
+    pub chatgpt: bool,
+    pub gemini: String,
     pub alias: String,
     pub path: PathBuf,
 }
@@ -196,6 +198,7 @@ pub struct ConnectionSettings {
 /// Validated v5 profile settings. The default is an unconfigured profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    pub disabled_permissions: Vec<String>,
     pub approved_roots: Vec<ApprovedRoot>,
     pub connections: ConnectionEnablement,
     pub connection_settings: ConnectionSettings,
@@ -233,6 +236,7 @@ impl Settings {
     pub fn root_pairs(&self) -> Vec<(String, PathBuf)> {
         self.approved_roots
             .iter()
+            .filter(|root| root.chatgpt)
             .map(|root| (root.alias.clone(), root.path.clone()))
             .collect()
     }
@@ -253,7 +257,7 @@ impl Settings {
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "version" | "approved_roots" | "connections" | "read_only"
+                "version" | "approved_roots" | "connections" | "read_only" | "disabled_permissions"
             )
         }) {
             return Err(SettingsError::UnknownField);
@@ -273,7 +277,7 @@ impl Settings {
             let entry = entry.as_object().ok_or(SettingsError::InvalidRoot)?;
             if entry
                 .keys()
-                .any(|key| !matches!(key.as_str(), "alias" | "path"))
+                .any(|key| !matches!(key.as_str(), "alias" | "path" | "chatgpt" | "gemini"))
             {
                 return Err(SettingsError::UnknownField);
             }
@@ -285,7 +289,18 @@ impl Settings {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or(SettingsError::InvalidRoot)?;
-            approved_roots.push(validate_root(alias, path)?);
+            let mut root = validate_root(alias, path)?;
+            if let Some(value) = entry.get("chatgpt") {
+                root.chatgpt = value.as_bool().ok_or(SettingsError::InvalidRoot)?;
+            }
+            if let Some(value) = entry.get("gemini") {
+                let mode = value.as_str().ok_or(SettingsError::InvalidRoot)?;
+                if !matches!(mode, "off" | "read" | "edit") {
+                    return Err(SettingsError::InvalidRoot);
+                }
+                root.gemini = mode.to_owned();
+            }
+            approved_roots.push(root);
         }
         check_root_overlaps(&approved_roots)?;
         let connections_value = object
@@ -337,12 +352,217 @@ impl Settings {
             .and_then(Value::as_bool)
             .ok_or(SettingsError::InvalidValue)?;
         Ok(Self {
+            disabled_permissions: permission_names(object.get("disabled_permissions"))?,
             approved_roots,
             connections,
             connection_settings,
             read_only,
         })
     }
+}
+
+/// Only these edits can be made from a local settings controller. Channel
+/// credentials are never round-tripped through any client.
+pub enum SettingsEdit {
+    ReadOnly(bool),
+    Permission {
+        name: String,
+        enabled: bool,
+    },
+    Add(PathBuf),
+    Rename {
+        alias: String,
+        replacement: String,
+    },
+    Remove(String),
+    Share {
+        alias: String,
+        chatgpt: bool,
+        gemini: String,
+    },
+}
+
+pub const PERMISSIONS: [&str; 13] = [
+    "browse",
+    "search",
+    "read",
+    "metadata",
+    "create",
+    "edit",
+    "move_file",
+    "delete_file",
+    "command",
+    "screen",
+    "control",
+    "clipboard_read",
+    "clipboard_write",
+];
+
+fn permission_names(value: Option<&Value>) -> Result<Vec<String>, SettingsError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    for entry in value.as_array().ok_or(SettingsError::InvalidValue)? {
+        let name = entry.as_str().ok_or(SettingsError::InvalidValue)?;
+        if !PERMISSIONS.contains(&name) || names.iter().any(|n| n == name) {
+            return Err(SettingsError::InvalidValue);
+        }
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+impl Settings {
+    pub fn restrict(&self, mut caps: crate::EffectiveCapabilities) -> crate::EffectiveCapabilities {
+        for name in &self.disabled_permissions {
+            match name.as_str() {
+                "browse" => caps.browse = false,
+                "search" => caps.search = false,
+                "read" => caps.read = false,
+                "metadata" => caps.metadata = false,
+                "create" => caps.create = false,
+                "edit" => caps.edit = false,
+                "move_file" => caps.move_file = false,
+                "delete_file" => caps.delete_file = false,
+                "command" => caps.command = false,
+                "screen" => caps.screen = false,
+                "control" => caps.control = false,
+                "clipboard_read" => caps.clipboard_read = false,
+                "clipboard_write" => caps.clipboard_write = false,
+                _ => return crate::read_only_capabilities(caps),
+            }
+        }
+        if self.read_only {
+            crate::read_only_capabilities(caps)
+        } else {
+            caps
+        }
+    }
+
+    /// Call only while holding the admitted profile's exclusive owner lease.
+    /// Preserve the original JSON channel objects and reject concurrent changes.
+    pub fn edit(profile: &Path, edit: SettingsEdit) -> Result<(), SettingsError> {
+        use serde_json::json;
+        crate::validate_profile(profile).map_err(|_| SettingsError::Unsafe)?;
+        let path = profile.join(SETTINGS_FILE);
+        let original = read_bounded(&path)?;
+        let mut doc = if let Some(file) = &original {
+            let before = Self::parse(&file.bytes)?;
+            #[cfg(unix)]
+            if before.contains_channel_config() && file.mode & 0o077 != 0 {
+                return Err(SettingsError::InsecurePermissions);
+            }
+            #[cfg(not(unix))]
+            drop(before);
+            strict_json::parse(&file.bytes).map_err(|_| SettingsError::Malformed)?
+        } else {
+            json!({"version":1,"approved_roots":[],"connections":{"gemini_gateway":false,
+                "tailscale":false,"zrok2":false,"openai_tunnel":false},"read_only":false})
+        };
+        let roots = doc["approved_roots"]
+            .as_array_mut()
+            .ok_or(SettingsError::InvalidRoot)?;
+        match edit {
+            SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
+            SettingsEdit::Permission { name, enabled } => {
+                let single = [name.as_str()];
+                let group: &[&str] = match name.as_str() {
+                    "look" => &PERMISSIONS[..4],
+                    "change" => &PERMISSIONS[4..8],
+                    "programs" => &PERMISSIONS[8..9],
+                    "desktop" => &PERMISSIONS[9..],
+                    key if PERMISSIONS.contains(&key) => &single,
+                    _ => return Err(SettingsError::InvalidValue),
+                };
+                let mut disabled = permission_names(doc.get("disabled_permissions"))?;
+                disabled.retain(|n| !group.contains(&n.as_str()));
+                if !enabled {
+                    disabled.extend(group.iter().map(|s| s.to_string()));
+                }
+                doc["disabled_permissions"] = json!(disabled);
+            }
+            SettingsEdit::Add(folder) => {
+                let aliases: Vec<_> = roots
+                    .iter()
+                    .filter_map(|r| r["alias"].as_str().map(String::from))
+                    .collect();
+                let alias = comgu_files::unique_root_name(&folder, &aliases)
+                    .map_err(|_| SettingsError::InvalidRoot)?;
+                let root =
+                    validate_root(&alias, folder.to_str().ok_or(SettingsError::InvalidRoot)?)?;
+                if root.path.starts_with(profile) || profile.starts_with(&root.path) {
+                    return Err(SettingsError::InvalidRoot);
+                }
+                roots.push(json!({"alias":alias,"path":root.path,"chatgpt":true,"gemini":"off"}));
+            }
+            SettingsEdit::Remove(alias) => {
+                let index = roots
+                    .iter()
+                    .position(|r| r["alias"] == alias)
+                    .ok_or(SettingsError::InvalidRoot)?;
+                roots.remove(index);
+            }
+            SettingsEdit::Rename { alias, replacement } => {
+                let root = roots
+                    .iter_mut()
+                    .find(|r| r["alias"] == alias)
+                    .ok_or(SettingsError::InvalidRoot)?;
+                root["alias"] = json!(replacement);
+            }
+            SettingsEdit::Share {
+                alias,
+                chatgpt,
+                gemini,
+            } => {
+                let root = roots
+                    .iter_mut()
+                    .find(|r| r["alias"] == alias)
+                    .ok_or(SettingsError::InvalidRoot)?;
+                root["chatgpt"] = json!(chatgpt);
+                root["gemini"] = json!(gemini);
+            }
+        }
+        let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+        Self::parse(&bytes)?;
+        atomic_save(&path, original.as_ref(), &bytes)
+    }
+}
+
+fn atomic_save(
+    path: &Path,
+    original: Option<&SettingsFile>,
+    bytes: &[u8],
+) -> Result<(), SettingsError> {
+    use std::io::Write;
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| SettingsError::Unavailable)?;
+    let temp = path.with_file_name(format!(".settings-{:032x}.tmp", u128::from_le_bytes(nonce)));
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|_| SettingsError::Unavailable)?;
+    let result = (|| {
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| SettingsError::Unavailable)?;
+        drop(file);
+        let current = read_bounded(path)?;
+        if current.as_ref().map(|f| &f.bytes) != original.map(|f| &f.bytes) {
+            return Err(SettingsError::Unavailable);
+        }
+        fs::rename(&temp, path).map_err(|_| SettingsError::Unavailable)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 type ChannelFields<'a> = Option<&'a Map<String, Value>>;
@@ -480,6 +700,8 @@ fn validate_root(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError>
         return Err(SettingsError::InvalidRoot);
     }
     Ok(ApprovedRoot {
+        chatgpt: true,
+        gemini: "off".into(),
         alias: alias.to_owned(),
         path: canonical,
     })
@@ -741,6 +963,8 @@ mod tests {
         assert_eq!(
             settings.approved_roots,
             vec![ApprovedRoot {
+                chatgpt: true,
+                gemini: "off".into(),
                 alias: "project".to_owned(),
                 path: canonical(&other),
             }]

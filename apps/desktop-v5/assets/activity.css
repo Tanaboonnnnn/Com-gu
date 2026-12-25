@@ -308,3 +308,16 @@ nav .nav-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowr
   nav .nav-btn .ico { display: none; }
   .tool-row { grid-template-columns: minmax(0, 1fr) auto; }
 }
+
+button.switch { border: 0; padding: 0; cursor: pointer; }
+button[aria-pressed]::before { content: "○ "; }
+button[aria-pressed="true"]::before { content: "✓ "; }
+button[aria-pressed="true"] { color: var(--green); border-color: var(--green-line); }
+button:disabled { cursor: default; }
+.folder .row-actions { flex-wrap: wrap; gap: 6px; }
+.folder input, .folder select { background: var(--sunk); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px; }
+.folder input { min-width: 0; }
+.folder select { appearance: none; width: auto; font-size: 12px; padding: 8px 12px; cursor: pointer; }
+.folder select:focus-visible { outline-offset: 1px; }
+#perms-body > .hint { margin: 0 14px 8px; }
+#perms-body > button, #folders-body > button { margin: 0 14px 8px; }

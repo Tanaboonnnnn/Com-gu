@@ -9,8 +9,7 @@ mod lifecycle;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
-#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]
-mod status_reply;
+use comgu_local_control::status_client as status_reply;
 mod updater;
 
 use std::process::ExitCode;
@@ -58,6 +57,13 @@ fn main() -> ExitCode {
             activity::tools_state,
             activity::connections_state,
             activity::settings_summary,
+            lifecycle::folder_list,
+            lifecycle::folder_add,
+            lifecycle::folder_share,
+            lifecycle::folder_remove,
+            lifecycle::folder_rename,
+            lifecycle::set_permission,
+            lifecycle::set_read_only,
             updater::update_status,
             updater::update_check,
             updater::update_install

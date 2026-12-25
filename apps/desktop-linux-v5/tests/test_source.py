@@ -116,7 +116,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("ExitCode::from(78)", rust)
         self.assertIn(".data_directory(data_directory.clone())", rust)
         self.assertIn(
-            '#[path = "../../../native/crates/comgu-local-control/src/status_client/reply.rs"]',
+            'use comgu_local_control::status_client as status_reply;',
             rust,
         )
         self.assertIn('#[path = "../../desktop-linux-home/src/origin.rs"]', rust)
@@ -162,8 +162,8 @@ class SourceChecks(unittest.TestCase):
     def test_activity_client_is_bounded_same_owner_and_read_only(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (
-            '#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]',
-            '#[path = "../../../native/crates/comgu-local-control/src/state.rs"]',
+            'pub(crate) use comgu_local_control::activity as wire;',
+            'pub(crate) use comgu_local_control::state;',
             "comgu_linux_location::admit_profile", "effective_uid()", "socket_peer_uid(&stream)",
             "UnixStream::connect", "symlink_metadata", "is_socket()", "0o600", "nlink() != 1",
             "OFlags::NOFOLLOW", "decode_list_reply", "decode_detail_reply",
@@ -405,7 +405,7 @@ class SourceChecks(unittest.TestCase):
         } <= set(deps))
         self.assertTrue(set(deps) <= {
             "comgu-linux-location", "rustix", "serde", "serde_json", "tauri", "tauri-build",
-            "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
+            "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater", "gtk",
         })
         self.assertEqual(own["comgu-updater"]["dependencies"], [
             "rustls", "serde", "serde_json", "sha2", "ureq",

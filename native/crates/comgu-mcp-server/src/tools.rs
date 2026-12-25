@@ -148,6 +148,7 @@ pub struct SurfaceToolState {
 /// state derived from the listener's exposure cache and the live capabilities.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceStateProjection {
+    pub capabilities: EffectiveCapabilities,
     pub surface: &'static str,
     pub server_name: &'static str,
     pub tools: Vec<SurfaceToolState>,

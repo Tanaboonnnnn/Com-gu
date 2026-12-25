@@ -10,9 +10,7 @@
 //! By default every session is OS-confined with a policy derived from the
 //! resolved working directory's approved roots and the command's program
 //! ([`ConfinementPolicy::for_exec_session`]). When the platform mechanism is
-//! unavailable the session falls back to unconfined execution and the
-//! response reports `confinement: "unavailable"` with a warning; an explicit
-//! policy fails closed instead.
+//! unavailable both default and explicit policies refuse the spawn.
 
 use crate::ExecResponse;
 use crate::apply_patch::intercept_exec_patch;
@@ -65,8 +63,7 @@ const DRAIN_CHUNK_BYTES: usize = 64 * 1024;
 pub enum ConfinementMode {
     /// Default: confine each session with a policy derived from the resolved
     /// working directory's approved roots and the command's program. When the
-    /// OS mechanism is unavailable the session runs unconfined and the
-    /// response reports `confinement: "unavailable"` with a warning.
+    /// OS mechanism is unavailable the command is refused.
     Default,
     /// Confine every session with this explicit policy. A preparation failure
     /// refuses the spawn (fail closed, no unconfined fallback).
@@ -113,7 +110,6 @@ impl ExecConfig {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ConfinementStatus {
     Enforced,
-    Unavailable,
     Disabled,
 }
 
@@ -121,7 +117,6 @@ impl ConfinementStatus {
     fn as_str(self) -> &'static str {
         match self {
             Self::Enforced => "enforced",
-            Self::Unavailable => "unavailable",
             Self::Disabled => "disabled",
         }
     }
@@ -129,9 +124,6 @@ impl ConfinementStatus {
     fn warning(self) -> Option<&'static str> {
         match self {
             Self::Enforced => None,
-            Self::Unavailable => Some(
-                "Confinement: unavailable (the OS confinement policy could not be enforced); the command ran unconfined.",
-            ),
             Self::Disabled => Some("Confinement: disabled; the command ran unconfined."),
         }
     }
@@ -139,8 +131,6 @@ impl ConfinementStatus {
 
 struct CommandPlan {
     spec: CommandSpec,
-    unconfined: CommandSpec,
-    fallback: bool,
     status: ConfinementStatus,
 }
 
@@ -695,18 +685,18 @@ impl ExecManager {
             id
         };
         let first_plan = &plans[0];
-        let (first_session, first_status) = create_with_fallback(first_plan, |spec| {
+        let (first_session, first_status) = create_planned(first_plan, |spec| {
             self.engine.create_session(self.owner, spec)
         })
         .map_err(|error| {
+            if error == TerminalError::ConfinementUnsupported {
+                log_confinement_unavailable(self.event_log.as_ref());
+            }
             format!(
                 "exec_command failed: could not start process: {}",
                 describe_terminal_error(error)
             )
         })?;
-        if first_status == ConfinementStatus::Unavailable {
-            log_confinement_unavailable(self.event_log.as_ref());
-        }
         let shared = Arc::new(SessionShared {
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
@@ -852,22 +842,12 @@ fn run_session(
     for (index, plan) in plans.into_iter().enumerate() {
         let current = match session.take() {
             Some(session) => session,
-            None => match create_with_fallback(&plan, |spec| engine.create_session(owner, spec)) {
-                Ok((session, status)) => {
-                    if status == ConfinementStatus::Unavailable {
-                        let mut state = shared
-                            .state
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        if state.confinement != ConfinementStatus::Unavailable {
-                            state.confinement = ConfinementStatus::Unavailable;
-                            drop(state);
-                            log_confinement_unavailable(options.event_log.as_ref());
-                        }
-                    }
-                    session
-                }
+            None => match create_planned(&plan, |spec| engine.create_session(owner, spec)) {
+                Ok((session, _)) => session,
                 Err(error) => {
+                    if error == TerminalError::ConfinementUnsupported {
+                        log_confinement_unavailable(options.event_log.as_ref());
+                    }
                     let message = format!(
                         "exec_command failed: could not start command {}: {}\n",
                         index + 1,
@@ -1033,53 +1013,37 @@ fn plan_command(
 ) -> Result<CommandPlan, String> {
     match mode {
         ConfinementMode::Disabled => Ok(CommandPlan {
-            spec: base.clone(),
-            unconfined: base,
-            fallback: false,
+            spec: base,
             status: ConfinementStatus::Disabled,
         }),
-        ConfinementMode::Policy(policy) => {
-            let unconfined = base.clone();
-            Ok(CommandPlan {
-                spec: base.with_confinement(policy.clone()),
-                unconfined,
-                fallback: false,
-                status: ConfinementStatus::Enforced,
-            })
-        }
+        ConfinementMode::Policy(policy) => Ok(CommandPlan {
+            spec: base.with_confinement(policy.clone()),
+            status: ConfinementStatus::Enforced,
+        }),
         ConfinementMode::Default => {
             let policy = ConfinementPolicy::for_exec_session(roots, program)
                 .map_err(|_| "the confinement policy could not be prepared".to_owned())?;
-            let unconfined = base.clone();
             Ok(CommandPlan {
                 spec: base.with_confinement(policy),
-                unconfined,
-                fallback: true,
                 status: ConfinementStatus::Enforced,
             })
         }
     }
 }
 
-fn create_with_fallback<T>(
+fn create_planned<T>(
     plan: &CommandPlan,
-    mut create: impl FnMut(CommandSpec) -> Result<T, TerminalError>,
+    create: impl FnOnce(CommandSpec) -> Result<T, TerminalError>,
 ) -> Result<(T, ConfinementStatus), TerminalError> {
-    match create(plan.spec.clone()) {
-        Ok(session) => Ok((session, plan.status)),
-        Err(TerminalError::ConfinementUnsupported) if plan.fallback => {
-            let session = create(plan.unconfined.clone())?;
-            Ok((session, ConfinementStatus::Unavailable))
-        }
-        Err(error) => Err(error),
-    }
+    // Never retry with a weaker policy, including later commands in a batch.
+    create(plan.spec.clone()).map(|session| (session, plan.status))
 }
 
 fn log_confinement_unavailable(log: Option<&EventLog>) {
     if let Some(log) = log {
         log(
             "confinement_unavailable",
-            &format!("platform={} fallback=unconfined", std::env::consts::OS),
+            &format!("platform={} action=refused", std::env::consts::OS),
         );
     }
 }
@@ -1312,11 +1276,9 @@ mod tests {
         }
     }
 
-    fn test_plan(fallback: bool, status: ConfinementStatus) -> CommandPlan {
+    fn test_plan(status: ConfinementStatus) -> CommandPlan {
         CommandPlan {
             spec: test_spec(true),
-            unconfined: test_spec(false),
-            fallback,
             status,
         }
     }
@@ -1340,10 +1302,10 @@ mod tests {
     }
 
     #[test]
-    fn default_confinement_falls_back_when_unsupported() {
-        let plan = test_plan(true, ConfinementStatus::Enforced);
+    fn default_confinement_refuses_without_retry_when_unsupported() {
+        let plan = test_plan(ConfinementStatus::Enforced);
         let mut calls = 0;
-        let result = create_with_fallback(&plan, |spec| {
+        let result = create_planned(&plan, |spec| {
             calls += 1;
             if spec.confinement().is_some() {
                 Err(TerminalError::ConfinementUnsupported)
@@ -1351,15 +1313,15 @@ mod tests {
                 Ok(7u32)
             }
         });
-        assert_eq!(result, Ok((7, ConfinementStatus::Unavailable)));
-        assert_eq!(calls, 2);
+        assert_eq!(result, Err(TerminalError::ConfinementUnsupported));
+        assert_eq!(calls, 1);
     }
 
     #[test]
     fn default_confinement_fails_closed_on_other_prepare_errors() {
-        let plan = test_plan(true, ConfinementStatus::Enforced);
+        let plan = test_plan(ConfinementStatus::Enforced);
         let mut calls = 0;
-        let result = create_with_fallback(&plan, |_| {
+        let result = create_planned(&plan, |_| {
             calls += 1;
             Err::<u32, _>(TerminalError::ConfinementUnavailable)
         });
@@ -1369,9 +1331,9 @@ mod tests {
 
     #[test]
     fn explicit_policy_fails_closed_when_unavailable() {
-        let plan = test_plan(false, ConfinementStatus::Enforced);
+        let plan = test_plan(ConfinementStatus::Enforced);
         let mut calls = 0;
-        let result = create_with_fallback(&plan, |_| {
+        let result = create_planned(&plan, |_| {
             calls += 1;
             Err::<u32, _>(TerminalError::ConfinementUnsupported)
         });
@@ -1407,20 +1369,13 @@ mod tests {
         let events = events.lock().unwrap_or_else(|error| error.into_inner());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0, "confinement_unavailable");
-        assert!(events[0].1.contains("fallback=unconfined"), "{events:?}");
+        assert!(events[0].1.contains("action=refused"), "{events:?}");
     }
 
     #[test]
     fn confinement_status_reports_unconfined_warnings() {
         assert_eq!(ConfinementStatus::Enforced.as_str(), "enforced");
         assert_eq!(ConfinementStatus::Enforced.warning(), None);
-        assert_eq!(ConfinementStatus::Unavailable.as_str(), "unavailable");
-        assert!(
-            ConfinementStatus::Unavailable
-                .warning()
-                .unwrap()
-                .contains("unconfined")
-        );
         assert_eq!(ConfinementStatus::Disabled.as_str(), "disabled");
         assert!(
             ConfinementStatus::Disabled
@@ -1439,14 +1394,6 @@ mod tests {
         let enforced = attach_confinement(response(), ConfinementStatus::Enforced);
         assert_eq!(enforced.structured["confinement"], "enforced");
         assert_eq!(enforced.text, "Chunk ID: abc\nOutput:\nhi");
-        let unavailable = attach_confinement(response(), ConfinementStatus::Unavailable);
-        assert_eq!(unavailable.structured["confinement"], "unavailable");
-        assert!(
-            unavailable.text.starts_with("Confinement: unavailable"),
-            "{}",
-            unavailable.text
-        );
-        assert!(unavailable.text.ends_with("Chunk ID: abc\nOutput:\nhi"));
         let disabled = attach_confinement(response(), ConfinementStatus::Disabled);
         assert_eq!(disabled.structured["confinement"], "disabled");
         assert!(disabled.text.starts_with("Confinement: disabled"));

@@ -189,6 +189,7 @@ impl SurfaceProfile {
             }
         };
         SurfaceStateProjection {
+            capabilities,
             surface: self.surface_name(),
             server_name: self.server_name,
             tools,

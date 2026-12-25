@@ -162,9 +162,9 @@ class SourceChecks(unittest.TestCase):
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (
-            '#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]',
+            'pub(crate) use comgu_local_control::activity as wire;',
             '#[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]',
-            '#[path = "../../../native/crates/comgu-local-control/src/state.rs"]',
+            'pub(crate) use comgu_local_control::state;',
             "windows_client::admit_profile", "windows_client::read_token",
             "windows_client::pipe_name", "OpenOptions", "security_qos_flags",
             "SECURITY_SQOS_PRESENT", "SECURITY_IDENTIFICATION", "decode_list_reply",
@@ -393,11 +393,11 @@ class SourceChecks(unittest.TestCase):
         })
         deps = own["comgu-v5-desktop"]["dependencies"]
         self.assertTrue({
-            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "rfd", "serde",
             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
         } <= set(deps))
         self.assertTrue(set(deps) <= {
-            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "serde",
+            "base64 0.23.1", "comgu-windows-owner-fs", "getrandom 0.3.4", "rfd", "serde",
             "serde_json", "tauri", "tauri-build", "windows-sys 0.61.2",
             "comgu-core-runtime", "comgu-local-control", "comgu-profile", "comgu-updater",
         })

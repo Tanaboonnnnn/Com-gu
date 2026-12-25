@@ -36,6 +36,26 @@ pub struct EffectiveCapabilities {
     pub clipboard_read: bool,
     pub clipboard_write: bool,
 }
+impl EffectiveCapabilities {
+    #[must_use]
+    pub fn intersection(self, other: Self) -> Self {
+        Self {
+            browse: self.browse && other.browse,
+            search: self.search && other.search,
+            read: self.read && other.read,
+            metadata: self.metadata && other.metadata,
+            create: self.create && other.create,
+            edit: self.edit && other.edit,
+            move_file: self.move_file && other.move_file,
+            delete_file: self.delete_file && other.delete_file,
+            command: self.command && other.command,
+            screen: self.screen && other.screen,
+            control: self.control && other.control,
+            clipboard_read: self.clipboard_read && other.clipboard_read,
+            clipboard_write: self.clipboard_write && other.clipboard_write,
+        }
+    }
+}
 
 /// Whole-feature switches that expose Core tools independently of the
 /// capability checkboxes. The owning service supplies the effective values

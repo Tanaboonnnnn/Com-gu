@@ -43,3 +43,4 @@ smoke-switch.txt
 # Exact manifest resource compiled by scripts/build-tailscale-localapi.mjs.
 /packages/tailscale-localapi/execution_windows_amd64.syso
 /packages/tailscale-localapi/execution_windows_arm64.syso
+/apps/desktop-linux-v5/gen/

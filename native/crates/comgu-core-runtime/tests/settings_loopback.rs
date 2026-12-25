@@ -485,3 +485,124 @@ fn invalid_settings_refuse_startup_before_creating_state() {
         assert!(ProfileLease::try_acquire(&profile).is_ok());
     }
 }
+
+#[test]
+fn folder_grants_are_independent_and_revocation_survives_reopen() {
+    use comgu_core_runtime::{Settings, SettingsEdit};
+    let scratch = Scratch::new("folder-policy");
+    let profile = scratch.profile();
+    let docs = scratch.dir("docs");
+    let code = scratch.dir("code");
+    scratch.file("docs/note.txt", b"docs-only");
+    scratch.file("code/note.txt", b"code-only");
+    write_settings(
+        &profile,
+        &[("docs", &docs), ("code", &code)],
+        [false; 4],
+        false,
+    );
+    for grant in ["read", "off"] {
+        let lease = ProfileLease::try_acquire(&profile).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "docs".into(),
+                chatgpt: false,
+                gemini: grant.into(),
+            },
+        )
+        .unwrap();
+        let runtime = CoreRuntime::start(runtime_config(&profile), lease).unwrap();
+        let port = runtime.mcp_port().unwrap();
+        let core = url_path(runtime.core_url().unwrap(), port);
+        let gemini = url_path(runtime.gemini_url().unwrap(), port);
+        for (route, alias, allowed) in [
+            (core, "code", true),
+            (core, "docs", false),
+            (gemini, "code", false),
+            (gemini, "docs", grant == "read"),
+        ] {
+            let read = post_json(
+                port,
+                route,
+                &call_body(
+                    json!(1),
+                    "read",
+                    json!({"paths":[format!("/{alias}/note.txt")]}),
+                ),
+            );
+            assert_eq!(read.status, 200);
+            let rpc = read.sse_json();
+            assert_eq!(rpc["result"]["isError"] == true, !allowed, "{rpc}");
+            assert_eq!(rpc.to_string().contains(&format!("{alias}-only")), allowed);
+        }
+        let tools = tool_names(&post_json(port, gemini, &list_body(false)));
+        assert!(tools.contains(&"read".to_owned()));
+        assert!(!tools.iter().any(|t| matches!(
+            t.as_str(),
+            "exec_command" | "write_stdin" | "apply_patch" | "computer"
+        )));
+        assert!(runtime.shutdown().completed());
+    }
+}
+
+#[test]
+fn settings_edits_preserve_channel_configuration_and_reject_invalid_renames() {
+    use comgu_core_runtime::{Settings, SettingsEdit};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-edit");
+    let profile = scratch.profile();
+    let _lease = ProfileLease::try_acquire(&profile).unwrap();
+    let path = profile.join(SETTINGS_FILE);
+    let channels = json!({"openai_tunnel":{"enabled":false,"api_key":"fixture-only"},
+        "zrok2":false, "tailscale":false, "gemini_gateway":false});
+    fs::write(
+        &path,
+        json!({"version":1,"approved_roots":[],"connections":channels,"read_only":false})
+            .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(scratch.dir("demo"))).unwrap();
+    Settings::edit(
+        &profile,
+        SettingsEdit::Permission {
+            name: "change".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::Rename {
+                alias: "demo".into(),
+                replacement: "bad/name".into()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(before, fs::read(&path).unwrap());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let updated = Settings::load(&profile).unwrap();
+    assert!(updated.read_only);
+    assert!(
+        !updated
+            .restrict(comgu_core_runtime::core_capabilities())
+            .command
+    );
+    Settings::edit(&profile, SettingsEdit::ReadOnly(false)).unwrap();
+    let caps = Settings::load(&profile)
+        .unwrap()
+        .restrict(comgu_core_runtime::core_capabilities());
+    assert!(!caps.edit && !caps.create && caps.read);
+    Settings::edit(&profile, SettingsEdit::Remove("demo".into())).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["connections"], channels);
+    assert_eq!(saved["approved_roots"], json!([]));
+}

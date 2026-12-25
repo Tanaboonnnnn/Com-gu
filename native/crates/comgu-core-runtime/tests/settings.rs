@@ -99,6 +99,8 @@ fn load_accepts_valid_settings_and_canonicalizes_roots() {
     assert_eq!(
         settings.approved_roots,
         vec![ApprovedRoot {
+            chatgpt: true,
+            gemini: "off".into(),
             alias: "project".to_owned(),
             path: canonical(&other),
         }]

@@ -18,12 +18,10 @@ use crate::home_status_reply::{
     STATUS_REPLY_LIMIT, StatusReply, StatusReport, decode_status_report,
 };
 
-#[path = "../../../native/crates/comgu-local-control/src/state.rs"]
-pub(crate) mod state;
+pub(crate) use comgu_local_control::state;
 #[path = "../../../native/crates/comgu-local-control/src/windows_client.rs"]
 mod windows_client;
-#[path = "../../../native/crates/comgu-local-control/src/activity.rs"]
-pub(crate) mod wire;
+pub(crate) use comgu_local_control::activity as wire;
 
 const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;

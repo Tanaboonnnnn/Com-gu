@@ -125,6 +125,7 @@ impl std::error::Error for ServerError {}
 /// A bound, running loopback listener. Dropping it stops the listener and
 /// joins its thread.
 pub struct RunningServer {
+    gemini_caps: Option<EffectiveCapabilities>,
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
     caches: Arc<[Mutex<ExposureCache>; 3]>,
@@ -136,6 +137,7 @@ pub struct RunningServer {
 /// Projecting never widens exposure; it only reads the current snapshots.
 #[derive(Clone)]
 pub struct SurfaceProjectionHandle {
+    gemini_caps: Option<EffectiveCapabilities>,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
 }
 
@@ -166,7 +168,12 @@ impl SurfaceProjectionHandle {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .snapshot(profile.cache_surface());
-                profile.project(snapshot, capabilities)
+                let effective = if profile.cache_surface() == Surface::Gemini {
+                    self.gemini_caps.unwrap_or(capabilities)
+                } else {
+                    capabilities
+                };
+                profile.project(snapshot, effective)
             })
             .collect()
     }
@@ -226,6 +233,7 @@ impl RunningServer {
     #[must_use]
     pub fn projection_handle(&self) -> SurfaceProjectionHandle {
         SurfaceProjectionHandle {
+            gemini_caps: self.gemini_caps,
             caches: Arc::clone(&self.caches),
         }
     }
@@ -256,6 +264,7 @@ pub struct McpServer {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     desktop_backend: Arc<dyn DesktopBackend>,
 }
 
@@ -269,8 +278,20 @@ impl McpServer {
             config,
             live: Arc::new(live),
             backend: Arc::new(backend),
+            gemini: None,
             desktop_backend: Arc::new(UnavailableDesktopBackend),
         }
+    }
+
+    /// Give the combined route its own approved roots and capability ceiling.
+    #[must_use]
+    pub fn with_gemini_backend(
+        mut self,
+        caps: EffectiveCapabilities,
+        backend: impl CoreBackend,
+    ) -> Self {
+        self.gemini = Some((caps, Arc::new(backend)));
+        self
     }
 
     /// Replaces the default `TOOL_UNAVAILABLE` Desktop seam. The CUA adapter
@@ -286,6 +307,7 @@ impl McpServer {
     /// current-thread Tokio runtime.
     pub fn start(self) -> Result<RunningServer, ServerError> {
         let routes = self.config.routes.clone();
+        let gemini_caps = self.gemini.as_ref().map(|(caps, _)| *caps);
         let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
             Mutex::new(ExposureCache::new(PROFILES[index].placement()))
         }));
@@ -328,6 +350,7 @@ impl McpServer {
                         config: self.config,
                         live: self.live,
                         backend: self.backend,
+                        gemini: self.gemini,
                         desktop_backend: self.desktop_backend,
                         caches: thread_caches,
                         responses: Mutex::new(ResponseCache::default()),
@@ -354,6 +377,7 @@ impl McpServer {
         let endpoints =
             std::array::from_fn(|index| PROFILES[index].endpoint(&base, &routes[index]));
         Ok(RunningServer {
+            gemini_caps,
             port,
             endpoints,
             caches,
@@ -387,6 +411,7 @@ struct ConnectionContext {
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
+    gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     desktop_backend: Arc<dyn DesktopBackend>,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     responses: Mutex<ResponseCache>,
@@ -413,6 +438,18 @@ struct InitCacheEntry {
 }
 
 impl ConnectionContext {
+    fn for_surface(&self, surface: Surface) -> (LiveContext, &dyn CoreBackend) {
+        let mut live = (self.live)();
+        if surface == Surface::Gemini
+            && let Some((caps, backend)) = &self.gemini
+        {
+            // A cached route can never restore a revoked live grant.
+            live.capabilities = live.capabilities.intersection(*caps);
+            return (live, backend.as_ref());
+        }
+        (live, self.backend.as_ref())
+    }
+
     fn snapshot(&self, surface: Surface, live: LiveContext) -> ExposureSnapshot {
         let profile = SurfaceProfile::of(surface);
         self.caches[profile.cache_surface().index()]
@@ -1143,7 +1180,7 @@ async fn handle_mcp(
     match decision {
         Decision::Reply { id, reply } => {
             let profile = SurfaceProfile::of(surface);
-            let live = (context.live)();
+            let (live, _) = context.for_surface(surface);
             let snapshot = context.snapshot(surface, live);
             match reply {
                 Reply::Initialized { version } => {
@@ -1255,7 +1292,7 @@ async fn handle_tools_call(
             true
         }
     };
-    let live = (context.live)();
+    let (live, backend) = context.for_surface(surface);
     let snapshot = context.snapshot(surface, live);
     let profile = SurfaceProfile::of(surface);
     let Some(resolved) = profile.resolve(name) else {
@@ -1273,8 +1310,7 @@ async fn handle_tools_call(
             }
             Prerequisite::NeedsDispatchAuthorization => {
                 let request_id = request_id_header(headers);
-                let outcome = context
-                    .backend
+                let outcome = backend
                     .call(ToolCall {
                         tool,
                         arguments,

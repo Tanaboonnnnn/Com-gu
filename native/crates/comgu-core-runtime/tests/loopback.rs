@@ -203,7 +203,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
             tools
                 .surfaces
                 .iter()
-                .all(|surface| surface.capabilities.command)
+                .all(|surface| surface.capabilities.command == (surface.surface != "gemini"))
         );
         assert!(
             tools
@@ -370,16 +370,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect();
-        assert_eq!(
-            gemini_tools,
-            [
-                "read",
-                "view_image",
-                "apply_patch",
-                "exec_command",
-                "write_stdin"
-            ]
-        );
+        assert_eq!(gemini_tools, ["read", "view_image", "find"]);
         assert!(tools.surfaces[2].tools.iter().all(|tool| tool.live));
 
         let list = wait_for_activity(&profile, token.as_str(), |list| {
