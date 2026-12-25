@@ -726,6 +726,12 @@ pub fn help_text() -> String {
         "  profile, settings    Inspect the admitted Core settings summary.\n",
         "  doctor            Read-only diagnostics for a running Core.\n",
         "  roots [list]      List approved roots from the Core settings summary.\n",
+        "  setup [--root <path>]   Prepare a private native profile offline (Linux).\n",
+        "  roots add <path> | remove <alias>   Change approved folders offline (Linux).\n",
+        "  permissions [<name|read-only> on|off]   Live grants or offline edit (Linux).\n",
+        "  connect|disconnect <provider>   Save existing provider enablement offline (Linux).\n",
+        "  machine [show]    Inspect the reported native profile, not machine identity.\n",
+        "  service status   Inspect the live owner, not an OS service manager.\n",
         "  tui, dashboard    Open the dashboard on an interactive terminal.\n",
         "\nOptions:\n",
         "  --profile <path>  Explicit v5 profile path (required for runtime commands).\n",
@@ -736,9 +742,12 @@ pub fn help_text() -> String {
         "  Windows: start the installed Desktop, then use the same v5 profile path.\n",
         "  The inspection commands require a running, authenticated Core.\n",
         "  doctor reports machine identity, credential health and live desktop tests as NOT_RUN.\n",
-        "  Legacy setup, connect, disconnect, service, permissions, machine, logs,\n",
-        "  roots add/remove and doctor --repair-ownership are not native CLI commands.\n",
-        "  Use Desktop settings/setup for supported configuration; activity is job\n",
+        "  Linux offline edits require an exclusive profile lease, never start Core, and\n",
+        "  connect/disconnect saves provider intent only; it does not connect to a service.\n",
+        "  Providers: openai_tunnel, tailscale, zrok2 (already configured for connect).\n",
+        "  Windows: use Desktop settings/setup for owner configuration.\n",
+        "  Legacy service management, machine rename/clone, logs and doctor --repair-ownership\n",
+        "  are not native CLI commands; activity is job\n",
         "  history, not a raw log export.\n",
     ));
     text
@@ -747,7 +756,7 @@ pub fn help_text() -> String {
 pub fn usage(depth: ColorDepth) -> String {
     match depth {
         ColorDepth::Plain => {
-            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|tui|dashboard> [--profile <path>] [--json]\n".to_owned()
+            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n".to_owned()
         }
         _ => {
             let mut out = banner(depth);
@@ -1015,7 +1024,7 @@ mod tests {
         );
         assert_eq!(
             usage(ColorDepth::Plain),
-            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|tui|dashboard> [--profile <path>] [--json]\n"
+            "Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n"
         );
         let plain = [
             version(ColorDepth::Plain),

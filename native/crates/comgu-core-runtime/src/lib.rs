@@ -592,11 +592,11 @@ impl CoreRuntime {
         // The explicit owner lane is mutually exclusive with an already
         // configured Gemini gateway or the legacy zrok mock lifecycle.
         let enablement = connections.effective_enablement();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let hosted_grant = gateway_grant.clone();
         let mut connections =
             ConnectionManager::start(connections, gateway_grant, &config.profile, &mcp, &log);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if !enablement.gemini_gateway
             && !enablement.zrok2
             && let Some(grant) = hosted_grant
@@ -613,7 +613,7 @@ impl CoreRuntime {
                 mcp.authenticated_gemini_desktop(),
             );
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (&mut connections, enablement);
         log.event(
             "core_started",

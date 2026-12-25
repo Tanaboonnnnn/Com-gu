@@ -30,8 +30,19 @@ not Gemini-only grants; it does not change settings. Both commands refuse access
 no owner is running.
 On Ubuntu `comgu start --profile <path>` can own the profile in the foreground. On Windows the CLI can query a running owner, but `comgu start`
 does **not** currently start an owner: launch the installed Desktop instead.
-Do not substitute v4 `service`, `setup`, `connect` or `permissions` commands;
-they are not v5 CLI entry points.
+On Linux, explicit offline owner commands use the same private profile lease and
+settings validation as Desktop. They refuse while another owner holds the
+profile and never start Core: `setup [--root <path>]`, `roots add <path>`,
+`roots remove <alias>`, `permissions <name|read-only> on|off` and
+`connect|disconnect <openai_tunnel|tailscale|zrok2>`, all with the same explicit
+`--profile <path>`. Connect requires the provider to be configured already;
+it saves enablement only, for the next owner startup, not a live connection.
+Revoking a root never deletes its files. Windows owner configuration remains
+in installed Desktop. On both platforms, `permissions` reports the running
+Core's effective grants, `machine show` reports profile context with machine
+identity NOT_RUN, and `service status` reports the live owner with OS service
+status NOT_RUN. Legacy machine rename/clone and OS service installation are
+not native CLI operations. Use explicit `start` / `stop` for owner lifecycle.
 
 The archive smoke check verifies the host's x64 executable format and runs
 `version` plus a missing-profile refusal from archive read-back in a fresh

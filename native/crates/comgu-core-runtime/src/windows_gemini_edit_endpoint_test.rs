@@ -135,6 +135,7 @@ fn windows_production_held_editor_authenticated_gateway_receipt_and_grant_revoca
     let beta = scratch.dir("beta");
     let alpha_file = scratch.file("alpha/note.txt", b"alpha original\n");
     let beta_file = scratch.file("beta/note.txt", b"\xef\xbb\xbfbeta original\r\n");
+    let generic_file = scratch.file("beta/generic.txt", b"generic original\n");
     Settings::edit(&profile, SettingsEdit::Add(alpha)).unwrap();
     Settings::edit(&profile, SettingsEdit::Add(beta)).unwrap();
     for alias in ["alpha", "beta"] {
@@ -204,7 +205,16 @@ fn windows_production_held_editor_authenticated_gateway_receipt_and_grant_revoca
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read", "find", "files_patch_v1"]);
+    assert_eq!(
+        names,
+        [
+            "read",
+            "view_image",
+            "find",
+            "apply_patch",
+            "files_patch_v1"
+        ]
+    );
     let patch_tool = tools.last().unwrap();
     assert_eq!(patch_tool["annotations"]["destructiveHint"], true);
     assert_eq!(patch_tool["annotations"]["idempotentHint"], false);
@@ -238,9 +248,18 @@ fn windows_production_held_editor_authenticated_gateway_receipt_and_grant_revoca
     omitted.as_object_mut().unwrap().remove("workspace");
     assert_eq!(call("files_patch_v1", omitted)["result"]["isError"], true);
     assert_eq!(
-        call("apply_patch", json!({"patch":"not available"}))["error"]["code"],
-        -32602
+        call("apply_patch", json!({"patch":"not available"}))["result"]["isError"],
+        true
     );
+    let generic = call(
+        "apply_patch",
+        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Update File: generic.txt\n@@\n-generic original\n+generic changed\n*** End Patch"}),
+    );
+    assert_eq!(
+        generic["result"]["structuredContent"]["status"], "updated",
+        "{generic}"
+    );
+    assert_eq!(fs::read(&generic_file).unwrap(), b"generic changed\n");
     let read = call("read", json!({"workspace":"beta","paths":["note.txt"]}));
     assert!(
         read["result"]["content"][0]["text"]

@@ -152,6 +152,7 @@ impl GeminiWorkspaceEditor {
         settings: &Settings,
         profile: &Path,
         host_ceiling: EffectiveCapabilities,
+        generic: &[(String, Vec<u8>)],
     ) -> Result<Option<Self>, SettingsError> {
         let live = settings.restrict(host_ceiling);
         if !live.read || !live.edit {
@@ -190,7 +191,12 @@ impl GeminiWorkspaceEditor {
         // This compares the exact identity of each held root with the current
         // persisted edit mode, host ceiling and generation. A future relaunch
         // that can open an additional root must issue a new pairing.
-        let grant = settings.live_pairing_grant(profile, host_ceiling, &pin_identities)?;
+        let grant = settings.live_pairing_grant_with_generic(
+            profile,
+            host_ceiling,
+            &pin_identities,
+            generic,
+        )?;
         Ok(Some(Self {
             all_aliases,
             edit_aliases,

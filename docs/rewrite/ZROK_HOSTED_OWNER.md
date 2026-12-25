@@ -1,7 +1,7 @@
 # Hosted zrok owner lifecycle candidate
 
 The preceding hosted verifier is now callable from the trusted in-process
-Linux/Ubuntu Core owner. Native desktop confirmation must identify the exact
+Linux/Ubuntu and qualified ordinary-user Windows Core owner. Native desktop confirmation must identify the exact
 existing user-owned Reserved Name and the selected already approved Gemini
 folder, acknowledging public HTTPS sign-in. The owner handle is not a local
 control-token RPC, an MCP tool, a provider account manager or a raw Gemini
@@ -15,7 +15,21 @@ The Linux owner state resides in the fixed `gemini-zrok-native` child of the
 held profile directory: no-follow descriptor admission, exact current
 user/mode 0700, fixed record opens relative to that held directory, mode 0600
 single-link regular records, exclusive fresh stages and bounded reads.
-It does not reuse or change the legacy gateway directory or its ACLs.
+Windows admits only the actual committed installed-profile holder, with
+ordinary primary-token subject and exact protected local NTFS profile
+identity. It uses four closed records directly under that held profile:
+`zrok-native-pairing.json`, `zrok-native-route.json`,
+`zrok-native-resume.json`, and `zrok-native-log.jsonl`. Every operation
+pins the existing owner, compares the observed profile ID and checks the
+actual record owner, private ACL, normalized name, bounded size, and
+single-link regular-file identity. A shared gate for that same physical
+profile serializes all record operations and log rotation. Fresh private
+stages use exact TokenUser and the original restrictive DACL; a successful
+replacement is flushed and read back via the same handle. Only a definite
+synchronous refusal permits cleanup of the verified original stage. The
+actual held NTFS ancestor identities of approved roots must be disjoint
+from the protected appdata owner; an unqualified root refuses the route.
+Neither platform reuses or changes the legacy gateway directory or ACLs.
 
 The listener binds the actual fixed 43829 loopback port. During HTTPS route
 verification only the one-shot anonymous challenge is available. Even a
@@ -49,12 +63,20 @@ directory/file symlink/hardlink/mode refusal without changing the target.
 Independent live zrok, Google accounts and real desktop interactions remain
 NOT_RUN.
 
-Windows setup remains deliberately unavailable for this new workflow. The
-existing verified Windows settings helper is fixed to `settings.json`; it
-does not yet qualify the complete OAuth pairing/route/resume/log file set
-under a held fixed private directory. The existing generic gateway icacls
-marker is not accepted as proof for this new owner lane. A Windows port must
-extend the same exact TokenUser/no-follow owner storage to the fixed hosted
-record set, verify inherited/protected DACLs on native handles, preserve
-conditional atomic save and test actual ordinary/elevated/foreign ACL
-fixtures in hosted Windows CI. No generic path or permissions fallback.
+The Windows owner uses the same explicit approval, fixed-loopback proof,
+closed-publication commit and live immutable grant as Linux, via typed
+owner storage operations. An unqualified/elevated/noninteractive Windows
+profile or unsafe private records remain unavailable. There is no generic
+path, chmod/icacls, marker, old-file adoption, or raw Gemini token fallback.
+A synthetic typed gateway backend exercises the actual fixed 43829
+listener, failed intent commit, pre-publication OAuth refusal, same-route
+restart/reproof with expired access, durable complete refresh verifier,
+refresh rotation and authenticated list/call without a new PIN, and stale,
+wrong or expired refresh refusal and Stop without touching generic files. Disposable native NTFS
+fixtures separately exercise the four fixed records, exact conditional
+readback, pairing verifier bytes preserved through reopen and rotation,
+refusal of hardlinks, shared-handle rename refusal cleanup, and
+inherited/protected private ACL verification. Native Windows compile and
+fixture execution require the existing hosted Windows CI; the complete
+ordinary-user desktop approval workflow and live hosted-provider pairing
+remain NOT_RUN unless independently exercised on a suitable fixture.

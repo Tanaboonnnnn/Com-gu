@@ -542,7 +542,7 @@ fn folder_grants_are_independent_and_revocation_survives_reopen() {
         }
         let tools = tool_names(&post_json(port, gemini, &list_body(false)));
         if grant == "read" {
-            assert_eq!(tools, ["read", "find"]);
+            assert_eq!(tools, ["read", "view_image", "find"]);
             let listed = post_json(port, gemini, &list_body(false)).sse_json();
             assert!(
                 listed["result"]["tools"]
@@ -679,19 +679,22 @@ fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
         ],
     );
     scratch.file("right/right.txt", b"right marker");
+    let image_bytes = fs::read(left.join("pixel.png")).unwrap();
+    scratch.file("right/pixel.png", &image_bytes);
+    let private = scratch.file("private/pixel.png", &image_bytes);
     write_settings(
         &profile,
         &[("left", &left), ("right", &right)],
         [false; 4],
         false,
     );
-    // Synthetic imported cross-platform preference. Unix must expose only
-    // read/find even when earlier settings contain an edit preference. Do
-    // not use the production owner share API to create unsupported rights.
+    // This fixture covers read-only workspace selection. The new separately
+    // qualified generic editor has an explicit-owner Linux OAuth test. Keep
+    // both shares read-only here, where mutation must remain unregistered.
     let path = profile.join(SETTINGS_FILE);
     let mut fixture: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     fixture["approved_roots"][0]["gemini"] = json!("read");
-    fixture["approved_roots"][1]["gemini"] = json!("edit");
+    fixture["approved_roots"][1]["gemini"] = json!("read");
     fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
     let runtime = CoreRuntime::start(
         runtime_config(&profile),
@@ -702,9 +705,12 @@ fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
     let gemini = url_path(runtime.gemini_url().unwrap(), port);
     let tools = post_json(port, gemini, &list_body(false)).sse_json();
     let listed = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 3);
     for tool in listed {
-        assert!(matches!(tool["name"].as_str(), Some("read" | "find")));
+        assert!(matches!(
+            tool["name"].as_str(),
+            Some("read" | "find" | "view_image")
+        ));
         assert_eq!(
             tool["inputSchema"]["properties"]["workspace"]["enum"],
             json!(["left", "right"])
@@ -917,7 +923,35 @@ fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
             .unwrap()
             .contains("reads text only")
     );
-    for tool in ["view_image", "exec_command", "apply_patch"] {
+    // The shared native image engine accepts actual approved image bytes,
+    // with exactly the same one-workspace selection as text read/find.
+    for path in ["pixel.png", "/left/pixel.png"] {
+        let viewed = call("view_image", json!({"workspace":"left","path":path}));
+        assert_ne!(viewed["result"]["isError"], true, "{viewed}");
+        assert_eq!(viewed["result"]["content"][0]["type"], "image");
+        assert_eq!(viewed["result"]["content"][0]["mimeType"], "image/png");
+        assert_eq!(
+            viewed["result"]["content"][0]["data"],
+            comgu_gemini_gateway::crypto::base64_standard_encode(&image_bytes)
+        );
+    }
+    for args in [
+        json!({"path":"pixel.png"}),
+        json!({"workspace":"unknown","path":"pixel.png"}),
+        json!({"workspace":"left","path":"../right/pixel.png"}),
+        json!({"workspace":"left","path":"/right/pixel.png"}),
+        json!({"workspace":"left","path":right.join("pixel.png")}),
+        json!({"workspace":"left","path":private}),
+        json!({"workspace":"left","path":"binary.txt"}),
+    ] {
+        let rejected = call("view_image", args);
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        assert_ne!(rejected["result"]["content"][0]["type"], "image");
+        assert!(!rejected.to_string().contains(
+            &comgu_gemini_gateway::crypto::base64_standard_encode(&image_bytes)
+        ));
+    }
+    for tool in ["exec_command", "write_stdin", "apply_patch"] {
         assert_eq!(call(tool, json!({}))["error"]["code"], -32602);
     }
     let core = url_path(runtime.core_url().unwrap(), port);

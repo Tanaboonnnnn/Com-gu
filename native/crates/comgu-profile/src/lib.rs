@@ -12,8 +12,8 @@ pub use comgu_windows_owner_fs::{
 };
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
-    write_private_settings,
+    HeldZrokRecordStore, HostedZrokRecord, private_settings_profile_is_installed,
+    private_settings_setup_available, read_private_settings, write_private_settings,
 };
 pub use native_state::{NativeStateDir, NativeStateDirError};
 
@@ -425,6 +425,25 @@ impl ProfileLease {
             WindowsGuard::FirstRun { .. } | WindowsGuard::Existing { .. } => Err(
                 VerifyLocalMcpError::NotVerified(comgu_windows_owner_fs::FirstRunRefusal::Unsafe),
             ),
+        }
+    }
+
+    /// Confirm this exact installed Windows profile is still held by the
+    /// ordinary committed owner, without opening or acquiring another lock.
+    #[cfg(windows)]
+    pub fn owns_zrok_profile(&self, profile: &Path) -> bool {
+        self.hosted_zrok_records()
+            .is_ok_and(|records| records.owns_profile(profile))
+    }
+
+    /// Exact closed hosted OAuth record store from the original committed
+    /// owner, not a caller-supplied directory or another acquired lock.
+    #[cfg(windows)]
+    pub fn hosted_zrok_records(&self) -> Result<HeldZrokRecordStore, FirstRunRefusal> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => _guard.hosted_zrok_records(),
+            WindowsGuard::ExistingDefaults { _guard } => _guard.hosted_zrok_records(),
+            _ => Err(FirstRunRefusal::Unsafe),
         }
     }
 

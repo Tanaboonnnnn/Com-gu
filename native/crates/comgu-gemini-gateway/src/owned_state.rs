@@ -4,6 +4,35 @@
 use crate::state::StateError;
 use std::path::Path;
 
+/// Closed record selector for a platform-native held owner store. No path
+/// from OAuth, a renderer, or an MCP request can cross this interface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostedOwnerRecord {
+    Pairing,
+    Route,
+    Resume,
+    Log,
+}
+impl HostedOwnerRecord {
+    #[must_use]
+    pub fn private_file_name(self) -> &'static str {
+        match self {
+            Self::Pairing => "zrok-native-pairing.json",
+            Self::Route => "zrok-native-route.json",
+            Self::Resume => "zrok-native-resume.json",
+            Self::Log => "zrok-native-log.jsonl",
+        }
+    }
+}
+/// Trusted in-process owner only. Implementations must retain and verify
+/// the live profile lease, exact private record identity and ACL, and
+/// conditional atomic writes. No generic path fallback is permitted.
+pub trait HostedOwnerRecords: std::fmt::Debug + Send + Sync {
+    fn read(&self, record: HostedOwnerRecord) -> Result<Option<Vec<u8>>, StateError>;
+    fn replace(&self, record: HostedOwnerRecord, bytes: &[u8]) -> Result<(), StateError>;
+    fn append_log(&self, line: &[u8]) -> Result<(), StateError>;
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;

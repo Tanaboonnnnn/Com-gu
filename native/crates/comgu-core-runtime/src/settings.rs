@@ -356,11 +356,13 @@ impl Settings {
         !self.connections.openai_tunnel && Self::private_setup_storage_available(profile)
     }
 
-    /// Unix stock LocalAPI observation only. This is not a route reservation,
+    /// Stock Unix socket / Windows service-pipe LocalAPI observation only. This is not a route reservation,
     /// does not configure Serve/Funnel and does not grant or publish MCP.
     #[must_use]
     pub fn tailscale_setup_available(&self, profile: &Path) -> bool {
-        cfg!(unix) && !self.connections.tailscale && Self::private_setup_storage_available(profile)
+        cfg!(any(unix, windows))
+            && !self.connections.tailscale
+            && Self::private_setup_storage_available(profile)
     }
 
     fn private_setup_storage_available(profile: &Path) -> bool {
@@ -714,11 +716,10 @@ impl Settings {
     }
 
     /// Owner-only availability hint for promoting an already-approved folder
-    /// to Gemini edit. Uses the exact configured native root and effective
-    /// host read/edit ceiling. This neither grants permission nor mutates a
-    /// setting, and its native handles are dropped before returning. An owner
-    /// must still explicitly save the new folder grant and the runtime must
-    /// requalify the root and bind current persisted edit rights at startup.
+    /// to Gemini Edit (existing-file updates). Windows qualifies its held
+    /// native editor; Linux qualifies the existing Core V4A update engine.
+    /// Neither grants permission nor mutates settings. The owner must save
+    /// Edit explicitly and the runtime rebinds actual root identities.
     #[must_use]
     pub fn gemini_edit_available(
         &self,
@@ -729,11 +730,47 @@ impl Settings {
         {
             crate::gemini_edit_backend::edit_available(self, alias, host_ceiling)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let live = self.restrict(host_ceiling);
+            live.read
+                && live.edit
+                && self
+                    .approved_roots
+                    .iter()
+                    .find(|root| root.alias == alias)
+                    .is_some_and(|root| {
+                        directory_identity(&root.path).is_ok()
+                            && comgu_files::ApprovedRoots::new()
+                                .add_root(&root.alias, &root.path)
+                                .is_ok()
+                    })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (alias, host_ceiling);
             false
         }
+    }
+
+    // The generic V4A backend uses Core's approved existing-file update
+    // contract, separate from the held exact snippet CAS editor. Its actual
+    // root identities are bound to pairing, never inferred from read sharing.
+    pub(crate) fn gemini_generic_edit_roots(
+        &self,
+        host_ceiling: crate::EffectiveCapabilities,
+    ) -> Vec<(String, Vec<u8>)> {
+        self.approved_roots
+            .iter()
+            .filter(|root| {
+                root.gemini == "edit" && self.gemini_edit_available(&root.alias, host_ceiling)
+            })
+            .filter_map(|root| {
+                directory_identity(&root.path)
+                    .ok()
+                    .map(|id| (root.alias.clone(), id))
+            })
+            .collect()
     }
 
     /// Separate Gemini Full Desktop ceiling. The host supplies only its
@@ -1009,6 +1046,7 @@ impl Settings {
         profile: &Path,
         caps: crate::EffectiveCapabilities,
         edit_roots: &[(String, Vec<u8>)],
+        generic_edit_roots: &[(String, Vec<u8>)],
     ) -> Result<[u8; 32], SettingsError> {
         let mut roots = Vec::new();
         for (alias, path, mode) in self.gemini_grants() {
@@ -1027,9 +1065,24 @@ impl Settings {
             !roots.is_empty() && caps.read,
             !roots.is_empty() && caps.search,
         ];
+        let mut generic = generic_edit_roots.to_vec();
+        generic.sort_unstable();
+        if !generic.is_empty()
+            && (!caps.read
+                || !caps.edit
+                || generic.windows(2).any(|pair| pair[0].0 == pair[1].0)
+                || generic.iter().any(|(alias, identity)| {
+                    !roots.iter().any(|(name, _, mode, id)| {
+                        *name == alias && *mode == "edit" && id == identity
+                    })
+                }))
+        {
+            return Err(SettingsError::Unsafe);
+        }
+
         let material = if edit_roots.is_empty() {
-            // Preserve existing read/find pairing when no held edit backend
-            // exists for any folder, including unsupported platforms.
+            // Keep the original text-only file material as the base scope
+            // when no held edit backend exists, including unsupported platforms.
             serde_json::to_vec(&(
                 "comgu:gemini-workspace-grant:read-find:v2",
                 profile_name,
@@ -1067,12 +1120,35 @@ impl Settings {
             ))
         }
         .map_err(|_| SettingsError::InvalidValue)?;
-        // Preserve the exact prior v2/v3 file digest for owners who have not
-        // opted in. Full Desktop is a new scope wrapping that immutable file
-        // digest, including the actual effective desktop backend ceiling and
-        // an explicit Gemini-only owner epoch. Even an unavailable backend
-        // binds empty desktop bits, so later availability requires pairing.
-        let file_scope = comgu_gemini_gateway::crypto::sha256(&material);
+        // An approved read now also permits the existing native image tool
+        // in the same selected workspace. Retire old text-only OAuth and raw
+        // credentials; the owner must pair again before the wider scope can
+        // be used. A read-disabled or empty scope acquires no new authority.
+        let text_scope = comgu_gemini_gateway::crypto::sha256(&material);
+        let file_scope = if reads[0] {
+            comgu_gemini_gateway::crypto::sha256(
+                &serde_json::to_vec(&("comgu:gemini-workspace-grant:view-image:v5", text_scope))
+                    .map_err(|_| SettingsError::InvalidValue)?,
+            )
+        } else {
+            text_scope
+        };
+        // Existing-file V4A updates are a distinct actual backend scope, not
+        // the strict files_patch_v1 receipt or an automatic read upgrade.
+        let file_scope = if generic.is_empty() {
+            file_scope
+        } else {
+            comgu_gemini_gateway::crypto::sha256(
+                &serde_json::to_vec(&(
+                    "comgu:gemini-workspace-grant:generic-v4a-update:v6",
+                    file_scope,
+                    generic,
+                ))
+                .map_err(|_| SettingsError::InvalidValue)?,
+            )
+        };
+        // Full Desktop still wraps the immutable file digest and its own
+        // effective backend ceiling and Gemini-only owner epoch.
         if !self.gemini_desktop_enabled {
             return Ok(file_scope);
         }
@@ -1107,20 +1183,44 @@ impl Settings {
         host_ceiling: crate::EffectiveCapabilities,
         edit_roots: &[(String, Vec<u8>)],
     ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
+        self.live_pairing_grant_with_generic(profile, host_ceiling, edit_roots, &[])
+    }
+
+    pub(crate) fn live_pairing_grant_with_generic(
+        &self,
+        profile: &Path,
+        host_ceiling: crate::EffectiveCapabilities,
+        edit_roots: &[(String, Vec<u8>)],
+        generic_edit_roots: &[(String, Vec<u8>)],
+    ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let profile = profile.to_owned();
-        let expected = self.pairing_scope(&profile, self.restrict(host_ceiling), edit_roots)?;
+        let expected = self.pairing_scope(
+            &profile,
+            self.restrict(host_ceiling),
+            edit_roots,
+            generic_edit_roots,
+        )?;
         let edits = edit_roots.to_owned();
         let disk_edits = edits.clone();
+        let generic = generic_edit_roots.to_owned();
+        let disk_generic = generic.clone();
         let disk_scope = move |profile: &Path| -> Result<[u8; 32], SettingsError> {
             let disk = Self::load(profile)?;
-            disk.pairing_scope(profile, disk.restrict(host_ceiling), &disk_edits)
+            disk.pairing_scope(
+                profile,
+                disk.restrict(host_ceiling),
+                &disk_edits,
+                &disk_generic,
+            )
         };
         let original_disk = disk_scope(&profile)?;
         // Stored edit and Full Desktop rights must match the actual caller's
         // configured profile. A programmatic in-memory override must never
         // introduce write or broader GUI authority.
-        if (!edits.is_empty() || self.gemini_desktop_enabled) && expected != original_disk {
+        if (!edits.is_empty() || !generic.is_empty() || self.gemini_desktop_enabled)
+            && expected != original_disk
+        {
             return Err(SettingsError::Unsafe);
         }
         // Also bind any explicitly supplied host override to its originating
@@ -1149,7 +1249,7 @@ impl Settings {
                 }
                 let valid = disk_scope(&profile) == Ok(original_disk)
                     && programmatic.as_ref().is_none_or(|host| {
-                        host.pairing_scope(&profile, host.restrict(host_ceiling), &edits)
+                        host.pairing_scope(&profile, host.restrict(host_ceiling), &edits, &generic)
                             == Ok(expected)
                     });
                 if !valid {

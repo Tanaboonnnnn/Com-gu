@@ -371,6 +371,19 @@ pub trait CoreBackend: Send + Sync + 'static {
         None
     }
 
+    /// A scoped Gemini backend may advertise the actual native image tool
+    /// under its current workspace read grant. A generic or text-only adapter
+    /// does not acquire it implicitly from the coarse read capability.
+    fn gemini_view_image(&self) -> bool {
+        false
+    }
+
+    /// Actual single-workspace generic V4A update backend, distinct from
+    /// the held exact snippet CAS extension. Mere edit bits do not register it.
+    fn gemini_apply_patch_workspaces(&self) -> Option<&[String]> {
+        None
+    }
+
     /// A narrow workspace-edit extension; not a Core apply_patch alias.
     /// Only a host-owned, approved Gemini adapter with actual held native edit
     /// roots supplies this catalog.

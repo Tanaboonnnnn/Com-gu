@@ -95,6 +95,47 @@ mod unix {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn offline_admin(
+        profile: &Path,
+        action: crate::admin::Action,
+    ) -> Result<(), &'static str> {
+        use crate::admin::Action;
+        use comgu_core_runtime::SettingsEdit;
+        let setup = matches!(&action, Action::Setup(_));
+        let admitted = if setup {
+            crate::profile::admit_or_create(profile)
+        } else {
+            crate::profile::admit(profile)
+        }
+        .map_err(|_| "ComGu profile location refused.")?;
+        let lease = ProfileLease::try_acquire(&admitted).map_err(|error| match error {
+            LeaseError::Busy => {
+                "ComGu profile already has an owner; stop it or use its Desktop settings."
+            }
+            _ => "ComGu profile ownership could not be proven.",
+        })?;
+        // Read and validate settings while exclusively leased, before any
+        // bootstrap or edit. Never repair or overwrite malformed state.
+        Settings::load(&admitted).map_err(|_| "ComGu settings refused.")?;
+        if setup {
+            ensure_native_state(&lease, &admitted).map_err(NativeStateFailure::message)?;
+        } else if !matches!(lease.open_existing_native_state(), Ok(Some(_))) {
+            return Err("ComGu native state refused. Run setup on an unconfigured profile.");
+        }
+        let edit = match action {
+            Action::Setup(None) => return Ok(()),
+            Action::Setup(Some(root)) | Action::AddRoot(root) => SettingsEdit::Add(root),
+            Action::RemoveRoot(alias) => SettingsEdit::Remove(alias),
+            Action::Permission(name, enabled) if name == "read-only" => {
+                SettingsEdit::ReadOnly(enabled)
+            }
+            Action::Permission(name, enabled) => SettingsEdit::Permission { name, enabled },
+            Action::Provider(name, enabled) => SettingsEdit::ProviderEnabled { name, enabled },
+        };
+        Settings::edit(&admitted, edit).map_err(|_| "ComGu settings change refused.")
+    }
+
     /// A fresh admitted profile has no `native-state-v5` directory yet; the
     /// owner creates the private state directory and default settings through
     /// `comgu-linux-location` under the held lease. An existing directory is
@@ -153,6 +194,11 @@ mod unix {
             && meta.uid() == owner
             && meta.mode() & 0o7777 == 0o700
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn offline_admin(profile: &Path, action: crate::admin::Action) -> Result<(), &'static str> {
+    unix::offline_admin(profile, action)
 }
 
 #[cfg(unix)]

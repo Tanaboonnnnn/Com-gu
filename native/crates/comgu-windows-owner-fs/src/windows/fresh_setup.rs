@@ -671,7 +671,7 @@ impl HeldWorkspaceDirectory {
     // by comparing only today's two terminal path spellings.
     pub(super) fn require_appdata_disjoint(
         &self,
-        owner: &super::HeldProductProfile,
+        owner: &super::PhysicalProfileLease,
     ) -> Result<(), FirstRunRefusal> {
         use FirstRunRefusal::Unsafe;
 

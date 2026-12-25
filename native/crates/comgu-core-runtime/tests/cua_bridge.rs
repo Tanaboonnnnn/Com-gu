@@ -1338,7 +1338,7 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
     let client = gw::TestClient::new(runtime.gateway_port().unwrap());
     assert_eq!(
         names(client.mcp(Some(&old_access), &gw::list_body(), &[])),
-        ["read", "find"]
+        ["read", "view_image", "find"]
     );
     assert!(
         client
@@ -1367,7 +1367,7 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
     let access = pair(&runtime);
     assert_eq!(
         names(client.mcp(Some(&access), &gw::list_body(), &[])),
-        ["read", "find", "observe", "computer"]
+        ["read", "view_image", "find", "observe", "computer"]
     );
     let projected = projection(&runtime);
     assert!(
@@ -1404,7 +1404,7 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
             raw,
             &runtime_support::list_body(false)
         )),
-        ["read", "find"]
+        ["read", "view_image", "find"]
     );
     assert!(
         runtime_support::post_json(

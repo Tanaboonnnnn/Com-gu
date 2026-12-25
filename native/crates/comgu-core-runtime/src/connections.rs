@@ -753,12 +753,12 @@ fn unix_tailscale_endpoint(_value: &str) -> Result<LocalApiEndpoint, &'static st
     Err("tailscale localapi endpoint refused")
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn default_tailscale_endpoint() -> Result<LocalApiEndpoint, &'static str> {
     Ok(LocalApiEndpoint::production_default())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn default_tailscale_endpoint() -> Result<LocalApiEndpoint, &'static str> {
     Err("tailscale localapi endpoint is not configured")
 }
@@ -1060,7 +1060,7 @@ impl ConnectionManager {
         self.gateway.as_ref().map(GatewayProvider::port)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[allow(clippy::too_many_arguments)] // actual owner lease and backend scope
     pub(crate) fn install_hosted_zrok(
         &mut self,

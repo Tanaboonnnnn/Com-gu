@@ -93,12 +93,14 @@ impl fmt::Debug for HostedZrokPairing {
 #[path = "../tests/support/gateway.rs"]
 mod gateway_fixture;
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", windows))]
+mod platform {
     use super::*;
     use crate::connections::{ConnectionStatus, ConnectionsState, set_gateway, set_zrok};
     use crate::gateway::CoreMcpProxy;
     use crate::{BoundedLog, EffectiveCapabilities, Settings};
+    #[cfg(target_os = "linux")]
+    use comgu_gemini_gateway::write_owner_zrok_state;
     use comgu_gemini_gateway::{
         GatewayConfig, HostedZrokVerificationError, PairingGrant, PinStyle, RouteSpec,
         RunningGateway,
@@ -107,16 +109,20 @@ mod linux {
             encode_zrok_resume_stopped, parse_zrok_resume, parse_zrok_route, route_identity,
             scope_digest,
         },
-        write_owner_zrok_state,
     };
+    #[cfg(windows)]
+    use comgu_gemini_gateway::{HostedOwnerRecord, HostedOwnerRecords, StateError};
     use comgu_profile::ProfileLease;
+    #[cfg(windows)]
+    use comgu_profile::{HeldZrokRecordStore, HostedZrokRecord};
     use comgu_tunnel::{LoopbackTarget, ZROK_LOOPBACK_PORT, ZrokResumeIntent, ZrokSavedRoute};
+    #[cfg(target_os = "linux")]
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+    #[cfg(target_os = "linux")]
     use rustix::io::Errno;
+    #[cfg(target_os = "linux")]
+    use std::{fs::File, io::Read, os::fd::AsRawFd};
     use std::{
-        fs::File,
-        io::Read,
-        os::fd::AsRawFd,
         path::{Path, PathBuf},
         sync::{
             Arc, Mutex, Weak,
@@ -125,7 +131,9 @@ mod linux {
     };
 
     type Fault = HostedZrokOwnerError;
+    #[cfg(target_os = "linux")]
     const ROUTE: &str = "gemini-zrok-route.json";
+    #[cfg(target_os = "linux")]
     const INTENT: &str = "gemini-zrok-resume.json";
 
     #[derive(Clone, Eq, PartialEq)]
@@ -167,11 +175,13 @@ mod linux {
         }
     }
 
+    #[cfg(target_os = "linux")]
     struct Area {
         fd: File,
         profile: PathBuf,
         lease: Weak<ProfileLease>,
     }
+    #[cfg(target_os = "linux")]
     impl Area {
         fn open(
             profile: &Path,
@@ -198,6 +208,9 @@ mod linux {
         fn path(&self) -> PathBuf {
             // Stable directory descriptor, not a later lexical-profile reopen.
             PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd()))
+        }
+        fn sync(&self) -> Result<(), Fault> {
+            self.fd.sync_all().map_err(|_| Fault::Persistence)
         }
         fn current(&self) -> bool {
             let Some(lease) = self.lease.upgrade() else {
@@ -318,14 +331,149 @@ mod linux {
         }
     }
 
-    fn disk_admitted(profile: &Path) -> bool {
+    // Windows uses four closed records under the actual held installed
+    // profile, not the generic gateway directory or any icacls marker.
+    #[cfg(windows)]
+    struct Area {
+        records: HeldZrokRecordStore,
+        profile: PathBuf,
+        lease: Weak<ProfileLease>,
+    }
+    #[cfg(windows)]
+    impl Area {
+        fn open(
+            profile: &Path,
+            lease: &Arc<ProfileLease>,
+            create: bool,
+        ) -> Result<Option<Arc<Self>>, Fault> {
+            let records = lease
+                .hosted_zrok_records()
+                .map_err(|_| Fault::UnsafeState)?;
+            if !records.owns_profile(profile) {
+                return Err(Fault::UnsafeState);
+            }
+            let area = Arc::new(Self {
+                records,
+                profile: profile.to_owned(),
+                lease: Arc::downgrade(lease),
+            });
+            let snapshot = area.snapshot()?;
+            if !create && snapshot.route.is_none() && snapshot.intent.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(area))
+        }
+        fn path(&self) -> PathBuf {
+            self.profile.clone()
+        } // diagnostic only
+        fn snapshot(&self) -> Result<Snapshot, Fault> {
+            if self.lease.upgrade().is_none() || !self.records.available() {
+                return Err(Fault::UnsafeState);
+            }
+            let snapshot = Snapshot {
+                route: self
+                    .records
+                    .read(HostedZrokRecord::Route)
+                    .map_err(|_| Fault::UnsafeState)?,
+                intent: self
+                    .records
+                    .read(HostedZrokRecord::Resume)
+                    .map_err(|_| Fault::UnsafeState)?,
+            };
+            snapshot.validate()?;
+            Ok(snapshot)
+        }
+        fn sync(&self) -> Result<(), Fault> {
+            // Native conditional writes flush the held stage and published
+            // record, then read it back from the same handle. No attempt to
+            // open/flush an arbitrary volume or request elevated rights.
+            self.records
+                .available()
+                .then_some(())
+                .ok_or(Fault::Persistence)
+        }
+        fn stop_intent(&self) -> Result<(), Fault> {
+            let before = self.snapshot()?;
+            self.records
+                .write(
+                    HostedZrokRecord::Resume,
+                    before.intent.as_deref(),
+                    &encode_zrok_resume_stopped(),
+                )
+                .map_err(|_| Fault::Persistence)?;
+            self.sync()?;
+            if !matches!(
+                self.snapshot()?.intent.as_deref().map(parse_zrok_resume),
+                Some(Ok(ZrokResumeIntent::Stopped))
+            ) {
+                return Err(Fault::Persistence);
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct WindowsRecords(HeldZrokRecordStore);
+    #[cfg(windows)]
+    fn native_record(record: HostedOwnerRecord) -> HostedZrokRecord {
+        match record {
+            HostedOwnerRecord::Pairing => HostedZrokRecord::Pairing,
+            HostedOwnerRecord::Route => HostedZrokRecord::Route,
+            HostedOwnerRecord::Resume => HostedZrokRecord::Resume,
+            HostedOwnerRecord::Log => HostedZrokRecord::Log,
+        }
+    }
+    #[cfg(windows)]
+    impl HostedOwnerRecords for WindowsRecords {
+        fn read(&self, record: HostedOwnerRecord) -> Result<Option<Vec<u8>>, StateError> {
+            self.0
+                .read(native_record(record))
+                .map_err(|_| StateError::Io)
+        }
+        fn replace(&self, record: HostedOwnerRecord, bytes: &[u8]) -> Result<(), StateError> {
+            self.0
+                .replace(native_record(record), bytes)
+                .map_err(|_| StateError::Io)
+        }
+        fn append_log(&self, line: &[u8]) -> Result<(), StateError> {
+            self.0.append_log(line).map_err(|_| StateError::Io)
+        }
+    }
+
+    fn roots_disjoint<'a>(
+        profile: &Path,
+        lease: &ProfileLease,
+        mut paths: impl Iterator<Item = &'a Path>,
+    ) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = lease;
+            paths.all(|path| {
+                std::fs::canonicalize(path)
+                    .is_ok_and(|path| !profile.starts_with(&path) && !path.starts_with(profile))
+            })
+        }
+        #[cfg(windows)]
+        {
+            let Ok(records) = lease.hosted_zrok_records() else {
+                return false;
+            };
+            records.owns_profile(profile) && paths.all(|path| records.workspace_disjoint(path))
+        }
+    }
+    fn disk_admitted(profile: &Path, lease: &ProfileLease) -> bool {
         Settings::load(profile).is_ok_and(|settings| {
             !settings.connections.gemini_gateway
                 && !settings.connections.zrok2
-                && !settings
-                    .approved_roots
-                    .iter()
-                    .any(|root| profile.starts_with(&root.path) || root.path.starts_with(profile))
+                && roots_disjoint(
+                    profile,
+                    lease,
+                    settings
+                        .approved_roots
+                        .iter()
+                        .map(|root| root.path.as_path()),
+                )
         })
     }
 
@@ -489,12 +637,16 @@ mod linux {
             }
             // Every actual MCP root must be separate from the owner's profile;
             // otherwise a remote file tool could replace private pairing state.
-            let overlaps = |path: &Path| profile.starts_with(path) || path.starts_with(profile);
-            if roots
-                .iter()
-                .any(|(_, path)| std::fs::canonicalize(path).map_or(true, |p| overlaps(&p)))
-                || settings.approved_roots.iter().any(|r| overlaps(&r.path))
-            {
+            if !roots_disjoint(
+                profile,
+                lease,
+                roots.iter().map(|(_, path)| path.as_path()).chain(
+                    settings
+                        .approved_roots
+                        .iter()
+                        .map(|root| root.path.as_path()),
+                ),
+            ) {
                 return None;
             }
             // The legacy zrok resume record's capability bits still describe
@@ -531,7 +683,7 @@ mod linux {
             let lease = self.inner.lease.upgrade().ok_or(Fault::Closed)?;
             if !lease.owns_zrok_profile(&self.inner.profile)
                 || !self.inner.grant.is_current()
-                || !disk_admitted(&self.inner.profile)
+                || !disk_admitted(&self.inner.profile, &lease)
             {
                 return Err(Fault::ScopeChanged);
             }
@@ -681,7 +833,10 @@ mod linux {
                 let matches = alive.load(Ordering::Acquire)
                     && grant.is_current()
                     && still_current()
-                    && disk_admitted(&live_area.profile)
+                    && live_area
+                        .lease
+                        .upgrade()
+                        .is_some_and(|lease| disk_admitted(&live_area.profile, &lease))
                     && expected.lock().is_ok_and(|snapshot| {
                         live_area.snapshot().is_ok_and(|actual| actual == *snapshot)
                     });
@@ -705,10 +860,16 @@ mod linux {
                 CoreMcpProxy::new(self.inner.target.clone(), self.inner.grant.clone())
                     .with_authenticated_desktop(self.inner.authenticated_desktop.clone()),
             );
-            let gateway = RunningGateway::start_owner_zrok(
+            let publication = Arc::new(move || publication.load(Ordering::Acquire));
+            #[cfg(target_os = "linux")]
+            let gateway = RunningGateway::start_owner_zrok(config, proxy, publication)
+                .map_err(|_| Fault::Listener)?;
+            #[cfg(windows)]
+            let gateway = RunningGateway::start_owner_zrok_with_records(
                 config,
                 proxy,
-                Arc::new(move || publication.load(Ordering::Acquire)),
+                publication,
+                Arc::new(WindowsRecords(area.records.clone())),
             )
             .map_err(|_| Fault::Listener)?;
             let result = verify(&gateway, current.clone());
@@ -736,7 +897,7 @@ mod linux {
                 gateway
                     .connect_zrok(root, &self.scope(), self.inner.caps)
                     .map_err(|_| Fault::Persistence)?;
-                area.fd.sync_all().map_err(|_| Fault::Persistence)?;
+                area.sync()?;
                 let after = area.snapshot()?;
                 if !after.active_for(issuer, root, &self.scope(), self.inner.caps) {
                     return Err(Fault::Persistence);
@@ -876,7 +1037,7 @@ mod linux {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     mod tests {
         use super::*;
         use std::io::{Read, Write};
@@ -1186,7 +1347,7 @@ mod linux {
                 .iter()
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, ["read", "find", "observe", "computer"]);
+            assert_eq!(names, ["read", "view_image", "find", "observe", "computer"]);
             let call = gw::call_body(
                 serde_json::json!(19),
                 "computer",
@@ -1408,17 +1569,16 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::HostedZrokOwner;
+#[cfg(any(target_os = "linux", windows))]
+pub use platform::HostedZrokOwner;
 
-// The current Windows pairing-store directory uses a legacy icacls marker;
-// its held owner-only route records are not yet admitted for this new lane.
-#[cfg(not(target_os = "linux"))]
+// Platforms without a qualified native owner record store remain unavailable.
+#[cfg(not(any(target_os = "linux", windows)))]
 #[derive(Clone)]
 pub struct HostedZrokOwner {
     _private: (),
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl HostedZrokOwner {
     pub fn same_instance(&self, _: &Self) -> bool {
         false

@@ -1706,7 +1706,7 @@ fn expect_100_continue_is_answered_before_the_body() {
 }
 
 #[test]
-fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
+fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
     use comgu_mcp_server::{
         BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
     };
@@ -1721,7 +1721,7 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
         finish: Arc<Mutex<mpsc::Receiver<()>>>,
     }
     impl Delayed {
-        fn delayed(&self, patch: bool) -> BoxFuture<'static, ToolOutcome> {
+        fn delayed(&self, patch: bool, image: bool) -> BoxFuture<'static, ToolOutcome> {
             let entered = self.entered.clone();
             let finish = self.finish.clone();
             Box::pin(async move {
@@ -1743,6 +1743,15 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
                             json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
                         ),
                     }
+                } else if image {
+                    ToolOutcome {
+                        content: vec![ToolContent::Image {
+                            data: "c2VjcmV0LWltYWdl".into(),
+                            mime_type: "image/png".into(),
+                        }],
+                        is_error: false,
+                        structured_content: None,
+                    }
                 } else {
                     ToolOutcome::text("secret-workspace-file-content")
                 }
@@ -1754,6 +1763,9 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
             static WORKSPACES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
             Some(WORKSPACES.get_or_init(|| vec!["docs".into()]))
         }
+        fn gemini_view_image(&self) -> bool {
+            true
+        }
         fn gemini_edit_workspaces(&self) -> Option<&[String]> {
             self.gemini_read_workspaces()
         }
@@ -1762,13 +1774,13 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
             _: &'a serde_json::Value,
             _: LiveContext,
         ) -> BoxFuture<'a, ToolOutcome> {
-            self.delayed(true)
+            self.delayed(true, false)
         }
-        fn call<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
-            self.delayed(false)
+        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
+            self.delayed(false, call.tool == CoreTool::ViewImage)
         }
     }
-    for tool in ["read", "find", "files_patch_v1"] {
+    for tool in ["read", "find", "view_image", "files_patch_v1"] {
         let grant = Arc::new(AtomicBool::new(true));
         let guard = Arc::clone(&grant);
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);
@@ -1808,6 +1820,7 @@ fn raw_gemini_read_find_and_patch_withhold_mid_call_revocation() {
         let value = result.sse_json();
         assert_eq!(value["result"]["isError"], true);
         assert!(!value.to_string().contains("secret-"), "{value}");
+        assert!(!value.to_string().contains("c2VjcmV0LWltYWdl"), "{value}");
         if tool == "files_patch_v1" {
             assert_eq!(
                 value["result"]["structuredContent"],

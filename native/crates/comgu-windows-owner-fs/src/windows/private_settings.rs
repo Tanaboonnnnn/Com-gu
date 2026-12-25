@@ -5,7 +5,7 @@
 //! accepted. A synthetic private-directory seam is private to the tests.
 
 use super::{
-    Identity, Role, empty_receipt,
+    HeldProductProfile, Identity, PaintLease, PaintPin, Role, empty_receipt,
     foreground_evidence::{Subject, subject},
     fresh_setup::{HeldWorkspaceDirectory, require_normalized_name, same_subject},
     installed_profile_path, prepare_descriptor, queried, verify_local_ntfs, verify_security,
@@ -20,8 +20,9 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     mem::{offset_of, size_of, size_of_val},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
+    sync::{Arc, atomic::Ordering},
 };
 use windows_sys::{
     Wdk::{
@@ -61,6 +62,226 @@ const FINAL: [u16; 13] = super::widen(b"settings.json");
 const MAX_BYTES: usize = 256 * 1024;
 const FILE_CREATED: usize = 2;
 const FILE_OPENED: usize = 1;
+
+/// Only these four fixed private records may be opened for the hosted
+/// zrok OAuth owner. No path or arbitrary filename can cross this API.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostedZrokRecord {
+    Pairing,
+    Route,
+    Resume,
+    Log,
+}
+
+impl HostedZrokRecord {
+    const ALL: [Self; 4] = [Self::Pairing, Self::Route, Self::Resume, Self::Log];
+    fn name(self) -> &'static [u16] {
+        const PAIRING: [u16; 24] = super::widen(b"zrok-native-pairing.json");
+        const ROUTE: [u16; 22] = super::widen(b"zrok-native-route.json");
+        const RESUME: [u16; 23] = super::widen(b"zrok-native-resume.json");
+        const LOG: [u16; 21] = super::widen(b"zrok-native-log.jsonl");
+        match self {
+            Self::Pairing => &PAIRING,
+            Self::Route => &ROUTE,
+            Self::Resume => &RESUME,
+            Self::Log => &LOG,
+        }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Pairing => 8192,
+            Self::Route | Self::Resume => 4096,
+            Self::Log => 16_384,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Record {
+    Settings,
+    Zrok(HostedZrokRecord),
+}
+impl Record {
+    fn name(self) -> &'static [u16] {
+        match self {
+            Self::Settings => &FINAL,
+            Self::Zrok(record) => record.name(),
+        }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Settings => MAX_BYTES,
+            Self::Zrok(record) => record.limit(),
+        }
+    }
+}
+
+/// A cloneable record-only handle minted by the actual committed local
+/// Windows owner. Clones keep no independent lease: each operation pins
+/// the original live logical owner and rechecks its exact directory ID.
+#[derive(Clone)]
+pub struct HeldZrokRecordStore {
+    lease: Arc<PaintLease>,
+    profile: PathBuf,
+}
+impl std::fmt::Debug for HeldZrokRecordStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldZrokRecordStore")
+            .finish_non_exhaustive()
+    }
+}
+pub(super) fn zrok_record_store(
+    guard: &HeldProductProfile,
+) -> Result<HeldZrokRecordStore, FirstRunRefusal> {
+    let store = HeldZrokRecordStore {
+        lease: Arc::new(guard.paint_lease()),
+        profile: installed_profile_path()?,
+    };
+    if !store.available() {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    Ok(store)
+}
+impl HeldZrokRecordStore {
+    fn open(&self, write: bool) -> Result<(SettingsArea, Subject, PaintPin), FirstRunRefusal> {
+        let pin = self.lease.try_pin().ok_or(FirstRunRefusal::Unsafe)?;
+        let (area, account) = open_installed(&self.profile, write)?;
+        self.check(&area, &account, &pin)?;
+        Ok((area, account, pin))
+    }
+    fn check(
+        &self,
+        area: &SettingsArea,
+        account: &Subject,
+        pin: &PaintPin,
+    ) -> Result<(), FirstRunRefusal> {
+        if !pin.0.active.load(Ordering::Acquire) {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        check_subject(&self.profile, account)?;
+        area.revalidate()?;
+        let (_, actual, _) = area.ancestry.project()?;
+        let held: FILE_ID_INFO = queried(&pin.0.directory)?;
+        let held = Identity {
+            volume: held.VolumeSerialNumber,
+            id: held.FileId.Identifier,
+        };
+        if actual != held || !held.is_known() {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        Ok(())
+    }
+    /// Verify only metadata and exact private ACLs; no OAuth data is read.
+    pub fn available(&self) -> bool {
+        let Ok((area, account, pin)) = self.open(true) else {
+            return false;
+        };
+        let Ok(_records) = pin.0.zrok_records.lock() else {
+            return false;
+        };
+        HostedZrokRecord::ALL
+            .iter()
+            .all(|name| area.current_named(Record::Zrok(*name)).is_ok())
+            && self.check(&area, &account, &pin).is_ok()
+    }
+    pub fn read(&self, name: HostedZrokRecord) -> Result<Option<Vec<u8>>, FirstRunRefusal> {
+        let (area, account, pin) = self.open(false)?;
+        let _records = pin
+            .0
+            .zrok_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        let record = Record::Zrok(name);
+        let Some(mut file) = area.current_named(record)? else {
+            self.check(&area, &account, &pin)?;
+            return Ok(None);
+        };
+        self.check(&area, &account, &pin)?;
+        let mut snapshot = area.snapshot_bounded(&mut file, record.name(), true, record.limit())?;
+        self.check(&area, &account, &pin)?;
+        Ok(Some(std::mem::take(&mut snapshot.bytes)))
+    }
+    pub fn write(
+        &self,
+        name: HostedZrokRecord,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .zrok_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        area.write_named(Record::Zrok(name), before, after, || {
+            self.check(&area, &account, &pin)
+        })
+    }
+    /// Same currently admitted fixed profile, with no additional lock acquired.
+    pub fn owns_profile(&self, profile: &Path) -> bool {
+        profile.as_os_str() == self.profile.as_os_str() && self.open(false).is_ok()
+    }
+    /// Check a trusted approved root by the actual held local NTFS ancestry,
+    /// not by drive-letter casing or lexical containment. No data is read.
+    pub fn workspace_disjoint(&self, workspace: &Path) -> bool {
+        let Ok((area, account, pin)) = self.open(false) else {
+            return false;
+        };
+        let Ok(identity) = super::workspace_directory_identity(workspace) else {
+            return false;
+        };
+        let Ok(identity) = <[u8; 24]>::try_from(identity) else {
+            return false;
+        };
+        let Ok(root) = HeldWorkspaceDirectory::open_trusted_edit(workspace, &identity) else {
+            return false;
+        };
+        root.require_appdata_disjoint(&pin.0).is_ok() && self.check(&area, &account, &pin).is_ok()
+    }
+    /// Replace one fixed record conditional on its observed private version.
+    /// Every instance minted by this profile shares the same records gate.
+    pub fn replace(&self, name: HostedZrokRecord, after: &[u8]) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .zrok_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        self.check(&area, &account, &pin)?;
+        let record = Record::Zrok(name);
+        let previous = area.record_snapshot(record)?;
+        area.write_named(
+            record,
+            previous.as_ref().map(|s| s.bytes.as_slice()),
+            after,
+            || self.check(&area, &account, &pin),
+        )
+    }
+    /// Same private conditional stage for bounded diagnostic log, preserving
+    /// the original append order and clearing only on exceeding its cap.
+    pub fn append_log(&self, line: &[u8]) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .zrok_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        self.check(&area, &account, &pin)?;
+        let record = Record::Zrok(HostedZrokRecord::Log);
+        if line.is_empty() || line.len() > record.limit() {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let previous = area.record_snapshot(record)?;
+        let before = previous.as_ref().map(|s| s.bytes.as_slice());
+        let mut next = Vec::new();
+        if let Some(before) = before
+            && before.len() + line.len() <= record.limit()
+        {
+            next.extend_from_slice(before);
+        }
+        next.extend_from_slice(line);
+        area.write_named(record, before, &next, || self.check(&area, &account, &pin))
+    }
+}
 
 fn subject_error(_: super::foreground_evidence::ForegroundFolderRefusal) -> FirstRunRefusal {
     FirstRunRefusal::Unsafe
@@ -142,13 +363,23 @@ impl SettingsArea {
         verify_security(directory, self.account.checked_bytes()?, &exact)
     }
     fn current(&self) -> Result<Option<File>, FirstRunRefusal> {
+        self.current_named(Record::Settings)
+    }
+    fn current_named(&self, record: Record) -> Result<Option<File>, FirstRunRefusal> {
         self.revalidate()?;
         // Keep the observed file protected against delete/write through comparison.
-        let file = self.open_leaf(&FINAL, FILE_READ_DATA, FILE_SHARE_READ, None)?;
-        if let Some(ref file) = file {
-            self.inspect(file, &FINAL, true)?;
+        let file = self.open_leaf(record.name(), FILE_READ_DATA, FILE_SHARE_READ, None)?;
+        if let Some(ref file) = file
+            && self.inspect(file, record.name(), true)?.size > record.limit()
+        {
+            return Err(FirstRunRefusal::Unsafe);
         }
         Ok(file)
+    }
+    fn record_snapshot(&self, record: Record) -> Result<Option<Snapshot>, FirstRunRefusal> {
+        self.current_named(record)?
+            .map(|mut file| self.snapshot_bounded(&mut file, record.name(), true, record.limit()))
+            .transpose()
     }
     fn open_leaf(
         &self,
@@ -313,14 +544,26 @@ impl SettingsArea {
         name: &[u16],
         inherited: bool,
     ) -> Result<Snapshot, FirstRunRefusal> {
+        self.snapshot_bounded(file, name, inherited, MAX_BYTES)
+    }
+    fn snapshot_bounded(
+        &self,
+        file: &mut File,
+        name: &[u16],
+        inherited: bool,
+        limit: usize,
+    ) -> Result<Snapshot, FirstRunRefusal> {
         let stamp = self.inspect(file, name, inherited)?;
+        if stamp.size > limit {
+            return Err(FirstRunRefusal::Unsafe);
+        }
         file.seek(SeekFrom::Start(0))
             .map_err(|_| FirstRunRefusal::Unavailable)?;
         let mut snapshot = Snapshot {
             stamp,
             bytes: Vec::with_capacity(stamp.size),
         };
-        file.take(MAX_BYTES as u64 + 1)
+        file.take(limit as u64 + 1)
             .read_to_end(&mut snapshot.bytes)
             .map_err(|_| FirstRunRefusal::Unavailable)?;
         if snapshot.bytes.len() != stamp.size || self.inspect(file, name, inherited)? != stamp {
@@ -334,17 +577,25 @@ impl SettingsArea {
         after: &[u8],
         owner_check: impl Fn() -> Result<(), FirstRunRefusal>,
     ) -> Result<(), FirstRunRefusal> {
-        if after.is_empty()
-            || after.len() > MAX_BYTES
-            || before.is_some_and(|b| b.len() > MAX_BYTES)
-        {
+        self.write_named(Record::Settings, before, after, owner_check)
+    }
+    fn write_named(
+        &self,
+        record: Record,
+        before: Option<&[u8]>,
+        after: &[u8],
+        owner_check: impl Fn() -> Result<(), FirstRunRefusal>,
+    ) -> Result<(), FirstRunRefusal> {
+        let limit = record.limit();
+        let final_name = record.name();
+        if after.is_empty() || after.len() > limit || before.is_some_and(|b| b.len() > limit) {
             return Err(FirstRunRefusal::Unsafe);
         }
         owner_check()?;
-        let mut old = self.current()?;
+        let mut old = self.current_named(record)?;
         let previous = old
             .as_mut()
-            .map(|file| self.snapshot(file, &FINAL, true))
+            .map(|file| self.snapshot_bounded(file, final_name, true, limit))
             .transpose()?;
         if previous.as_ref().map(|s| s.bytes.as_slice()) != before {
             return Err(FirstRunRefusal::Busy);
@@ -381,11 +632,11 @@ impl SettingsArea {
             owner_check()?;
             self.revalidate()?;
             if let (Some(file), Some(expected)) = (old.as_mut(), previous.as_ref()) {
-                let latest = self.snapshot(file, &FINAL, true)?;
+                let latest = self.snapshot_bounded(file, final_name, true, limit)?;
                 if latest.stamp != expected.stamp || latest.bytes != expected.bytes {
                     return Err(FirstRunRefusal::Busy);
                 }
-            } else if self.current()?.is_some() {
+            } else if self.current_named(record)?.is_some() {
                 return Err(FirstRunRefusal::Busy);
             }
             // The old no-delete/no-write share protected the observed object
@@ -396,7 +647,7 @@ impl SettingsArea {
             self.revalidate()?;
             drop(old.take());
             cleanup_allowed = false;
-            match rename_to_settings(&stage, previous.is_some()) {
+            match rename_to_record(&stage, record, previous.is_some()) {
                 RenameOutcome::Published => {}
                 RenameOutcome::Refused => {
                     // The synchronous native call definitely refused the rename.
@@ -406,7 +657,12 @@ impl SettingsArea {
                 }
                 RenameOutcome::Uncertain => return Err(FirstRunRefusal::Unavailable),
             }
-            let final_readback = self.snapshot(&mut stage, &FINAL, false)?;
+            // Hosted publication requires the post-rename held record to be
+            // flushed and verified, not merely the pre-rename stage data.
+            if matches!(record, Record::Zrok(_)) {
+                stage.sync_all().map_err(|_| FirstRunRefusal::Unavailable)?;
+            }
+            let final_readback = self.snapshot_bounded(&mut stage, final_name, false, limit)?;
             if final_readback.stamp.identity != initial.identity || final_readback.bytes != after {
                 return Err(FirstRunRefusal::Unsafe);
             }
@@ -414,13 +670,13 @@ impl SettingsArea {
             // held source even though the exclusive writer is still open.
             let named = self
                 .open_leaf(
-                    &FINAL,
+                    final_name,
                     0,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     None,
                 )?
                 .ok_or(FirstRunRefusal::Unavailable)?;
-            let final_stamp = self.inspect(&named, &FINAL, false)?;
+            let final_stamp = self.inspect(&named, final_name, false)?;
             if final_stamp != final_readback.stamp {
                 return Err(FirstRunRefusal::Unsafe);
             }
@@ -493,14 +749,14 @@ fn stage_name() -> Result<Vec<u16>, FirstRunRefusal> {
     Ok(name.encode_utf16().collect())
 }
 
-const RENAME_BYTES: usize = size_of::<FILE_RENAME_INFORMATION>() + size_of_val(&FINAL);
+const RENAME_BYTES: usize = size_of::<FILE_RENAME_INFORMATION>() + 64 * size_of::<u16>();
 const NAME_LENGTH_AT: usize = offset_of!(FILE_RENAME_INFORMATION, FileNameLength);
 const NAME_AT: usize = offset_of!(FILE_RENAME_INFORMATION, FileName);
 #[repr(C, align(8))]
 struct RenameInput([u8; RENAME_BYTES]);
 const _: () = {
     assert!(std::mem::align_of::<RenameInput>() >= std::mem::align_of::<FILE_RENAME_INFORMATION>());
-    assert!(NAME_AT + size_of_val(&FINAL) <= RENAME_BYTES);
+    assert!(NAME_AT + 64 * size_of::<u16>() <= RENAME_BYTES);
 };
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenameOutcome {
@@ -530,15 +786,16 @@ fn rename_outcome(status: i32, completion: i32, information: usize) -> RenameOut
     RenameOutcome::Uncertain
 }
 
-fn rename_to_settings(stage: &File, replace: bool) -> RenameOutcome {
+fn rename_to_record(stage: &File, record: Record, replace: bool) -> RenameOutcome {
     // Standard ReplaceIfExists BOOLEAN; RootDirectory stays NULL, so this is
     // only the fixed destination in the source's existing directory.
     // No POSIX, force, bypass, or arbitrary destination flags.
     let mut input = RenameInput([0; RENAME_BYTES]);
     input.0[0] = u8::from(replace);
-    let size = (size_of_val(&FINAL) as u32).to_ne_bytes();
+    let name = record.name();
+    let size = (size_of_val(name) as u32).to_ne_bytes();
     input.0[NAME_LENGTH_AT..NAME_LENGTH_AT + 4].copy_from_slice(&size);
-    for (i, unit) in FINAL.iter().enumerate() {
+    for (i, unit) in name.iter().enumerate() {
         let at = NAME_AT + i * 2;
         input.0[at..at + 2].copy_from_slice(&unit.to_ne_bytes());
     }
@@ -550,7 +807,7 @@ fn rename_to_settings(stage: &File, replace: bool) -> RenameOutcome {
             stage.as_raw_handle(),
             &mut receipt,
             input.0.as_ptr().cast(),
-            input.0.len() as u32,
+            (size_of::<FILE_RENAME_INFORMATION>() + size_of_val(name)) as u32,
             FileRenameInformation,
         )
     };
@@ -622,8 +879,119 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_file(self.path.join("settings.json"));
+            for name in HostedZrokRecord::ALL {
+                let _ = fs::remove_file(self.path.join(String::from_utf16(name.name()).unwrap()));
+            }
             let _ = fs::remove_dir(&self.path);
         }
+    }
+
+    #[test]
+    fn fixed_hosted_zrok_records_use_conditional_private_atomic_stage() {
+        let fixture = Fixture::new();
+        let area = fixture.area();
+        for name in HostedZrokRecord::ALL {
+            let record = Record::Zrok(name);
+            assert!(area.current_named(record).unwrap().is_none());
+            area.write_named(record, None, b"synthetic first", || Ok(()))
+                .unwrap();
+            assert_eq!(
+                area.write_named(record, Some(b"wrong"), b"bad", || Ok(())),
+                Err(FirstRunRefusal::Busy)
+            );
+            area.write_named(
+                record,
+                Some(b"synthetic first"),
+                b"synthetic second",
+                || Ok(()),
+            )
+            .unwrap();
+            let mut file = area.current_named(record).unwrap().unwrap();
+            assert_eq!(
+                area.snapshot_bounded(&mut file, record.name(), false, record.limit())
+                    .unwrap()
+                    .bytes,
+                b"synthetic second"
+            );
+            drop(file);
+            assert_eq!(
+                area.write_named(
+                    record,
+                    Some(b"synthetic second"),
+                    &vec![b'a'; record.limit() + 1],
+                    || Ok(())
+                ),
+                Err(FirstRunRefusal::Unsafe)
+            );
+        }
+        assert!(
+            area.current().unwrap().is_none(),
+            "zrok never changes settings"
+        );
+    }
+
+    #[test]
+    fn hosted_pairing_record_reopen_preserves_all_refresh_verifier_bytes() {
+        // Disposable native NTFS fixture only. Representative serialized
+        // digests and expiries, never actual account/client/token material.
+        let fixture = Fixture::new();
+        let record = Record::Zrok(HostedZrokRecord::Pairing);
+        let paired = br#"{"version":1,"issuer":"https://fixture.shares.zrok.io","routeKind":"zrok2","grantScope":"synthetic","paired":true,"client":{"id":"synthetic","secret":"digest-only","authMethod":"client_secret_basic"},"tokens":{"access":"digest-A","accessUntil":1700000900000,"refresh":"digest-R","refreshUntil":1702592000000}}"#;
+        let rotated = br#"{"version":1,"issuer":"https://fixture.shares.zrok.io","routeKind":"zrok2","grantScope":"synthetic","paired":true,"client":{"id":"synthetic","secret":"digest-only","authMethod":"client_secret_basic"},"tokens":{"access":"digest-B","accessUntil":1700001800001,"refresh":"digest-S","refreshUntil":1702592900001}}"#;
+        {
+            let area = fixture.area();
+            area.write_named(record, None, paired, || Ok(())).unwrap();
+        }
+        {
+            let reopened = fixture.area();
+            let snapshot = reopened.record_snapshot(record).unwrap().unwrap();
+            assert_eq!(snapshot.bytes, paired);
+            reopened
+                .write_named(record, Some(paired), rotated, || Ok(()))
+                .unwrap();
+        }
+        let reopened = fixture.area();
+        assert_eq!(
+            reopened.record_snapshot(record).unwrap().unwrap().bytes,
+            rotated
+        );
+        assert!(
+            reopened.current().unwrap().is_none(),
+            "OAuth record never overwrites settings"
+        );
+    }
+
+    #[test]
+    fn hosted_record_hardlink_refuses_without_touching_source() {
+        let fixture = Fixture::new();
+        let area = fixture.area();
+        let record = Record::Zrok(HostedZrokRecord::Pairing);
+        area.write_named(record, None, b"synthetic pairing", || Ok(()))
+            .unwrap();
+        let path = fixture
+            .path
+            .join(String::from_utf16(record.name()).unwrap());
+        let alias = fixture.path.join("synthetic-alias");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(area.current_named(record).is_err());
+        assert_eq!(
+            area.write_named(
+                record,
+                Some(b"synthetic pairing"),
+                b"must not change",
+                || Ok(())
+            ),
+            Err(FirstRunRefusal::Unsafe)
+        );
+        assert_eq!(fs::read(&alias).unwrap(), b"synthetic pairing");
+        fs::remove_file(&alias).unwrap();
+        let mut original = area.current_named(record).unwrap().unwrap();
+        assert_eq!(
+            area.snapshot_bounded(&mut original, record.name(), false, record.limit())
+                .unwrap()
+                .bytes,
+            b"synthetic pairing"
+        );
     }
 
     #[test]

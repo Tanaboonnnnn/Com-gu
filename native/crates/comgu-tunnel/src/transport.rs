@@ -53,12 +53,16 @@ pub enum TransportError {
     HttpStatus(u16),
 }
 
-/// Explicit Tailscale LocalAPI endpoint. The Unix socket is the production
-/// default on Unix; loopback TCP is the test-only Windows seam.
+/// Explicit Tailscale LocalAPI endpoint. The Unix socket and the fixed
+/// Administrators-protected Windows service pipe are production defaults;
+/// loopback TCP remains the local fixture/owner configuration seam.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalApiEndpoint {
     #[cfg(unix)]
     Unix(PathBuf),
+    /// No caller-provided pipe name or alternate user-owned fallback.
+    #[cfg(windows)]
+    WindowsStock,
     LoopbackTcp(SocketAddr),
 }
 
@@ -76,12 +80,17 @@ impl LocalApiEndpoint {
         Ok(Self::LoopbackTcp(addr))
     }
 
-    /// Production Unix default. Windows production uses the verified LocalAPI
-    /// helper/named pipe, which is not implemented by this crate.
+    /// Production Unix default.
     #[cfg(unix)]
     #[must_use]
     pub fn production_default() -> Self {
         Self::Unix(PathBuf::from("/var/run/tailscale/tailscaled.sock"))
+    }
+
+    #[cfg(windows)]
+    #[must_use]
+    pub fn production_default() -> Self {
+        Self::WindowsStock
     }
 }
 
@@ -1220,6 +1229,20 @@ fn localapi_get(
             let request = build_request("GET", path, "local-tailscaled.sock", &[], None)?;
             exchange(stream, &request, max_body)
         }
+        #[cfg(windows)]
+        LocalApiEndpoint::WindowsStock => {
+            let request = stock_tailscale_request(path)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .map_err(|_| TransportError::Unavailable)?;
+            runtime.block_on(stock_tailscale_pipe(
+                WINDOWS_TAILSCALE_PIPE,
+                &request,
+                max_body,
+            ))
+        }
         LocalApiEndpoint::LoopbackTcp(addr) => {
             let stream = connect_tcp(*addr)?;
             let host = format!("{}:{}", addr.ip(), addr.port());
@@ -1227,6 +1250,108 @@ fn localapi_get(
             exchange(stream, &request, max_body)
         }
     }
+}
+
+// Source contract: tailscale/paths/paths.go (blob 1bd33e20...) defines
+// this Administrators-protected stock service name; no developer/user pipe
+// fallback. The official safesocket client uses Identification impersonation
+// (pipe_windows.go b026dc9f...); Tokio ClientOptions uses it by default too.
+#[cfg(windows)]
+const WINDOWS_TAILSCALE_PIPE: &str =
+    r"\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled";
+
+#[cfg(any(windows, test))]
+fn stock_tailscale_request(path: &str) -> Result<Vec<u8>, TransportError> {
+    let path = match path {
+        // Official LocalAPI status without peer data, like v4's fixed CLI.
+        "/localapi/v0/status" => "/localapi/v0/status?peers=false",
+        "/localapi/v0/serve-config" | "/localapi/v0/prefs" => path,
+        _ => return Err(TransportError::InvalidEndpoint),
+    };
+    build_request("GET", path, "local-tailscaled.sock", &[], None)
+}
+
+#[cfg(windows)]
+async fn stock_tailscale_pipe(
+    name: &str,
+    request: &[u8],
+    max_body: usize,
+) -> Result<RawResponse, TransportError> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    // No retry to an unprotected or caller-selected pipe. Busy/missing/denied
+    // stock service is an honest observation refusal, not a false ready.
+    let pipe = ClientOptions::new()
+        .open(name)
+        .map_err(|_| TransportError::Unavailable)?;
+    stock_tailscale_exchange(pipe, request, max_body).await
+}
+
+#[cfg(any(windows, test))]
+async fn stock_tailscale_exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut pipe: S,
+    request: &[u8],
+    max_body: usize,
+) -> Result<RawResponse, TransportError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // One total deadline, not one fresh timeout per byte/chunk. No worker,
+    // process, indefinite blocking read or output capture left behind.
+    tokio::time::timeout(IO_TIMEOUT, async {
+        pipe.write_all(request)
+            .await
+            .map_err(|_| TransportError::Unavailable)?;
+        pipe.flush()
+            .await
+            .map_err(|_| TransportError::Unavailable)?;
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let mut expected = None;
+        loop {
+            let read = pipe
+                .read(&mut buf)
+                .await
+                .map_err(|_| TransportError::Unavailable)?;
+            if read == 0 {
+                if expected.is_some_and(|total| raw.len() != total) {
+                    return Err(TransportError::Malformed);
+                }
+                break;
+            }
+            raw.extend_from_slice(&buf[..read]);
+            if raw.len() > MAX_HEADER_BYTES + max_body + 4096 {
+                return Err(TransportError::TooLarge);
+            }
+            if expected.is_none() {
+                if let Some(end) = find_header_end(&raw) {
+                    if end > MAX_HEADER_BYTES {
+                        return Err(TransportError::TooLarge);
+                    }
+                    let (_, headers) = parse_head(&raw[..end])?;
+                    if let Some(length) = content_length(&headers)? {
+                        if headers.iter().any(|(key, _)| key == "transfer-encoding") {
+                            return Err(TransportError::Malformed);
+                        }
+                        if length > max_body {
+                            return Err(TransportError::TooLarge);
+                        }
+                        expected = Some(end + 4 + length);
+                    }
+                } else if raw.len() > MAX_HEADER_BYTES {
+                    return Err(TransportError::TooLarge);
+                }
+            }
+            if let Some(total) = expected {
+                if raw.len() > total {
+                    return Err(TransportError::Malformed);
+                }
+                if raw.len() == total {
+                    break;
+                }
+            }
+        }
+        parse_response(&raw, max_body)
+    })
+    .await
+    .map_err(|_| TransportError::Unavailable)?
 }
 
 fn loopback_request(
@@ -1441,5 +1566,133 @@ fn decode_chunked(mut raw: &[u8], max_body: usize) -> Result<Vec<u8>, TransportE
             return Err(TransportError::Malformed);
         }
         raw = &raw[size + 2..];
+    }
+}
+
+#[cfg(test)]
+mod stock_tailscale_contract_tests {
+    use super::*;
+
+    #[test]
+    fn stock_tailscale_framing_refuses_truncated_and_oversized_replies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let request = stock_tailscale_request("/localapi/v0/status").unwrap();
+            for (reply, success) in [
+                (
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+                    true,
+                ),
+                (
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}".as_slice(),
+                    false,
+                ),
+                (
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{}".as_slice(),
+                    false,
+                ),
+                (
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}"
+                        .as_slice(),
+                    false,
+                ),
+                (
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+                        .as_slice(),
+                    true,
+                ),
+            ] {
+                let (client, mut daemon) = tokio::io::duplex(4096);
+                let sent = request.clone();
+                let peer = tokio::spawn(async move {
+                    let mut read = vec![0; sent.len()];
+                    daemon.read_exact(&mut read).await.unwrap();
+                    assert_eq!(read, sent);
+                    daemon.write_all(reply).await.unwrap();
+                    daemon.shutdown().await.unwrap();
+                });
+                let result = stock_tailscale_exchange(client, &request, 24).await;
+                peer.await.unwrap();
+                assert_eq!(result.is_ok(), success);
+                if let Ok(response) = result {
+                    assert_eq!(response.status, 200);
+                    assert_eq!(response.body, b"{}");
+                }
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stock_tailscale_adapter_uses_real_local_named_pipe_http_fixture() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Only this private test helper can accept a synthetic name. Never
+            // connect to the actual vendor service in CI or load account data.
+            let fixture = format!(
+                r"\\.\pipe\comgu-tailscale-observer-test-{}",
+                std::process::id()
+            );
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&fixture)
+                .unwrap();
+            let request = stock_tailscale_request("/localapi/v0/serve-config").unwrap();
+            let expected = request.clone();
+            let peer = tokio::spawn(async move {
+                server.connect().await.unwrap();
+                let mut got = vec![0; expected.len()];
+                server.read_exact(&mut got).await.unwrap();
+                assert_eq!(got, expected);
+                server
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await
+                    .unwrap();
+                // Keep the server handle alive until the client consumes the
+                // response/closes. Dropping a Windows pipe can discard unread
+                // buffered bytes even after a successful write.
+                let mut closed = [0_u8; 1];
+                let _ = tokio::time::timeout(IO_TIMEOUT, server.read(&mut closed)).await;
+            });
+            let response = stock_tailscale_pipe(&fixture, &request, 64).await.unwrap();
+            peer.await.unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, b"{}");
+            assert_eq!(
+                LocalApiEndpoint::production_default(),
+                LocalApiEndpoint::WindowsStock
+            );
+        });
+    }
+
+    #[test]
+    fn stock_windows_tailscale_requests_are_fixed_read_only_and_omit_peers() {
+        let request = stock_tailscale_request("/localapi/v0/status").unwrap();
+        let text = String::from_utf8(request).unwrap();
+        assert!(text.starts_with("GET /localapi/v0/status?peers=false HTTP/1.1\r\n"));
+        assert!(text.contains("\r\nHost: local-tailscaled.sock\r\n"));
+        assert!(text.contains("\r\nConnection: close\r\n"));
+        for path in ["/localapi/v0/serve-config", "/localapi/v0/prefs"] {
+            let text = String::from_utf8(stock_tailscale_request(path).unwrap()).unwrap();
+            assert!(text.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+        }
+        assert_eq!(
+            stock_tailscale_request("/localapi/v0/start"),
+            Err(TransportError::InvalidEndpoint)
+        );
+        assert_eq!(
+            stock_tailscale_request("/localapi/v0/status?peers=true"),
+            Err(TransportError::InvalidEndpoint)
+        );
     }
 }

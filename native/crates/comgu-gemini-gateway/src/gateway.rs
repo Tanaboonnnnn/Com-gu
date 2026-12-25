@@ -448,6 +448,7 @@ pub struct RunningGateway {
     route: RouteInfo,
     state_dir: PathBuf,
     owner_private: bool,
+    owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
     store: Arc<PairingStore>,
     log: Arc<HandshakeLog>,
     zrok: Option<Arc<Mutex<ZrokAdmission>>>,
@@ -471,7 +472,7 @@ impl RunningGateway {
     /// to the same issuer, kind and workspace grant. A file for another issuer or
     /// route is refused rather than adopted.
     pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
-        Self::start_inner(config, proxy, None)
+        Self::start_inner(config, proxy, None, None)
     }
 
     /// Trusted local owner only: state_dir is an already held, verified private
@@ -490,13 +491,29 @@ impl RunningGateway {
         {
             return Err(GatewayError::InvalidRoute);
         }
-        Self::start_inner(config, proxy, Some(publication))
+        Self::start_inner(config, proxy, Some(publication), None)
+    }
+
+    /// Fixed-port owner route with a typed platform-private record backend.
+    /// This is a trusted local constructor, not a route/credential RPC.
+    /// The lexical state_dir is only diagnostic; no generic state fallback.
+    pub fn start_owner_zrok_with_records(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        publication: Arc<dyn Fn() -> bool + Send + Sync>,
+        records: Arc<dyn crate::HostedOwnerRecords>,
+    ) -> Result<Self, GatewayError> {
+        if !matches!(config.route, RouteSpec::Zrok2 { .. }) || config.port != ZROK_LOOPBACK_PORT {
+            return Err(GatewayError::InvalidRoute);
+        }
+        Self::start_inner(config, proxy, Some(publication), Some(records))
     }
 
     fn start_inner(
         config: GatewayConfig,
         proxy: Arc<dyn McpProxy>,
         publication: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
     ) -> Result<Self, GatewayError> {
         let info = config
             .route
@@ -518,7 +535,12 @@ impl RunningGateway {
             Arc::clone(&clock),
         );
         let log = HandshakeLog::new(&config.state_dir);
-        let (store, log) = if owner_private {
+        let (store, log) = if let Some(records) = owner_records.as_ref() {
+            (
+                store.with_owner_records(records.clone()),
+                log.with_owner_records(records.clone()),
+            )
+        } else if owner_private {
             (store.with_owner_private(), log.with_owner_private())
         } else {
             (store, log)
@@ -633,6 +655,7 @@ impl RunningGateway {
             route: info,
             state_dir: config.state_dir,
             owner_private,
+            owner_records,
             store,
             log,
             zrok,
@@ -772,7 +795,17 @@ impl RunningGateway {
     }
 
     fn write_state(&self, path: &Path, bytes: &[u8]) -> Result<(), StateError> {
-        if self.owner_private {
+        if let Some(records) = &self.owner_records {
+            let record = match path.file_name().and_then(|name| name.to_str()) {
+                Some("gemini-zrok-route.json") => crate::HostedOwnerRecord::Route,
+                Some("gemini-zrok-resume.json") => crate::HostedOwnerRecord::Resume,
+                _ => return Err(StateError::Io),
+            };
+            if bytes.len() > ROUTE_RECORD_MAX_BYTES {
+                return Err(StateError::TooLarge);
+            }
+            records.replace(record, bytes)
+        } else if self.owner_private {
             crate::owned_state::write(path, bytes)
         } else {
             write_private_atomic(path, bytes)
@@ -2311,7 +2344,7 @@ fn approval_form(
         ""
     };
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ComGu pairing</title><h1>Connect Gemini to your approved ComGu workspace</h1><p>Gemini can use only the workspace tools you enabled. It cannot access your other folders, chat sessions, or computer controls.</p>{hint}<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method=\"post\" action=\"{}\">{hidden}<input type=\"hidden\" name=\"confirmation\" value=\"{}\"><label>Pairing code <input type=\"password\" name=\"pin\" autocomplete=\"off\" required></label><button>Approve once</button></form></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ComGu pairing</title><h1>Connect Gemini to your approved ComGu workspace</h1><p>Gemini can use only the workspace tools you enabled. Reading permission allows Gemini to read text and view supported image files inside the folders you shared for reading. Edit permission allows updates to existing files in explicitly Edit-shared folders, using only available workspace tools. It does not grant creation, moves or deletion. Other folders and chat sessions stay private. Desktop access requires separate owner approval.</p>{hint}<p>Enter the pairing code shown in ComGu on your Windows computer.</p><form method=\"post\" action=\"{}\">{hidden}<input type=\"hidden\" name=\"confirmation\" value=\"{}\"><label>Pairing code <input type=\"password\" name=\"pin\" autocomplete=\"off\" required></label><button>Approve once</button></form></html>",
         escape_html(&info.form_action()),
         escape_html(confirmation)
     )
@@ -2331,6 +2364,330 @@ mod authority_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_owner_records_keep_oauth_closed_until_intent_and_resume_after_reproof() {
+        use super::authority_fixture as fixture;
+        use crate::{HostedOwnerRecord as Record, HostedOwnerRecords};
+
+        // Synthetic typed storage for protocol dispatch only. The real
+        // Windows native record implementation has its own NTFS fixtures.
+        #[derive(Default)]
+        struct Records {
+            data: Mutex<[Option<Vec<u8>>; 4]>,
+            refuse_resume: AtomicBool,
+        }
+        impl fmt::Debug for Records {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str("SyntheticOwnerRecords")
+            }
+        }
+        fn index(record: Record) -> usize {
+            match record {
+                Record::Pairing => 0,
+                Record::Route => 1,
+                Record::Resume => 2,
+                Record::Log => 3,
+            }
+        }
+        impl HostedOwnerRecords for Records {
+            fn read(&self, record: Record) -> Result<Option<Vec<u8>>, StateError> {
+                Ok(self.data.lock().unwrap()[index(record)].clone())
+            }
+            fn replace(&self, record: Record, bytes: &[u8]) -> Result<(), StateError> {
+                if record == Record::Resume && self.refuse_resume.load(Ordering::Acquire) {
+                    return Err(StateError::Io);
+                }
+                self.data.lock().unwrap()[index(record)] = Some(bytes.to_vec());
+                Ok(())
+            }
+            fn append_log(&self, line: &[u8]) -> Result<(), StateError> {
+                self.data.lock().unwrap()[index(Record::Log)]
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(line);
+                Ok(())
+            }
+        }
+        let records = Arc::new(Records::default());
+        let publication = Arc::new(AtomicBool::new(false));
+        let dir = fixture::TempDir::new("typed-owner-records");
+        let clock = fixture::TestClock::new(1_700_000_000_000);
+        let proxy = fixture::StubProxy::new();
+        assert!(matches!(
+            RunningGateway::start_owner_zrok_with_records(
+                GatewayConfig::new(
+                    RouteSpec::Zrok2 {
+                        issuer: fixture::ZROK_ISSUER.into()
+                    },
+                    0,
+                    dir.path()
+                ),
+                proxy.clone().into_proxy(),
+                Arc::new(|| true),
+                records.clone()
+            ),
+            Err(GatewayError::InvalidRoute)
+        ));
+        // The production typed constructor accepts only the fixed zrok port,
+        // not a generic manual/Tailscale route or ephemeral listener.
+        assert!(matches!(
+            RunningGateway::start_owner_zrok_with_records(
+                GatewayConfig::new(
+                    RouteSpec::Manual {
+                        issuer: fixture::MANUAL_ISSUER.into()
+                    },
+                    ZROK_LOOPBACK_PORT,
+                    dir.path()
+                ),
+                proxy.clone().into_proxy(),
+                Arc::new(|| true),
+                records.clone()
+            ),
+            Err(GatewayError::InvalidRoute)
+        ));
+        let start = || {
+            let gate = publication.clone();
+            // Actual production fixed-loopback constructor, synthetic typed
+            // storage only. No external DNS, share, or live provider.
+            RunningGateway::start_owner_zrok_with_records(
+                GatewayConfig::new(
+                    RouteSpec::Zrok2 {
+                        issuer: fixture::ZROK_ISSUER.into(),
+                    },
+                    ZROK_LOOPBACK_PORT,
+                    dir.path(),
+                )
+                .with_clock(clock.clock()),
+                proxy.clone().into_proxy(),
+                Arc::new(move || gate.load(Ordering::Acquire)),
+                records.clone(),
+            )
+            .unwrap()
+        };
+        let prove = |gateway: &RunningGateway, client: &fixture::TestClient| {
+            let challenge = gateway.zrok_begin_proof().unwrap();
+            let response = client.get_with(&challenge.path, fixture::ZROK_HEADERS);
+            assert_eq!(response.status, 200);
+            assert_eq!(response.text(), challenge.response);
+            gateway.zrok_complete_proof(true).unwrap();
+        };
+        let gateway = start();
+        assert_eq!(gateway.port(), ZROK_LOOPBACK_PORT);
+        let client = fixture::TestClient::new(gateway.port());
+        prove(&gateway, &client);
+        records.refuse_resume.store(true, Ordering::Release);
+        assert!(gateway.connect_zrok("docs", "test-scope", 3).is_err());
+        assert!(records.read(Record::Route).unwrap().is_some());
+        assert!(records.read(Record::Resume).unwrap().is_none());
+        assert!(!gateway.zrok_ready());
+        assert_eq!(
+            client
+                .get_with(
+                    "/.well-known/oauth-authorization-server",
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            404
+        );
+        records.refuse_resume.store(false, Ordering::Release);
+        gateway.connect_zrok("docs", "test-scope", 3).unwrap();
+        assert!(records.read(Record::Resume).unwrap().is_some());
+        publication.store(true, Ordering::Release);
+        assert!(gateway.zrok_ready());
+        let armed = gateway.arm_manual().unwrap();
+        let credentials = armed.client.unwrap();
+        let tokens = fixture::authorize_and_exchange(
+            &client,
+            fixture::ZROK_ISSUER,
+            &credentials.client_id,
+            &credentials.client_secret,
+            &armed.pin,
+            "client_secret_basic",
+            fixture::ZROK_HEADERS,
+            fixture::ZROK_ORIGIN,
+        );
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(1, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            200
+        );
+        // Exact durable record required by the v4 refresh regression: no
+        // plaintext token/secret or missing token object after successful exchange.
+        let paired = records.read(Record::Pairing).unwrap().unwrap();
+        let document: Value = serde_json::from_slice(&paired).unwrap();
+        assert_eq!(document["paired"], true);
+        assert_eq!(document["issuer"], fixture::ZROK_ISSUER);
+        assert_eq!(document["routeKind"], RouteKind::Zrok2.as_str());
+        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(
+            document["client"]["secret"],
+            crate::crypto::digest_b64(credentials.client_secret.as_bytes())
+        );
+        assert_eq!(
+            document["tokens"]["access"],
+            crate::crypto::digest_b64(tokens.access.as_bytes())
+        );
+        assert_eq!(
+            document["tokens"]["refresh"],
+            crate::crypto::digest_b64(tokens.refresh.as_bytes())
+        );
+        assert_eq!(
+            document["tokens"]["accessUntil"],
+            clock.now() + crate::ACCESS_TTL_MS
+        );
+        assert_eq!(
+            document["tokens"]["refreshUntil"],
+            clock.now() + crate::REFRESH_TTL_MS
+        );
+        for secret in [&tokens.access, &tokens.refresh, &credentials.client_secret] {
+            assert!(!String::from_utf8_lossy(&paired).contains(secret));
+        }
+        publication.store(false, Ordering::Release);
+        gateway.stop();
+        clock.advance(crate::ACCESS_TTL_MS + 1);
+
+        let mut restarted = start();
+        assert_eq!(restarted.port(), ZROK_LOOPBACK_PORT);
+        assert_eq!(restarted.route().issuer(), fixture::ZROK_ISSUER);
+        let client = fixture::TestClient::new(restarted.port());
+        let status = restarted.status().unwrap();
+        assert!(status.paired && status.has_tokens && status.resumable && status.refresh_active);
+        assert!(!status.access_active);
+        assert!(
+            restarted.arm_manual().is_err(),
+            "healthy refresh must not start a new PIN"
+        );
+        assert_eq!(records.read(Record::Pairing).unwrap().unwrap(), paired);
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(2, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            404
+        );
+        let refresh = |secret: &str, token: &str, resource: Option<&str>| {
+            fixture::refresh(
+                &client,
+                &credentials.client_id,
+                secret,
+                token,
+                "client_secret_basic",
+                resource,
+                fixture::ZROK_HEADERS,
+            )
+        };
+        let resource = format!("{}/mcp", fixture::ZROK_ISSUER);
+        assert_eq!(
+            refresh(&credentials.client_secret, &tokens.refresh, Some(&resource)).status,
+            404
+        );
+        prove(&restarted, &client);
+        restarted.connect_zrok("docs", "test-scope", 3).unwrap();
+        assert!(!restarted.zrok_ready());
+        publication.store(true, Ordering::Release);
+        assert_eq!(
+            client
+                .mcp(
+                    Some(&tokens.access),
+                    &fixture::mcp_rpc(3, "tools/list"),
+                    fixture::ZROK_HEADERS
+                )
+                .status,
+            401
+        );
+        for refused in [
+            refresh(&credentials.client_secret, &"x".repeat(43), Some(&resource)),
+            refresh(&"q".repeat(43), &tokens.refresh, Some(&resource)),
+            refresh(
+                &credentials.client_secret,
+                &tokens.refresh,
+                Some("https://other.shares.zrok.io/mcp"),
+            ),
+        ] {
+            assert!(refused.status >= 400);
+            assert!(!String::from_utf8_lossy(&refused.body).contains(&tokens.refresh));
+            assert!(!String::from_utf8_lossy(&refused.body).contains(&credentials.client_secret));
+        }
+        assert_eq!(records.read(Record::Pairing).unwrap().unwrap(), paired);
+        let rotated = refresh(&credentials.client_secret, &tokens.refresh, Some(&resource));
+        assert_eq!(rotated.status, 200);
+        let rotated = rotated.json();
+        let access = rotated["access_token"].as_str().unwrap();
+        let refresh_token = rotated["refresh_token"].as_str().unwrap();
+        assert!(access != tokens.access && refresh_token != tokens.refresh);
+        assert_eq!(
+            refresh(&credentials.client_secret, &tokens.refresh, Some(&resource)).status,
+            400
+        );
+        for method in ["tools/list", "tools/call"] {
+            let mut rpc = fixture::mcp_rpc(4, method);
+            if method == "tools/call" {
+                rpc["params"] = json!({"name":"synthetic", "arguments": {}});
+            }
+            let response = client.mcp(Some(access), &rpc, fixture::ZROK_HEADERS);
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                response.json()["result"]["content"][0]["text"],
+                format!("stub:{method}")
+            );
+        }
+        let saved = records.read(Record::Pairing).unwrap().unwrap();
+        let document: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(
+            document["tokens"]["access"],
+            crate::crypto::digest_b64(access.as_bytes())
+        );
+        assert_eq!(
+            document["tokens"]["refresh"],
+            crate::crypto::digest_b64(refresh_token.as_bytes())
+        );
+        assert_eq!(
+            document["tokens"]["accessUntil"],
+            clock.now() + crate::ACCESS_TTL_MS
+        );
+        assert_eq!(
+            document["tokens"]["refreshUntil"],
+            clock.now() + crate::REFRESH_TTL_MS
+        );
+        assert!(restarted.can_resume().unwrap());
+        clock.advance(crate::REFRESH_TTL_MS + 1);
+        let expired = refresh(&credentials.client_secret, refresh_token, Some(&resource));
+        assert_eq!(expired.status, 400);
+        assert_eq!(expired.json()["error"], "invalid_grant");
+        assert_eq!(records.read(Record::Pairing).unwrap().unwrap(), saved);
+        let log = records.read(Record::Log).unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&log).contains("refreshExpired"));
+        for secret in [
+            &tokens.access[..],
+            &tokens.refresh[..],
+            access,
+            refresh_token,
+            &credentials.client_secret[..],
+        ] {
+            assert!(!String::from_utf8_lossy(&saved).contains(secret));
+            assert!(!String::from_utf8_lossy(&log).contains(secret));
+            assert!(!String::from_utf8_lossy(&expired.body).contains(secret));
+        }
+        publication.store(false, Ordering::Release);
+        restarted.stop_zrok().unwrap();
+        assert!(matches!(
+            crate::issuer::parse_zrok_resume(&records.read(Record::Resume).unwrap().unwrap())
+                .unwrap(),
+            ZrokResumeIntent::Stopped
+        ));
+        // No generic path, ACL marker, or pairing/log file ever created by
+        // the gateway when the typed owner backend is selected.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn authenticated_zrok_authority_survives_mutex_contention_but_not_actual_proof_retirement() {

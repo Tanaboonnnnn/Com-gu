@@ -644,6 +644,7 @@ pub struct PairingStore {
     grant_scope: String,
     grant: PairingGrant,
     owner_private: bool,
+    owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
     pin_style: PinStyle,
     clock: Clock,
     // One transaction gate for ALL owner and HTTP pairing mutations. A
@@ -679,6 +680,7 @@ impl PairingStore {
             grant_scope: crate::crypto::hex(&grant.digest),
             grant,
             owner_private: false,
+            owner_records: None,
             route_kind,
             pin_style,
             clock,
@@ -693,6 +695,17 @@ impl PairingStore {
         self
     }
 
+    pub(crate) fn with_owner_records(
+        mut self,
+        records: Arc<dyn crate::HostedOwnerRecords>,
+    ) -> Self {
+        self.owner_private = true;
+        self.path
+            .set_file_name(crate::HostedOwnerRecord::Pairing.private_file_name());
+        self.owner_records = Some(records);
+        self
+    }
+
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -700,7 +713,13 @@ impl PairingStore {
 
     #[must_use]
     pub fn exists(&self) -> bool {
-        self.path.is_file()
+        if let Some(records) = &self.owner_records {
+            records
+                .read(crate::HostedOwnerRecord::Pairing)
+                .is_ok_and(|state| state.is_some())
+        } else {
+            self.path.is_file()
+        }
     }
 
     #[must_use]
@@ -713,7 +732,9 @@ impl PairingStore {
     }
 
     fn load(&self) -> Result<State, StateError> {
-        let bytes = if self.owner_private {
+        let bytes = if let Some(records) = &self.owner_records {
+            records.read(crate::HostedOwnerRecord::Pairing)
+        } else if self.owner_private {
             crate::owned_state::read(&self.path, STATE_MAX_BYTES)
         } else {
             read_bounded(&self.path, STATE_MAX_BYTES)
@@ -725,6 +746,9 @@ impl PairingStore {
                 &self.grant_scope,
             ));
         };
+        if bytes.len() > STATE_MAX_BYTES {
+            return Err(StateError::TooLarge);
+        }
         let state: State = serde_json::from_slice(&bytes).map_err(|_| StateError::Malformed)?;
         if state.version != 1 {
             return Err(StateError::VersionUnsupported);
@@ -760,7 +784,9 @@ impl PairingStore {
         if bytes.len() > STATE_MAX_BYTES {
             return Err(StateError::TooLarge);
         }
-        if self.owner_private {
+        if let Some(records) = &self.owner_records {
+            records.replace(crate::HostedOwnerRecord::Pairing, &bytes)
+        } else if self.owner_private {
             crate::owned_state::write(&self.path, &bytes)
         } else {
             write_private_atomic(&self.path, &bytes)

@@ -5,7 +5,7 @@ use std::{
 
 const PREVIEW: &[u8] = b"5.0.1\n";
 const BAD_PROFILE: &[u8] = b"Usage: --profile <path>\n";
-const USAGE: &[u8] = b"Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|tui|dashboard> [--profile <path>] [--json]\n";
+const USAGE: &[u8] = b"Usage: comgu <help|version|status|start|stop|channels|tools|activity|profile|settings|doctor|roots|setup|permissions|machine|service|connect|disconnect|tui|dashboard> [--profile <path>] [--json]\n";
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_comgu-v5-cli-foundation"))
@@ -120,8 +120,9 @@ fn explicit_help_aliases_are_successful_stdout_without_profile_access() {
         "tui, dashboard",
         "Windows: start the installed Desktop",
         "credential health and live desktop tests as NOT_RUN",
-        "machine, logs",
-        "roots add/remove and doctor --repair-ownership are not native CLI commands",
+        "machine rename/clone",
+        "doctor --repair-ownership",
+        "Prepare a private native profile offline",
         "history, not a raw log export.",
     ] {
         assert!(output.contains(required), "{required}: {output}");
@@ -146,12 +147,17 @@ fn explicit_help_aliases_are_successful_stdout_without_profile_access() {
 }
 
 #[test]
-fn native_diagnostics_refuse_mutation_and_unexpected_operands() {
+fn native_diagnostics_refuse_unsupported_mutations_and_unexpected_operands() {
     for args in [
         &["doctor", "--repair-ownership"][..],
         &["doctor", "bogus"],
-        &["roots", "add", "PRIVATE-SYNTHETIC-ARGUMENT-NEVER-ECHO"],
-        &["roots", "remove", "project"],
+        &["roots", "add"],
+        &["roots", "remove", "project", "unexpected"],
+        &["setup", "--unknown"],
+        &["connect", "gemini_gateway"],
+        &["permissions", "screen", "maybe"],
+        &["machine", "rename", "new"],
+        &["service", "install"],
         &["roots", "list", "unexpected"],
     ] {
         let mut invocation = args.to_vec();

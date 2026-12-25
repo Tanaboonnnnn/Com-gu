@@ -133,6 +133,8 @@ pub struct RunningServer {
     core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
+    gemini_image_catalog: bool,
+    gemini_generic_patch_catalog: bool,
     gemini_edit_catalog: bool,
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
@@ -149,6 +151,8 @@ pub struct SurfaceProjectionHandle {
     gemini_desktop: Option<GeminiDesktopProjection>,
     gemini_caps: Option<EffectiveCapabilities>,
     gemini_file_catalog: bool,
+    gemini_image_catalog: bool,
+    gemini_generic_patch_catalog: bool,
     gemini_edit_catalog: bool,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
 }
@@ -198,7 +202,23 @@ impl SurfaceProjectionHandle {
                 };
                 let mut projection = profile.project(snapshot, effective);
                 if self.gemini_file_catalog && profile.cache_surface() == Surface::Gemini {
-                    projection.tools.retain(|tool| gemini_file_tool(tool.name));
+                    projection.tools.retain(|tool| {
+                        gemini_file_tool(
+                            tool.name,
+                            self.gemini_image_catalog,
+                            self.gemini_generic_patch_catalog,
+                        )
+                    });
+                    if let Some(tool) = projection
+                        .tools
+                        .iter_mut()
+                        .find(|tool| tool.name == "apply_patch")
+                    {
+                        // Gemini generic edits require read AND edit even
+                        // though the generic Core tool's coarse gate accepts
+                        // other file operations on other surfaces.
+                        tool.live = effective.read && effective.edit;
+                    }
                     if self.gemini_edit_catalog
                         && assess_live(
                             snapshot,
@@ -431,6 +451,8 @@ impl RunningServer {
             }),
             gemini_caps: self.gemini_caps,
             gemini_file_catalog: self.gemini_file_catalog,
+            gemini_image_catalog: self.gemini_image_catalog,
+            gemini_generic_patch_catalog: self.gemini_generic_patch_catalog,
             gemini_edit_catalog: self.gemini_edit_catalog,
             caches: Arc::clone(&self.caches),
         }
@@ -549,6 +571,19 @@ impl McpServer {
             .gemini
             .as_ref()
             .is_some_and(|(_, backend)| backend.gemini_read_workspaces().is_some());
+        let gemini_image_catalog = gemini_file_catalog
+            && self.gemini_guard.is_some()
+            && self
+                .gemini
+                .as_ref()
+                .is_some_and(|(_, backend)| backend.gemini_view_image());
+        let gemini_generic_patch_catalog = gemini_file_catalog
+            && self.gemini_guard.is_some()
+            && self.gemini.as_ref().is_some_and(|(_, backend)| {
+                backend
+                    .gemini_apply_patch_workspaces()
+                    .is_some_and(|aliases| !aliases.is_empty())
+            });
         let gemini_edit_catalog = gemini_file_catalog
             && self.gemini_guard.is_some()
             && self.gemini.as_ref().is_some_and(|(_, backend)| {
@@ -666,6 +701,8 @@ impl McpServer {
             core_guard,
             gemini_caps,
             gemini_file_catalog,
+            gemini_image_catalog,
+            gemini_generic_patch_catalog,
             gemini_edit_catalog,
             port,
             endpoints,
@@ -765,8 +802,10 @@ fn gemini_patch_descriptor(all: &[String], edits: &[String]) -> Value {
     descriptor
 }
 
-fn gemini_file_tool(name: &str) -> bool {
+fn gemini_file_tool(name: &str, images: bool, generic_patch: bool) -> bool {
     matches!(name, "read" | "find")
+        || (images && name == "view_image")
+        || (generic_patch && name == "apply_patch")
 }
 
 impl ConnectionContext {
@@ -775,6 +814,28 @@ impl ConnectionContext {
             return None;
         }
         self.gemini.as_ref()?.1.gemini_read_workspaces()
+    }
+
+    fn image_catalog(&self, surface: Surface) -> bool {
+        self.gemini_guard.is_some()
+            && self
+                .workspace_catalog(surface)
+                .is_some_and(|aliases| !aliases.is_empty())
+            && self
+                .gemini
+                .as_ref()
+                .is_some_and(|(_, backend)| backend.gemini_view_image())
+    }
+
+    fn generic_patch_catalog(&self, surface: Surface) -> Option<&[String]> {
+        if self.gemini_guard.is_none() || self.workspace_catalog(surface).is_none() {
+            return None;
+        }
+        self.gemini
+            .as_ref()?
+            .1
+            .gemini_apply_patch_workspaces()
+            .filter(|aliases| !aliases.is_empty())
     }
 
     fn edit_catalog(&self, surface: Surface) -> Option<&[String]> {
@@ -791,12 +852,26 @@ impl ConnectionContext {
     }
 
     fn instructions(&self, surface: Surface) -> &'static str {
-        if self.edit_catalog(surface).is_some() {
-            "ComGu Gemini provides text read, find and exact snippet edits only inside explicitly shared folders and according to their individual grants. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-        } else if self.workspace_catalog(surface).is_some() {
-            "ComGu Gemini provides text read and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-        } else {
-            SurfaceProfile::of(surface).instructions()
+        if self.generic_patch_catalog(surface).is_some() {
+            return "ComGu Gemini exposes only tools enabled for explicitly shared workspaces. Read before editing. apply_patch updates existing files only in one Edit-shared folder; creating, moving and deleting files are not granted by Gemini Edit. files_patch_v1 is a separate exact snippet tool on qualified native platforms. Use tools/list for the actual tools and select the workspace when required.";
+        }
+        match (
+            self.edit_catalog(surface).is_some(),
+            self.image_catalog(surface),
+        ) {
+            (true, true) => {
+                "ComGu Gemini provides text read, image viewing, find and exact snippet edits only inside explicitly shared folders and according to their individual grants. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
+            }
+            (true, false) => {
+                "ComGu Gemini provides text read, find and exact snippet edits only inside explicitly shared folders and according to their individual grants. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
+            }
+            (false, true) => {
+                "ComGu Gemini provides text read, image viewing and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
+            }
+            (false, false) if self.workspace_catalog(surface).is_some() => {
+                "ComGu Gemini provides text read and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
+            }
+            _ => SurfaceProfile::of(surface).instructions(),
         }
     }
 
@@ -842,7 +917,14 @@ impl ConnectionContext {
         let mut tools = SurfaceProfile::of(surface).descriptors(snapshot);
         if let Some(aliases) = self.workspace_catalog(surface) {
             tools.retain(|tool| {
-                !aliases.is_empty() && tool["name"].as_str().is_some_and(gemini_file_tool)
+                !aliases.is_empty()
+                    && tool["name"].as_str().is_some_and(|name| {
+                        gemini_file_tool(
+                            name,
+                            self.image_catalog(surface),
+                            self.generic_patch_catalog(surface).is_some(),
+                        )
+                    })
             });
             for tool in &mut tools {
                 if tool["name"] == "read" {
@@ -856,15 +938,29 @@ impl ConnectionContext {
                     tool["inputSchema"]["properties"]["max_bytes"]["description"] = json!(
                         "Per-file text limit, subject to the 48 KiB aggregate response cap. Continue with start_line when more lines follow."
                     );
+                } else if tool["name"] == "view_image" {
+                    tool["inputSchema"]["properties"]["path"]["description"] = json!(
+                        "One workspace-relative image file or approved absolute path inside the selected workspace."
+                    );
                 } else if tool["name"] == "find" {
                     tool["inputSchema"]["properties"]["path"]["description"] = json!(
                         "Search a workspace-relative file/folder or approved absolute path. Omit to search only the selected folder."
                     );
                 }
+                if tool["name"] == "apply_patch" {
+                    tool["description"] = json!(
+                        "Use the Core V4A patch syntax to update existing text files in one Edit-shared workspace. Read first. Update File hunks only; Add File, Delete File and Move to are not allowed. Relative paths resolve inside the selected workspace. Inspect the files before retrying an unconfirmed mutation."
+                    );
+                }
                 if aliases.len() > 1 {
+                    let offered = if tool["name"] == "apply_patch" {
+                        self.generic_patch_catalog(surface).unwrap_or(&[])
+                    } else {
+                        aliases
+                    };
                     let schema = &mut tool["inputSchema"];
                     schema["properties"]["workspace"] = json!({
-                        "type": "string", "enum": aliases,
+                        "type": "string", "enum": offered,
                         "description": "Choose one approved folder name. All paths in this call refer to this folder only."
                     });
                     if let Some(required) = schema["required"].as_array_mut() {
@@ -1921,7 +2017,7 @@ pub fn withheld_gemini_patch_response(
     let id = parse_rpc_id(object).ok()?;
     let params = object.get("params").and_then(Value::as_object)?;
     let call = validate_tool_call(headers, id, Some(params)).ok()?;
-    if call.name != GEMINI_PATCH_NAME {
+    if !matches!(call.name, GEMINI_PATCH_NAME | "apply_patch") {
         return None;
     }
     Some(rpc_success_outcome(
@@ -2012,11 +2108,49 @@ async fn handle_tools_call(
         };
         return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
     }
-    let profile = SurfaceProfile::of(surface);
-    if context
-        .workspace_catalog(surface)
-        .is_some_and(|aliases| aliases.is_empty() || !gemini_file_tool(name))
+    if surface == Surface::Gemini
+        && name == "apply_patch"
+        && context.workspace_catalog(surface).is_some()
     {
+        if context.generic_patch_catalog(surface).is_none()
+            || assess_live(snapshot, CoreTool::ApplyPatch, live) == Prerequisite::NotRegistered
+        {
+            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
+        }
+        let outcome = if live.capabilities.read && live.capabilities.edit {
+            let request_id = request_id_header(headers);
+            let outcome = backend
+                .call(ToolCall {
+                    tool: CoreTool::ApplyPatch,
+                    arguments,
+                    request_id: request_id.as_deref(),
+                    live,
+                })
+                .await;
+            if gemini_grant_current(context, surface).await {
+                outcome
+            } else {
+                let confirmed = !outcome.is_error
+                    && outcome
+                        .structured_content
+                        .as_ref()
+                        .is_some_and(|receipt| receipt["status"] == "updated");
+                withheld_gemini_patch_outcome(confirmed)
+            }
+        } else {
+            ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
+        };
+        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
+    }
+    let profile = SurfaceProfile::of(surface);
+    if context.workspace_catalog(surface).is_some_and(|aliases| {
+        aliases.is_empty()
+            || !gemini_file_tool(
+                name,
+                context.image_catalog(surface),
+                context.generic_patch_catalog(surface).is_some(),
+            )
+    }) {
         return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
     }
     let Some(resolved) = profile.resolve(name) else {
@@ -2053,7 +2187,7 @@ async fn handle_tools_call(
                 let outcome = if !core_grant_current(context, surface).await {
                     withheld_core_outcome(tool, &outcome)
                 } else if surface == Surface::Gemini
-                    && matches!(tool, CoreTool::Read | CoreTool::Find)
+                    && matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage)
                     && !gemini_grant_current(context, surface).await
                 {
                     // Owner scope may have changed while glob/search/read

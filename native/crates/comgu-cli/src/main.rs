@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admin;
 mod client;
 mod owner;
 mod profile;
@@ -27,6 +28,10 @@ enum PositionalCommand {
     Settings,
     Doctor,
     Roots,
+    Admin,
+    Permissions,
+    Machine,
+    Service,
     Tui,
     Other,
 }
@@ -77,6 +82,23 @@ enum Invocation {
         json: bool,
     },
     Roots {
+        profile: OsString,
+        json: bool,
+    },
+    Admin {
+        profile: OsString,
+        action: admin::Action,
+        json: bool,
+    },
+    Permissions {
+        profile: OsString,
+        json: bool,
+    },
+    Machine {
+        profile: OsString,
+        json: bool,
+    },
+    Service {
         profile: OsString,
         json: bool,
     },
@@ -149,6 +171,10 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
         Some("settings") => PositionalCommand::Settings,
         Some("doctor") => PositionalCommand::Doctor,
         Some("roots") => PositionalCommand::Roots,
+        Some("setup" | "connect" | "disconnect") => PositionalCommand::Admin,
+        Some("permissions") => PositionalCommand::Permissions,
+        Some("machine") => PositionalCommand::Machine,
+        Some("service") => PositionalCommand::Service,
         Some("tui" | "dashboard") => PositionalCommand::Tui,
         _ => PositionalCommand::Other,
     });
@@ -213,8 +239,7 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
             Some(profile) => Invocation::Settings { profile, json },
             None => Invocation::MissingProfile,
         },
-        // These v4-compatible read-only commands deliberately have no
-        // ownership-repair or root mutation paths in the native CLI.
+        // Diagnostics deliberately have no ownership-repair path.
         Some(PositionalCommand::Doctor) if positionals.len() == 1 => match explicit_profile {
             Some(profile) => Invocation::Doctor { profile, json },
             None => Invocation::MissingProfile,
@@ -227,7 +252,40 @@ fn classify(mut args: impl Iterator<Item = OsString>) -> Cli {
                 None => Invocation::MissingProfile,
             }
         }
-        Some(PositionalCommand::Doctor | PositionalCommand::Roots) => Invocation::Unavailable,
+        Some(PositionalCommand::Permissions) if positionals.len() == 1 => match explicit_profile {
+            Some(profile) => Invocation::Permissions { profile, json },
+            None => Invocation::MissingProfile,
+        },
+        Some(PositionalCommand::Machine)
+            if positionals.len() == 1 || (positionals.len() == 2 && positionals[1] == "show") =>
+        {
+            match explicit_profile {
+                Some(profile) => Invocation::Machine { profile, json },
+                None => Invocation::MissingProfile,
+            }
+        }
+        Some(PositionalCommand::Service)
+            if positionals.len() == 2 && positionals[1] == "status" =>
+        {
+            match explicit_profile {
+                Some(profile) => Invocation::Service { profile, json },
+                None => Invocation::MissingProfile,
+            }
+        }
+        Some(
+            PositionalCommand::Admin | PositionalCommand::Roots | PositionalCommand::Permissions,
+        ) => match (admin::parse(&positionals), explicit_profile) {
+            (Some(action), Some(profile)) => Invocation::Admin {
+                profile,
+                action,
+                json,
+            },
+            (Some(_), None) => Invocation::MissingProfile,
+            (None, _) => Invocation::Unavailable,
+        },
+        Some(
+            PositionalCommand::Doctor | PositionalCommand::Machine | PositionalCommand::Service,
+        ) => Invocation::Unavailable,
         Some(PositionalCommand::Tui) => Invocation::Tui(TuiFlags {
             profile: explicit_profile,
             json,
@@ -380,6 +438,20 @@ fn main() -> ExitCode {
         }
         Invocation::Doctor { profile, json } => client::doctor(Path::new(&profile), json, no_color),
         Invocation::Roots { profile, json } => client::roots(Path::new(&profile), json, no_color),
+        Invocation::Admin {
+            profile,
+            action,
+            json,
+        } => admin::run(Path::new(&profile), action, json, no_color),
+        Invocation::Permissions { profile, json } => {
+            client::permissions(Path::new(&profile), json, no_color)
+        }
+        Invocation::Machine { profile, json } => {
+            client::machine(Path::new(&profile), json, no_color)
+        }
+        Invocation::Service { profile, json } => {
+            client::service_status(Path::new(&profile), json, no_color)
+        }
         Invocation::Default => run_default(),
         Invocation::Tui(flags) => run_tui(flags, no_color),
     }

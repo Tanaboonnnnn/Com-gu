@@ -81,8 +81,8 @@ commands that could only ever fail.
   JSON plus LF. Channel state is read-only here: connections are enabled in
   `<profile>/settings.json` and started by Core at startup, as in the full
   desktop app; the Core dispatch refuses the legacy runtime
-  `connect`/`disconnect` wire methods, so no CLI or dashboard command exposes
-  them.
+  `connect`/`disconnect` wire methods; the Linux offline commands below
+  save enablement only, not a live connection.
 - `tools --profile <path> [--json] [--no-color]`: reads the bounded
   `tools.state` reply. Plain output lists each surface as
   `Surface: <surface> (<server_name>)`, each tool as `  <name>: live|disabled`
@@ -117,8 +117,8 @@ commands that could only ever fail.
   summary. Plain output lists the Core-approved aliases and paths separated by
   a tab, or `No approved roots.`; JSON uses v4's array of `{name,path}`
   objects. This is the live Core summary (not necessarily Gemini-only
-  folders). No direct settings-file access or mutation is performed. Other
-  operands, including `add` and `remove`, are refused.
+  folders). Listing performs no direct settings-file access or mutation.
+  Explicit Linux offline `add`/`remove` commands are documented below.
 - `--no-color` is a global flag consumed anywhere in argv like `--json`. It
   forces the byte-stable plain output even on a terminal and does not change
   the command, exit code or `--json` bytes.
@@ -135,9 +135,9 @@ commands that could only ever fail.
   <path>` without a subcommand) keeps the unavailable/usage behavior.
 - Like v4, the parser consumes `--json`, `--no-color`, `--no-tui` and
   `--profile VALUE` anywhere in argv, ignores other arguments after the first
-  positional command (except `activity`, `doctor` and `roots`, which
-  validate command operands; explicit help flags are handled before dispatch),
-  and does not treat `--` as an end-of-options marker.
+  positional command for legacy no-operand commands. The native
+  diagnostics and offline admin commands validate command operands. Explicit
+  help flags are handled before dispatch; `--` is not an end-of-options marker.
   Missing, empty, or `--`-prefixed profile values produce `Usage: --profile
   <path>` (prefixed with a red `✗` on a terminal) plus LF on stderr, exit 1,
   and no command output. Runtime commands without `--profile` fail the same
@@ -147,7 +147,7 @@ commands that could only ever fail.
 
 ### Remaining v4 administrative contracts
 
-Native `machine` (show/rename/prepare-clone) needs an authenticated identity
+Native machine identity (including rename/prepare-clone) needs an authenticated identity
 contract and, for mutations, explicit authorization and credential handling;
 none is supplied by the current local-control methods. Native `logs` does
 not export the runtime log file. The v4 logs command was an informational
@@ -155,11 +155,9 @@ notice, intentionally not an IPC log/data export; v5's bounded lifecycle
 log does not make a direct filesystem reader authorized. `activity` is
 bounded job history, not an operational log export.
 
-Native `setup`, `service`, `connect`, `disconnect`, `permissions`,
-`roots add/remove` and `doctor --repair-ownership` are also not shipped as
-CLI commands. They require appropriate native configuration/lifecycle
-interfaces rather than placeholder success. Use Desktop setup/settings for
-supported administrative operations.
+Native OS service management and `doctor --repair-ownership` are not
+shipped as CLI mutations. Linux offline administrative commands are described
+below; Windows configuration still requires the installed Desktop owner.
 
 ## Presentation (ComGu-CLI)
 
@@ -484,3 +482,17 @@ refusal, the full-app commands (`tools`, `channels`, `profile`, `settings`,
   the workspace's safe API).
 - Installed CLI, packaging, release, v4 profile import and any live provider
   or connector.
+
+### Offline owner setup and administration (Linux)
+
+`setup [--root <path>]` prepares private v5 state under the exclusive owner
+lease; the optional root is a local approved-root grant. `roots add <path>`,
+`roots remove <alias>`, `permissions <name|read-only> on|off`, and
+`connect|disconnect <openai_tunnel|tailscale|zrok2>` use the same validated
+settings mutation, only with no live owner. Explicit `--profile <path>` is
+required. These commands never start Core; connect requires existing provider
+configuration and saves only the next startup's enablement. Windows owner
+setup/edits require installed Desktop. Existing read-only commands still
+require authenticated local Core. `permissions` shows live effective grants;
+`machine show` shows profile context and `service status` shows owner state,
+without claiming machine identity or OS service management is implemented.

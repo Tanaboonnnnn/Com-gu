@@ -323,6 +323,69 @@ fn roots_text(data: &SettingsSummaryData) -> String {
     out
 }
 
+/// Show current per-surface grants, not offline requested permission flags.
+/// The owner summary and tool projection are bounded authenticated reads.
+pub fn permissions(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    let data = diagnostic_summary(profile)
+        .and_then(|summary| tools_state_result(profile).map(|tools| (summary, tools)));
+    match data {
+        Ok((summary, tools)) if json => write_json!(
+            &serde_json::json!({
+                "read_only": summary.read_only,
+                "surfaces": tools.surfaces.iter().map(|s| serde_json::json!({
+                    "surface": s.surface, "capabilities": s.capabilities
+                })).collect::<Vec<_>>()
+            }),
+            no_color
+        ),
+        Ok((summary, tools)) => {
+            let message = format!(
+                "Read-only: {}\n{}",
+                if summary.read_only { "on" } else { "off" },
+                style::tools(style::stdout_depth(no_color), &tools)
+            );
+            write_stdout(message.as_bytes())
+        }
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+/// Identity management is not implemented by the native settings protocol.
+/// Prove only which local profile/lease the owner reports.
+pub fn machine(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match diagnostic_summary(profile) {
+        Ok(data) if json => write_json!(
+            &serde_json::json!({
+                "profile": data.profile, "lease": data.lease, "machine_identity": "NOT_RUN"
+            }),
+            no_color
+        ),
+        Ok(data) => write_stdout(
+            format!(
+                "Profile: {}\nLease: {}\nMachine identity: NOT_RUN\n",
+                data.profile, data.lease
+            )
+            .as_bytes(),
+        ),
+        Err(message) => fail(no_color, &message),
+    }
+}
+
+/// A live owner does not prove an OS service exists. Do not start a service
+/// or infer a service manager state from the authenticated owner response.
+pub fn service_status(profile: &Path, json: bool, no_color: bool) -> ExitCode {
+    match status_result(profile) {
+        Ok(_) if json => write_json!(
+            &serde_json::json!({
+                "runtime": "running", "lease": "held", "os_service": "NOT_RUN"
+            }),
+            no_color
+        ),
+        Ok(_) => write_stdout(b"Core owner: running\nOS service: NOT_RUN\n"),
+        Err(error) => fail(no_color, error.message()),
+    }
+}
+
 /// v4 doctor covered machine identity, secure credentials, roots and desktop.
 /// Only the live settings summary is proven by the v5 local-control protocol.
 /// Unknown diagnostics stay NOT_RUN; backend presence is not desktop health.

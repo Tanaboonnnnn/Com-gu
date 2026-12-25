@@ -65,7 +65,7 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
 
     assert_eq!(
         tool_names(&post_json(port, gemini, &list_body(false))),
-        ["read", "find"]
+        ["read", "view_image", "find"]
     );
     let caps = runtime.capabilities();
     assert!(caps.screen && caps.control && caps.clipboard_read && caps.clipboard_write);

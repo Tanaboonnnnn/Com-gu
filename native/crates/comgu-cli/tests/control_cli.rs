@@ -380,6 +380,98 @@ mod unix {
         assert_eq!(fs::read_dir(&scratch.profile).unwrap().count(), before);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_offline_admin_reuses_profile_lease_and_never_starts_an_owner() {
+        let scratch = Scratch::new();
+        fs::remove_dir(scratch.profile.join("native-state-v5")).unwrap();
+        let root = scratch.root.join("workspace");
+        let other = scratch.root.join("another");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+        let result = run(&[
+            "setup",
+            "--root",
+            root.to_str().unwrap(),
+            "--profile",
+            scratch.path(),
+            "--json",
+        ]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert!(scratch.profile.join("native-state-v5").is_dir());
+        assert!(!scratch.profile.join("control.token").exists());
+        let result = run(&[
+            "roots",
+            "add",
+            other.to_str().unwrap(),
+            "--profile",
+            scratch.path(),
+        ]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        let settings_path = scratch.profile.join("settings.json");
+        let settings = comgu_core_runtime::Settings::load(&scratch.profile).unwrap();
+        let alias = settings
+            .approved_roots
+            .iter()
+            .find(|r| r.path == other)
+            .unwrap()
+            .alias
+            .clone();
+        let result = run(&["roots", "remove", &alias, "--profile", scratch.path()]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert!(other.is_dir(), "revoking a folder must not delete it");
+        let result = run(&["permissions", "screen", "off", "--profile", scratch.path()]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert_eq!(
+            run(&["permissions", "control", "off", "--profile", scratch.path()])
+                .status
+                .code(),
+            Some(0)
+        );
+        let result = run(&[
+            "permissions",
+            "read-only",
+            "on",
+            "--profile",
+            scratch.path(),
+        ]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        let before = fs::read(&settings_path).unwrap();
+        assert_ne!(
+            run(&["permissions", "control", "on", "--profile", scratch.path()])
+                .status
+                .code(),
+            Some(0)
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), before);
+        let lease = comgu_profile::ProfileLease::try_acquire(&scratch.profile).unwrap();
+        assert_ne!(
+            run(&["roots", "remove", "workspace", "--profile", scratch.path()])
+                .status
+                .code(),
+            Some(0)
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), before);
+        drop(lease);
+        let result = run(&["disconnect", "tailscale", "--profile", scratch.path()]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert_ne!(
+            run(&["connect", "tailscale", "--profile", scratch.path()])
+                .status
+                .code(),
+            Some(0),
+            "unsaved provider cannot be enabled"
+        );
+        assert!(!scratch.profile.join("control.token").exists());
+        assert_eq!(
+            comgu_core_runtime::Settings::load(&scratch.profile)
+                .unwrap()
+                .approved_roots
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn start_bootstraps_a_fresh_profile_and_serves_status() {
         let scratch = Scratch::new();

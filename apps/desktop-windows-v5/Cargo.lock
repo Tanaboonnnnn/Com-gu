@@ -327,6 +327,7 @@ dependencies = [
  "comgu-jobs",
  "comgu-local-control",
  "comgu-mcp-server",
+ "comgu-patch",
  "comgu-profile",
  "comgu-tunnel",
  "getrandom 0.3.4",
@@ -466,6 +467,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tokio",
  "ureq",
  "url",
 ]

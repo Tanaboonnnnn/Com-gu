@@ -17,6 +17,7 @@ comgu-image = { path = "../comgu-image" }
 comgu-jobs = { path = "../comgu-jobs" }
 comgu-local-control = { path = "../comgu-local-control" }
 comgu-mcp-server = { path = "../comgu-mcp-server" }
+comgu-patch = { path = "../comgu-patch" }
 comgu-profile = { path = "../comgu-profile" }
 comgu-tunnel = { path = "../comgu-tunnel" }
 getrandom = "=0.3.4"

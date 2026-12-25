@@ -420,7 +420,7 @@ test('optional Desktop tunnel uses different ID and independent reported status 
   assert.match(d.querySelector('#channels-count').textContent,/\/ 8/);
 });
 
-test('Unix stock Tailscale observer setup saves disabled without publishing or configuring zrok2', async t => {
+test('Stock local Tailscale observer setup saves disabled without publishing or configuring zrok2', async t => {
   const saved = {tailscale:{enabled:false,saved_ready:false}, zrok2:{enabled:false,saved_ready:false}};
   const roots = [{alias:'project',path:'/home/fixture/project',chatgpt:true,gemini:'off'}];
   const {d,w,calls,poll} = await setup(t, false, false, {responses:{
@@ -455,14 +455,14 @@ test('Unix stock Tailscale observer setup saves disabled without publishing or c
   assert.ok(!d.querySelector('[data-zrok-setup]'));
 });
 
-test('Tailscale observer setup hides when owner private Unix storage is unavailable', async t => {
+test('Tailscale observer setup hides when owner private storage is unavailable', async t => {
   const {d,calls} = await setup(t, false, false, {responses:{
     folder_list:()=>({roots:[{alias:'project',path:'/fixture',chatgpt:true,gemini:'off'}],
       tailscale_setup_available:false,saved_providers:{tailscale:{enabled:false,saved_ready:false}}}),
   }});
   d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
   assert.equal(d.querySelector('[data-tailscale-setup]'),null);
-  assert.match(d.querySelector('#setup-body').textContent,/Windows stock service pipe is not yet supported/);
+  assert.match(d.querySelector('#setup-body').textContent,/requires the stock local Tailscale service and verified private settings storage/);
   assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
 });
 
