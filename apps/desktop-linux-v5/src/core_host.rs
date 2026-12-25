@@ -476,12 +476,10 @@ mod tests {
         format!("{{\"token\":\"{TOKEN}\",\"method\":\"shutdown\"}}\n").into_bytes()
     }
 
-    fn wait_for_socket(profile: &Path) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !profile.join(SOCKET_NAME).exists() {
-            assert!(Instant::now() < deadline, "control socket did not appear");
-            thread::sleep(Duration::from_millis(10));
-        }
+    fn wait_for_host(host: &CoreHost) {
+        // bind(2) creates the socket path before listen(2) accepts connections.
+        // Wait for this owner's post-listen signal, including on restarts.
+        assert!(host.wait_ready(), "owned Core did not start serving");
     }
 
     #[test]
@@ -505,7 +503,7 @@ mod tests {
         let scratch = Scratch::new();
         let profile = scratch.0.clone();
         let mut host = CoreHost::spawn(profile, None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&host);
         let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
         let shutdown = format!(
             "{{\"token\":\"{}\",\"method\":\"shutdown\"}}\n",
@@ -648,7 +646,7 @@ mod tests {
         );
         fs::remove_file(scratch.0.join("settings.json")).unwrap();
         let mut host = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&host);
         assert!(failed.shutdown());
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
@@ -666,7 +664,7 @@ mod tests {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
         let mut host = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&host);
         let mut second = CoreHost::spawn(scratch.0.clone(), None);
         assert!(second.shutdown());
         let mut status = Vec::new();
@@ -685,7 +683,7 @@ mod tests {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
         let mut host = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&host);
 
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
@@ -720,11 +718,11 @@ mod tests {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
         let mut prior = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&prior);
         prior.stop_and_wait().unwrap();
         assert!(prior.finished());
         let mut successor = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&successor);
         assert!(prior.shutdown());
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
@@ -742,7 +740,7 @@ mod tests {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
         let mut host = CoreHost::spawn(scratch.0.clone(), None);
-        wait_for_socket(&scratch.0);
+        wait_for_host(&host);
         assert_eq!(
             decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),
             Ok(StatusReply::LeaseHeldStorageNotOpened)

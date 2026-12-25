@@ -164,10 +164,10 @@ fn main() -> std::process::ExitCode {
     // App::run (and Builder::run) exits the process directly. Use the
     // returning event loop so the in-process Core can drain before exit.
     let code = app.run_return(|app, event| {
-        if let tauri::RunEvent::ExitRequested { api, .. } = event {
-            if !desktop_session::begin_shutdown(app) {
-                api.prevent_exit();
-            }
+        if let tauri::RunEvent::ExitRequested { api, .. } = event
+            && !desktop_session::begin_shutdown(app)
+        {
+            api.prevent_exit();
         }
     });
     if !lifecycle.close() {

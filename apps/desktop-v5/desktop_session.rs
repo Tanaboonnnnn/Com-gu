@@ -123,13 +123,13 @@ fn reopen(app: &AppHandle, focus: bool) {
     if session.quitting.load(Ordering::Acquire) {
         return;
     }
-    if let Some(window) = app.get_webview_window("home") {
-        if window.show().is_ok() {
-            session.hidden.store(false, Ordering::Release);
-            let _ = window.unminimize();
-            if focus {
-                let _ = window.set_focus();
-            }
+    if let Some(window) = app.get_webview_window("home")
+        && window.show().is_ok()
+    {
+        session.hidden.store(false, Ordering::Release);
+        let _ = window.unminimize();
+        if focus {
+            let _ = window.set_focus();
         }
     }
 }
