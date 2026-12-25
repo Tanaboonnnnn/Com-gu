@@ -701,12 +701,36 @@ fn disabled_channels_with_stored_config_stay_not_configured() {
     assert!(manager.shutdown().is_empty());
 }
 
+/// Windows' supported owner enters via an explicitly admitted held profile,
+/// not the generic Unix lease constructor. These tests exercise atomic
+/// Settings::edit on a disposable synthetic directory under a fixture-only
+/// exclusive file lock; they do not qualify Windows owner/profile setup.
+#[cfg(windows)]
+fn windows_settings_fixture_lock(profile: &Path) -> fs::File {
+    assert!(matches!(
+        comgu_profile::ProfileLease::try_acquire(profile),
+        Err(comgu_profile::LeaseError::Unsupported)
+    ));
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(profile.join(".settings-test-fixture.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
     use comgu_core_runtime::SettingsEdit;
     let scratch = Scratch::new("settings-toggle-provider");
     let profile = scratch.profile();
+    #[cfg(unix)]
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    #[cfg(windows)]
+    let _fixture_lock = windows_settings_fixture_lock(&profile);
     let (server, _root) = start_server(&scratch);
     let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
     let tailscale = TailscaleMock::start_tcp().unwrap();
@@ -809,12 +833,16 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
     assert!(stopped.shutdown().is_empty());
 }
 
+#[cfg(any(unix, windows))]
 #[test]
 fn saved_provider_toggle_rejects_unknown_incomplete_and_raw_gemini_configuration() {
     use comgu_core_runtime::SettingsEdit;
     let scratch = Scratch::new("settings-provider-toggle-refusal");
     let profile = scratch.profile();
+    #[cfg(unix)]
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    #[cfg(windows)]
+    let _fixture_lock = windows_settings_fixture_lock(&profile);
     let path = profile.join(SETTINGS_FILE);
     write_connections(
         &profile,
@@ -860,6 +888,142 @@ fn saved_provider_toggle_rejects_unknown_incomplete_and_raw_gemini_configuration
     )
     .unwrap();
     assert!(!Settings::load(&profile).unwrap().connections.zrok2);
+}
+
+#[cfg(unix)]
+#[test]
+fn first_openai_setup_writes_only_disabled_private_configuration() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-first-openai");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    let settings_path = profile.join(SETTINGS_FILE);
+    assert!(!settings_path.exists());
+    assert!(
+        Settings::load(&profile)
+            .unwrap()
+            .openai_setup_available(&profile)
+    );
+    Settings::edit(
+        &profile,
+        SettingsEdit::ConfigureOpenAiCore {
+            tunnel_id: DUMMY_TUNNEL_ID.into(),
+            api_key: DUMMY_OPENAI_API_KEY.into(),
+            binary: binary.clone(),
+        },
+    )
+    .unwrap();
+    let saved = Settings::load(&profile).unwrap();
+    assert!(saved.openai_setup_available(&profile));
+    assert!(saved.saved_provider_ready("openai_tunnel"));
+    assert!(!saved.connections.openai_tunnel);
+    assert!(saved.connection_config().openai.is_none());
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    assert_eq!(
+        fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!format!("{saved:?}").contains(DUMMY_OPENAI_API_KEY));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(
+        doc["connections"]["openai_tunnel"]["api_key"],
+        DUMMY_OPENAI_API_KEY
+    );
+    assert_eq!(doc["connections"]["openai_tunnel"]["surface"], "core");
+    assert_eq!(doc["connections"]["openai_tunnel"]["enabled"], false);
+    assert_eq!(doc["connections"]["zrok2"], false);
+    assert_eq!(doc["connections"]["tailscale"], false);
+    assert_eq!(doc["connections"]["gemini_gateway"], false);
+
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "openai_tunnel".into(),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    let enabled = fs::read(&settings_path).unwrap();
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::ConfigureOpenAiCore {
+                tunnel_id: DUMMY_TUNNEL_ID.into(),
+                api_key: "sk-other-fixture".into(),
+                binary
+            }
+        ),
+        Err(SettingsError::DisableProviderFirst)
+    );
+    assert_eq!(fs::read(&settings_path).unwrap(), enabled);
+}
+
+#[cfg(unix)]
+#[test]
+fn first_openai_setup_rejects_bad_inputs_and_model_shared_executable() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("settings-openai-refuse");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    for (id, key) in [
+        ("bad-id", DUMMY_OPENAI_API_KEY.to_owned()),
+        (DUMMY_TUNNEL_ID, "".to_owned()),
+        (
+            DUMMY_TUNNEL_ID,
+            "key
+value"
+                .to_owned(),
+        ),
+        (DUMMY_TUNNEL_ID, "x".repeat(513)),
+    ] {
+        assert!(
+            Settings::edit(
+                &profile,
+                SettingsEdit::ConfigureOpenAiCore {
+                    tunnel_id: id.into(),
+                    api_key: key,
+                    binary: binary.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(!profile.join(SETTINGS_FILE).exists());
+    }
+    let shared = scratch.dir("shared");
+    let helper = scratch.file("shared/tunnel-client", b"fixture only; not executed");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(shared)).unwrap();
+    let before = fs::read(profile.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::ConfigureOpenAiCore {
+                tunnel_id: DUMMY_TUNNEL_ID.into(),
+                api_key: DUMMY_OPENAI_API_KEY.into(),
+                binary: helper
+            }
+        ),
+        Err(SettingsError::ProviderConfigurationUnavailable)
+    );
+    assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn first_openai_setup_refuses_generic_windows_fixture_profiles() {
+    let scratch = Scratch::new("settings-unqualified-windows");
+    let profile = scratch.profile();
+    // A synthetic temporary directory is not the installed owner's fixed
+    // credential-storage authorization, even if generic parser fixtures work.
+    assert!(!Settings::default().openai_setup_available(&profile));
+    assert!(!profile.join(SETTINGS_FILE).exists());
+    let fake_installed = scratch.dir("ComGu5NativeState");
+    assert!(Settings::load(&fake_installed).is_err());
 }
 
 #[cfg(unix)]

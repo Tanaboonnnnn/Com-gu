@@ -120,7 +120,7 @@ class SourceChecks(unittest.TestCase):
             ".data_directory(path)", ".incognito(true)", ".devtools(false)",
             ".on_navigation(|url| origin::is_packaged_document(url.as_str()))",
             "NewWindowResponse::Deny", "PermissionResponse::Deny",
-            ".on_download(|_, _| false)", ".run(tauri::generate_context!())",
+            ".on_download(|_, _| false)", ".build(tauri::generate_context!())", "app.run_return(", "if !lifecycle.close()",
         ):
             self.assertIn(item, rust)
         self.assertIn("activity::ActivityState::new(profile)", rust)
@@ -138,6 +138,15 @@ class SourceChecks(unittest.TestCase):
             ".plugin(", "user_data_directory", "tauri::command", "std::fs",
         ):
             self.assertNotIn(item, rust)
+
+    def test_desktop_event_loop_returns_before_hosted_core_close(self):
+        rust = (APP / "src/main.rs").read_text(encoding="utf-8")
+        self.assertNotIn(".run(tauri::generate_context!())", rust)
+        self.assertLess(rust.index("app.run_return("), rust.index("if !lifecycle.close()"))
+        after = rust[rust.index("if !lifecycle.close()"):]
+        self.assertIn("return ExitCode::FAILURE;", after)
+        self.assertIn("ExitCode::from(u8::try_from(code).unwrap_or(1))", after)
+
 
     def test_core_host_runs_hosted_without_native_window_actions(self):
         rust = (APP / "src/core_host.rs").read_text(encoding="utf-8")

@@ -141,12 +141,21 @@ class SourceChecks(unittest.TestCase):
             self.assertIn(item, rust)
         for item in (".devtools(false)", "NewWindowResponse::Deny",
                      "PermissionResponse::Deny", ".on_download(|_, _| false)",
-                     ".on_navigation(", ".run(tauri::generate_context!())"):
+                     ".on_navigation(", ".build(tauri::generate_context!())", "app.run_return(", "if !lifecycle.close()"):
             self.assertIn(item, rust)
         for item in (".disable_javascript()", ".incognito(true)", ".plugin(", "tauri::command",
                      "Command::new", "std::net", "WebviewUrl::External", "use_https_scheme(",
                      "additional_browser_args", "user_data_directory", "std::fs"):
             self.assertNotIn(item, rust)
+
+    def test_desktop_event_loop_returns_before_hosted_core_close(self):
+        rust = (APP / "src/main.rs").read_text(encoding="utf-8")
+        self.assertNotIn(".run(tauri::generate_context!())", rust)
+        self.assertLess(rust.index("app.run_return("), rust.index("if !lifecycle.close()"))
+        after = rust[rust.index("if !lifecycle.close()"):]
+        self.assertIn("return ExitCode::FAILURE;", after)
+        self.assertIn("ExitCode::from(u8::try_from(code).unwrap_or(1))", after)
+
 
     def test_status_client_is_bounded_same_owner_and_uses_only_the_fixed_decoder(self):
         rust = (APP / "src/status.rs").read_text(encoding="utf-8")

@@ -511,7 +511,9 @@ fn exit_evidence(guard: &mut ChildGuard, health: &mut OpenAiHealth) -> ExitEvide
     let Some(process) = guard.process() else {
         return ExitEvidence::Unknown;
     };
-    let deadline = Instant::now() + Duration::from_millis(250);
+    // Pipe readers may complete asynchronously after the process handle
+    // becomes signalled (notably on Windows under concurrent CI load).
+    let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
         match process.next_exit_line(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
@@ -613,25 +615,18 @@ fn reconcile_openai_exit(
     retry_available: bool,
 ) -> bool {
     let evidence = exit_evidence(guard, health);
-    if evidence == ExitEvidence::AuthFailed {
-        update_openai(
-            state,
-            ConnectionStatus::refused("openai tunnel auth failed"),
-            log,
-        );
-    } else if retry_available
-        && exit.success()
-        && evidence == ExitEvidence::PipesClosed
-        && health_client.endpoint_closed()
-    {
-        return true;
+    let reason = if evidence == ExitEvidence::AuthFailed {
+        "openai tunnel auth failed"
+    } else if !retry_available || !exit.success() {
+        "openai tunnel client exited"
+    } else if evidence != ExitEvidence::PipesClosed {
+        "openai tunnel exit pipes unconfirmed"
+    } else if !health_client.endpoint_closed() {
+        "openai tunnel exit health socket unconfirmed"
     } else {
-        update_openai(
-            state,
-            ConnectionStatus::refused("openai tunnel client exited"),
-            log,
-        );
-    }
+        return true;
+    };
+    update_openai(state, ConnectionStatus::refused(reason), log);
     false
 }
 

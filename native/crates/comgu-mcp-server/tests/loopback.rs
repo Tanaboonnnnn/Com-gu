@@ -810,10 +810,10 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     // ChatGPT Core path: Core tools only, no Desktop tools.
     let core_list = post_json(port, &host, &core, &list_body(false));
     assert_eq!(tool_names(&core_list), ["read", "view_image", "find"]);
-    // ChatGPT Desktop path unchanged: admitted, lists no tools.
+    // ChatGPT Desktop remains separate and serves the explicitly wired backend.
     let desktop_list = post_json(port, &host, &desktop, &list_body(false));
     assert_eq!(desktop_list.status, 200);
-    assert_eq!(tool_names(&desktop_list), Vec::<String>::new());
+    assert_eq!(tool_names(&desktop_list), ["observe", "computer"]);
     // Gemini combined path: Core + Desktop tools.
     let gemini_list = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(gemini_list.status, 200);
@@ -860,7 +860,7 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     );
 
     // Widen the live capabilities: Core lists all six Core tools; Gemini lists
-    // all six Core tools plus both Desktop tools; Desktop stays unchanged.
+    // all six Core tools plus both Desktop tools; dedicated Desktop stays separate.
     let mut live = read_search_desktop_live();
     live.capabilities.create = true;
     live.capabilities.edit = true;
@@ -893,14 +893,14 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
         ]
     );
     let desktop_wide = post_json(port, &host, &desktop, &list_body(false));
-    assert_eq!(tool_names(&desktop_wide), Vec::<String>::new());
+    assert_eq!(tool_names(&desktop_wide), ["observe", "computer"]);
 
     // Cross-surface calls stay unknown tools.
     for (path, tool) in [
         (&core, "observe"),
         (&core, "computer"),
         (&desktop, "read"),
-        (&desktop, "observe"),
+        (&desktop, "apply_patch"),
     ] {
         let response = post_json(port, &host, path, &call_body(json!(1), tool, json!({})));
         assert_eq!(response.status, 200, "{path} {tool}");
@@ -959,6 +959,61 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     assert_eq!(calls[0].arguments["what"], "windows");
     assert_eq!(calls[1].tool, DesktopTool::Computer);
     assert_eq!(server.backend.call_count(), 1);
+}
+
+#[test]
+fn dedicated_desktop_route_requires_wired_backend_and_live_owner_grants() {
+    let absent = TestServer::start(all_on());
+    let listed = post_json(
+        absent.port(),
+        &absent.host(),
+        &absent.desktop_path(),
+        &list_body(false),
+    );
+    assert!(tool_names(&listed).is_empty());
+
+    let server = TestServer::start_with_desktop(all_on());
+    let host = server.host();
+    let port = server.port();
+    let desktop = server.desktop_path();
+    let names = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(tool_names(&names), ["observe", "computer"]);
+    let backend = server.desktop_backend.as_ref().unwrap();
+
+    // Correct surface path with another surface's token is never admitted.
+    let wrong = format!("/mcp/desktop/{GEMINI}");
+    let denied = post_json(
+        port,
+        &host,
+        &wrong,
+        &call_body(json!(1), "observe", json!({})),
+    );
+    assert_ne!(denied.status, 200);
+    assert_eq!(backend.call_count(), 0);
+
+    // Discovery remains monotonic, but these cached descriptors are not grants.
+    let mut revoked = all_on();
+    revoked.capabilities.screen = false;
+    revoked.capabilities.control = false;
+    revoked.capabilities.clipboard_read = false;
+    revoked.capabilities.clipboard_write = false;
+    server.set_live(revoked);
+    let cached = post_json(port, &host, &desktop, &list_body(false));
+    assert_eq!(tool_names(&cached), ["observe", "computer"]);
+    for tool in ["observe", "computer"] {
+        let response =
+            post_json(port, &host, &desktop, &call_body(json!(2), tool, json!({}))).sse_json();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+    }
+    assert_eq!(backend.call_count(), 0);
+
+    server.set_live(all_on());
+    for tool in ["observe", "computer"] {
+        let response =
+            post_json(port, &host, &desktop, &call_body(json!(3), tool, json!({}))).sse_json();
+        assert_ne!(response["result"]["isError"], true, "{response}");
+    }
+    assert_eq!(backend.call_count(), 2);
 }
 
 #[test]

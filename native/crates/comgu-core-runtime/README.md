@@ -223,10 +223,21 @@ Windows. The hosted settings controller does not automatically start a
 new Core after unconfirmed old-Core/provider cleanup. Disabling is a
 saved-start preference change, not independent verification of public
 route removal.
-There is not yet a safe credential-entry or endpoint-copy operation. That UI
-requires write-only inputs with explicit owner consent,
-a trusted native executable picker, settings validation and the existing
-owner lifecycle/lease boundaries. Neither `connections.state` nor
+Hosted first-time OpenAI Core setup accepts write-only Tunnel ID and
+API key inputs with explicit consent, selects the trusted tunnel-client
+file through the native chooser, validates its settings, and saves a
+disabled configuration in the private settings file. Unix verifies 0600
+on the opened file before writing. The Windows installed profile always
+uses the same-account/SYSTEM ACL-qualified, handle-relative settings
+reader and writer; setup is offered only when these checks pass, and
+there is no production fallback to the generic compatibility fixture
+path on a private-storage refusal. Native Windows fixture/GUI validation
+is still required. The file is not encrypted (unlike v4 Electron
+safeStorage) and the provider never starts on save. This operation does
+not restart the existing disabled Core. A provider already enabled in the
+saved settings or live Core must be disabled before replacing its setup.
+No endpoint-copy operation, bundled tunnel-client or first-time
+Tailscale/zrok2 credential workflow is supplied by this slice. Neither `connections.state` nor
 `settings.summary` should expose token-bearing paths or API keys.
 Hosted zrok HTTPS, Tailscale Windows named-pipe LocalAPI, proof against a
 real public route, and split Desktop publication are not runtime-verified.

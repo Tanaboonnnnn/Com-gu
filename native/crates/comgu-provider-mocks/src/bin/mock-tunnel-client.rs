@@ -158,12 +158,12 @@ fn run() -> i32 {
     }));
     let exit = Arc::new(AtomicBool::new(false));
     let crash = Arc::new(AtomicBool::new(false));
-    {
+    let health_thread = {
         let state = Arc::clone(&state);
         let exit = Arc::clone(&exit);
         let crash = Arc::clone(&crash);
-        thread::spawn(move || serve_health(listener, state, exit, crash));
-    }
+        thread::spawn(move || serve_health(listener, state, exit, crash))
+    };
     println!("{}", json_line("INFO", "tunnel client starting", None));
     let harpoon = serde_json::json!({
         "level": "WARN",
@@ -210,7 +210,10 @@ fn run() -> i32 {
     }
     loop {
         if exit.load(Ordering::SeqCst) {
-            return 0;
+            // Model a graceful provider exit rather than terminating a
+            // still-listening worker with ExitProcess. The handler finishes
+            // the exit response, releases its listener and joins first.
+            return if health_thread.join().is_ok() { 0 } else { 1 };
         }
         if crash.load(Ordering::SeqCst) {
             return 1;
@@ -333,6 +336,10 @@ fn serve_health(
     exit: Arc<AtomicBool>,
     crash: Arc<AtomicBool>,
 ) {
+    let exit_requested = Arc::clone(&exit);
+    listener
+        .set_nonblocking(true)
+        .expect("fixture listener nonblocking");
     let handler = move |request: &Request| match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/readyz") => {
             let ready = state
@@ -390,13 +397,20 @@ fn serve_health(
         }
         _ => Response::json(404, serde_json::json!({ "error": "not found" })),
     };
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = http::handle_connection(stream, &handler);
+    while !exit_requested.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = http::handle_connection(stream, &handler);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => panic!("fixture health listener failed: {}", error.kind()),
+        }
     }
 }
 

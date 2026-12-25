@@ -830,7 +830,15 @@ impl OpenAiHealthClient {
     /// A timed-out request or a non-200 response does not establish this.
     #[must_use]
     pub fn endpoint_closed(&self) -> bool {
-        TcpStream::connect_timeout(&self.base.addr(), CONNECT_TIMEOUT)
+        // Windows may take longer to report WSAECONNREFUSED after a
+        // listener closes. Give the OS a bounded observation window; a
+        // timeout remains unknown and never authorizes a replacement.
+        let timeout = if cfg!(windows) {
+            Duration::from_secs(4)
+        } else {
+            CONNECT_TIMEOUT
+        };
+        TcpStream::connect_timeout(&self.base.addr(), timeout)
             .is_err_and(|err| err.kind() == std::io::ErrorKind::ConnectionRefused)
     }
 
@@ -1006,6 +1014,22 @@ impl Drop for OpenAiProcess {
     }
 }
 
+fn windows_closed_pipe(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        // Microsoft's ReadFile contract reports ERROR_BROKEN_PIPE (109)
+        // when the write handle of a pipe is closed. ERROR_PIPE_NOT_CONNECTED
+        // (233) reports no process at its other end. Other errors, including
+        // timeouts and ERROR_NO_DATA, are not affirmative closure.
+        matches!(error.raw_os_error(), Some(109 | 233))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn spawn_reader<R: Read + Send + 'static>(
     reader: R,
     sender: Sender<String>,
@@ -1018,6 +1042,10 @@ fn spawn_reader<R: Read + Send + 'static>(
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) => {
+                    clean_eofs.fetch_add(1, Ordering::AcqRel);
+                    break;
+                }
+                Err(error) if windows_closed_pipe(&error) => {
                     clean_eofs.fetch_add(1, Ordering::AcqRel);
                     break;
                 }

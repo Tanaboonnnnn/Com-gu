@@ -60,6 +60,8 @@ struct Finished {
     done: Mutex<bool>,
     ready: Condvar,
     started: AtomicBool,
+    ever_owned: AtomicBool,
+    stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
 }
 
@@ -69,11 +71,14 @@ impl Finished {
             done: Mutex::new(false),
             ready: Condvar::new(),
             started: AtomicBool::new(false),
+            ever_owned: AtomicBool::new(false),
+            stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         }
     }
 
     fn mark_started(&self) {
+        self.ever_owned.store(true, Ordering::Release);
         self.started.store(true, Ordering::Release);
         let _done = self
             .done
@@ -86,7 +91,20 @@ impl Finished {
         self.started.load(Ordering::Acquire)
     }
 
+    fn close_can_request_stop(&self) -> bool {
+        // A previous UI stop may have reached the Core even if its reply
+        // timed out. Closing must wait for that result, not send it again.
+        !self.stop_attempted.swap(true, Ordering::AcqRel)
+    }
+
+    fn shutdown_confirmed(&self) -> bool {
+        self.wait(Duration::ZERO)
+            && (!self.ever_owned.load(Ordering::Acquire)
+                || self.shutdown_completed.load(Ordering::Acquire))
+    }
+
     fn mark(&self) {
+        self.started.store(false, Ordering::Release);
         let mut done = self
             .done
             .lock()
@@ -163,6 +181,7 @@ impl CoreHost {
             return Err("Host no longer active.".into());
         }
         let profile = self.state.current_profile().ok_or("Profile unavailable.")?;
+        self.finished.stop_attempted.store(true, Ordering::Release);
         crate::activity::stop(&profile)?;
         if !self.finished.wait(SHUTDOWN_WAIT) {
             return Err("Core is still stopping.".into());
@@ -180,7 +199,11 @@ impl CoreHost {
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let _ = run(thread_state, Arc::clone(&thread_finished));
+                let completed =
+                    run(thread_state, Arc::clone(&thread_finished)) == ExitCode::SUCCESS;
+                if !completed {
+                    thread_finished.shutdown_completed.store(false, Ordering::Release);
+                }
                 thread_finished.mark();
             });
         if thread.is_err() {
@@ -191,33 +214,47 @@ impl CoreHost {
 
     /// Ask the in-process Core to stop over the authenticated local-control
     /// pipe and wait a bounded time for its reverse-order shutdown.
-    pub(crate) fn shutdown(self) {
-        let profile = self.state.current_profile();
-        let mut requested = self.finished.started()
-            && profile
-                .as_deref()
-                .is_some_and(|profile| crate::activity::stop(profile).is_ok());
+    pub(crate) fn shutdown(&mut self) -> bool {
         let deadline = Instant::now() + SHUTDOWN_WAIT;
-        if !requested && !self.finished.started() {
-            // The host thread may still be qualifying the profile or starting
-            // the runtime. Wait a bounded time for it to start or finish
-            // instead of exiting and killing it mid-startup.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = self.finished.wait_started(remaining);
+        if !self.finished.wait(Duration::ZERO) && !self.finished.started() {
+            // Startup may still acquire ownership. Wait for readiness or
+            // terminal refusal before deciding whether this host needs stop.
+            let _ = self.finished.wait_started(SHUTDOWN_WAIT);
         }
-        if !requested && self.finished.started() {
-            // The pipe may not have been listening when the first stop was
-            // attempted; try once more now that the host has started.
-            requested = self
-                .state
-                .current_profile()
-                .as_deref()
-                .is_some_and(|profile| crate::activity::stop(profile).is_ok());
-        }
-        if requested || self.finished.started() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = self.finished.wait(remaining);
-        }
+        let stop_worker = if !self.finished.wait(Duration::ZERO)
+            && self.finished.started()
+            && Instant::now() < deadline
+            && let Some(profile) = self.state.current_profile()
+            && self.finished.close_can_request_stop()
+        {
+            let finished = Arc::clone(&self.finished);
+            // Named-pipe reads may block. Supervise exactly one stop request
+            // and never wait beyond the shutdown budget for its reply.
+            thread::Builder::new()
+                .name("comgu-host-close".into())
+                .spawn(move || {
+                    if Instant::now() < deadline
+                        && !finished.wait(Duration::ZERO)
+                        && finished.started()
+                    {
+                        let _ = crate::activity::stop(&profile);
+                    }
+                })
+                .ok()
+        } else {
+            None
+        };
+        let host_closed = self
+            .finished
+            .wait(deadline.saturating_duration_since(Instant::now()))
+            && self.finished.shutdown_confirmed();
+        let worker_closed = stop_worker.is_none_or(|worker| {
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            worker.is_finished() && worker.join().is_ok()
+        });
+        host_closed && worker_closed
     }
 }
 
@@ -279,7 +316,8 @@ fn run(state: ActivityState, finished: Arc<Finished>) -> ExitCode {
                 pipe_finished
                     .shutdown_completed
                     .store(stopped && completed, Ordering::Release);
-                pipe_finished.mark();
+                // The outer host joins this pipe and completes its handoff
+                // before marking the entire hosted lifetime finished.
             });
         let pipe = match pipe {
             Ok(pipe) => pipe,
@@ -337,18 +375,31 @@ mod tests {
     }
 
     #[test]
+    fn close_does_not_repeat_a_previously_attempted_stop() {
+        let finished = Finished::new();
+        assert!(finished.close_can_request_stop());
+        assert!(!finished.close_can_request_stop());
+        let prior_ui_stop = Finished::new();
+        prior_ui_stop.stop_attempted.store(true, Ordering::Release);
+        assert!(!prior_ui_stop.close_can_request_stop());
+    }
+
+    #[test]
     fn finished_without_cleanup_confirmation_is_not_successful_shutdown() {
+        let unowned = Finished::new();
+        assert!(!unowned.shutdown_confirmed());
+        unowned.mark();
+        assert!(unowned.shutdown_confirmed());
         let finished = Finished::new();
         finished.mark_started();
+        assert!(!finished.shutdown_confirmed());
         finished.mark();
-        assert!(finished.wait(Duration::ZERO));
-        assert!(!finished.shutdown_completed.load(Ordering::Acquire));
+        assert!(!finished.shutdown_confirmed());
         let confirmed = Finished::new();
         confirmed.mark_started();
         confirmed.shutdown_completed.store(true, Ordering::Release);
         confirmed.mark();
-        assert!(confirmed.wait(Duration::ZERO));
-        assert!(confirmed.shutdown_completed.load(Ordering::Acquire));
+        assert!(confirmed.shutdown_confirmed());
     }
 
     #[test]

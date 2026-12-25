@@ -274,7 +274,7 @@ pub struct McpServer {
     backend: Arc<dyn CoreBackend>,
     gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
     gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    desktop_backend: Arc<dyn DesktopBackend>,
+    desktop_backend: Option<Arc<dyn DesktopBackend>>,
 }
 
 impl McpServer {
@@ -289,7 +289,7 @@ impl McpServer {
             backend: Arc::new(backend),
             gemini: None,
             gemini_guard: None,
-            desktop_backend: Arc::new(UnavailableDesktopBackend),
+            desktop_backend: None,
         }
     }
 
@@ -312,12 +312,12 @@ impl McpServer {
         self
     }
 
-    /// Replaces the default `TOOL_UNAVAILABLE` Desktop seam. The CUA adapter
-    /// is not wired here; this exists so a future adapter (and tests) can
-    /// supply the Desktop tool implementation.
+    /// Explicitly install the host's Desktop backend and enable its separate
+    /// tokenized route. Live screen/control/clipboard grants are still
+    /// required. Without a backend, the separate route exposes no tools.
     #[must_use]
     pub fn with_desktop_backend(mut self, backend: impl DesktopBackend) -> Self {
-        self.desktop_backend = Arc::new(backend);
+        self.desktop_backend = Some(Arc::new(backend));
         self
     }
 
@@ -331,7 +331,9 @@ impl McpServer {
             .is_some_and(|(_, backend)| backend.gemini_read_workspaces().is_some());
         let gemini_caps = self.gemini.as_ref().map(|(caps, _)| *caps);
         let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
-            Mutex::new(ExposureCache::new(PROFILES[index].placement()))
+            Mutex::new(ExposureCache::new(
+                PROFILES[index].placement(self.desktop_backend.is_some()),
+            ))
         }));
         let thread_caches = Arc::clone(&caches);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, ServerError>>();
@@ -374,7 +376,9 @@ impl McpServer {
                         backend: self.backend,
                         gemini: self.gemini,
                         gemini_guard: self.gemini_guard,
-                        desktop_backend: self.desktop_backend,
+                        desktop_backend: self
+                            .desktop_backend
+                            .unwrap_or_else(|| Arc::new(UnavailableDesktopBackend)),
                         caches: thread_caches,
                         responses: Mutex::new(ResponseCache::default()),
                         infos: std::array::from_fn(|index| {

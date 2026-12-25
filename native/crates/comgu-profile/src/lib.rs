@@ -10,6 +10,11 @@ pub use comgu_windows_owner_fs::{
     HeldEditRoot, VerifiedWorkspaceEdit, WorkspaceEditAuthority, WorkspaceEditFailure,
     workspace_directory_identity,
 };
+#[cfg(windows)]
+pub use comgu_windows_owner_fs::{
+    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
+    write_private_settings,
+};
 pub use native_state::{NativeStateDir, NativeStateDirError};
 
 #[cfg(windows)]

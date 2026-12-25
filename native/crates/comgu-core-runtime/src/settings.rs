@@ -39,6 +39,8 @@ pub enum SettingsError {
     UnknownField,
     InvalidValue,
     ProviderConfigurationUnavailable,
+    ProviderSetupUnavailable,
+    DisableProviderFirst,
     InvalidRoot,
     InsecurePermissions,
     Unavailable,
@@ -54,6 +56,12 @@ impl fmt::Display for SettingsError {
             Self::InvalidValue => "the settings file contains an invalid value",
             Self::ProviderConfigurationUnavailable => {
                 "the saved provider configuration is missing, invalid or unavailable"
+            }
+            Self::ProviderSetupUnavailable => {
+                "private credential storage for setup is unavailable on this platform"
+            }
+            Self::DisableProviderFirst => {
+                "disable the saved provider before replacing its configuration"
             }
             Self::InvalidRoot => "an approved root is invalid",
             Self::InsecurePermissions => {
@@ -247,6 +255,51 @@ impl Settings {
             .collect()
     }
 
+    /// First-run inputs are bounded and validated before any native file
+    /// picker or persistence. No source field or validation error echoes a key.
+    pub fn validate_openai_credentials(
+        tunnel_id: &str,
+        api_key: &str,
+    ) -> Result<(), SettingsError> {
+        if comgu_tunnel::TunnelId::parse(tunnel_id).is_err()
+            || api_key.is_empty()
+            || api_key.len() > 512
+            || !api_key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(SettingsError::InvalidValue);
+        }
+        Ok(())
+    }
+
+    /// Verify the actual local credential-storage boundary without returning
+    /// any credentials to the renderer. Windows uses the held-file private
+    /// settings helper; no inherited-default ACL fallback is allowed.
+    #[must_use]
+    pub fn openai_setup_available(&self, profile: &Path) -> bool {
+        if self.connections.openai_tunnel {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(profile).is_ok_and(|meta| {
+                meta.is_dir()
+                    && !meta.file_type().is_symlink()
+                    && meta.uid() == rustix::process::geteuid().as_raw()
+                    && meta.mode() & 0o077 == 0
+            })
+        }
+        #[cfg(windows)]
+        {
+            comgu_profile::private_settings_setup_available(profile)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = profile;
+            false
+        }
+    }
+
     /// Whether an existing provider configuration passes local setup validation.
     /// This is not proof of provider reachability or live route authorization.
     #[must_use]
@@ -400,6 +453,12 @@ pub enum SettingsEdit {
     ProviderEnabled {
         name: String,
         enabled: bool,
+    },
+    /// A write-only owner setup for the disabled ChatGPT Core provider.
+    ConfigureOpenAiCore {
+        tunnel_id: String,
+        api_key: String,
+        binary: PathBuf,
     },
     Permission {
         name: String,
@@ -622,6 +681,52 @@ impl Settings {
             .ok_or(SettingsError::InvalidRoot)?;
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
+            SettingsEdit::ConfigureOpenAiCore {
+                tunnel_id,
+                api_key,
+                binary,
+            } => {
+                if before.connections.openai_tunnel {
+                    return Err(SettingsError::DisableProviderFirst);
+                }
+                if !before.openai_setup_available(profile) {
+                    return Err(SettingsError::ProviderSetupUnavailable);
+                }
+                Self::validate_openai_credentials(&tunnel_id, &api_key)?;
+                let binary = normalize_canonical(
+                    fs::canonicalize(&binary)
+                        .map_err(|_| SettingsError::ProviderConfigurationUnavailable)?,
+                )
+                .map_err(|_| SettingsError::ProviderConfigurationUnavailable)?;
+                // Never authorize a secret-receiving executable in a currently
+                // shared workspace. The native picker establishes the choice,
+                // not trust in model-editable code.
+                if before
+                    .approved_roots
+                    .iter()
+                    .any(|root| is_contained(&root.path, &binary))
+                {
+                    return Err(SettingsError::ProviderConfigurationUnavailable);
+                }
+                let binary = binary
+                    .to_str()
+                    .ok_or(SettingsError::ProviderConfigurationUnavailable)?;
+                let provider = json!({
+                    "enabled":false, "tunnel_id":tunnel_id, "api_key":api_key,
+                    "binary_path":binary, "surface":"core"
+                });
+                // Validate the actual provider configuration without launching
+                // a process or contacting a service.
+                let (_, saved) = parse_openai(&provider)?;
+                let local = ConnectionSettings {
+                    openai_tunnel: saved,
+                    ..ConnectionSettings::default()
+                };
+                if !crate::connections::saved_provider_ready(&local, "openai_tunnel") {
+                    return Err(SettingsError::ProviderConfigurationUnavailable);
+                }
+                doc["connections"]["openai_tunnel"] = provider;
+            }
             SettingsEdit::ProviderEnabled { name, enabled } => {
                 // Never accept an arbitrary JSON key or permit raw Gemini
                 // exposure. The saved provider's configuration is read
@@ -744,6 +849,25 @@ fn atomic_save(
     original: Option<&SettingsFile>,
     bytes: &[u8],
 ) -> Result<(), SettingsError> {
+    #[cfg(windows)]
+    {
+        let profile = path.parent().ok_or(SettingsError::Unsafe)?;
+        if comgu_profile::private_settings_profile_is_installed(profile)
+            .map_err(private_settings_error)?
+        {
+            // Production fixed-profile settings always go through the
+            // private handle-relative writer; any refusal remains terminal.
+            return comgu_profile::write_private_settings(
+                profile,
+                original.map(|file| file.bytes.as_slice()),
+                bytes,
+            )
+            .map_err(private_settings_error);
+        }
+        if installed_settings_name(profile) {
+            return Err(SettingsError::Unsafe);
+        }
+    }
     use std::io::Write;
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| SettingsError::Unavailable)?;
@@ -759,6 +883,16 @@ fn atomic_save(
         .open(&temp)
         .map_err(|_| SettingsError::Unavailable)?;
     let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = file.metadata().map_err(|_| SettingsError::Unavailable)?;
+            if metadata.uid() != rustix::process::geteuid().as_raw()
+                || metadata.mode() & 0o777 != 0o600
+            {
+                return Err(SettingsError::InsecurePermissions);
+            }
+        }
         file.write_all(bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| SettingsError::Unavailable)?;
@@ -1063,7 +1197,36 @@ fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
 }
 
 #[cfg(windows)]
+fn private_settings_error(error: comgu_profile::FirstRunRefusal) -> SettingsError {
+    match error {
+        comgu_profile::FirstRunRefusal::Unsafe => SettingsError::InsecurePermissions,
+        _ => SettingsError::Unavailable,
+    }
+}
+
+#[cfg(windows)]
+fn installed_settings_name(profile: &Path) -> bool {
+    profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("ComGu5NativeState"))
+}
+
+#[cfg(windows)]
 fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
+    let profile = path.parent().ok_or(SettingsError::Unsafe)?;
+    if comgu_profile::private_settings_profile_is_installed(profile)
+        .map_err(private_settings_error)?
+    {
+        return comgu_profile::read_private_settings(profile)
+            .map(|file| file.map(|bytes| SettingsFile { bytes }))
+            .map_err(private_settings_error);
+    }
+    if installed_settings_name(profile) {
+        return Err(SettingsError::Unsafe);
+    }
+    // Generic compatibility/test fixture profiles cannot use credential
+    // setup on Windows. Installed production settings never take this path.
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let meta = match fs::symlink_metadata(path) {

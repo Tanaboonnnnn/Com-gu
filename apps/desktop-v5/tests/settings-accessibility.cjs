@@ -312,3 +312,72 @@ test('saved routing can be enabled or disabled only with owner confirmation and 
   revoke(); await poll();
   assert.ok(!action('oai_tunnel') || action('oai_tunnel').disabled);
 });
+
+test('first-time OpenAI setup is write-only, disabled until separately enabled, and clears draft on navigation', async t => {
+  const saved = {oai_tunnel:{enabled:false, saved_ready:false}};
+  const { d, w, calls, poll } = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots:[], openai_setup_available:true, saved_providers:saved}),
+    configure_openai_core: () => { saved.oai_tunnel.saved_ready = true; return true; },
+  }});
+  const nav = page => d.querySelector('.nav-btn[data-page=' + page + ']');
+  nav('connections').click(); await settle();
+  let form = d.querySelector('[data-openai-setup] form');
+  form.closest('details').open = true; await settle();
+  let key = form.querySelector('input[type=password]');
+  key.value = 'fixture-discard';
+  nav('home').click(); await settle();
+  assert.equal(key.value, '');
+  nav('connections').click(); await settle();
+  form = d.querySelector('[data-openai-setup] form');
+  form.closest('details').open = true; await settle();
+  const tunnelId = 'tunnel_0123456789abcdef0123456789abcdef';
+  form.querySelector('input[type=text]').value = tunnelId;
+  key = form.querySelector('input[type=password]');
+  key.value = 'sk-fixture-only'; key.focus();
+  await poll();
+  assert.equal(key.value, 'sk-fixture-only');
+  w.confirm = () => false;
+  form.dispatchEvent(new w.Event('submit', {bubbles:true, cancelable:true}));
+  assert.ok(!calls.some(c => c.command === 'configure_openai_core'));
+  w.confirm = () => true;
+  form.dispatchEvent(new w.Event('submit', {bubbles:true, cancelable:true}));
+  await settle();
+  const setupCalls = calls.filter(c => c.command === 'configure_openai_core');
+  assert.equal(setupCalls.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(setupCalls[0].args)), {tunnelId, apiKey:'sk-fixture-only'});
+  assert.equal(key.value,'');
+  assert.ok(!d.body.textContent.includes('sk-fixture-only'));
+  assert.ok(!calls.some(c => ['set_provider_enabled','core_restart','core_start'].includes(c.command)));
+  assert.equal(d.querySelector('[data-focus=toggle-provider-oai_tunnel]').textContent,'Enable saved provider');
+});
+
+test('unverified credential storage has no configuration form or secret submission', async t => {
+  const { d, calls } = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots:[], openai_setup_available:false,
+      saved_providers:{oai_tunnel:{enabled:false,saved_ready:false}}}),
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  assert.equal(d.querySelector('[data-openai-setup]'), null);
+  assert.match(d.querySelector('#setup-body').textContent, /private settings-file storage has not been verified/);
+  assert.ok(!calls.some(c => c.command === 'configure_openai_core'));
+});
+
+test('collapsing the enclosing routing disclosure clears a pending key', async t => {
+  const { d } = await setup(t, false, false, {responses:{
+    folder_list: () => ({roots:[], openai_setup_available:true,
+      saved_providers:{oai_tunnel:{enabled:false,saved_ready:false}}}),
+    connections_state: () => ({channels:[{channel:'tailscale',state:'running',detail:'mapping only'}]}),
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  const outer = d.querySelector('details[data-step=routing]');
+  outer.open = true; await settle();
+  const draft = outer.querySelector('details[data-openai-setup]');
+  draft.open = true; await settle();
+  const key = draft.querySelector('input[type=password]');
+  key.value = 'sk-unsaved-fixture';
+  outer.open = false;
+  outer.dispatchEvent(new d.defaultView.Event('toggle'));
+  await settle();
+  assert.equal(key.value,'');
+  assert.equal(draft.open,false);
+});

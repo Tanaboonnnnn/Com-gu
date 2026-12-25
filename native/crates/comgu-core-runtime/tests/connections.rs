@@ -364,6 +364,7 @@ fn zrok_startup_rollback_is_not_claimed_complete_when_cleanup_fails() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn zrok_cleanup_failure_does_not_skip_core_shutdown_or_claim_completion() {
     let scratch = Scratch::new("conn-zrok-runtime-cleanup");
@@ -392,6 +393,64 @@ fn zrok_cleanup_failure_does_not_skip_core_shutdown_or_claim_completion() {
     );
     assert!(!report.completed());
     assert!(comgu_profile::ProfileLease::try_acquire(&profile).is_ok());
+}
+
+/// The production Windows Core requires an admitted held Windows owner, not
+/// the generic Unix lease constructor. Use the actual loopback provider and
+/// listener on a private disposable profile, plus the separate report
+/// contract. This does not attest full Windows owner-Core lease shutdown.
+#[cfg(windows)]
+#[test]
+fn zrok_cleanup_failure_reports_unconfirmed_and_listener_can_stop_on_windows() {
+    let scratch = Scratch::new("conn-zrok-windows-cleanup");
+    let profile = scratch.profile();
+    assert!(matches!(
+        comgu_profile::ProfileLease::try_acquire(&profile),
+        Err(comgu_profile::LeaseError::Unsupported)
+    ));
+    let (server, _root) = start_server(&scratch);
+    let port = server.port();
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    let mock = ZrokMock::start().unwrap();
+    mock.set_proof(PROOF_PATH, PROOF_RESPONSE);
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_zrok(zrok_config(&mock)),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    assert_eq!(
+        manager.state().zrok,
+        ConnectionStatus::running("zrok route proven")
+    );
+    mock.refuse_cleanup(true, false);
+    let steps = manager.shutdown();
+    assert_eq!(steps, vec![ShutdownStep::ZrokCleanupUnconfirmed]);
+    assert_eq!(mock.reservations(), vec![RESERVED_NAME.to_owned()]);
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|line| line.starts_with("DELETE /v2/reserve/"))
+    );
+    // Actual listener stop is independent of the external cleanup verdict.
+    server.stop();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    // This is explicitly a pure report predicate, not evidence that a
+    // Windows Core with an actual admitted owner performed these steps.
+    let mut hypothetical_steps = steps;
+    hypothetical_steps.extend([
+        ShutdownStep::McpServerStopped,
+        ShutdownStep::ExecStopped,
+        ShutdownStep::JobsStopped,
+        ShutdownStep::LeaseReleased,
+    ]);
+    let hypothetical = comgu_core_runtime::ShutdownReport {
+        steps: hypothetical_steps,
+        elapsed: Duration::ZERO,
+    };
+    assert!(!hypothetical.completed());
 }
 
 #[test]

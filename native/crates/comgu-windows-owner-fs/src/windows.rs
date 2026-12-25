@@ -2,8 +2,13 @@
 
 mod foreground_evidence;
 mod fresh_setup;
+mod private_settings;
 mod reopen;
 mod setup_state;
+pub use private_settings::{
+    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
+    write_private_settings,
+};
 mod workspace_preview;
 // Host-only held editor; exporting the primitive does not expose an MCP tool.
 mod workspace_edit;
@@ -651,6 +656,17 @@ fn verify_security(
     account: &[u8],
     expected: &ExactDacl,
 ) -> Result<(), FirstRunRefusal> {
+    verify_security_layout(file, account, expected, descriptor_layout_matches)
+}
+
+type SecurityLayout = fn(u32, u16, usize, usize, usize, usize, usize) -> bool;
+
+fn verify_security_layout(
+    file: &File,
+    account: &[u8],
+    expected: &ExactDacl,
+    layout: SecurityLayout,
+) -> Result<(), FirstRunRefusal> {
     let mut descriptor = null_mut();
     let mut owner = null_mut();
     let mut acl = null_mut();
@@ -696,7 +712,7 @@ fn verify_security(
         .addr()
         .checked_sub(base)
         .ok_or(FirstRunRefusal::Unsafe)?;
-    if !descriptor_layout_matches(
+    if !layout(
         revision,
         control,
         len,

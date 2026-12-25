@@ -334,7 +334,8 @@ def inner_session(scratch, desktop, cli, output):
         require(checked_command(["xdotool", "getactivewindow"], "Active window unavailable")
                 == owned_window, "Owned window was not active at close")
         checked_command(["xdotool", "key", "--clearmodifiers", "alt+F4"], "Window close refused")
-        require(app.wait(timeout=20) == 0, "Desktop clean close exit was nonzero")
+        exit_code = app.wait(timeout=20)
+        require(exit_code == 0, f"Desktop clean close exit was nonzero ({exit_code})")
         require(core_stopped(cli, profile), "Core was still owned after Desktop close")
         print("PASS: actual Desktop close released Core ownership", flush=True)
     finally:

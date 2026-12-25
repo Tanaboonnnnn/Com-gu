@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     let target = profile.clone();
     let lifecycle =
         lifecycle::Lifecycle::new(hosted, move || core_host::CoreHost::spawn(target.clone()));
-    lifecycle.launch_initial();
+    let setup_lifecycle = lifecycle.clone();
     let display = if hosted {
         status::hosted()
     } else {
@@ -64,6 +64,7 @@ fn main() -> ExitCode {
             lifecycle::folder_rename,
             lifecycle::set_permission,
             lifecycle::set_provider_enabled,
+            lifecycle::configure_openai_core,
             lifecycle::set_read_only,
             updater::update_status,
             updater::update_check,
@@ -79,13 +80,28 @@ fn main() -> ExitCode {
                 .on_permission_request(|_, _| PermissionResponse::Deny)
                 .on_download(|_, _| false)
                 .build()?;
+            // Do not start a hosted Core if window construction was refused.
+            setup_lifecycle.launch_initial();
             Ok(())
         })
-        .run(tauri::generate_context!());
-    lifecycle.close();
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+        .build(tauri::generate_context!());
+    let app = match result {
+        Ok(app) => app,
+        Err(_) => {
+            let _ = lifecycle.close();
+            return ExitCode::FAILURE;
+        }
+    };
+    // App::run (and Builder::run) exits the process directly. Use the
+    // returning event loop so the in-process Core can drain before exit.
+    let code = app.run_return(|_, _| {});
+    if !lifecycle.close() {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "COMGU_DESKTOP_SHUTDOWN_INCOMPLETE"
+        );
+        return ExitCode::FAILURE;
     }
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

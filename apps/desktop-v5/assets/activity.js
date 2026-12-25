@@ -95,6 +95,16 @@
       'step.geminiDesc': 'This build supports finding and reading approved Gemini text files. Image viewing, file writes, commands and desktop control are unavailable through Gemini.',
       'step.routing': 'Route through a tunnel (optional)',
       'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
+      'route.setupOpenAi': 'Set up OpenAI Core tunnel',
+      'route.setupId': 'Tunnel ID',
+      'route.setupKey': 'API key (write only)',
+      'route.setupSave': 'Save disabled and choose executable…',
+      'route.setupNote': 'The key will be stored in the private local settings file (not encrypted by this version). Choose the trusted OpenAI tunnel-client executable outside shared workspaces. This does not start or contact OpenAI.',
+      'route.setupConfirm': 'Save this key in the private local settings file without encryption, and select the trusted executable? The provider stays disabled until you explicitly enable it.',
+      'route.setupSaved': 'Saved configuration. OpenAI remains disabled.',
+      'route.setupFailed': 'Could not save the private provider configuration. Check the ID, key, executable and owner status, then enter them again.',
+      'route.setupUnavailable': 'New credential entry is unavailable because private settings-file storage has not been verified for this platform.',
+      'route.setupMissing': 'No valid saved configuration yet. Use OpenAI Core setup.',
       'route.enableSaved': 'Enable saved provider',
       'route.disableSaved': 'Disable saved provider',
       'route.enableConfirm': 'Enable this saved provider? This restarts Core and may publish the authorized MCP route. Current jobs will stop.',
@@ -331,6 +341,16 @@
       'step.geminiDesc': 'รุ่นนี้รองรับการค้นหาและอ่านไฟล์ข้อความในโฟลเดอร์ที่อนุมัติให้ Gemini ยังเปิดดูรูปภาพ เขียนไฟล์ รันคำสั่ง หรือควบคุมเดสก์ท็อปผ่าน Gemini ไม่ได้',
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
       'step.routingDesc': 'จัดการการตั้งค่า OpenAI การตรวจ Tailscale หรือ zrok2 ที่บันทึกไว้ สถานะเชื่อมต่อจริงตรวจสอบแยกกัน',
+      'route.setupOpenAi': 'ตั้งค่าทันเนล OpenAI Core',
+      'route.setupId': 'Tunnel ID',
+      'route.setupKey': 'API key (กรอกได้อย่างเดียว)',
+      'route.setupSave': 'บันทึกแบบปิดใช้และเลือกไฟล์โปรแกรม…',
+      'route.setupNote': 'คีย์จะถูกเก็บในไฟล์ตั้งค่าส่วนตัวในเครื่อง (รุ่นนี้ยังไม่ได้เข้ารหัส) ให้เลือก tunnel-client ของ OpenAI ที่เชื่อถือได้และอยู่นอกโฟลเดอร์ที่แชร์ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
+      'route.setupConfirm': 'บันทึกคีย์ลงไฟล์ตั้งค่าส่วนตัวในเครื่องโดยไม่เข้ารหัสและเลือกโปรแกรมที่เชื่อถือได้หรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
+      'route.setupSaved': 'บันทึกการตั้งค่าแล้ว OpenAI ยังปิดอยู่',
+      'route.setupFailed': 'บันทึกการตั้งค่าส่วนตัวไม่สำเร็จ ตรวจสอบ ID คีย์ ไฟล์โปรแกรม และสิทธิ์เจ้าของ จากนั้นกรอกใหม่',
+      'route.setupUnavailable': 'ยังไม่สามารถกรอกคีย์ใหม่ได้ เพราะยังไม่ได้ตรวจยืนยันการปกป้องไฟล์ตั้งค่าบนระบบนี้',
+      'route.setupMissing': 'ยังไม่มีการตั้งค่าที่ใช้ได้ ให้ใช้ขั้นตอนตั้งค่า OpenAI Core',
       'route.enableSaved': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้',
       'route.disableSaved': 'ปิดใช้ผู้ให้บริการที่บันทึกไว้',
       'route.enableConfirm': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้นี้หรือไม่? Core จะเริ่มใหม่และอาจเผยแพร่เส้นทาง MCP ที่ได้รับอนุญาต งานที่กำลังทำจะหยุด',
@@ -1268,7 +1288,79 @@
     return card;
   }
 
-  function routeRow(id, channel) {
+  function openAiSetup(preserved) {
+    if (!state.editor?.openai_setup_available) return hint(t('route.setupUnavailable'));
+    if (preserved) return preserved;
+    const details = document.createElement('details');
+    details.dataset.openaiSetup = '1';
+    details.dataset.profile = state.settings?.profile || '';
+    details.dataset.locale = lang;
+    const summary = document.createElement('summary');
+    summary.textContent = t('route.setupOpenAi');
+    const form = document.createElement('form');
+    form.className = 'route-setup';
+    form.autocomplete = 'off';
+    const field = (name, type, maxLength) => {
+      const label = document.createElement('label');
+      label.className = 'field';
+      const caption = document.createElement('span');
+      caption.className = 'field-label';
+      caption.textContent = t(name);
+      const input = document.createElement('input');
+      input.type = type;
+      input.maxLength = maxLength;
+      input.required = true;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      label.append(caption, input);
+      form.append(label);
+      return input;
+    };
+    const tunnel = field('route.setupId', 'text', 39);
+    tunnel.pattern = 'tunnel_[a-f0-9]{32}';
+    const key = field('route.setupKey', 'password', 512);
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-solid';
+    save.textContent = t('route.setupSave');
+    save.disabled = !canEdit();
+    form.append(hint(t('route.setupNote')), save);
+    details.append(summary, form);
+    details.addEventListener('toggle', () => {
+      if (!details.open) key.value = '';
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!canEdit() || !state.editor?.openai_setup_available
+          || state.settings?.profile !== details.dataset.profile
+          || !form.reportValidity()) return;
+      if (!window.confirm(t('route.setupConfirm'))) return;
+      // Do not retain or display the credential in state, refresh snapshots,
+      // console output, toast text or a third-party request. Clear it before
+      // entering the native picker/IPC, even if the picker is cancelled.
+      const tunnelId = tunnel.value;
+      const apiKey = key.value;
+      key.value = '';
+      tunnel.value = '';
+      state.stopping = true;
+      render();
+      try {
+        const saved = await invoke('configure_openai_core', { tunnelId, apiKey });
+        if (saved === true) toast(t('route.setupSaved'));
+      } catch (_) {
+        // Never echo a lower-layer error that could contain secret input.
+        toast(t('route.setupFailed'));
+      } finally {
+        state.stopping = false;
+        await refreshSettings();
+        await refreshConnections();
+        render();
+      }
+    });
+    return details;
+  }
+
+  function routeRow(id, channel, preservedOpenAi) {
     const row = document.createElement('div');
     row.className = 'route-row';
     const head = document.createElement('div');
@@ -1298,7 +1390,12 @@
       // but broken provider can always be disabled by its local owner.
       action.disabled ||= target && !saved.saved_ready;
       row.append(action);
-      if (target && !saved.saved_ready) row.append(hint(t('route.noSaved')));
+      if (id === 'oai_tunnel' && !saved.enabled) {
+        if (!saved.saved_ready && state.editor?.openai_setup_available) row.append(hint(t('route.setupMissing')));
+        row.append(openAiSetup(preservedOpenAi));
+      } else if (target && !saved.saved_ready) {
+        row.append(hint(t('route.noSaved')));
+      }
       if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
     }
     return row;
@@ -1307,6 +1404,15 @@
   function renderConnectionsSetup() {
     const openSteps = new Set([...elements.setupBody.querySelectorAll('details[open]')].map(node => node.dataset.step));
     const scroll = elements.setupBody.scrollTop;
+    const previousOpenAi = elements.setupBody.querySelector('details[data-openai-setup]');
+    const preservedOpenAi = previousOpenAi?.open && !previousOpenAi.closest('details:not([open])') && canEdit()
+      && state.editor?.openai_setup_available && !state.editor?.saved_providers?.oai_tunnel?.enabled
+      && state.page === 'connections' && previousOpenAi.dataset.profile === state.settings?.profile
+      && previousOpenAi.dataset.locale === lang ? previousOpenAi : null;
+    const draftFocus = preservedOpenAi?.contains(document.activeElement) ? document.activeElement : null;
+    if (previousOpenAi && !preservedOpenAi) {
+      previousOpenAi.querySelector('input[type=password]').value = '';
+    }
     const focus = elements.setupBody.contains(document.activeElement) ? document.activeElement : null;
     const selection = focus?.tagName === 'INPUT' && focus.readOnly ? {
       key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
@@ -1399,7 +1505,9 @@
         body: () => {
           const wrap = document.createElement('div');
           wrap.className = 'routes';
-          for (const item of routing) wrap.append(routeRow(item.id, item.channel));
+          for (const item of routing) {
+            wrap.append(routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi : null));
+          }
           return wrap;
         },
       },
@@ -1440,6 +1548,17 @@
         const summary = document.createElement('summary');
         summary.textContent = t('cn.details');
         disclosure.append(summary, paragraph.cloneNode(true), step.body());
+        if (step.id === 'routing') {
+          disclosure.addEventListener('toggle', () => {
+            if (!disclosure.open) {
+              const draft = disclosure.querySelector('details[data-openai-setup]');
+              if (draft) {
+                draft.querySelector('input[type=password]').value = '';
+                draft.open = false;
+              }
+            }
+          });
+        }
         body.append(disclosure);
       } else {
         body.append(step.body());
@@ -1456,6 +1575,7 @@
         input.setSelectionRange(selection.start, selection.end);
       }
     }
+    if (draftFocus?.isConnected) draftFocus.focus({ preventScroll: true });
     elements.setupBody.scrollTop = scroll;
   }
 
@@ -2346,6 +2466,13 @@
 
   function showPage(page) {
     if (state.page !== page) pageGeneration += 1;
+    if (page !== 'connections') {
+      const draft = elements.setupBody.querySelector('details[data-openai-setup]');
+      if (draft) {
+        draft.querySelector('input[type=password]').value = '';
+        draft.open = false;
+      }
+    }
     state.page = page;
     for (const panel of elements.panels) {
       panel.classList.toggle('is-active', panel.dataset.panel === page);

@@ -28,6 +28,8 @@ struct Finished {
     done: Mutex<bool>,
     ready: Condvar,
     started: AtomicBool,
+    ever_owned: AtomicBool,
+    stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
 }
 
@@ -37,11 +39,14 @@ impl Finished {
             done: Mutex::new(false),
             ready: Condvar::new(),
             started: AtomicBool::new(false),
+            ever_owned: AtomicBool::new(false),
+            stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         }
     }
 
     fn mark_started(&self) {
+        self.ever_owned.store(true, Ordering::Release);
         self.started.store(true, Ordering::Release);
         let _done = self
             .done
@@ -52,6 +57,18 @@ impl Finished {
 
     fn started(&self) -> bool {
         self.started.load(Ordering::Acquire)
+    }
+
+    fn close_can_request_stop(&self) -> bool {
+        // A previous UI stop may have reached the Core even if its reply
+        // timed out. Closing must wait for that result, not send it again.
+        !self.stop_attempted.swap(true, Ordering::AcqRel)
+    }
+
+    fn shutdown_confirmed(&self) -> bool {
+        self.wait(Duration::ZERO)
+            && (!self.ever_owned.load(Ordering::Acquire)
+                || self.shutdown_completed.load(Ordering::Acquire))
     }
 
     fn mark(&self) {
@@ -132,6 +149,7 @@ impl CoreHost {
         if !self.serving() {
             return Err("Host no longer active.".into());
         }
+        self.finished.stop_attempted.store(true, Ordering::Release);
         crate::activity::stop(&self.profile)?;
         if !self.finished.wait(SHUTDOWN_WAIT) {
             return Err("Core is still stopping.".into());
@@ -149,10 +167,9 @@ impl CoreHost {
         let thread = thread::Builder::new()
             .name("comgu-core-host".into())
             .spawn(move || {
-                let completed = run_profile(&thread_profile, &thread_finished).is_ok();
-                thread_finished
-                    .shutdown_completed
-                    .store(completed, Ordering::Release);
+                if run_profile(&thread_profile, &thread_finished).is_ok() {
+                    thread_finished.shutdown_completed.store(true, Ordering::Release);
+                }
                 thread_finished.mark();
             });
         if thread.is_err() {
@@ -169,30 +186,24 @@ impl CoreHost {
     /// socket and wait a bounded time for its reverse-order shutdown. Only a
     /// host that reached the serving state sends the authenticated stop, so a
     /// host that failed to start never stops an externally owned Core.
-    pub(crate) fn shutdown(mut self) {
-        let mut requested = self.finished.started() && crate::activity::stop(&self.profile).is_ok();
+    pub(crate) fn shutdown(&mut self) -> bool {
         let deadline = Instant::now() + SHUTDOWN_WAIT;
-        if !requested && !self.finished.started() {
-            // The host thread may still be qualifying the profile or starting
-            // the runtime. Wait a bounded time for it to start or finish
-            // instead of exiting and killing it mid-startup.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = self.finished.wait_started(remaining);
+        if !self.finished.wait(Duration::ZERO) && !self.finished.started() {
+            // A still-starting host may acquire ownership. Wait for its
+            // readiness or terminal refusal; never stop an external owner.
+            let _ = self.finished.wait_started(SHUTDOWN_WAIT);
         }
-        if !requested && self.finished.started() {
-            // The socket may not have been listening when the first stop was
-            // attempted; try once more now that the host has started.
-            requested = crate::activity::stop(&self.profile).is_ok();
+        if !self.finished.wait(Duration::ZERO)
+            && self.finished.started()
+            && self.finished.close_can_request_stop()
+        {
+            // One request to the serving owned Core. Even if the reply is
+            // uncertain, wait for the actual completion instead of repeating.
+            let _ = crate::activity::stop(&self.profile);
         }
-        let finished = if requested || self.finished.started() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            self.finished.wait(remaining)
-        } else {
-            self.finished.wait(Duration::ZERO)
-        };
-        if finished && let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let finished = self.finished.wait(deadline.saturating_duration_since(Instant::now()));
+        let joined = finished && self.thread.take().is_none_or(|thread| thread.join().is_ok());
+        joined && self.finished.shutdown_confirmed()
     }
 }
 
@@ -208,16 +219,21 @@ fn run_profile(profile: &Path, finished: &Finished) -> Result<(), ()> {
         config = config.with_desktop_backend(backend);
     }
     let runtime = CoreRuntime::start(config, lease).map_err(|_| ())?;
+    finished.ever_owned.store(true, Ordering::Release);
     let Ok(listener) = bind_private_socket(admitted.path()) else {
-        let _ = runtime.shutdown();
+        // The runtime held ownership even though control never listened.
+        // Its shutdown must still be confirmed before an app can exit cleanly.
+        if runtime.shutdown().completed() {
+            finished.shutdown_completed.store(true, Ordering::Release);
+        }
         return Err(());
     };
     finished.mark_started();
     let served = runtime.serve_control_unix(&listener);
     drop(listener);
-    let _ = remove_own_socket(admitted.path());
+    let socket_removed = remove_own_socket(admitted.path()).is_ok();
     let report = runtime.shutdown();
-    if served && report.completed() {
+    if served && socket_removed && report.completed() {
         Ok(())
     } else {
         Err(())
@@ -378,7 +394,7 @@ mod tests {
     fn missing_state_bootstraps_fresh_profile_state_and_serves() {
         let scratch = Scratch::new();
         let profile = scratch.0.clone();
-        let host = CoreHost::spawn(profile);
+        let mut host = CoreHost::spawn(profile);
         wait_for_socket(&scratch.0);
         let token = fs::read_to_string(scratch.0.join(TOKEN_NAME)).unwrap();
         let shutdown = format!(
@@ -389,7 +405,7 @@ mod tests {
             decode_status_reply(&exchange(&scratch.0, shutdown.as_bytes())),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
-        host.shutdown();
+        assert!(host.shutdown());
         let state = fs::symlink_metadata(scratch.0.join(STATE_NAME)).unwrap();
         assert!(state.is_dir());
         assert_eq!(state.permissions().mode() & 0o7777, 0o700);
@@ -442,18 +458,31 @@ mod tests {
     }
 
     #[test]
+    fn close_does_not_repeat_a_previously_attempted_stop() {
+        let finished = Finished::new();
+        assert!(finished.close_can_request_stop());
+        assert!(!finished.close_can_request_stop());
+        let prior_ui_stop = Finished::new();
+        prior_ui_stop.stop_attempted.store(true, Ordering::Release);
+        assert!(!prior_ui_stop.close_can_request_stop());
+    }
+
+    #[test]
     fn finished_without_cleanup_confirmation_is_not_successful_shutdown() {
+        let unowned = Finished::new();
+        assert!(!unowned.shutdown_confirmed());
+        unowned.mark();
+        assert!(unowned.shutdown_confirmed());
         let finished = Finished::new();
         finished.mark_started();
+        assert!(!finished.shutdown_confirmed());
         finished.mark();
-        assert!(finished.wait(Duration::ZERO));
-        assert!(!finished.shutdown_completed.load(Ordering::Acquire));
+        assert!(!finished.shutdown_confirmed());
         let confirmed = Finished::new();
         confirmed.mark_started();
         confirmed.shutdown_completed.store(true, Ordering::Release);
         confirmed.mark();
-        assert!(confirmed.wait(Duration::ZERO));
-        assert!(confirmed.shutdown_completed.load(Ordering::Acquire));
+        assert!(confirmed.shutdown_confirmed());
     }
 
     #[test]
@@ -481,7 +510,7 @@ mod tests {
         assert!(owner.change(false, true).is_err());
         assert!(client.change(true, false).is_err());
         assert!(client.change(false, true).is_err());
-        client.close();
+        assert!(client.close());
         assert!(ProfileLease::try_acquire(&scratch.0).is_err());
         owner.change(true, true).unwrap();
         assert_eq!(owner.controls(), (true, false));
@@ -499,22 +528,22 @@ mod tests {
             b"{\"version\":1,\"extra\":true}",
         )
         .unwrap();
-        let failed = CoreHost::spawn(scratch.0.clone());
+        let mut failed = CoreHost::spawn(scratch.0.clone());
         assert!(
             failed.finished.wait(Duration::from_secs(10)),
             "failed host did not finish"
         );
         fs::remove_file(scratch.0.join("settings.json")).unwrap();
-        let host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone());
         wait_for_socket(&scratch.0);
-        failed.shutdown();
+        assert!(failed.shutdown());
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
         assert_eq!(
             decode_status_reply(&exchange(&scratch.0, &status)),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
-        host.shutdown();
+        assert!(host.shutdown());
         assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }
@@ -523,17 +552,17 @@ mod tests {
     fn shutdown_does_not_stop_an_externally_owned_core() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone());
         wait_for_socket(&scratch.0);
-        let second = CoreHost::spawn(scratch.0.clone());
-        second.shutdown();
+        let mut second = CoreHost::spawn(scratch.0.clone());
+        assert!(second.shutdown());
         let mut status = Vec::new();
         write_status_request(TOKEN, &mut status).unwrap();
         assert_eq!(
             decode_status_reply(&exchange(&scratch.0, &status)),
             Ok(StatusReply::LeaseHeldStorageNotOpened)
         );
-        host.shutdown();
+        assert!(host.shutdown());
         assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
     }
@@ -542,7 +571,7 @@ mod tests {
     fn host_serves_the_real_runtime_and_stops_bounded() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone());
         wait_for_socket(&scratch.0);
 
         let mut status = Vec::new();
@@ -561,7 +590,7 @@ mod tests {
         assert!(list.history.is_empty());
         assert!(ProfileLease::try_acquire(&scratch.0).is_err());
 
-        host.shutdown();
+        assert!(host.shutdown());
         assert!(!scratch.0.join(SOCKET_NAME).exists());
         assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
         let routes = fs::symlink_metadata(scratch.0.join(ROUTES_NAME)).unwrap();
@@ -574,10 +603,32 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_completed_host_does_not_stop_a_successor_owner() {
+        let scratch = Scratch::with_existing_state();
+        write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
+        let mut prior = CoreHost::spawn(scratch.0.clone());
+        wait_for_socket(&scratch.0);
+        prior.stop_and_wait().unwrap();
+        assert!(prior.finished());
+        let mut successor = CoreHost::spawn(scratch.0.clone());
+        wait_for_socket(&scratch.0);
+        assert!(prior.shutdown());
+        let mut status = Vec::new();
+        write_status_request(TOKEN, &mut status).unwrap();
+        assert_eq!(
+            decode_status_reply(&exchange(&scratch.0, &status)),
+            Ok(StatusReply::LeaseHeldStorageNotOpened)
+        );
+        assert!(successor.shutdown());
+        assert!(!scratch.0.join(SOCKET_NAME).exists());
+        assert!(ProfileLease::try_acquire(&scratch.0).is_ok());
+    }
+
+    #[test]
     fn shutdown_without_a_running_core_is_bounded() {
         let scratch = Scratch::with_existing_state();
         write_token(&scratch.0, &format!("{TOKEN}\n"), 0o600);
-        let host = CoreHost::spawn(scratch.0.clone());
+        let mut host = CoreHost::spawn(scratch.0.clone());
         wait_for_socket(&scratch.0);
         assert_eq!(
             decode_status_reply(&exchange(&scratch.0, &shutdown_frame())),
@@ -588,7 +639,7 @@ mod tests {
             assert!(Instant::now() < deadline, "lease was not released");
             thread::sleep(Duration::from_millis(10));
         }
-        host.shutdown();
+        assert!(host.shutdown());
         assert!(!scratch.0.join(SOCKET_NAME).exists());
     }
 }

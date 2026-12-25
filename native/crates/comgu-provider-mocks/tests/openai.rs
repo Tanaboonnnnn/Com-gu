@@ -108,6 +108,43 @@ fn wait_for_line(process: &OpenAiProcess, predicate: impl Fn(&str) -> bool) -> S
 }
 
 #[test]
+fn unexpected_clean_exit_has_positive_os_pipe_and_listener_evidence() {
+    use std::sync::mpsc::RecvTimeoutError;
+    let control = OpenAiControlMock::start_default().unwrap();
+    let dir = temp_dir("openai-exit-evidence");
+    let health_file = dir.join("health.url");
+    let path = health_file.to_str().unwrap();
+    let plan = plan(path);
+    let mut process = spawn(&plan, &control);
+    let client = wait_for_health(path);
+    wait_for_poll(&client, |poll| poll.last_success_ms.is_some());
+    assert!(
+        !client.endpoint_closed(),
+        "live health listener must not qualify"
+    );
+    let exit = http::request(&client.base_url(), "POST", "/__mock/exit", &[], None).unwrap();
+    assert_eq!(exit.status, 200);
+    assert!(process.wait().unwrap().success());
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
+        match process.next_exit_line(end.saturating_duration_since(Instant::now())) {
+            Ok(_) if Instant::now() < end => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+            _ => panic!("both old output pipes did not finish within the exit evidence window"),
+        }
+    }
+    assert!(
+        process.output_closed_cleanly(),
+        "old pipe closure was not affirmative"
+    );
+    assert!(
+        client.endpoint_closed(),
+        "old health socket did not report connection refused"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn openai_child_lifecycle_and_health_machine() {
     let control = OpenAiControlMock::start_default().unwrap();
     assert!(control.addr().ip().is_loopback());
