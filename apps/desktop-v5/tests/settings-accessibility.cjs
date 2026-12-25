@@ -1456,3 +1456,32 @@ test('entering Status or clicking version only reads updater; explicit Check is 
   await settle();
   assert.ok(!calls.some(c=>c.command==='update_install'));
 });
+
+
+test('same-access patch description reflects actual operation capabilities, not saved full mode', async t => {
+  const root={alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'full',gemini_equivalent_active:true,
+    gemini_equivalent_available:true,gemini_command:true,gemini_command_active:true};
+  let extra=true,readOnly=false,fail=false;
+  const {d,w,poll}=await setup(t,false,false,{responses:{
+    settings_summary:()=>({profile:'fixture',read_only:readOnly,approved_roots:[root],connections:{}}),
+    folder_list:()=>({roots:[root],gemini_edit_backend_supported:true}),
+    tools_state:()=>{
+      if(fail)throw 'Unavailable';
+      return {surfaces:[{surface:'gemini',server_name:'ComGu Gemini',capabilities:{read:true,edit:true,create:extra,move_file:extra,delete_file:extra,command:true},
+        tools:['read','apply_patch','files_patch_v1','exec_command','write_stdin'].map(name=>({name,live:true}))}]};
+    },
+  }});
+  assert.match(d.querySelector('#folders-body').textContent,/Renaming this folder revokes its saved Gemini/);
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  const body=()=>d.querySelector('#setup-body').textContent;
+  assert.match(body(),/Core reports apply_patch operations: Create, Edit, Move \/ rename, Delete/);
+  assert.match(body(),/Legacy Edit and files_patch_v1.*existing files only/);
+  assert.doesNotMatch(body(),/No file creation, deletion or rename through these edit tools/);
+  assert.match(body(),/Core reports project command tools: exec_command, write_stdin/);
+  const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));
+  assert.match(body(),/Core รายงานการทำงานของ apply_patch: สร้าง, แก้ไข, ย้าย \/ เปลี่ยนชื่อ, ลบ/);
+  locale.value='en';locale.dispatchEvent(new w.Event('change'));
+  extra=false;await poll();assert.match(body(),/No file creation, deletion or rename through these edit tools/);
+  extra=true;readOnly=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
+  readOnly=false;fail=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
+});

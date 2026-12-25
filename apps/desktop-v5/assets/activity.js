@@ -22,6 +22,7 @@
       'edit.sameAccessSaved': 'Same scoped access saved',
       'edit.sameAccessPending': 'Same-access grant saved · currently unavailable',
       'edit.sameAccessUnavailable': 'Equivalent access is not available for this folder.',
+      'edit.fullRenameNote': 'Renaming this folder revokes its saved Gemini same-access grant. Approve the new alias separately if needed.',
       'edit.customAccess': 'Custom Gemini: {mode}',
       'edit.customCommand': ' · commands',
       'edit.commonScope': 'One folder scope and local permission ceiling. New Gemini sharing asks for native confirmation of equivalent GPT rights. Existing narrower grants are unchanged until explicitly upgraded. Full Desktop and commands use the actual eligible host scope.',
@@ -135,6 +136,11 @@
       'cn.optional': 'Optional',
       'cn.geminiReadOnly': 'Read-only files',
       'cn.geminiEditLive': 'Scoped edits reported',
+      'cn.geminiFullPatchLive': 'Scoped Core patch operations reported',
+      'patch.create': 'Create',
+      'patch.edit': 'Edit',
+      'patch.move_file': 'Move / rename',
+      'patch.delete_file': 'Delete',
       'cn.geminiEditPending': 'Edit backend · not reported live',
       'cn.geminiUnknown': 'Edit status not reported',
       'edit.geminiUnqualifiedLimit': 'Edit is unavailable for this folder under the current native path, permissions or read-only limits.',
@@ -144,6 +150,7 @@
       'edit.geminiQualifiedSaved': 'Saved Edit grant; this folder qualifies for scoped text edits to existing files only. Live Gemini pairing and each request are checked separately.',
       'step.geminiQualifiedDesc': 'Qualifying folders can grant scoped edits to existing files. No live Gemini edit tool is reported for this Core session yet.',
       'step.geminiEditDesc': 'Core reports live scoped existing-file edit tools: {tools}. Each request still requires authorization. No file creation, deletion or rename through these edit tools.',
+      'step.geminiFullPatchDesc': 'Core reports apply_patch operations: {rights}, for authorized same-access workspaces. Each workspace and request is checked separately. Legacy Edit and files_patch_v1, where reported, still modify existing files only.',
       'geminiDesktop.title': 'Gemini Full Desktop',
       'geminiDesktop.note': 'Separate opt-in for an authorized Gemini OAuth client to view or control the entire desktop, including switching windows and reading or writing the clipboard, within current local permissions. No background input. Changing this restarts Core and may require pairing again. Turn off to revoke.',
       'geminiDesktop.off': 'Off · no saved Gemini Desktop grant',
@@ -427,6 +434,7 @@
       'edit.sameAccessSaved': 'บันทึกสิทธิ์แบบเดียวกันแล้ว',
       'edit.sameAccessPending': 'บันทึกสิทธิ์แบบเดียวกันแล้ว · ยังใช้ไม่ได้ในตอนนี้',
       'edit.sameAccessUnavailable': 'โฟลเดอร์นี้ยังไม่รองรับสิทธิ์แบบเดียวกัน',
+      'edit.fullRenameNote': 'การเปลี่ยนชื่อโฟลเดอร์นี้จะถอนสิทธิ์ Gemini แบบเดียวกันที่บันทึกไว้ หากต้องการใช้ชื่อใหม่ให้อนุมัติแยกอีกครั้ง',
       'edit.customAccess': 'Gemini แบบกำหนดเอง: {mode}',
       'edit.customCommand': ' · คำสั่ง',
       'edit.commonScope': 'ใช้ขอบเขตโฟลเดอร์และเพดานสิทธิ์ของเครื่องเดียวกัน การเปิด Gemini ใหม่ต้องยืนยันสิทธิ์เท่า GPT ในหน้าต่างระบบ สิทธิ์เดิมที่จำกัดกว่าจะไม่เปลี่ยนเอง Desktop และคำสั่งใช้ได้ตามสิทธิ์ที่เครื่องรองรับจริง',
@@ -540,6 +548,11 @@
       'cn.optional': 'ไม่บังคับ',
       'cn.geminiReadOnly': 'ไฟล์แบบอ่านอย่างเดียว',
       'cn.geminiEditLive': 'มีรายงานสิทธิ์แก้ไขแบบจำกัด',
+      'cn.geminiFullPatchLive': 'มีรายงานการแก้ไขด้วย Core ตามขอบเขตสิทธิ์',
+      'patch.create': 'สร้าง',
+      'patch.edit': 'แก้ไข',
+      'patch.move_file': 'ย้าย / เปลี่ยนชื่อ',
+      'patch.delete_file': 'ลบ',
       'cn.geminiEditPending': 'ระบบแก้ไข · ยังไม่รายงานว่าใช้งานได้',
       'cn.geminiUnknown': 'ยังไม่รายงานสถานะแก้ไข',
       'edit.geminiUnqualifiedLimit': 'โฟลเดอร์นี้ยังใช้การแก้ไขไม่ได้ภายใต้การตรวจสอบตำแหน่งไฟล์ สิทธิ์ หรือข้อจำกัดแบบอ่านอย่างเดียวในปัจจุบัน',
@@ -549,6 +562,7 @@
       'edit.geminiQualifiedSaved': 'บันทึกสิทธิ์แก้ไขแล้ว โฟลเดอร์นี้ผ่านเงื่อนไขการแก้ไขข้อความในไฟล์เดิมแบบจำกัด การเชื่อมต่อ Gemini และแต่ละคำขอจะตรวจสิทธิ์แยกกัน',
       'step.geminiQualifiedDesc': 'อนุญาตการแก้ไขไฟล์เดิมแบบจำกัดในโฟลเดอร์ที่ผ่านเงื่อนไขได้ Core รอบนี้ยังไม่รายงานเครื่องมือแก้ไข Gemini ที่ใช้งานได้',
       'step.geminiEditDesc': 'Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: {tools} ทุกคำขอยังต้องตรวจสิทธิ์ เครื่องมือเหล่านี้ไม่สร้าง ลบ หรือเปลี่ยนชื่อไฟล์',
+      'step.geminiFullPatchDesc': 'Core รายงานการทำงานของ apply_patch: {rights} สำหรับโฟลเดอร์ที่อนุมัติสิทธิ์แบบเดียวกัน แต่ละโฟลเดอร์และคำขอต้องตรวจสิทธิ์แยกกัน สิทธิ์ Edit เดิมและ files_patch_v1 หากรองรับ ยังแก้ได้เฉพาะไฟล์เดิม',
       'geminiDesktop.title': 'Gemini Full Desktop',
       'geminiDesktop.note': 'สิทธิ์แยกสำหรับ Gemini ที่ผ่าน OAuth ให้ดูหรือควบคุมเดสก์ท็อปทั้งหมด รวมถึงสลับหน้าต่างและอ่านหรือเขียนคลิปบอร์ด ภายใต้สิทธิ์ในเครื่องปัจจุบัน ไม่รองรับการควบคุมเบื้องหลัง การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ใหม่ ปิดเพื่อถอนสิทธิ์',
       'geminiDesktop.off': 'ปิด · ไม่มีสิทธิ์ Gemini Desktop ที่บันทึกไว้',
@@ -1413,7 +1427,17 @@
     return ['apply_patch','files_patch_v1'].filter(name => geminiLiveTool(name, 'edit') && pickSurface(state.tools, 'gemini')?.capabilities?.read === true);
   }
 
+  function geminiReportedPatchRights() {
+    if (state.settings?.read_only === true) return [];
+    const rights = ['create','edit','move_file','delete_file']
+      .filter(grant => geminiLiveTool('apply_patch', grant));
+    // A legacy Edit catalog reports only edit. Additional operation bits
+    // come from the current native projection, not from saved full mode.
+    return rights.some(grant => grant !== 'edit') ? rights : [];
+  }
+
   function geminiSummaryKey() {
+    if (geminiReportedPatchRights().length) return 'FullPatch';
     if (geminiEditTools().length) return 'Edit';
     if (state.editorFresh && state.editor?.gemini_edit_backend_supported === true) return 'Qualified';
     if (state.editorFresh && state.editor?.gemini_edit_backend_supported === false) return '';
@@ -1427,14 +1451,14 @@
       : true;
     const commands = state.settings?.read_only === true || !commandGranted ? []
       : ['exec_command','write_stdin'].filter(name => geminiLiveTool(name, 'command'));
-    return t('step.gemini' + geminiSummaryKey() + 'Desc', { tools: edits }) + ' '
+    return t('step.gemini' + geminiSummaryKey() + 'Desc', { tools: edits, rights: geminiReportedPatchRights().map(grant => t('patch.' + grant)).join(', ') }) + ' '
       + t(geminiLiveTool('view_image', 'read') ? 'geminiFile.imageLive' : 'geminiFile.imagePending') + ' '
       + t(commands.length ? 'geminiFile.commandLive' : 'geminiFile.commandPending', { tools: commands.join(', ') });
   }
 
   function geminiConnectorTag() {
     const mode = geminiSummaryKey();
-    return t(mode === 'Edit' ? 'cn.geminiEditLive'
+    return t(mode === 'FullPatch' ? 'cn.geminiFullPatchLive' : mode === 'Edit' ? 'cn.geminiEditLive'
       : mode === 'Qualified' ? 'cn.geminiEditPending'
       : mode === 'Unknown' ? 'cn.geminiUnknown' : 'cn.geminiReadOnly');
   }
@@ -1576,7 +1600,7 @@
       : hasGemini && root.gemini_equivalent_available === true ? [upgrade] : [];
     if (!hasGemini && root.gemini_equivalent_available !== true) provider.title = t('edit.sameAccessUnavailable');
     const existingControls = () => [mode, ...upgradeControls, rename, remove, ...commandControls,
-      ...(root.gemini === 'full' ? [] : [grantNote])];
+      ...(root.gemini === 'full' ? [hint(t('edit.fullRenameNote'))] : [grantNote])];
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
       input.value = alias;
