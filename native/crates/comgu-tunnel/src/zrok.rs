@@ -223,6 +223,7 @@ pub struct ZrokResumeRecord {
     route_identity: [u8; 32],
     scope: [u8; 32],
     capabilities: u8,
+    startup_proof: bool,
 }
 
 impl ZrokResumeRecord {
@@ -242,6 +243,7 @@ impl ZrokResumeRecord {
             route_identity: parse_digest(route_identity)?,
             scope: parse_digest(scope)?,
             capabilities,
+            startup_proof: false,
         })
     }
 
@@ -263,6 +265,19 @@ impl ZrokResumeRecord {
     #[must_use]
     pub fn capabilities(&self) -> u8 {
         self.capabilities
+    }
+
+    /// Explicit owner consent for a fresh proof of this exact retained route.
+    /// Never inferred from a v4/v5.0.2 active record or mere file presence.
+    #[must_use]
+    pub fn with_startup_proof(mut self, enabled: bool) -> Self {
+        self.startup_proof = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn startup_proof(&self) -> bool {
+        self.startup_proof
     }
 }
 
@@ -314,6 +329,8 @@ pub enum ZrokResumeIntent {
 #[serde(deny_unknown_fields)]
 struct RawResume {
     schema: u8,
+    #[serde(default, rename = "verifyOnStartup")]
+    startup_proof: Option<bool>,
     active: bool,
     #[serde(default)]
     issuer: Option<String>,
@@ -337,7 +354,10 @@ impl ZrokResumeIntent {
         }
         let Object(raw) = serde_json::from_slice::<Object<RawResume>>(bytes)
             .map_err(|_| ZrokRecordError::Malformed)?;
-        if raw.schema != 1 {
+        if !matches!(
+            (raw.schema, raw.startup_proof, raw.active),
+            (1, None, _) | (2, Some(true), true)
+        ) {
             return Err(ZrokRecordError::UnsupportedShape);
         }
         let extra = raw.issuer.is_some()
@@ -375,7 +395,7 @@ impl ZrokResumeIntent {
             &scope,
             capabilities,
         )
-        .map(Self::Active)
+        .map(|record| Self::Active(record.with_startup_proof(raw.schema == 2)))
     }
 }
 

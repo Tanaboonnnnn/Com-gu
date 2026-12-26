@@ -1223,6 +1223,9 @@ impl ConnectionManager {
                 Arc::clone(&self.state),
                 self.log.clone(),
             );
+            if let Some(owner) = self.hosted_zrok.as_ref() {
+                owner.schedule_startup_proof();
+            }
         }
     }
 
