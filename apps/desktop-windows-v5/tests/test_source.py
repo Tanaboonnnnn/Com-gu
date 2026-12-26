@@ -342,7 +342,7 @@ class SourceChecks(unittest.TestCase):
         page = ActivityPage()
         page.feed(html)
         self.assertCountEqual(
-            page.resources, ["styles.css", "activity.css", "comgu-logo.jpg", "activity.js"],
+            page.resources, ["activity.css", "comgu-logo.jpg", "activity.js"],
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
