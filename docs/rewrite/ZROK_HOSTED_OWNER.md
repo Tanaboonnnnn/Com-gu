@@ -5,7 +5,7 @@ Linux/Ubuntu and qualified ordinary-user Windows Core owner. Native desktop conf
 existing user-owned Reserved Name and the selected already approved Gemini
 folder, acknowledging public HTTPS sign-in. The owner handle is not a local
 control-token RPC, an MCP tool, a provider account manager or a raw Gemini
-route. No hosted request is initiated at startup or by reading state.
+route. Reading state never initiates a request. Startup can attempt one fresh proof only after the separate, explicit restart opt-in below.
 
 The candidate requires exactly one Gemini-enabled workspace, a current
 immutable read/find grant, and an actual exclusive profile lease. It refuses
@@ -46,10 +46,25 @@ Stop closes the publication gate first, persists and verifies the stopped
 intent and closes only the ComGu-owned listener. It does not stop, release
 or modify the user's external share. Quit closes the same listener and
 revokes stale owner handle clones but preserves an existing active intent.
-On later launch the saved route is inert. The owner must explicitly verify
-the exact same route again; retained matching OAuth pairing can resume.
-Changing an already retained issuer/root is refused rather than overwriting
-unrelated pairing state. No automatic route proof or publication is enabled.
+**Restart behavior (5.0.3 candidate).** Without the optional native-confirmed
+“verify on startup” preference, old or new one-time approvals are inert on
+restart. If the owner enables it, an active schema-2 intent with explicit
+`verifyOnStartup: true` is committed only after successful proof. On a
+subsequent start the owner attempts exactly one fresh proof after checking
+the held private profile, issuer, route-file identity, selected folder,
+immutable grant, capabilities and unchanged intent again. The listener
+serves only its anonymous challenge until the new proof and intent commit
+succeed. There is no timer retry, skipped challenge, implicit grant or
+external share management. Failure leaves OAuth closed; manually Verify
+after correcting the share or network. Matching stored OAuth pairing may
+resume after reproof; it is not replaced just because access expired.
+
+Stop revokes the opt-in and writes a stopped schema-1 record. To switch
+restart preferences on an already proven route, Stop then Verify again.
+An older 5.0.2 binary refuses schema-2 intent rather than guessing its
+meaning: Stop on 5.0.3 before downgrading. Never delete profile or pairing
+state to fix a connection. Changing the saved issuer/root remains a distinct
+owner decision and is not silently authorized or overwritten.
 
 ## Verification and platform limits
 

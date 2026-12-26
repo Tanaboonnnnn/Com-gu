@@ -971,6 +971,18 @@ impl RunningGateway {
         scope_material: &str,
         capabilities: u8,
     ) -> Result<(), GatewayError> {
+        self.connect_zrok_with_startup_proof(selected_root, scope_material, capabilities, false)
+    }
+
+    /// Called only after the owner-approved hosted proof, or reproof of the
+    /// unchanged v2 opt-in. All other callers retain the historical v1 record.
+    pub fn connect_zrok_with_startup_proof(
+        &self,
+        selected_root: &str,
+        scope_material: &str,
+        capabilities: u8,
+        startup_proof: bool,
+    ) -> Result<(), GatewayError> {
         if self.route.kind() != RouteKind::Zrok2 {
             return Err(GatewayError::NotZrok);
         }
@@ -998,7 +1010,7 @@ impl RunningGateway {
         .map_err(|_| GatewayError::InvalidRoute)?;
         self.write_state(
             &self.state_dir.join("gemini-zrok-resume.json"),
-            &encode_zrok_resume_active(&record),
+            &encode_zrok_resume_active(&record.with_startup_proof(startup_proof)),
         )
         .map_err(GatewayError::State)
     }
