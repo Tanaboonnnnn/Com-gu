@@ -282,6 +282,19 @@ impl State {
     }
 }
 
+/// Validate origin and previous immutable grant before a native owner can
+/// stage an explicit same-route re-pair; never surface stored secret material.
+pub(crate) fn tailscale_regrant_source(bytes: &[u8], issuer: &str, prior_grant: &str) -> bool {
+    bytes.len() <= STATE_MAX_BYTES
+        && serde_json::from_slice::<State>(bytes).is_ok_and(|s| {
+            s.version == 1
+                && s.issuer == issuer
+                && s.route_kind == RouteKind::Tailscale.as_str()
+                && s.redirect.is_none()
+                && s.grant_scope.as_deref() == Some(prior_grant)
+        })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClientCredentials {
     pub client_id: String,
