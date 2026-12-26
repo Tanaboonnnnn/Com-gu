@@ -305,7 +305,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('var_os("TAURI_CONFIG").is_none()', build)
         self.assertIn('"x86_64-unknown-linux-gnu"', build)
 
-    def test_packaged_page_has_four_tabs_landing_on_connections_with_local_assets(self):
+    def test_packaged_page_lands_on_home_with_three_tabs_and_header_diagnostics(self):
         html = (APP / "../desktop-v5/assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)

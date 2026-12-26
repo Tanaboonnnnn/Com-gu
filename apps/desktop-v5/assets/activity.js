@@ -323,6 +323,8 @@
       'act.finished': 'Finished',
       'act.duration': 'Duration',
       'act.output': 'Output',
+      'route.zrokRetryWait': 'The reserved address is temporarily unreachable. ComGu will verify it again automatically. You can also verify now or stop.',
+      'route.vaultFailed': 'Your secure credential store is unavailable. Unlock the Ubuntu desktop keyring (Secret Service and libsecret-tools), or sign in as the original Windows user. No key was saved as plain text.',
       'route.zrokBusy': 'A connection operation is in progress. No new proof has been confirmed.',
       'route.zrokResume': 'Automatically verify this connection when ComGu restarts',
       'act.commandTruncated': 'Command truncated for display.',
@@ -753,6 +755,8 @@
       'act.finished': 'เสร็จ',
       'act.duration': 'ระยะเวลา',
       'act.output': 'ผลลัพธ์',
+      'route.zrokRetryWait': 'ยังเข้าถึงที่อยู่ที่จองไว้ไม่ได้ชั่วคราว ComGu จะตรวจให้อัตโนมัติ หรือจะตรวจตอนนี้หรือกดหยุดก็ได้',
+      'route.vaultFailed': 'ยังเปิดที่เก็บรหัสของระบบไม่ได้ ปลดล็อกคีย์ริงบน Ubuntu (Secret Service และ libsecret-tools) หรือเข้า Windows ด้วยผู้ใช้เดิม ไม่ได้บันทึกคีย์เป็นข้อความธรรมดา',
       'route.zrokBusy': 'กำลังดำเนินการกับการเชื่อมต่อ ยังไม่ยืนยันผลการตรวจเส้นทางรอบนี้',
       'route.zrokResume': 'ยืนยันการเชื่อมต่อนี้อีกครั้งโดยอัตโนมัติเมื่อเริ่ม ComGu ใหม่',
       'act.commandTruncated': 'คำสั่งถูกตัดเพื่อแสดงผล',
@@ -2061,9 +2065,10 @@
       try {
         const saved = await invoke('configure_openai_core', { tunnelId, desktopTunnelId, apiKey });
         if (saved === true) toast(t('route.setupSaved'));
-      } catch (_) {
-        // Never echo a lower-layer error that could contain secret input.
-        toast(t('route.setupFailed'));
+      } catch (error) {
+        // Only recognize this exact native public reason; never reflect input.
+        const vault = error === 'secure OS credential storage is unavailable; unlock the desktop keyring (Ubuntu: libsecret-tools and a Secret Service) or sign in as the original Windows owner; no plaintext fallback';
+        toast(t(vault ? 'route.vaultFailed' : 'route.setupFailed'));
       } finally {
         if (await reconcileOwnerAction()) {
           await refreshSettings();
@@ -2199,7 +2204,6 @@
       // Only the known fixed redacted Rust diagnostics may be mapped into
       // user-visible explanations; never echo arbitrary IPC error content.
       const diagnostics = {
-        "The Reserved Name did not return this Core’s challenge. Check that your share forwards to http://127.0.0.1:43829.":'route.zrokChallenge',
         "Could not reach the Reserved Name. Check network access and whether your zrok share is running.":'route.zrokReach',
         "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port.":'route.zrokPort',
         "The public proof target was refused. Check the HTTPS Reserved Name.":'route.zrokTarget',
@@ -2216,7 +2220,10 @@
         'Hosted zrok private state could not be verified.':'route.zrokErrorState',
         'Hosted zrok intent persistence could not be confirmed; route remains closed.':'route.zrokErrorState',
       };
-      toast(t(typeof error === 'string' && Object.hasOwn(diagnostics,error)
+      // This one native message includes a transport address suffix. Match the
+      // fixed public reason prefix only; never reflect any part of that suffix.
+      const challenge = typeof error === 'string' && error.startsWith('The Reserved Name did not return this Core’s challenge.');
+      toast(t(challenge ? 'route.zrokChallenge' : typeof error === 'string' && Object.hasOwn(diagnostics,error)
         ? diagnostics[error] : 'route.zrokHostedFailed'));
     } finally {
       if (await reconcileOwnerAction()) {
@@ -2327,7 +2334,7 @@
     title.textContent = t('route.zrokHostedTitle');
     box.append(title, hint(t('route.zrokHostedSeparate')));
     box.append(hint(status.busy === true ? t('route.zrokBusy')
-      : ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
+      : status.retry_wait === true ? ownerRouteText('route.zrokRetryWait') : ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
     if (!status.busy && status.proof_ready) {
       const url = editButton(t('route.zrokHostedShowUrl'), () => {
         if (hostedZrokStatus()?.proof_ready) return hostedZrokAction('show_hosted_zrok_url');
@@ -3066,8 +3073,12 @@
         try {
           if (await invoke('activity_copy', { id: job.id, field, revision }) !== true) throw new Error();
           toast(t('ui.copied'));
-        } catch (_) { toast(t('ui.copyFailed')); }
-        finally { button.disabled = !current(); }
+        } catch (_) {
+          toast(t('ui.copyFailed'));
+          // The native report revision may have expired. Refresh the view, not
+          // the clipboard operation: another deliberate Copy remains necessary.
+          if (current() && !state.detailLoading) void loadDetail(job.id);
+        } finally { button.disabled = !current(); }
       });
       return button;
     };
