@@ -210,6 +210,28 @@ class SourceChecks(unittest.TestCase):
             main.index("setup_lifecycle.launch_initial()"),
         )
 
+    def test_initial_host_waits_for_real_window_focus_once(self):
+        main = (APP / "src/main.rs").read_text(encoding="utf-8")
+        listener = main.index("home.on_window_event(move |event|")
+        observation = main.index("home.is_focused().unwrap_or(false)")
+        self.assertLess(listener, observation)
+        self.assertIn("tauri::WindowEvent::Focused(true)", main)
+        self.assertIn("focus_lifecycle.launch_initial_on_focus()", main)
+        self.assertIn("let wait_for_first_focus = hosted && profile.is_none()", main)
+        self.assertIn("if wait_for_first_focus", main)
+        self.assertIn("if home.is_focused().unwrap_or(false)", main)
+        lifecycle = (APP / "../desktop-v5/lifecycle.rs").read_text(encoding="utf-8")
+        self.assertIn("compare_exchange(false, true, Ordering::AcqRel", lifecycle)
+        initial = lifecycle[lifecycle.index("fn launch_initial_in_slot"):lifecycle.index("pub fn controls")]
+        self.assertIn("self.slot.try_lock()", initial)
+        self.assertIn("claim_initial_start(&self.initial_started)", initial)
+        self.assertIn("self.initial_started.store(true, Ordering::Release)", lifecycle)
+        # Initial focus cannot mint ownership, skip Setup, or bypass native checks.
+        owner = (APP / "../../native/crates/comgu-windows-owner-fs/src/windows/reopen/restart_state/local_activation.rs").read_text(encoding="utf-8")
+        self.assertIn("require_hosted_foreground().map_err(activation_refused)?", owner)
+        self.assertIn("setup_hosted_window(&worker, offer, &setup_owner)", owner)
+        self.assertIn("intake.offer_and_wait().map_err(Confirmation)?", owner)
+
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (

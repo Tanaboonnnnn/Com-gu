@@ -2206,6 +2206,14 @@ class RecordProbe {
         $recordHash = $script:PriorState['sha256']
         $script:Facts.upgrade_package_state_preserved = 'PASS'
     } else {
+    # Fresh must be genuinely absent after per-user MSI install, not a
+    # preexisting profile that would legitimately bypass first-root Setup.
+    $script:Phase = 'fresh_before_launch'
+    $script:Facts.fresh_state_absent = -not (Test-Path -LiteralPath $script:StateDirectory)
+    if (-not $script:Facts.fresh_state_absent) {
+        Set-Outcome 'FAIL' 'fresh_state_precreated' 1
+        return
+    }
     $script:Phase = 'core_launch'
     $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
