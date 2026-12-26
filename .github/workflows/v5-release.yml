@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f4bfa2948e1a7432e54577769d5e6651f46a544da6c54c9c9f24b97657a6e9ca') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '03615d0071c6fc4109fda8a3574782bbd43e84e7fae397b8661ae60cf3aeb204') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -148,7 +148,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '98b7d2a307a5ec89f6d51f76e12c56af41d7aa686c8cfeeb768635c7c3b7c2af') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'ea4c8fc09d9ea7bec92bae922c7f9776aa27b2a90f4f5c14e55dae44276e5c36') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -591,7 +591,7 @@ jobs:
           1d9e05ca5ad1336d657445731051ec017fd71de7a8398ca702fa14319ae17085  apps/desktop-linux-v5/src/activity.rs
           23cc0bad04ad47edb90fc92f00a0eb349dd43196db85a1ae5f61d3e5655c4a96  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          c805c28f5a0310582c267821b7c35244dee55c5030a8231c2d5e410676011ff0  apps/desktop-v5/lifecycle.rs
+          772f1d3c8d271e0b394744c72c5bd1665bcb61dc8917e66ac3c6996776671a2d  apps/desktop-v5/lifecycle.rs
           79b1f10f8708c136b7240b1e3278b24e2767fce4af8a3427da5c36ceb604a327  apps/desktop-v5/desktop_os_preferences.rs
           baafe999482e1416c3cff51661fc034fc3a195a6891230718a0ca5c47a95d6f8  apps/desktop-v5/desktop_policy.rs
           a71735534a4ea112d2911a9fc14da8acf58522cdb19c00019169b94750878a98  apps/desktop-v5/desktop_session.rs
