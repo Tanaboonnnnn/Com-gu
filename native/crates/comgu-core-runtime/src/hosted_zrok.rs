@@ -1599,6 +1599,157 @@ mod platform {
         }
 
         #[test]
+        fn v502_pairing_survives_opted_in_restart_outage_and_refresh_until_explicit_stop() {
+            use super::super::gateway_fixture as gw;
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            let settings = settings(&profile.0, &workspace.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let old = owner(&profile.0, &lease, &settings);
+            let issuer = "https://owner.shares.zrok.io";
+            let headers = [("Host", "owner.shares.zrok.io")];
+            let origin = [("Origin", issuer)];
+            // Inject the same local challenge used by the real gateway.
+            // No external DNS, provider, account, tunnel or TLS is contacted.
+            let prove = |gateway: &RunningGateway, current: Arc<dyn Fn() -> bool + Send + Sync>| {
+                assert!(current());
+                let challenge = gateway.zrok_begin_proof().unwrap();
+                assert_eq!(
+                    local_get(gateway, &challenge.path).split_once("\r\n\r\n").unwrap().1,
+                    challenge.response
+                );
+                gateway.zrok_complete_proof(true).unwrap();
+                assert!(!gateway.zrok_ready());
+                Ok(())
+            };
+            // This is the earlier v5.0.2 one-shot record format and OAuth flow
+            // exercised through the compatibility path, not another executable.
+            old.connect_with(issuer, "docs", || true, prove).unwrap();
+            let pairing = old.arm_pairing().unwrap();
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            let tokens = gw::authorize_and_exchange(
+                &client,
+                issuer,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &pairing.pin,
+                "client_secret_basic",
+                &headers,
+                &origin,
+            );
+            let state_path = profile.0.join("gemini-zrok-native").join("pairing.json");
+            let old_pairing = std::fs::read(&state_path).unwrap();
+            assert!(old.shutdown());
+            drop(old);
+            drop(lease);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let upgrade = owner(&profile.0, &lease, &settings);
+            assert!(upgrade.restart_candidate().unwrap().is_none());
+            assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
+
+            // A legacy one-shot approval cannot become a recurring one by
+            // merely upgrading. The explicit Stop then Verify opt-in retains
+            // the same OAuth record/verifier, without issuing a new PIN.
+            upgrade.stop().unwrap();
+            upgrade.connect_checked(issuer, "docs", true, None, || true, prove).unwrap();
+            assert!(upgrade.status().resumable);
+            assert!(matches!(upgrade.arm_pairing(), Err(Fault::PairingUnavailable)));
+            assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
+            assert!(upgrade.shutdown());
+
+            // Expire only the synthetic access token while preserving the
+            // original refresh verifier, client secret and refresh lifetime.
+            let mut expired: serde_json::Value = serde_json::from_slice(&old_pairing).unwrap();
+            expired["tokens"]["accessUntil"] = serde_json::json!(1);
+            let expired_bytes = serde_json::to_vec(&expired).unwrap();
+            let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            write_owner_zrok_state(&area.path().join("pairing.json"), &expired_bytes).unwrap();
+            drop(area);
+            drop(upgrade);
+            drop(lease);
+
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let restarted = owner(&profile.0, &lease, &settings);
+            let (route, snapshot) = restarted.restart_candidate().unwrap().unwrap();
+            let saved_intent = std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap();
+            let mut attempts = 0;
+            let mut waits = Vec::new();
+            retry_startup(
+                || {
+                    attempts += 1;
+                    let unavailable = attempts == 1;
+                    restarted.connect_checked(
+                        route.canonical_issuer(),
+                        route.selected_root(),
+                        true,
+                        Some(snapshot.clone()),
+                        || true,
+                        |gateway, current| {
+                            assert!(local_get(gateway, "/.well-known/oauth-authorization-server")
+                                .starts_with("HTTP/1.1 404"));
+                            if unavailable {
+                                return Err(Fault::Proof(HostedZrokProofError::Unreachable));
+                            }
+                            prove(gateway, current)
+                        },
+                    ).map(|_| ())
+                },
+                |delay| {
+                    waits.push(delay.as_secs());
+                    assert!(!restarted.status().proof_ready);
+                    assert_eq!(std::fs::read(&state_path).unwrap(), expired_bytes);
+                    true // deterministic synthetic passage of the retry delay
+                },
+            ).unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(waits, vec![RETRY_DELAYS_SECS[0]]);
+            assert!(restarted.status().proof_ready && restarted.status().resumable);
+            assert_eq!(std::fs::read(&state_path).unwrap(), expired_bytes);
+            assert_eq!(
+                std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap(),
+                saved_intent
+            );
+            assert!(matches!(restarted.arm_pairing(), Err(Fault::PairingUnavailable)));
+
+            // The old access token is now expired, but the original refresh
+            // client and token recover real OAuth through the re-proven route.
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            assert_eq!(client.mcp(Some(&tokens.access), &gw::list_body(), &headers).status, 401);
+            let refreshed = gw::refresh(
+                &client,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &tokens.refresh,
+                "client_secret_basic",
+                Some(&format!("{issuer}/mcp")),
+                &headers,
+            );
+            assert_eq!(refreshed.status, 200);
+            let response = refreshed.json();
+            assert!(response["access_token"].as_str().is_some());
+            assert_ne!(response["refresh_token"].as_str().unwrap(), tokens.refresh);
+            assert!(restarted.status().resumable);
+            let rotated = std::fs::read(&state_path).unwrap();
+
+            // Explicit Stop, unlike Quit, suppresses the next startup and
+            // preserves the latest rotated pairing instead of deleting it.
+            restarted.stop().unwrap();
+            assert_eq!(std::fs::read(&state_path).unwrap(), rotated);
+            drop(restarted);
+            drop(lease);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let stopped = owner(&profile.0, &lease, &settings);
+            assert!(stopped.restart_candidate().unwrap().is_none());
+            stopped.schedule_startup_proof();
+            assert!(stopped.inner.restart_cancel.lock().unwrap().is_none());
+            assert!(!stopped.status().proof_ready);
+            assert_eq!(std::fs::read(&state_path).unwrap(), rotated);
+        }
+
+        #[test]
         fn primary_selection_discloses_all_enabled_roots_and_never_widens_existing_consent() {
             let _guard = HOSTED_INGRESS_FIXTURE
                 .lock()
