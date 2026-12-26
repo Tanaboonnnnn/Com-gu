@@ -18,6 +18,7 @@ use std::{
 pub enum ManagedError {
     Invalid,
     Policy,
+    Permission,
     Conflict,
     Revoked,
     Daemon,
@@ -33,11 +34,12 @@ impl fmt::Display for ManagedError {
         f.write_str(match self {
             Self::Invalid=>"Choose a canonical Tailscale Funnel URL and approved folder.",
             Self::Policy=>"This node has not enabled HTTPS/Funnel for that exact port.",
-            Self::Conflict=>"The Tailscale port or route is already in use; nothing will be overwritten.",
+            Self::Permission=>"Tailscale denied permission to manage this node. ComGu did not enable operator rights.",
+            Self::Conflict=>"The Tailscale port is in use or its configuration changed. No existing site is replaced and no alternate URL is selected.",
             Self::Revoked=>"The local owner approval is no longer current.",
             Self::Daemon=>"The stock Tailscale service or foreground protocol is unavailable.",
             Self::Ambiguous=>"Tailscale did not confirm the exact mapping; the session was closed without retrying.",
-            Self::Cleanup=>"The local listener is closed, but Tailscale removal could not be confirmed.",
+            Self::Cleanup=>"Tailscale has not confirmed this update or its removal. ComGu is holding the local port and blocking new publication. Retry setup to recheck; inspect Tailscale before restarting ComGu.",
             Self::Records=>"The private saved route could not be verified for this issuer, scope and root.",
             Self::Listener=>"The private loopback gateway could not open.",
             Self::Proof=>"The one-time TLS route proof did not match the held listener.",

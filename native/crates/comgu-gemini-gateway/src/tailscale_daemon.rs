@@ -1,6 +1,7 @@
 //! Foreground-only, owner-bound stock LocalAPI. Opening a bus session gives
-//! the mapping a daemon lifetime: closing the socket (including process loss)
-//! removes this session, without a global off/reset or a durable orphan rule.
+//! the mapping a daemon lifetime. After an ambiguous write, a missing mapping
+//! is NOT evidence the daemon cannot still apply that write. Retain the
+//! listener and watcher for reconciliation; never reset another owner's rules.
 //! Based on Tailscale v1.82.0 serve_v2.go, local.go and ipn/backend.go.
 use super::tailscale_managed::ManagedError as Fault;
 use crate::crypto::digest_hex;
@@ -340,6 +341,9 @@ async fn commit_on(mut s: Stream, tag: &str, body: &[u8]) -> Result<(), Fault> {
     s.write_all(body).await.map_err(|_| Fault::Ambiguous)?;
     let mut rd = BufReader::new(s);
     let (status, chunked, len) = head(&mut rd).await.map_err(|_| Fault::Ambiguous)?;
+    if matches!(status, 401 | 403) {
+        return Err(Fault::Permission);
+    }
     if status == 412 {
         return Err(Fault::Conflict);
     }
@@ -353,9 +357,115 @@ async fn commit_on(mut s: Stream, tag: &str, body: &[u8]) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) struct Session {
+// Bound resource use even across profiles: this process may hold exactly one
+// native managed owner or quarantine. Passive observer remains independent.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+static QUARANTINE: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+struct Slot;
+impl Slot {
+    fn take() -> Result<Self, Fault> {
+        // A later explicit setup may re-observe a late commit. No autonomous
+        // background writer, no repeated POST, no timer that drops the socket.
+        {
+            let mut guard = QUARANTINE.try_lock().map_err(|_| Fault::Cleanup)?;
+            if let Some(p) = guard.as_mut() {
+                if !p.resolve() {
+                    return Err(Fault::Cleanup);
+                }
+                guard.take();
+            }
+        }
+        CLAIMED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Fault::Conflict)?;
+        Ok(Self)
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        CLAIMED.store(false, Ordering::Release);
+    }
+}
+struct Pending {
     watch: Watch,
     selection: Arc<Selection>,
+    acknowledged: bool,
+    // Keep the address unavailable to unrelated local applications until the
+    // exact acknowledged generation is gone, even after the HTTP server stops.
+    _socket: TcpListener,
+    _slot: Slot,
+}
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Observed {
+    Exact,
+    Absent,
+    Unknown,
+}
+fn read_owned(sel: &Selection, id: &str) -> Observed {
+    let Ok((raw, _)) = snapshot() else {
+        return Observed::Unknown;
+    };
+    if observe_serve(&raw, &sel.issuer, sel.port).is_err() {
+        return Observed::Unknown;
+    }
+    let Ok(cfg) = serde_json::from_slice::<Value>(&raw) else {
+        return Observed::Unknown;
+    };
+    match cfg.get("Foreground").and_then(|f| f.get(id)) {
+        Some(member) if member == &sel.target() => Observed::Exact,
+        None => Observed::Absent,
+        _ => Observed::Unknown,
+    }
+}
+fn reconcile(
+    acknowledged: &mut bool,
+    mut observe: impl FnMut() -> Observed,
+    close: impl FnOnce() -> bool,
+    pause: impl Fn(),
+) -> bool {
+    if !*acknowledged {
+        for i in 0..3 {
+            if observe() == Observed::Exact {
+                *acknowledged = true;
+                break;
+            }
+            if i < 2 {
+                pause()
+            }
+        }
+        // Absence can precede delayed application, even when other unrelated
+        // configuration changed. Do not release the watch or listening socket.
+        if !*acknowledged {
+            return false;
+        }
+    }
+    if !close() {
+        return false;
+    }
+    for i in 0..4 {
+        if observe() == Observed::Absent {
+            return true;
+        }
+        if i < 3 {
+            pause()
+        }
+    }
+    false
+}
+impl Pending {
+    fn resolve(&mut self) -> bool {
+        let id = self.watch.id.clone();
+        let selection = self.selection.clone();
+        reconcile(
+            &mut self.acknowledged,
+            || read_owned(&selection, &id),
+            || self.watch.close().is_ok(),
+            || thread::sleep(Duration::from_millis(75)),
+        )
+    }
+}
+pub(super) struct Session {
+    pending: Option<Pending>,
 }
 impl Session {
     pub(super) fn open(
@@ -388,6 +498,8 @@ impl Session {
             public,
             host,
         });
+        let slot = Slot::take()?;
+        let held = socket.try_clone().map_err(|_| Fault::Invalid)?;
         let watch = Watch::start()?;
         let (raw, tag) = snapshot()?;
         let mut cfg: Value = serde_json::from_slice(&raw).map_err(|_| Fault::Conflict)?;
@@ -414,24 +526,49 @@ impl Session {
             .enable_all()
             .build()
             .map_err(|_| Fault::Daemon)?;
-        rt.block_on(async {
+        // Install the cleanup owner *before* issuing a possibly effectful POST.
+        let mut session = Self {
+            pending: Some(Pending {
+                watch,
+                selection: sel,
+                acknowledged: false,
+                _socket: held,
+                _slot: slot,
+            }),
+        };
+        let outcome = rt.block_on(async {
             tokio::time::timeout(TIME, commit(&tag, &body))
                 .await
                 .map_err(|_| Fault::Ambiguous)?
-        })?;
-        let session = Self {
-            watch,
-            selection: sel,
-        };
+        });
+        match outcome {
+            Ok(()) => {
+                if let Some(p) = session.pending.as_mut() {
+                    p.acknowledged = true;
+                }
+            }
+            Err(Fault::Ambiguous) => {
+                session.close_inner()?;
+                return Err(Fault::Ambiguous);
+            }
+            Err(err) => {
+                session.pending.take();
+                return Err(err);
+            } // no request, definite refusal/412
+        }
         if !session.predicate()() || !current() {
+            session.close_inner()?;
             return Err(Fault::Ambiguous);
         }
         Ok(session)
     }
     pub(super) fn predicate(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        let id = self.watch.id.clone();
-        let live = self.watch.live.clone();
-        let sel = self.selection.clone();
+        let Some(p) = &self.pending else {
+            return Arc::new(|| false);
+        };
+        let id = p.watch.id.clone();
+        let live = p.watch.live.clone();
+        let sel = p.selection.clone();
         Arc::new(move || {
             if !live.load(Ordering::Acquire) {
                 return false;
@@ -458,24 +595,28 @@ impl Session {
         })
     }
     pub(super) fn close(mut self) -> Result<(), Fault> {
-        self.watch.close()?;
-        // The daemon might process disconnect slightly later, so re-observe
-        // only the exact session. No cleanup POST, reset, ownership adoption.
-        for _ in 0..4 {
-            let (raw, _) = snapshot().map_err(|_| Fault::Cleanup)?;
-            observe_serve(&raw, &self.selection.issuer, self.selection.port)
-                .map_err(|_| Fault::Cleanup)?;
-            let cfg: Value = serde_json::from_slice(&raw).map_err(|_| Fault::Cleanup)?;
-            if cfg
-                .get("Foreground")
-                .and_then(|f| f.get(&self.watch.id))
-                .is_none()
-            {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(75));
+        self.close_inner()
+    }
+    fn close_inner(&mut self) -> Result<(), Fault> {
+        let Some(mut p) = self.pending.take() else {
+            return Ok(());
+        };
+        if p.resolve() {
+            return Ok(());
         }
+        // Slot::take prevents two owners (including concurrent onboarding)
+        // from ever reaching this point at once. Quarantine has no listener
+        // handler; it only keeps the loopback address from being reassigned.
+        let mut q = QUARANTINE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *q = Some(p);
         Err(Fault::Cleanup)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.close_inner();
     }
 }
 
@@ -617,5 +758,50 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn delayed_post_never_releases_held_port_on_absence_alone() {
+        use std::cell::{Cell, RefCell};
+        let holder = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = holder.local_addr().unwrap();
+        let close_called = Cell::new(false);
+        let mut ack = false;
+        assert!(!reconcile(
+            &mut ack,
+            || Observed::Absent,
+            || {
+                close_called.set(true);
+                true
+            },
+            || {}
+        ));
+        assert!(!ack && !close_called.get());
+        // A later explicit attempt sees the late owned mapping, closes the
+        // watch first, and still retains the port if removal is not confirmed.
+        let queue = RefCell::new(
+            [
+                Observed::Exact,
+                Observed::Exact,
+                Observed::Unknown,
+                Observed::Unknown,
+                Observed::Exact,
+            ]
+            .into_iter(),
+        );
+        assert!(!reconcile(
+            &mut ack,
+            || queue.borrow_mut().next().unwrap(),
+            || {
+                close_called.set(true);
+                true
+            },
+            || {}
+        ));
+        assert!(ack && close_called.get());
+        assert!(TcpListener::bind(addr).is_err());
+        assert!(reconcile(&mut ack, || Observed::Absent, || true, || {}));
+        drop(holder);
+        assert!(TcpListener::bind(addr).is_ok());
     }
 }
