@@ -163,7 +163,8 @@ impl ScopedExecOwner {
         // never a broad explicit policy or the unconfined mode.
         let manager =
             ExecManager::from_owner_proof(Arc::clone(&roots), proof, ExecConfig::default())?
-                .with_owner_authority(Arc::clone(&owner_current));
+                .with_owner_authority(Arc::clone(&owner_current))
+                .with_activity_outputs(jobs.activity_outputs());
         Ok(Self {
             scope,
             manager: Arc::new(manager),
@@ -187,12 +188,23 @@ impl ScopedExecOwner {
         let args = parse_exec_command_args(arguments)?;
         let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())?;
         let command = args.commands.join("\n");
-        let payload = serde_json::to_vec(&json!({
-            "scope": hex(&self.scope), "fingerprint": hex(&fingerprint),
-            "command": command.chars().take(1024).collect::<String>(),
-            "cwd": workdir.display,
-        }))
-        .map_err(|_| "job request unavailable".to_owned())?;
+        let make_payload = |cmd: &str, cwd: &str| {
+            serde_json::to_vec(&json!({
+                "scope": hex(&self.scope), "fingerprint": hex(&fingerprint),
+                "command": cmd.chars().take(1024).collect::<String>(),
+                "cwd": cwd,
+            }))
+            .map_err(|_| "job request unavailable".to_owned())
+        };
+        let safe_cmd = comgu_jobs::presentation::display(&command);
+        let safe_cwd = comgu_jobs::presentation::display(&workdir.display);
+        let payload = make_payload(&safe_cmd, &safe_cwd)?;
+        let legacy_payload = if safe_cmd != command.as_str() || safe_cwd != workdir.display.as_str()
+        {
+            Some(make_payload(&command, &workdir.display)?)
+        } else {
+            None
+        };
         let request = SubmitRequest::new(
             format!("scoped-exec-{}-{}", hex(&self.scope), hex(&request_key)),
             SCOPED_EXEC_KIND,
@@ -291,8 +303,20 @@ impl ScopedExecOwner {
             }
             manager.scoped_completion(ctx.job_id(), ExecStatus::Exited(exit), false)
         });
-        let (job, fresh) = self.recorder.submit(&self.jobs, request, launch)
-            .map_err(|error| format!("command job not admitted: {error}; reuse the request_id when checking its outcome"))?;
+        let old_request = legacy_payload.map(|data| request.clone().with_payload(data));
+        let result = self.recorder.submit(&self.jobs, request, launch);
+        let result = match (result, old_request) {
+            (Err(JobError::Conflict), Some(old)) => self
+                .jobs
+                .existing_receipt(&old)
+                .and_then(|record| record.map(|j| (j, false)).ok_or(JobError::Conflict)),
+            (other, _) => other,
+        };
+        let (job, fresh) = result.map_err(|error| {
+            format!(
+                "command job not admitted: {error}; reuse the request_id when checking its outcome"
+            )
+        })?;
         // In particular, an identical duplicate is only a receipt. It never
         // attaches another native invocation or drains the existing terminal.
         if fresh {

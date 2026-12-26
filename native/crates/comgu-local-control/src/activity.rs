@@ -35,8 +35,28 @@ pub struct ActivityListData {
     pub truncated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityOutputSource {
+    LivePty,
+    RecordedSummary,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActivityExecution {
+    pub command: String,
+    pub cwd: Option<String>,
+    pub combined_output: Option<String>,
+    pub output_source: ActivityOutputSource,
+    pub exit_code: Option<i32>,
+    pub output_truncated: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityJobDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ActivityExecution>,
     pub id: String,
     pub kind: String,
     pub state: String,
@@ -175,6 +195,17 @@ pub fn decode_detail_reply(reply: &[u8]) -> Result<ActivityJobDetail, ActivityDe
                 || data.kind.is_empty()
                 || data.kind.len() > 128
                 || !valid_state(&data.state)
+                || data.execution.as_ref().is_some_and(|e| {
+                    e.command.len() > ACTIVITY_COMMAND_LIMIT
+                        || e.cwd
+                            .as_ref()
+                            .is_some_and(|c| c.len() > ACTIVITY_COMMAND_LIMIT)
+                        || e.combined_output
+                            .as_ref()
+                            .is_some_and(|o| o.len() > ACTIVITY_OUTPUT_LIMIT)
+                        || (e.output_source == ActivityOutputSource::Unavailable
+                            && e.combined_output.is_some())
+                })
                 || data.command.len() > ACTIVITY_COMMAND_LIMIT
                 || data.output.len() > ACTIVITY_OUTPUT_LIMIT
                 || data
@@ -278,6 +309,7 @@ mod tests {
 
     fn detail() -> ActivityJobDetail {
         ActivityJobDetail {
+            execution: None,
             id: "job-1".to_owned(),
             kind: "exec".to_owned(),
             state: "succeeded".to_owned(),

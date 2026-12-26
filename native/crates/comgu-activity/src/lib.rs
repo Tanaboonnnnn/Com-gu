@@ -9,12 +9,22 @@ use std::path::Path;
 
 use comgu_jobs::JobRecord;
 use comgu_jobs::activity::{ACTIVITY_PAGE_LIMIT, ActivityList, ActivityReader, ActivitySummary};
+use comgu_jobs::presentation::{REDACTED, display};
 use comgu_local_control::activity::{
     ACTIVITY_COMMAND_LIMIT, ActivityError, ActivityJobDetail, ActivityJobSummary, ActivityListData,
 };
+use comgu_local_control::activity::{ActivityExecution, ActivityOutputSource};
 use comgu_local_control::{Method, Reply, Request};
 
 pub fn handle(profile: &Path, request: &Request) -> Reply {
+    handle_with_outputs(profile, request, None)
+}
+
+pub fn handle_with_outputs(
+    profile: &Path,
+    request: &Request,
+    outputs: Option<&comgu_jobs::activity::OutputRegistry>,
+) -> Reply {
     match request.method {
         Method::ActivityList => match list(profile, ACTIVITY_PAGE_LIMIT) {
             Ok(data) => Reply::ActivityList(data),
@@ -25,7 +35,24 @@ pub fn handle(profile: &Path, request: &Request) -> Reply {
                 return Reply::ActivityError(ActivityError::Invalid);
             };
             match detail(profile, id) {
-                Ok(detail) => Reply::ActivityDetail(detail),
+                Ok(mut detail) => {
+                    // Durable lookup above established the profile and job ID. Never
+                    // load PTY state for old, malformed, foreign or settled rows.
+                    if matches!(detail.state.as_str(), "running" | "queued")
+                        && let Some(execution) = detail.execution.as_mut()
+                        && let Some((txt, truncated)) = outputs.and_then(|r| r.snapshot(id))
+                        && txt.len() <= comgu_local_control::activity::ACTIVITY_OUTPUT_LIMIT
+                    {
+                        execution.combined_output = Some(if execution.command == REDACTED {
+                            REDACTED.into()
+                        } else {
+                            display(&txt).into_owned()
+                        });
+                        execution.output_source = ActivityOutputSource::LivePty;
+                        execution.output_truncated = Some(truncated);
+                    }
+                    Reply::ActivityDetail(detail)
+                }
                 Err(error) => Reply::ActivityError(error),
             }
         }
@@ -83,15 +110,107 @@ fn map_summary(summary: ActivitySummary) -> ActivityJobSummary {
 }
 
 fn map_detail(job: &JobRecord) -> ActivityJobDetail {
-    let (command, command_truncated) = command_text(&job.payload);
+    let is_exec = matches!(job.kind.as_str(), "exec_command" | "scoped_exec_command");
+    let mut truncated = false;
+    let execution = is_exec
+        .then(|| {
+            let payload: serde_json::Value = serde_json::from_slice(&job.payload).ok()?;
+            let raw = payload.get("command")?.as_str()?;
+            let (command, limited) = command_text(display(raw).as_bytes());
+            truncated =
+                limited || (job.kind == "scoped_exec_command" && raw.chars().count() >= 1024);
+            let cwd = payload
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|v| command_text(display(v).as_bytes()).0);
+            let receipt = job
+                .outcome_detail
+                .as_deref()
+                .and_then(|s| s.strip_prefix("exit code: "))
+                .and_then(|s| s.split_once("; output:"));
+            let (exit_code, combined_output) = match receipt {
+                Some((status, body)) => {
+                    let output = body.strip_prefix(' ').unwrap_or(body);
+                    let safe = if command == REDACTED || truncated {
+                        REDACTED.to_owned()
+                    } else if output.contains("bytes omitted") {
+                        "[bytes omitted; retained fragments withheld]".to_owned()
+                    } else {
+                        display(output).into_owned()
+                    };
+                    (status.parse::<i32>().ok(), Some(safe))
+                }
+                None => (None, None),
+            };
+            let output_source = if combined_output.is_some() {
+                ActivityOutputSource::RecordedSummary
+            } else {
+                ActivityOutputSource::Unavailable
+            };
+            let output_truncated = combined_output
+                .as_deref()
+                .and_then(|s| s.contains("bytes omitted").then_some(true));
+            Some(ActivityExecution {
+                command,
+                cwd,
+                exit_code,
+                output_truncated,
+                output_source,
+                combined_output,
+            })
+        })
+        .flatten();
+    let (command, command_truncated) = if is_exec {
+        (
+            execution
+                .as_ref()
+                .map(|e| e.command.clone())
+                .unwrap_or_default(),
+            truncated,
+        )
+    } else if job.kind == "exec" {
+        command_text(display(&String::from_utf8_lossy(&job.payload)).as_bytes())
+    } else {
+        (String::new(), false)
+    };
+    let output = if let Some(e) = &execution
+        && let Some(text) = &e.combined_output
+    {
+        if let Some(receipt) = job
+            .outcome_detail
+            .as_deref()
+            .and_then(|s| s.split_once("; output:"))
+        {
+            let prefix = receipt.0;
+            if matches!(prefix, "exit code: unknown" | "exit code: running")
+                || e.exit_code.is_some()
+            {
+                format!("{prefix}; output: {text}").trim_end().to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else if command == REDACTED {
+        String::from(REDACTED)
+    } else if (is_exec && execution.is_none()) || (!is_exec && job.kind != "exec") {
+        String::new()
+    } else {
+        job.outcome_detail
+            .as_deref()
+            .map(|v| display(v).into_owned())
+            .unwrap_or_default()
+    };
     ActivityJobDetail {
+        execution,
         id: job.id.clone(),
         kind: job.kind.clone(),
         state: job.state.as_str().to_owned(),
         command,
         command_truncated,
         outcome_code: job.outcome_code.clone(),
-        output: job.outcome_detail.clone().unwrap_or_default(),
+        output,
         created_at: job.created_at,
         started_at: job.started_at,
         finished_at: job.finished_at,

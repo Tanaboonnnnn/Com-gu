@@ -39,6 +39,7 @@ pub(crate) struct RuntimeSettings {
 
 #[derive(Clone)]
 pub struct RuntimeDispatch {
+    activity_outputs: Option<comgu_jobs::activity::OutputRegistry>,
     profile: PathBuf,
     health: Arc<HealthState>,
     connections: ConnectionsHandle,
@@ -57,6 +58,7 @@ impl RuntimeDispatch {
         settings: Arc<RuntimeSettings>,
     ) -> Self {
         Self {
+            activity_outputs: None,
             profile,
             health,
             connections,
@@ -64,6 +66,14 @@ impl RuntimeDispatch {
             projections,
             settings,
         }
+    }
+
+    pub(crate) fn with_activity_outputs(
+        mut self,
+        outputs: Option<comgu_jobs::activity::OutputRegistry>,
+    ) -> Self {
+        self.activity_outputs = outputs;
+        self
     }
 
     pub fn health(&self) -> RuntimeHealth {
@@ -223,7 +233,11 @@ impl Dispatch for RuntimeDispatch {
             Method::ConnectionsState => HostReply::from_reply(self.connections_state()),
             Method::SettingsSummary => HostReply::from_reply(self.settings_summary()),
             Method::ActivityList | Method::ActivityDetail => {
-                HostReply::from_reply(comgu_activity::handle(&self.profile, &request))
+                HostReply::from_reply(comgu_activity::handle_with_outputs(
+                    &self.profile,
+                    &request,
+                    self.activity_outputs.as_ref(),
+                ))
             }
             _ => HostReply::from_status(StatusReply::Refused),
         }

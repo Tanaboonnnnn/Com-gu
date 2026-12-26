@@ -271,6 +271,7 @@ enum Settlement {
 }
 
 pub struct JobRuntime {
+    activity_outputs: crate::activity::OutputRegistry,
     inner: Arc<RuntimeInner>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
@@ -278,6 +279,10 @@ pub struct JobRuntime {
 }
 
 impl JobRuntime {
+    pub fn activity_outputs(&self) -> crate::activity::OutputRegistry {
+        self.activity_outputs.clone()
+    }
+
     /// Open the durable job store and start the bounded worker pool.
     ///
     /// `Mode::OpenExisting` performs startup recovery before any worker
@@ -339,6 +344,7 @@ impl JobRuntime {
         Ok((
             Self {
                 inner,
+                activity_outputs: Default::default(),
                 workers: Mutex::new(workers),
                 supervisor: Mutex::new(Some(supervisor)),
                 shutdown_done: AtomicBool::new(false),
@@ -368,6 +374,15 @@ impl JobRuntime {
             self.inner.signal_cv.notify_all();
         }
         Ok(result)
+    }
+
+    pub fn existing_receipt(&self, request: &SubmitRequest) -> Result<Option<JobRecord>, JobError> {
+        self.ensure_open()?;
+        self.inner
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .existing_receipt(request)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<JobRecord>, JobError> {

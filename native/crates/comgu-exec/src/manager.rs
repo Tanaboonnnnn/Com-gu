@@ -41,7 +41,7 @@ use comgu_terminal::{
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -156,6 +156,7 @@ struct SessionEntry {
 }
 
 struct SessionShared {
+    suppress_activity: AtomicBool,
     state: Mutex<SessionState>,
     changed: Condvar,
     output_limit: usize,
@@ -176,6 +177,50 @@ struct SessionState {
 struct JobSlot {
     job_id: String,
     summary: HeadTailBuffer,
+}
+
+fn safe_summary(buffer: &HeadTailBuffer, suppressed: bool, live: bool) -> String {
+    if suppressed {
+        return comgu_jobs::presentation::REDACTED.into();
+    }
+    if buffer.omitted_bytes() != 0 {
+        // Never expose the fragments on either side of a missing secret
+        // marker; the number omitted is real, not reconstructed output.
+        return format!(
+            "[{} bytes omitted; retained fragments withheld]",
+            buffer.omitted_bytes()
+        );
+    }
+    let bytes = buffer.to_bytes_with_omission_marker();
+    let text = String::from_utf8_lossy(&bytes);
+    if comgu_jobs::presentation::sensitive(&text) {
+        return comgu_jobs::presentation::REDACTED.into();
+    }
+    let visible = if live {
+        text.rfind('\n').map_or("", |end| &text[..=end])
+    } else {
+        &text
+    };
+    comgu_jobs::presentation::display(visible).into_owned()
+}
+
+impl comgu_jobs::activity::OutputObserver for SessionShared {
+    fn snapshot(&self) -> Option<(String, bool)> {
+        let state = self.state.try_lock().ok()?;
+        let summary = state
+            .job
+            .as_ref()
+            .map(|j| &j.summary)
+            .or(state.scoped_summary.as_ref())?;
+        Some((
+            safe_summary(
+                summary,
+                self.suppress_activity.load(Ordering::Acquire),
+                matches!(state.status, ExecStatus::Running),
+            ),
+            summary.omitted_bytes() != 0,
+        ))
+    }
 }
 
 impl SessionShared {
@@ -214,6 +259,7 @@ impl SessionShared {
 
 /// Owns native terminal sessions for one live owner proof.
 pub struct ExecManager {
+    activity_outputs: Option<comgu_jobs::activity::OutputRegistry>,
     engine: Arc<TerminalEngine<'static>>,
     owner: SessionOwner,
     roots: Arc<ApprovedRoots>,
@@ -321,6 +367,7 @@ impl ExecManager {
                 next_id: SESSION_ID_START,
             }),
             jobs: None,
+            activity_outputs: None,
             event_log: None,
             authority: None,
             nonce: random_hex(8),
@@ -329,7 +376,16 @@ impl ExecManager {
 
     /// Records each `exec_command` session in the wired job runtime.
     pub fn with_jobs(mut self, runtime: Arc<JobRuntime>, recorder: Arc<ExecJobRecorder>) -> Self {
+        self.activity_outputs = Some(runtime.activity_outputs());
         self.jobs = Some(JobRuntimeHandle { runtime, recorder });
+        self
+    }
+
+    pub(crate) fn with_activity_outputs(
+        mut self,
+        outputs: comgu_jobs::activity::OutputRegistry,
+    ) -> Self {
+        self.activity_outputs = Some(outputs);
         self
     }
 
@@ -653,6 +709,13 @@ impl ExecManager {
                     let _ = self.engine.cancel(self.owner, session);
                 }
                 Some((Some(session), false)) => {
+                    // The PTY may echo input even when a user expects no echo.
+                    // Withhold this session's Activity capture before delivering
+                    // any input; the genuine exec/write_stdin response is unchanged.
+                    entry
+                        .shared
+                        .suppress_activity
+                        .store(true, Ordering::Release);
                     match self
                         .engine
                         .send_input(self.owner, session, chars.as_bytes())
@@ -746,7 +809,11 @@ impl ExecManager {
             .scoped_summary
             .as_ref()
             .map(|buffer| {
-                String::from_utf8_lossy(&buffer.to_bytes_with_omission_marker()).into_owned()
+                safe_summary(
+                    buffer,
+                    entry.shared.suppress_activity.load(Ordering::Acquire),
+                    false,
+                )
             })
             .unwrap_or_default();
         state.scoped_recorded = true;
@@ -928,6 +995,9 @@ impl ExecManager {
         })?;
         drop(claim);
         let shared = Arc::new(SessionShared {
+            suppress_activity: AtomicBool::new(comgu_jobs::presentation::sensitive(
+                &display_command,
+            )),
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
                 status: ExecStatus::Running,
@@ -942,6 +1012,10 @@ impl ExecManager {
             changed: Condvar::new(),
             output_limit: self.config.output_limit,
         });
+        if let (Some(job_id), Some(outputs)) = (scoped_job_id, &self.activity_outputs) {
+            let observer: Arc<dyn comgu_jobs::activity::OutputObserver> = shared.clone();
+            outputs.attach(job_id, &observer);
+        }
         let entry = Arc::new(SessionEntry {
             id,
             status_handle: generate_uuid(),
@@ -953,8 +1027,8 @@ impl ExecManager {
         if let Some(jobs) = &self.jobs {
             let key = format!("exec-{}-{}", self.nonce, id);
             let payload = serde_json::json!({
-                "command": display_command,
-                "cwd": display_cwd,
+                "command": comgu_jobs::presentation::display(&display_command),
+                "cwd": comgu_jobs::presentation::display(&display_cwd),
             })
             .to_string();
             let request = SubmitRequest::new(key, EXEC_COMMAND_KIND, EffectClass::SideEffecting)
@@ -971,6 +1045,10 @@ impl ExecManager {
                         job_id: job_id.clone(),
                         summary: HeadTailBuffer::new(JOB_SUMMARY_BYTES),
                     });
+                }
+                if let Some(outputs) = &self.activity_outputs {
+                    let observer: Arc<dyn comgu_jobs::activity::OutputObserver> = shared.clone();
+                    outputs.attach(&job_id, &observer);
                 }
                 let engine = Arc::clone(&self.engine);
                 let owner = self.owner;
@@ -1172,8 +1250,11 @@ fn run_session(
     };
     shared.changed.notify_all();
     if let (Some(recorder), Some(job)) = (options.recorder, job) {
-        let summary =
-            String::from_utf8_lossy(&job.summary.to_bytes_with_omission_marker()).into_owned();
+        let summary = safe_summary(
+            &job.summary,
+            shared.suppress_activity.load(Ordering::Acquire),
+            false,
+        );
         let completion = job_completion(status, cancel_requested, &summary);
         recorder.complete(&job.job_id, completion);
     }
@@ -1471,6 +1552,22 @@ pub(crate) fn random_bytes(out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_snapshot_does_not_drain_or_publish_partial_sensitive_lines() {
+        let mut buf = HeadTailBuffer::new(4096);
+        buf.push(b"line one\nsecond incomplete");
+        assert_eq!(safe_summary(&buf, false, true), "line one\n");
+        assert_eq!(safe_summary(&buf, false, true), "line one\n");
+        buf.push(b" Authorization: Bearer clipped\n");
+        assert_eq!(safe_summary(&buf, false, false), "[redacted]");
+        let mut bounded = HeadTailBuffer::new(16);
+        bounded.push(b"one-secret-echo-may-span-the-middle");
+        let txt = safe_summary(&bounded, false, false);
+        assert!(txt.contains("bytes omitted"));
+        assert!(!txt.contains("one-secret"));
+        assert_eq!(safe_summary(&bounded, true, false), "[redacted]");
+    }
 
     #[test]
     fn yield_clamps_match_the_v4_windows() {

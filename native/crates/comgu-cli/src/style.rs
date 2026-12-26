@@ -1340,6 +1340,7 @@ mod tests {
 
     fn sample_detail() -> ActivityJobDetail {
         ActivityJobDetail {
+            execution: None,
             id: "job-1".to_owned(),
             kind: "exec".to_owned(),
             state: "succeeded".to_owned(),

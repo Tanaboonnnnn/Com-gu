@@ -462,15 +462,15 @@ pub async fn activity_list(
 #[tauri::command]
 pub async fn activity_detail(
     state: tauri::State<'_, ActivityState>,
+    lifecycle: tauri::State<'_, Lifecycle>,
     id: String,
-) -> Result<wire::ActivityJobDetail, String> {
-    let profile = state
-        .profile
-        .clone()
-        .ok_or_else(|| "Core not connected.".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || detail(&profile, &id))
-        .await
-        .map_err(|_| "Activity request failed.".to_owned())?
+) -> Result<crate::lifecycle::DesktopActivityDetail, String> {
+    crate::lifecycle::presented_activity_detail(
+        state.inner().clone(),
+        lifecycle.inner().clone(),
+        id,
+    )
+    .await
 }
 
 use crate::lifecycle::Lifecycle;
