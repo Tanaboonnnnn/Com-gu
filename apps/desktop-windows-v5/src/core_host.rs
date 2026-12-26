@@ -64,6 +64,7 @@ struct Finished {
     stop_attempted: AtomicBool,
     shutdown_completed: AtomicBool,
     hosted_zrok: Mutex<Option<comgu_core_runtime::HostedZrokOwner>>,
+    hosted_tailscale: Mutex<Option<comgu_core_runtime::HostedTailscaleOwner>>,
     manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
     cloudflared: Mutex<Option<comgu_core_runtime::CloudflaredAccess>>,
     owner_session: Arc<()>,
@@ -80,6 +81,7 @@ impl Finished {
             stop_attempted: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
             hosted_zrok: Mutex::new(None),
+            hosted_tailscale: Mutex::new(None),
             manual_origin: Mutex::new(None),
             cloudflared: Mutex::new(None),
             owner_session: Arc::new(()),
@@ -122,6 +124,9 @@ impl Finished {
         // Never retain this runtime's in-process owner authority after its
         // hosted lifetime ends. A replacement gets a fresh session marker.
         if let Ok(mut owner) = self.hosted_zrok.lock() {
+            *owner = None;
+        }
+        if let Ok(mut owner) = self.hosted_tailscale.lock() {
             *owner = None;
         }
         if let Ok(mut origin) = self.manual_origin.lock() {
@@ -215,6 +220,19 @@ impl CoreHost {
             return None;
         }
         let owner = self.finished.hosted_zrok.lock().ok()?.as_ref()?.clone();
+        if !self.serving() {
+            return None;
+        }
+        Some((Arc::clone(&self.finished.owner_session), owner))
+    }
+
+    pub(crate) fn hosted_tailscale_owner(
+        &self,
+    ) -> Option<(Arc<()>, comgu_core_runtime::HostedTailscaleOwner)> {
+        if !self.serving() {
+            return None;
+        }
+        let owner = self.finished.hosted_tailscale.lock().ok()?.as_ref()?.clone();
         if !self.serving() {
             return None;
         }
@@ -381,6 +399,9 @@ fn run(
         };
         if let Ok(mut owner) = finished.hosted_zrok.lock() {
             *owner = runtime.hosted_zrok_owner();
+        }
+        if let Ok(mut owner) = finished.hosted_tailscale.lock() {
+            *owner = runtime.hosted_tailscale_owner();
         }
         if let Ok(mut origin) = finished.manual_origin.lock() {
             *origin = runtime.manual_origin_access();
