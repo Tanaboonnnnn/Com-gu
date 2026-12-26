@@ -1204,8 +1204,7 @@ impl PairingCopyContext {
                 .with_hosted_tailscale(&self.marker, |owner| owner.connection_details())
                 .is_ok_and(|details| {
                     details.mcp_url == url
-                        && (matches!(field, Some(PairCopyField::Url))
-                            || !details.resumable)
+                        && (matches!(field, Some(PairCopyField::Url)) || !details.resumable)
                 })
         } else {
             self.lifecycle
@@ -1886,9 +1885,62 @@ pub async fn connect_hosted_tailscale(
     let check = lifecycle.clone();
     let session = Arc::clone(&marker);
     if !native_owner_dialog(
-        window,
+        window.clone(),
         "Verify and connect Tailscale",
         description,
+        OwnerDialogKind::Confirm,
+        move || check.hosted_tailscale_current(&session, false),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let attempt_issuer = issuer.clone();
+    let attempt_root = selected_root.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&worker.close_state);
+        worker.with_hosted_tailscale(&session, move |owner| {
+            owner.connect(&attempt_issuer, &attempt_root, move || {
+                closing.load(Ordering::Acquire) == OPEN
+            })
+        })
+    })
+    .await
+    .map_err(|_| "Tailscale verification could not complete.".to_owned())??;
+    let approval = match outcome {
+        comgu_core_runtime::HostedTailscaleConnect::Connected => return Ok(true),
+        comgu_core_runtime::HostedTailscaleConnect::RegrantRequired(approval) => approval,
+    };
+
+    // The ticket is opaque and never leaves this native owner action. Re-read
+    // the exact current scope for the second deliberate authorization. A
+    // changed Core or scope cannot recycle the first confirmation.
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let current_issuer = issuer.clone();
+    let current_root = selected_root.clone();
+    let current_scope = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| {
+            owner.validate(&current_issuer, &current_root)
+        })
+    })
+    .await
+    .map_err(|_| "Could not verify the updated approved scope.".to_owned())??;
+    if current_scope != folders {
+        return Err("The local owner approval is no longer current.".into());
+    }
+    let notice = format!(
+        "The approved Gemini rights changed for the same Tailscale public issuer and primary folder.\nIssuer: {issuer}\nPrimary folder: /{selected_root}\nCurrent approved scope:\n{current_scope}\n\nReplace the previous approval only after a new successful route proof? The old Tailscale OAuth pairing will not be reused. Authorize a fresh Gemini pairing after the new route is verified. Cancel leaves the previous saved pairing unchanged."
+    );
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(
+        window,
+        "Confirm changed Tailscale pairing scope",
+        notice,
         OwnerDialogKind::Confirm,
         move || check.hosted_tailscale_current(&session, false),
     )
@@ -1899,14 +1951,17 @@ pub async fn connect_hosted_tailscale(
     tauri::async_runtime::spawn_blocking(move || {
         let closing = Arc::clone(&lifecycle.close_state);
         lifecycle.with_hosted_tailscale(&marker, move |owner| {
-            owner.connect(&issuer, &selected_root, move || {
-                closing.load(Ordering::Acquire) == OPEN
-            })
+            owner.regrant(
+                &issuer,
+                &selected_root,
+                move || closing.load(Ordering::Acquire) == OPEN,
+                approval,
+            )
         })?;
         Ok(true)
     })
     .await
-    .map_err(|_| "Tailscale verification could not complete.".to_owned())?
+    .map_err(|_| "Tailscale re-verification could not complete.".to_owned())?
 }
 
 #[tauri::command]
