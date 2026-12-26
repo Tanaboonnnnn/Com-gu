@@ -1590,3 +1590,30 @@ test('multi-folder zrok verifies only the selected primary; scope changes invali
   assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
   assert.ok(d.querySelector('[data-focus=hosted-zrok-stop]'));
 });
+
+
+test('managed Tailscale opens only one native-gated exact issuer, never a caller-selected local port', async t => {
+  const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
+  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_tailscale:status}),
+    connect_hosted_tailscale:()=>{status.retained=true;status.proof_ready=true;return true;},
+    stop_hosted_tailscale:()=>{status.retained=false;status.proof_ready=false;return true;},
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();
+  chooseRoute(d,'tailscale');await settle();
+  assert.ok(!calls.some(c=>c.command==='connect_hosted_tailscale'));
+  const draft=d.querySelector('[data-managed-tailscale]');
+  draft.open=true;await settle();
+  const form=draft.querySelector('form');
+  form.elements.issuer.value='https://fixture.tailnet.ts.net/comgu';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='connect_hosted_tailscale').args)),{
+    issuer:'https://fixture.tailnet.ts.net/comgu',selectedRoot:'project'});
+  assert.ok(d.querySelector('[data-focus=hosted-tailscale-url]'));
+  status.proof_ready=false;await poll();
+  assert.ok(!d.querySelector('[data-focus=hosted-tailscale-url]'));
+  assert.ok(!d.querySelector('[data-managed-tailscale]'));
+  d.querySelector('[data-focus=hosted-tailscale-stop]').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='stop_hosted_tailscale').length,1);
+});

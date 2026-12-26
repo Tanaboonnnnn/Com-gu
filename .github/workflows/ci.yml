@@ -1937,7 +1937,7 @@ jobs:
           d0621b1d9c2a679530ea7c2646c862f62c94239370a0a958b3eb9bf739c54056  apps/desktop-v5/native_clipboard.rs
           78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23  apps/desktop-linux-v5/icons/icon.png
           cbd7148612da5c289a352f865435f17dfe6e28971a07e70b26b66795765cf2bc  apps/desktop-v5/assets/index.html
-          40039f1222e8dc0a8f2573f6f549ea66a9bb24dc66bd1e455c260527339201a1  apps/desktop-v5/assets/activity.js
+          34384e256f989dc709e9cc195d20699ae4d190f679afebd1a3998ac219a58d32  apps/desktop-v5/assets/activity.js
           edc1e43f1b2299a95bd46c2768e8cc8d4b66cb490822f8264aff80ae14234b15  apps/desktop-v5/assets/activity.css
           b976e83daa404054ca37a0611d3990939a54a4408fdc7fdba66a79207593dd69  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
@@ -2612,7 +2612,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'fa4cc3416da4415e0583f81523a436d83b4231554c3b590be9c62bf577a292d8') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '43c90f020051a445bffb0bcbe353993ecf8f470f3f6427828b601c37fae27118') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2627,7 +2627,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd6d0327f24c305821d01ff536c0370cbeb1d97af144e54397481318e3feca64c') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5d9f7760cdc270b641d29063047c67bc84fd81ec3f058c29953e5ffcc369cff7') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
