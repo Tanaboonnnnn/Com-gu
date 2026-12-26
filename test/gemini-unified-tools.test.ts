@@ -5,21 +5,31 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {expect,test,vi} from 'vitest';
 import {createGeminiUnifiedTools} from '../src/main/gemini-unified-tools.js';
 import type {DesktopDriver} from '../src/main/desktop/driver.js';
+import type {Capabilities} from '../src/shared/types.js';
+
+const baseCaps:Capabilities={browse:false,search:false,read:false,metadata:false,create:false,edit:false,move:false,
+  deleteFile:false,command:true,screen:true,control:true,clipboardRead:true,clipboardWrite:true};
 
 async function fixture(confirm:Parameters<typeof createGeminiUnifiedTools>[0]['confirm'] = vi.fn(async()=>true)){
   const dir=await mkdtemp(join(tmpdir(),'comgu-gemini-unified-'));
   let pinned=true;
   let actor='pair-one';
-  const caps={job:true,observe:true,computer:true};
+  const caps={...baseCaps};
   let readOnly=false;
   const auth=(principal=actor)=>({principal,stillAuthorized:async()=>principal===actor});
   const runner=vi.fn(async()=>({exitCode:0}));
+  const window={id:17,state:'foreground',title:'Test fixture',process:'TestFixture',identity:'fixture-window-instance',x:0,y:0,width:100,height:100};
+  const screen={x:0,y:0,width:100,height:100};
   const driver=vi.fn(()=>({
-    observe:async()=>({window:{id:17,state:'foreground',title:'Test fixture',process:'TestFixture',identity:'fixture-window-instance'}})
+    capabilities:async()=>({available:true,capture:true,pointer:true,keyboard:true,clipboardRead:true,clipboardWrite:true,windows:true,uiElements:true,focus:true}),
+    observe:async(req:{kind:string})=>req.kind==='active'?{kind:'active',window,screen}:req.kind==='windows'?{kind:'windows',windows:[window],screen}:
+      {kind:'state',window,snapshotId:1,elements:[],screenshot:null},
+    act:async(req:{actions:unknown[]})=>({completedCount:req.actions.length,cursor:null,clipboard:[],routes:['local'],verification:null,screenshot:null}),
+    dispose:async()=>{}
   } as unknown as DesktopDriver));
   const api=createGeminiUnifiedTools({
     driver,confirm,runner,workspaceNames:['repo','another'],workspaceKey:'pinned-scope',
-    journal:join(dir,'job.sqlite'),writable:()=>!readOnly,capability:name=>caps[name],
+    journal:join(dir,'job.sqlite'),writable:()=>!readOnly,caps:()=>({...caps}),privacyScreenshots:()=>false,
     workspace:async name=>{if(!pinned)throw new Error('no grant');return {name:name!,path:join(dir,name!)};},
     principalCurrent:value=>value===actor
   });
@@ -34,13 +44,12 @@ test('advertises both desktop capabilities and scoped jobs without invoking or a
   try{
     expect((await f.api.listTools()).map(x=>x.name)).toEqual(['observe','computer','run_project_task','job_status','job_logs','cancel_job']);
     expect(f.confirm).not.toHaveBeenCalled();
-    expect(f.driver).not.toHaveBeenCalled();
     expect((await f.api.callTool('computer',{frameId:'bad',actions:[]},f.auth())).isError).toBe(true);
     expect(f.confirm).not.toHaveBeenCalled();
     expect((await f.api.callTool('run_project_task',{...f.start,command:'not an allowed field'},f.auth())).isError).toBe(true);
     expect((await f.api.callTool('run_project_task',{...f.start,workspace:'not-approved'},f.auth())).isError).toBe(true);
-    f.caps.job=false;
-    f.caps.observe=false;
+    f.caps.command=false;
+    f.caps.screen=false;
     expect((await f.api.callTool('run_project_task',f.start,f.auth())).isError).toBe(true);
     expect((await f.api.callTool('observe',{},f.auth())).isError).toBe(true);
     expect(f.runner).not.toHaveBeenCalled();
@@ -78,19 +87,20 @@ test('locally denied task stays blocked; retry returns its receipt without re-pr
   }finally{await f.cleanup();}
 });
 
-test('disconnect aborts an open native desktop approval without granting control',async()=>{
-  let show!:()=>void; const shown=new Promise<void>(resolve=>{show=resolve;});
-  const confirm=vi.fn(async(_req:unknown,signal?:AbortSignal)=>new Promise<boolean>(resolve=>{
-    signal!.addEventListener('abort',()=>resolve(true),{once:true});
-    show();
-  }));
-  const f=await fixture(confirm);
+test('observe and computer need no local consent dialog and follow the host permissions',async()=>{
+  const f=await fixture();
   try {
-    const observed=f.api.callTool('observe',{},f.auth());
-    await shown;
-    f.api.revoke();
-    expect((await observed).isError).toBe(true);
-    expect((await f.api.callTool('computer',{frameId:'guess',actions:[]},f.auth())).isError).toBe(true);
+    const observed=await f.api.callTool('observe',{what:'windows'},f.auth());
+    expect(observed.isError??false).toBe(false);
+    expect(JSON.stringify(observed)).toContain('Test fixture');
+    expect(f.confirm).not.toHaveBeenCalled();
+    const acted=await f.api.callTool('computer',{actions:[{type:'keypress',keys:['ctrl','s']}]},f.auth());
+    expect(acted.isError??false).toBe(false);
+    f.caps.screen=false;
+    expect((await f.api.callTool('observe',{},f.auth())).isError).toBe(true);
+    f.caps.screen=true;
+    f.change();
+    expect((await f.api.callTool('observe',{},f.auth())).isError ?? false).toBe(false);
   }finally{await f.cleanup();}
 });
 
@@ -110,7 +120,7 @@ test('desktop discovery follows separate host capabilities; no project tools on 
   const f=await fixture();
   try{
     f.unpin();
-    f.caps.computer=false;
+    f.caps.control=false;f.caps.clipboardRead=false;f.caps.clipboardWrite=false;
     expect((await f.api.listTools()).map(x=>x.name)).toEqual(['observe']);
   }finally{await f.cleanup();}
 });

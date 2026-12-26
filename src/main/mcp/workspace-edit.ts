@@ -7,9 +7,10 @@ import { MAX_READ_BYTES } from '../fsops.js';
 import { rawPromises as fs } from '../rawfs.js';
 import { resolvePath } from '../sandbox.js';
 import { adaptNewlines, preferredNewline } from '../text-match.js';
-import { effectiveRootsForCall, fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
+import { defaultMutationBase, effectiveRootsForCall, fail, guard, ok, type SurfaceRegistrar } from './kernel.js';
 import { claimPatchPaths } from './patch-claims.js';
 import { currentCall } from './call-context.js';
+import { currentWorkspace } from '../workspace.js';
 
 const tool = 'files_patch_v1';
 const patchLimit = 32 * 1024;
@@ -66,7 +67,6 @@ async function restore(file: FileHandle, before: Buffer, after: Buffer): Promise
 
 export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void {
   const grant = ctx.workspaceGrant;
-  if (!grant) return;
   register(tool, {
     description: 'Replace one unique snippet in an existing UTF-8 text file (512 KiB max). Read first. Combined snippets up to 32 KiB. Re-read on conflict.',
     inputSchema: input,
@@ -82,9 +82,10 @@ export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void
 
     // The approved root, never a ChatGPT Desktop selection, owns relative edits.
     const roots = effectiveRootsForCall(ctx);
-    const base = '/' + grant.root.name;
+    const base = grant ? '/' + grant.root.name : (currentWorkspace()?.virtual ?? defaultMutationBase(roots));
+    if (base === null) return fail('No folder is approved, so there is nowhere to apply the patch.');
     const { real } = await resolvePath(roots, relative, { base });
-    if (path.relative(real, path.join(grant.root.path, relative)) !== '') return unsafe();
+    if (grant && path.relative(real, path.join(grant.root.path, relative)) !== '') return unsafe();
     const release = claimPatchPaths([real]);
     if (!release) return conflict();
     let file: FileHandle | undefined;
@@ -112,8 +113,12 @@ export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void
 
       const target = await resolvePath(roots, relative, { base });
       if (target.real !== real) return conflict();
-      try { await grant.requireTool(tool); }
-      catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+      if (grant) {
+        try { await grant.requireTool(tool); }
+        catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+      } else if (!ctx.caps.edit || !ctx.caps.read || ctx.readOnly) {
+        return fail('TOOL_DISABLED: workspace or permission is no longer available.');
+      }
       // The grant refresh itself awaits filesystem checks. An editor can save
       // during that wait even with our in-process patch claim. Compare bytes
       // afterwards and recheck live revocations synchronously at write dispatch.
@@ -121,8 +126,12 @@ export function registerWorkspaceEdit({ ctx, register }: SurfaceRegistrar): void
       const current = await fs.lstat(real, { bigint: true }).catch(() => null);
       if (!current || current.dev !== entry.dev || current.ino !== entry.ino || current.nlink !== 1n ||
           current.ctimeNs !== entry.ctimeNs || current.mtimeNs !== entry.mtimeNs) return conflict();
-      try { grant.assertStillEnabled(tool); }
-      catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+      if (grant) {
+        try { grant.assertStillEnabled(tool); }
+        catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
+      } else if (!ctx.caps.edit || !ctx.caps.read || ctx.readOnly) {
+        return fail('TOOL_DISABLED: workspace or permission is no longer available.');
+      }
       const receipt = currentCall()?.deviceActivity;
       receipt?.workStarted();
       try {

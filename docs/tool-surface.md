@@ -13,8 +13,14 @@ secret tokenized local paths.
 
 | Connector | Purpose | Possible tools |
 | --- | --- | --- |
-| **ComGu Core** | Approved files, patches, terminal, recorded-session lookup, workers | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin`, `session`, `agents` |
+| **ComGu Core** | Approved files, patches, terminal, project jobs, recorded-session lookup, workers | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `session`, `agents` |
 | **ComGu Desktop** | Capability-gated screen/window/input/clipboard operations | `observe`, `computer` |
+
+The Gemini connector exposes the same tools as Core plus Desktop on its single endpoint: the
+same `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`,
+`write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe` and
+`computer` schemas, gated by the same host permissions. `session` and `agents` are
+ChatGPT-conversation features and stay on the ChatGPT side.
 
 The Desktop connector is optional. Core is the main connector everywhere. Windows provides the
 full native Desktop path; Linux X11/Wayland expose only capabilities proven by the active adapter.
@@ -29,12 +35,12 @@ enabled, while read-only mode is off. Desktop permissions are still subject to r
 projection, so stored permission does not imply the host can execute that action. Existing configs
 keep explicit choices during upgrades; missing legacy permissions are not silently widened.
 
-With the fresh all-on capability snapshot, Core advertises seven schemas:
-`read`, `view_image`, `apply_patch`, `exec_command`, `write_stdin`, `session`, and `agents`.
-`find` is the search fallback for a snapshot where search is enabled and command execution is
-unavailable. Tool exposure is monotonic within a running connector instance, so a permission
-changed mid-conversation can leave a previously exposed name listed; its handler still enforces
-the current permission.
+With the fresh all-on capability snapshot, Core advertises `read`, `view_image`, `apply_patch`,
+`files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`,
+`cancel_job`, `session`, and `agents`. `find` is the search fallback for a snapshot where search
+is enabled and command execution is unavailable. Tool exposure is monotonic within a running
+connector instance, so a permission changed mid-conversation can leave a previously exposed name
+listed; its handler still enforces the current permission.
 
 ## Core tools
 
@@ -62,6 +68,21 @@ surface snapshot was built. It covers filename/glob and text search without gran
 The text mutation primitive. It uses the V4A patch envelope and preflights a multi-file patch
 before writing. Create, edit, move and delete-file permissions are checked independently.
 Directory deletion and arbitrary binary writes are deliberately not hidden patch operations.
+
+### `files_patch_v1`
+
+The hash-verified single-snippet edit shared with Gemini: one unique literal `old_text` replaced
+by `new_text` in an existing UTF-8 text file (512 KiB max), guarded by the raw-byte `sha256`
+from the read header. A stale hash or a busy path returns `PATCH_CONFLICT`; a failed write
+restores the original bytes. Requires read and edit together.
+
+### `run_project_task`, `job_status`, `job_logs`, `cancel_job`
+
+Queued project jobs shared with Gemini. `run_project_task` asks for local approval and runs one
+fixed script (`test`, `build` or `typecheck`) from the project's existing `package.json` inside
+the Windows sandbox; the other three read the durable receipt, bounded log events and request
+cancellation. Scope is the proven caller plus the exact approved folder; raw child output is
+withheld. Requires the command permission.
 
 ### `exec_command`
 

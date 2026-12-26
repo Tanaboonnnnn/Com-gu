@@ -73,7 +73,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 ## จุดเด่นของเวอร์ชันนี้
 
 - **English / ไทย** สลับภาษาได้ในตัวแอป
-- **Core tools** อ่าน ค้นหา และแก้ไฟล์ในโฟลเดอร์ที่อนุญาต ใช้ terminal ต่อเนื่องผ่าน `exec_command` และ `write_stdin`
+- **Core tools** อ่าน ค้นหา และแก้ไฟล์ในโฟลเดอร์ที่อนุญาต ใช้ terminal ต่อเนื่องผ่าน `exec_command` และ `write_stdin` — ทั้งฝั่ง ChatGPT และ Gemini ใช้ชุดเครื่องมือเดียวกัน (รวม `view_image`, `apply_patch`, `files_patch_v1`, งานโปรเจกต์ `run_project_task`/`job_status`/`job_logs`/`cancel_job` และ `observe`/`computer`)
 - **Standalone multi-machine CLI** สำหรับ Windows/Linux พร้อม profile ownership ร่วมกับ Desktop, machine identity ที่เสถียร และ admin control channel
 - **Enabled folder allowlist** ใช้สวิตช์ ON/OFF ที่หน้า Home กำหนดสิทธิ์ file tools โดยตรง ไม่ต้องผูก workspace กับแต่ละแชต
 - **Windows Run command sandbox** ใช้ MXC ProcessContainer จำกัด process tree ให้อยู่ใน WorkspaceScope; ถ้ายืนยัน confinement ไม่ได้ ระบบจะปิด Run-scoped commands แบบ fail closed แทนการรัน unrestricted
@@ -96,7 +96,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 เริ่มที่ **หน้าหลัก → โฟลเดอร์** แล้วไปที่ **ตั้งค่า → เชื่อม Gemini** ใน ComGu บน Windows ถ้ารุ่นที่ติดตั้งไม่มีแบบฟอร์มตรวจ Tailscale ให้ดู[คู่มือโปรไฟล์เก่าและวิธีเชื่อม](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ไม่ต้องคัดลอกข้อมูลจากเครื่องอื่น
 
-1. สร้างโฟลเดอร์ทดลองเล็ก ๆ ใส่ไฟล์ `hello.txt` หนึ่งบรรทัดที่ไม่เป็นความลับ กด **+ Gemini** เพื่อเพิ่มโฟลเดอร์นี้แบบอ่าน/ค้น หรือกด **ใช้ทั้งคู่** ในแถวโฟลเดอร์ GPT ที่มีอยู่แล้ว อย่าเพิ่งเปิด **ให้ Gemini แก้ไฟล์** การเปิด Shell ของ GPT ไม่ได้ให้ Shell กับ Gemini
+1. สร้างโฟลเดอร์ทดลองเล็ก ๆ ใส่ไฟล์ `hello.txt` หนึ่งบรรทัดที่ไม่เป็นความลับ กด **+ Gemini** เพื่อเพิ่มโฟลเดอร์นี้แบบอ่าน/ค้น หรือกด **ใช้ทั้งคู่** ในแถวโฟลเดอร์ GPT ที่มีอยู่แล้ว อย่าเพิ่งเปิด **ให้ Gemini แก้ไฟล์** — สิทธิ์ Shell/แก้ไฟล์/หน้าจอเป็นสิทธิ์ระดับเครื่องที่ใช้ร่วมกับ ChatGPT (Gemini ใช้เครื่องมือชุดเดียวกับ Core + Desktop)
 2. **ถ้าเคยใช้ :8443 หรือ :10000** และต้องการ URL มาตรฐาน ให้กด **ใช้ URL มาตรฐาน (443)** ใน Setup ถ้าเชื่อมอยู่ให้เลือก Quit จากไอคอน ComGu แล้วเปิดใหม่ ไม่ต้องกด Disconnect หรือยกเลิกคู่เดิม ถ้าเพิ่งติดตั้ง ให้เลือกโฟลเดอร์ เว้นช่อง HTTPS ว่าง กด **ตรวจ Tailscale** แล้ว **บันทึกในเครื่อง** การบันทึกยังไม่เปิดเส้นทางสาธารณะ
    - หาก 443 มีแอปสาธารณะที่ `/` อยู่แล้วและตรวจผ่าน ให้กด **เชื่อม Gemini** เพื่อพิจารณาสงวนพาธแทนการบันทึกก่อน ยืนยันเฉพาะเมื่อคุณดูแลและเชื่อถือทุกแอปบน HTTPS เดียวกัน และพาธใหม่ยังไม่ถูกใช้งาน เมื่อยกเลิก ค่าที่บันทึกไว้และคู่เดิมไม่เปลี่ยน
 3. กด **เชื่อม Gemini** ตรวจโฟลเดอร์ สิทธิ์ และปลายทางใน Windows ถ้ายินยอมให้เปิด [Funnel สาธารณะ](https://tailscale.com/docs/features/tailscale-funnel) จึงกด **Allow Gemini** URL มาตรฐานลงท้ายด้วย `/comgu/mcp` ไม่มีเลขพอร์ต ไม่ต้องเปิดเทอร์มินัล ไม่ทับเส้นทางของแอปอื่น เปิด ComGu ไว้ตลอดการใช้งาน เมื่อเปลี่ยนจาก URL เดิม ให้ใช้ข้อมูลจับคู่ชุดใหม่ทั้งชุด
@@ -110,9 +110,9 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 | Connector | ใช้ทำอะไร | Tools |
 | --- | --- | --- |
-| **ComGu Core** | files, search, patch, terminal | `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin` |
+| **ComGu Core** | files, search, patch, terminal, project jobs | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job` (+ `session`, `agents` เมื่อเปิดใช้) |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
-| **Gemini (Windows)** | MCP เดียวสำหรับไฟล์ งานโปรเจกต์ใน sandbox และหน้าต่างที่อนุมัติแยกบนเครื่อง ไม่มี shell แบบอิสระ | `read`, `find`, `files_patch_v1`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
+| **Gemini (Windows)** | MCP เดียว ใช้ชุดเครื่องมือเดียวกับ Core + Desktop | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 

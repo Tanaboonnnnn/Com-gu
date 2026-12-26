@@ -39,6 +39,7 @@ type Grant = {
   storageKey: string;
   allowedTools(): Promise<string[]>;
   requireTool(name: string): Promise<Root>;
+  requireWorkspace(): Promise<Root>;
   assertStillEnabled(name: string): void;
   invalidate(): void;
 };
@@ -46,9 +47,12 @@ type Grant = {
 function liveTools(): string[] {
   const caps = effectiveCapabilities(getConfig());
   return [
-    ...(caps.read ? ['read'] : []),
-    ...(caps.search ? ['find'] : []),
-    ...(caps.read && caps.edit ? ['files_patch_v1'] : [])
+    ...(caps.read || caps.browse || caps.metadata ? ['read'] : []),
+    ...(caps.read ? ['view_image'] : []),
+    ...(!caps.command && caps.search ? ['find'] : []),
+    ...(caps.create || caps.edit || caps.move || caps.deleteFile ? ['apply_patch'] : []),
+    ...(caps.read && caps.edit ? ['files_patch_v1'] : []),
+    ...(caps.command ? ['exec_command', 'write_stdin'] : [])
   ];
 }
 
@@ -111,10 +115,11 @@ function scopedCore(workspaceGrant: Grant) {
   // globs and workspace-relative edits inside its own pinned grant only.
   const core = createMcpHandler(() => buildServer({
     roots: [workspaceGrant.root], workspaceGrant, runtimeProfile: 'cli',
+    terminalGrant: createHash('sha256').update(JSON.stringify(['gemini-terminal', workspaceGrant.storageKey])).digest('hex'),
     caps: {
-      browse: false, search: cap('search'), read: cap('read'), metadata: false,
-      create: false, edit: cap('read') && cap('edit'), move: false, deleteFile: false,
-      command: false, screen: false, control: false, clipboardRead: false, clipboardWrite: false
+      browse: cap('browse'), search: cap('search'), read: cap('read'), metadata: cap('metadata'),
+      create: cap('create'), edit: cap('edit'), move: cap('move'), deleteFile: cap('deleteFile'),
+      command: cap('command'), screen: false, control: false, clipboardRead: false, clipboardWrite: false
     },
     readOnly: getConfig().readOnly, sessionTools: false, agentTools: false
   }, 'core'));
@@ -191,7 +196,7 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
     async requireExtensionWorkspace(name: string | undefined) {
       const pin=choose(name);
       if(!pin||!unchanged())throw denied();
-      return pin.requireTool('files_patch_v1');
+      return pin.requireWorkspace();
     },
     async close() {
       workspaceGrant.invalidate();
@@ -257,23 +262,18 @@ export async function startGeminiConnection(options: Options) {
     workspaceNames: workspace.workspaceNames,
     workspaceKey: workspaceGrant.storageKey,
     workspace: workspace.requireExtensionWorkspace,
-    capability(name) {
-      const caps = effectiveCapabilities(getConfig());
-      return name === 'job' ? caps.command : name === 'observe' ? caps.screen : caps.screen && caps.control;
-    },
+    caps: () => effectiveCapabilities(getConfig()),
+    privacyScreenshots: () => getConfig().ui.privacyScreenshots,
     journal: db + '.jobs.sqlite',
     writable: () => scopeStillActive() && activeExtensions && !getConfig().readOnly,
     principalCurrent: principal => currentPrincipal?.(principal) === true,
     runner: runGeminiProjectTask,
     async confirm(request, signal) {
       const { dialog } = await import('electron');
-      const desktop=request.kind==='desktop';
       const answer=await dialog.showMessageBox({
-        type:'warning', title:'ComGu • Gemini', buttons:['Deny', desktop?'Allow for 5 minutes':'Allow this task'], defaultId:0,cancelId:0,
-        message:desktop?'Allow Gemini to see and control this window for five minutes?':'Allow Gemini to run a sandboxed project task?',
-        detail:request.kind==='desktop'
-          ? `${request.title} (${request.process})\nGemini receives the image and can interact with visible controls in this window. Close or remove sensitive content inside the selected window before approving. A cover or overlay does not hide content from direct capture.`
-          : `${request.root}: ${request.task}\nThis runs the project’s existing script only inside the approved Windows sandbox.`,
+        type:'warning', title:'ComGu • Gemini', buttons:['Deny','Allow this task'], defaultId:0,cancelId:0,
+        message:'Allow Gemini to run a sandboxed project task?',
+        detail:`${request.root}: ${request.task}\nThis runs the project’s existing script only inside the approved Windows sandbox.`,
         ...(signal ? {signal} : {})
       });
       return answer.response===1;

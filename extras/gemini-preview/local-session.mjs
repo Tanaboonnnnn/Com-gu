@@ -1,6 +1,8 @@
 const protocol='2025-06-18';
 const acceptedProtocols=new Set(['2025-03-26',protocol,'2025-11-25']);
-const capacity=131072;
+// Text results stay bounded by the Core's own 120 KiB read/find cap; the larger
+// envelope carries native image blocks (view_image) that are base64-encoded.
+const capacity=8*1024*1024+128*1024;
 
 function validateEndpoint(value){
  const url=new URL(value);

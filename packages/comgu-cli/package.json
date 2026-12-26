@@ -1,6 +1,6 @@
 {
   "name": "comgu-cli",
-  "version": "4.1.9",
+  "version": "4.2.0",
   "description": "Verified bootstrapper for the ComGu standalone CLI",
   "license": "MIT",
   "author": "ComGu",

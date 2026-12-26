@@ -1037,7 +1037,10 @@ describe('surface boundaries', () => {
     everything();
     const names = toolNames(await core('tools/list'));
     // find is absent because exec_command is present — they are mutually exclusive.
-    expect(names).toEqual(['apply_patch', 'exec_command', 'read', 'view_image', 'write_stdin']);
+    expect(names).toEqual([
+      'apply_patch', 'cancel_job', 'exec_command', 'files_patch_v1', 'job_logs', 'job_status',
+      'read', 'run_project_task', 'view_image', 'write_stdin'
+    ]);
     for (const name of surfaceDefinition('desktop').tools) expect(names, name).not.toContain(name);
   });
 
@@ -1186,15 +1189,15 @@ describe('surface boundaries', () => {
     const coreTools = toolList(await core('tools/list'));
     const desktopTools = toolList(await desktop('tools/list'));
 
-    // Core is capped at five live schemas because find and the exec
+    // Core is capped at ten live schemas because find and the exec
     // pair cannot both exist, and Desktop is two.
-    expect(coreTools).toHaveLength(5);
+    expect(coreTools).toHaveLength(10);
     expect(desktopTools).toHaveLength(2);
 
     // Keep a budget for the whole discovery response as well as individual descriptors.
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
-    expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(18_000);
+    expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(36_000);
     expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(8_500);
 
     // Per tool as well as per surface, so one schema cannot quietly eat the whole budget

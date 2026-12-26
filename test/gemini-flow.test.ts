@@ -160,7 +160,8 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
       return response.json();
     };
     const list = async () => toolNames((await rpc('tools/list')).result.tools);
-    const workspaceTools = ['read', 'find', 'files_patch_v1'];
+    const workspaceTools = ['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin'];
+    const limitedTools = ['read', 'view_image', 'apply_patch', 'files_patch_v1'];
     const enabledTools = [...workspaceTools, ...windowsTools, ...windowsJobTools];
     expect(await list()).toEqual(enabledTools);
     await noJobJournal(dir);
@@ -168,16 +169,15 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     expect(windows.confirm).not.toHaveBeenCalled();
     if (process.platform === 'win32') {
       const deniedInput = await rpc('tools/call', { name: 'computer', arguments: {
-        frameId: '00000000-0000-4000-8000-000000000001', actions: [{ type: 'click', x: 3, y: 2 }]
+        frameId: 1, actions: [{ type: 'click', x: 3, y: 2 }]
       } });
-      expect(deniedInput.result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/LOCAL_GRANT_REQUIRED/) }] });
-      expect(windows.observe).not.toHaveBeenCalled();
+      expect(deniedInput.result).toMatchObject({ isError: true });
+      expect(windows.act).toHaveBeenCalledTimes(1);
       const deniedCapture = await rpc('tools/call', { name: 'observe', arguments: {} });
-      expect(deniedCapture.result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/LOCAL_GRANT_REQUIRED/) }] });
-      // Looking up the title for the local prompt is not capturing the desktop.
-      expect(windows.observe).toHaveBeenCalledExactlyOnceWith({ kind: 'active', withIdentity: true });
-      expect(windows.confirm).toHaveBeenCalledTimes(1);
-      expect(windows.act).not.toHaveBeenCalled();
+      expect(deniedCapture.result).toMatchObject({ isError: true });
+      expect(windows.observe).toHaveBeenCalled();
+      // Desktop tools use the same host permissions as GPT; there is no Gemini consent dialog.
+      expect(windows.confirm).not.toHaveBeenCalled();
     }
     await setup.close();
     setup = await loadGeminiSetup(dir, approve, start);
@@ -187,8 +187,8 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     expect(resumed.reused).toBe(true);
     expect(Object.keys(resumed).sort()).toEqual(['mcpUrl', 'reused', 'workspaceLabel']);
     expect(await list()).toEqual(enabledTools);
-    await saveConfig({ ...config, capabilities: { ...config.capabilities, command: false, screen: false, control: false } });
-    expect(await list()).toEqual(workspaceTools);
+    await saveConfig({ ...config, capabilities: { ...config.capabilities, command: false, screen: false, control: false, clipboardRead: false, clipboardWrite: false } });
+    expect(await list()).toEqual(limitedTools);
     expect(await rpc('tools/call', projectCall)).toMatchObject({ error: { code: -32602 } });
     await noJobJournal(dir);
     expect(await readFile(path.join(root.path, 'note.txt'), 'utf8')).toBe('test workspace');
@@ -269,7 +269,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false });
       tokenA = await consent(first.base, pair, a.issuer);
       const listed = await (await first.rpc(tokenA, 'tools/list')).json();
-      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', 'files_patch_v1']);
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'computer']);
       const deniedJob = await first.rpc(tokenA, 'tools/call', projectCall);
       expect(deniedJob.status).toBe(200);
       expect(await deniedJob.json()).toMatchObject({ error: { code: -32602 } });
@@ -286,7 +286,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(pair.workspaceLabel).toBe('projects, extra');
       tokenB = await consent(second.base, pair, b.issuer, 'projects, extra');
       const listed = await (await second.rpc(tokenB, 'tools/list')).json();
-      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', 'files_patch_v1']);
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'computer']);
       for (const workspace of ['projects', 'extra']) {
         const deniedJob = await second.rpc(tokenB, 'tools/call', {
           ...projectCall, arguments: { ...projectCall.arguments, workspace }

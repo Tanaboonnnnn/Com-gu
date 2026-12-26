@@ -6,12 +6,17 @@ unchanged. A Gemini-side schema refresh may be needed after upgrade.
 
 | Tool | Behavior |
 | --- | --- |
-| read, find, files_patch_v1 | Existing workspace-scoped contracts and file permissions. Any folder enabled for Gemini gets the same unified tool set; there is no Gemini read-only profile. |
-
-Gemini OAuth access tokens rotate hourly; the refresh token stays stable for one year and is persisted durably with the pairing, so access-token expiry does not force a new pairing. Failed local token or authorization requests record a credential-free `reason` in `handshake-status.ndjson`.
+| read, view_image, find, apply_patch, files_patch_v1 | The same workspace-scoped contracts and host file permissions as ChatGPT Core. Any folder enabled for Gemini gets the same unified tool set; there is no Gemini read-only profile. `find` is the search fallback when command execution is off. |
+| exec_command, write_stdin | The same terminal tools as ChatGPT Core, bounded by the host command permission and the pinned folder. Long-running sessions return a private `terminal_handle` for continuation. |
 | run_project_task | Requests native ComGu approval for an existing Node project script: test, build or typecheck. Requires the host command capability. Returns a job ID before execution. |
 | job_status, job_logs, cancel_job | Scoped to the exact approved workspace and paired OAuth client; refresh tokens do not change the owner. Raw process output is withheld. |
-| observe, computer | One Gemini MCP endpoint for a window-scoped PNG and guarded input. The image and interaction apply only to a foreground window locally approved for up to five minutes. The host screen/control switches remain master limits. No silent cross-window input or unrestricted shell or clipboard access. |
+| observe, computer | The same observe/computer tools ChatGPT Desktop registers, gated only by the host screen/control/clipboard permissions. There is no separate Gemini consent dialog or time-limited grant. |
+
+Gemini OAuth access tokens rotate hourly; the refresh token stays stable for one year and is persisted durably with the pairing, so access-token expiry does not force a new pairing. Failed local token or authorization requests record a credential-free `reason` in `handshake-status.ndjson`.
+
+Gemini Web's MCP host currently drops non-text content blocks from tool results, so the PNG
+returned by `observe`/`view_image` does not reach the model there even though ComGu sends it.
+The text half (frameId, window details, element refs) still works for `click_ref`/`set_value`.
 
 Use one unique request ID for a new job. If the network fails after submission,
 reuse the same ID and arguments to recover the original receipt; this is not a
@@ -26,11 +31,11 @@ installation or implicit host prep. A project needs its dependencies already
 installed; scripts that need outbound network or external paths may not work
 inside the sandbox.
 
-Approve Desktop only with the intended window in the foreground. Remove
-sensitive data from inside that window; another window or overlay covering the
-target is not a privacy safeguard. A click that is uncertain should be followed
-by a new observation rather than replayed. Intentional repeated clicks are
-possible with fresh observations, even on the same page.
+Desktop tools follow the same host permissions as ChatGPT Desktop: screen for
+`observe`, and control/clipboard for `computer`. There is no per-session Gemini
+consent dialog. A click that is uncertain should be followed by a new
+observation rather than replayed. Intentional repeated clicks are possible with
+fresh observations, even on the same page.
 
 ## Evidence to collect before release
 
@@ -39,8 +44,8 @@ possible with fresh observations, even on the same page.
 2. Native Windows: the approved task completes with the actual exit code, an
    outside-workspace canary stays unchanged, and duplicate delivery starts only
    one process. Deny and close a pending approval without launching or hanging.
-3. Native Windows: observe a disposable, non-sensitive single window, act on a
-   known control, and verify the original window changes while an intervening
+3. Native Windows: observe a disposable, non-sensitive window, act on a known
+   control, and verify the original window changes while an intervening
    foreground window receives no input. An uncertain result is never retried
    blindly.
 4. Live Gemini Task: repeat a harmless smoke with a fresh marker visible only in

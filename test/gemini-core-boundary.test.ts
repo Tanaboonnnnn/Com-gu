@@ -52,16 +52,18 @@ afterEach(async () => {
 });
 
 const names = (tools: {name:string}[]) => tools.map(({ name }) => name);
+const geminiTools = ['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin'];
 test.each(['gemini','chatgpt'])('discovery is independent when %s connects first', async first => {
   const workspace = await connectWorkspace();
-  if (first === 'gemini') expect(names(await workspace.listTools())).toEqual(['read','find','files_patch_v1']);
+  if (first === 'gemini') expect(names(await workspace.listTools())).toEqual(geminiTools);
   const gpt = names(await chat.listTools());
   expect(gpt).toContain('exec_command');
   expect(gpt).toContain('apply_patch');
-  expect(gpt).not.toContain('files_patch_v1');
+  expect(gpt).toContain('files_patch_v1');
+  expect(gpt).toContain('run_project_task');
   expect(gpt).not.toContain('find');
   const scoped = names(await workspace.listTools());
-  expect(scoped).toEqual(['read','find','files_patch_v1']);
+  expect(scoped).toEqual(geminiTools);
 });
 test('Gemini does not count as ChatGPT connection or activity', async () => {
   const workspace = await connectWorkspace();
@@ -78,6 +80,7 @@ test('opening Gemini preserves an already healthy ChatGPT endpoint', async () =>
   expect(lastRequestAt('core')).toBe(before);
 });
 test('the file handlers use the selected root rather than the complete host config', async () => {
+  await saveConfig({ ...getConfig(), capabilities: { ...getConfig().capabilities, command: false } });
   const workspace = await connectWorkspace();
   expect(JSON.stringify(await workspace.callTool('read', { paths: ['/chosen/note.txt'] }))).toContain('chosen-demo');
   const other = await workspace.callTool('read', { paths: ['/other/note.txt'] });
@@ -175,8 +178,8 @@ test('authenticated gateway does not re-list on dispatch; rejects stale tools an
       return { status: response.status, body: await response.json() };
     };
     const tools = (await rpc('tools/list')).body.result.tools;
-    expect(names(tools)).toEqual(['read', 'find', 'files_patch_v1']);
-    expect(tools[2].annotations.readOnlyHint).toBe(false);
+    expect(names(tools)).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
+    expect(tools.find((tool: { name: string }) => tool.name === 'files_patch_v1').annotations.readOnlyHint).toBe(false);
     for (let i = 0; i < 3; i++) {
       const read = await rpc('tools/call', { name: 'read', arguments: { paths: ['/chosen/note.txt'] } });
       expect(JSON.stringify(read.body)).toContain('chosen-demo');
@@ -186,13 +189,13 @@ test('authenticated gateway does not re-list on dispatch; rejects stale tools an
     expect(await readFile(path.join(dir, 'chosen', 'note.txt'), 'utf8')).toBe('changed\n');
     expect(list).toHaveBeenCalledTimes(1);
     await saveConfig({ ...getConfig(), readOnly: true });
-    expect(names((await rpc('tools/list')).body.result.tools)).toEqual(['read', 'find']);
-    for (const name of ['files_patch_v1', 'exec_command', 'write_stdin', 'view_image', 'computer', 'session', 'agents']) {
+    expect(names((await rpc('tools/list')).body.result.tools)).toEqual(['read', 'view_image']);
+    for (const name of ['files_patch_v1', 'apply_patch', 'exec_command', 'write_stdin', 'computer', 'session', 'agents']) {
       const response = await rpc('tools/call', { name, arguments: {} });
       expect(response.body.error.code).toBe(-32602);
     }
     expect(dispatched).toHaveBeenCalledTimes(4);
-    expect(events).toContain('tools/list: read, find, files_patch_v1');
+    expect(events).toContain('tools/list: read, view_image, apply_patch, files_patch_v1, exec_command, write_stdin');
     expect(events).toContain('#4 files_patch_v1 received');
     expect(events).toContain('#4 files_patch_v1 core completed');
     expect(events).toContain('#5 files_patch_v1 denied');
@@ -200,8 +203,7 @@ test('authenticated gateway does not re-list on dispatch; rejects stale tools an
       expect(events.join(' ')).not.toContain(privateValue);
     }
     const stale = (await rpc('tools/call', { name: 'apply_patch', arguments: update('note.txt', 'changed', 'forbidden') })).body;
-    expect(stale.error.message).toContain('files_patch_v1');
-    expect(stale.error.message).toContain('tools/list');
+    expect(stale.error.code).toBe(-32602);
     expect(dispatched).toHaveBeenCalledTimes(4);
     await pairing.revoke();
     expect((await rpc('tools/list')).status).toBe(401);
@@ -215,9 +217,9 @@ test('authenticated gateway does not re-list on dispatch; rejects stale tools an
 test('a read-only grant never widens and disabling its root requires new approval', async () => {
   await saveConfig({ ...getConfig(), readOnly: true });
   const workspace = await connectWorkspace();
-  expect(names(await workspace.listTools())).toEqual(['read', 'find']);
+  expect(names(await workspace.listTools())).toEqual(['read', 'view_image', 'find']);
   await saveConfig({ ...getConfig(), readOnly: false });
-  expect(names(await workspace.listTools())).toEqual(['read', 'find']);
+  expect(names(await workspace.listTools())).toEqual(['read', 'view_image']);
   const roots = getConfig().roots;
   await saveConfig({ ...getConfig(), roots: roots.map(r => ({ ...r, enabled: r.name !== 'chosen' })) });
   const read = () => workspace.callTool('read', { paths: ['/chosen/note.txt'] });
@@ -289,17 +291,20 @@ test('declines non-relative or ambiguous edits, malformed input, binary, unsafe 
   expect(await readFile(path.join(dir, 'other', 'note.txt'), 'utf8')).toBe('other-demo\n');
 });
 
-test('edit permission alone is insufficient and create/move/delete cannot enable a Gemini write', async () => {
+test('Gemini write tools follow the same host permissions as GPT Core', async () => {
   const config = getConfig();
-  await saveConfig({ ...config, capabilities: { ...config.capabilities, edit: false } });
+  await saveConfig({ ...config, capabilities: { ...config.capabilities, edit: false, create: false, move: false, deleteFile: false } });
   const workspace = await connectWorkspace();
-  expect(names(await workspace.listTools())).toEqual(['read', 'find']);
+  expect(names(await workspace.listTools())).toEqual(['read', 'view_image', 'exec_command', 'write_stdin']);
+  await inner.close();
   await saveConfig(config);
-  expect(names(await workspace.listTools())).toEqual(['read', 'find']);
+  const restored = await connectWorkspace();
+  expect(names(await restored.listTools())).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
   await inner.close();
   await saveConfig({ ...config, capabilities: { ...config.capabilities, read: false } });
   const noRead = await connectWorkspace();
   expect(names(await noRead.listTools())).not.toContain('files_patch_v1');
+  expect(names(await noRead.listTools())).toContain('apply_patch');
 });
 
 test('a capped read hashes the complete stream rather than the displayed excerpt', async () => {
@@ -312,6 +317,7 @@ test('a capped read hashes the complete stream rather than the displayed excerpt
 });
 
 test('workspace read and find stay inside the private JSON response cap, with actionable refusals', async () => {
+  await saveConfig({ ...getConfig(), capabilities: { ...getConfig().capabilities, command: false } });
   const workspace = await connectWorkspace();
   const file = path.join(dir, 'chosen', 'note.txt');
   const source = ('match' + '"\\'.repeat(146) + '\n').repeat(600);
@@ -429,6 +435,7 @@ test('partial I/O failure restores the pre-edit bytes and releases the path clai
 });
 
 test('relative glob and find use the approved folder with no ChatGPT cwd', async () => {
+  await saveConfig({ ...getConfig(), capabilities: { ...getConfig().capabilities, command: false } });
   const workspace = await connectWorkspace();
   const src = path.join(dir, 'chosen', 'src');
   await mkdir(src);

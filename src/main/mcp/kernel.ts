@@ -135,6 +135,16 @@ export interface ToolContext {
     requireTool(name: string): Promise<Root>;
     assertStillEnabled(name: string): void;
   };
+  /** Project job tools shared with the Gemini side. Main-process authority, not model input. */
+  jobTools?: {
+    definitions(): Array<{
+      name: string;
+      description: string;
+      inputSchema: z.ZodType;
+      annotations?: ToolAnnotations;
+      handler(args: never): Promise<ToolResult>;
+    }>;
+  };
 }
 
 export type ToolContent =
@@ -649,7 +659,8 @@ export async function awaitCallerOnce(name: string, context: CallContext): Promi
 
 /** Whether an active Run requires the exact caller for this tool, even on absolute paths. */
 function needsWorkspaceIdentity(name: string): boolean {
-  return ['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin'].includes(name);
+  return ['read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin',
+    'run_project_task', 'job_status', 'job_logs', 'cancel_job'].includes(name);
 }
 
 /** Outside a Run, only skip ingress waiting for these explicitly located operations. */
@@ -811,7 +822,9 @@ export async function resolveCwd(ctx: ToolContext, virtualPath: string | undefin
       'WORKSPACE_REQUIRED: this multi-agent chat has no proven workspace. Supply an explicit approved workdir before running a command.'
     );
   }
-  const target = provided ? virtualPath : (workspace?.virtual ?? defaultMutationBase(roots));
+  const target = provided ? virtualPath : ctx.workspaceGrant
+    ? `/${ctx.workspaceGrant.root.name}`
+    : (workspace?.virtual ?? defaultMutationBase(roots));
   if (!target) throw new SandboxError('No folder is approved, so there is nowhere to run');
   const resolved = await resolveIn(roots, target);
   const stat = await fs.stat(resolved.real);
@@ -885,7 +898,9 @@ export interface SurfaceRegistrar {
   registered(): string[];
 }
 
-export const GEMINI_CORE_TOOLS: readonly string[] = ['read', 'find', 'files_patch_v1'];
+export const GEMINI_CORE_TOOLS: readonly string[] = [
+  'read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin'
+];
 
 // A scoped OAuth workspace is not a ChatGPT conversation. Preserve the actual file
 // handlers and in-flight accounting but never publish its calls to GPT health/recording.
@@ -915,8 +930,9 @@ async function dispatchGranted(
       try { await grant.requireTool(name); }
       catch { return fail('TOOL_DISABLED: workspace or permission is no longer available.'); }
     }
-    // The private MCP client caps the JSON/SSE envelope at 128 KiB. Content may
-    // expand when escaped. Never substitute a transport failure for a useful limit.
+    // Text results stay inside a 120 KiB JSON envelope so a Gemini turn never pays for
+    // a huge escaped payload; image blocks (view_image) use the larger native envelope.
+    // Never substitute a transport failure for a useful limit.
     if ((name === 'read' || name === 'find') && Buffer.byteLength(JSON.stringify(result)) > 120 * 1024) {
       return fail(name === 'find'
         ? 'RESULT_LIMIT: narrow query or reduce max_results.'

@@ -42,7 +42,7 @@ test('legacy retains only the pre-existing selected folder; explicit off wins ev
   const legacy = await pair();
   const once = legacy.workspaceGrant.storageKey;
   expect(JSON.stringify(await legacy.workspaceCore.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
-  expect(JSON.stringify(await legacy.workspaceCore.callTool('find', { query: 'note.txt' }))).not.toContain('/code/');
+  expect(JSON.stringify(await legacy.workspaceCore.callTool('read', { paths: ['*.txt'] }))).not.toContain('/code/');
   await loadConfig();
   expect((await pair()).workspaceGrant.storageKey).toBe(once);
   await set('docs', 'off');
@@ -56,7 +56,7 @@ test('one unified Gemini scope keeps GPT access independent and exposes the full
   await loadConfig();
   expect(enabledRoots(getConfig().roots).map(r => r.name)).toEqual(['code', 'private']);
   const { workspaceCore: core } = await pair();
-  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
+  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
   expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
   await set('docs', 'edit', true);
   expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
@@ -68,7 +68,7 @@ test('a multi-folder request is one explicit root, never a default, union or par
   const { workspaceCore: core, workspaceGrant } = await pair();
   expect(workspaceGrant.root.name).toBe('docs, code');
   const tools = await core.listTools();
-  expect(tools.map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
+  expect(tools.map((t: {name:string}) => t.name)).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
   for (const t of tools) {
     expect(t.inputSchema.required).toContain('workspace');
     expect(t.inputSchema.properties.workspace).toMatchObject({ enum: ['docs', 'code'] });
@@ -76,13 +76,13 @@ test('a multi-folder request is one explicit root, never a default, union or par
   }
   for (const workspace of [undefined, 'private', 'unknown']) {
     expect((await core.callTool('read', { workspace, paths:['note.txt'] })).isError).toBe(true);
-    expect((await core.callTool('find', { workspace, query:'note.txt' })).isError).toBe(true);
+    expect((await core.callTool('read', { workspace, paths:['*.txt'] })).isError).toBe(true);
   }
   const results = await Promise.all(['docs','code'].map(workspace => core.callTool('read', { workspace, paths:['note.txt'] })));
   expect(JSON.stringify(results[0])).toContain('docs original');
   expect(JSON.stringify(results[1])).toContain('code original');
   expect(JSON.stringify(await core.callTool('read', { workspace:'docs', paths:['/code/note.txt'] }))).not.toContain('code original');
-  expect(JSON.stringify(await core.callTool('find', { workspace:'code', query:'note.txt' }))).not.toContain('/docs/');
+  expect(JSON.stringify(await core.callTool('read', { workspace:'code', paths:['*.txt'] }))).not.toContain('/docs/');
   expect((await core.callTool('files_patch_v1', edit('docs'))).isError ?? false).toBe(false);
   expect((await core.callTool('files_patch_v1', edit('code'))).isError ?? false).toBe(false);
   expect(await readFile(path.join(dir, 'docs/note.txt'), 'utf8')).toBe('docs edited');
@@ -102,7 +102,7 @@ test('revoking a folder invalidates cached calls through off/on, without losing 
   expect((await core.callTool('files_patch_v1', edit('code'))).isError).toBe(true);
   expect((await core.callTool('read', { paths:['note.txt'] })).isError).toBe(true);
   expect(JSON.stringify(await core.callTool('read', { workspace:'docs', paths:['note.txt'] }))).toContain('docs original');
-  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
+  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
   expect((await pair()).workspaceGrant.storageKey).not.toBe(before);
 });
 

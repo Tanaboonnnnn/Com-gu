@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.2.0]
+
+- Tool parity: ChatGPT and Gemini now expose the same tools. Gemini gains `view_image`, `apply_patch`, `exec_command` and `write_stdin`, bounded by the same host permissions as ChatGPT Core. ChatGPT Core gains `files_patch_v1` and the project job tools `run_project_task`, `job_status`, `job_logs` and `cancel_job`.
+- Gemini `observe` and `computer` are now the same tools ChatGPT Desktop registers — full action set (keys, typing, drag, clipboard, focus), all observe modes and the same schemas — gated only by the host screen/control/clipboard permissions. The separate Gemini consent dialog and five-minute window-scoped grant are removed.
+- `find` follows one rule on both sides: it is exposed only while command execution is off.
+
 ## [4.1.9]
 
 - Add an explicit **Create new OAuth pairing** button to the zrok v2 Setup panel. It rotates only the active pairing and reveals fresh Client ID, Client Secret and approval PIN without repeating the route proof, closing the listener or changing the saved zrok route and resume intent.

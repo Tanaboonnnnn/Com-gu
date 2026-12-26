@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { createGeminiDesktopTools, type GeminiDesktopGrant } from './gemini-desktop-tools.js';
+import { createHash } from 'node:crypto';
+import { createGeminiDesktopTools } from './gemini-desktop-tools.js';
 import type { DesktopDriver } from './desktop/driver.js';
 import type { Root } from '../shared/types.js';
+import type { Capabilities } from '../shared/types.js';
 // @ts-expect-error JavaScript journal also runs in the standalone Node test suite.
 import { createJobRegistry } from '../../extras/gemini-preview/job-registry.mjs';
 
@@ -11,15 +12,15 @@ type Task = 'test' | 'build' | 'typecheck';
 const tasks = ['test','build','typecheck'] as const;
 type Runner = (p: {root:string; task:Task; scope:Scope; signal:AbortSignal;
   authorize(scope:Scope):Promise<boolean>; onOutput(chunk:string):void}) => Promise<{exitCode:number|null;cancelled?:true}>;
-type Consent = {kind:'project'; root:string; task:Task} |
-  {kind:'desktop'; windowId:number; title:string; process:string};
+type Consent = {kind:'project'; root:string; task:Task};
 interface Options {
   driver(): DesktopDriver;
   confirm(value:Consent, signal?:AbortSignal): Promise<boolean>;
   workspaceNames: readonly string[];
   workspaceKey: string;
   workspace(name: string|undefined): Promise<Root>;
-  capability(name: 'job'|'observe'|'computer'): boolean;
+  caps(): Capabilities;
+  privacyScreenshots(): boolean;
   journal: string;
   writable(): boolean;
   principalCurrent(principal:string): boolean;
@@ -49,23 +50,26 @@ function object(x:unknown):x is Record<string,unknown>{
   return x!==null&&typeof x==='object'&&!Array.isArray(x)&&Object.getPrototypeOf(x)===Object.prototype;
 }
 
-/** Single Gemini-only scope. Local consent is separate from OAuth, app pairing and GPT permissions. */
+/** Single Gemini-only scope. Host permissions and app pairing are the only gates; the
+ * observe/computer tools are the same ones GPT's Desktop connector registers. */
 export function createGeminiUnifiedTools(options:Options){
-  let principal:string|undefined, grant:GeminiDesktopGrant|null=null;
+  let principal:string|undefined;
   let generation=0, closed=false, prompting=false, nextConsent=0;
-  let desktopConsent:AbortController|undefined;
   let registry:ReturnType<typeof createJobRegistry>|undefined;
   const windowDriver=options.driver;
-  const desktop=()=>createGeminiDesktopTools({driver:windowDriver,grant:()=>!closed&&options.writable()&&options.capability('observe')&&grant&&options.principalCurrent(grant.principal)?
-    {...grant,control:grant.control&&options.capability('computer')}:null});
+  const desktop=()=>createGeminiDesktopTools({
+    driver:windowDriver,
+    caps:()=>options.caps(),
+    privacyScreenshots:()=>options.privacyScreenshots()
+  });
   let adapter=desktop();
   const ids=new Map(options.workspaceNames.map(name=>[digest([options.workspaceKey,name]),name]));
   const valid=async (auth:Auth)=>!closed&&auth.principal===principal&&options.writable()&&await auth.stillAuthorized();
   const allow=async (s:Scope)=> {
-    if(closed||s.principal!==principal||!options.writable()||!options.capability('job')||!await options.principalCurrent(s.principal))return false;
+    if(closed||s.principal!==principal||!options.writable()||!options.caps().command||!await options.principalCurrent(s.principal))return false;
     const workspace=ids.get(s.grantId);
     if(!workspace)return false;
-    try{await options.workspace(workspace);return !closed&&s.principal===principal&&options.writable()&&options.capability('job');}
+    try{await options.workspace(workspace);return !closed&&s.principal===principal&&options.writable()&&options.caps().command;}
     catch{return false;}
   };
   async function confirm(x:Consent, current:()=>Promise<boolean>, signal?:AbortSignal){
@@ -76,27 +80,6 @@ export function createGeminiUnifiedTools(options:Options){
       return await options.confirm(x,signal)&&epoch===generation&&!signal?.aborted&&await current();
     }catch{return false;}
     finally{prompting=false;nextConsent=Date.now()+1500;}
-  }
-  async function ensureDesktop(auth:Auth){
-    if(grant&&grant.principal===auth.principal&&grant.expiresAt>Date.now())return true;
-    grant=null;
-    const epoch=generation;
-    const current=async()=>options.capability('observe')&&await valid(auth);
-    const {window}=await windowDriver().observe({kind:'active',withIdentity:true});
-    if(!window||window.state!=='foreground'||typeof window.identity!=='string'||!window.identity||!Number.isSafeInteger(window.id)||window.id<=0||
-        /^(electron|comgu|credentialuibroker|consent)(\.exe)?$/i.test(window.process))return false;
-    const consent=new AbortController();
-    if(desktopConsent)return false;
-    desktopConsent=consent;
-    const plain=(v:string,max:number)=>v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,max);
-    try{
-      if(!await confirm({kind:'desktop',windowId:window.id,title:plain(window.title,160),process:plain(window.process,80)},current,consent.signal)
-          ||epoch!==generation)return false;
-    }finally{if(desktopConsent===consent)desktopConsent=undefined;}
-    const issuedAt=Date.now();
-    grant={id:randomUUID(),principal:auth.principal,issuedAt,expiresAt:issuedAt+5*60_000,
-      observe:true,control:true,windowId:window.id,windowIdentity:window.identity};
-    return true;
   }
   const jobSchemas = jobNames.map(name=>{
     const multi=options.workspaceNames.length>1;
@@ -124,23 +107,19 @@ export function createGeminiUnifiedTools(options:Options){
   }));
   function revoke(){
     generation++;
-    desktopConsent?.abort();
-    desktopConsent=undefined;
     principal=undefined;
-    grant=null;
     adapter.invalidate();
     adapter=desktop();
   }
   return {
     async listTools(){
       if(closed||!options.writable())return [];
-      const editable=options.capability('job')?(await Promise.all(options.workspaceNames.map(async name=>{
+      const editable=options.caps().command?(await Promise.all(options.workspaceNames.map(async name=>{
         try{await options.workspace(name);return name;}catch{return null;}
       }))).filter((name):name is string=>name!==null):[];
       if(closed||!options.writable())return [];
-      const visible=adapter.listTools().filter(tool=>options.capability('observe')&&
-        (tool.name==='observe'||options.capability('computer')));
-      const jobs=editable.length&&options.capability('job')?structuredClone(jobSchemas):[];
+      const visible=(await adapter.listTools()).filter(tool=>tool.name==='observe'||tool.name==='computer');
+      const jobs=editable.length&&options.caps().command?structuredClone(jobSchemas):[];
       for(const tool of jobs){
         if(options.workspaceNames.length>1)tool.inputSchema.properties.workspace={type:'string',enum:editable};
       }
@@ -151,9 +130,9 @@ export function createGeminiUnifiedTools(options:Options){
       if(principal!==auth.principal){revoke();principal=auth.principal;}
       if(!await valid(auth))return fail('CAPABILITY_DENIED');
       if(name==='observe'||name==='computer'){
-        if(!options.capability(name))return fail('CAPABILITY_DISABLED: check ComGu’s Desktop permission.');
-        if(name==='observe'&&Object.keys(args).length!==0)return fail('INVALID_ARGUMENTS');
-        if(name==='observe'&&!await ensureDesktop(auth))return fail('LOCAL_GRANT_REQUIRED: approve the foreground window in ComGu.');
+        const caps=options.caps();
+        if(name==='observe'&&!caps.screen)return fail('CAPABILITY_DISABLED: check ComGu’s Desktop permission.');
+        if(name==='computer'&&!caps.control&&!caps.clipboardRead&&!caps.clipboardWrite)return fail('CAPABILITY_DISABLED: check ComGu’s Desktop permission.');
         if(!await valid(auth))return fail('CAPABILITY_DENIED');
         return adapter.callTool(name,args);
       }

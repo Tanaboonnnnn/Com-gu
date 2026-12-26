@@ -87,10 +87,14 @@ const CORE: SurfaceDefinition = {
   description:
     'Read and edit code and text files on this computer, and run commands in a real terminal. ' +
     'Use for: opening and reading files, searching a repository, applying patches, creating, renaming and deleting files, ' +
-    'running builds, tests, linters, git, npm and shell commands, and continuing long-running or interactive terminal sessions.',
+    'running builds, tests, linters, git, npm and shell commands, continuing long-running or interactive terminal sessions, ' +
+    'and queueing approved project test, build or typecheck jobs.',
   cardSummary: 'Files, patches and the terminal. Required — this is the coding connector.',
   required: true,
-  tools: ['read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin']
+  tools: [
+    'read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin',
+    'run_project_task', 'job_status', 'job_logs', 'cancel_job'
+  ]
 };
 
 /**

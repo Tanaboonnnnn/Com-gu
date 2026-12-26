@@ -171,7 +171,7 @@ test.each([
       const listed = await rpc('tools/list', {}, token);
       expect(listed.status).toBe(200);
       const tools = (await listed.json()).result.tools;
-      expect(tools.map((t: { name: string }) => t.name)).toEqual(['read', 'find']);
+      expect(tools.map((t: { name: string }) => t.name)).toEqual(['read', 'view_image', 'find']);
       for (const tool of tools) expect(tool.inputSchema.properties.workspace.enum).toEqual(['fixture', 'extra']);
       // A restored read-only pair also rejects stale or guessed names from an
       // upgraded client. No native input or job journal may come from discovery or calls.

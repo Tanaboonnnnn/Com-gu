@@ -15,14 +15,15 @@ async function fixture(t) {
   return { base, target, other, getState, set: patch => { state = { ...state, ...patch }; } };
 }
 
-test('only an explicit existing approved root and the three verified tools can be chosen', async t => {
+test('only an explicit existing approved root and the verified workspace tools can be chosen', async t => {
   const f = await fixture(t);
   for (const selection of [undefined, 'missing', f.target]) {
     await assert.rejects(approveWorkspace({ selection, getState: f.getState }), /not approved/i);
   }
   const a = await approveWorkspace({ selection: 'chosen', getState: f.getState });
-  assert.deepEqual(await a.allowedTools(), ['read','find','files_patch_v1']);
+  assert.deepEqual(await a.allowedTools(), ['read','view_image','find','apply_patch','files_patch_v1','exec_command','write_stdin']);
   assert.equal((await a.requireTool('read')).name, 'chosen');
+  assert.equal((await a.requireWorkspace()).name, 'chosen');
   await assert.rejects(a.requireTool('computer'), /not approved/i);
 });
 
@@ -31,9 +32,10 @@ test('removed permissions cannot be used; newly granted permissions require fres
   f.set({ allowedTools: ['read', 'exec_command', 'write_stdin'] });
   const a = await approveWorkspace({ selection: 'chosen', getState: f.getState });
   f.set({ allowedTools: ['read', 'files_patch_v1', 'write_stdin'] });
-  assert.deepEqual(await a.allowedTools(), ['read']);
+  assert.deepEqual(await a.allowedTools(), ['read', 'write_stdin']);
   await assert.rejects(a.requireTool('files_patch_v1'), /not approved/i);
-  await assert.rejects(a.requireTool('write_stdin'), /not approved/i);
+  await assert.rejects(a.requireTool('exec_command'), /not approved/i);
+  assert.equal((await a.requireTool('write_stdin')).name, 'chosen');
 });
 
 test('no fallback when the selected root was disabled, duplicated, or remapped', async t => {

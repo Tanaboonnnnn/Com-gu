@@ -20,6 +20,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { requestIdFromHeader, withInboundRequestId } from './inbound.js';
 import http from 'node:http';
+import path from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import { getConfig, mcpCredentialDirectory } from '../config.js';
@@ -32,6 +33,7 @@ import { SURFACE_IDS, surfaceDefinition, type SurfaceId } from './surfaces.js';
 import type { MachineIdentity } from '../machine/profile.js';
 import { runtimeProfile, type RuntimeProfileName } from '../runtime/profile.js';
 import type { DesktopDriver } from '../desktop/driver.js';
+import { createGptJobTools } from '../gpt-job-tools.js';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
@@ -280,6 +282,8 @@ export async function startMcpServer(
   // A per-session token in the path is what authorises callers. It is regenerated on
   // every app start, so a URL that leaks stops working when the app restarts.
   const persistentSecrets = await loadOrCreateMcpSecrets(mcpCredentialDirectory());
+  // Project jobs share one durable journal per profile, the same contract Gemini uses.
+  const jobTools = createGptJobTools({ journal: path.join(mcpCredentialDirectory(), 'gpt-jobs.sqlite') });
   requestSeenAt = null;
   surfaceRequestAt.clear();
   resetToolClock();
@@ -331,7 +335,8 @@ export async function startMcpServer(
       exposedCaps: { ...exposed.caps },
       exposedSessionTools: exposed.sessionTools,
       exposedAgentTools: exposed.agentTools,
-      exposedFind: exposed.find
+      exposedFind: exposed.find,
+      jobTools
     };
   };
 
@@ -496,12 +501,15 @@ export async function startMcpServer(
                 logWarn(`server drain timed out after ${forceAfterMs}ms during final shutdown; forcing remaining connections closed`);
               }, Math.max(0, forceAfterMs));
         force?.unref?.();
+        const closingJobs = jobTools.close().catch(() => undefined);
         server.closeIdleConnections?.();
         server.close(() => {
           settled = true;
           if (force) clearTimeout(force);
-          logInfo('server stopped');
-          resolve();
+          void closingJobs.then(() => {
+            logInfo('server stopped');
+            resolve();
+          });
         });
       })
   };

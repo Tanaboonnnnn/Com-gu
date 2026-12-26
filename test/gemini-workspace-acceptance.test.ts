@@ -103,14 +103,14 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
    expect(response.status).toBe(200);
    return (await response.json()).result.tools.map((tool:{name:string})=>tool.name);
   };
-  const fileTools=['read','find','files_patch_v1'];
+  const fileTools=['read','view_image','apply_patch','files_patch_v1','exec_command','write_stdin'];
   const jobTools=['run_project_task','job_status','job_logs','cancel_job'];
   // The editable fixture enables Command but leaves Screen and Control off.
   expect(await listNames()).toEqual([...fileTools,...jobTools]);
   const doTool=async(name:string,args:object)=>(await (await rpc('tools/call',{name,arguments:args},token)).json()).result;
   expect(JSON.stringify((await doTool('read',{paths:['/fixture/note.txt']})).content)).toContain('before candidate check');
   {
-   const found=await doTool('find',{query:'note.txt',path:'/fixture'});
+   const found=await doTool('read',{paths:['/fixture/*.txt']});
    expect(JSON.stringify(found.content)).toContain('/fixture/note.txt');
    const primary=await workspaceCore.callTool('read',{paths:['/fixture/note.txt']});
    expect(JSON.stringify(primary.content)).toContain('before candidate check');
@@ -126,7 +126,7 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
   expect(await readFile(path.join(root,'note.txt'),'utf8')).toBe('after candidate check');
   const returned=await doTool('read',{paths:[path.join(dir,'outside.txt')]});
   expect(JSON.stringify(returned.content)).not.toContain('external fixture not exposed');
-  for(const name of ['apply_patch','view_image','exec_command','write_stdin','observe','computer','agents','session']){
+  for(const name of ['observe','computer','agents','session']){
    expect((await (await rpc('tools/call',{name,arguments:{}},token)).json()).error.code).toBe(-32602);
   }
   expect((await doTool('run_project_task',{})).isError).toBe(true);
@@ -142,7 +142,7 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
    expect(await listNames()).toEqual([...fileTools,...jobTools]);
   }
   await updateConfig(config=>({...config,capabilities:{...config.capabilities,command:false}}));
-  expect(await listNames()).toEqual(fileTools);
+  expect(await listNames()).toEqual(['read','view_image','find','apply_patch','files_patch_v1']);
   for(const name of jobTools){
    const args=name==='run_project_task'?{task:'test',request_id:'packaged-command-disabled'}:{job_id:'00000000-0000-4000-8000-000000000001'};
    expect((await (await rpc('tools/call',{name,arguments:args},token)).json()).error.code).toBe(-32602);

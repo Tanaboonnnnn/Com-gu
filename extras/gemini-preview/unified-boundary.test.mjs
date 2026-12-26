@@ -13,7 +13,7 @@ test('one authenticated endpoint keeps legacy files and explicitly scoped deskto
     verify: async value => value === token,
     resolvePrincipal: async value => value === token ? principal : null,
     workspaceCore: {
-      listTools: async () => ['read','find','files_patch_v1'].map(schema),
+      listTools: async () => ['read','view_image','find','apply_patch','files_patch_v1','exec_command','write_stdin'].map(schema),
       callTool: async name => result(name)
     },
     extendedTools: {
@@ -37,7 +37,7 @@ test('one authenticated endpoint keeps legacy files and explicitly scoped deskto
     return {status:res.status,...await res.json()};
   };
   assert.equal((await rpc('tools/list',{},'b'.repeat(43))).status,401);
-  assert.deepEqual((await rpc('tools/list')).result.tools.map(x=>x.name),['read','find','files_patch_v1','observe','computer','run_project_task','job_status','job_logs','cancel_job']);
+  assert.deepEqual((await rpc('tools/list')).result.tools.map(x=>x.name),['read','view_image','find','apply_patch','files_patch_v1','exec_command','write_stdin','observe','computer','run_project_task','job_status','job_logs','cancel_job']);
   assert.equal((await rpc('tools/call',{name:'find'})).result.content[0].text,'find');
   assert.equal((await rpc('tools/call',{name:'observe'})).result.content[0].type,'image');
   assert.equal((await rpc('tools/call',{name:'job_status'})).result.content[0].text,'job_status');

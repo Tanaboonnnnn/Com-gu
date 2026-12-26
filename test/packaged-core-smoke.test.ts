@@ -11,8 +11,13 @@ describe('packaged Core smoke configuration', () => {
       'read',
       'view_image',
       'apply_patch',
+      'files_patch_v1',
       'exec_command',
-      'write_stdin'
+      'write_stdin',
+      'run_project_task',
+      'job_status',
+      'job_logs',
+      'cancel_job'
     ]);
   });
 

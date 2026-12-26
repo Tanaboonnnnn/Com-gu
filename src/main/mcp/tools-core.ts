@@ -1,17 +1,17 @@
 /**
  * The Core connector: reading, changing and running code on this PC.
  *
- * Seven tools at the absolute maximum, and usually five. That number is the design (see
- * `docs/tool-surface.md` §3): a no-query discovery pull against this connector returns
- * every schema here at once, so the surface is sized for the worst case rather than for
- * the case where the harness happens to ask a narrow question.
+ * The surface is deliberately small (see `docs/tool-surface.md` §3): a no-query discovery
+ * pull against this connector returns every schema here at once, so the surface is sized
+ * for the worst case rather than for the case where the harness happens to ask a narrow
+ * question. The same tools are shared with the Gemini connector.
  *
- * What used to be forty-five tools did not become seven by dropping capability. It became
- * seven by separating *primitives* from *procedures*: `exec_command` can run git, so `git`
- * is a skill rather than a tool; `read` can open a directory, a text file or an image,
- * because those are three shapes of one question. Anything that reads as "and also, for
- * this special case…" belongs in a skill over these primitives, not in a schema every
- * conversation pays for.
+ * What used to be forty-five tools did not become a handful by dropping capability. It
+ * became a handful by separating *primitives* from *procedures*: `exec_command` can run
+ * git, so `git` is a skill rather than a tool; `read` can open a directory, a text file or
+ * an image, because those are three shapes of one question. Anything that reads as "and
+ * also, for this special case…" belongs in a skill over these primitives, not in a schema
+ * every conversation pays for.
  */
 
 import { rawPromises as fs } from '../rawfs.js';
@@ -467,7 +467,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               'TOOL_DISABLED: view_image is disabled by the current ComGu permissions. Ask the user to enable reading in the app.'
             );
           }
-          const resolved = await resolveIn(effectiveRootsForCall(ctx), path);
+          const resolved = await resolveIn(effectiveRootsForCall(ctx), path,
+            ctx.workspaceGrant ? { base: '/' + ctx.workspaceGrant.root.name } : {});
           try {
             const image = await viewImage(resolved.real, null, undefined, resolved.virtual);
             logInfo(`tool view_image (${formatBytes(image.bytes)})`);
@@ -618,9 +619,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 
   // ------------------------------------------------------------- apply_patch
 
-  if (ctx.workspaceGrant) {
-    if (exposedCaps.read && exposedCaps.edit) registerWorkspaceEdit(reg);
-  } else if (exposedCaps.create || exposedCaps.edit || exposedCaps.move || exposedCaps.deleteFile) {
+  if (exposedCaps.create || exposedCaps.edit || exposedCaps.move || exposedCaps.deleteFile) {
     reg.register(
       'apply_patch',
       {
@@ -662,8 +661,9 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           const relative = (p: string) => !isAbsoluteVirtualPath(p) && !isNativeWindowsPath(p);
           const needsBase = args.hunks.some(hunk => relative(hunk.path) ||
             (hunk.kind === 'update_file' && hunk.movePath !== null && relative(hunk.movePath)));
-          const baseVirtual = workspace?.virtual ?? (needsBase ? defaultMutationBase(roots) :
-            (roots[0] ? `/${roots[0].name}` : null));
+          const baseVirtual = ctx.workspaceGrant ? `/${ctx.workspaceGrant.root.name}` :
+            (workspace?.virtual ?? (needsBase ? defaultMutationBase(roots) :
+              (roots[0] ? `/${roots[0].name}` : null)));
           if (baseVirtual === null) {
             return fail('No folder is approved, so there is nowhere to apply the patch.');
           }
@@ -672,6 +672,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
         })
     );
   }
+
+  if (exposedCaps.read && exposedCaps.edit) registerWorkspaceEdit(reg);
 
   // ------------------------------------------------------- exec / write_stdin
 
@@ -828,7 +830,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // setup belongs only to the real POSIX login shell and follows its startup.
             const bundled = process.platform !== 'win32' && useLoginShell ? locateBundledRipgrep() : null;
             const inbound = currentCaller();
-            const statelessDesktop = ctx.runtimeProfile === 'desktop-app' && ctx.terminalGrant &&
+            const statelessDesktop = (ctx.runtimeProfile === 'desktop-app' || ctx.workspaceGrant) && ctx.terminalGrant &&
               !inbound.transportKey && !provenConversation(inbound.requestId, inbound.conversationId) && !commandSandbox;
             const output = await unifiedExecManager.execCommand({
               command: bundled ? deriveExecArgs(shell, boundCommand, useLoginShell, nodePath.dirname(bundled)) : command,
@@ -992,7 +994,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           const roots = effectiveRootsForCall(ctx);
           const scopeAtEntry = terminalWorkspaceFingerprint(roots);
           let principal = execCallerPrincipal(asking, caller.transportKey);
-          if (!principal && input.terminal_handle && ctx.runtimeProfile === 'desktop-app' && ctx.terminalGrant && !swarmRunning()) {
+          if (!principal && input.terminal_handle && (ctx.runtimeProfile === 'desktop-app' || ctx.workspaceGrant) && ctx.terminalGrant && !swarmRunning()) {
             principal = statelessExecPrincipal(ctx.terminalGrant, scopeAtEntry, input.terminal_handle);
           }
           if (!principal || execOwnershipDenied(input.session_id, principal)) {
@@ -1040,6 +1042,22 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           }
         })
     );
+  }
+
+  // ------------------------------------------------------------ project jobs
+
+  if (ctx.jobTools && exposedCaps.command) {
+    for (const tool of ctx.jobTools.definitions()) {
+      reg.register(
+        tool.name,
+        {
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          ...(tool.annotations ? { annotations: tool.annotations } : {})
+        },
+        (args) => tool.handler(args as never)
+      );
+    }
   }
 
   // ---------------------------------------------------------------- session

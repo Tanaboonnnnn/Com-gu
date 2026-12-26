@@ -1,7 +1,7 @@
 import http from 'node:http';
 const supported = new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const limit = 8192;
-const workspaceTools = new Set(['read','find','files_patch_v1']);
+const workspaceTools = new Set(['read','view_image','find','apply_patch','files_patch_v1','exec_command','write_stdin']);
 const extendedNames = new Set(['observe','computer','run_project_task','job_status','job_logs','cancel_job']);
 const tool = Object.freeze({name:'read_fixture',description:'Read the single synthetic ComGu connectivity fixture; no arbitrary file access.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}});
 function json(res,status,value,headers={}){
@@ -112,10 +112,6 @@ export function makeServer({verify,readFixture,resourceMetadata,mountedHost,zrok
         }
         // Discovery is not authorization. A live grant and the dedicated Core both
         // enforce the allowlist; no internal tools/list round trip is needed per call.
-        if(name==='apply_patch'){
-          event('denied');
-          return rpcError(res,q.id,-32602,'Gemini edits changed. Refresh tools/list and read the file before using files_patch_v1 if enabled. No edit was applied.');
-        }
         if(!isObject(args)||!workspaceTools.has(name)||(!workspaceGrant&&!(await visibleTools()).some(item=>item.name===name))){
           return deny();
         }

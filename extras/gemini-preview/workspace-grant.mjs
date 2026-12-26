@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-const supported = ['read', 'find', 'files_patch_v1'];
+const supported = ['read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin'];
 const denied = () => new Error('Gemini workspace or tool is not approved');
 
 function selectedRoot(state, selection) {
@@ -79,6 +79,10 @@ export async function approveWorkspace({ selection, getState }) {
     },
     async requireTool(name) {
       if (!(await currentTools()).includes(name)) throw denied();
+      return root;
+    },
+    async requireWorkspace() {
+      await currentTools();
       return root;
     },
     // Additional synchronous revocation check after bounded descriptor I/O.

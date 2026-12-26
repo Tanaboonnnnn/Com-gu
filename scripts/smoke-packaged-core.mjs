@@ -13,7 +13,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function expectedCoreTools(command) {
   return command
-    ? ['read', 'view_image', 'apply_patch', 'exec_command', 'write_stdin']
+    ? ['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin',
+        'run_project_task', 'job_status', 'job_logs', 'cancel_job']
     : ['read', 'view_image', 'find'];
 }
 

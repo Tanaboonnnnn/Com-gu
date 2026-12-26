@@ -36,7 +36,8 @@ describe('extension-free Core parity', () => {
   it('keeps portable Core on macOS without browser tools or Desktop automation', () => {
     const config = defaultConfig('darwin');
     expect(surfaceDefinition('core').tools).toEqual([
-      'read', 'view_image', 'find', 'apply_patch', 'exec_command', 'write_stdin'
+      'read', 'view_image', 'find', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin',
+      'run_project_task', 'job_status', 'job_logs', 'cancel_job'
     ]);
     expect(surfaceIsUseful('core', config.capabilities, 'darwin')).toBe(true);
     expect(surfaceIsUseful('desktop', config.capabilities, 'darwin')).toBe(false);
