@@ -56,7 +56,8 @@ all-folder grant, capabilities and exact active consent. **Startup does not
 rewrite the intent or rotate pairing credentials.** The listener serves only
 the anonymous challenge until proof and revalidation finish. A transient
 network/upstream failure pauses with cancellable backoff (2s, 10s, 30s, 2m,
-10m, 30m), then at most hourly within the 30-day refresh lifetime. This is
+10m, 30m), then at most hourly, with up to 30 days of retry delays per Core launch.
+The delay budget does not change a token’s own expiry. This is
 not an uptime guarantee. Wrong-target, TLS, redirect, security and consent
 failures stay closed without retries. Stop or Quit wakes a sleeping worker.
 For an already verified local listener, temporary unavailability of the

@@ -1628,7 +1628,7 @@ pub async fn connect_hosted_zrok(
     .map_err(|_| "Could not validate reserved route.".to_owned())??;
     let resume_on_startup = resume_on_startup.unwrap_or(false);
     let persistence = if resume_on_startup {
-        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly for up to the 30-day refresh lifetime. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
+        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly, with up to 30 days of retry delays per Core launch. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
     } else {
         "This verification is for this Core run only. ComGu will not automatically reopen the route next time."
     };
