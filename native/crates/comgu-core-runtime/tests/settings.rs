@@ -1408,3 +1408,44 @@ fn saved_cloudflared_without_fresh_native_receipt_never_starts_public_helper() {
     assert!(report.completed());
     assert!(!report.steps.contains(&ShutdownStep::CloudflaredStopped));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_legacy_provider_migration_refuses_launch_but_core_stays_live() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, SettingsEdit};
+    let scratch = Scratch::new("legacy-credential-runtime-refusal");
+    let profile = scratch.profile();
+    let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    let key = "synthetic fixture with a space";
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway":false,"tailscale":false,"zrok2":false,
+            "openai_tunnel":{"enabled":true,"api_key":key,"tunnel_id":DUMMY_TUNNEL_ID,
+                "binary_path":binary.to_string_lossy(),"surface":"core"}
+        }),
+    );
+    let path = profile.join(SETTINGS_FILE);
+    let prior = fs::read(&path).unwrap();
+    let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
+    assert_eq!(
+        runtime.connections().openai,
+        ConnectionStatus::refused(
+            "secure credential migration unavailable; original settings retained"
+        )
+    );
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "openai_tunnel".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+    assert!(runtime.shutdown().completed());
+    assert!(!Settings::load(&profile).unwrap().connections.openai_tunnel);
+}
