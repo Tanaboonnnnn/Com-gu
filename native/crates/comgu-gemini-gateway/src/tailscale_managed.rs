@@ -19,6 +19,7 @@ pub enum ManagedError {
     Invalid,
     Policy,
     Permission,
+    RegrantRequired(RegrantTicket),
     Conflict,
     Revoked,
     Daemon,
@@ -33,6 +34,7 @@ impl fmt::Display for ManagedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Invalid=>"Choose a canonical Tailscale Funnel URL and approved folder.",
+            Self::RegrantRequired(_)=>"The approved folders or rights changed. Confirm a new pairing for this same Tailscale address and primary workspace.",
             Self::Policy=>"This node has not enabled HTTPS/Funnel for that exact port.",
             Self::Permission=>"Tailscale denied permission to manage this node. ComGu did not enable operator rights.",
             Self::Conflict=>"The Tailscale port is in use or its configuration changed. No existing site is replaced and no alternate URL is selected.",
@@ -49,6 +51,113 @@ impl fmt::Display for ManagedError {
 }
 impl std::error::Error for ManagedError {}
 
+/// Opaque proof that the native dialog discussed these exact prior and
+/// proposed records, not a renderer-controlled "yes" or permanent consent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RegrantTicket([u8; 32]);
+impl fmt::Debug for RegrantTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegrantTicket(<private>)")
+    }
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    schema: u8,
+    issuer: String,
+    root: String,
+    grant: String,
+}
+fn ticket_for(
+    prior: &[u8],
+    desired: &[u8],
+    paired: Option<&[u8]>,
+    issuer: &str,
+    root: &str,
+    grant: &str,
+) -> Result<RegrantTicket, ManagedError> {
+    let old: Receipt = serde_json::from_slice(prior).map_err(|_| ManagedError::Records)?;
+    if old.schema != 1
+        || old.issuer != issuer
+        || old.root != root
+        || old.grant == grant
+        || old.grant.len() != 64
+        || !old
+            .grant
+            .bytes()
+            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+        || paired.is_some_and(|v| !crate::state::tailscale_regrant_source(v, issuer, &old.grant))
+    {
+        return Err(ManagedError::Records);
+    }
+    let mut binding = b"ComGu:managed-tailscale-regrant:v1".to_vec();
+    for field in [Some(prior), Some(desired), paired] {
+        match field {
+            Some(data) => {
+                binding.push(1);
+                binding.extend(crate::crypto::sha256(data));
+            }
+            None => binding.push(0),
+        }
+    }
+    Ok(RegrantTicket(crate::crypto::sha256(&binding)))
+}
+// On a regrant, the proving listener sees an empty candidate, never the
+// previous OAuth state. Failed/cancelled proof cannot erase working tokens.
+struct CandidateRecords {
+    inner: Arc<dyn HostedOwnerRecords>,
+    staging: AtomicBool,
+    staged_blank: std::sync::Mutex<Option<Vec<u8>>>,
+}
+impl fmt::Debug for CandidateRecords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TailscaleCandidateRecords(<private>)")
+    }
+}
+impl HostedOwnerRecords for CandidateRecords {
+    fn read(&self, r: HostedOwnerRecord) -> Result<Option<Vec<u8>>, crate::StateError> {
+        if r == HostedOwnerRecord::Pairing && self.staging.load(Ordering::Acquire) {
+            Ok(self
+                .staged_blank
+                .lock()
+                .map_err(|_| crate::StateError::Io)?
+                .clone())
+        } else {
+            self.inner.read(r)
+        }
+    }
+    fn replace(&self, r: HostedOwnerRecord, data: &[u8]) -> Result<(), crate::StateError> {
+        if !self.staging.load(Ordering::Acquire) {
+            return self.inner.replace(r, data);
+        }
+        if r != HostedOwnerRecord::Pairing {
+            return Err(crate::StateError::Io);
+        }
+        *self
+            .staged_blank
+            .lock()
+            .map_err(|_| crate::StateError::Io)? = Some(data.to_owned());
+        Ok(())
+    }
+    fn append_log(&self, line: &[u8]) -> Result<(), crate::StateError> {
+        self.inner.append_log(line)
+    }
+}
+impl CandidateRecords {
+    fn commit_blank(&self, prior: Option<&[u8]>) -> Result<(), ManagedError> {
+        let blank = self
+            .staged_blank
+            .lock()
+            .map_err(|_| ManagedError::Records)?
+            .take()
+            .ok_or(ManagedError::Records)?;
+        self.inner
+            .replace_if(HostedOwnerRecord::Pairing, prior, &blank)
+            .map_err(|_| ManagedError::Records)?;
+        self.staging.store(false, Ordering::Release);
+        Ok(())
+    }
+}
 type Current = Arc<dyn Fn() -> bool + Send + Sync>;
 const WAIT: u8 = 0;
 const SERVED: u8 = 1;
@@ -149,6 +258,29 @@ impl ManagedTailscale {
         current: Current,
         selected_root: &str,
     ) -> Result<Self, ManagedError> {
+        Self::open_inner(config, proxy, records, current, selected_root, None)
+    }
+    /// Only after a **second native owner confirmation** for this same issuer
+    /// and primary root, naming the new exact folder set/rights and that old
+    /// OAuth credentials will be invalidated. Never take the ticket from IPC.
+    pub fn open_regrant(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        records: Arc<dyn HostedOwnerRecords>,
+        current: Current,
+        selected_root: &str,
+        ticket: RegrantTicket,
+    ) -> Result<Self, ManagedError> {
+        Self::open_inner(config, proxy, records, current, selected_root, Some(ticket))
+    }
+    fn open_inner(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        records: Arc<dyn HostedOwnerRecords>,
+        current: Current,
+        selected_root: &str,
+        ticket: Option<RegrantTicket>,
+    ) -> Result<Self, ManagedError> {
         use crate::tailscale_daemon::Session;
         let RouteSpec::Tailscale { issuer } = &config.route else {
             return Err(ManagedError::Invalid);
@@ -177,8 +309,28 @@ impl ManagedTailscale {
             .read(HostedOwnerRecord::Route)
             .map_err(|_| ManagedError::Records)?;
         let fresh = previous.is_none();
-        match previous {
-            Some(v) if v != owner => return Err(ManagedError::Records),
+        let regrant = previous.as_ref().is_some_and(|v| v != &owner);
+        let mut old_pair = None;
+        match previous.as_deref() {
+            Some(v) if v != owner.as_slice() => {
+                old_pair = records
+                    .read(HostedOwnerRecord::Pairing)
+                    .map_err(|_| ManagedError::Records)?;
+                let expected = ticket_for(
+                    v,
+                    &owner,
+                    old_pair.as_deref(),
+                    &issuer,
+                    selected_root,
+                    &hex(&grant.digest()),
+                )?;
+                match ticket {
+                    None => return Err(ManagedError::RegrantRequired(expected)),
+                    Some(given) if given != expected => return Err(ManagedError::Revoked),
+                    _ => {}
+                }
+            }
+            _ if ticket.is_some() => return Err(ManagedError::Revoked),
             None => {
                 for slot in [HostedOwnerRecord::Pairing, HostedOwnerRecord::Resume] {
                     if records
@@ -198,19 +350,18 @@ impl ManagedTailscale {
         // A failed policy/proof (or a typo) must not permanently claim the
         // profile's route. Before proof, require the original empty record or
         // this exact claim; once committed, absence also revokes authority.
-        let require_receipt = Arc::new(AtomicBool::new(!fresh));
+        let require_receipt = Arc::new(AtomicBool::new(!fresh && !regrant));
         let require = require_receipt.clone();
         let receipt = owner.clone();
+        let initial = previous.clone();
         let verified = records.clone();
         let bound: Current = Arc::new(move || {
             current()
                 && grant.is_current()
-                && verified
-                    .read(HostedOwnerRecord::Route)
-                    .is_ok_and(|r| match r {
-                        Some(v) => v == receipt,
-                        None => !require.load(Ordering::Acquire),
-                    })
+                && verified.read(HostedOwnerRecord::Route).is_ok_and(|r| {
+                    r.as_deref() == Some(receipt.as_slice())
+                        || (!require.load(Ordering::Acquire) && r == initial)
+                })
         });
         if !bound() {
             return Err(ManagedError::Revoked);
@@ -224,10 +375,21 @@ impl ManagedTailscale {
         let mapped = session.predicate();
         let gate = Arc::new(Gate::new(Arc::new(move || bound() && mapped()))?);
         let held = socket.try_clone().map_err(|_| ManagedError::Listener)?;
+        let candidate = regrant.then(|| {
+            Arc::new(CandidateRecords {
+                inner: records.clone(),
+                staging: AtomicBool::new(true),
+                staged_blank: std::sync::Mutex::new(None),
+            })
+        });
+        let pair_backend: Arc<dyn HostedOwnerRecords> = match &candidate {
+            Some(c) => c.clone(),
+            None => records.clone(),
+        };
         let gateway = match RunningGateway::start_owner_tailscale(
             config,
             proxy,
-            records.clone(),
+            pair_backend,
             held,
             gate.clone(),
         ) {
@@ -255,7 +417,45 @@ impl ManagedTailscale {
             managed.close()?;
             return Err(ManagedError::Proof);
         }
-        if fresh
+        if let Some(candidate) = &candidate {
+            // Stage a genuine blank for the new grant without touching the
+            // old provider records. Stop before CAS on cancellation/proof loss.
+            if !gate.owner()
+                || managed
+                    .gateway
+                    .as_ref()
+                    .ok_or(ManagedError::Listener)?
+                    .revoke()
+                    .is_err()
+            {
+                managed.close()?;
+                return Err(ManagedError::Records);
+            }
+            if !gate.owner()
+                || records
+                    .replace_if(HostedOwnerRecord::Route, previous.as_deref(), &owner)
+                    .is_err()
+            {
+                managed.close()?;
+                return Err(ManagedError::Records);
+            }
+            // If interrupted after receipt CAS, normal restart sees the new
+            // explicit grant and rejects any old-scope credential; never reuse.
+            if candidate.commit_blank(old_pair.as_deref()).is_err() {
+                // Only roll back an exactly observed, untouched prior pair;
+                // never restore stale source bytes or overwrite an intervening
+                // regrant after an ambiguous native store error.
+                if let Some(prior) = previous.as_deref()
+                    && records
+                        .read(HostedOwnerRecord::Pairing)
+                        .is_ok_and(|v| v == old_pair)
+                {
+                    let _ = records.replace_if(HostedOwnerRecord::Route, Some(&owner), prior);
+                }
+                managed.close()?;
+                return Err(ManagedError::Records);
+            }
+        } else if fresh
             && (!gate.owner()
                 || records
                     .replace_if(HostedOwnerRecord::Route, None, &owner)
@@ -505,5 +705,144 @@ mod tests {
         );
         gw.stop();
         assert!(!dir.join("never-created").exists());
+    }
+
+    #[derive(Default, Debug)]
+    struct RegrantFixture {
+        route: std::sync::Mutex<Option<Vec<u8>>>,
+        pair: std::sync::Mutex<Option<Vec<u8>>>,
+    }
+    impl RegrantFixture {
+        fn slot(
+            &self,
+            r: HostedOwnerRecord,
+        ) -> Result<&std::sync::Mutex<Option<Vec<u8>>>, crate::StateError> {
+            match r {
+                HostedOwnerRecord::Route => Ok(&self.route),
+                HostedOwnerRecord::Pairing => Ok(&self.pair),
+                _ => Err(crate::StateError::Io),
+            }
+        }
+    }
+    impl HostedOwnerRecords for RegrantFixture {
+        fn read(&self, r: HostedOwnerRecord) -> Result<Option<Vec<u8>>, crate::StateError> {
+            Ok(self.slot(r)?.lock().unwrap().clone())
+        }
+        fn replace(&self, r: HostedOwnerRecord, data: &[u8]) -> Result<(), crate::StateError> {
+            *self.slot(r)?.lock().unwrap() = Some(data.to_vec());
+            Ok(())
+        }
+        fn replace_if(
+            &self,
+            r: HostedOwnerRecord,
+            prior: Option<&[u8]>,
+            data: &[u8],
+        ) -> Result<(), crate::StateError> {
+            let mut slot = self.slot(r)?.lock().unwrap();
+            if slot.as_deref() != prior {
+                return Err(crate::StateError::Io);
+            }
+            *slot = Some(data.to_vec());
+            Ok(())
+        }
+        fn append_log(&self, _: &[u8]) -> Result<(), crate::StateError> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn changed_grant_requests_fresh_native_consent_before_stock_daemon_or_records() {
+        use crate::gateway::authority_fixture as f;
+        let records = Arc::new(RegrantFixture::default());
+        let proxy = f::StubProxy::new().into_proxy();
+        let old_grant = "a1".repeat(32);
+        let route = |root: &str| {
+            serde_json::to_vec(&serde_json::json!({"schema":1,"issuer":f::TAILSCALE_ISSUER,"root":root,"grant":&old_grant})).unwrap()
+        };
+        let previous = route("docs");
+        records
+            .replace(HostedOwnerRecord::Route, &previous)
+            .unwrap();
+        let pair=serde_json::to_vec(&serde_json::json!({"version":1,"issuer":f::TAILSCALE_ISSUER,"routeKind":crate::RouteKind::Tailscale.as_str(),"grantScope":&old_grant,"paired":false})).unwrap();
+        records.replace(HostedOwnerRecord::Pairing, &pair).unwrap();
+        let config = GatewayConfig::new(
+            RouteSpec::Tailscale {
+                issuer: f::TAILSCALE_ISSUER.to_owned(),
+            },
+            0,
+            "not-opened",
+        )
+        .with_pin_style(PinStyle::Grouped);
+        let before = || {
+            ManagedTailscale::open(
+                config.clone(),
+                proxy.clone(),
+                records.clone(),
+                Arc::new(|| true),
+                "docs",
+            )
+        };
+        let Err(ManagedError::RegrantRequired(ticket)) = before() else {
+            panic!("native regrant expected")
+        };
+        assert_eq!(
+            records.read(HostedOwnerRecord::Route).unwrap().as_deref(),
+            Some(previous.as_slice())
+        );
+        assert_eq!(
+            records.read(HostedOwnerRecord::Pairing).unwrap().as_deref(),
+            Some(pair.as_slice())
+        );
+        // The same-scope ticket cannot authorize a different saved pairing or
+        // primary workspace. Both decisions happen before any socket opens.
+        let mut new_pair = pair.clone();
+        new_pair.push(b' ');
+        records
+            .replace(HostedOwnerRecord::Pairing, &new_pair)
+            .unwrap();
+        assert!(matches!(
+            ManagedTailscale::open_regrant(
+                config.clone(),
+                proxy.clone(),
+                records.clone(),
+                Arc::new(|| true),
+                "docs",
+                ticket
+            ),
+            Err(ManagedError::Revoked)
+        ));
+        records
+            .replace(HostedOwnerRecord::Route, &route("other"))
+            .unwrap();
+        assert!(matches!(before(), Err(ManagedError::Records)));
+    }
+    #[test]
+    fn proposed_grant_has_no_old_pair_and_cannot_overwrite_changed_pair_on_commit() {
+        let underlying = Arc::new(RegrantFixture::default());
+        let slot = HostedOwnerRecord::Pairing;
+        underlying.replace(slot, b"previous").unwrap();
+        let candidate = CandidateRecords {
+            inner: underlying.clone(),
+            staging: AtomicBool::new(true),
+            staged_blank: std::sync::Mutex::new(None),
+        };
+        assert_eq!(candidate.read(slot).unwrap(), None);
+        candidate.replace(slot, b"empty-new-scope").unwrap();
+        assert_eq!(underlying.read(slot).unwrap().unwrap(), b"previous");
+        underlying.replace(slot, b"concurrent-replacement").unwrap();
+        assert_eq!(
+            candidate.commit_blank(Some(b"previous")),
+            Err(ManagedError::Records)
+        );
+        assert_eq!(
+            underlying.read(slot).unwrap().unwrap(),
+            b"concurrent-replacement"
+        );
+        candidate.replace(slot, b"empty-new-scope").unwrap();
+        candidate
+            .commit_blank(Some(b"concurrent-replacement"))
+            .unwrap();
+        assert_eq!(underlying.read(slot).unwrap().unwrap(), b"empty-new-scope");
+        candidate.replace(slot, b"fresh-pair").unwrap();
+        assert_eq!(underlying.read(slot).unwrap().unwrap(), b"fresh-pair");
     }
 }
