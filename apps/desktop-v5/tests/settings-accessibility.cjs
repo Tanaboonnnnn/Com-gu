@@ -9,6 +9,14 @@ const { JSDOM } = require('jsdom');
 const asset = name => readFileSync(join(__dirname, '../assets', name), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+// Select the actual provider, as an owner must. Provider-specific controls no
+// longer live in the DOM beneath an unrelated connector's Setup flow.
+function chooseRoute(d, route) {
+  const select = d.querySelector('#setup-route');
+  select.value = route;
+  select.dispatchEvent(new d.defaultView.Event('change', {bubbles:true}));
+}
+
 async function setup(t, firstRun = false, stopped = false, options = {}) {
   const dom = new JSDOM(asset('index.html'), { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(async () => { await settle(); dom.window.close(); });
@@ -32,6 +40,12 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
     if (!responses[command]) throw Error('unexpected command: ' + command);
     return responses[command](args);
   } };
+  // jsdom has the dialog element but may not implement its top-layer methods.
+  // Give this DOM-only suite the same open/close event contract as WebKit/WebView2.
+  const dialog = w.HTMLDialogElement.prototype;
+  dialog.showModal ||= function() { this.open = true; };
+  dialog.close ||= function() { this.open = false; this.dispatchEvent(new w.Event('close')); };
+  w.TextEncoder ||= TextEncoder;
   w.CSS ||= {};
   w.CSS.escape ||= s => s.replace(/[^a-z0-9-]/gi, c => '\\' + c);
   const nativeInterval = w.setInterval;
@@ -43,7 +57,7 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
   w.matchMedia = () => ({ matches: false });
   w.eval(asset('activity.js'));
   await settle();
-  if (!firstRun) { d.querySelector('.nav-btn[data-page=home]').click(); await settle(); }
+  if (firstRun) { d.querySelector('.nav-btn[data-page=connections]').click(); await settle(); }
   return { d, w, calls, poll: async () => { poll(); await settle(); },
     revoke: () => { owned = false; }, finishAdd: () => resolveAdd(false) };
 }
@@ -169,11 +183,11 @@ test('connection status check never claims provider login, preserves completed d
   assert.equal(d.querySelector('details[data-step=gemini]'), null);
   details.open = true;
   assert.equal((details.closest('.step').textContent.match(/Add the Core connector in ChatGPT; the Desktop connector is optional\./g) || []).length, 1);
-  const selector = details.querySelector('.field-row button');
-  selector.click();
   const input = details.querySelector('input');
   assert.equal(input.value, 'comgu_core');
-  assert.equal(d.activeElement, input);
+  assert.equal(input.readOnly, true);
+  assert.ok(!input.closest('.field-row').querySelector('button'));
+  input.focus(); input.select();
   assert.equal(input.selectionEnd - input.selectionStart, 'comgu_core'.length);
   const count = calls.length;
   d.querySelector('#connections-refresh').click(); await settle();
@@ -192,15 +206,18 @@ test('activity shows exact Job ID and partial history, updates elapsed clock, an
   let clock = 3000, revision = 1;
   const { d, w, poll } = await setup(t, false, false, { responses: {
     activity_list: () => ({ running: [{ ...job, revision }], history: [], limit: 100, truncated: true }),
-    activity_detail: () => ({ ...job }),
+    activity_detail: () => ({ ...job, execution: {command: job.command, combined_output:job.output, output_source:'live_pty', exit_code:null} }),
   } });
   w.Date.now = () => clock;
   d.querySelector('.nav-btn[data-page=activity]').click(); await settle();
   assert.match(d.querySelector('#history-list').textContent, /Older jobs may not appear/);
+  assert.equal(d.querySelector('#running-list details').open, false);
+  d.querySelector('#running-list .job').click(); await settle();
+  assert.equal(d.querySelector('#detail-card').closest('details').open, true);
   const input = d.querySelector('#detail-body input[readonly]');
   assert.equal(input.value, job.id);
-  d.querySelector('#detail-body .field-row button').click();
-  assert.equal(d.activeElement, input);
+  assert.ok(!d.querySelector('#detail-body .field-row button'));
+  input.focus();assert.equal(d.activeElement, input);
   const row = d.querySelector('#running-list .job');
   row.focus();
   const duration = () => d.querySelector('#running-list .job-side').textContent;
@@ -256,7 +273,7 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
     assert.equal(mode().value, 'edit');
     assert.match(mode().selectedOptions[0].textContent, words.saved);
     assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, words.limit);
-    await nav('connections');
+    await nav('connections'); chooseRoute(d,'zrok2');
     const setup = d.querySelector('#setup-body').textContent;
     assert.match(setup, words.scope);
     assert.match(setup, words.desc);
@@ -507,7 +524,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   assert.equal(calls.find(c => c.command === 'folder_share').args.gemini, 'edit');
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /Saved Edit grant/);
 
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(d.querySelector('#setup-body').textContent, /not reported live/);
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
   // Only the actual Gemini projection (not the ChatGPT tool list) can
@@ -539,7 +556,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   locale.dispatchEvent(new w.Event('change'));
   await nav('home');
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /บันทึกสิทธิ์แก้ไขแล้ว/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
   assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: files_patch_v1/);
   assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
@@ -550,7 +567,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   await nav('home'); await poll();
   assert.equal(mode().value, 'edit');
   assert.match(mode().selectedOptions[0].textContent, /สิทธิ์เดิม/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
 });
 
@@ -603,7 +620,7 @@ test('hosted zrok2 actions require reported owner support and never receive pair
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
   const submits=calls.filter(c=>c.command==='connect_hosted_zrok');
   assert.equal(submits.length,2);
-  assert.deepEqual(JSON.parse(JSON.stringify(submits[1].args)),{issuer,selectedRoot:'gemini-project'});
+  assert.deepEqual(JSON.parse(JSON.stringify(submits[1].args)),{issuer,selectedRoot:'gemini-project',resumeOnStartup:true});
   assert.ok(!d.querySelector('[data-zrok-hosted-setup]'));
   assert.match(d.querySelector('#setup-body').textContent,/public route proof succeeded/);
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/A current OAuth pairing is reported by Core|retained OAuth pairing is resumable/);
@@ -650,8 +667,8 @@ test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readin
   status.available=true;
   roots.push({alias:'two',path:'/fixture/two',chatgpt:false,gemini:'edit'});
   await poll();
-  assert.equal(d.querySelector('[data-zrok-hosted-setup]'),null);
-  assert.match(d.querySelector('#setup-body').textContent,/Exactly one currently approved Gemini workspace/);
+  const primary=d.querySelector('[data-zrok-hosted-setup] select[name=primary]');
+  assert.deepEqual([...primary.options].map(o=>o.value), ['one','two']);
   assert.ok(!calls.some(c=>c.command==='connect_hosted_zrok'));
 });
 
@@ -719,7 +736,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.equal(saved,false); // native confirmation refused
   assert.equal(toggle('home').getAttribute('aria-checked'),'false');
   assert.equal(d.activeElement,toggle('home'));
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
   consent=true;
   names=['read','find','screenshot','click']; // generic tools are not Gemini's actual wire contract
@@ -742,7 +759,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.equal(d.querySelector('[data-focus=tool-clipboard_write]').getAttribute('aria-pressed'),'false');
   const locale=d.querySelector('#locale-select');
   locale.value='th'; locale.dispatchEvent(new w.Event('change'));
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(status('connections'), /Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
   assert.match(d.getElementById('gemini-desktop-note-connections').textContent,/เดสก์ท็อปทั้งหมด.*สลับหน้าต่าง.*จับคู่ใหม่.*ถอนสิทธิ์/);
 
@@ -1102,7 +1119,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   toggle().focus(); toggle().click(); await settle();
   assert.equal(root.gemini_command,false);
   assert.equal(toggle().getAttribute('aria-pressed'),'false');
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   allow=true;
   await nav('home');
@@ -1110,7 +1127,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   assert.equal(root.gemini_command,true);
   assert.equal(toggle().getAttribute('aria-pressed'),'true');
   assert.match(note(),/Saved on/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   // Core tools alone cannot prove live Gemini commands.
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   reported=true;await poll();
@@ -1122,7 +1139,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   assert.match(note(),/Saved on · not currently qualified.*workspace changed/);
   assert.equal(toggle().disabled,false);
   root.gemini_command_active=true;await poll();
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   names=['terminal','shell'];await poll();
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));
@@ -1191,18 +1208,25 @@ test('saved Cloudflared remains stopped until an explicit native picker/confirma
 });
 
 
-test('four-tab Home is the single tool inventory and version opens existing Updates', async t => {
+test('v4 three-tab Home is the single tool inventory and version opens existing Updates', async t => {
   const {d, calls} = await setup(t, false, false, {responses:{
     core_status:()=>({owned:true,can_start:false,core:'running',admitted:true,profile:'fixture',version:'5.0.1'}),
     update_status:()=>({state:'idle',current_version:'5.0.1'}),
     desktop_preferences:()=>({autostart_available:false,autostart_enabled:false,tray_available:false,close_to_tray:false}),
   }});
-  assert.deepEqual([...d.querySelectorAll('nav [data-page]')].map(x=>x.dataset.page),['home','connections','activity','status']);
+  assert.deepEqual([...d.querySelectorAll('nav [data-page]')].map(x=>x.dataset.page),['home','connections','activity']);
   assert.equal(d.querySelectorAll('#tools-list').length,1);
   assert.equal(d.querySelector('#tools-list').closest('.panel').dataset.panel,'home');
   assert.equal(d.querySelector('#version').textContent,'v5.0.1');
   d.querySelector('#version').click(); await settle();
-  assert.equal(d.querySelector('.panel.is-active').dataset.panel,'status');
+  assert.equal(d.querySelector('.panel.is-active').dataset.panel,'home');
+  assert.ok(d.querySelector('#update-panel').open);
+  assert.equal(d.querySelector('#update-card').closest('dialog').id,'update-panel');
+  assert.equal(d.activeElement.id,'update-close');
+  d.querySelector('#update-close').click();
+  assert.ok(!d.querySelector('#update-panel').open);
+  assert.equal(d.querySelector('#update-card').closest('.panel').dataset.panel,'status');
+  assert.equal(d.activeElement.id,'version');
   assert.ok(calls.some(c=>c.command==='update_status'));
   assert.ok(!calls.some(c=>['update_check','update_install'].includes(c.command)));
 });
@@ -1374,11 +1398,12 @@ test('busy and same-profile confirmed Stop retain only labeled last-known runnin
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     core_status:()=>({core,profile,owned:core==='running',can_start:core==='not_connected',owner_busy:core==='busy',admitted:true}),
     activity_list:()=>({running:[running],history:[ended],revision:1}),
-    activity_detail:()=>running,
+    activity_detail:()=>({...running,execution:{command:running.command,combined_output:running.output,output_source:'live_pty',exit_code:null}}),
   }});
   w.Date.now=()=>clock;
   d.querySelector('.nav-btn[data-page=activity]').click();await settle();
   await poll();
+  d.querySelector('#running-list .job').click();await settle();
   assert.equal(d.querySelector('#running-list .job-side').textContent,'2s');
   assert.ok(d.querySelector('#running-list .job-dot.is-running'));
   assert.match(d.querySelector('#detail-body').textContent,/last output/);
@@ -1472,7 +1497,7 @@ test('same-access patch description reflects actual operation capabilities, not 
     },
   }});
   assert.match(d.querySelector('#folders-body').textContent,/Renaming this folder revokes its saved Gemini/);
-  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle(); chooseRoute(d,'zrok2');
   const body=()=>d.querySelector('#setup-body').textContent;
   assert.match(body(),/Core reports apply_patch operations: Create, Edit, Move \/ rename, Delete/);
   assert.match(body(),/Legacy Edit and files_patch_v1.*existing files only/);
@@ -1484,4 +1509,81 @@ test('same-access patch description reflects actual operation capabilities, not 
   extra=false;await poll();assert.match(body(),/No file creation, deletion or rename through these edit tools/);
   extra=true;readOnly=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
   readOnly=false;fail=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
+});
+
+test('expanded Activity follows its durable ID into History; late output cannot populate another disclosure', async t => {
+  let aDone=false, hold=false, resolveA;
+  const a={id:'activity-A',kind:'exec',state:'running',created_at:10,started_at:11,preview:'A'},
+        b={id:'activity-B',kind:'exec',state:'running',created_at:20,started_at:21,preview:'B'};
+  function detail(job) {
+    return {...job, copy_revision:'revision-'+job.id, command_truncated:false,
+      command:'DO NOT DISPLAY RAW PAYLOAD',output:'DO NOT DISPLAY RAW OUTPUT',
+      execution:{command:'command '+job.id,cwd:'/demo',output_source:job.state==='running'?'live_pty':'recorded_summary',
+        combined_output:'output '+job.id,output_truncated:false,exit_code:job.state==='succeeded'?0:null}};
+  }
+  const {d,calls,poll}=await setup(t,false,false,{responses:{
+    activity_list:()=>({revision:aDone?2:1,running:aDone?[b]:[a],history:aDone?[{...a,state:'succeeded',finished_at:100}]:[]}),
+    activity_detail:({id})=>id===a.id && hold ? new Promise(r=>{resolveA=r;}) :
+      detail(id===a.id ? {...a,state:aDone?'succeeded':'running'} : b),
+    activity_copy:()=>true,
+  }});
+  d.querySelector('nav [data-page=activity]').click();await settle();
+  assert.equal(calls.filter(c=>c.command==='activity_detail').length,0);
+  const row=id=>d.querySelector('[data-job-id="'+id+'"]');
+  row(a.id).click();await settle();
+  const panel=d.querySelector('[data-panel=activity]');panel.scrollTop=47;
+  aDone=true;hold=true;await poll();
+  assert.equal(typeof resolveA,'function');
+  assert.equal(row(a.id).closest('[role=list]').id,'history-list');
+  assert.equal(row(a.id).parentElement.open,true);
+  assert.equal(row(b.id).parentElement.open,false);
+  assert.equal(d.querySelector('#detail-card').closest('details'),row(a.id).parentElement);
+  assert.equal(panel.scrollTop,47);
+  row(b.id).click();await settle();
+  resolveA(detail({...a,state:'succeeded'}));await settle();await settle();
+  const current=d.querySelector('#detail-body');
+  assert.match(current.textContent,/output activity-B/);
+  assert.doesNotMatch(current.textContent,/activity-A|DO NOT DISPLAY/);
+  assert.equal(row(a.id).parentElement.open,false);
+  assert.equal(d.querySelector('#detail-card').closest('details'),row(b.id).parentElement);
+  const copy=[...current.querySelectorAll('button')].find(el=>el.textContent==='Copy output');
+  assert.ok(!copy.disabled);copy.click();await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='activity_copy').args)),
+    {id:b.id,field:'combined_output',revision:'revision-'+b.id});
+  row(b.id).click();await settle();
+  assert.equal(row(b.id).parentElement.open,false);
+  assert.equal(d.querySelector('#detail-card').parentElement.id,'activity-detail-park');
+});
+
+test('multi-folder zrok verifies only the selected primary; scope changes invalidate stale drafts',async t=>{
+  const status={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false,busy:false};
+  const roots=[{alias:'z',path:'/z',gemini:'edit'},{alias:'a',path:'/a',gemini:'read'},{alias:'off',path:'/off',gemini:'off'}];
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[...roots],hosted_zrok:status}),connect_hosted_zrok:()=>true,
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();
+  const chooser=d.querySelector('#setup-route');chooser.value='zrok2';chooser.dispatchEvent(new w.Event('change'));await settle();
+  const draft=()=>d.querySelector('[data-zrok-hosted-setup]');
+  draft().open=true;await settle();
+  const old=draft().querySelector('form'), uri='https://fixture.shares.zrok.io';
+  assert.deepEqual([...old.elements.primary.options].map(o=>o.value),['a','z']);
+  old.elements.primary.value='z';old.elements.issuer.value=uri;
+  roots.reverse();await poll();assert.equal(draft().querySelector('form'),old);
+  roots.find(r=>r.alias==='a').gemini='off';await poll();
+  assert.ok(!old.isConnected);old.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.ok(!calls.some(c=>c.command==='connect_hosted_zrok'));
+  draft().open=true;await settle();
+  status.saved_ready=true;await poll();
+  draft().open=true;await settle();
+  const form=draft().querySelector('form');form.elements.issuer.value=uri;
+  // A retained legacy route is manual until the owner explicitly chooses otherwise.
+  assert.equal(form.elements.resumeOnStartup.checked,false);
+  form.elements.resumeOnStartup.checked=true;
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='connect_hosted_zrok').args)),{issuer:uri,selectedRoot:'z',resumeOnStartup:true});
+  status.busy=true;await poll();
+  assert.equal(draft(),null);
+  assert.match(d.querySelector('#setup-body').textContent,/connection operation is in progress/);
+  assert.ok(!d.querySelector('[data-focus=hosted-zrok-url]'));
+  assert.ok(d.querySelector('[data-focus=hosted-zrok-stop]'));
 });
