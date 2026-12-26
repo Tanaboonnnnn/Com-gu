@@ -1662,3 +1662,23 @@ test('Tailscale ambiguous mapping and cleanup failure have separate fixed diagno
   await submit();assert.match(d.querySelector('#toast').textContent,/removal.*could not be confirmed/);
   assert.equal(calls.filter(c=>c.command==='connect_hosted_tailscale').length,2);
 });
+
+
+test('native cancellation of changed-scope Tailscale regrant sends no ticket or automatic follow-up',async t=>{
+  const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
+  const roots=[{alias:'project',path:'/project',gemini:'full',chatgpt:false}];
+  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_tailscale:status}),
+    connect_hosted_tailscale:()=>false, // the second native approval declines
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();chooseRoute(d,'tailscale');
+  const draft=d.querySelector('[data-managed-tailscale]');draft.open=true;await settle();
+  const form=draft.querySelector('form');form.elements.issuer.value='https://fixture.tailnet.ts.net/comgu';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+  await poll();await poll();
+  assert.equal(calls.filter(c=>c.command==='connect_hosted_tailscale').length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='connect_hosted_tailscale').args)),{
+    issuer:'https://fixture.tailnet.ts.net/comgu',selectedRoot:'project'});
+  assert.ok(!calls.some(c=>c.command.includes('regrant')||c.command==='arm_hosted_tailscale_pairing'));
+  assert.ok(!d.querySelector('[data-focus=hosted-tailscale-pair]'));
+});
