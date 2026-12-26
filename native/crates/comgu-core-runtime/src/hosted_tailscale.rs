@@ -357,10 +357,10 @@ impl HostedTailscaleOwner {
         self.0.alive.store(false, Ordering::Release);
         // The worker sees revoked authority during the bounded proof operation;
         // join its owner slot here instead of abandoning a foreground child.
-        if let Ok(mut slot) = self.0.managed.lock() {
-            if let Some(tunnel) = slot.take() {
-                let _ = tunnel.stop();
-            }
+        if let Ok(mut slot) = self.0.managed.lock()
+            && let Some(tunnel) = slot.take()
+        {
+            let _ = tunnel.stop();
         }
     }
 }
