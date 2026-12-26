@@ -2503,6 +2503,13 @@ mod tests {
 
     #[test]
     fn typed_owner_records_keep_oauth_closed_until_intent_and_resume_after_reproof() {
+        // Same real fixed port sequentially: historical one-shot + opt-in v2.
+        for persistent in [false, true] {
+            check_typed_owner_resume(persistent);
+        }
+    }
+
+    fn check_typed_owner_resume(persistent: bool) {
         use super::authority_fixture as fixture;
         use crate::{HostedOwnerRecord as Record, HostedOwnerRecords};
 
@@ -2626,8 +2633,14 @@ mod tests {
             404
         );
         records.refuse_resume.store(false, Ordering::Release);
-        gateway.connect_zrok("docs", "test-scope", 3).unwrap();
-        assert!(records.read(Record::Resume).unwrap().is_some());
+        gateway
+            .connect_zrok_with_startup_proof("docs", "test-scope", 3, persistent)
+            .unwrap();
+        let consent = records.read(Record::Resume).unwrap().unwrap();
+        assert!(
+            matches!(crate::issuer::parse_zrok_resume(&consent).unwrap(),
+            ZrokResumeIntent::Active(record) if record.startup_proof() == persistent)
+        );
         publication.store(true, Ordering::Release);
         assert!(gateway.zrok_ready());
         let armed = gateway.arm_manual().unwrap();
@@ -2726,7 +2739,14 @@ mod tests {
             404
         );
         prove(&restarted, &client);
-        restarted.connect_zrok("docs", "test-scope", 3).unwrap();
+        // Preapproved mode performs no disk write on restart. Ensure
+        // publication/refresh still work when *every* intent write is refused.
+        if persistent {
+            records.refuse_resume.store(true, Ordering::Release);
+        } else {
+            restarted.connect_zrok("docs", "test-scope", 3).unwrap();
+        }
+        assert_eq!(records.read(Record::Resume).unwrap().unwrap(), consent);
         assert!(!restarted.zrok_ready());
         publication.store(true, Ordering::Release);
         assert_eq!(
@@ -2814,6 +2834,7 @@ mod tests {
             assert!(!String::from_utf8_lossy(&expired.body).contains(secret));
         }
         publication.store(false, Ordering::Release);
+        records.refuse_resume.store(false, Ordering::Release);
         restarted.stop_zrok().unwrap();
         assert!(matches!(
             crate::issuer::parse_zrok_resume(&records.read(Record::Resume).unwrap().unwrap())

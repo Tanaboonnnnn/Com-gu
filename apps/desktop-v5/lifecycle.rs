@@ -1174,7 +1174,7 @@ pub async fn folder_list(
             // No saved URL, proof path/response, PIN or OAuth client returned.
             // Recheck the in-process incarnation after the status snapshot.
             lifecycle.hosted_zrok_current(&marker, false).then(|| {
-                serde_json::json!({"available":status.available, "busy":status.busy, "saved_ready":status.saved_ready,
+                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
         });
@@ -1619,21 +1619,21 @@ pub async fn connect_hosted_zrok(
     let (marker, owner) = lifecycle.hosted_zrok_session()?;
     let validate_issuer = issuer.clone();
     let validate_root = selected_root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let folder_scope = tauri::async_runtime::spawn_blocking(move || {
         owner
-            .validate_request(&validate_issuer, &validate_root)
+            .confirmation_scope(&validate_issuer, &validate_root)
             .map_err(hosted_zrok_error)
     })
     .await
     .map_err(|_| "Could not validate reserved route.".to_owned())??;
     let resume_on_startup = resume_on_startup.unwrap_or(false);
     let persistence = if resume_on_startup {
-        "Also permit one fresh anonymous verification after each ComGu start, for this exact share, folder and unchanged permissions. A successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
+        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly for up to the 30-day refresh lifetime. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
     } else {
         "This verification is for this Core run only. ComGu will not automatically reopen the route next time."
     };
     let description = format!(
-        "Reserved issuer: {issuer}\nApproved Gemini root: /{selected_root}\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action.\n\n{persistence}"
+        "Reserved issuer: {issuer}\nPrimary Gemini folder: /{selected_root}\nAll Gemini-enabled folders and their existing grants: {folder_scope}\nSeparately approved desktop permissions remain unchanged.\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action.\n\n{persistence}"
     );
     if !hosted_zrok_dialog(
         window,

@@ -5,10 +5,10 @@ Linux/Ubuntu and qualified ordinary-user Windows Core owner. Native desktop conf
 existing user-owned Reserved Name and the selected already approved Gemini
 folder, acknowledging public HTTPS sign-in. The owner handle is not a local
 control-token RPC, an MCP tool, a provider account manager or a raw Gemini
-route. Reading state never initiates a request. Startup can attempt one fresh proof only after the separate, explicit restart opt-in below.
+route. Reading state never initiates a request. Only a previously proved native-confirmed persistent connection can be reproved automatically.
 
-The candidate requires exactly one Gemini-enabled workspace, a current
-immutable read/find grant, and an actual exclusive profile lease. It refuses
+The candidate requires at least one explicitly Gemini-enabled workspace, a current
+immutable read/find grant, and an actual exclusive profile lease. Choose one primary workspace if several are enabled. Native confirmation lists **all** Gemini-enabled aliases and existing modes; the primary is not a claim that only one folder is reachable. GPT-only folders are never added. Changing any bound folder/permission invalidates old consent and credentials without widening them. It refuses
 if an active/selected legacy gateway or zrok fixture is configured, if any
 MCP-approved folder overlaps the private profile, or if storage is unsafe.
 The Linux owner state resides in the fixed `gemini-zrok-native` child of the
@@ -50,14 +50,20 @@ revokes stale owner handle clones but preserves an existing active intent.
 “verify on startup” preference, old or new one-time approvals are inert on
 restart. If the owner enables it, an active schema-2 intent with explicit
 `verifyOnStartup: true` is committed only after successful proof. On a
-subsequent start the owner attempts exactly one fresh proof after checking
-the held private profile, issuer, route-file identity, selected folder,
-immutable grant, capabilities and unchanged intent again. The listener
-serves only its anonymous challenge until the new proof and intent commit
-succeed. There is no timer retry, skipped challenge, implicit grant or
-external share management. Failure leaves OAuth closed; manually Verify
-after correcting the share or network. Matching stored OAuth pairing may
-resume after reproof; it is not replaced just because access expired.
+subsequent start the owner proves the reserved name again after checking
+the held private profile, issuer, route-file identity, primary, immutable
+all-folder grant, capabilities and exact active consent. **Startup does not
+rewrite the intent or rotate pairing credentials.** The listener serves only
+the anonymous challenge until proof and revalidation finish. A transient
+network/upstream failure pauses with cancellable backoff (2s, 10s, 30s, 2m,
+10m, 30m), then at most hourly within the 30-day refresh lifetime. This is
+not an uptime guarantee. Wrong-target, TLS, redirect, security and consent
+failures stay closed without retries. Stop or Quit wakes a sleeping worker.
+For an already verified local listener, temporary unavailability of the
+external share does not itself invalidate its route or pairing.
+Normal access expiry is handled by the existing refresh verifier; revoked
+or actually expired refresh credentials require owner action. No paid API
+or account/share management is involved.
 
 Stop revokes the opt-in and writes a stopped schema-1 record. To switch
 restart preferences on an already proven route, Stop then Verify again.
