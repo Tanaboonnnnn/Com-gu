@@ -81,11 +81,12 @@ listener, launches a process or contacts a provider. `transport` adds the
 smallest explicit seam needed to exercise the real adapters over real
 sockets, HTTP and a supervised child process:
 
-- `LocalApiEndpoint` / `LocalApiClient`: read-only `/localapi/v0/status`,
-  `/serve-config` and `/prefs` GETs over a Unix domain socket (production
-  default on Unix: `/var/run/tailscale/tailscaled.sock`) or an explicit
-  loopback TCP endpoint for Windows tests. The Windows production named-pipe
-  helper is not implemented in this crate.
+- `LocalApiEndpoint` / `LocalApiClient`: read-only `/localapi/v0/status?peers=false`,
+  `/serve-config` and `/prefs` GETs. Unix uses the stock Unix socket
+  (`/var/run/tailscale/tailscaled.sock`); Windows uses the fixed
+  Administrators-protected stock service pipe. A loopback TCP fixture proves
+  the protocol, not a real Tailscale login. Neither observing an existing map
+  nor preparing a conditional edit creates a public endpoint.
 - `LoopbackHttpBase`, `ZrokApiClient`, `ZrokProof` and
   `verify_zrok_proof_loopback`: loopback-only plain-HTTP zrok2 API and public
   proof seam. The hosted HTTPS transport is not implemented in this slice.

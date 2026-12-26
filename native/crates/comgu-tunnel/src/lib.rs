@@ -28,6 +28,7 @@ mod refusal;
 pub mod serve;
 mod strict;
 pub mod tailscale;
+pub mod tailscale_verify;
 pub mod target;
 pub mod transport;
 pub mod zrok;

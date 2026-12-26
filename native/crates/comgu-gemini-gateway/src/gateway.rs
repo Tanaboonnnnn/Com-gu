@@ -42,6 +42,7 @@ use crate::state::{
     read_bounded, system_clock, write_private_atomic,
 };
 use crate::status::HandshakeLog;
+use crate::tailscale_managed::Gate as TailscaleGate;
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -101,6 +102,7 @@ pub struct AuthenticatedProxyAuthority {
     // Access refresh retires the request, not a previously admitted job's
     // independent monitored pairing lifetime.
     lifetime_retired: Arc<AtomicBool>,
+    tailscale: Option<Arc<TailscaleGate>>,
     zrok: Option<ZrokForwardAuthority>,
 }
 
@@ -136,7 +138,8 @@ impl AuthenticatedProxyAuthority {
             self.listener_live.load(Ordering::Acquire)
                 && self.store.epoch_current(self.admitted_epoch)
         };
-        let valid = self.store.matches_grant(grant)
+        let valid = self.tailscale.as_ref().is_none_or(|g| g.active())
+            && self.store.matches_grant(grant)
             && current()
             && self
                 .store
@@ -183,7 +186,7 @@ impl AuthenticatedProxyAuthority {
                 && self.revoke_epoch.load(Ordering::Acquire) == self.admitted_epoch
                 && self.listener_live.load(Ordering::Acquire)
         };
-        let valid = current_epoch()
+        let valid = current_epoch() && self.tailscale.as_ref().is_none_or(|g|g.active())
             && self
                 .store
                 .authenticate_digest(Some(&self.access_digest))
@@ -461,6 +464,7 @@ impl Drop for RetireProxyAuthority {
 }
 
 struct GatewayContext {
+    tailscale: Option<Arc<TailscaleGate>>,
     listener_live: Arc<AtomicBool>,
     revoke_epoch: Arc<AtomicU64>,
     port: u16,
@@ -506,7 +510,7 @@ impl RunningGateway {
     /// to the same issuer, kind and workspace grant. A file for another issuer or
     /// route is refused rather than adopted.
     pub fn start(config: GatewayConfig, proxy: Arc<dyn McpProxy>) -> Result<Self, GatewayError> {
-        Self::start_inner(config, proxy, None, None, false)
+        Self::start_inner(config, proxy, None, None, false, None)
     }
 
     /// Trusted local owner only: state_dir is an already held, verified private
@@ -525,7 +529,7 @@ impl RunningGateway {
         {
             return Err(GatewayError::InvalidRoute);
         }
-        Self::start_inner(config, proxy, Some(publication), None, false)
+        Self::start_inner(config, proxy, Some(publication), None, false, None)
     }
 
     /// Fixed-port owner route with a typed platform-private record backend.
@@ -540,7 +544,7 @@ impl RunningGateway {
         if !matches!(config.route, RouteSpec::Zrok2 { .. }) || config.port != ZROK_LOOPBACK_PORT {
             return Err(GatewayError::InvalidRoute);
         }
-        Self::start_inner(config, proxy, Some(publication), Some(records), false)
+        Self::start_inner(config, proxy, Some(publication), Some(records), false, None)
     }
 
     /// Read only the fixed retained non-zrok route from an already held,
@@ -618,6 +622,32 @@ impl RunningGateway {
             None,
             None,
             true,
+            None,
+        )
+    }
+
+    pub(crate) fn start_owner_tailscale(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        records: Arc<dyn crate::HostedOwnerRecords>,
+        held: std::net::TcpListener,
+        gate: Arc<TailscaleGate>,
+    ) -> Result<Self, GatewayError> {
+        if !matches!(config.route, RouteSpec::Tailscale { .. })
+            || config.port != 0
+            || held.local_addr().map_or(true, |addr| {
+                addr.ip() != Ipv4Addr::LOCALHOST || addr.port() < 1024
+            })
+        {
+            return Err(GatewayError::InvalidRoute);
+        }
+        Self::start_inner(
+            config,
+            proxy,
+            None,
+            Some(records),
+            false,
+            Some((held, gate)),
         )
     }
 
@@ -627,6 +657,7 @@ impl RunningGateway {
         publication: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         owner_records: Option<Arc<dyn crate::HostedOwnerRecords>>,
         retain_pair: bool,
+        tailscale: Option<(std::net::TcpListener, Arc<TailscaleGate>)>,
     ) -> Result<Self, GatewayError> {
         let info = config
             .route
@@ -634,7 +665,7 @@ impl RunningGateway {
             .map_err(|_| GatewayError::InvalidRoute)?;
         info.validate_port(config.port)
             .map_err(|_| GatewayError::InvalidPort)?;
-        let owner_private = publication.is_some() || retain_pair;
+        let owner_private = publication.is_some() || retain_pair || tailscale.is_some();
         if !owner_private {
             ensure_private_dir(&config.state_dir)?;
         }
@@ -729,7 +760,14 @@ impl RunningGateway {
                 // authority before the runtime waits on blocking workers.
                 let _retire_proof = RetireProxyAuthority(Arc::clone(&thread_live));
                 runtime.block_on(async move {
-                    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, bind_port)).await {
+                    let (bound, tailscale) = match tailscale {
+                        Some((held, gate)) => (TcpListener::from_std(held), Some(gate)),
+                        None => (
+                            TcpListener::bind((Ipv4Addr::LOCALHOST, bind_port)).await,
+                            None,
+                        ),
+                    };
+                    let listener = match bound {
                         Ok(listener) => listener,
                         Err(_) => {
                             let _ = ready_tx.send(Err(GatewayError::Bind));
@@ -745,6 +783,7 @@ impl RunningGateway {
                     };
                     let _ = ready_tx.send(Ok(port));
                     let context = Arc::new(GatewayContext {
+                        tailscale,
                         listener_live: thread_live,
                         revoke_epoch: thread_epoch,
                         port,
@@ -1469,7 +1508,16 @@ async fn handle_request(
     .await
     {
         Ok(Ok((request, authority))) => {
-            proxy_response(proxy.forward_authenticated(request, authority).await)
+            let tailscale = authority.tailscale.clone();
+            let response = proxy.forward_authenticated(request, authority).await;
+            if let Some(gate) = tailscale
+                && !tokio::task::spawn_blocking(move || gate.active())
+                    .await
+                    .unwrap_or(false)
+            {
+                return not_found();
+            }
+            proxy_response(response)
         }
         Ok(Err(response)) => response,
         Err(_) => Response::json_error(500, "admission_failed"),
@@ -1489,15 +1537,25 @@ fn prepare_request(
     admitted_epoch: u64,
 ) -> Result<(ProxyRequest, AuthenticatedProxyAuthority), Response> {
     let info = &context.info;
-    if let Some(guarded) = info.guarded_host() {
+    if info.guarded_host().is_some() || context.tailscale.is_some() {
         let hosts = head.headers.all("host");
         let host = hosts.first().map(|value| value.to_ascii_lowercase());
         let local = format!("127.0.0.1:{}", context.port);
         let host_ok = hosts.len() == 1
             && host.as_deref().is_some_and(|value| {
-                value == guarded
-                    || value == format!("{guarded}:443")
-                    || (info.is_mounted() && value == local)
+                if context.tailscale.is_some() {
+                    info.public_origin()
+                        .strip_prefix("https://")
+                        .is_some_and(|origin| {
+                            value == origin
+                                || (info.is_mounted() && value == format!("{origin}:443"))
+                        })
+                        || value == local
+                } else {
+                    info.guarded_host().is_some_and(|guarded| {
+                        value == guarded || value == format!("{guarded}:443")
+                    }) || (info.is_mounted() && value == local)
+                }
             });
         if !host_ok {
             return Err(Response::json_error(403, "invalid_host"));
@@ -1528,6 +1586,11 @@ fn prepare_request(
         || head.target.contains('#')
     {
         return Err(not_found());
+    }
+    if let Some(gate) = &context.tailscale
+        && let Some(response) = gate.intercept(head, !body.is_empty())
+    {
+        return Err(response);
     }
     let path = url.path().to_owned();
     let query = url.query().map(str::to_owned);
@@ -1703,11 +1766,21 @@ fn pairing_response(
             },
         )
     };
-    if !context.store.epoch_current(epoch) {
+    if !context.store.epoch_current(epoch)
+        || context
+            .tailscale
+            .as_ref()
+            .is_some_and(|gate| !gate.active())
+    {
         return rejected();
     }
     let response = response();
-    if !context.store.epoch_current(epoch) {
+    if !context.store.epoch_current(epoch)
+        || context
+            .tailscale
+            .as_ref()
+            .is_some_and(|gate| !gate.active())
+    {
         return rejected();
     }
     response
@@ -1900,7 +1973,7 @@ fn handle_authorize_post(
         .log
         .record(phase, &[("originMode", json!(origin_mode))]);
     let origin_ok = origins.len() <= 1
-        && if context.info.is_zrok() {
+        && if context.info.is_zrok() || context.tailscale.is_some() {
             origins.len() == 1 && origins[0] == context.info.public_origin()
         } else {
             origins.is_empty() || origins[0] == context.info.public_origin() || origins[0] == "null"
@@ -2354,6 +2427,7 @@ fn prepare_mcp(
         admitted_epoch,
         retired: Arc::new(AtomicBool::new(false)),
         lifetime_retired: Arc::new(AtomicBool::new(false)),
+        tailscale: context.tailscale.clone(),
         zrok: route_authority,
     };
     let request = ProxyRequest {
@@ -2495,7 +2569,7 @@ fn approved_page(next_href: &str) -> String {
 
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
-mod authority_fixture;
+pub(crate) mod authority_fixture;
 
 #[cfg(test)]
 mod tests {
