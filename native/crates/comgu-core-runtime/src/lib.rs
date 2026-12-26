@@ -49,6 +49,8 @@ mod gemini_edit_backend;
 #[cfg(windows)]
 mod gemini_patch;
 mod log;
+mod provider_bundle;
+pub use provider_bundle::installed_openai_setup_helper;
 mod providers;
 mod settings;
 mod tokens;

@@ -1741,7 +1741,8 @@ pub async fn show_cloudflared_origin(
 }
 
 // The key is write-only. The frontend cannot provide an executable path;
-// the owner must select the trusted helper in the native file picker.
+// installed builds resolve their pinned bundle natively; a retained custom helper
+// or development build continues to require the explicit native file picker.
 #[tauri::command]
 pub async fn configure_openai_core(
     window: tauri::WebviewWindow,
@@ -1756,27 +1757,37 @@ pub async fn configure_openai_core(
     let action = Arc::new(lifecycle.begin_picker_action()?);
     let owner = Arc::new(lifecycle.owner_identity(&state)?);
     let profile = owner.profile.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if !Settings::load(&profile).map_err(|e| e.to_string())?.openai_setup_available(&profile) {
+    let bundled = tauri::async_runtime::spawn_blocking(move || {
+        let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
+        if !settings.openai_setup_available(&profile) {
             return Err("Verified private credential storage is unavailable, or the provider must be disabled first.".to_owned());
         }
-        Ok(())
+        comgu_core_runtime::installed_openai_setup_helper(
+            settings.connection_settings.openai_tunnel.binary_path.as_deref()
+        ).map_err(str::to_owned)
     }).await.map_err(|_| "Could not check provider setup.".to_owned())??;
     Settings::validate_openai_credentials(&tunnel_id, &api_key).map_err(|e| e.to_string())?;
     let desktop_tunnel_id = desktop_tunnel_id.filter(|id| !id.is_empty());
     Settings::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())
         .map_err(|e| e.to_string())?;
-    let Some(binary) = native_picker(
-        window,
-        lifecycle.clone(),
-        state.clone(),
-        Arc::clone(&owner),
-        Arc::clone(&action),
-        PickerKind::OpenAiExecutable,
-    )
-    .await?
-    else {
-        return Ok(false);
+    let binary = if let Some(verified) = bundled {
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        if !native_owner_dialog(window, "Use the verified ComGu OpenAI tunnel helper?",
+            "Save these tunnel credentials for the verified OpenAI helper included in this installation? The provider stays disabled. This does not start a tunnel, publish a service, or contact OpenAI.".to_owned(),
+            OwnerDialogKind::Confirm,
+            move || check_lifecycle.owner_current(&check_state, &check_owner),
+        ).await? {
+            return Ok(false);
+        }
+        verified
+    } else {
+        let Some(selected) = native_picker(
+            window, lifecycle.clone(), state.clone(), Arc::clone(&owner),
+            Arc::clone(&action), PickerKind::OpenAiExecutable,
+        ).await? else { return Ok(false); };
+        selected
     };
     tauri::async_runtime::spawn_blocking(move || {
         lifecycle.save_disabled_provider(

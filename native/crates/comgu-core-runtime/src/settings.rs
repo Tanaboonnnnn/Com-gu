@@ -707,7 +707,10 @@ impl Settings {
     /// optional second tunnel is invalid or unavailable.
     #[must_use]
     pub fn openai_desktop_saved(&self) -> bool {
-        crate::connections::saved_openai_desktop_ready(&self.connection_settings.openai_tunnel)
+        self.openai_program_scope_current()
+            && crate::connections::saved_openai_desktop_ready(
+                &self.connection_settings.openai_tunnel,
+            )
     }
 
     /// An attempted optional Desktop ID that cannot be validated against a
@@ -982,7 +985,16 @@ impl Settings {
     /// This is not proof of provider reachability or live route authorization.
     #[must_use]
     pub fn saved_provider_ready(&self, name: &str) -> bool {
-        crate::connections::saved_provider_ready(&self.connection_settings, name)
+        (name != "openai_tunnel" || self.openai_program_scope_current())
+            && crate::connections::saved_provider_ready(&self.connection_settings, name)
+    }
+
+    fn openai_program_scope_current(&self) -> bool {
+        self.connection_settings
+            .openai_tunnel
+            .binary_path
+            .as_deref()
+            .is_some_and(|p| crate::provider_bundle::scope_admits(self, Path::new(p)))
     }
 
     /// Connection configuration derived from the enablement flags and stored
@@ -2454,11 +2466,7 @@ impl Settings {
                 // Never authorize a secret-receiving executable in a currently
                 // shared workspace. The native picker establishes the choice,
                 // not trust in model-editable code.
-                if before
-                    .approved_roots
-                    .iter()
-                    .any(|root| is_contained(&root.path, &binary))
-                {
+                if !crate::provider_bundle::scope_admits(&before, &binary) {
                     return Err(SettingsError::ProviderConfigurationUnavailable);
                 }
                 let binary = binary
@@ -3363,7 +3371,7 @@ fn observed_directory(path: &Path) -> Result<bool, SettingsError> {
 }
 
 #[cfg(windows)]
-fn normalize_canonical(path: PathBuf) -> Result<PathBuf, SettingsError> {
+pub(crate) fn normalize_canonical(path: PathBuf) -> Result<PathBuf, SettingsError> {
     let text = path.to_string_lossy();
     if text.starts_with(r"\\?\UNC\") {
         return Err(SettingsError::InvalidRoot);
@@ -3382,7 +3390,7 @@ fn normalize_canonical(path: PathBuf) -> Result<PathBuf, SettingsError> {
 }
 
 #[cfg(not(windows))]
-fn normalize_canonical(path: PathBuf) -> Result<PathBuf, SettingsError> {
+pub(crate) fn normalize_canonical(path: PathBuf) -> Result<PathBuf, SettingsError> {
     Ok(path)
 }
 
@@ -3411,7 +3419,7 @@ fn check_root_overlaps(roots: &[ApprovedRoot]) -> Result<(), SettingsError> {
     Ok(())
 }
 
-fn is_contained(parent: &Path, child: &Path) -> bool {
+pub(crate) fn is_contained(parent: &Path, child: &Path) -> bool {
     let mut parent_components = parent.components();
     let mut child_components = child.components();
     loop {
@@ -3601,6 +3609,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn later_approved_folder_refuses_retained_helper_before_launch() {
+        let scratch = Scratch::new("provider-scope");
+        let profile = scratch.dir("profile");
+        let workspace = scratch.dir("workspace");
+        let program = workspace.join(if cfg!(windows) {
+            "owner-custom.exe"
+        } else {
+            "owner-custom"
+        });
+        fs::write(&program, b"not executed").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let program = normalize_canonical(fs::canonicalize(program).unwrap()).unwrap();
+        assert!(crate::provider_bundle::for_launch(&profile, &program).is_ok());
+        Settings::edit(&profile, SettingsEdit::Add(workspace)).unwrap();
+        assert!(!crate::provider_bundle::scope_admits(
+            &Settings::load(&profile).unwrap(),
+            &program
+        ));
+        assert!(crate::provider_bundle::for_launch(&profile, &program).is_err());
     }
 
     #[cfg(windows)]

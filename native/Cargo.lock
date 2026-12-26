@@ -345,6 +345,7 @@ dependencies = [
  "ring",
  "rustix",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
  "zeroize",
