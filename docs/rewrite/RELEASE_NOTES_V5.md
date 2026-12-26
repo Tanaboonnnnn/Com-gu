@@ -130,6 +130,10 @@ recorded in the generated build record section of the release body.
 
 ## Known limits
 
+- [Managed Tailscale](TAILSCALE_OWNER_RECOVERY.md) requires explicit owner confirmation; ComGu refuses conflicting shared HTTPS listeners rather than changing other mappings. The legacy observer may need to be disabled first. Reopen the owner flow after restarting Core. The prior zrok owner flow remains distinct.
+- [Packaged helper footprint](OPENAI_BUNDLED_PROVIDER.md): pinned distribution files add 60,362,548 bytes on Windows x64, 59,716,500 bytes on Ubuntu amd64 before compression. These are **not** total installed or installer sizes. Real-account interoperability is NOT_RUN.
+
+
 - **Unsigned artifacts**: there is no code signing, notarization or publisher
   identity. Windows SmartScreen and Linux package tools may warn. Verify
   `SHA256SUMS.txt` before running anything.

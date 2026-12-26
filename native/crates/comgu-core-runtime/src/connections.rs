@@ -1245,15 +1245,25 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn install_hosted_tailscale(
         &mut self,
-        profile: &Path, lease: &Arc<comgu_profile::ProfileLease>,
-        grant: comgu_gemini_gateway::PairingGrant, settings: &crate::Settings,
-        roots: &[(String, std::path::PathBuf)], caps: crate::EffectiveCapabilities,
+        profile: &Path,
+        lease: &Arc<comgu_profile::ProfileLease>,
+        grant: comgu_gemini_gateway::PairingGrant,
+        settings: &crate::Settings,
+        roots: &[(String, std::path::PathBuf)],
+        caps: crate::EffectiveCapabilities,
         target: comgu_tunnel::LoopbackTarget,
         authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() && self.tailscale.is_none() {
             self.hosted_tailscale = crate::HostedTailscaleOwner::new(
-                profile,lease,grant,settings,roots,caps,target,authenticated_desktop,
+                profile,
+                lease,
+                grant,
+                settings,
+                roots,
+                caps,
+                target,
+                authenticated_desktop,
             );
         }
     }

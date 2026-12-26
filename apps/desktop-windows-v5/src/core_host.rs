@@ -232,7 +232,13 @@ impl CoreHost {
         if !self.serving() {
             return None;
         }
-        let owner = self.finished.hosted_tailscale.lock().ok()?.as_ref()?.clone();
+        let owner = self
+            .finished
+            .hosted_tailscale
+            .lock()
+            .ok()?
+            .as_ref()?
+            .clone();
         if !self.serving() {
             return None;
         }

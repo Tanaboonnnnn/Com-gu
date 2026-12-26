@@ -28,11 +28,11 @@ mod connections;
 mod control;
 mod cua;
 mod gateway;
+#[cfg(any(target_os = "linux", windows))]
+mod hosted_tailscale;
 mod hosted_zrok;
 #[cfg(any(target_os = "linux", windows))]
 mod tailscale_owner_records;
-#[cfg(any(target_os = "linux", windows))]
-mod hosted_tailscale;
 #[cfg(any(target_os = "linux", windows))]
 pub use hosted_tailscale::HostedTailscaleOwner;
 pub use hosted_zrok::{
@@ -754,8 +754,14 @@ impl CoreRuntime {
             && let Ok(target) = comgu_tunnel::LoopbackTarget::parse(mcp.gemini_url())
         {
             connections.install_hosted_tailscale(
-                &config.profile, &lease, grant.clone(), &settings, &roots_config,
-                capabilities, target.clone(), mcp.authenticated_gemini_desktop(),
+                &config.profile,
+                &lease,
+                grant.clone(),
+                &settings,
+                &roots_config,
+                capabilities,
+                target.clone(),
+                mcp.authenticated_gemini_desktop(),
             );
             connections.install_hosted_zrok(
                 &config.profile,

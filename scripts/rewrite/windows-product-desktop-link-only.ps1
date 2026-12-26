@@ -562,8 +562,19 @@ $inputFiles = [ordered]@{
     'native/crates/comgu-storage/src/lib.rs' = @(54986, '3f6c5ecd668f328e8cbcf24d3d54170fec57f0e145d4d61e377efb399a972987')
     'native/crates/comgu-windows-core-entry/Cargo.toml' = @(622, 'f7f150c097c31f7e4f1509a04aec04ba60b4fbe24649fcee0742d8ea2e37c28d')
     'native/crates/comgu-windows-core-entry/src/main.rs' = @(13007, 'edacc04e2ce5d6850696278525d981602a516f50859068576bd5a170b01b4645')
+    'native/crates/comgu-core-runtime/src/hosted_tailscale.rs' = @(8251, '676c003fcdc141bdd342a8cb93d57b01bc5ca146a56efb307d05d1a12b33639b')
+    'native/crates/comgu-core-runtime/src/provider_bundle.rs' = @(10599, 'c837a011a2c7df97ef72309a12b4dd1eb82295cb46a54d3f20648a14ecfaa569')
+    'native/crates/comgu-core-runtime/src/settings/provider_vault.rs' = @(20494, '62c9288766290b6daa14ce3850e9ddfcfd1b24ea8c21e6e3d1861cb643bdfc8f')
+    'native/crates/comgu-core-runtime/src/tailscale_owner_records.rs' = @(6295, '46160df9dda96d7991bc4992b9e2da1a22a0c1b62e4315d9225fdb382d6faa41')
+    'native/crates/comgu-gemini-gateway/src/tailscale_daemon.rs' = @(23272, 'c534ff3e3ed849cde7ba306a52887c456016b2aeafe5b497660dd5c6bd38b758')
+    'native/crates/comgu-gemini-gateway/src/tailscale_managed.rs' = @(18330, 'f59d040bb8619ed255d69de9a7d8dfa627b77a89173f9385f66dbe145102ebce')
+    'native/crates/comgu-gemini-gateway/src/tailscale_owner.rs' = @(8287, '024d66b50741a0ecb125172d8f795f23ead4256ad6820324c04c979ca3fdc432')
+    'native/crates/comgu-jobs/src/presentation.rs' = @(4315, '66ae08140076419413ad706590b0964d4cd2545bcdb7e2fe0c6be0cb151819ab')
+    'native/crates/comgu-tunnel/src/tailscale_verify.rs' = @(4526, '2a200ff22422cce723d508af2f1b24b00e768dc9b5199a1dffb370edf2687d6f')
+    'native/crates/comgu-windows-owner-fs/src/windows/provider_secret.rs' = @(3430, '94c12afecefd55bfd1436c5bb8c25c2d507dd8b875919c9d5d8de5090263cd61')
+    'scripts/rewrite/openai-provider-v0012.json' = @(4175, 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5')
 }
-if ($inputFiles.Count -ne 259) { throw 'Unexpected checked-in input list.' }
+if ($inputFiles.Count -ne 270) { throw 'Unexpected checked-in input list.' }
 
 $stockRustupHome = Join-Path $env:USERPROFILE '.rustup'
 $stockCargoHome = Join-Path $env:USERPROFILE '.cargo'

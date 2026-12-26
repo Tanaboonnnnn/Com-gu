@@ -514,29 +514,36 @@ impl Lifecycle {
         Ok(result)
     }
 
-    fn hosted_tailscale_session(&self) -> Result<(Arc<()>, comgu_core_runtime::HostedTailscaleOwner), String> {
+    fn hosted_tailscale_session(
+        &self,
+    ) -> Result<(Arc<()>, comgu_core_runtime::HostedTailscaleOwner), String> {
         self.require_open()?;
         let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
-        slot.as_ref().and_then(CoreHost::hosted_tailscale_owner)
+        slot.as_ref()
+            .and_then(CoreHost::hosted_tailscale_owner)
             .ok_or_else(|| "Hosted Tailscale setup is unavailable for this owned Core.".to_owned())
     }
 
     fn hosted_tailscale_current(&self, marker: &Arc<()>, require_proof: bool) -> bool {
-        self.hosted_tailscale_session().is_ok_and(|(session, owner)| {
-            Arc::ptr_eq(marker,&session) && (!require_proof || owner.status().proof_ready)
-        })
+        self.hosted_tailscale_session()
+            .is_ok_and(|(session, owner)| {
+                Arc::ptr_eq(marker, &session) && (!require_proof || owner.status().proof_ready)
+            })
     }
 
-    fn with_hosted_tailscale<T>(&self, marker: &Arc<()>,
-        operation: impl FnOnce(comgu_core_runtime::HostedTailscaleOwner)->Result<T,String>) -> Result<T,String> {
-        let (session,owner) = self.hosted_tailscale_session()?;
-        if !Arc::ptr_eq(marker,&session) {
+    fn with_hosted_tailscale<T>(
+        &self,
+        marker: &Arc<()>,
+        operation: impl FnOnce(comgu_core_runtime::HostedTailscaleOwner) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (session, owner) = self.hosted_tailscale_session()?;
+        if !Arc::ptr_eq(marker, &session) {
             return Err("Core changed. Approve the route again.".into());
         }
         // No lifecycle slot is held during bounded native route operations;
         // the owner's revocation callback and held-profile lease pin scope.
         let result = operation(owner)?;
-        if !self.hosted_tailscale_current(marker,false) {
+        if !self.hosted_tailscale_current(marker, false) {
             return Err("Core changed. Approve the route again.".into());
         }
         Ok(result)
@@ -1189,13 +1196,25 @@ struct PairingCopyContext {
 
 impl PairingCopyContext {
     fn current(&self, url: &str, field: Option<PairCopyField>) -> bool {
-        if Instant::now() >= self.deadline { return false; }
+        if Instant::now() >= self.deadline {
+            return false;
+        }
         if self.tailscale {
-            self.lifecycle.with_hosted_tailscale(&self.marker, |owner| owner.connection_details()).is_ok_and(|details|
-                details.mcp_url == url && (matches!(field, Some(PairCopyField::Url)) || (!details.paired && !details.resumable)))
+            self.lifecycle
+                .with_hosted_tailscale(&self.marker, |owner| owner.connection_details())
+                .is_ok_and(|details| {
+                    details.mcp_url == url
+                        && (matches!(field, Some(PairCopyField::Url))
+                            || (!details.paired && !details.resumable))
+                })
         } else {
-            self.lifecycle.with_hosted_zrok(&self.marker, |owner| owner.connection_details()).is_ok_and(|details|
-                details.mcp_url == url && (matches!(field, Some(PairCopyField::Url)) || (!details.paired && !details.resumable)))
+            self.lifecycle
+                .with_hosted_zrok(&self.marker, |owner| owner.connection_details())
+                .is_ok_and(|details| {
+                    details.mcp_url == url
+                        && (matches!(field, Some(PairCopyField::Url))
+                            || (!details.paired && !details.resumable))
+                })
         }
     }
 }
@@ -1784,9 +1803,17 @@ pub async fn configure_openai_core(
         verified
     } else {
         let Some(selected) = native_picker(
-            window, lifecycle.clone(), state.clone(), Arc::clone(&owner),
-            Arc::clone(&action), PickerKind::OpenAiExecutable,
-        ).await? else { return Ok(false); };
+            window,
+            lifecycle.clone(),
+            state.clone(),
+            Arc::clone(&owner),
+            Arc::clone(&action),
+            PickerKind::OpenAiExecutable,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
         selected
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -1837,58 +1864,118 @@ pub async fn configure_tailscale_observer(
 // fresh explicit native consent for this exact reserved issuer/root.
 // No externally supplied proof path, credentials, target port or API host.
 #[tauri::command]
-pub async fn connect_hosted_tailscale(window: tauri::WebviewWindow, lifecycle: State<'_, Lifecycle>, issuer: String, selected_root: String) -> Result<bool,String> {
-    let lifecycle=lifecycle.inner().clone();
+pub async fn connect_hosted_tailscale(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+    issuer: String,
+    selected_root: String,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
     // Cross-provider native owner action gate: no simultaneous pairing menus.
-    let _action=lifecycle.begin_hosted_zrok_action()?;
-    let (marker,owner)=lifecycle.hosted_tailscale_session()?;
-    let check_issuer=issuer.clone();let check_root=selected_root.clone();
-    let folders=tauri::async_runtime::spawn_blocking(move||owner.validate(&check_issuer,&check_root))
-        .await.map_err(|_| "Could not validate Tailscale owner.".to_owned())??;
-    let description=format!("Tailscale public HTTPS issuer: {issuer}\nPrimary folder: /{selected_root}\nAlready enabled Gemini folders:\n{folders}\n\nPermit this Core to open one proof-gated local listener and foreground public Tailscale Funnel at the exact free route? The existing Tailscale node must match. This will not overwrite another route or change unrelated daemon configuration. Gemini OAuth pairing remains required; existing credentials for this exact scope can resume after verified proof. Other already-approved Gemini tools (including Desktop only if granted) retain their existing scope. The foreground publication ends on Stop or Core shutdown. Future startup requires fresh consent.");
-    let check=lifecycle.clone();let session=Arc::clone(&marker);
-    if !native_owner_dialog(window,"Verify and connect Tailscale",description,OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,false)).await? {return Ok(false);}
-    tauri::async_runtime::spawn_blocking(move||{
-        let closing=Arc::clone(&lifecycle.close_state);
-        lifecycle.with_hosted_tailscale(&marker,move|owner|owner.connect(&issuer,&selected_root,move||closing.load(Ordering::Acquire)==OPEN))?;
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, owner) = lifecycle.hosted_tailscale_session()?;
+    let check_issuer = issuer.clone();
+    let check_root = selected_root.clone();
+    let folders =
+        tauri::async_runtime::spawn_blocking(move || owner.validate(&check_issuer, &check_root))
+            .await
+            .map_err(|_| "Could not validate Tailscale owner.".to_owned())??;
+    let description = format!(
+        "Tailscale public HTTPS issuer: {issuer}\nPrimary folder: /{selected_root}\nAlready enabled Gemini folders:\n{folders}\n\nPermit this Core to open one proof-gated local listener and foreground public Tailscale Funnel at the exact free route? The existing Tailscale node must match. This will not overwrite another route or change unrelated daemon configuration. Gemini OAuth pairing remains required; existing credentials for this exact scope can resume after verified proof. Other already-approved Gemini tools (including Desktop only if granted) retain their existing scope. The foreground publication ends on Stop or Core shutdown. Future startup requires fresh consent."
+    );
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(
+        window,
+        "Verify and connect Tailscale",
+        description,
+        OwnerDialogKind::Confirm,
+        move || check.hosted_tailscale_current(&session, false),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&lifecycle.close_state);
+        lifecycle.with_hosted_tailscale(&marker, move |owner| {
+            owner.connect(&issuer, &selected_root, move || {
+                closing.load(Ordering::Acquire) == OPEN
+            })
+        })?;
         Ok(true)
-    }).await.map_err(|_| "Tailscale verification could not complete.".to_owned())?
+    })
+    .await
+    .map_err(|_| "Tailscale verification could not complete.".to_owned())?
 }
 
 #[tauri::command]
-pub async fn stop_hosted_tailscale(window: tauri::WebviewWindow,lifecycle: State<'_,Lifecycle>)->Result<bool,String>{
-    let lifecycle=lifecycle.inner().clone();
-    let _action=lifecycle.begin_hosted_zrok_action()?;
-    let (marker,_)=lifecycle.hosted_tailscale_session()?;
-    let check=lifecycle.clone();let session=Arc::clone(&marker);
+pub async fn stop_hosted_tailscale(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
     if !native_owner_dialog(window,"Stop Tailscale Gemini route","Stop only this Core’s managed Tailscale foreground publication and local listener? Saved OAuth credentials remain private.".into(),OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,false)).await? {return Ok(false);}
-    tauri::async_runtime::spawn_blocking(move||{
-        lifecycle.with_hosted_tailscale(&marker,|owner|owner.stop())?; Ok(true)
-    }).await.map_err(|_|"Tailscale stop could not complete.".to_owned())?
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.with_hosted_tailscale(&marker, |owner| owner.stop())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Tailscale stop could not complete.".to_owned())?
 }
 
 #[tauri::command]
-pub async fn show_hosted_tailscale_url(window:tauri::WebviewWindow,lifecycle:State<'_,Lifecycle>)->Result<bool,String>{
-    let lifecycle=lifecycle.inner().clone();
-    let _action=lifecycle.begin_hosted_zrok_action()?;
-    let (marker,_)=lifecycle.hosted_tailscale_session()?;
-    let worker=lifecycle.clone();let session=Arc::clone(&marker);
-    let info=tauri::async_runtime::spawn_blocking(move||worker.with_hosted_tailscale(&session,|owner|owner.connection_details())).await.map_err(|_|"Tailscale URL unavailable.".to_owned())??;
-    let check=lifecycle.clone();
-    native_owner_dialog(window,"Verified Gemini Tailscale MCP URL",format!("Gemini MCP URL: {}\nPublic route proof is current. OAuth pairing is a separate step.",info.mcp_url),
-        OwnerDialogKind::Details,move||check.hosted_tailscale_current(&marker,true)).await
+pub async fn show_hosted_tailscale_url(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| owner.connection_details())
+    })
+    .await
+    .map_err(|_| "Tailscale URL unavailable.".to_owned())??;
+    let check = lifecycle.clone();
+    native_owner_dialog(
+        window,
+        "Verified Gemini Tailscale MCP URL",
+        format!(
+            "Gemini MCP URL: {}\nPublic route proof is current. OAuth pairing is a separate step.",
+            info.mcp_url
+        ),
+        OwnerDialogKind::Details,
+        move || check.hosted_tailscale_current(&marker, true),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn arm_hosted_tailscale_pairing(window:tauri::WebviewWindow,lifecycle:State<'_,Lifecycle>)->Result<bool,String>{
-    let lifecycle=lifecycle.inner().clone();
-    let action=Arc::new(lifecycle.begin_hosted_zrok_action()?);
-    let (marker,_)=lifecycle.hosted_tailscale_session()?;
-    let check=lifecycle.clone();let session=Arc::clone(&marker);
+pub async fn arm_hosted_tailscale_pairing(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
     if !native_owner_dialog(window.clone(),"Create Gemini Tailscale OAuth pairing","Create a new five-minute pairing window for the currently proven Tailscale route? Credentials are revealed once in this native dialog, not sent to the renderer.".into(),OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,true)).await? {return Ok(false);}
-    let worker=lifecycle.clone();let session=Arc::clone(&marker);
-    let pairing=tauri::async_runtime::spawn_blocking(move||worker.with_hosted_tailscale(&session,|owner|owner.arm_pairing())).await.map_err(|_|"Tailscale pairing unavailable.".to_owned())??;
-    native_pairing_copy_details(window,lifecycle,marker,action,pairing,true).await
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let pairing = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| owner.arm_pairing())
+    })
+    .await
+    .map_err(|_| "Tailscale pairing unavailable.".to_owned())??;
+    native_pairing_copy_details(window, lifecycle, marker, action, pairing, true).await
 }
 
 #[tauri::command]

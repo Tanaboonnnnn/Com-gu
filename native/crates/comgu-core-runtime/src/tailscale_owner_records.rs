@@ -20,7 +20,8 @@ pub(crate) struct TailscaleOwnerRecords {
 
 impl fmt::Debug for TailscaleOwnerRecords {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TailscaleOwnerRecords").finish_non_exhaustive()
+        f.debug_struct("TailscaleOwnerRecords")
+            .finish_non_exhaustive()
     }
 }
 
@@ -31,22 +32,38 @@ impl TailscaleOwnerRecords {
             lease: Arc::downgrade(lease),
             gate: Mutex::new(()),
             #[cfg(target_os = "linux")]
-            directory: lease.open_tailscale_owner_dir(true).map_err(|_| StateError::Io)?.ok_or(StateError::Io)?,
+            directory: lease
+                .open_tailscale_owner_dir(true)
+                .map_err(|_| StateError::Io)?
+                .ok_or(StateError::Io)?,
             #[cfg(windows)]
-            native: lease.hosted_tailscale_records().map_err(|_| StateError::Io)?,
+            native: lease
+                .hosted_tailscale_records()
+                .map_err(|_| StateError::Io)?,
         };
-        if !store.current() { return Err(StateError::Io); }
+        if !store.current() {
+            return Err(StateError::Io);
+        }
         Ok(store)
     }
 
     pub(crate) fn current(&self) -> bool {
-        let Some(lease) = self.lease.upgrade() else { return false; };
+        let Some(lease) = self.lease.upgrade() else {
+            return false;
+        };
         #[cfg(target_os = "linux")]
         {
-            if !lease.owns_zrok_profile(&self.profile) { return false; }
-            let Ok(Some(named)) = lease.open_tailscale_owner_dir(false) else { return false; };
-            let (Ok(a), Ok(b)) = (rustix::fs::fstat(&self.directory), rustix::fs::fstat(named)) else { return false; };
-            (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino)
+            if !lease.owns_zrok_profile(&self.profile) {
+                return false;
+            }
+            let Ok(Some(named)) = lease.open_tailscale_owner_dir(false) else {
+                return false;
+            };
+            let (Ok(a), Ok(b)) = (rustix::fs::fstat(&self.directory), rustix::fs::fstat(named))
+            else {
+                return false;
+            };
+            (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
         }
         #[cfg(windows)]
         {
@@ -56,22 +73,40 @@ impl TailscaleOwnerRecords {
     }
 
     fn read_locked(&self, record: HostedOwnerRecord) -> Result<Option<Vec<u8>>, StateError> {
-        if !self.current() { return Err(StateError::Io); }
+        if !self.current() {
+            return Err(StateError::Io);
+        }
         #[cfg(target_os = "linux")]
-        let result = comgu_gemini_gateway::read_tailscale_record(&self.directory,record)?;
+        let result = comgu_gemini_gateway::read_tailscale_record(&self.directory, record)?;
         #[cfg(windows)]
-        let result = self.native.read(native(record)).map_err(|_| StateError::Io)?;
-        if !self.current() { return Err(StateError::Io); }
+        let result = self
+            .native
+            .read(native(record))
+            .map_err(|_| StateError::Io)?;
+        if !self.current() {
+            return Err(StateError::Io);
+        }
         Ok(result)
     }
 
-    fn replace_locked(&self, record: HostedOwnerRecord, before: Option<&[u8]>, after: &[u8]) -> Result<(), StateError> {
-        if !self.current() { return Err(StateError::Io); }
+    fn replace_locked(
+        &self,
+        record: HostedOwnerRecord,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<(), StateError> {
+        if !self.current() {
+            return Err(StateError::Io);
+        }
         #[cfg(target_os = "linux")]
-        comgu_gemini_gateway::replace_tailscale_record(&self.directory,record,before,after)?;
+        comgu_gemini_gateway::replace_tailscale_record(&self.directory, record, before, after)?;
         #[cfg(windows)]
-        self.native.write(native(record),before,after).map_err(|_| StateError::Io)?;
-        if !self.current() { return Err(StateError::Io); }
+        self.native
+            .write(native(record), before, after)
+            .map_err(|_| StateError::Io)?;
+        if !self.current() {
+            return Err(StateError::Io);
+        }
         Ok(())
     }
 }
@@ -96,23 +131,34 @@ impl HostedOwnerRecords for TailscaleOwnerRecords {
     fn replace(&self, record: HostedOwnerRecord, bytes: &[u8]) -> Result<(), StateError> {
         let _gate = self.gate.lock().map_err(|_| StateError::Io)?;
         let prior = self.read_locked(record)?;
-        self.replace_locked(record,prior.as_deref(),bytes)
+        self.replace_locked(record, prior.as_deref(), bytes)
     }
 
-    fn replace_if(&self, record: HostedOwnerRecord, before: Option<&[u8]>, after: &[u8]) -> Result<(), StateError> {
+    fn replace_if(
+        &self,
+        record: HostedOwnerRecord,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<(), StateError> {
         let _gate = self.gate.lock().map_err(|_| StateError::Io)?;
-        self.replace_locked(record,before,after)
+        self.replace_locked(record, before, after)
     }
 
     fn append_log(&self, line: &[u8]) -> Result<(), StateError> {
         let _gate = self.gate.lock().map_err(|_| StateError::Io)?;
         let record = HostedOwnerRecord::Log;
         const LIMIT: usize = 16_384;
-        if line.is_empty() || line.len() > LIMIT { return Err(StateError::TooLarge); }
+        if line.is_empty() || line.len() > LIMIT {
+            return Err(StateError::TooLarge);
+        }
         let prior = self.read_locked(record)?;
-        let mut next = prior.as_deref().filter(|old| old.len()+line.len() <= LIMIT).unwrap_or_default().to_vec();
+        let mut next = prior
+            .as_deref()
+            .filter(|old| old.len() + line.len() <= LIMIT)
+            .unwrap_or_default()
+            .to_vec();
         next.extend_from_slice(line);
-        self.replace_locked(record,prior.as_deref(),&next)
+        self.replace_locked(record, prior.as_deref(), &next)
     }
 }
 
@@ -125,7 +171,10 @@ mod tests {
     fn retained_tailscale_records_do_not_open_zrok_namespace_or_outlive_owner() {
         let mut nonce = [0u8; 16];
         comgu_gemini_gateway::crypto::random_bytes(&mut nonce).unwrap();
-        let path = std::env::temp_dir().join(format!("comgu-tail-record-test-{}", comgu_gemini_gateway::crypto::hex(&nonce)));
+        let path = std::env::temp_dir().join(format!(
+            "comgu-tail-record-test-{}",
+            comgu_gemini_gateway::crypto::hex(&nonce)
+        ));
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let root = path.canonicalize().unwrap();
@@ -135,13 +184,13 @@ mod tests {
         fs::set_permissions(&zrok, fs::Permissions::from_mode(0o700)).unwrap();
         let sentinel = zrok.join("pairing.json");
         fs::write(&sentinel, b"untouched").unwrap();
-        let records = TailscaleOwnerRecords::open(&root,&lease).unwrap();
+        let records = TailscaleOwnerRecords::open(&root, &lease).unwrap();
         let name = HostedOwnerRecord::Pairing;
-        records.replace_if(name,None,b"first").unwrap();
-        assert!(records.replace_if(name,None,b"bad").is_err());
-        records.replace_if(name,Some(b"first"),b"second").unwrap();
-        assert_eq!(records.read(name).unwrap().unwrap(),b"second");
-        assert_eq!(fs::read(&sentinel).unwrap(),b"untouched");
+        records.replace_if(name, None, b"first").unwrap();
+        assert!(records.replace_if(name, None, b"bad").is_err());
+        records.replace_if(name, Some(b"first"), b"second").unwrap();
+        assert_eq!(records.read(name).unwrap().unwrap(), b"second");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
         drop(lease);
         assert!(records.read(name).is_err());
         fs::remove_dir_all(&path).unwrap();

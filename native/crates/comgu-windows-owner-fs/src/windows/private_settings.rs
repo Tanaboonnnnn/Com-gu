@@ -502,7 +502,11 @@ impl HeldTailscaleRecordStore {
     }
     /// Replace one fixed record conditional on its observed private version.
     /// Every instance minted by this profile shares the same records gate.
-    pub fn replace(&self, name: HostedTailscaleRecord, after: &[u8]) -> Result<(), FirstRunRefusal> {
+    pub fn replace(
+        &self,
+        name: HostedTailscaleRecord,
+        after: &[u8],
+    ) -> Result<(), FirstRunRefusal> {
         let (area, account, pin) = self.open(true)?;
         let _records = pin
             .0
@@ -1138,15 +1142,25 @@ mod tests {
         let fixture = Fixture::new();
         let area = fixture.area();
         let zrok = Record::Zrok(HostedZrokRecord::Pairing);
-        area.write_named(zrok, None, b"zrok fixture", || Ok(())).unwrap();
+        area.write_named(zrok, None, b"zrok fixture", || Ok(()))
+            .unwrap();
         for name in HostedTailscaleRecord::ALL {
             let record = Record::Tailscale(name);
             assert!(area.current_named(record).unwrap().is_none());
-            area.write_named(record, None, b"tail fixture", || Ok(())).unwrap();
-            assert_eq!(area.write_named(record, None, b"not absent", || Ok(())), Err(FirstRunRefusal::Busy));
+            area.write_named(record, None, b"tail fixture", || Ok(()))
+                .unwrap();
+            assert_eq!(
+                area.write_named(record, None, b"not absent", || Ok(())),
+                Err(FirstRunRefusal::Busy)
+            );
         }
         let mut file = area.current_named(zrok).unwrap().unwrap();
-        assert_eq!(area.snapshot_bounded(&mut file, zrok.name(), false, zrok.limit()).unwrap().bytes, b"zrok fixture");
+        assert_eq!(
+            area.snapshot_bounded(&mut file, zrok.name(), false, zrok.limit())
+                .unwrap()
+                .bytes,
+            b"zrok fixture"
+        );
         assert!(area.current().unwrap().is_none());
     }
 

@@ -8,8 +8,9 @@ pub use provider_secret::{open_provider_secret, seal_provider_secret};
 mod reopen;
 mod setup_state;
 pub use private_settings::{
-    HeldTailscaleRecordStore, HeldZrokRecordStore, HostedTailscaleRecord, HostedZrokRecord, private_settings_profile_is_installed,
-    private_settings_setup_available, read_private_settings, write_private_settings,
+    HeldTailscaleRecordStore, HeldZrokRecordStore, HostedTailscaleRecord, HostedZrokRecord,
+    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
+    write_private_settings,
 };
 mod workspace_preview;
 // Host-only held editor; exporting the primitive does not expose an MCP tool.

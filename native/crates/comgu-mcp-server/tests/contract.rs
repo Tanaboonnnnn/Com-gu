@@ -569,7 +569,10 @@ fn generic_command_routes_do_not_emulate_v4_fixed_project_tasks() {
         let names = tool_names(&listing);
         assert!(names.iter().any(|name| name == "exec_command"));
         for (name, arguments) in &legacy {
-            assert!(!names.iter().any(|listed| listed.as_str() == *name), "{name}");
+            assert!(
+                !names.iter().any(|listed| listed.as_str() == *name),
+                "{name}"
+            );
             let call = call_body(json!(4), name, arguments.clone());
             let response = post_json(server.port(), &host, &path, &call);
             assert_eq!(response.status, 200);
