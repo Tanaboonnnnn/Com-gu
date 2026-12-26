@@ -34,7 +34,7 @@ mod tailscale_owner_records;
 #[cfg(any(target_os = "linux", windows))]
 mod hosted_tailscale;
 #[cfg(any(target_os = "linux", windows))]
-pub use hosted_tailscale::HostedTailscaleOwner;
+pub use hosted_tailscale::{HostedTailscaleConnect, HostedTailscaleOwner, HostedTailscaleRegrant};
 pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
     HostedZrokStatus,
@@ -700,7 +700,7 @@ impl CoreRuntime {
         {
             connections.install_hosted_tailscale(
                 &config.profile, &lease, grant.clone(), &settings, &roots_config,
-                capabilities, target.clone(), mcp.authenticated_gemini_desktop(),
+                gemini_host, target.clone(), mcp.authenticated_gemini_desktop(),
             );
             connections.install_hosted_zrok(
                 &config.profile,

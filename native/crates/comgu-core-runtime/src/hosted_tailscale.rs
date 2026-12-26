@@ -1,6 +1,6 @@
 //! Explicit native-owner Tailscale publication. No renderer or MCP request can
 //! construct a provider grant. Foreground tunnel ownership ends with Core.
-use comgu_gemini_gateway::{GatewayConfig, HostedOwnerRecords, PairingGrant, PinStyle, RouteSpec, tailscale_managed::ManagedTailscale};
+use comgu_gemini_gateway::{GatewayConfig, HostedOwnerRecords, PairingGrant, PinStyle, RouteSpec, tailscale_managed::{ManagedError, ManagedTailscale, RegrantTicket}};
 use comgu_profile::ProfileLease;
 use std::{
     path::{Path, PathBuf},
@@ -19,6 +19,7 @@ struct Owner {
     roots: Vec<PathBuf>,
     target: LoopbackTarget,
     desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
+    desktop_grant: EffectiveCapabilities,
     alive: AtomicBool,
     managed: Mutex<Option<ManagedTailscale>>,
 }
@@ -32,6 +33,14 @@ pub struct HostedTailscaleStatus {
     pub paired: bool,
     pub resumable: bool,
 }
+/// Native-only result; the regrant ticket is deliberately neither serializable
+/// nor constructible by a WebView. Only a confirmed follow-up can consume it.
+pub enum HostedTailscaleConnect {
+    Connected,
+    RegrantRequired(HostedTailscaleRegrant),
+}
+pub struct HostedTailscaleRegrant(RegrantTicket);
+
 pub struct HostedTailscaleConnection {
     pub mcp_url: String,
     pub paired: bool,
@@ -49,6 +58,11 @@ impl HostedTailscaleOwner {
         desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     ) -> Option<Self> {
         let commands = settings.gemini_command_roots(caps);
+        let desktop_grant = if desktop.is_some() {
+            settings.gemini_desktop_grant(caps)
+        } else {
+            EffectiveCapabilities::default()
+        };
         let mut folders: Vec<_> = settings.approved_roots.iter().filter(|r| r.gemini != "off")
             .map(|r| (r.alias.clone(), r.gemini.clone(), commands.iter().any(|(alias,_)| alias==&r.alias)))
             .collect();
@@ -58,7 +72,7 @@ impl HostedTailscaleOwner {
             lease: Arc::downgrade(lease),
             grant, folders,
             roots: roots.iter().map(|(_,path)| path.clone()).collect(),
-            target, desktop, alive: AtomicBool::new(true), managed: Mutex::new(None),
+            target, desktop, desktop_grant, alive: AtomicBool::new(true), managed: Mutex::new(None),
         }));
         owner.current().then_some(owner)
     }
@@ -86,9 +100,19 @@ impl HostedTailscaleOwner {
             (RouteSpec::Tailscale { issuer: issuer.to_owned() }).info().is_err() {
             return Err(REFUSED.into());
         }
-        Ok(self.0.folders.iter().map(|(alias,mode,command)| {
+        let folders = self.0.folders.iter().map(|(alias,mode,command)| {
             format!("/{alias} ({mode}{})", if *command { ", project commands" } else { "" })
-        }).collect::<Vec<_>>().join("\n"))
+        }).collect::<Vec<_>>().join("\n");
+        let rights = self.0.desktop_grant;
+        let desktop: Vec<_> = [
+            ("screen viewing", rights.screen),
+            ("mouse/keyboard control", rights.control),
+            ("clipboard read", rights.clipboard_read),
+            ("clipboard write", rights.clipboard_write),
+        ].into_iter().filter_map(|(label, granted)| granted.then_some(label)).collect();
+        let desktop = if desktop.is_empty() { "none".to_owned() } else { desktop.join(", ") };
+        Ok(format!("{folders}\nDesktop authority: {desktop}"))
+
     }
 
     pub fn status(&self) -> HostedTailscaleStatus {
@@ -107,7 +131,19 @@ impl HostedTailscaleOwner {
         }
     }
 
-    pub fn connect(&self, issuer: &str, root: &str, host_open: impl Fn() -> bool + Send + Sync + 'static) -> Result<(),String> {
+    pub fn connect(&self, issuer: &str, root: &str, host_open: impl Fn() -> bool + Send + Sync + 'static) -> Result<HostedTailscaleConnect,String> {
+        self.connect_inner(issuer,root,host_open,None)
+    }
+
+    pub fn regrant(&self, issuer: &str, root: &str, host_open: impl Fn() -> bool + Send + Sync + 'static, approval: HostedTailscaleRegrant) -> Result<(),String> {
+        match self.connect_inner(issuer,root,host_open,Some(approval.0))? {
+            HostedTailscaleConnect::Connected => Ok(()),
+            // A changed record cannot trigger another automatic confirmation.
+            HostedTailscaleConnect::RegrantRequired(_) => Err(REFUSED.into()),
+        }
+    }
+
+    fn connect_inner(&self, issuer: &str, root: &str, host_open: impl Fn() -> bool + Send + Sync + 'static, ticket: Option<RegrantTicket>) -> Result<HostedTailscaleConnect,String> {
         self.validate(issuer,root)?;
         let mut slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         if slot.is_some() { return Err("Stop the current Tailscale session before opening another.".into()); }
@@ -126,13 +162,23 @@ impl HostedTailscaleOwner {
         let proxy = Arc::new(CoreMcpProxy::new(self.0.target.clone(),self.0.grant.clone())
             .with_authenticated_desktop(self.0.desktop.clone()));
         let records: Arc<dyn HostedOwnerRecords> = records;
-        let tunnel = ManagedTailscale::open(config,proxy,records,current.clone(),root).map_err(|error| error.to_string())?;
+        let outcome = match ticket {
+            None => ManagedTailscale::open(config,proxy,records,current.clone(),root),
+            Some(ticket) => ManagedTailscale::open_regrant(config,proxy,records,current.clone(),root,ticket),
+        };
+        let tunnel = match outcome {
+            Ok(tunnel) => tunnel,
+            Err(ManagedError::RegrantRequired(ticket)) => {
+                return Ok(HostedTailscaleConnect::RegrantRequired(HostedTailscaleRegrant(ticket)));
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         if !current() {
             tunnel.stop().map_err(|error| error.to_string())?;
             return Err(REFUSED.into());
         }
         *slot = Some(tunnel);
-        Ok(())
+        Ok(HostedTailscaleConnect::Connected)
     }
 
     pub fn connection_details(&self) -> Result<HostedTailscaleConnection,String> {
