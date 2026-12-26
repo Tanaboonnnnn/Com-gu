@@ -227,15 +227,15 @@ Plain (non-TTY) output for the full-app commands is byte-stable and ASCII:
 
 ```text
 $ comgu tools --profile <path>
-Surface: core (chat-on-steroids-core)
+Surface: core (ComGu Core)
   read: live
   grants: browse, search, read, metadata, create, edit, move_file, delete_file, command
   not granted: screen, control, clipboard_read, clipboard_write
-Surface: desktop (chat-on-steroids-desktop)
+Surface: desktop (ComGu Desktop)
   no tools exposed yet
   grants: browse, search, read, metadata, create, edit, move_file, delete_file, command
   not granted: screen, control, clipboard_read, clipboard_write
-Surface: gemini (chat-on-steroids-gemini)
+Surface: gemini (ComGu Gemini)
   read: live
   ...
 

@@ -364,7 +364,7 @@ fn valid_settings_summary(data: &SettingsSummaryData) -> bool {
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
-        && name.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        && name.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
 fn valid_text(text: &str, max: usize) -> bool {
@@ -410,7 +410,7 @@ mod tests {
             surfaces: vec![
                 SurfaceState {
                     surface: "core".to_owned(),
-                    server_name: "chat-on-steroids-core".to_owned(),
+                    server_name: "ComGu Core".to_owned(),
                     tools: vec![
                         ToolState {
                             name: "read".to_owned(),
@@ -425,13 +425,13 @@ mod tests {
                 },
                 SurfaceState {
                     surface: "desktop".to_owned(),
-                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    server_name: "ComGu Desktop".to_owned(),
                     tools: Vec::new(),
                     capabilities: grants(),
                 },
                 SurfaceState {
                     surface: "gemini".to_owned(),
-                    server_name: "chat-on-steroids-gemini".to_owned(),
+                    server_name: "ComGu Gemini".to_owned(),
                     tools: vec![ToolState {
                         name: "read".to_owned(),
                         live: true,
@@ -579,7 +579,7 @@ mod tests {
         );
 
         let mut bad = tools_state();
-        bad.surfaces[0].server_name = "bad name".to_owned();
+        bad.surfaces[0].server_name = "bad\u{7f}name".to_owned();
         assert_eq!(
             decode_tools_state_reply(&encode_tools_state_reply(&bad)),
             Err(StateDecodeError::InvalidReply)

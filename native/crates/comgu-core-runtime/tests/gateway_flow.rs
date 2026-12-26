@@ -128,10 +128,7 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
     let init = client.mcp(Some(&tokens.access), &initialize_body(), &[]);
     assert_eq!(init.status, 200, "initialize: {}", init.text());
     let rpc = init.rpc();
-    assert_eq!(
-        rpc["result"]["serverInfo"]["name"],
-        "chat-on-steroids-gemini"
-    );
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "ComGu Gemini");
     assert_eq!(rpc["result"]["protocolVersion"], "2025-06-18");
 
     let list = client.mcp(Some(&tokens.access), &list_body(), &[]);

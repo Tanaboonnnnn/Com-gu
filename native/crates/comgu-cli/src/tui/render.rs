@@ -1674,10 +1674,10 @@ mod tests {
         ] {
             assert!(joined.contains(tool), "missing tool {tool}");
         }
-        assert!(joined.contains("chat-on-steroids-gemini"));
+        assert!(joined.contains("ComGu Gemini"));
         app.info_scroll = 10_000;
         let scrolled = render(&app).to_text();
-        assert!(scrolled.contains("serverInfo.name chat-on-steroids-gemini"));
+        assert!(scrolled.contains("serverInfo.name ComGu Gemini"));
         assert!(!scrolled.contains("Live tool surface"));
     }
 
@@ -1764,7 +1764,7 @@ mod tests {
             surfaces: vec![
                 comgu_local_control::state::SurfaceState {
                     surface: "core".to_owned(),
-                    server_name: "chat-on-steroids-core".to_owned(),
+                    server_name: "ComGu Core".to_owned(),
                     tools: vec![
                         comgu_local_control::state::ToolState {
                             name: "read".to_owned(),
@@ -1779,13 +1779,13 @@ mod tests {
                 },
                 comgu_local_control::state::SurfaceState {
                     surface: "desktop".to_owned(),
-                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    server_name: "ComGu Desktop".to_owned(),
                     tools: Vec::new(),
                     capabilities: sample_grants(),
                 },
                 comgu_local_control::state::SurfaceState {
                     surface: "gemini".to_owned(),
-                    server_name: "chat-on-steroids-gemini".to_owned(),
+                    server_name: "ComGu Gemini".to_owned(),
                     tools: vec![comgu_local_control::state::ToolState {
                         name: "read".to_owned(),
                         live: true,
@@ -1845,9 +1845,9 @@ mod tests {
         assert!(unreported.contains("not reported by Core yet"));
         app.on_tools_result(Ok(sample_tools()), 10);
         let joined = render_all(&mut app);
-        assert!(joined.contains("Core · chat-on-steroids-core"));
-        assert!(joined.contains("Desktop · chat-on-steroids-desktop"));
-        assert!(joined.contains("Gemini combined · chat-on-steroids-gemini"));
+        assert!(joined.contains("Core · ComGu Core"));
+        assert!(joined.contains("Desktop · ComGu Desktop"));
+        assert!(joined.contains("Gemini combined · ComGu Gemini"));
         assert!(joined.contains("read · live"));
         assert!(joined.contains("find · disabled"));
         assert!(joined.contains("No tools exposed yet"));

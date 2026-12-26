@@ -167,10 +167,7 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
     );
     let init = client.mcp(Some(&tokens.access), &initialize_body(), &[]);
     assert_eq!(init.status, 200, "initialize: {}", init.text());
-    assert_eq!(
-        init.rpc()["result"]["serverInfo"]["name"],
-        "chat-on-steroids-gemini"
-    );
+    assert_eq!(init.rpc()["result"]["serverInfo"]["name"], "ComGu Gemini");
     let call = client.mcp(
         Some(&tokens.access),
         &call_body(json!(11), "read", json!({ "paths": ["/project/a.txt"] })),

@@ -112,7 +112,7 @@ fn initialize_list_and_exec_command_echo_returns_output_and_exit_code() {
     assert_eq!(init.status, 200);
     assert_eq!(init.media(), Some("text/event-stream"));
     let rpc = init.sse_json();
-    assert_eq!(rpc["result"]["serverInfo"]["name"], "chat-on-steroids-core");
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "ComGu Core");
     assert_eq!(rpc["result"]["serverInfo"]["version"], SERVER_VERSION);
 
     let list = server.list(false);

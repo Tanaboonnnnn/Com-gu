@@ -1269,7 +1269,7 @@ mod tests {
             surfaces: vec![
                 SurfaceState {
                     surface: "core".to_owned(),
-                    server_name: "chat-on-steroids-core".to_owned(),
+                    server_name: "ComGu Core".to_owned(),
                     tools: vec![
                         ToolState {
                             name: "read".to_owned(),
@@ -1284,7 +1284,7 @@ mod tests {
                 },
                 SurfaceState {
                     surface: "desktop".to_owned(),
-                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    server_name: "ComGu Desktop".to_owned(),
                     tools: Vec::new(),
                     capabilities: grants,
                 },
@@ -1389,12 +1389,12 @@ mod tests {
         assert_eq!(
             tools(ColorDepth::Plain, &sample_tools()),
             concat!(
-                "Surface: core (chat-on-steroids-core)\n",
+                "Surface: core (ComGu Core)\n",
                 "  read: live\n",
                 "  find: disabled\n",
                 "  grants: browse, search, read, metadata, create, edit, move_file, delete_file, command\n",
                 "  not granted: screen, control, clipboard_read, clipboard_write\n",
-                "Surface: desktop (chat-on-steroids-desktop)\n",
+                "Surface: desktop (ComGu Desktop)\n",
                 "  no tools exposed yet\n",
                 "  grants: browse, search, read, metadata, create, edit, move_file, delete_file, command\n",
                 "  not granted: screen, control, clipboard_read, clipboard_write\n",
@@ -1493,7 +1493,7 @@ mod tests {
             }
             let visible_tools = strip_sgr(&tools(depth, &sample_tools()));
             assert!(visible_tools.starts_with("ComGu-CLI · Tools\n"));
-            assert!(visible_tools.contains("  core · chat-on-steroids-core\n"));
+            assert!(visible_tools.contains("  core · ComGu Core\n"));
             assert!(visible_tools.contains("    read · live\n"));
             assert!(visible_tools.contains("    find · disabled\n"));
             assert!(visible_tools.contains("    Grants: browse, search, read"));

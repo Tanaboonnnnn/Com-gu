@@ -724,7 +724,11 @@ mod tests {
                 .into_iter()
                 .map(|surface| crate::state::SurfaceState {
                     surface: surface.to_owned(),
-                    server_name: format!("chat-on-steroids-{surface}"),
+                    server_name: match surface {
+                        "core" => "ComGu Core".to_owned(),
+                        "desktop" => "ComGu Desktop".to_owned(),
+                        _ => "ComGu Gemini".to_owned(),
+                    },
                     tools: vec![crate::state::ToolState {
                         name: "read".to_owned(),
                         live: true,

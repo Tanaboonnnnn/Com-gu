@@ -21,7 +21,7 @@ One `SurfaceProfile` table (`src/surface.rs`) owns each surface's
 exposure-cache placement and tool set; the listener looks rows up by the shared
 `Surface` enum instead of matching per call site.
 
-- **Core** (`/mcp/core/<token>`, `serverInfo.name` `chat-on-steroids-core`,
+- **Core** (`/mcp/core/<token>`, `serverInfo.name` `ComGu Core`,
   metadata `resource_name` `ComGu Core`): exactly six capability tools —
   `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin`.
   The v4.1.7 `session` and `agents` feature tools are not registered on the v5
@@ -30,12 +30,12 @@ exposure-cache placement and tool set; the listener looks rows up by the shared
   for its own contract, but the server never passes feature switches and never
   exposes feature tools.
 - **Desktop** (`/mcp/desktop/<token>`, `serverInfo.name`
-  `chat-on-steroids-desktop`, metadata `resource_name` `ComGu Desktop`):
+  `ComGu Desktop`, metadata `resource_name` `ComGu Desktop`):
   unchanged. The listener's ChatGPT cache keeps `DesktopPlacement::Disabled`,
   so the Desktop path is admitted and lists no tools until a Desktop driver is
   wired.
 - **Gemini combined** (`/mcp/gemini/<token>`, `serverInfo.name`
-  `chat-on-steroids-gemini`, metadata `resource_name` `ComGu Gemini`): one
+  `ComGu Gemini`, metadata `resource_name` `ComGu Gemini`): one
   server that lists the Core capability tools plus the Desktop tools
   (`observe`, `computer`) in v4.1.7 registration order (Core first, then
   Desktop). It has its own monotonic cache constructed with

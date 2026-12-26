@@ -364,8 +364,7 @@ fn validate(rpc: &Value, expect: &Expect) -> Validation {
     };
     match expect {
         Expect::Initialize => {
-            if result["protocolVersion"].is_string()
-                && result["serverInfo"]["name"] == "chat-on-steroids-core"
+            if result["protocolVersion"].is_string() && result["serverInfo"]["name"] == "ComGu Core"
             {
                 Validation::Ok
             } else {

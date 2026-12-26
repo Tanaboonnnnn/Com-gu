@@ -127,7 +127,20 @@ fn six_read_only_wire_projections_match_the_pinned_v4_1_7_capture() {
     for (key, bytes) in cases {
         let response = send_raw(port, bytes);
         let init = key.ends_with("Initialize");
-        assert_eq!(success_projection(&response, init), pinned[key], "{key}");
+        // The v4.1.7 capture predates the ComGu connector names; the wire
+        // shape is what this differential test pins.
+        let mut expected = pinned[key].clone();
+        for (old, new) in [
+            ("chat-on-steroids-core", "ComGu Core"),
+            ("chat-on-steroids-desktop", "ComGu Desktop"),
+        ] {
+            for field in ["serverInfo", "metaServerInfo"] {
+                if expected["projected"][field]["name"] == old {
+                    expected["projected"][field]["name"] = json!(new);
+                }
+            }
+        }
+        assert_eq!(success_projection(&response, init), expected, "{key}");
     }
 }
 
@@ -141,7 +154,7 @@ fn product_default_version_is_v5_not_the_pinned_v4_release() {
         &initialize_body(),
     );
     let rpc = response.sse_json();
-    assert_eq!(rpc["result"]["serverInfo"]["name"], "chat-on-steroids-core");
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "ComGu Core");
     assert_eq!(rpc["result"]["serverInfo"]["version"], VERSION);
     assert_ne!(rpc["result"]["serverInfo"]["version"], "4.1.7");
 }
