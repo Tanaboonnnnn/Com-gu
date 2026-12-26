@@ -1429,6 +1429,24 @@ fn native_gemini_only_add_is_atomic_and_never_shares_the_folder_with_chatgpt() {
 
 #[cfg(unix)]
 #[test]
+fn gemini_only_add_refuses_profile_spelled_through_an_aliased_parent() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = Scratch::new("settings-profile-alias");
+    let real = scratch.dir("real");
+    let alias = scratch.path.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let profile = alias.join("comgu5");
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(&profile).unwrap();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(profile.clone())).is_err());
+    assert!(!profile.join(SETTINGS_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn tailscale_observer_owner_setup_saves_disabled_stock_localapi_only() {
     use comgu_core_runtime::SettingsEdit;
     use std::os::unix::fs::PermissionsExt;
