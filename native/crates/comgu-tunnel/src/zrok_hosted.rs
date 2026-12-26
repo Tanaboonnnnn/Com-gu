@@ -214,7 +214,7 @@ impl Resolver for PinnedResolver {
 }
 
 #[allow(deprecated)] // Same pinned ring TLS provider as the native updater.
-fn proof_config(time_left: Duration) -> Config {
+pub(crate) fn proof_config(time_left: Duration) -> Config {
     // No environment proxy, cookies, auth credentials, decompression, redirects
     // or global TLS override. Use the pinned Rustls provider and WebPKI roots
     // already present in the workspace updater. The URI retains its DNS host
@@ -307,7 +307,7 @@ fn proof_headers(headers: &HeaderMap) -> bool {
     mime.eq_ignore_ascii_case("text/plain")
 }
 
-fn read_proof(
+pub(crate) fn read_proof(
     status: u16,
     headers: &HeaderMap,
     mut reader: impl Read,

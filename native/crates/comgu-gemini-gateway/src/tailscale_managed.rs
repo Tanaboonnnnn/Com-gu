@@ -1,0 +1,484 @@
+//! Trusted, in-process owner control; never exposed as an MCP command.
+use crate::{
+    Armed, GatewayConfig, GatewayStatus, HostedOwnerRecord, HostedOwnerRecords, McpProxy, PinStyle,
+    RouteSpec, RunningGateway,
+    crypto::{hex, opaque_token},
+    http::{RequestHead, Response},
+};
+use std::{
+    fmt,
+    net::{Ipv4Addr, TcpListener},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ManagedError {
+    Invalid,
+    Policy,
+    Conflict,
+    Revoked,
+    Daemon,
+    Ambiguous,
+    Cleanup,
+    Records,
+    Listener,
+    Proof,
+    Pairing,
+}
+impl fmt::Display for ManagedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid=>"Choose a canonical Tailscale Funnel URL and approved folder.",
+            Self::Policy=>"This node has not enabled HTTPS/Funnel for that exact port.",
+            Self::Conflict=>"The Tailscale port or route is already in use; nothing will be overwritten.",
+            Self::Revoked=>"The local owner approval is no longer current.",
+            Self::Daemon=>"The stock Tailscale service or foreground protocol is unavailable.",
+            Self::Ambiguous=>"Tailscale did not confirm the exact mapping; the session was closed without retrying.",
+            Self::Cleanup=>"The local listener is closed, but Tailscale removal could not be confirmed.",
+            Self::Records=>"The private saved route could not be verified for this issuer, scope and root.",
+            Self::Listener=>"The private loopback gateway could not open.",
+            Self::Proof=>"The one-time TLS route proof did not match the held listener.",
+            Self::Pairing=>"The gateway is not ready for a new local pairing."
+        })
+    }
+}
+impl std::error::Error for ManagedError {}
+
+type Current = Arc<dyn Fn() -> bool + Send + Sync>;
+const WAIT: u8 = 0;
+const SERVED: u8 = 1;
+const OPEN: u8 = 2;
+const RETIRED: u8 = 3;
+
+pub(crate) struct Gate {
+    nonce: String,
+    response: String,
+    phase: AtomicU8,
+    current: Current,
+}
+impl Gate {
+    fn new(current: Current) -> Result<Self, ManagedError> {
+        Ok(Self {
+            nonce: opaque_token().map_err(|_| ManagedError::Proof)?,
+            response: opaque_token().map_err(|_| ManagedError::Proof)?,
+            phase: AtomicU8::new(WAIT),
+            current,
+        })
+    }
+    pub(crate) fn retire(&self) {
+        self.phase.store(RETIRED, Ordering::Release)
+    }
+    fn owner(&self) -> bool {
+        if self.phase.load(Ordering::Acquire) == RETIRED {
+            return false;
+        }
+        if !(self.current)() {
+            self.retire();
+            return false;
+        }
+        self.phase.load(Ordering::Acquire) != RETIRED
+    }
+    pub(crate) fn active(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == OPEN
+            && self.owner()
+            && self.phase.load(Ordering::Acquire) == OPEN
+    }
+    pub(crate) fn intercept(&self, head: &RequestHead, has_body: bool) -> Option<Response> {
+        if self.active() {
+            return None;
+        }
+        let claim = head.method == "GET"
+            && !has_body
+            && head.target == format!("/.well-known/comgu-owner/{}", self.nonce)
+            && ["authorization", "cookie", "origin", "transfer-encoding"]
+                .iter()
+                .all(|h| head.headers.count(h) == 0)
+            && self.phase.load(Ordering::Acquire) == WAIT
+            && self.owner()
+            && self
+                .phase
+                .compare_exchange(WAIT, SERVED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
+        if claim && self.owner() {
+            return Some(
+                Response::text(200, self.response.clone())
+                    .with_header("Cache-Control", "no-store")
+                    .with_header("X-Content-Type-Options", "nosniff"),
+            );
+        }
+        Some(Response::empty(404).with_header("Cache-Control", "no-store"))
+    }
+    fn activate(&self) -> Result<(), ManagedError> {
+        if self.owner()
+            && self
+                .phase
+                .compare_exchange(SERVED, OPEN, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            && self.active()
+        {
+            Ok(())
+        } else {
+            self.retire();
+            Err(ManagedError::Proof)
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+pub struct ManagedTailscale {
+    gate: Arc<Gate>,
+    gateway: Option<RunningGateway>,
+    session: Option<crate::tailscale_daemon::Session>,
+    issuer: String,
+}
+
+#[cfg(any(unix, windows))]
+impl ManagedTailscale {
+    /// Synchronous owner operation: call from a bounded blocking worker after
+    /// native confirmation of the exact issuer/root and public access. Never
+    /// hold the UI/Core state mutex while calling external local services.
+    pub fn open(
+        config: GatewayConfig,
+        proxy: Arc<dyn McpProxy>,
+        records: Arc<dyn HostedOwnerRecords>,
+        current: Current,
+        selected_root: &str,
+    ) -> Result<Self, ManagedError> {
+        use crate::tailscale_daemon::Session;
+        let RouteSpec::Tailscale { issuer } = &config.route else {
+            return Err(ManagedError::Invalid);
+        };
+        let issuer = issuer.clone();
+        if config.port != 0
+            || !matches!(config.pin_style, PinStyle::Grouped)
+            || !crate::valid_selected_root(selected_root)
+            || !matches!(
+                comgu_tunnel::classify_issuer(&issuer).map(|i| i.kind()),
+                Some(
+                    comgu_tunnel::IssuerKind::TailscaleShared443
+                        | comgu_tunnel::IssuerKind::TailscaleDedicated8443
+                        | comgu_tunnel::IssuerKind::TailscaleDedicated10000
+                )
+            )
+        {
+            return Err(ManagedError::Invalid);
+        }
+        let grant = proxy.pairing_grant();
+        if !current() || !grant.is_current() {
+            return Err(ManagedError::Revoked);
+        }
+        let owner=serde_json::to_vec(&serde_json::json!({"schema":1,"issuer":&issuer,"root":selected_root,"grant":hex(&grant.digest())})).map_err(|_|ManagedError::Records)?;
+        let previous = records
+            .read(HostedOwnerRecord::Route)
+            .map_err(|_| ManagedError::Records)?;
+        match previous {
+            Some(v) if v != owner => return Err(ManagedError::Records),
+            None => {
+                for slot in [HostedOwnerRecord::Pairing, HostedOwnerRecord::Resume] {
+                    if records
+                        .read(slot)
+                        .map_err(|_| ManagedError::Records)?
+                        .is_some()
+                    {
+                        return Err(ManagedError::Records);
+                    }
+                }
+                if !current() || !grant.is_current() {
+                    return Err(ManagedError::Revoked);
+                }
+                records
+                    .replace_if(HostedOwnerRecord::Route, None, &owner)
+                    .map_err(|_| ManagedError::Records)?;
+            }
+            _ => {}
+        }
+        let verified = records.clone();
+        let bound: Current = Arc::new(move || {
+            current()
+                && grant.is_current()
+                && verified
+                    .read(HostedOwnerRecord::Route)
+                    .is_ok_and(|r| r.as_deref() == Some(owner.as_slice()))
+        });
+        if !bound() {
+            return Err(ManagedError::Revoked);
+        }
+        let socket =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| ManagedError::Listener)?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|_| ManagedError::Listener)?;
+        let session = Session::open(selected_root, &issuer, &socket, &*bound)?;
+        let mapped = session.predicate();
+        let gate = Arc::new(Gate::new(Arc::new(move || bound() && mapped()))?);
+        let held = socket.try_clone().map_err(|_| ManagedError::Listener)?;
+        let gateway =
+            match RunningGateway::start_owner_tailscale(config, proxy, records, held, gate.clone())
+            {
+                Ok(gateway) => gateway,
+                Err(_) => {
+                    gate.retire();
+                    session.close()?;
+                    return Err(ManagedError::Listener);
+                }
+            };
+        let mut managed = Self {
+            gate: gate.clone(),
+            gateway: Some(gateway),
+            session: Some(session),
+            issuer: issuer.clone(),
+        };
+        if comgu_tunnel::tailscale_verify::verify_owner_challenge(
+            &issuer,
+            &gate.nonce,
+            &gate.response,
+            || gate.owner(),
+        )
+        .is_err()
+            || gate.activate().is_err()
+        {
+            managed.close()?;
+            return Err(ManagedError::Proof);
+        }
+        Ok(managed)
+    }
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+    pub fn status(&self) -> Result<GatewayStatus, ManagedError> {
+        if !self.gate.active() {
+            return Err(ManagedError::Revoked);
+        }
+        self.gateway
+            .as_ref()
+            .ok_or(ManagedError::Listener)?
+            .status()
+            .map_err(|_| ManagedError::Records)
+    }
+    pub fn arm_pairing(&self) -> Result<Armed, ManagedError> {
+        if !self.gate.active() {
+            return Err(ManagedError::Revoked);
+        }
+        let gw = self.gateway.as_ref().ok_or(ManagedError::Listener)?;
+        if gw.can_resume().map_err(|_| ManagedError::Records)? {
+            return Err(ManagedError::Pairing);
+        }
+        let result = gw.arm_manual().map_err(|_| ManagedError::Pairing)?;
+        if !self.gate.active() || result.client.is_none() {
+            return Err(ManagedError::Pairing);
+        }
+        Ok(result)
+    }
+    pub fn stop(mut self) -> Result<(), ManagedError> {
+        self.close()
+    }
+    fn close(&mut self) -> Result<(), ManagedError> {
+        self.gate.retire();
+        let result = self.session.take().map_or(Ok(()), |s| s.close());
+        if let Some(gateway) = self.gateway.take() {
+            gateway.stop();
+        }
+        result
+    }
+}
+#[cfg(any(unix, windows))]
+impl Drop for ManagedTailscale {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::parse_head;
+    use std::sync::atomic::AtomicBool;
+    fn request(method: &str, target: &str, extra: &str) -> RequestHead {
+        parse_head(
+            format!("{method} {target} HTTP/1.1\r\nHost: node.tail.ts.net\r\n{extra}\r\n")
+                .as_bytes(),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn oauth_and_mcp_stay_closed_until_local_listener_witnesses_exact_challenge() {
+        let live = Arc::new(AtomicBool::new(true));
+        let probe = live.clone();
+        let gate = Gate::new(Arc::new(move || probe.load(Ordering::Acquire))).unwrap();
+        let target = format!("/.well-known/comgu-owner/{}", gate.nonce);
+        for (method, path, headers, body) in [
+            ("GET", "/.well-known/oauth-authorization-server", "", false),
+            ("POST", "/token", "", true),
+            ("POST", "/mcp", "Authorization: Bearer synthetic\r\n", true),
+            ("GET", target.as_str(), "Cookie: bad\r\n", false),
+            ("GET", target.as_str(), "", true),
+        ] {
+            assert_eq!(
+                gate.intercept(&request(method, path, headers), body)
+                    .unwrap()
+                    .status,
+                404
+            );
+        }
+        let challenge = request("GET", &target, "");
+        let witnessed = gate.intercept(&challenge, false).unwrap();
+        assert_eq!(witnessed.status, 200);
+        assert_eq!(witnessed.body, gate.response.as_bytes());
+        assert_eq!(gate.intercept(&challenge, false).unwrap().status, 404);
+        assert!(!gate.active());
+        gate.activate().unwrap();
+        assert!(gate.active());
+        let mcp = request("POST", "/mcp", "");
+        assert!(gate.intercept(&mcp, true).is_none());
+        live.store(false, Ordering::Release);
+        assert_eq!(gate.intercept(&mcp, true).unwrap().status, 404);
+        live.store(true, Ordering::Release);
+        assert!(!gate.active());
+        assert!(gate.activate().is_err());
+    }
+    #[test]
+    fn response_not_witnessed_cannot_enable_publication() {
+        let gate = Gate::new(Arc::new(|| true)).unwrap();
+        assert_eq!(gate.activate(), Err(ManagedError::Proof));
+        assert!(!gate.active());
+        assert!(!gate.owner());
+    }
+    // Real ephemeral listener, real grouped pairing, OAuth refresh, proxy and
+    // reload, but synthetic owner records and route; never contact Tailscale.
+    #[test]
+    fn held_listener_oauth_pair_survives_access_expiry_but_needs_a_new_route_proof() {
+        use crate::HostedOwnerRecord as R;
+        use crate::gateway::authority_fixture as f;
+        use std::sync::Mutex;
+        #[derive(Default)]
+        struct Records(Mutex<Option<Vec<u8>>>);
+        impl fmt::Debug for Records {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("FixtureRecords")
+            }
+        }
+        impl HostedOwnerRecords for Records {
+            fn read(&self, r: R) -> Result<Option<Vec<u8>>, crate::StateError> {
+                if r != R::Pairing {
+                    return Err(crate::StateError::Io);
+                }
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn replace(&self, r: R, v: &[u8]) -> Result<(), crate::StateError> {
+                if r != R::Pairing {
+                    return Err(crate::StateError::Io);
+                }
+                *self.0.lock().unwrap() = Some(v.to_owned());
+                Ok(())
+            }
+            fn append_log(&self, _: &[u8]) -> Result<(), crate::StateError> {
+                Ok(())
+            }
+        }
+        let records = Arc::new(Records::default());
+        let proxy = f::StubProxy::new();
+        let clock = f::TestClock::new(1_700_000_000_000);
+        let dir = f::TempDir::new("managed-ts-no-path-fallback");
+        let start = || {
+            let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let gate = Arc::new(Gate::new(Arc::new(|| true)).unwrap());
+            let config = GatewayConfig::new(
+                RouteSpec::Tailscale {
+                    issuer: f::TAILSCALE_ISSUER.into(),
+                },
+                0,
+                dir.join("never-created"),
+            )
+            .with_pin_style(PinStyle::Grouped)
+            .with_clock(clock.clock());
+            let gw = RunningGateway::start_owner_tailscale(
+                config,
+                proxy.clone().into_proxy(),
+                records.clone(),
+                socket,
+                gate.clone(),
+            )
+            .unwrap();
+            let client = f::TestClient::new(gw.port());
+            (gw, client, gate)
+        };
+        let headers = &[("Host", f::TAILSCALE_HOST)];
+        let prove = |client: &f::TestClient, gate: &Gate| {
+            let response =
+                client.get_with(&format!("/.well-known/comgu-owner/{}", gate.nonce), headers);
+            assert_eq!(response.status, 200);
+            assert_eq!(response.text(), gate.response);
+            gate.activate().unwrap();
+        };
+        let (gw, client, g) = start();
+        assert_eq!(
+            client
+                .get_with("/.well-known/oauth-authorization-server", headers)
+                .status,
+            404
+        );
+        prove(&client, &g);
+        let armed = gw.arm_manual().unwrap();
+        let creds = armed.client.unwrap();
+        let tokens = f::authorize_and_exchange(
+            &client,
+            f::TAILSCALE_ISSUER,
+            &creds.client_id,
+            &creds.client_secret,
+            &armed.pin,
+            "client_secret_basic",
+            headers,
+            &[("Origin", "https://tan.tailnet.ts.net")],
+        );
+        assert_eq!(
+            client
+                .mcp(Some(&tokens.access), &f::mcp_rpc(1, "tools/list"), headers)
+                .status,
+            200
+        );
+        g.retire();
+        gw.stop();
+        clock.advance(crate::ACCESS_TTL_MS + 1);
+        let (gw, client, g) = start();
+        let refresh = || {
+            f::refresh(
+                &client,
+                &creds.client_id,
+                &creds.client_secret,
+                &tokens.refresh,
+                "client_secret_basic",
+                Some(&format!("{}/mcp", f::TAILSCALE_ISSUER)),
+                headers,
+            )
+        };
+        assert_eq!(refresh().status, 404);
+        prove(&client, &g);
+        let fresh = refresh();
+        assert_eq!(fresh.status, 200);
+        assert!(gw.can_resume().unwrap());
+        assert_eq!(
+            client
+                .mcp(
+                    Some(fresh.json()["access_token"].as_str().unwrap()),
+                    &f::mcp_rpc(2, "tools/list"),
+                    headers
+                )
+                .status,
+            200
+        );
+        g.retire();
+        assert_eq!(
+            client
+                .get_with("/.well-known/oauth-authorization-server", headers)
+                .status,
+            404
+        );
+        gw.stop();
+        assert!(!dir.join("never-created").exists());
+    }
+}

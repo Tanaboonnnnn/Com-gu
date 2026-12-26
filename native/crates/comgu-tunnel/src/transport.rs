@@ -304,6 +304,11 @@ impl LocalApiStatus {
     /// funnel-ports allowlist covering 443.
     #[must_use]
     pub fn shared_policy(&self) -> SharedPolicy {
+        self.funnel_policy(443)
+    }
+
+    #[must_use]
+    pub fn funnel_policy(&self, port: u16) -> SharedPolicy {
         let keys: Vec<&str> = if self.cap_map_keys.is_empty() {
             self.capabilities.iter().map(String::as_str).collect()
         } else {
@@ -315,7 +320,7 @@ impl LocalApiStatus {
         if !keys.contains(&"https") || !keys.contains(&"funnel") {
             return SharedPolicy::Disabled;
         }
-        if keys.iter().any(|key| funnel_ports_cover_443(key)) {
+        if keys.iter().any(|key| funnel_ports_cover(key, port)) {
             SharedPolicy::Allows443
         } else {
             SharedPolicy::Disabled
@@ -1161,7 +1166,7 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn funnel_ports_cover_443(key: &str) -> bool {
+fn funnel_ports_cover(key: &str, port: u16) -> bool {
     let Ok(url) = Url::parse(key) else {
         return false;
     };
@@ -1206,7 +1211,7 @@ fn funnel_ports_cover_443(key: &str) -> bool {
         let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
             return false;
         };
-        first <= 443 && (443..=65535).contains(&last)
+        first <= u32::from(port) && (u32::from(port)..=65535).contains(&last)
     })
 }
 

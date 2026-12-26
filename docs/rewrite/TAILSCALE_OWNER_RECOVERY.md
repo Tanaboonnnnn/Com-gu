@@ -1,47 +1,24 @@
-# Gemini Tailscale owner recovery: evidence and boundary
+# Tailscale: owner-approved foreground Funnel (5.0.3 recovery)
 
-This is a **read-only preflight checkpoint**, not managed Funnel parity.
-Do not advertise fresh Tailscale pairing, a public URL, or real-account
-verification on the basis of this checkpoint.
+The stock read-only observer and the new local-owner writer are separate.
+No generic LocalAPI writer, shell, process-name kill, reset/off, arbitrary
+proxy target, or automatic daemon-policy enablement is exposed to MCP.
 
-| Capability | Evidence |
+| Path | Scope / evidence |
 |---|---|
-| Observer | Existing stock Unix socket and protected Windows service pipe are GET-only. Peer inventory is excluded on both. The existing loopback fixture stays a separate read-only seam. |
-| Existing pairing | In 5.0.2 `comgu-core-runtime/src/gateway.rs::retained_route` is Linux-only. It uses an already-held profile directory, a resumable pairing, the exact root, grant and pre-existing background mapping. It cannot provision a fresh route. |
-| Shared 443 preflight | `comgu-gemini-gateway/src/tailscale_owner.rs` accepts a **held IPv4 loopback listener**, canonical node issuer ending in `/comgu`, and an explicit root. The native call reads the fixed service only, checks node identity and 443 policy, requires a single lowercase revision matching the exact raw GET body (including whitespace), and stages all three mounts together. Other handlers remain unchanged. A matching map, private mapping, partially occupied namespace or generic root is **not** adopted. No daemon write occurs. |
-| Fresh Windows/Ubuntu setup, dedicated port child, external proof, stop | **Not implemented by this checkpoint.** GET success is not an authenticated gateway, owner approval or proof of reachability. |
-| Real account and external publication | **NOT_RUN**, no public routes opened. |
+| Stock observer | GET only; production Unix service socket / protected Windows pipe. Status excludes peers. Existing loopback fixture is not a real-account integration. |
+| Read-only 443 preview | `tailscale_owner.rs` can stage the three mounted paths against a strong raw revision. It does not write this persistent plan. |
+| Local owner control | `tailscale_managed.rs`: bind an ephemeral IPv4 loopback listener, bind owner/root/grant/issuer to typed private records, refuse mismatch, obtain foreground lease, install only the approved port, and prove the route before OAuth or MCP become available. The caller must provide its native owner confirmation, exact profile lease and provider-isolated record backend. |
+| Foreground lease | `tailscale_daemon.rs` uses stock `watch-ipn-bus?mask=18`, a bounded initial SessionID, a single revision-checked POST with the *entire* untouched remaining config, then reads back the exact generation. Stale/ambiguous results are never retried unconditionally. Stop closes the generation’s watch, verifies its removal and never deletes a different mapping. Daemon versions that do not implement this contract are refused. |
+| Supported mappings | Empty 443 (only `/comgu` and both canonical discovery mounts), free dedicated 8443/10000. No adoption of existing sites, generic roots, private mappings, unknown config or a different node, issuer or grant. Other ports remain unchanged. |
+| Already-shared 443 | **Not managed**. A persistent shared-443 handler has no per-owner foreground lifetime; a process crash would leave forwarding to a potentially reused port. The planner is not authority to write that handler. Stop does not touch other owners' configuration. |
+| Route proof | Anonymous, single-use TLS challenge to the approved node issuer, pinned to self Tailscale addresses from the stock service. Verifies this held local listener and exact mapping. It does **not** prove ingress from outside the tailnet. No ordinary DNS substitution, environment proxy, redirect, supplied network address or disabled TLS validation. |
+| Restart and expiry | Close or process loss closes the foreground watch. Reopen requires native owner approval and a new route proof. Same issuer/root/grant may reuse an unexpired refresh grant; do not persist plaintext tokens or start a new PIN just because access expired. No unattended route creation. |
+| Tests and limits | Synthetic component tests cover watch framing, conditional daemon updates, exclusive port handling, one-shot proof and OAuth + access expiry/reopen. Report exact CI result separately. Live Tailscale, Gemini and the user's PC: **NOT_RUN**. |
 
-## What the next owner must wire
-
-1. Native, scope-specific approval (host, public access, selected root and
-   visibility); never let the renderer choose backend ports, paths, process
-   arguments or a raw LocalAPI endpoint. Keep the stock observer independent.
-2. Bind a real proof-only Gemini listener and hold it throughout verification,
-   publication, OAuth and stopping: no free-port check followed by rebind.
-   Store Tailscale pairing, route, receipt and expiry in its own lease-bound
-   owner-private namespace on each OS; the zrok record selector is **not**
-   this namespace. A revoked/changed grant must close request and job
-   authority. Do not feed a publication callback through the generic
-   gateway constructor: in 5.0.2 its callback is consumed only if
-   `info.is_zrok()`.
-3. Shared 443: commit the three paths **once**, to the protected service with
-   `If-Match` over the current exact revision. No unconditional fallback,
-   generic-root trust, reset or automatic retry. Confirm the empty success
-   response and exact readback. After a timeout/412 do not claim or delete
-   mappings. Stop must use a fresh revision and remove only exact owned
-   handlers, keeping siblings added later. Keep a recoverable owner receipt;
-   on a process crash the daemon's background rule may persist, so do not
-   assume dropping a socket has unpublished a mapping.
-4. Dedicated 8443/10000 is a different lifecycle: trusted installed client,
-   explicitly approved public mapping, an owned foreground child and bounded
-   cancellation/reaping. Never issue a global stop or kill by process name.
-5. Prove the exact approved origin reaches this still-held listener before
-   forwarding OAuth or MCP. Keep auth, issuer, root/scope, revocation and
-   current generation checks through every privileged operation. Synthetic
-   CI must cover denied/occupied, stale/ambiguous writes, confirmation
-   cancellation, stop, sibling changes, expiry and restart. Live accounts
-   remain separately NOT_RUN unless explicitly authorized.
-
-Reference: v4.1.7 `src/main/gemini-funnel.ts`, `src/main/gemini-path.ts` and
-`packages/tailscale-localapi/protocol.go` at `11bcbf23`; v5.0.2 at `4613d6cd`.
+Reference: ComGu 4.1.7 `src/main/gemini-funnel.ts`, `src/main/gemini-path.ts`
+and `packages/tailscale-localapi/protocol.go` at `11bcbf23`; ComGu 5.0.2 at
+`4613d6cd`. Tailscale stock v1.82.0 implements the foreground contract in
+[`serve_v2.go`](https://github.com/tailscale/tailscale/blob/v1.82.0/cmd/tailscale/cli/serve_v2.go),
+[`ipnlocal/local.go`](https://github.com/tailscale/tailscale/blob/v1.82.0/ipn/ipnlocal/local.go)
+and [mounted forwarding](https://github.com/tailscale/tailscale/blob/v1.82.0/ipn/ipnlocal/serve.go).

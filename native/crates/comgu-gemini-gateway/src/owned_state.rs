@@ -30,6 +30,16 @@ impl HostedOwnerRecord {
 pub trait HostedOwnerRecords: std::fmt::Debug + Send + Sync {
     fn read(&self, record: HostedOwnerRecord) -> Result<Option<Vec<u8>>, StateError>;
     fn replace(&self, record: HostedOwnerRecord, bytes: &[u8]) -> Result<(), StateError>;
+    /// Compare the exact prior record under the same native held lease.
+    /// Legacy zrok stores do not implement this owner bootstrap operation.
+    fn replace_if(
+        &self,
+        _record: HostedOwnerRecord,
+        _before: Option<&[u8]>,
+        _after: &[u8],
+    ) -> Result<(), StateError> {
+        Err(StateError::Io)
+    }
     fn append_log(&self, line: &[u8]) -> Result<(), StateError>;
 }
 
