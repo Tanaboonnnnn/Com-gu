@@ -75,6 +75,10 @@ mod linux {
                 | "gemini-zrok-route.json"
                 | "gemini-zrok-resume.json"
                 | "handshake-status.ndjson"
+                | "tailscale-native-pairing.json"
+                | "tailscale-native-route.json"
+                | "tailscale-native-resume.json"
+                | "tailscale-native-log.jsonl"
         ) {
             return Err(StateError::Io);
         }
@@ -165,13 +169,36 @@ mod linux {
     }
 
     pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
+        write_inner(path, bytes, None, crate::state::STATE_MAX_BYTES)
+    }
+
+    pub(super) fn write_expected(
+        path: &Path,
+        before: Option<&[u8]>,
+        bytes: &[u8],
+        limit: usize,
+    ) -> Result<(), StateError> {
+        write_inner(path, bytes, Some(before), limit)
+    }
+
+    fn write_inner(
+        path: &Path,
+        bytes: &[u8],
+        expected: Option<Option<&[u8]>>,
+        limit: usize,
+    ) -> Result<(), StateError> {
         let (dir, leaf) = parent_leaf(path)?;
-        if matches!(leaf, "handshake-status.ndjson" | "gemini-route.json")
-            || bytes.len() > crate::state::STATE_MAX_BYTES
-        {
+        if matches!(leaf, "handshake-status.ndjson" | "gemini-route.json") || bytes.len() > limit {
             return Err(StateError::TooLarge);
         }
         let original = existing(&dir, leaf)?;
+        if let Some(expected) = expected {
+            if read(path, limit)?.as_deref() != expected
+                || existing(&dir, leaf)?.as_ref().map(version) != original.as_ref().map(version)
+            {
+                return Err(StateError::Io);
+            }
+        }
         let mut nonce = [0_u8; 16];
         crate::crypto::random_bytes(&mut nonce).map_err(|_| StateError::Crypto)?;
         let stage = format!(".{}.tmp", crate::crypto::hex(&nonce));
@@ -335,4 +362,43 @@ mod tests {
         assert!(append(&log, b"bad", 32).is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
     }
+}
+
+// Only these distinct records can be addressed by a held Tailscale owner fd.
+#[cfg(target_os = "linux")]
+fn tailscale_path(
+    dir: &rustix::fd::OwnedFd,
+    record: HostedOwnerRecord,
+) -> (std::path::PathBuf, usize) {
+    use std::os::fd::AsRawFd;
+    let (leaf, limit) = match record {
+        HostedOwnerRecord::Pairing => ("tailscale-native-pairing.json", 8192),
+        HostedOwnerRecord::Route => ("tailscale-native-route.json", 4096),
+        HostedOwnerRecord::Resume => ("tailscale-native-resume.json", 4096),
+        HostedOwnerRecord::Log => ("tailscale-native-log.jsonl", 16_384),
+    };
+    (
+        std::path::PathBuf::from(format!("/proc/self/fd/{}/{leaf}", dir.as_raw_fd())),
+        limit,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_tailscale_record(
+    dir: &rustix::fd::OwnedFd,
+    record: HostedOwnerRecord,
+) -> Result<Option<Vec<u8>>, StateError> {
+    let (path, limit) = tailscale_path(dir, record);
+    linux::read(&path, limit)
+}
+
+#[cfg(target_os = "linux")]
+pub fn replace_tailscale_record(
+    dir: &rustix::fd::OwnedFd,
+    record: HostedOwnerRecord,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Result<(), StateError> {
+    let (path, limit) = tailscale_path(dir, record);
+    linux::write_expected(&path, before, after, limit)
 }

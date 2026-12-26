@@ -95,22 +95,57 @@ impl HostedZrokRecord {
         }
     }
 }
+/// Only these four fixed private records may be opened for the hosted
+/// tailscale OAuth owner. No path or arbitrary filename can cross this API.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostedTailscaleRecord {
+    Pairing,
+    Route,
+    Resume,
+    Log,
+}
+
+impl HostedTailscaleRecord {
+    const ALL: [Self; 4] = [Self::Pairing, Self::Route, Self::Resume, Self::Log];
+    fn name(self) -> &'static [u16] {
+        const PAIRING: [u16; 29] = super::widen(b"tailscale-native-pairing.json");
+        const ROUTE: [u16; 27] = super::widen(b"tailscale-native-route.json");
+        const RESUME: [u16; 28] = super::widen(b"tailscale-native-resume.json");
+        const LOG: [u16; 26] = super::widen(b"tailscale-native-log.jsonl");
+        match self {
+            Self::Pairing => &PAIRING,
+            Self::Route => &ROUTE,
+            Self::Resume => &RESUME,
+            Self::Log => &LOG,
+        }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Pairing => 8192,
+            Self::Route | Self::Resume => 4096,
+            Self::Log => 16_384,
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum Record {
     Settings,
     Zrok(HostedZrokRecord),
+    Tailscale(HostedTailscaleRecord),
 }
 impl Record {
     fn name(self) -> &'static [u16] {
         match self {
             Self::Settings => &FINAL,
             Self::Zrok(record) => record.name(),
+            Self::Tailscale(record) => record.name(),
         }
     }
     fn limit(self) -> usize {
         match self {
             Self::Settings => MAX_BYTES,
             Self::Zrok(record) => record.limit(),
+            Self::Tailscale(record) => record.limit(),
         }
     }
 }
@@ -341,6 +376,174 @@ fn open_installed(profile: &Path, write: bool) -> Result<(SettingsArea, Subject)
     let area = SettingsArea::open(profile, account, write)?;
     check_subject(profile, &owner)?;
     Ok((area, owner))
+}
+
+/// A cloneable record-only handle minted by the actual committed local
+/// Windows owner. Clones keep no independent lease: each operation pins
+/// the original live logical owner and rechecks its exact directory ID.
+#[derive(Clone)]
+pub struct HeldTailscaleRecordStore {
+    lease: Arc<PaintLease>,
+    profile: PathBuf,
+}
+impl std::fmt::Debug for HeldTailscaleRecordStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeldTailscaleRecordStore")
+            .finish_non_exhaustive()
+    }
+}
+pub(super) fn tailscale_record_store(
+    guard: &HeldProductProfile,
+) -> Result<HeldTailscaleRecordStore, FirstRunRefusal> {
+    let store = HeldTailscaleRecordStore {
+        lease: Arc::new(guard.paint_lease()),
+        profile: installed_profile_path()?,
+    };
+    if !store.available() {
+        return Err(FirstRunRefusal::Unsafe);
+    }
+    Ok(store)
+}
+impl HeldTailscaleRecordStore {
+    fn open(&self, write: bool) -> Result<(SettingsArea, Subject, PaintPin), FirstRunRefusal> {
+        let pin = self.lease.try_pin().ok_or(FirstRunRefusal::Unsafe)?;
+        let (area, account) = open_installed(&self.profile, write)?;
+        self.check(&area, &account, &pin)?;
+        Ok((area, account, pin))
+    }
+    fn check(
+        &self,
+        area: &SettingsArea,
+        account: &Subject,
+        pin: &PaintPin,
+    ) -> Result<(), FirstRunRefusal> {
+        if !pin.0.active.load(Ordering::Acquire) {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        check_subject(&self.profile, account)?;
+        area.revalidate()?;
+        let (_, actual, _) = area.ancestry.project()?;
+        let held: FILE_ID_INFO = queried(&pin.0.directory)?;
+        let held = Identity {
+            volume: held.VolumeSerialNumber,
+            id: held.FileId.Identifier,
+        };
+        if actual != held || !held.is_known() {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        Ok(())
+    }
+    /// Verify only metadata and exact private ACLs; no OAuth data is read.
+    pub fn available(&self) -> bool {
+        let Ok((area, account, pin)) = self.open(true) else {
+            return false;
+        };
+        let Ok(_records) = pin.0.tailscale_records.lock() else {
+            return false;
+        };
+        HostedTailscaleRecord::ALL
+            .iter()
+            .all(|name| area.current_named(Record::Tailscale(*name)).is_ok())
+            && self.check(&area, &account, &pin).is_ok()
+    }
+    pub fn read(&self, name: HostedTailscaleRecord) -> Result<Option<Vec<u8>>, FirstRunRefusal> {
+        let (area, account, pin) = self.open(false)?;
+        let _records = pin
+            .0
+            .tailscale_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        let record = Record::Tailscale(name);
+        let Some(mut file) = area.current_named(record)? else {
+            self.check(&area, &account, &pin)?;
+            return Ok(None);
+        };
+        self.check(&area, &account, &pin)?;
+        let mut snapshot = area.snapshot_bounded(&mut file, record.name(), true, record.limit())?;
+        self.check(&area, &account, &pin)?;
+        Ok(Some(std::mem::take(&mut snapshot.bytes)))
+    }
+    pub fn write(
+        &self,
+        name: HostedTailscaleRecord,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .tailscale_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        area.write_named(Record::Tailscale(name), before, after, || {
+            self.check(&area, &account, &pin)
+        })
+    }
+    /// Same currently admitted fixed profile, with no additional lock acquired.
+    pub fn owns_profile(&self, profile: &Path) -> bool {
+        profile.as_os_str() == self.profile.as_os_str() && self.open(false).is_ok()
+    }
+    /// Check a trusted approved root by the actual held local NTFS ancestry,
+    /// not by drive-letter casing or lexical containment. No data is read.
+    pub fn workspace_disjoint(&self, workspace: &Path) -> bool {
+        let Ok((area, account, pin)) = self.open(false) else {
+            return false;
+        };
+        let Ok(identity) = super::workspace_directory_identity(workspace) else {
+            return false;
+        };
+        let Ok(identity) = <[u8; 24]>::try_from(identity) else {
+            return false;
+        };
+        let Ok(root) = HeldWorkspaceDirectory::open_trusted_edit(workspace, &identity) else {
+            return false;
+        };
+        root.require_appdata_disjoint(&pin.0).is_ok() && self.check(&area, &account, &pin).is_ok()
+    }
+    /// Replace one fixed record conditional on its observed private version.
+    /// Every instance minted by this profile shares the same records gate.
+    pub fn replace(&self, name: HostedTailscaleRecord, after: &[u8]) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .tailscale_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        self.check(&area, &account, &pin)?;
+        let record = Record::Tailscale(name);
+        let previous = area.record_snapshot(record)?;
+        area.write_named(
+            record,
+            previous.as_ref().map(|s| s.bytes.as_slice()),
+            after,
+            || self.check(&area, &account, &pin),
+        )
+    }
+    /// Same private conditional stage for bounded diagnostic log, preserving
+    /// the original append order and clearing only on exceeding its cap.
+    pub fn append_log(&self, line: &[u8]) -> Result<(), FirstRunRefusal> {
+        let (area, account, pin) = self.open(true)?;
+        let _records = pin
+            .0
+            .tailscale_records
+            .lock()
+            .map_err(|_| FirstRunRefusal::Unsafe)?;
+        self.check(&area, &account, &pin)?;
+        let record = Record::Tailscale(HostedTailscaleRecord::Log);
+        if line.is_empty() || line.len() > record.limit() {
+            return Err(FirstRunRefusal::Unsafe);
+        }
+        let previous = area.record_snapshot(record)?;
+        let before = previous.as_ref().map(|s| s.bytes.as_slice());
+        let mut next = Vec::new();
+        if let Some(before) = before
+            && before.len() + line.len() <= record.limit()
+        {
+            next.extend_from_slice(before);
+        }
+        next.extend_from_slice(line);
+        area.write_named(record, before, &next, || self.check(&area, &account, &pin))
+    }
 }
 
 struct SettingsArea {
@@ -659,7 +862,7 @@ impl SettingsArea {
             }
             // Hosted publication requires the post-rename held record to be
             // flushed and verified, not merely the pre-rename stage data.
-            if matches!(record, Record::Zrok(_)) {
+            if matches!(record, Record::Zrok(_) | Record::Tailscale(_)) {
                 stage.sync_all().map_err(|_| FirstRunRefusal::Unavailable)?;
             }
             let final_readback = self.snapshot_bounded(&mut stage, final_name, false, limit)?;
@@ -928,6 +1131,23 @@ mod tests {
             area.current().unwrap().is_none(),
             "zrok never changes settings"
         );
+    }
+
+    #[test]
+    fn tailscale_private_records_never_touch_zrok_or_settings() {
+        let fixture = Fixture::new();
+        let area = fixture.area();
+        let zrok = Record::Zrok(HostedZrokRecord::Pairing);
+        area.write_named(zrok, None, b"zrok fixture", || Ok(())).unwrap();
+        for name in HostedTailscaleRecord::ALL {
+            let record = Record::Tailscale(name);
+            assert!(area.current_named(record).unwrap().is_none());
+            area.write_named(record, None, b"tail fixture", || Ok(())).unwrap();
+            assert_eq!(area.write_named(record, None, b"not absent", || Ok(())), Err(FirstRunRefusal::Busy));
+        }
+        let mut file = area.current_named(zrok).unwrap().unwrap();
+        assert_eq!(area.snapshot_bounded(&mut file, zrok.name(), false, zrok.limit()).unwrap().bytes, b"zrok fixture");
+        assert!(area.current().unwrap().is_none());
     }
 
     #[test]

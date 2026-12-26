@@ -29,6 +29,12 @@ mod control;
 mod cua;
 mod gateway;
 mod hosted_zrok;
+#[cfg(any(target_os = "linux", windows))]
+mod tailscale_owner_records;
+#[cfg(any(target_os = "linux", windows))]
+mod hosted_tailscale;
+#[cfg(any(target_os = "linux", windows))]
+pub use hosted_tailscale::HostedTailscaleOwner;
 pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
     HostedZrokStatus,
@@ -745,6 +751,10 @@ impl CoreRuntime {
             && let Some(grant) = hosted_grant
             && let Ok(target) = comgu_tunnel::LoopbackTarget::parse(mcp.gemini_url())
         {
+            connections.install_hosted_tailscale(
+                &config.profile, &lease, grant.clone(), &settings, &roots_config,
+                capabilities, target.clone(), mcp.authenticated_gemini_desktop(),
+            );
             connections.install_hosted_zrok(
                 &config.profile,
                 &lease,
@@ -921,6 +931,11 @@ impl CoreRuntime {
 
     /// Trusted in-process owner only. Never exported through the local-control
     /// token wire or the remote MCP tool registry.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn hosted_tailscale_owner(&self) -> Option<HostedTailscaleOwner> {
+        self.connections.hosted_tailscale_owner()
+    }
+
     pub fn hosted_zrok_owner(&self) -> Option<HostedZrokOwner> {
         self.connections.hosted_zrok_owner()
     }

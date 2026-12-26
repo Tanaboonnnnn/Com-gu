@@ -12,9 +12,9 @@ pub use comgu_windows_owner_fs::{
 };
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    HeldZrokRecordStore, HostedZrokRecord, open_provider_secret,
-    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
-    seal_provider_secret, write_private_settings,
+    HeldTailscaleRecordStore, HeldZrokRecordStore, HostedTailscaleRecord, HostedZrokRecord,
+    open_provider_secret, private_settings_profile_is_installed, private_settings_setup_available,
+    read_private_settings, seal_provider_secret, write_private_settings,
 };
 pub use native_state::{NativeStateDir, NativeStateDirError};
 
@@ -196,6 +196,15 @@ impl ProfileLease {
         create: bool,
     ) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
         self.open_fixed_owner_dir("gemini-zrok-native", create)
+    }
+
+    /// Separate held private Tailscale owner directory. No zrok state is read.
+    #[cfg(target_os = "linux")]
+    pub fn open_tailscale_owner_dir(
+        &self,
+        create: bool,
+    ) -> Result<Option<rustix::fd::OwnedFd>, LeaseError> {
+        self.open_fixed_owner_dir("gemini-tailscale-native", create)
     }
 
     /// Existing generic gateway directory, never a creation or repair path.
@@ -458,6 +467,15 @@ impl ProfileLease {
         match &self._windows_guard {
             WindowsGuard::CommittedFresh { _guard } => _guard.hosted_zrok_records(),
             WindowsGuard::ExistingDefaults { _guard } => _guard.hosted_zrok_records(),
+            _ => Err(FirstRunRefusal::Unsafe),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn hosted_tailscale_records(&self) -> Result<HeldTailscaleRecordStore, FirstRunRefusal> {
+        match &self._windows_guard {
+            WindowsGuard::CommittedFresh { _guard } => _guard.hosted_tailscale_records(),
+            WindowsGuard::ExistingDefaults { _guard } => _guard.hosted_tailscale_records(),
             _ => Err(FirstRunRefusal::Unsafe),
         }
     }

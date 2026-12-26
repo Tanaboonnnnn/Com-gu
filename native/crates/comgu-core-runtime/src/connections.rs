@@ -968,6 +968,8 @@ pub struct ConnectionManager {
     openai_desktop: Option<OpenAiProvider>,
     gateway: Option<GatewayProvider>,
     hosted_zrok: Option<crate::HostedZrokOwner>,
+    #[cfg(any(target_os = "linux", windows))]
+    hosted_tailscale: Option<crate::HostedTailscaleOwner>,
     log: BoundedLog,
 }
 
@@ -1171,6 +1173,8 @@ impl ConnectionManager {
             openai_desktop,
             gateway,
             hosted_zrok: None,
+            #[cfg(any(target_os = "linux", windows))]
+            hosted_tailscale: None,
             log: log.clone(),
         }
     }
@@ -1229,6 +1233,28 @@ impl ConnectionManager {
         }
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn install_hosted_tailscale(
+        &mut self,
+        profile: &Path, lease: &Arc<comgu_profile::ProfileLease>,
+        grant: comgu_gemini_gateway::PairingGrant, settings: &crate::Settings,
+        roots: &[(String, std::path::PathBuf)], caps: crate::EffectiveCapabilities,
+        target: comgu_tunnel::LoopbackTarget,
+        authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
+    ) {
+        if self.gateway.is_none() && self.zrok.is_none() && self.tailscale.is_none() {
+            self.hosted_tailscale = crate::HostedTailscaleOwner::new(
+                profile,lease,grant,settings,roots,caps,target,authenticated_desktop,
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn hosted_tailscale_owner(&self) -> Option<crate::HostedTailscaleOwner> {
+        self.hosted_tailscale.clone()
+    }
+
     pub(crate) fn hosted_zrok_owner(&self) -> Option<crate::HostedZrokOwner> {
         self.hosted_zrok.clone()
     }
@@ -1257,6 +1283,10 @@ impl ConnectionManager {
         if let Some(tailscale) = self.tailscale.take() {
             tailscale.stop(&self.state, &self.log);
             steps.push(ShutdownStep::TailscaleStopped);
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(owner) = self.hosted_tailscale.take() {
+            owner.shutdown();
         }
         if let Some(owner) = self.hosted_zrok.take()
             && owner.shutdown()
