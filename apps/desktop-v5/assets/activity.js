@@ -242,6 +242,18 @@
       'route.tsManagedLost': 'The retained session no longer has current route proof. Stop before verifying another route.',
       'route.tsManagedStop': 'Stop managed Tailscale…',
       'route.tsManagedFailed': 'Tailscale connection was not verified. Check that its local node is online, public Funnel is allowed, the exact hostname matches, and the proposed route is free.',
+      'route.tsRepair': 'The earlier OAuth pairing cannot resume. Create a new pairing only after you confirm it.',
+      'route.tsInvalid': 'Choose a canonical Tailscale Funnel URL and a shared Gemini folder.',
+      'route.tsPolicy': 'HTTPS/Funnel is not enabled for this exact port on your Tailscale node.',
+      'route.tsConflict': 'This Tailscale port or route is already in use. ComGu will not replace it.',
+      'route.tsRevoked': 'The local approval changed. Authorize this route again if you want to continue.',
+      'route.tsDaemon': 'The Tailscale service or its foreground session is unavailable.',
+      'route.tsAmbiguous': 'Tailscale did not confirm the exact mapping. The session was closed without retrying; check the local service before trying again.',
+      'route.tsCleanup': 'The local listener is closed, but removal of the Tailscale mapping could not be confirmed. Check Tailscale before reconnecting.',
+      'route.tsRecords': 'The saved private route does not match this issuer and current folder grants. ComGu will not overwrite it.',
+      'route.tsListener': 'ComGu could not open its private loopback gateway.',
+      'route.tsProof': 'The one-time TLS proof did not reach this exact Core listener.',
+      'route.tsPairing': 'The current gateway cannot start a new OAuth pairing. Existing live or pending pairing may still be valid.',
       'route.tsManagedStopped': 'ComGu stopped its managed Tailscale session.',
       'route.tsObserveOnly': 'Tailscale controls local observation only. This does not edit Serve or Funnel.',
       'route.tsSetup': 'Set up local Tailscale observation',
@@ -684,6 +696,18 @@
       'route.tsManagedLost': 'ยังไม่มีผลตรวจเส้นทางปัจจุบันของเซสชันเดิม กรุณาหยุดก่อนตรวจใหม่',
       'route.tsManagedStop': 'หยุด Tailscale ที่ ComGu จัดการ…',
       'route.tsManagedFailed': 'ยังตรวจสอบการเชื่อมต่อ Tailscale ไม่ผ่าน ตรวจว่าโหนดในเครื่องออนไลน์ เปิดใช้ Funnel ได้ ชื่อโฮสต์ตรงกัน และเส้นทางที่จะใช้ว่างอยู่',
+      'route.tsRepair': 'ใช้การจับคู่ OAuth เดิมต่อไม่ได้ ให้สร้างการจับคู่ใหม่เมื่อคุณยืนยันเท่านั้น',
+      'route.tsInvalid': 'เลือก URL Tailscale Funnel ที่ถูกต้องและโฟลเดอร์ที่แชร์ให้ Gemini',
+      'route.tsPolicy': 'โหนด Tailscale นี้ยังไม่ได้เปิด HTTPS/Funnel สำหรับพอร์ตที่เลือก',
+      'route.tsConflict': 'พอร์ตหรือเส้นทาง Tailscale นี้ถูกใช้งานอยู่ ComGu จะไม่แทนที่',
+      'route.tsRevoked': 'สิทธิ์อนุมัติในเครื่องเปลี่ยนไป ยืนยันใหม่หากต้องการใช้เส้นทางนี้',
+      'route.tsDaemon': 'บริการ Tailscale หรือเซสชัน foreground ยังใช้งานไม่ได้',
+      'route.tsAmbiguous': 'Tailscale ยังไม่ยืนยันการผูกเส้นทางที่ตรงกัน เซสชันถูกปิดโดยไม่ลองซ้ำ ตรวจบริการในเครื่องก่อนลองใหม่',
+      'route.tsCleanup': 'ปิดตัวรับการเชื่อมต่อในเครื่องแล้ว แต่ยังยืนยันการถอนเส้นทาง Tailscale ไม่ได้ ตรวจสอบ Tailscale ก่อนเชื่อมต่อใหม่',
+      'route.tsRecords': 'ข้อมูลเส้นทางส่วนตัวเดิมไม่ตรงกับที่อยู่หรือสิทธิ์โฟลเดอร์ปัจจุบัน ComGu จะไม่เขียนทับ',
+      'route.tsListener': 'ComGu เปิด gateway แบบ loopback ส่วนตัวไม่ได้',
+      'route.tsProof': 'การตรวจ TLS ครั้งเดียวไม่ได้กลับมาที่ตัวรับการเชื่อมต่อของ Core นี้',
+      'route.tsPairing': 'Gateway ปัจจุบันยังสร้างการจับคู่ OAuth ใหม่ไม่ได้ การจับคู่เดิมที่ยังใช้งานหรือรอยืนยันอาจยังไม่หมดอายุ',
       'route.tsManagedStopped': 'ComGu หยุดเซสชัน Tailscale ที่จัดการแล้ว',
       'route.tsObserveOnly': 'Tailscale ควบคุมเฉพาะการตรวจสอบจากเครื่องนี้ ไม่แก้ไข Serve หรือ Funnel',
       'route.tsSetup': 'ตั้งค่าการตรวจ Tailscale จากเครื่องนี้',
@@ -2482,9 +2506,23 @@
     render();
     try {
       if (await invoke(command,args) === true && successKey) toast(t(successKey));
-    } catch (_) {
-      // Deliberately never echo arbitrary provider/daemon error text.
-      toast(t('route.tsManagedFailed'));
+    } catch (error) {
+      // Closed native ManagedError messages; never echo provider stderr,
+      // credentials, or other arbitrary error content.
+      const reasons = {
+        'Choose a canonical Tailscale Funnel URL and approved folder.':'route.tsInvalid',
+        'This node has not enabled HTTPS/Funnel for that exact port.':'route.tsPolicy',
+        'The Tailscale port or route is already in use; nothing will be overwritten.':'route.tsConflict',
+        'The local owner approval is no longer current.':'route.tsRevoked',
+        'The stock Tailscale service or foreground protocol is unavailable.':'route.tsDaemon',
+        'Tailscale did not confirm the exact mapping; the session was closed without retrying.':'route.tsAmbiguous',
+        'The local listener is closed, but Tailscale removal could not be confirmed.':'route.tsCleanup',
+        'The private saved route could not be verified for this issuer, scope and root.':'route.tsRecords',
+        'The private loopback gateway could not open.':'route.tsListener',
+        'The one-time TLS route proof did not match the held listener.':'route.tsProof',
+        'The gateway is not ready for a new local pairing.':'route.tsPairing',
+      };
+      toast(t(typeof error === 'string' && Object.hasOwn(reasons,error) ? reasons[error] : 'route.tsManagedFailed'));
     } finally {
       if (await reconcileOwnerAction()) {
         await Promise.all([refreshSettings(),refreshConnections()]);
@@ -2510,11 +2548,12 @@
       });
       url.dataset.focus='hosted-tailscale-url';
       box.append(url);
-      if (status.paired || status.resumable) box.append(hint(ownerRouteText(status.resumable?'route.zrokHostedResumable':'route.zrokHostedPaired')));
+      if (status.resumable) box.append(hint(ownerRouteText('route.zrokHostedResumable')));
       else {
+        if (status.paired) box.append(hint(ownerRouteText('route.tsRepair')));
         const pair=editButton(t('route.zrokHostedArm'),()=>{
           const current=hostedTailscaleStatus();
-          if (current?.proof_ready && !current.paired && !current.resumable) return managedTailscaleAction('arm_hosted_tailscale_pairing');
+          if (current?.proof_ready && !current.resumable) return managedTailscaleAction('arm_hosted_tailscale_pairing');
         });
         pair.dataset.focus='hosted-tailscale-pair';
         box.append(pair);
