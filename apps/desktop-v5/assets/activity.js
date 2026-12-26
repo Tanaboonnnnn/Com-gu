@@ -202,8 +202,8 @@
       'route.desktopDistinct': 'Use a different tunnel ID for Desktop or leave it blank.',
       'route.setupKey': 'API key (write only)',
       'route.setupSave': 'Save disabled and choose executable…',
-      'route.setupNote': 'The key will be stored in the private local settings file (not encrypted by this version). Choose the trusted OpenAI tunnel-client executable outside shared workspaces. This does not start or contact OpenAI.',
-      'route.setupConfirm': 'Save this key in the private local settings file without encryption, and select the trusted executable? The provider stays disabled until you explicitly enable it.',
+      'route.setupNote': 'ComGu saves this key with protection from your Windows account or Linux desktop keyring. If protection is unavailable, saving is refused. Choose the trusted OpenAI tunnel-client executable outside shared workspaces. This does not start or contact OpenAI.',
+      'route.setupConfirm': 'Protect this key with the system credential store and select the trusted executable? The provider stays disabled until you explicitly enable it.',
       'route.setupSaved': 'Saved configuration. OpenAI remains disabled.',
       'route.setupFailed': 'Could not save the private provider configuration. Check the ID, key, executable and owner status, then enter them again.',
       'route.setupUnavailable': 'New credential entry is unavailable because private settings-file storage has not been verified for this platform.',
@@ -332,6 +332,7 @@
       'act.cwd': "Working directory",
       'act.exit': "Exit code",
       'act.captureLive': "Combined terminal output",
+      'act.credentialUnavailable': "Command and output are hidden because ComGu could not check this profile’s saved credentials. Unlock the system credential store and restart ComGu to resume capture. Text that was never recorded cannot be recovered.",
       'act.captureRecorded': "Recorded terminal summary",
       'act.outputTruncated': "Only part of the output was retained.",
       'act.noDetail': "No displayable command or output was recorded for this job.",
@@ -634,8 +635,8 @@
       'route.desktopSaved': 'มี ID แยกสำหรับ Desktop ที่บันทึกไว้ โดยจะแสดงสถานะแยกเมื่อเปิดผู้ให้บริการ OpenAI',
       'route.desktopDistinct': 'ใช้ Tunnel ID ของ Desktop ที่ต่างจาก Core หรือเว้นว่างไว้',
       'route.setupSave': 'บันทึกแบบปิดใช้และเลือกไฟล์โปรแกรม…',
-      'route.setupNote': 'คีย์จะถูกเก็บในไฟล์ตั้งค่าส่วนตัวในเครื่อง (รุ่นนี้ยังไม่ได้เข้ารหัส) ให้เลือก tunnel-client ของ OpenAI ที่เชื่อถือได้และอยู่นอกโฟลเดอร์ที่แชร์ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
-      'route.setupConfirm': 'บันทึกคีย์ลงไฟล์ตั้งค่าส่วนตัวในเครื่องโดยไม่เข้ารหัสและเลือกโปรแกรมที่เชื่อถือได้หรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
+      'route.setupNote': 'ComGu ปกป้องคีย์ด้วยบัญชี Windows หรือคลังคีย์ของเดสก์ท็อป Linux หากปกป้องคีย์ไม่ได้ จะไม่บันทึก ให้เลือก tunnel-client ของ OpenAI ที่เชื่อถือได้และอยู่นอกโฟลเดอร์ที่แชร์ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
+      'route.setupConfirm': 'เก็บคีย์โดยใช้ระบบปกป้องข้อมูลลับของเครื่องและเลือกโปรแกรมที่เชื่อถือได้หรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
       'route.setupSaved': 'บันทึกการตั้งค่าแล้ว OpenAI ยังปิดอยู่',
       'route.setupFailed': 'บันทึกการตั้งค่าส่วนตัวไม่สำเร็จ ตรวจสอบ ID คีย์ ไฟล์โปรแกรม และสิทธิ์เจ้าของ จากนั้นกรอกใหม่',
       'route.setupUnavailable': 'ยังไม่สามารถกรอกคีย์ใหม่ได้ เพราะยังไม่ได้ตรวจยืนยันการปกป้องไฟล์ตั้งค่าบนระบบนี้',
@@ -764,6 +765,7 @@
       'act.cwd': "โฟลเดอร์ทำงาน",
       'act.exit': "รหัสจบการทำงาน",
       'act.captureLive': "ผลลัพธ์เทอร์มินัลรวม",
+      'act.credentialUnavailable': "ซ่อนคำสั่งและผลลัพธ์เพราะ ComGu ตรวจสอบข้อมูลลับที่เก็บไว้ในโปรไฟล์นี้ไม่ได้ ให้ปลดล็อกคลังข้อมูลลับของระบบแล้วเปิด ComGu ใหม่เพื่อบันทึกงานถัดไป ข้อความที่ไม่ได้บันทึกไว้จะเรียกคืนไม่ได้",
       'act.captureRecorded': "สรุปผลลัพธ์ที่บันทึกไว้",
       'act.outputTruncated': "แสดงเฉพาะส่วนที่บันทึกไว้",
       'act.noDetail': "งานนี้ไม่ได้บันทึกคำสั่งหรือผลลัพธ์สำหรับแสดง",
@@ -3047,6 +3049,7 @@
     if (execution?.cwd) meta.append(metaItem(t('act.cwd'), execution.cwd));
     if (Number.isInteger(execution?.exit_code)) meta.append(metaItem(t('act.exit'), String(execution.exit_code)));
     head.append(meta, selectableField(t('act.id'), job.id));
+    if (job.capture_withheld_reason === 'credential_unavailable') head.append(hint(t('act.credentialUnavailable')));
     // Never expose a job's opaque payload, scope fingerprint or raw outcome.
     // The owner-scoped native projection is the only source of displayable text.
     if (!execution) {
@@ -3060,10 +3063,10 @@
       button.type = 'button'; button.className = 'btn';
       button.textContent = t(name);
       const revision = job.copy_revision;
-      const allowed = typeof revision === 'string' && revision.length > 0 && typeof value === 'string'
+      const allowed = !job.capture_withheld_reason && typeof revision === 'string' && revision.length > 0 && typeof value === 'string'
         && value.length > 0 && value.length <= 4096 && new TextEncoder().encode(value).length <= 4096
         && value !== '[redacted]' && (field === 'command' ? !job.command_truncated
-          : execution.output_source !== 'unavailable' && execution.output_truncated !== true);
+          : execution.output_source === 'recorded_summary' && execution.output_truncated !== true);
       const current = () => allowed && canEdit() && state.detailFresh && state.activityFresh
         && state.selectedId === job.id && state.detail?.copy_revision === revision;
       button.disabled = !fresh || !current();

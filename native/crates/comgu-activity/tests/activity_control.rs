@@ -110,6 +110,7 @@ fn list_and_detail_map_the_fixture_store() {
     assert_eq!(
         detail,
         ActivityJobDetail {
+            capture_withheld_reason: None,
             execution: None,
             id: "job-1".to_owned(),
             kind: "exec".to_owned(),
@@ -533,4 +534,34 @@ fn capped_historical_command_and_unlabelled_profile_secret_are_not_displayed() {
             .iter()
             .all(|r| !r.preview.contains("plain-value") && !r.preview.contains("pppppp"))
     );
+}
+
+#[test]
+fn locked_capture_reason_survives_reopen_but_is_not_attached_to_ordinary_jobs() {
+    use comgu_local_control::activity::ActivityCaptureReason;
+    let profile = Scratch::new();
+    let mut store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    let locked = submit(
+        &mut store,
+        "withheld",
+        "exec_command",
+        br#"{"command":"[redacted]","cwd":"[redacted]","capture_withheld":true}"#,
+        101,
+    );
+    let normal = submit(
+        &mut store,
+        "ordinary",
+        "exec_command",
+        br#"{"command":"cargo fmt","cwd":"public"}"#,
+        102,
+    );
+    let old = comgu_activity::detail(&profile.0, &locked.id).unwrap();
+    assert_eq!(
+        old.capture_withheld_reason,
+        Some(ActivityCaptureReason::CredentialUnavailable)
+    );
+    assert_eq!(old.command, "[redacted]");
+    let regained = comgu_activity::detail(&profile.0, &normal.id).unwrap();
+    assert!(regained.capture_withheld_reason.is_none());
+    assert_eq!(regained.command, "cargo fmt");
 }

@@ -53,8 +53,16 @@ pub struct ActivityExecution {
     pub output_truncated: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityCaptureReason {
+    CredentialUnavailable,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityJobDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_withheld_reason: Option<ActivityCaptureReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<ActivityExecution>,
     pub id: String,
@@ -309,6 +317,7 @@ mod tests {
 
     fn detail() -> ActivityJobDetail {
         ActivityJobDetail {
+            capture_withheld_reason: None,
             execution: None,
             id: "job-1".to_owned(),
             kind: "exec".to_owned(),

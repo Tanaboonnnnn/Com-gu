@@ -518,29 +518,40 @@ impl CoreRuntime {
         roots_config.extend(config.roots.iter().cloned());
         let mut from_disk = settings.connection_config();
         from_disk.refuse_unmigrated(blocked_openai, blocked_zrok);
-        // History must not unlock a vault merely to redact it. If a saved
-        // provider's credential is locked, not admitted, or shadowed by a
-        // different runtime config, we cannot safely compare its plaintext.
-        // Withhold the projection, not authorized tool use or job execution.
-        let hidden_provider = blocked_openai
-            || blocked_zrok
-            || (settings
-                .connection_settings
-                .openai_tunnel
-                .protected_api_key
-                .is_some()
-                && (from_disk.openai.is_none() || config.connections.openai.is_some()))
-            || (settings
-                .connection_settings
-                .zrok2
-                .protected_account_token
-                .is_some()
-                && (from_disk.zrok.is_none() || config.connections.zrok.is_some()));
+        // Reuse the already resolved saved providers, including when a runtime
+        // override shadows one. For inactive providers a non-interactive,
+        // owner-bound vault read can match the credential without opening the
+        // connection or asking to unlock the user's keyring.
+        let mut saved_keys = Vec::new();
+        let mut hidden_provider = blocked_openai || blocked_zrok;
+        let openai = &settings.connection_settings.openai_tunnel;
+        let zrok = &settings.connection_settings.zrok2;
+        for selected in [
+            saved_activity_key(
+                openai.protected_api_key.as_ref(),
+                from_disk.openai.as_ref().map(|cfg| cfg.api_key.clone()),
+                settings::VaultRecord::open_without_prompt,
+            ),
+            saved_activity_key(
+                zrok.protected_account_token.as_ref(),
+                from_disk
+                    .zrok
+                    .as_ref()
+                    .and_then(|cfg| comgu_tunnel::OpenAiApiKey::new(&cfg.account_token)),
+                settings::VaultRecord::open_without_prompt,
+            ),
+        ] {
+            match selected {
+                Ok(Some(key)) => saved_keys.push(key),
+                Ok(None) => (),
+                Err(()) => hidden_provider = true,
+            }
+        }
         let connections = config.connections.merged_with(from_disk);
         let activity_filter = if hidden_provider {
-            comgu_jobs::presentation::ActivityFilter::new(|_| true)
+            comgu_jobs::presentation::ActivityFilter::credential_unavailable()
         } else {
-            activity_filter(&settings, &connections, &tokens, &control_token)
+            activity_filter(&settings, &connections, &tokens, &control_token, saved_keys)
         };
         let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
@@ -1076,11 +1087,31 @@ fn validate_profile(profile: &Path) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+// Never use this key to authenticate or enable a provider. Reusing the
+// existing opaque, non-Debug-plaintext wrapper limits it to containment tests.
+fn saved_activity_key<R>(
+    record: Option<&R>,
+    resolved: Option<comgu_tunnel::OpenAiApiKey>,
+    open_without_prompt: impl FnOnce(&R) -> Result<String, &'static str>,
+) -> Result<Option<comgu_tunnel::OpenAiApiKey>, ()> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    if let Some(key) = resolved {
+        return Ok(Some(key));
+    }
+    let plaintext = open_without_prompt(record).map_err(|_| ())?;
+    comgu_tunnel::OpenAiApiKey::new(&plaintext)
+        .map(Some)
+        .ok_or(())
+}
+
 fn activity_filter(
     settings: &Settings,
     connections: &ConnectionConfig,
     routes: &RouteTokens,
     control: &ControlToken,
+    mut saved_keys: Vec<comgu_tunnel::OpenAiApiKey>,
 ) -> comgu_jobs::presentation::ActivityFilter {
     let mut literals = vec![
         control.as_str().to_owned(),
@@ -1101,19 +1132,20 @@ fn activity_filter(
             literals.push(secret.clone());
         }
     }
-    let keys = [
-        connections.openai.as_ref(),
-        connections.openai_desktop.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|o| o.api_key.clone())
-    .collect::<Vec<_>>();
+    saved_keys.extend(
+        [
+            connections.openai.as_ref(),
+            connections.openai_desktop.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|o| o.api_key.clone()),
+    );
     comgu_jobs::presentation::ActivityFilter::new(move |text| {
         literals
             .iter()
             .any(|s| !s.is_empty() && text.contains(s.as_str()))
-            || keys.iter().any(|k| k.appears_in(text))
+            || saved_keys.iter().any(|k| k.appears_in(text))
     })
 }
 
@@ -1136,6 +1168,38 @@ fn job_store_mode(profile: &Path) -> Result<Mode, RuntimeError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inactive_protected_provider_does_not_hide_unrelated_activity_and_locked_fails_closed() {
+        let record = "synthetic-credential";
+        let key = super::saved_activity_key(Some(&record), None, |s| Ok((*s).into()))
+            .unwrap()
+            .unwrap();
+        let filter =
+            comgu_jobs::presentation::ActivityFilter::new(move |text| key.appears_in(text));
+        assert_eq!(filter.display("cargo fmt"), "cargo fmt");
+        assert_eq!(filter.display("echo synthetic-credential"), "[redacted]");
+        // Already resolved credentials must not touch the vault a second time.
+        let resolved = comgu_tunnel::OpenAiApiKey::new("active-key").unwrap();
+        assert!(
+            super::saved_activity_key(Some(&record), Some(resolved), |_| panic!(
+                "unexpected lookup"
+            ))
+            .unwrap()
+            .unwrap()
+            .appears_in("active-key")
+        );
+        // Absent credentials also require no lookup; a real locked store with
+        // protected credentials is different and returns an explicit refusal.
+        assert!(
+            super::saved_activity_key(None::<&()>, None, |_| panic!("unexpected lookup"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::saved_activity_key(Some(&record), None, |_| Err("locked")).is_err());
+        let blocked = comgu_jobs::presentation::ActivityFilter::credential_unavailable();
+        assert!(blocked.capture_unavailable());
+        assert_eq!(blocked.display("cargo fmt"), "[redacted]");
+    }
     use super::*;
 
     #[test]

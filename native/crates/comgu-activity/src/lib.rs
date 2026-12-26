@@ -129,23 +129,29 @@ fn map_summary(summary: ActivitySummary) -> ActivityJobSummary {
 
 fn map_detail(job: &JobRecord, filter: &ActivityFilter) -> ActivityJobDetail {
     let is_exec = matches!(job.kind.as_str(), "exec_command" | "scoped_exec_command");
+    let mut capture_withheld = filter.capture_unavailable();
     let mut truncated = false;
     let execution = is_exec
         .then(|| {
             let payload: serde_json::Value = serde_json::from_slice(&job.payload).ok()?;
+            capture_withheld |=
+                payload.get("capture_withheld").and_then(|v| v.as_bool()) == Some(true);
             let raw = payload.get("command")?.as_str()?;
             let (shown, limited) = command_text(filter.display(raw).as_bytes());
             truncated =
                 limited || (job.kind == "scoped_exec_command" && raw.chars().count() >= 1024);
-            let command = if truncated {
+            let command = if truncated || capture_withheld {
                 REDACTED.to_owned()
             } else {
                 shown
             };
-            let cwd = payload
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .map(|v| command_text(filter.display(v).as_bytes()).0);
+            let cwd = payload.get("cwd").and_then(|v| v.as_str()).map(|v| {
+                if capture_withheld {
+                    REDACTED.to_owned()
+                } else {
+                    command_text(filter.display(v).as_bytes()).0
+                }
+            });
             let receipt = job
                 .outcome_detail
                 .as_deref()
@@ -231,6 +237,8 @@ fn map_detail(job: &JobRecord, filter: &ActivityFilter) -> ActivityJobDetail {
             .unwrap_or_default()
     };
     ActivityJobDetail {
+        capture_withheld_reason: capture_withheld
+            .then_some(comgu_local_control::activity::ActivityCaptureReason::CredentialUnavailable),
         execution,
         id: job.id.clone(),
         kind: job.kind.clone(),

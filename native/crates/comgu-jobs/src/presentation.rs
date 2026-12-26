@@ -5,7 +5,10 @@ use std::borrow::Cow;
 /// Profile-local predicate supplied by the Core after it loads its actual
 /// credentials. No globals, persistence, formatting or renderer access.
 #[derive(Clone)]
-pub struct ActivityFilter(std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+pub struct ActivityFilter {
+    matches: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    unavailable: bool,
+}
 impl Default for ActivityFilter {
     fn default() -> Self {
         Self::new(|_| false)
@@ -13,10 +16,22 @@ impl Default for ActivityFilter {
 }
 impl ActivityFilter {
     pub fn new(known: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
-        Self(std::sync::Arc::new(known))
+        Self {
+            matches: std::sync::Arc::new(known),
+            unavailable: false,
+        }
+    }
+    pub fn credential_unavailable() -> Self {
+        Self {
+            matches: std::sync::Arc::new(|_| true),
+            unavailable: true,
+        }
+    }
+    pub fn capture_unavailable(&self) -> bool {
+        self.unavailable
     }
     pub fn display<'a>(&self, raw: &'a str) -> Cow<'a, str> {
-        if (self.0)(raw) {
+        if (self.matches)(raw) {
             Cow::Borrowed(REDACTED)
         } else {
             display(raw)

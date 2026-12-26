@@ -1547,9 +1547,12 @@ test('expanded Activity follows its durable ID into History; late output cannot 
   assert.equal(row(a.id).parentElement.open,false);
   assert.equal(d.querySelector('#detail-card').closest('details'),row(b.id).parentElement);
   const copy=[...current.querySelectorAll('button')].find(el=>el.textContent==='Copy output');
-  assert.ok(!copy.disabled);copy.click();await settle();
+  assert.equal(copy.disabled,true);copy.click();await settle();
+  assert.equal(calls.some(c=>c.command==='activity_copy'),false);
+  const cmd=[...current.querySelectorAll('button')].find(el=>el.textContent==='Copy command');
+  assert.ok(!cmd.disabled);cmd.click();await settle();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='activity_copy').args)),
-    {id:b.id,field:'combined_output',revision:'revision-'+b.id});
+    {id:b.id,field:'command',revision:'revision-'+b.id});
   row(b.id).click();await settle();
   assert.equal(row(b.id).parentElement.open,false);
   assert.equal(d.querySelector('#detail-card').parentElement.id,'activity-detail-park');

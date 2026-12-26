@@ -786,6 +786,9 @@ pub enum ActivityField {
 
 impl ActivityField {
     fn select_detail(self, detail: &crate::activity::wire::ActivityJobDetail) -> Option<&str> {
+        if detail.capture_withheld_reason.is_some() {
+            return None;
+        }
         let exec = detail.execution.as_ref()?;
         let text = match self {
             Self::Command if !detail.command_truncated => Some(exec.command.as_str()),
@@ -1829,9 +1832,12 @@ pub async fn connect_hosted_zrok(
     tauri::async_runtime::spawn_blocking(move || {
         let closing = Arc::clone(&lifecycle.close_state);
         lifecycle.with_hosted_zrok(&marker, move |owner| {
-            owner.connect_with_startup_proof(&issuer, &selected_root, resume_on_startup, move || {
-                closing.load(Ordering::Acquire) == OPEN
-            })
+            owner.connect_with_startup_proof(
+                &issuer,
+                &selected_root,
+                resume_on_startup,
+                move || closing.load(Ordering::Acquire) == OPEN,
+            )
         })?;
         Ok(true)
     })

@@ -1043,11 +1043,14 @@ impl ExecManager {
         });
         if let Some(jobs) = &self.jobs {
             let key = format!("exec-{}-{}", self.nonce, id);
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "command": command,
                 "cwd": cwd,
-            })
-            .to_string();
+            });
+            if activity_filter.capture_unavailable() {
+                payload["capture_withheld"] = true.into();
+            }
+            let payload = payload.to_string();
             let request = SubmitRequest::new(key, EXEC_COMMAND_KIND, EffectClass::SideEffecting)
                 .with_payload(payload.into_bytes())
                 .with_timeout_ms(MAX_TIMEOUT_MS);
