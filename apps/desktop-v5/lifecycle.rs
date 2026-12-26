@@ -1205,7 +1205,7 @@ impl PairingCopyContext {
                 .is_ok_and(|details| {
                     details.mcp_url == url
                         && (matches!(field, Some(PairCopyField::Url))
-                            || (!details.paired && !details.resumable))
+                            || !details.resumable)
                 })
         } else {
             self.lifecycle
