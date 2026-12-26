@@ -548,6 +548,37 @@ fn server_live_context_matches_discovery_types() {
     assert_eq!(cache_caps, live.capabilities);
 }
 
+// A generic command grant is not an owner-approved fixed project task provider.
+// Even a cached v4 client calling a legacy name directly must not dispatch work.
+#[test]
+fn generic_command_routes_do_not_emulate_v4_fixed_project_tasks() {
+    let server = TestServer::start(all_on_live());
+    let host = server.host();
+    let job_id = "00000000-0000-4000-8000-000000000001";
+    let legacy = [
+        (
+            "run_project_task",
+            json!({"task":"test","request_id":"fixed-qa-01"}),
+        ),
+        ("job_status", json!({"job_id": job_id})),
+        ("job_logs", json!({"job_id": job_id, "cursor": 0})),
+        ("cancel_job", json!({"job_id": job_id})),
+    ];
+    for path in [server.core_path(), server.gemini_path()] {
+        let listing = post_json(server.port(), &host, &path, &list_body(false));
+        let names = tool_names(&listing);
+        assert!(names.iter().any(|name| name == "exec_command"));
+        for (name, arguments) in &legacy {
+            assert!(!names.iter().any(|listed| listed.as_str() == *name), "{name}");
+            let call = call_body(json!(4), name, arguments.clone());
+            let response = post_json(server.port(), &host, &path, &call);
+            assert_eq!(response.status, 200);
+            assert_eq!(response.sse_json()["error"]["code"], -32602, "{name}");
+            assert_eq!(server.backend.call_count(), 0, "{name} reached backend");
+        }
+    }
+}
+
 #[test]
 fn core_tool_inventory_is_exactly_six_tools() {
     let names: Vec<&str> = CoreTool::ALL.into_iter().map(CoreTool::name).collect();
