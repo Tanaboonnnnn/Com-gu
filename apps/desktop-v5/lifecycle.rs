@@ -28,6 +28,8 @@ pub(crate) struct Lifecycle {
     // Initial window events may arrive more than once. An explicit Start
     // also consumes this one-shot so Stop cannot be undone by a later focus.
     initial_started: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    initial_focus_queued: Arc<AtomicBool>,
     // Serializes native consent/dialogs and one explicit hosted zrok action.
     // The ordinary Core slot is not held while waiting for user input.
     hosted_zrok_action: Arc<AtomicBool>,
@@ -56,6 +58,8 @@ impl Lifecycle {
             launch: hosted.then(|| Arc::new(launch) as _),
             close_state: Arc::new(AtomicU8::new(OPEN)),
             initial_started: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "windows")]
+            initial_focus_queued: Arc::new(AtomicBool::new(false)),
             hosted_zrok_action: Arc::new(AtomicBool::new(false)),
             gemini_desktop_action: Arc::new(AtomicBool::new(false)),
             picker_action: Arc::new(AtomicBool::new(false)),
@@ -97,11 +101,21 @@ impl Lifecycle {
     pub(crate) fn launch_initial_on_focus(&self) {
         // A native focus callback must never block behind a concurrent
         // owner Start or settings change waiting for user consent.
-        if self.initial_started.load(Ordering::Acquire) {
+        if self.initial_started.load(Ordering::Acquire) || !self.is_open() {
             return;
         }
         if let Ok(mut slot) = self.slot.try_lock() {
             self.launch_initial_in_slot(&mut slot);
+        } else if claim_initial_start(&self.initial_focus_queued) {
+            // A concurrent status read must not discard the sole real focus
+            // event. Queue at most one nonblocking fallback. The shared start
+            // path rechecks close/explicit Start under the slot; the native
+            // owner worker still requires its own *current* actual foreground
+            // before Setup, so an earlier focus cannot authorize anything.
+            let lifecycle = self.clone();
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                lifecycle.launch_initial();
+            }));
         }
     }
 

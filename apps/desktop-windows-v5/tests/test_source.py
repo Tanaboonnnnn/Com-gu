@@ -224,6 +224,9 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("compare_exchange(false, true, Ordering::AcqRel", lifecycle)
         initial = lifecycle[lifecycle.index("fn launch_initial_in_slot"):lifecycle.index("pub fn controls")]
         self.assertIn("self.slot.try_lock()", initial)
+        self.assertIn("claim_initial_start(&self.initial_focus_queued)", initial)
+        self.assertIn("tauri::async_runtime::spawn_blocking", initial)
+        self.assertIn("lifecycle.launch_initial()", initial)
         self.assertIn("claim_initial_start(&self.initial_started)", initial)
         self.assertIn("self.initial_started.store(true, Ordering::Release)", lifecycle)
         # Initial focus cannot mint ownership, skip Setup, or bypass native checks.

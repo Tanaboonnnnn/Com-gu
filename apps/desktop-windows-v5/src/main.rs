@@ -168,7 +168,7 @@ fn main() -> std::process::ExitCode {
                     }
                 });
                 if home.is_focused().unwrap_or(false) {
-                    setup_lifecycle.launch_initial();
+                    setup_lifecycle.launch_initial_on_focus();
                 }
             } else {
                 setup_lifecycle.launch_initial();
