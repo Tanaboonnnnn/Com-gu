@@ -37,6 +37,7 @@ mod owned_state;
 pub use owned_state::{HostedOwnerRecord, HostedOwnerRecords, write as write_owner_zrok_state};
 pub mod state;
 pub mod status;
+pub mod tailscale_owner;
 
 pub use gateway::{
     BoxFuture, GatewayConfig, GatewayError, GatewayStatus, HostedZrokVerificationError, McpProxy,
