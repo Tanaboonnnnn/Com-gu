@@ -2237,6 +2237,7 @@
     const approvedSnapshot = hostedRootSnapshot(roots);
     // This key is a local draft reconciliation hint only (never authorization).
     details.dataset.roots = approvedSnapshot;
+    details.dataset.saved = String(status.saved_ready);
     const summary = document.createElement('summary');
     summary.textContent = t('route.zrokHostedVerify');
     const form = document.createElement('form');
@@ -2293,7 +2294,7 @@
       const currentRoots = hostedGeminiRoots();
       const alias = primary.value;
       if (!canEdit() || !form.isConnected || !live?.available || live.busy || live.proof_ready
-          || state.settings?.profile !== details.dataset.profile
+          || state.settings?.profile !== details.dataset.profile || String(live.saved_ready) !== details.dataset.saved
           || hostedRootSnapshot(currentRoots) !== approvedSnapshot
           || !currentRoots.some(root => root.alias === alias) || !form.reportValidity()) return;
       const args = {issuer:issuer.value, selectedRoot:alias};
@@ -2512,7 +2513,8 @@
     const preservedHostedZrok = previousHostedZrok?.open && !previousHostedZrok.closest('details:not([open])') && canEdit()
       && hostedStatus?.available && !hostedStatus.busy && !hostedStatus.proof_ready
       && state.page === 'connections' && previousHostedZrok.dataset.profile === state.settings?.profile
-      && previousHostedZrok.dataset.locale === lang && hostedRoots.length > 0
+      && previousHostedZrok.dataset.locale === lang && previousHostedZrok.dataset.saved === String(hostedStatus.saved_ready)
+      && hostedRoots.length > 0
       && previousHostedZrok.dataset.roots === hostedRootSnapshot(hostedRoots) ? previousHostedZrok : null;
     const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok].some(draft => draft?.contains(document.activeElement))
       ? document.activeElement : null;
@@ -3103,6 +3105,8 @@
 
   function renderActivity() {
     const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh, state.filter]);
+    const timeline = elements.runningList.closest('[data-panel="activity"]');
+    const scroll = timeline.scrollTop;
     if (changed('activityLists', listKey)) renderActivityLists();
     updateJobSelection();
     for (const elapsed of elements.runningList.querySelectorAll('[data-started-at]')) {
@@ -3112,6 +3116,7 @@
       state.selectedId, state.detail, state.detailError, state.detailFresh, state.activityFresh, state.detail?.id !== state.selectedId && state.detailLoading,
     ]);
     if (changed('activityDetail', detailKey)) renderActivityDetail();
+    if (timeline.scrollTop !== scroll) timeline.scrollTop = scroll;
   }
 
   function renderToolsView() {

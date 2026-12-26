@@ -9,6 +9,14 @@ const { JSDOM } = require('jsdom');
 const asset = name => readFileSync(join(__dirname, '../assets', name), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+// Select the actual provider, as an owner must. Provider-specific controls no
+// longer live in the DOM beneath an unrelated connector's Setup flow.
+function chooseRoute(d, route) {
+  const select = d.querySelector('#setup-route');
+  select.value = route;
+  select.dispatchEvent(new d.defaultView.Event('change', {bubbles:true}));
+}
+
 async function setup(t, firstRun = false, stopped = false, options = {}) {
   const dom = new JSDOM(asset('index.html'), { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(async () => { await settle(); dom.window.close(); });
@@ -265,7 +273,7 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
     assert.equal(mode().value, 'edit');
     assert.match(mode().selectedOptions[0].textContent, words.saved);
     assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, words.limit);
-    await nav('connections');
+    await nav('connections'); chooseRoute(d,'zrok2');
     const setup = d.querySelector('#setup-body').textContent;
     assert.match(setup, words.scope);
     assert.match(setup, words.desc);
@@ -516,7 +524,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   assert.equal(calls.find(c => c.command === 'folder_share').args.gemini, 'edit');
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /Saved Edit grant/);
 
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(d.querySelector('#setup-body').textContent, /not reported live/);
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
   // Only the actual Gemini projection (not the ChatGPT tool list) can
@@ -548,7 +556,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   locale.dispatchEvent(new w.Event('change'));
   await nav('home');
   assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /บันทึกสิทธิ์แก้ไขแล้ว/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
   assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: files_patch_v1/);
   assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
@@ -559,7 +567,7 @@ test('only a locally qualified root offers explicit Gemini edit and labels resto
   await nav('home'); await poll();
   assert.equal(mode().value, 'edit');
   assert.match(mode().selectedOptions[0].textContent, /สิทธิ์เดิม/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.doesNotMatch(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
 });
 
@@ -728,7 +736,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.equal(saved,false); // native confirmation refused
   assert.equal(toggle('home').getAttribute('aria-checked'),'false');
   assert.equal(d.activeElement,toggle('home'));
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
   consent=true;
   names=['read','find','screenshot','click']; // generic tools are not Gemini's actual wire contract
@@ -751,7 +759,7 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.equal(d.querySelector('[data-focus=tool-clipboard_write]').getAttribute('aria-pressed'),'false');
   const locale=d.querySelector('#locale-select');
   locale.value='th'; locale.dispatchEvent(new w.Event('change'));
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.match(status('connections'), /Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
   assert.match(d.getElementById('gemini-desktop-note-connections').textContent,/เดสก์ท็อปทั้งหมด.*สลับหน้าต่าง.*จับคู่ใหม่.*ถอนสิทธิ์/);
 
@@ -1111,7 +1119,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   toggle().focus(); toggle().click(); await settle();
   assert.equal(root.gemini_command,false);
   assert.equal(toggle().getAttribute('aria-pressed'),'false');
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   allow=true;
   await nav('home');
@@ -1119,7 +1127,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   assert.equal(root.gemini_command,true);
   assert.equal(toggle().getAttribute('aria-pressed'),'true');
   assert.match(note(),/Saved on/);
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   // Core tools alone cannot prove live Gemini commands.
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   reported=true;await poll();
@@ -1131,7 +1139,7 @@ test('Gemini project commands are independent owner opt-in, no inheritance from 
   assert.match(note(),/Saved on · not currently qualified.*workspace changed/);
   assert.equal(toggle().disabled,false);
   root.gemini_command_active=true;await poll();
-  await nav('connections');
+  await nav('connections'); chooseRoute(d,'zrok2');
   names=['terminal','shell'];await poll();
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
   const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));
@@ -1489,7 +1497,7 @@ test('same-access patch description reflects actual operation capabilities, not 
     },
   }});
   assert.match(d.querySelector('#folders-body').textContent,/Renaming this folder revokes its saved Gemini/);
-  d.querySelector('.nav-btn[data-page=connections]').click();await settle();
+  d.querySelector('.nav-btn[data-page=connections]').click();await settle(); chooseRoute(d,'zrok2');
   const body=()=>d.querySelector('#setup-body').textContent;
   assert.match(body(),/Core reports apply_patch operations: Create, Edit, Move \/ rename, Delete/);
   assert.match(body(),/Legacy Edit and files_patch_v1.*existing files only/);
