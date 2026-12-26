@@ -431,6 +431,9 @@ impl Lifecycle {
         {
             return Err("Gemini Desktop backend unavailable or native consent missing.".into());
         }
+        if matches!(&edit, SettingsEdit::AddGeminiReadOnly(_)) && expected.is_none() {
+            return Err("Gemini folder picker native owner selection missing.".into());
+        }
         if matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. }) && expected.is_none()
         {
             return Err("Gemini project command native owner consent missing.".into());
@@ -1540,6 +1543,7 @@ pub async fn folder_list(
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
             "gemini_edit_backend_supported": cfg!(any(windows, target_os = "linux")),
+            "gemini_folder_add_available": cfg!(windows),
             "gemini_desktop_enabled":settings.gemini_desktop_enabled,
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
@@ -1563,6 +1567,8 @@ pub async fn folder_list(
 #[derive(Clone, Copy)]
 enum PickerKind {
     Folder,
+    #[cfg(windows)]
+    GeminiReadFolder,
     OpenAiExecutable,
     CloudflaredExecutable,
 }
@@ -1573,6 +1579,8 @@ fn show_native_picker(
 ) -> Result<Option<PathBuf>, String> {
     let (title, accept) = match kind {
         PickerKind::Folder => ("Share folder with ChatGPT", "Share"),
+        #[cfg(windows)]
+        PickerKind::GeminiReadFolder => ("Approve a folder for Gemini (read and search)", "Share"),
         PickerKind::OpenAiExecutable => {
             ("Select trusted OpenAI tunnel-client executable", "Select")
         }
@@ -1608,7 +1616,7 @@ fn show_native_picker(
         let _ = accept;
         let picker = rfd::FileDialog::new().set_parent(window).set_title(title);
         Ok(match kind {
-            PickerKind::Folder => picker.pick_folder(),
+            PickerKind::Folder | PickerKind::GeminiReadFolder => picker.pick_folder(),
             PickerKind::OpenAiExecutable | PickerKind::CloudflaredExecutable => {
                 picker.add_filter("Executable", &["exe"]).pick_file()
             }
@@ -2684,6 +2692,48 @@ pub async fn folder_add(
     })
     .await
     .map_err(|_| "Could not add folder.".to_owned())?
+}
+
+// v4's distinct native Gemini-only picker. Selecting a directory is the
+// explicit owner consent to read/find; broader grants remain separate actions.
+// Nothing in renderer parameters can supply a filesystem path or access mode.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn folder_add_gemini(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    if window.label() != "home"
+        || !window.is_focused().unwrap_or(false)
+        || !window
+            .url()
+            .is_ok_and(|url| crate::origin::is_packaged_document(url.as_str()))
+    {
+        return Err("Use the local ComGu window to approve a folder.".into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = Arc::new(lifecycle.begin_picker_action()?);
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let Some(path) = native_picker(
+        window,
+        lifecycle.clone(),
+        state.clone(),
+        Arc::clone(&owner),
+        Arc::clone(&action),
+        PickerKind::GeminiReadFolder,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(&state, SettingsEdit::AddGeminiReadOnly(path), Some(&owner))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not add Gemini folder.".to_owned())?
 }
 
 #[cfg(test)]

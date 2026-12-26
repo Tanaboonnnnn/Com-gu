@@ -1386,6 +1386,9 @@ pub enum SettingsEdit {
         enabled: bool,
     },
     Add(PathBuf),
+    /// Native folder picker, for Gemini read/find only (never GPT in the
+    /// intermediate or final settings). Existing rows are never modified.
+    AddGeminiReadOnly(PathBuf),
     Rename {
         alias: String,
         replacement: String,
@@ -2371,6 +2374,7 @@ impl Settings {
             SettingsEdit::GeminiCommand { enabled: true, .. } | SettingsEdit::GeminiShared { .. }
         );
         let connect_openai = matches!(&edit, SettingsEdit::ConfigureAndEnableOpenAiCore { .. });
+        let gemini_only = matches!(&edit, SettingsEdit::AddGeminiReadOnly(_));
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
             SettingsEdit::GeminiDesktopEnabled(on) => doc["gemini_desktop_enabled"] = json!(on),
@@ -2643,7 +2647,7 @@ impl Settings {
                 }
                 doc["disabled_permissions"] = json!(disabled);
             }
-            SettingsEdit::Add(folder) => {
+            SettingsEdit::Add(folder) | SettingsEdit::AddGeminiReadOnly(folder) => {
                 let aliases: Vec<_> = roots
                     .iter()
                     .filter_map(|r| r["alias"].as_str().map(String::from))
@@ -2655,7 +2659,10 @@ impl Settings {
                 if root.path.starts_with(profile) || profile.starts_with(&root.path) {
                     return Err(SettingsError::InvalidRoot);
                 }
-                roots.push(json!({"alias":alias,"path":root.path,"chatgpt":true,"gemini":"off"}));
+                roots.push(
+                    json!({"alias":alias,"path":root.path,"chatgpt":!gemini_only,
+                    "gemini":if gemini_only {"read"} else {"off"}}),
+                );
             }
             SettingsEdit::Remove(alias) => {
                 let index = roots

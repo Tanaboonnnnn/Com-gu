@@ -22,10 +22,10 @@ mod lifecycle;
 #[allow(unsafe_code)] // bounded native clipboard ownership and verification only
 #[path = "../../desktop-v5/native_clipboard.rs"]
 mod native_clipboard;
-#[path = "../../desktop-v5/setup_links.rs"]
-mod setup_links;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
+#[path = "../../desktop-v5/setup_links.rs"]
+mod setup_links;
 mod updater;
 #[allow(unsafe_code)] // reuse the existing Win32 WebView cache checks
 #[path = "../../desktop-windows-home/src/windows_cache.rs"]
@@ -108,6 +108,7 @@ fn main() -> std::process::ExitCode {
             activity::settings_summary,
             lifecycle::folder_list,
             lifecycle::folder_add,
+            lifecycle::folder_add_gemini,
             lifecycle::folder_share,
             lifecycle::folder_share_equivalent,
             lifecycle::folder_remove,

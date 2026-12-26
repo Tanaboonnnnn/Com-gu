@@ -1382,6 +1382,48 @@ fn secrets_settings_file_with_group_or_world_access_is_refused() {
     assert!(Settings::load(&profile).is_ok());
 }
 
+#[test]
+fn native_gemini_only_add_is_atomic_and_never_shares_the_folder_with_chatgpt() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("settings-gemini-only-add");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let chatgpt = scratch.dir("gpt-project");
+    let gemini = scratch.dir("gemini-project");
+    let nested = scratch.dir("gemini-project/nested");
+    Settings::edit(&profile, SettingsEdit::Add(chatgpt.clone())).unwrap();
+    Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(gemini.clone())).unwrap();
+    let settings = Settings::load(&profile).unwrap();
+    assert_eq!(settings.approved_roots.len(), 2);
+    assert_eq!(settings.root_pairs().len(), 1);
+    assert_eq!(settings.root_pairs()[0].1, canonical(&chatgpt));
+    let root = settings
+        .approved_roots
+        .iter()
+        .find(|root| root.path == canonical(&gemini))
+        .unwrap();
+    assert!(!root.chatgpt);
+    assert_eq!(root.gemini, "read");
+    assert!(!root.gemini_command);
+
+    let settings_path = profile.join(SETTINGS_FILE);
+    let before = fs::read(&settings_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let row = &doc["approved_roots"][1];
+    assert_eq!(row["chatgpt"], false);
+    assert_eq!(row["gemini"], "read");
+    assert!(row.get("gemini_full_grant").is_none());
+    for invalid in [chatgpt, gemini, nested, profile.clone()] {
+        assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(invalid)).is_err());
+        assert_eq!(fs::read(&settings_path).unwrap(), before);
+    }
+
+    // A GPT request for the existing Gemini-only directory must not merge or
+    // grant access as a side effect of selecting a duplicate path.
+    assert!(Settings::edit(&profile, SettingsEdit::Add(root.path.clone())).is_err());
+    assert_eq!(fs::read(&settings_path).unwrap(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn tailscale_observer_owner_setup_saves_disabled_stock_localapi_only() {

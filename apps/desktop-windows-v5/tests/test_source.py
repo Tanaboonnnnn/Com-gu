@@ -53,7 +53,7 @@ class ActivityPage(HTMLParser):
                       "placeholder", "disabled"},
             "option": {"value"},
             "button": {"class", "id", "type", "title", "aria-label", "data-page",
-                       "aria-current", "disabled", "data-filter", "data-surface",
+                       "aria-current", "disabled", "hidden", "data-filter", "data-surface",
                        "data-i18n", "aria-pressed", "data-focus", "data-open-setup-link"},
             "script": {"src", "defer"}, "main": set(),
             "section": {"class", "data-panel", "aria-label", "aria-labelledby", "id", "hidden"},
