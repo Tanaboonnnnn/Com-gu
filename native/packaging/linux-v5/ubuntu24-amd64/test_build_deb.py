@@ -63,6 +63,7 @@ class ControlChecks(unittest.TestCase):
         self.assertIn(f"Maintainer: {MAINTAINER}\n", rendered)
         self.assertIn("Installed-Size: 5158\n", rendered)
         self.assertIn(f"Depends: {MERGED}\n", rendered)
+        self.assertIn("libsecret-tools", MERGED.split(", "))
         for placeholder in ("@VERSION@", "@MAINTAINER@", "@INSTALLED_SIZE@"):
             self.assertNotIn(placeholder, rendered)
         self.assertTrue(rendered.endswith("\n"))

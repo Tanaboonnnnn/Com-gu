@@ -17,6 +17,8 @@
 //! configuration must be owner-only (mode `& 0o077 == 0`); a group- or
 //! world-accessible file is refused with [`SettingsError::InsecurePermissions`].
 
+mod provider_vault;
+
 use crate::connections::{ConnectionConfig, ConnectionEnablement};
 use comgu_files::valid_alias;
 use comgu_mcp_server::strict_json;
@@ -40,6 +42,7 @@ pub enum SettingsError {
     InvalidValue,
     ProviderConfigurationUnavailable,
     ProviderSetupUnavailable,
+    CredentialStoreUnavailable,
     GeminiEditUnavailable,
     GeminiCommandUnavailable,
     GeminiEquivalentUnavailable,
@@ -57,6 +60,7 @@ impl fmt::Display for SettingsError {
             Self::TooLarge => "the settings file is too large",
             Self::Malformed => "the settings file is not valid JSON",
             Self::UnknownField => "the settings file contains an unknown field",
+            Self::CredentialStoreUnavailable => "secure OS credential storage is unavailable; unlock the desktop keyring (Ubuntu: libsecret-tools and a Secret Service) or sign in as the original Windows owner; no plaintext fallback",
             Self::InvalidValue => "the settings file contains an invalid value",
             Self::ProviderConfigurationUnavailable => {
                 "the saved provider configuration is missing, invalid or unavailable"
@@ -199,6 +203,7 @@ pub struct OpenAiTunnelSettings {
     pub tunnel_id: Option<String>,
     pub desktop_tunnel_id: Option<String>,
     pub api_key: Option<String>,
+    pub(crate) protected_api_key: Option<VaultRecord>,
     pub binary_path: Option<String>,
     pub surface: Option<String>,
 }
@@ -209,6 +214,7 @@ impl OpenAiTunnelSettings {
         self.tunnel_id.is_none()
             && self.desktop_tunnel_id.is_none()
             && self.api_key.is_none()
+            && self.protected_api_key.is_none()
             && self.binary_path.is_none()
             && self.surface.is_none()
     }
@@ -269,6 +275,7 @@ impl fmt::Debug for TailscaleSettings {
 pub struct ZrokSettings {
     pub api_base_url: Option<String>,
     pub account_token: Option<String>,
+    pub(crate) protected_account_token: Option<VaultRecord>,
     pub reserved_name: Option<String>,
     pub surface: Option<String>,
     pub proof_base_url: Option<String>,
@@ -281,6 +288,7 @@ impl ZrokSettings {
     pub fn is_empty(&self) -> bool {
         self.api_base_url.is_none()
             && self.account_token.is_none()
+            && self.protected_account_token.is_none()
             && self.reserved_name.is_none()
             && self.surface.is_none()
             && self.proof_base_url.is_none()
@@ -539,12 +547,93 @@ impl Settings {
         let Some(file) = read_bounded(&profile.join(SETTINGS_FILE))? else {
             return Ok(None);
         };
-        let settings = Self::parse_with_roots(&file.bytes, paths)?;
+        let mut settings = Self::parse_with_roots(&file.bytes, paths)?;
         #[cfg(unix)]
         if settings.contains_channel_config() && file.mode & 0o077 != 0 {
             return Err(SettingsError::InsecurePermissions);
         }
+        settings.bind_provider_records(profile)?;
         Ok(Some(settings))
+    }
+
+    fn bind_provider_records(&mut self, profile: &Path) -> Result<(), SettingsError> {
+        let channels = &mut self.connection_settings;
+        for (channel, record, recipient) in [
+            (
+                "openai_tunnel",
+                &mut channels.openai_tunnel.protected_api_key,
+                channels.openai_tunnel.binary_path.as_deref(),
+            ),
+            (
+                "zrok2",
+                &mut channels.zrok2.protected_account_token,
+                channels.zrok2.api_base_url.as_deref(),
+            ),
+        ] {
+            if let Some(record) = record {
+                record.scope = Some(provider_vault::scope(
+                    profile,
+                    channel,
+                    recipient.unwrap_or(""),
+                )?);
+            }
+        }
+        Ok(())
+    }
+
+    // Called with the exclusive owner profile lease during start. A failed
+    // vault operation does not erase the source or take down unrelated Core
+    // tools. It prevents launch with the exposed legacy key.
+    pub(crate) fn migrate_provider_credentials(
+        &mut self,
+        profile: &Path,
+    ) -> Result<(), SettingsError> {
+        if self.connection_settings.openai_tunnel.api_key.is_none()
+            && self.connection_settings.zrok2.account_token.is_none()
+        {
+            return Ok(());
+        }
+        let _guard = comgu_files::claim_mutation().ok_or(SettingsError::Unavailable)?;
+        let path = profile.join(SETTINGS_FILE);
+        let Some(original) = read_bounded(&path)? else {
+            return Ok(());
+        }; // Programmatic host settings only.
+        let before = Self::parse(&original.bytes)?;
+        if before.connection_settings.openai_tunnel.api_key
+            != self.connection_settings.openai_tunnel.api_key
+            || before.connection_settings.zrok2.account_token
+                != self.connection_settings.zrok2.account_token
+            || before.connection_settings.openai_tunnel.binary_path
+                != self.connection_settings.openai_tunnel.binary_path
+            || before.connection_settings.zrok2.api_base_url
+                != self.connection_settings.zrok2.api_base_url
+        {
+            return Err(SettingsError::Unavailable);
+        }
+        #[cfg(unix)]
+        if original.mode & 0o077 != 0 {
+            return Err(SettingsError::InsecurePermissions);
+        }
+        let mut doc = strict_json::parse(&original.bytes).map_err(|_| SettingsError::Malformed)?;
+        if !protect_document(profile, &mut doc)? {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+        if bytes.len() > MAX_SETTINGS_BYTES {
+            return Err(SettingsError::TooLarge);
+        }
+        let mut migrated = Self::parse(&bytes)?;
+        migrated.bind_provider_records(profile)?;
+        atomic_save(&path, Some(&original), &bytes)?;
+        // Preserve in-memory capability ceilings; do not replace unrelated
+        // runtime settings or reinterpret a concurrent grant.
+        self.connection_settings.openai_tunnel.api_key = None;
+        self.connection_settings.openai_tunnel.protected_api_key =
+            migrated.connection_settings.openai_tunnel.protected_api_key;
+        self.connection_settings.zrok2.account_token = None;
+        self.connection_settings.zrok2.protected_account_token =
+            migrated.connection_settings.zrok2.protected_account_token;
+        Ok(())
     }
 
     /// True when any channel configuration is stored. Such a file may carry
@@ -2571,6 +2660,16 @@ impl Settings {
         } else {
             bytes
         };
+        let bytes = if protect_document(profile, &mut doc)? {
+            let protected = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
+            if protected.len() > MAX_SETTINGS_BYTES {
+                return Err(SettingsError::TooLarge);
+            }
+            Self::parse(&protected)?;
+            protected
+        } else {
+            bytes
+        };
         atomic_save(&path, original.as_ref(), &bytes)
     }
 }
@@ -2834,6 +2933,84 @@ fn channel_object<'a>(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct VaultRecord {
+    record: String,
+    scope: Option<[u8; 32]>,
+}
+impl VaultRecord {
+    pub(crate) fn open(&self) -> Result<String, &'static str> {
+        let scope = self
+            .scope
+            .as_ref()
+            .ok_or("secure provider credential scope unavailable")?;
+        provider_vault::open(scope,&self.record).map_err(|_|"secure credential store unavailable; unlock the desktop keyring or use the original Windows account")
+    }
+}
+
+fn parse_provider_secret(
+    object: ChannelFields<'_>,
+    key: &str,
+) -> Result<(Option<String>, Option<VaultRecord>), SettingsError> {
+    if let Some(Value::Object(envelope)) = object.and_then(|obj| obj.get(key)) {
+        if envelope.len() != 1 {
+            return Err(SettingsError::InvalidValue);
+        }
+        let value = envelope
+            .get("os_vault_v1")
+            .and_then(Value::as_str)
+            .ok_or(SettingsError::InvalidValue)?;
+        if value.len() > 16_384 || value.is_empty() || !value.is_ascii() {
+            return Err(SettingsError::InvalidValue);
+        }
+        Ok((
+            None,
+            Some(VaultRecord {
+                record: value.into(),
+                scope: None,
+            }),
+        ))
+    } else {
+        Ok((optional_string(object, key)?, None))
+    }
+}
+
+fn protect_document(profile: &Path, doc: &mut Value) -> Result<bool, SettingsError> {
+    let mut changed = false;
+    for (channel, field, target) in [
+        ("openai_tunnel", "api_key", "binary_path"),
+        ("zrok2", "account_token", "api_base_url"),
+    ] {
+        let Some(provider) = doc
+            .get_mut("connections")
+            .and_then(|v| v.get_mut(channel))
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(value) = provider
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        #[cfg(unix)]
+        if !Settings::private_setup_storage_available(profile) {
+            return Err(SettingsError::ProviderSetupUnavailable);
+        }
+        let scope = provider_vault::scope(
+            profile,
+            channel,
+            provider.get(target).and_then(Value::as_str).unwrap_or(""),
+        )?;
+        let record = provider_vault::seal(&scope, value)?;
+        provider.insert(field.to_owned(), serde_json::json!({"os_vault_v1":record}));
+        changed = true;
+    }
+    Ok(changed)
+}
+
 fn optional_string(
     object: Option<&Map<String, Value>>,
     key: &str,
@@ -2889,12 +3066,14 @@ fn parse_openai(value: &Value) -> Result<(bool, OpenAiTunnelSettings), SettingsE
             "surface",
         ],
     )?;
+    let (api_key, protected_api_key) = parse_provider_secret(object, "api_key")?;
     Ok((
         enabled,
         OpenAiTunnelSettings {
             tunnel_id: optional_string(object, "tunnel_id")?,
             desktop_tunnel_id: optional_string(object, "desktop_tunnel_id")?,
-            api_key: optional_string(object, "api_key")?,
+            api_key,
+            protected_api_key,
             binary_path: optional_string(object, "binary_path")?,
             surface: optional_string(object, "surface")?,
         },
@@ -2930,11 +3109,13 @@ fn parse_zrok(value: &Value) -> Result<(bool, ZrokSettings), SettingsError> {
             "proof_response",
         ],
     )?;
+    let (account_token, protected_account_token) = parse_provider_secret(object, "account_token")?;
     Ok((
         enabled,
         ZrokSettings {
             api_base_url: optional_string(object, "api_base_url")?,
-            account_token: optional_string(object, "account_token")?,
+            account_token,
+            protected_account_token,
             reserved_name: optional_string(object, "reserved_name")?,
             surface: optional_string(object, "surface")?,
             proof_base_url: optional_string(object, "proof_base_url")?,
@@ -3302,6 +3483,86 @@ mod tests {
         };
         Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
         (scratch, profile, root, lease)
+    }
+
+    // Unmodified 5.0.2 settings shape, no real credentials or network. CI
+    // supplies a real, disposable user keyring; Windows exercises user DPAPI.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn legacy_provider_secret_migration_survives_restart_without_mutating_grants() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("provider-migration");
+        let path = profile.join(SETTINGS_FILE);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let secret = "synthetic-migration-fixture";
+        let target = std::env::current_exe()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        doc["connections"]["openai_tunnel"] =
+            json!({"enabled":false,"binary_path":target,"api_key":secret});
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let mut first = Settings::load(&profile).unwrap();
+        first.migrate_provider_credentials(&profile).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(!bytes.windows(secret.len()).any(|s| s == secret.as_bytes()));
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        let sealed = saved["connections"]["openai_tunnel"]["api_key"].clone();
+        assert!(
+            sealed["os_vault_v1"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        doc["connections"]["openai_tunnel"]["api_key"] = sealed;
+        assert_eq!(saved, doc, "no grant, endpoint, or other field may change");
+        let mut second = Settings::load(&profile).unwrap();
+        assert_eq!(
+            second
+                .connection_settings
+                .openai_tunnel
+                .protected_api_key
+                .as_ref()
+                .unwrap()
+                .open()
+                .unwrap(),
+            secret
+        );
+        second.migrate_provider_credentials(&profile).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "a second run must not rotate credentials"
+        );
+        doc["connections"]["openai_tunnel"]["binary_path"] = json!("different-recipient");
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let moved = Settings::load(&profile).unwrap();
+        assert!(
+            moved
+                .connection_settings
+                .openai_tunnel
+                .protected_api_key
+                .as_ref()
+                .unwrap()
+                .open()
+                .is_err()
+        );
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn refusal_keeps_previous_legacy_document_byte_identical() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("provider-refused");
+        let path = profile.join(SETTINGS_FILE);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        // Refused by the store before writing any key material, on all platforms.
+        doc["connections"]["openai_tunnel"] = json!({"enabled":false,"api_key":"synthetic fixture with a space","binary_path":"fixture"});
+        let prior = serde_json::to_vec(&doc).unwrap();
+        fs::write(&path, &prior).unwrap();
+        let mut settings = Settings::load(&profile).unwrap();
+        assert_eq!(
+            settings.migrate_provider_credentials(&profile),
+            Err(SettingsError::CredentialStoreUnavailable)
+        );
+        assert_eq!(fs::read(&path).unwrap(), prior);
     }
 
     #[cfg(any(unix, windows))]

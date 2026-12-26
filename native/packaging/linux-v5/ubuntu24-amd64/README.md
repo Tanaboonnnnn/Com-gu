@@ -222,3 +222,5 @@ v4 data.
 - Ubuntu packaging, install, AppImage, product run/IPC, real account/provider,
   and artifact availability remain **NOT_RUN**. No release policy or consent is
   changed.
+
+The runtime also calls the Ubuntu-owned `/usr/bin/secret-tool` for provider credentials. The package explicitly adds `libsecret-tools` to the ELF-derived dependencies. Normal Ubuntu Desktop supplies a user-session Secret Service; minimal/no-keyring sessions refuse credential operations without a plaintext fallback. The package does not start or configure a keyring or alter desktop sign-in.

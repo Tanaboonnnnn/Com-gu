@@ -3,6 +3,8 @@
 mod foreground_evidence;
 mod fresh_setup;
 mod private_settings;
+mod provider_secret;
+pub use provider_secret::{open_provider_secret, seal_provider_secret};
 mod reopen;
 mod setup_state;
 pub use private_settings::{
