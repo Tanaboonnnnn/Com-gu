@@ -98,7 +98,11 @@ function fixture(label) {
   const log = [
     `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
     `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
-    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+    'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+    'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+    'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+    'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
+    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
     '',
   ].join('\r\n');
   write(windows, 'ComGu5.msi', msi);
@@ -233,7 +237,7 @@ try {
   }, /property comgu:windows:msi:sha256/);
   expectRefusal('prototype log mismatch refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
-    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
+    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
   }, /prototype log/);
   expectRefusal('three-role prototype log refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
@@ -242,6 +246,10 @@ try {
       [
         `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
         `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
+        'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+        'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+        'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+        'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
         `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=3 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
         '',
       ].join('\n'),
@@ -251,7 +259,7 @@ try {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
     writeFileSync(
       logPath,
-      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
+      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
     );
   }, /role binding/);
   expectRefusal('prototype log missing cua_driver binding refused', (f) => {
@@ -260,11 +268,15 @@ try {
       logPath,
       [
         `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
-        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
         '',
       ].join('\n'),
     );
   }, /cua_driver role binding/);
+  expectRefusal('prototype log missing provider binding refused', (f) => {
+    const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
+    writeFileSync(logPath, readFileSync(logPath, 'utf8').replace(/^Product provider binding file=cloudflared\.exe[^\r\n]*\r?\n/m, ''));
+  }, /provider role bindings/);
   expectRefusal('deb receipt missing cua-driver role refused', (f) => {
     const dir = path.join(f.downloaded, 'comgu5-linux-x64-deb');
     const receiptPath = path.join(dir, 'comgu5_5.0.2_amd64.receipt.json');

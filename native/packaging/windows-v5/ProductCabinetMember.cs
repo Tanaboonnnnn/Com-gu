@@ -10,6 +10,10 @@ using Boundary = ComGuProductMsiReadback.ReadbackBoundary;
 internal sealed class ComGuProductCabinet
 {
     internal const int MaxBytes = 32 * 1024 * 1024;
+    // Upstream x64 cloudflared is 39,072,256 bytes. Allow only its exact
+    // fixed role up to a 40 MiB CAB (including cabinet framing).
+    internal static int MaxBytesForKey(string key) =>
+        key == "V5CloudflaredExe" ? 40 * 1024 * 1024 : MaxBytes;
     private const int MaxDecoderAlloc = 16 * 1024 * 1024;
     private const string InputName = "comgu-contained.cab";
     private static readonly IntPtr Failure = new IntPtr(-1);
@@ -92,7 +96,8 @@ internal sealed class ComGuProductCabinet
     {
         // Windows LLP64: long and BOOL are 32-bit; INT_PTR and pointers are 64-bit here.
         if (IntPtr.Size != 8 || Marshal.SizeOf<Notification>() != 64 || Marshal.SizeOf<FdiError>() != 12 ||
-            (key != "V5DesktopExe" && key != "V5CuaDriverExe") || expected < 176 || expected > MaxBytes)
+            (key != "V5DesktopExe" && key != "V5CuaDriverExe" && key != "V5TunnelClientExe" && key != "V5CloudflaredExe" && key != "V5CloudflaredManifest" && key != "V5ProviderNotices") ||
+            expected < ((key == "V5CloudflaredManifest" || key == "V5ProviderNotices") ? 1 : 176) || expected > MaxBytesForKey(key))
             throw new MemberRefusal(Boundary.CabinetMemberInputs);
         CheckSinglePhysicalMember(cabinet, key, expected);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -109,7 +114,7 @@ internal sealed class ComGuProductCabinet
         }
 
         // Exact unsplit, unreserved, one-folder/one-file output from the scoped authoring.
-        Require(a.Length >= 60 && a.Length <= MaxBytes && U32(0) == 0x4643534d && U32(4) == 0 &&
+        Require(a.Length >= 60 && a.Length <= MaxBytesForKey(member) && U32(0) == 0x4643534d && U32(4) == 0 &&
             U32(8) == a.Length && U32(12) == 0 && U32(16) == 44 && U32(20) == 0 &&
             a[24] == 3 && a[25] == 1 && U16(26) == 1 && U16(28) == 1 && U16(30) == 0 && U16(34) == 0,
             Boundary.CabinetPhysicalHeader);
@@ -293,7 +298,7 @@ internal sealed class ComGuProductCabinet
         try
         {
             int slot = SourceIndex(file);
-            if (Failed || slot < 0 || data == IntPtr.Zero || count > MaxBytes)
+            if (Failed || slot < 0 || data == IntPtr.Zero || count > MaxBytesForKey(key))
                 return Deny(Boundary.CabinetFdiRead, uint.MaxValue);
             ref SourceSlot source = ref sources[slot];
             int n = Math.Min((int)count, cabinet.Length - source.Position);

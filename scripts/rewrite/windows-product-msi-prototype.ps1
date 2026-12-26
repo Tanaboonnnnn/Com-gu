@@ -194,6 +194,8 @@ try {
 
     $pin = [ordered]@{
         'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'fa4cc3416da4415e0583f81523a436d83b4231554c3b590be9c62bf577a292d8'
+        'scripts/rewrite/stage-openai-provider.py' = 'afce5b8463e95f393d6063292f0cbb9462299822075585a49b86cf7721a4916a'
+        'scripts/rewrite/openai-provider-v0012.json' = 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '07b65da8981b98bde2680e635dd8c0ddfaf35527f893905037bd6d3c7d19172c'
@@ -227,9 +229,22 @@ try {
     $desktop = Read-Role 'desktop' 'desktop' $owned.FullName $lines[0] $heldInputs 'comgu-v5-desktop.exe' 'PRODUCT_DESKTOP_ROLE'
     $cuaDriver = Read-Role 'desktop' 'cua-driver' $owned.FullName $lines[1] $heldInputs 'comgu-cua-driver.exe' 'PRODUCT_CUA_DRIVER_ROLE'
 
+    $phase = 'pinned_provider_archive'
+    # Use the existing GitHub hosted x64 Python, never a project- or provider-supplied executable.
+    $pythonCommand = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $python = Inspect-Plain $pythonCommand.Source $false
+    if ($python.FullName -notmatch '\A[A-Za-z]:\\hostedtoolcache\\windows\\Python\\[^\\]+\\x64\\python\.exe\z') {
+        throw 'The stock x64 Python path did not qualify.'
+    }
+    [void](Hold-Read $python 32MB $heldInputs)
+    [ComGuProductMsiPrototypeTools]::StageProvider($python.FullName, $owned.FullName,
+        $source['scripts/rewrite/stage-openai-provider.py'].Name)
+    $providerManifest = Get-Content -LiteralPath $source['scripts/rewrite/openai-provider-v0012.json'].Name -Raw | ConvertFrom-Json -AsHashtable
+    $providerPins = $providerManifest.targets['windows-amd64'].payloads
+
     $phase = 'held_payload_stage'
     Import-Module -Name ($source['native/packaging/windows-v5/stage_product_payloads.psm1'].Name)
-    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CuaDriverLink = $cuaDriver }
+    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CuaDriverLink = $cuaDriver; ProviderPins = $providerPins }
     $stage = New-ComGu5ProductPayloadStage @stageArgs
     $heldPayloads = $stage.Holds
 
@@ -249,7 +264,7 @@ try {
     }
     Require-Hash (Hold-Read (Inspect-Plain $wxsOut $false) 1MB $heldInputs) ($pin['native/packaging/windows-v5/ComGu5.wxs'])
 
-    # The ARP icon is MSI metadata, never a third installed executable or CAB payload.
+    # The ARP icon is MSI metadata, never an installed file or CAB payload.
     $icon = $source['apps/desktop-windows-v5/icons/icon.ico']
     $iconOut = Join-Path $work.FullName 'ComGu5App.ico'
     $destination = [IO.FileStream]::new($iconOut, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -283,6 +298,11 @@ try {
         $source['native/packaging/windows-v5/verify_product_msi_readback.mjs'].Name, $wire)
     Write-Output "Product role binding desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
     Write-Output "Product role binding cua_driver_bytes=$($cuaDriver.bytes) cua_driver_sha256=$($cuaDriver.sha256)"
+    foreach ($i in 2..5) {
+        $record = $stage.Payloads[$i]
+        $role = $record[0].Substring('provider/'.Length)
+        Write-Output "Product provider binding file=$role bytes=$($record[1]) sha256=$($record[2])"
+    }
     Write-Output $result
 } catch {
     if ($phase -ceq 'qualification') {
@@ -298,7 +318,7 @@ try {
             for ($depth = 0; $depth -lt 4 -and $null -ne $failure; $depth++) {
                 if ($failure -is [ComGuProductMsiReadback+ReadbackRefusal]) {
                     $boundary = $failure.Boundary.ToString()
-                    if ($failure.VerifiedCabinetRoles -in @(0, 1, 2)) {
+                    if ($failure.VerifiedCabinetRoles -in @(0, 1, 2, 3, 4, 5, 6)) {
                         $cabinetRoles = $failure.VerifiedCabinetRoles
                     }
                     $summaryMetadata = if ($failure.SawSummaryStreamMetadata) { 'seen' } else { 'unseen' }

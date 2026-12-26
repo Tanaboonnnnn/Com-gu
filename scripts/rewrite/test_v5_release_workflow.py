@@ -135,7 +135,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn(sha256_file(PROTOTYPE), prototype["run"])
         self.assertIn("windows-product-msi-prototype.ps1", prototype["run"])
         self.assertIn("PRODUCT_MSI_STATIC_PASS", steps[2]["run"])
-        self.assertIn("role_count=2", steps[2]["run"])
+        self.assertIn("role_count=6", steps[2]["run"])
         self.assertIn("generate-sbom.mjs", steps[2]["run"])
         self.assertIn("--msi-sha256", steps[2]["run"])
         self.assertIn("--msi-bytes", steps[2]["run"])
