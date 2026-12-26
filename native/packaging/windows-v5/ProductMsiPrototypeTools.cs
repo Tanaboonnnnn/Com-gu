@@ -142,6 +142,16 @@ public static class ComGuProductMsiPrototypeTools
         }, null, wixTemp, 65536, 65536, false, TimeSpan.FromMinutes(2)).GetAwaiter().GetResult();
     }
 
+    public static void StageProvider(string python, string work, string script)
+    {
+        if (Path.GetFileName(script) != "stage-openai-provider.py")
+            throw new InvalidDataException("The fixed OpenAI provider stage script is required.");
+        Run(python, work, new[] {
+            "-I", "-B", "-S", script, "--platform", "windows-amd64",
+            "--out", Path.Combine(work, "provider-download"),
+        }, null, null, 65536, 65536, false, TimeSpan.FromMinutes(8)).GetAwaiter().GetResult();
+    }
+
     public static void BindStatic(string light, string work, string wixTemp, string payloads)
     {
         // The same suppressed ICE boundary as the existing private Preview package proof.
@@ -157,7 +167,7 @@ public static class ComGuProductMsiPrototypeTools
             throw new InvalidDataException("A fixed internal projection module is required.");
         string output = Run(node, work, new[] { script }, input, null, 4096, 4096, true, TimeSpan.FromSeconds(30))
             .GetAwaiter().GetResult();
-        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
+        const string result = @"\APRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\r?\n\z";
         if (!Regex.IsMatch(output, result, RegexOptions.CultureInvariant))
             throw new InvalidDataException("The fixed product projection refused the observation.");
         return output.TrimEnd('\r', '\n');

@@ -32,12 +32,36 @@ const ROLES = [
     guid: "{E20518CA-2C00-4378-83D0-1F8FD4ABC27C}", marker: "V5CuaDriverMarker",
     value: "CuaDriverBinary",
   },
+  {
+    file: "provider/tunnel-client.exe", leaf: "tunnel-client.exe", bytes: 21031936, sha: "6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8", alias: "C5TUN.EXE", key: "V5TunnelClientExe", disk: 3,
+    cabinet: "ComGu5TunnelClient.cab", component: "V5TunnelClientComponent",
+    guid: "{3FC93AFC-0C52-531B-96F7-4C062E32BD98}", marker: "V5TunnelClientMarker",
+    value: "TunnelClientBinary", directory: "V5ProviderDir", data: false,
+  },
+  {
+    file: "provider/cloudflared.exe", leaf: "cloudflared.exe", bytes: 39072256, sha: "c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff", alias: "C5CFL.EXE", key: "V5CloudflaredExe", disk: 4,
+    cabinet: "ComGu5Cloudflared.cab", component: "V5CloudflaredComponent",
+    guid: "{1F1868D5-16F7-5F07-9A39-EE0537CEBACC}", marker: "V5CloudflaredMarker",
+    value: "CloudflaredBinary", directory: "V5ProviderDir", data: false,
+  },
+  {
+    file: "provider/cloudflared-manifest.json", leaf: "cloudflared-manifest.json", bytes: 1038, sha: "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5", alias: "C5CFLM.JSN", key: "V5CloudflaredManifest", disk: 5,
+    cabinet: "ComGu5CloudflaredManifest.cab", component: "V5CloudflaredManifestComponent",
+    guid: "{AAF2DEA6-0C27-50F5-80BD-78B9A787236C}", marker: "V5CloudflaredManifestMarker",
+    value: "CloudflaredManifest", directory: "V5ProviderDir", data: true,
+  },
+  {
+    file: "provider/openai-provider-notices.txt", leaf: "openai-provider-notices.txt", bytes: 257318, sha: "8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854", alias: "C5NOTIC.TXT", key: "V5ProviderNotices", disk: 6,
+    cabinet: "ComGu5ProviderNotices.cab", component: "V5ProviderNoticesComponent",
+    guid: "{7FCEF44B-C2F5-5C24-990C-E4F662025CCF}", marker: "V5ProviderNoticesMarker",
+    value: "ProviderNotices", directory: "V5ProviderDir", data: true,
+  },
 ];
 const START_MENU = {
   component: "V5StartMenuComponent", guid: "{A793CBBC-CE69-43D1-A99A-5371B4C99C37}",
   marker: "V5StartMenuMarker", value: "StartMenuShortcut", directory: "ProgramMenuFolder",
 };
-const COMPONENTS = [...ROLES.map(role => ({ ...role, directory: INSTALL_DIR })), START_MENU];
+const COMPONENTS = [...ROLES.map(role => ({ ...role, directory: role.directory ?? INSTALL_DIR })), START_MENU];
 const RESERVED_CODES = [
   UPGRADE_CODE, ...COMPONENTS.map(role => role.guid),
   "{0AA74958-F548-4683-A7AA-F70ECA6A6F9A}", // retired ComGu5Core.exe component identity
@@ -77,10 +101,12 @@ function buildPayloads(rows) {
   for (const row of rows) {
     requireEvidence(Array.isArray(row) && row.length === 5, "build payloads");
     const [file, bytes, sha, machine, kind] = row;
-    requireEvidence(ROLES.some(role => role.file === file) && !picked.has(file)
+    const role = ROLES.find(role => role.file === file);
+    requireEvidence(role && !picked.has(file)
       && Number.isSafeInteger(bytes) && bytes > 0 && bytes <= MAX_PE_BYTES
       && typeof sha === "string" && sha.length === 64 && SHA256.test(sha)
-      && machine === "amd64" && kind === "pe32+", "build payloads");
+      && (role.bytes === undefined || (bytes === role.bytes && sha === role.sha))
+      && machine === (role.data ? "none" : "amd64") && kind === (role.data ? "data" : "pe32+"), "build payloads");
     picked.set(file, { bytes, sha });
   }
   requireEvidence(new Set(Array.from(picked.values(), row => row.sha)).size === ROLES.length, "build payloads");
@@ -141,6 +167,7 @@ export function verifyStaticPackageEvidence(build, msi) {
   exactRows(msi.directories, [
     ["TARGETDIR", "", "SourceDir"], ["LocalAppDataFolder", "TARGETDIR", "."],
     [INSTALL_DIR, "LocalAppDataFolder", "C5NATIVE|ComGu5NativeProgram"],
+    ["V5ProviderDir", INSTALL_DIR, "provider"],
     ["ProgramMenuFolder", "TARGETDIR", "."],
   ], "directories");
   exactRows(msi.features, [[FEATURE, "", 1, 8]], "features");
@@ -150,7 +177,7 @@ export function verifyStaticPackageEvidence(build, msi) {
     role.component, role.guid, role.directory, 260, role.marker,
   ]), "components");
   exactRows(msi.files, ROLES.map(role => [
-    role.key, role.component, role.alias + "|" + role.file,
+    role.key, role.component, role.alias + "|" + (role.leaf ?? role.file),
     payloads.get(role.file).bytes, FILE_COMPRESSED_VITAL, role.disk,
   ]), "files");
   exactRows(msi.registry, COMPONENTS.map(role => [
@@ -196,6 +223,7 @@ export function verifyStaticPackageEvidence(build, msi) {
   // A genuine SQL NULL FileName restricts this row to the empty owned leaf only.
   exactRows(msi.removeFiles, [
     ["V5EmptyBinaryDirectory", "V5DesktopComponent", null, INSTALL_DIR, 2],
+    ["V5EmptyProviderDirectory", "V5TunnelClientComponent", null, "V5ProviderDir", 2],
   ], "owned empty-leaf uninstall");
   exactRows(msi.members, ROLES.map(role => [
     role.cabinet, role.key, payloads.get(role.file).bytes, payloads.get(role.file).sha,

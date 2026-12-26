@@ -168,12 +168,12 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
   const text = bytes.toString('utf8').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const pass = lines.filter((line) =>
-    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
+    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
       line,
     ),
   );
   if (pass.length !== 1) refuse('prototype log: expected exactly one PRODUCT_MSI_STATIC_PASS line');
-  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
+  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
   if (pass[0] !== expected) refuse('prototype log: readback identity differs from the MSI');
   const bindings = lines.filter((line) =>
     /^Product role binding desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=[a-f0-9]{64}$/.test(
@@ -187,6 +187,17 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
     ),
   );
   if (cuaBindings.length !== 1) refuse('prototype log: expected exactly one cua_driver role binding line');
+  const expectedProvider = [
+    'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+    'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+    'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+    'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
+  ];
+  const providerBindings = lines.filter(line => line.startsWith('Product provider binding '));
+  if (providerBindings.length !== expectedProvider.length ||
+      !expectedProvider.every(line => providerBindings.includes(line))) {
+    refuse('prototype log: pinned provider role bindings differ');
+  }
 }
 
 function renderBody(notesText, record) {

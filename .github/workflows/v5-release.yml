@@ -96,7 +96,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $log = Join-Path $env:RUNNER_TEMP 'comgu5-msi-prototype.log'
-          $pattern = '\APRODUCT_MSI_STATIC_PASS msi_bytes=([1-9][0-9]{0,8}) msi_sha256=([a-f0-9]{64}) role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\z'
+          $pattern = '\APRODUCT_MSI_STATIC_PASS msi_bytes=([1-9][0-9]{0,8}) msi_sha256=([a-f0-9]{64}) role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\z'
           $pass = @(Get-Content -LiteralPath $log | Where-Object { $_ -cmatch $pattern })
           if ($pass.Count -ne 1) { throw 'Expected exactly one PRODUCT_MSI_STATIC_PASS line.' }
           $null = $pass[0] -cmatch $pattern

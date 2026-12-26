@@ -2147,7 +2147,25 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'unexpected_core_payload' 1
         return
     }
-    foreach ($role in @('ComGu5Desktop.exe', 'comgu-cua-driver.exe')) {
+    $providerDirectory = Get-Item -LiteralPath (Join-Path $script:InstallDirectory 'provider') -Force
+    if (!$providerDirectory.PSIsContainer -or ($providerDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Set-Outcome 'FAIL' 'installed_provider_directory_invalid' 1
+        return
+    }
+    $expectedProvider = [Collections.Generic.HashSet[string]]::new(
+        [string[]]@('tunnel-client.exe','cloudflared.exe','cloudflared-manifest.json','openai-provider-notices.txt'),
+        [StringComparer]::Ordinal)
+    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($providerDirectory.FullName)) {
+        if (!$expectedProvider.Remove([IO.Path]::GetFileName($entry))) {
+            Set-Outcome 'FAIL' 'installed_provider_extra_payload' 1
+            return
+        }
+    }
+    if ($expectedProvider.Count -ne 0) {
+        Set-Outcome 'FAIL' 'installed_provider_missing_payload' 1
+        return
+    }
+    foreach ($role in @('ComGu5Desktop.exe', 'comgu-cua-driver.exe', 'provider\tunnel-client.exe', 'provider\cloudflared.exe', 'provider\cloudflared-manifest.json', 'provider\openai-provider-notices.txt')) {
         $installed = Get-Item -LiteralPath (Join-Path $script:InstallDirectory $role) -Force
         $staged = Get-Item -LiteralPath (Join-Path $stages[0].FullName ('msi-input\' + $role)) -Force
         if ($installed.PSIsContainer -or $staged.PSIsContainer -or

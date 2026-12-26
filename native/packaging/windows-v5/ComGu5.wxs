@@ -8,6 +8,10 @@
     <Property Id="ARPPRODUCTICON" Value="V5AppIcon.ico"/>
     <Media Id="1" Cabinet="ComGu5Desktop.cab" EmbedCab="yes"/>
     <Media Id="2" Cabinet="ComGu5CuaDriver.cab" EmbedCab="yes"/>
+    <Media Id="3" Cabinet="ComGu5TunnelClient.cab" EmbedCab="yes"/>
+    <Media Id="4" Cabinet="ComGu5Cloudflared.cab" EmbedCab="yes"/>
+    <Media Id="5" Cabinet="ComGu5CloudflaredManifest.cab" EmbedCab="yes"/>
+    <Media Id="6" Cabinet="ComGu5ProviderNotices.cab" EmbedCab="yes"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
@@ -25,6 +29,33 @@
             <RegistryValue Id="V5CuaDriverMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
                            Name="CuaDriverBinary" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
+          <Directory Id="V5ProviderDir" Name="provider">
+            <Component Id="V5TunnelClientComponent" Guid="{3FC93AFC-0C52-531B-96F7-4C062E32BD98}" Win64="yes">
+              <File Id="V5TunnelClientExe" Name="tunnel-client.exe" ShortName="C5TUN.EXE"
+                    Source="provider\tunnel-client.exe" DiskId="3" Compressed="yes" Vital="yes"/>
+              <RemoveFolder Id="V5EmptyProviderDirectory" Directory="V5ProviderDir" On="uninstall"/>
+              <RegistryValue Id="V5TunnelClientMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                             Name="TunnelClientBinary" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <Component Id="V5CloudflaredComponent" Guid="{1F1868D5-16F7-5F07-9A39-EE0537CEBACC}" Win64="yes">
+              <File Id="V5CloudflaredExe" Name="cloudflared.exe" ShortName="C5CFL.EXE"
+                    Source="provider\cloudflared.exe" DiskId="4" Compressed="yes" Vital="yes"/>
+              <RegistryValue Id="V5CloudflaredMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                             Name="CloudflaredBinary" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <Component Id="V5CloudflaredManifestComponent" Guid="{AAF2DEA6-0C27-50F5-80BD-78B9A787236C}" Win64="yes">
+              <File Id="V5CloudflaredManifest" Name="cloudflared-manifest.json" ShortName="C5CFLM.JSN"
+                    Source="provider\cloudflared-manifest.json" DiskId="5" Compressed="yes" Vital="yes"/>
+              <RegistryValue Id="V5CloudflaredManifestMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                             Name="CloudflaredManifest" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <Component Id="V5ProviderNoticesComponent" Guid="{7FCEF44B-C2F5-5C24-990C-E4F662025CCF}" Win64="yes">
+              <File Id="V5ProviderNotices" Name="openai-provider-notices.txt" ShortName="C5NOTIC.TXT"
+                    Source="provider\openai-provider-notices.txt" DiskId="6" Compressed="yes" Vital="yes"/>
+              <RegistryValue Id="V5ProviderNoticesMarker" Root="HKCU" Key="Software\ComGu5Native\Installer"
+                             Name="ProviderNotices" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+          </Directory>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
@@ -40,6 +71,10 @@
     <Feature Id="V5Product" Title="ComGu 5" Level="1" AllowAdvertise="no">
       <ComponentRef Id="V5DesktopComponent"/>
       <ComponentRef Id="V5CuaDriverComponent"/>
+      <ComponentRef Id="V5TunnelClientComponent"/>
+      <ComponentRef Id="V5CloudflaredComponent"/>
+      <ComponentRef Id="V5CloudflaredManifestComponent"/>
+      <ComponentRef Id="V5ProviderNoticesComponent"/>
       <ComponentRef Id="V5StartMenuComponent"/>
     </Feature>
     <!-- Full interactive MSI only. Standard MSI controls/events, no scripts, custom
