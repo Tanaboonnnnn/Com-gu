@@ -866,7 +866,27 @@ fn exec_command_sessions_are_recorded_as_jobs_when_runtime_is_wired() {
     assert_eq!(job.outcome_code.as_deref(), Some("succeeded"));
     let detail = job.outcome_detail.as_deref().unwrap();
     assert!(detail.contains("exit code: 0"), "{detail}");
-    assert!(detail.contains("ARGS:jobtest"), "{detail}");
+    // Report only fixed control-class indicators from this synthetic fixture
+    // on failure. Do not print the raw terminal stream (including title data).
+    let direct = rpc["result"]["structuredContent"]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        detail.contains("ARGS:jobtest"),
+        "missing persisted fixture marker; direct_marker={} DA={} focus={} cursor_report={} w32im={} visibility={} title={} other_osc={} nul={}",
+        direct.contains("ARGS:jobtest"),
+        direct.contains("\x1b[c"),
+        direct.contains("\x1b[?1004"),
+        direct.contains("\x1b[6n"),
+        direct.contains("\x1b[?9001"),
+        direct.contains("\x1b[1t") || direct.contains("\x1b[2t"),
+        direct.contains("\x1b]0;") || direct.contains("\x1b]2;"),
+        direct
+            .split("\x1b]")
+            .skip(1)
+            .any(|s| !s.starts_with("0;") && !s.starts_with("2;")),
+        direct.contains('\0'),
+    );
 
     let failed = server.call(
         json!(2),

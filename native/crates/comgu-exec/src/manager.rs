@@ -212,8 +212,16 @@ fn terminal_text<'a>(
                 | b'd' => args
                     .iter()
                     .all(|b| b.is_ascii_digit() || *b == b';' || *b == b':'),
+                // ConPTY's VtIo::StartIfNeeded emits DA, DECFocus and W32IM;
+                // inherit-cursor and visibility can also emit DSR/XTWINOPS.
+                // Drop only these exact forms; never answer a terminal query
+                // or treat it as a request to operate on an actual window.
+                b'c' => args.is_empty(),
+                b'n' => args == b"6",
+                b't' => args == b"1" || args == b"2",
                 b'h' | b'l' => [
                     b"?25".as_slice(),
+                    b"?1004",
                     b"?12",
                     b"?7",
                     b"?1",
@@ -1711,6 +1719,17 @@ mod tests {
                 "\x1b[?25l\x1b[2J\x1b[m\x1b[Hordinary\r\n\x1b[?25h",
                 "ordinary \n",
             ),
+            (
+                "\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001hARGS:jobtest\r\n\x1b[?1004l\x1b[?9001l\x1b[2t",
+                "ARGS:jobtest \n",
+            ),
+            ("\x1b[>cnot a primary DA", "[redacted]"),
+            ("\x1b[?6nunrecognized query", "[redacted]"),
+            (
+                "\x1b[8;50;80tresize is not a visibility notification",
+                "[redacted]",
+            ),
+            ("example-\x1b[cvalue", "[redacted]"),
             ("\x1b]0;Console\x07text", "text"),
             ("\x1b]2;Console\x1b\\text", "text"),
             ("example-\x1b[32mvalue", "[redacted]"),
