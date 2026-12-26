@@ -175,11 +175,11 @@ test('connection status check never claims provider login, preserves completed d
   assert.equal(d.querySelector('details[data-step=gemini]'), null);
   details.open = true;
   assert.equal((details.closest('.step').textContent.match(/Add the Core connector in ChatGPT; the Desktop connector is optional\./g) || []).length, 1);
-  const selector = details.querySelector('.field-row button');
-  selector.click();
   const input = details.querySelector('input');
   assert.equal(input.value, 'comgu_core');
-  assert.equal(d.activeElement, input);
+  assert.equal(input.readOnly, true);
+  assert.ok(!input.closest('.field-row').querySelector('button'));
+  input.focus(); input.select();
   assert.equal(input.selectionEnd - input.selectionStart, 'comgu_core'.length);
   const count = calls.length;
   d.querySelector('#connections-refresh').click(); await settle();
@@ -208,8 +208,8 @@ test('activity shows exact Job ID and partial history, updates elapsed clock, an
   assert.equal(d.querySelector('#detail-card').closest('details').open, true);
   const input = d.querySelector('#detail-body input[readonly]');
   assert.equal(input.value, job.id);
-  d.querySelector('#detail-body .field-row button').click();
-  assert.equal(d.activeElement, input);
+  assert.ok(!d.querySelector('#detail-body .field-row button'));
+  input.focus();assert.equal(d.activeElement, input);
   const row = d.querySelector('#running-list .job');
   row.focus();
   const duration = () => d.querySelector('#running-list .job-side').textContent;
@@ -612,7 +612,7 @@ test('hosted zrok2 actions require reported owner support and never receive pair
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
   const submits=calls.filter(c=>c.command==='connect_hosted_zrok');
   assert.equal(submits.length,2);
-  assert.deepEqual(JSON.parse(JSON.stringify(submits[1].args)),{issuer,selectedRoot:'gemini-project'});
+  assert.deepEqual(JSON.parse(JSON.stringify(submits[1].args)),{issuer,selectedRoot:'gemini-project',resumeOnStartup:true});
   assert.ok(!d.querySelector('[data-zrok-hosted-setup]'));
   assert.match(d.querySelector('#setup-body').textContent,/public route proof succeeded/);
   assert.doesNotMatch(d.querySelector('#setup-body').textContent,/A current OAuth pairing is reported by Core|retained OAuth pairing is resumable/);
@@ -1565,7 +1565,11 @@ test('multi-folder zrok verifies only the selected primary; scope changes invali
   assert.ok(!old.isConnected);old.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   assert.ok(!calls.some(c=>c.command==='connect_hosted_zrok'));
   draft().open=true;await settle();
+  status.saved_ready=true;await poll();
+  draft().open=true;await settle();
   const form=draft().querySelector('form');form.elements.issuer.value=uri;
+  // A retained legacy route is manual until the owner explicitly chooses otherwise.
+  assert.equal(form.elements.resumeOnStartup.checked,false);
   form.elements.resumeOnStartup.checked=true;
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='connect_hosted_zrok').args)),{issuer:uri,selectedRoot:'z',resumeOnStartup:true});

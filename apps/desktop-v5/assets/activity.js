@@ -253,7 +253,7 @@
       'route.zrokHostedRoot': 'Primary Gemini workspace',
       'route.zrokHostedIssuer': 'Your existing HTTPS Reserved Name issuer',
       'route.zrokHostedRootNeeded': 'Share at least one folder with Gemini on Home before verifying this connection.',
-      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Native confirmation permits only an anonymous proof of this exact route. No provider credential is required.',
+      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Confirm once in ComGu to verify this exact address; choose whether to reconnect it on startup. Stop withdraws consent. No zrok password is required.',
       'route.zrokHostedVerify': 'Verify existing Reserved Name…',
       'route.zrokHostedUnverified': 'The hosted route is not currently proven. Verification is required before OAuth.',
       'route.zrokHostedProven': 'The current public route proof succeeded. Gemini OAuth and actual client access are separate.',
@@ -683,7 +683,7 @@
       'route.zrokHostedRoot': 'โฟลเดอร์หลักของ Gemini',
       'route.zrokHostedIssuer': 'HTTPS Reserved Name ของคุณที่มีอยู่แล้ว',
       'route.zrokHostedRootNeeded': 'เลือกแชร์อย่างน้อยหนึ่งโฟลเดอร์กับ Gemini ที่หน้าแรกก่อนยืนยันการเชื่อมต่อ',
-      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง การยืนยันในหน้าต่างระบบอนุญาตเฉพาะการตรวจเส้นทางนี้แบบไม่ระบุตัวตน ไม่ต้องใช้ข้อมูลเข้าสู่ระบบผู้ให้บริการ',
+      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง ยืนยันที่หน้าต่างของ ComGu เพื่อตรวจที่อยู่นี้และเลือกว่าจะให้เชื่อมต่ออีกครั้งเมื่อเริ่มระบบหรือไม่ กดหยุดเพื่อถอนการอนุญาต ไม่ต้องใช้รหัสผ่าน zrok',
       'route.zrokHostedVerify': 'ตรวจ Reserved Name ที่มีอยู่แล้ว…',
       'route.zrokHostedUnverified': 'เส้นทาง hosted ยังไม่ได้รับการยืนยันในขณะนี้ ต้องตรวจก่อนเริ่ม OAuth',
       'route.zrokHostedProven': 'ตรวจเส้นทางสาธารณะปัจจุบันสำเร็จแล้ว การจับคู่ OAuth และการใช้ Gemini จริงเป็นคนละขั้นตอน',
@@ -1945,18 +1945,11 @@
     if (fieldKey) input.dataset.fieldKey = fieldKey;
     input.setAttribute('aria-label', label);
     input.title = input.value;
-    const select = document.createElement('button');
-    select.type = 'button';
-    select.className = 'btn btn-solid';
-    select.textContent = t('ui.select');
-    select.setAttribute('aria-label', t('ui.select') + ' · ' + label);
-    select.disabled = !value;
-    select.addEventListener('click', () => {
-      input.focus();
-      input.select();
-      toast(t('ui.selected'));
-    });
-    row.append(input, copyField ? nativeCopyButton(t('ui.copy'), copyField, !!value) : select);
+    row.append(input);
+    // Known connector fields can be copied by the owner-bound native bridge.
+    // For diagnostic IDs and raw server names, leave ordinary text selection
+    // alone instead of presenting a misleading Select button as a Copy action.
+    if (copyField) row.append(nativeCopyButton(t('ui.copy'), copyField, !!value));
     field.append(title, row);
     return field;
   }
@@ -2217,6 +2210,7 @@
         'The zrok certificate or TLS handshake was refused.':'route.zrokErrorTls',
         'A different hosted zrok route is already retained; replacement is not supported.':'route.zrokErrorExisting',
         'Choose an exact reserved HTTPS issuer and the single approved Gemini folder.':'route.zrokErrorRoot',
+        'Choose an exact reserved HTTPS issuer and a Gemini-enabled primary folder.':'route.zrokErrorRoot',
         'Hosted zrok workspace or owner approval changed.':'route.zrokErrorScope',
         'A new local OAuth pairing window is unavailable.':'route.zrokErrorPairing',
         'Hosted zrok private state could not be verified.':'route.zrokErrorState',
@@ -2283,6 +2277,11 @@
     verify.disabled = !canEdit();
     const resume = document.createElement('input');
     resume.type = 'checkbox'; resume.name = 'resumeOnStartup';
+    // New setup: show persistence prominently and let the owner opt out. The
+    // native confirmation is still required. Never turn an old manual route
+    // into a persistent route just by rendering/reopening this form.
+    resume.defaultChecked = !status.saved_ready;
+    resume.checked = resume.defaultChecked;
     const resumeLabel = document.createElement('label');
     resumeLabel.append(resume, ' ', t('route.zrokResume'));
     form.append(root, label, hint(t('route.zrokHostedNote')), resumeLabel, verify);
