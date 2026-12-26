@@ -35,6 +35,8 @@ pub mod http;
 pub mod issuer;
 mod owned_state;
 pub use owned_state::{HostedOwnerRecord, HostedOwnerRecords, write as write_owner_zrok_state};
+#[cfg(target_os = "linux")]
+pub use owned_state::{read_tailscale_record, replace_tailscale_record};
 pub mod state;
 pub mod status;
 

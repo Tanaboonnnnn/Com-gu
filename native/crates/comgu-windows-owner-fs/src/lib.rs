@@ -41,7 +41,7 @@ pub use windows::{
 };
 #[cfg(windows)]
 pub use windows::{
-    HeldEditRoot, HeldZrokRecordStore, HostedZrokRecord, VerifiedWorkspaceEdit,
+    HeldEditRoot, HeldTailscaleRecordStore, HeldZrokRecordStore, HostedTailscaleRecord, HostedZrokRecord, VerifiedWorkspaceEdit,
     WorkspaceEditAuthority, WorkspaceEditFailure, private_settings_profile_is_installed,
     private_settings_setup_available, read_private_settings, workspace_directory_identity,
     write_private_settings,

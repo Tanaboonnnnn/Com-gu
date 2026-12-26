@@ -29,6 +29,8 @@ mod control;
 mod cua;
 mod gateway;
 mod hosted_zrok;
+#[cfg(any(target_os = "linux", windows))]
+mod tailscale_owner_records;
 pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
     HostedZrokStatus,
