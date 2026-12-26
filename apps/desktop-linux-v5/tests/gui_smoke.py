@@ -436,6 +436,41 @@ def add_review_roots(cli, profile, scratch, deadline):
     return expected
 
 
+def review_dialog_text_visible(pyatspi, text):
+    """Inspect only the open modal dialog's accessible subtree."""
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        frames = [node for node in descendants(desktop)
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
+        if len(frames) != 1:
+            return False
+        needle = text.casefold()
+        for dialog in descendants(frames[0]):
+            try:
+                if dialog.getRole() != pyatspi.ROLE_DIALOG:
+                    continue
+                if not dialog.getState().contains(pyatspi.STATE_SHOWING):
+                    continue
+                for node in descendants(dialog):
+                    state = node.getState()
+                    if not all(state.contains(flag) for flag in
+                               (pyatspi.STATE_SHOWING, pyatspi.STATE_VISIBLE)):
+                        continue
+                    if needle in (node.name or "").casefold():
+                        return True
+                    try:
+                        content = node.queryText()
+                        if needle in content.getText(0, min(content.characterCount, 4096)).casefold():
+                            return True
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
 def review_text_visible(pyatspi, text):
     """Inspect only the test app's accessible tree; no DOM injection."""
     try:
@@ -555,7 +590,7 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
          # a separate accessible node. Require the modal's own terminal check
          # button, the exact local package version and the update note.
          lambda: review_text_visible(pyatspi, "Check for updates")
-                 and (not version or review_text_visible(pyatspi, version))
+                 and (not version or review_dialog_text_visible(pyatspi, version))
                  and review_text_visible(pyatspi, "Updates replace ComGu 5"), ready_seconds=25)
     if "linux-status-updates-review" not in failures:
         if review_text_visible(pyatspi, "Update failed"):
