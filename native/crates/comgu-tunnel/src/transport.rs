@@ -42,6 +42,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HEALTH_BODY_BYTES: usize = 64 * 1024;
+// The real tunnel-client's Prometheus `/metrics` body is dominated by
+// per-route HTTP histograms and runs past 128 KiB on a live tunnel, so the
+// health cap would reject it as TooLarge and hide every successful poll.
+const MAX_METRICS_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransportError {
@@ -942,7 +946,7 @@ impl OpenAiHealthClient {
             "/metrics",
             &[],
             None,
-            MAX_HEALTH_BODY_BYTES,
+            MAX_METRICS_BODY_BYTES,
         )
         .ok()?;
         if response.status != 200 {

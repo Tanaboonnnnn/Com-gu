@@ -29,6 +29,7 @@ struct OpenAiState {
     poll_cycles: u64,
     poll_errors: u64,
     last_success_ms: i64,
+    metrics_padding_bytes: usize,
     status: Value,
     log_lines: Vec<String>,
     requests: Vec<String>,
@@ -45,6 +46,7 @@ impl OpenAiControlMock {
             poll_cycles: 0,
             poll_errors: 0,
             last_success_ms: 0,
+            metrics_padding_bytes: 0,
             status: default_status(),
             log_lines: Vec::new(),
             requests: Vec::new(),
@@ -114,6 +116,12 @@ impl OpenAiControlMock {
                 }),
             );
         }
+    }
+
+    /// Pads `/v1/metrics` with per-route HTTP histogram lines until the body
+    /// reaches at least `bytes` bytes, like the real tunnel-client does.
+    pub fn set_metrics_padding_bytes(&self, bytes: usize) {
+        self.lock().metrics_padding_bytes = bytes;
     }
 
     pub fn push_log_line(&self, line: &str) {
@@ -300,8 +308,33 @@ fn metrics_text(state: &OpenAiState) -> String {
     } else {
         "0".to_owned()
     };
-    format!(
+    let mut text = format!(
         "# HELP commands_poll_last_successful_timestamp_seconds Unix timestamp of the last successful control-plane poll.\n# TYPE commands_poll_last_successful_timestamp_seconds gauge\ncommands_poll_last_successful_timestamp_seconds {seconds}\n# HELP commands_poll_cycles_total Control-plane poll cycles started.\n# TYPE commands_poll_cycles_total counter\ncommands_poll_cycles_total {}\n# HELP commands_poll_errors_total Control-plane poll errors.\n# TYPE commands_poll_errors_total counter\ncommands_poll_errors_total{{error_kind=\"network\"}} {}\n",
         state.poll_cycles, state.poll_errors
-    )
+    );
+    text.push_str(&metrics_padding(state.metrics_padding_bytes));
+    text
+}
+
+/// Per-route `http_client_*` histograms like the real client emits; they push
+/// its `/metrics` body past 128 KiB on a live tunnel.
+fn metrics_padding(bytes: usize) -> String {
+    const BUCKETS: [&str; 16] = [
+        "0", "5", "10", "25", "50", "75", "100", "250", "500", "750", "1000", "2500", "5000",
+        "7500", "10000", "+Inf",
+    ];
+    let mut out = String::new();
+    let mut route = 0_usize;
+    while out.len() < bytes {
+        let labels = format!(
+            "http_request_method=\"GET\",http_response_status_code=\"200\",http_route=\"/v1/tunnels/tunnel_0123456789abcdef0123456789abcdef/route{route}\",network_protocol_name=\"http\",network_protocol_version=\"1.1\",otel_scope_name=\"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp\",otel_scope_schema_url=\"\",otel_scope_version=\"0.63.0\",server_address=\"api.openai.com\",url_scheme=\"https\""
+        );
+        for bucket in BUCKETS {
+            out.push_str(&format!(
+                "http_client_request_body_size_bytes_bucket{{{labels},le=\"{bucket}\"}} 1\n"
+            ));
+        }
+        route += 1;
+    }
+    out
 }

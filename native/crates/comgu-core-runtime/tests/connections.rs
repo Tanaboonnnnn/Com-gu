@@ -583,6 +583,31 @@ fn local_readyz_without_a_control_plane_poll_does_not_publish_connected() {
     assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
 }
 
+#[test]
+fn openai_tunnel_confirms_connected_with_large_metrics_body() {
+    let scratch = Scratch::new("conn-openai-large-metrics");
+    let profile = scratch.profile();
+    let (server, _root) = start_server(&scratch);
+    let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
+    // The real tunnel-client serves a /metrics body past 128 KiB; the core
+    // must still read the poll timestamp and publish the connected state.
+    let control = OpenAiControlMock::start_default().unwrap();
+    control.set_metrics_padding_bytes(140 * 1024);
+    let config = openai_config(&control);
+    let mut manager = ConnectionManager::start(
+        ConnectionConfig::new().with_openai(config),
+        None,
+        &profile,
+        &server,
+        &log,
+    );
+    let state = wait_for_state(&manager, |s| {
+        s.openai == ConnectionStatus::running("openai tunnel connected")
+    });
+    assert_eq!(state.openai.reason, "openai tunnel connected");
+    assert_eq!(manager.shutdown(), vec![ShutdownStep::OpenAiTunnelStopped]);
+}
+
 fn register_count(control: &OpenAiControlMock) -> usize {
     control
         .requests()
