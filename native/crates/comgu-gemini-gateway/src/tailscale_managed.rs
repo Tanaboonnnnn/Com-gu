@@ -10,7 +10,7 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -174,6 +174,7 @@ impl ManagedTailscale {
         let previous = records
             .read(HostedOwnerRecord::Route)
             .map_err(|_| ManagedError::Records)?;
+        let fresh = previous.is_none();
         match previous {
             Some(v) if v != owner => return Err(ManagedError::Records),
             None => {
@@ -189,19 +190,25 @@ impl ManagedTailscale {
                 if !current() || !grant.is_current() {
                     return Err(ManagedError::Revoked);
                 }
-                records
-                    .replace_if(HostedOwnerRecord::Route, None, &owner)
-                    .map_err(|_| ManagedError::Records)?;
             }
             _ => {}
         }
+        // A failed policy/proof (or a typo) must not permanently claim the
+        // profile's route. Before proof, require the original empty record or
+        // this exact claim; once committed, absence also revokes authority.
+        let require_receipt = Arc::new(AtomicBool::new(!fresh));
+        let require = require_receipt.clone();
+        let receipt = owner.clone();
         let verified = records.clone();
         let bound: Current = Arc::new(move || {
             current()
                 && grant.is_current()
                 && verified
                     .read(HostedOwnerRecord::Route)
-                    .is_ok_and(|r| r.as_deref() == Some(owner.as_slice()))
+                    .is_ok_and(|r| match r {
+                        Some(v) => v == receipt,
+                        None => !require.load(Ordering::Acquire),
+                    })
         });
         if !bound() {
             return Err(ManagedError::Revoked);
@@ -215,16 +222,20 @@ impl ManagedTailscale {
         let mapped = session.predicate();
         let gate = Arc::new(Gate::new(Arc::new(move || bound() && mapped()))?);
         let held = socket.try_clone().map_err(|_| ManagedError::Listener)?;
-        let gateway =
-            match RunningGateway::start_owner_tailscale(config, proxy, records, held, gate.clone())
-            {
-                Ok(gateway) => gateway,
-                Err(_) => {
-                    gate.retire();
-                    session.close()?;
-                    return Err(ManagedError::Listener);
-                }
-            };
+        let gateway = match RunningGateway::start_owner_tailscale(
+            config,
+            proxy,
+            records.clone(),
+            held,
+            gate.clone(),
+        ) {
+            Ok(gateway) => gateway,
+            Err(_) => {
+                gate.retire();
+                session.close()?;
+                return Err(ManagedError::Listener);
+            }
+        };
         let mut managed = Self {
             gate: gate.clone(),
             gateway: Some(gateway),
@@ -238,8 +249,21 @@ impl ManagedTailscale {
             || gate.owner(),
         )
         .is_err()
-            || gate.activate().is_err()
         {
+            managed.close()?;
+            return Err(ManagedError::Proof);
+        }
+        if fresh
+            && (!gate.owner()
+                || records
+                    .replace_if(HostedOwnerRecord::Route, None, &owner)
+                    .is_err())
+        {
+            managed.close()?;
+            return Err(ManagedError::Records);
+        }
+        require_receipt.store(true, Ordering::Release);
+        if gate.activate().is_err() {
             managed.close()?;
             return Err(ManagedError::Proof);
         }
@@ -296,7 +320,6 @@ impl Drop for ManagedTailscale {
 mod tests {
     use super::*;
     use crate::http::parse_head;
-    use std::sync::atomic::AtomicBool;
     fn request(method: &str, target: &str, extra: &str) -> RequestHead {
         parse_head(
             format!("{method} {target} HTTP/1.1\r\nHost: node.tail.ts.net\r\n{extra}\r\n")

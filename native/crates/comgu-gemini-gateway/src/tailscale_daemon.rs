@@ -463,6 +463,8 @@ impl Session {
         // only the exact session. No cleanup POST, reset, ownership adoption.
         for _ in 0..4 {
             let (raw, _) = snapshot().map_err(|_| Fault::Cleanup)?;
+            observe_serve(&raw, &self.selection.issuer, self.selection.port)
+                .map_err(|_| Fault::Cleanup)?;
             let cfg: Value = serde_json::from_slice(&raw).map_err(|_| Fault::Cleanup)?;
             if cfg
                 .get("Foreground")
