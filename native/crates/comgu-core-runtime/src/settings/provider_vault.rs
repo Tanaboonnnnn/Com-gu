@@ -36,6 +36,20 @@ pub(super) fn open(scope: &[u8; 32], record: &str) -> Result<String, SettingsErr
         return Err(ERR);
     }
     let value = platform::open(scope, record)?;
+    checked_plaintext(value)
+}
+
+/// Activity redaction must never request a desktop keyring unlock or create
+/// an item. The returned value is for short-lived, internal matching only.
+pub(super) fn open_without_prompt(scope: &[u8; 32], record: &str) -> Result<String, SettingsError> {
+    if record.len() > 16_384 {
+        return Err(ERR);
+    }
+    let value = platform::open_without_prompt(scope, record)?;
+    checked_plaintext(value)
+}
+
+fn checked_plaintext(value: String) -> Result<String, SettingsError> {
     if value.is_empty() || value.len() > 4096 || !value.bytes().all(|c| c.is_ascii_graphic()) {
         return Err(ERR);
     }
@@ -76,10 +90,23 @@ mod platform {
         let mut payload = nonce.to_vec();
         payload.extend_from_slice(&ciphertext);
         let encoded = Zeroizing::new(STANDARD.encode(&key[..]));
-        helper(scope, &id, Some(encoded.as_str()))?;
+        helper(scope, &id, HelperOp::Store(encoded.as_str()))?;
         Ok(format!("ss1:{id}:{}", STANDARD.encode(payload)))
     }
     pub(super) fn open(scope: &[u8; 32], record: &str) -> Result<String, SettingsError> {
+        open_with(scope, record, HelperOp::Lookup)
+    }
+    pub(super) fn open_without_prompt(
+        scope: &[u8; 32],
+        record: &str,
+    ) -> Result<String, SettingsError> {
+        open_with(scope, record, HelperOp::SearchUnlocked)
+    }
+    fn open_with(
+        scope: &[u8; 32],
+        record: &str,
+        operation: HelperOp<'_>,
+    ) -> Result<String, SettingsError> {
         let (id, data) = record
             .strip_prefix("ss1:")
             .and_then(|v| v.split_once(':'))
@@ -97,7 +124,7 @@ mod platform {
         }
         let (nonce, ciphertext) = data.split_at_mut(12);
         let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| ERR)?;
-        let encoded = Zeroizing::new(helper(scope, id, None)?);
+        let encoded = Zeroizing::new(helper(scope, id, operation)?);
         let key = Zeroizing::new(STANDARD.decode(encoded.as_bytes()).map_err(|_| ERR)?);
         let aead = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key[..]).map_err(|_| ERR)?);
         let plain = aead
@@ -105,23 +132,92 @@ mod platform {
             .map_err(|_| ERR)?;
         String::from_utf8(plain.to_vec()).map_err(|_| ERR)
     }
-    fn helper(scope: &[u8; 32], id: &str, input: Option<&str>) -> Result<String, SettingsError> {
+    #[derive(Clone, Copy)]
+    enum HelperOp<'a> {
+        Store(&'a str),
+        Lookup,
+        SearchUnlocked,
+    }
+
+    // On Ubuntu 24.04's libsecret 0.21.4, search --all without --unlock
+    // uses SECRET_SEARCH_LOAD_SECRETS | SECRET_SEARCH_ALL and only retrieves
+    // from unlocked Secret Service items. Locked items have no secret line.
+    // No fallback to lookup: that operation may request an unlock prompt.
+    // See libsecret tag 0.21.4, tool/secret-tool.c, and SecretSearchFlags.
+    fn parse_unlocked_record(output: &str) -> Result<String, SettingsError> {
+        let mut lines = output.lines();
+        let item = lines
+            .next()
+            .and_then(|s| s.strip_prefix("[/"))
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or(ERR)?;
+        if item.is_empty() || !item.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'_') {
+            return Err(ERR);
+        }
+        if lines.next() != Some("label = ComGu tunnel credential") {
+            return Err(ERR);
+        }
+        let encoded = lines
+            .next()
+            .and_then(|s| s.strip_prefix("secret = "))
+            .ok_or(ERR)?;
+        if encoded.len() != 44
+            || !encoded.is_ascii()
+            || !lines.next().is_some_and(|s| s.starts_with("created = "))
+            || !lines.next().is_some_and(|s| s.starts_with("modified = "))
+        {
+            return Err(ERR);
+        }
+        // A second result (even a locked one), unexpected line or partial
+        // output is ambiguous. Do not choose a convenient item.
+        if let Some(last) = lines.next() {
+            if !last.starts_with("schema = ") || lines.next().is_some() {
+                return Err(ERR);
+            }
+        }
+        let key = Zeroizing::new(STANDARD.decode(encoded).map_err(|_| ERR)?);
+        if key.len() != 32 {
+            return Err(ERR);
+        }
+        Ok(encoded.to_owned())
+    }
+
+    fn helper(
+        scope: &[u8; 32],
+        id: &str,
+        operation: HelperOp<'_>,
+    ) -> Result<String, SettingsError> {
+        // Refuse portal fallback for native noninteractive retrieval. The
+        // packaged Ubuntu app is not a Flatpak; a portal can request consent
+        // independently of the SearchFlags if this tool runs inside one.
+        if matches!(operation, HelperOp::SearchUnlocked)
+            && std::path::Path::new("/.flatpak-info").exists()
+        {
+            return Err(ERR);
+        }
+        let input = match operation {
+            HelperOp::Store(v) => Some(v),
+            _ => None,
+        };
         let mut cmd = Command::new("/usr/bin/secret-tool");
         cmd.env_clear();
-        for name in [
-            "HOME",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "LANG",
-        ] {
+        cmd.env("SECRET_BACKEND", "service");
+        cmd.env("LC_ALL", "C");
+        for name in ["HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
             if let Some(val) = std::env::var_os(name) {
                 cmd.env(name, val);
             }
         }
-        if input.is_some() {
-            cmd.args(["store", "--label=ComGu tunnel credential"]);
-        } else {
-            cmd.arg("lookup");
+        match operation {
+            HelperOp::Store(_) => {
+                cmd.args(["store", "--label=ComGu tunnel credential"]);
+            }
+            HelperOp::Lookup => {
+                cmd.arg("lookup");
+            }
+            HelperOp::SearchUnlocked => {
+                cmd.args(["search", "--all"]);
+            }
         }
         cmd.args([
             "application",
@@ -156,7 +252,12 @@ mod platform {
                     .write_all(input.as_bytes())
                     .map_err(|_| ERR)?;
             }
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now()
+                + Duration::from_secs(if matches!(operation, HelperOp::SearchUnlocked) {
+                    2
+                } else {
+                    5
+                });
             let status = loop {
                 if let Some(s) = child.try_wait().map_err(|_| ERR)? {
                     break s;
@@ -186,13 +287,48 @@ mod platform {
             if out.len() > 4096 {
                 return Err(ERR);
             }
-            String::from_utf8(out).map_err(|_| ERR)
+            let text = Zeroizing::new(String::from_utf8(out).map_err(|_| ERR)?);
+            if matches!(operation, HelperOp::SearchUnlocked) {
+                parse_unlocked_record(text.as_str())
+            } else {
+                Ok(text.as_str().to_owned())
+            }
         })();
         if result.is_err() {
             let _ = child.kill();
             let _ = child.wait();
         }
         result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn noninteractive_search_rejects_locked_multiple_and_malformed_items() {
+            let wrapping = STANDARD.encode([0x11; 32]);
+            let valid = format!(
+                "[/17]\nlabel = ComGu tunnel credential\nsecret = {wrapping}\ncreated = 2026-01-01 00:00:00\nmodified = 2026-01-01 00:00:00"
+            );
+            assert_eq!(parse_unlocked_record(&valid).unwrap(), wrapping);
+            assert_eq!(
+                parse_unlocked_record(&format!("{valid}\nschema = org.freedesktop.Secret.Generic"))
+                    .unwrap(),
+                wrapping
+            );
+            let locked = "[/17]\nlabel = ComGu tunnel credential\ncreated = 2026-01-01 00:00:00\nmodified = 2026-01-01 00:00:00";
+            for bad in [
+                locked.to_owned(),
+                format!("{valid}\n{locked}"),
+                format!("{locked}\n{valid}"),
+                format!("{valid}\n{valid}"),
+                valid.replace("ComGu tunnel credential", "another label"),
+                valid.replace(&wrapping, "not-an-aes-key"),
+                String::new(),
+            ] {
+                assert_eq!(parse_unlocked_record(&bad), Err(ERR));
+            }
+        }
     }
 }
 
@@ -211,6 +347,13 @@ mod platform {
         let plain = comgu_profile::open_provider_secret(scope, &blob).map_err(|_| ERR)?;
         String::from_utf8(plain).map_err(|_| ERR)
     }
+    pub(super) fn open_without_prompt(
+        scope: &[u8; 32],
+        record: &str,
+    ) -> Result<String, SettingsError> {
+        // Both use current-user DPAPI with CRYPTPROTECT_UI_FORBIDDEN.
+        open(scope, record)
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -221,5 +364,172 @@ mod platform {
     }
     pub(super) fn open(_: &[u8; 32], _: &str) -> Result<String, SettingsError> {
         Err(ERR)
+    }
+    pub(super) fn open_without_prompt(_: &[u8; 32], _: &str) -> Result<String, SettingsError> {
+        Err(ERR)
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn owner_vault_no_prompt_authenticates_record_and_context() {
+        let scope = [0x68; 32];
+        let record = seal(&scope, "synthetic-redaction-matcher").unwrap();
+        assert_eq!(
+            open_without_prompt(&scope, &record).unwrap(),
+            "synthetic-redaction-matcher"
+        );
+        assert_eq!(open_without_prompt(&[0x69; 32], &record), Err(ERR));
+        assert_eq!(open_without_prompt(&scope, "not-a-vault-record"), Err(ERR));
+    }
+    // The regular Linux job already uses a disposable unlocked keyring.
+    // Give the lock test a separate session/collection, not the shared
+    // test keyring and never a developer's or real user's keyring.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_prompt_read_respects_a_locked_disposable_ci_keyring() {
+        use std::process::{Command, Stdio};
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+            return;
+        }
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../scripts/rewrite/with-fixture-keyring.sh");
+        let parent_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
+        let parent_data = std::env::var_os("XDG_DATA_HOME").unwrap();
+        let output = Command::new("/usr/bin/timeout")
+            .args([
+                "--kill-after=5s",
+                "45s",
+                "/usr/bin/dbus-run-session",
+                "--",
+                "/bin/bash",
+            ])
+            .arg(script)
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "settings::provider_vault::tests::locked_keyring_child_fixture",
+                "--ignored",
+            ])
+            .env("COMGU_LOCKED_KEYRING_CHILD_TEST", "1")
+            .env("COMGU_TEST_PARENT_KEYRING_BUS", parent_bus)
+            .env("COMGU_TEST_PARENT_KEYRING_DATA", parent_data)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "the exact one-test isolated locked-keyring fixture must succeed"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "only the dedicated, disposable CI keyring subprocess may lock its own collection"]
+    fn locked_keyring_child_fixture() {
+        use std::process::{Command, Stdio};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(
+            std::env::var("COMGU_LOCKED_KEYRING_CHILD_TEST").as_deref(),
+            Ok("1")
+        );
+        // The fixture wrapper's fresh XDG data dir belongs to this one
+        // hosted test process. In particular don't lock the regular test
+        // job's unlocked keyring accidentally.
+        assert_eq!(
+            std::env::var("COMGU_CI_DISPOSABLE_KEYRING").as_deref(),
+            Ok("1")
+        );
+        let root = std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+        let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+        assert!(
+            data.starts_with(&root)
+                && data
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|p| p.to_str())
+                    .is_some_and(|p| p.starts_with("comgu-keyring-ci."))
+        );
+        let scope = [0x31; 32];
+        let record = seal(&scope, "synthetic-locked-keyring-fixture").unwrap();
+        assert!(open_without_prompt(&scope, &record).is_ok());
+        assert_ne!(
+            std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+            std::env::var("COMGU_TEST_PARENT_KEYRING_BUS").unwrap()
+        );
+        assert_ne!(
+            data,
+            std::path::PathBuf::from(std::env::var_os("COMGU_TEST_PARENT_KEYRING_DATA").unwrap())
+        );
+        // Select only the fixture's actual default collection, not an
+        // arbitrary user collection or every keyring on even this private bus.
+        let alias = Command::new("/usr/bin/timeout")
+            .args([
+                "5",
+                "/usr/bin/gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.secrets",
+                "--object-path",
+                "/org/freedesktop/secrets",
+                "--method",
+                "org.freedesktop.Secret.Service.ReadAlias",
+                "default",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(alias.status.success());
+        let response = String::from_utf8(alias.stdout).unwrap();
+        let path = response
+            .trim()
+            .strip_prefix("(objectpath '")
+            .and_then(|s| s.strip_suffix("',)"))
+            .unwrap();
+        let name = path
+            .strip_prefix("/org/freedesktop/secrets/collection/")
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .unwrap();
+        let status = Command::new("/usr/bin/timeout")
+            .args(["10", "/usr/bin/secret-tool", "lock", "--collection", name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let locked = || {
+            let output = Command::new("/usr/bin/timeout")
+                .args([
+                    "5",
+                    "/usr/bin/gdbus",
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.secrets",
+                    "--object-path",
+                    path,
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.freedesktop.Secret.Collection",
+                    "Locked",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .unwrap();
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "(<true>,)"
+        };
+        assert!(locked(), "disposable collection must be locked");
+        assert_eq!(open_without_prompt(&scope, &record), Err(ERR));
+        assert!(
+            locked(),
+            "redaction must not unlock the disposable collection"
+        );
     }
 }

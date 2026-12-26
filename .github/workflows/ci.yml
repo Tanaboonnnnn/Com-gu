@@ -171,7 +171,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -q update
-          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon libglib2.0-bin
       - name: Test native crates (Ubuntu, disposable Secret Service)
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
@@ -469,7 +469,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -q update
-          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon libglib2.0-bin
       - name: Run native workspace tests (Ubuntu, disposable Secret Service)
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
