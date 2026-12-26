@@ -574,7 +574,12 @@ impl ConnectionConfig {
                 .desktop_tunnel_id
                 .as_deref()
                 .filter(|id| !id.is_empty());
-            match openai_from_settings(&stored.openai_tunnel) {
+            let admitted = openai_from_settings(&stored.openai_tunnel).and_then(|config| {
+                crate::provider_bundle::scope_admits(settings, Path::new(config.binary.path()))
+                    .then_some(config)
+                    .ok_or("openai helper overlaps an approved workspace or its path changed")
+            });
+            match admitted {
                 Ok(openai) => {
                     if let Some(id) = desktop_id {
                         match openai.for_desktop_tunnel_id(id) {
@@ -867,7 +872,10 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != rustix::process::geteuid().as_raw() {
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            && !(metadata.uid() == 0
+                && crate::provider_bundle::is_packaged_path(Path::new(binary_path)))
+        {
             return Err("openai tunnel client binary owner refused");
         }
         // Ownership was just established: group/other execute bits do not

@@ -474,6 +474,7 @@ dependencies = [
  "getrandom 0.3.4",
  "rustix",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
