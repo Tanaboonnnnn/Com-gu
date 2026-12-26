@@ -285,10 +285,10 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
-        self.assertEqual(page.pages, ["home", "connections", "activity", "status"])
+        self.assertEqual(page.pages, ["status", "home", "connections", "activity"])
         self.assertEqual(page.panels, ["home", "connections", "activity", "status"])
-        self.assertEqual(page.active_panels, ["connections"])
-        self.assertEqual(page.current_pages, ["connections"])
+        self.assertEqual(page.active_panels, ["home"])
+        self.assertEqual(page.current_pages, ["home"])
         self.assertEqual(page.filters, ["all", "problems"])
         self.assertEqual(page.surfaces, ["core", "desktop", "gemini"])
         for key in ("nav.home", "nav.connections", "nav.activity", "nav.status",

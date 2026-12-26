@@ -73,7 +73,7 @@
       'edit.note': 'Changes restart Core and interrupt active sessions.',
       'edit.readonly': 'Read only',
       'nav.home': 'Home',
-      'nav.connections': 'Connections',
+      'nav.connections': 'Setup',
       'nav.activity': 'Activity',
       'nav.tools': 'Tools',
       'nav.status': 'Status',
@@ -322,9 +322,25 @@
       'act.finished': 'Finished',
       'act.duration': 'Duration',
       'act.output': 'Output',
+      'route.zrokResume': 'Automatically verify this connection when ComGu restarts',
       'act.commandTruncated': 'Command truncated for display.',
+      'act.command': "Command",
+      'act.cwd': "Working directory",
+      'act.exit': "Exit code",
+      'act.captureLive': "Combined terminal output",
+      'act.captureRecorded': "Recorded terminal summary",
+      'act.outputTruncated': "Only part of the output was retained.",
+      'act.noDetail': "No displayable command or output was recorded for this job.",
+      'act.copyCommand': "Copy command",
+      'act.copyOutput': "Copy output",
+      'route.zrokChallenge': "The Reserved Name did not return this Core’s challenge. Check that your share forwards to 127.0.0.1:43829.",
+      'route.zrokReach': "Could not reach the Reserved Name. Check network access and whether your zrok share is running.",
+      'route.zrokPort': "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port.",
+      'route.zrokTarget': "The public proof target was refused. Check the HTTPS Reserved Name.",
+      'route.zrokChanged': "Verification was cancelled or its approval changed; the route remains closed.",
+      'route.zrokRestart': "Stop this connection before changing its restart preference.",
       'act.noOutput': '(no output recorded)',
-      'act.noCommand': '(no command)',
+      'act.noCommand': '(command not recorded)',
       'act.queued': 'queued',
       'act.filter': 'Filter',
       'tl.title': 'Tools',
@@ -485,7 +501,7 @@
       'edit.note': 'เมื่อบันทึก Core จะเริ่มใหม่และหยุดเซสชันที่กำลังทำงาน',
       'edit.readonly': 'อ่านอย่างเดียว',
       'nav.home': 'หน้าแรก',
-      'nav.connections': 'การเชื่อมต่อ',
+      'nav.connections': 'ตั้งค่า',
       'nav.activity': 'กิจกรรม',
       'nav.tools': 'เครื่องมือ',
       'nav.status': 'สถานะ',
@@ -734,9 +750,25 @@
       'act.finished': 'เสร็จ',
       'act.duration': 'ระยะเวลา',
       'act.output': 'ผลลัพธ์',
+      'route.zrokResume': 'ยืนยันการเชื่อมต่อนี้อีกครั้งโดยอัตโนมัติเมื่อเริ่ม ComGu ใหม่',
       'act.commandTruncated': 'คำสั่งถูกตัดเพื่อแสดงผล',
+      'act.command': "คำสั่ง",
+      'act.cwd': "โฟลเดอร์ทำงาน",
+      'act.exit': "รหัสจบการทำงาน",
+      'act.captureLive': "ผลลัพธ์เทอร์มินัลรวม",
+      'act.captureRecorded': "สรุปผลลัพธ์ที่บันทึกไว้",
+      'act.outputTruncated': "แสดงเฉพาะส่วนที่บันทึกไว้",
+      'act.noDetail': "งานนี้ไม่ได้บันทึกคำสั่งหรือผลลัพธ์สำหรับแสดง",
+      'act.copyCommand': "คัดลอกคำสั่ง",
+      'act.copyOutput': "คัดลอกผลลัพธ์",
+      'route.zrokChallenge': "ชื่อที่จองไม่ได้ส่งคำยืนยันกลับมา ตรวจว่า share ชี้ไปยัง 127.0.0.1:43829",
+      'route.zrokReach': "ติดต่อชื่อที่จองไม่ได้ ตรวจเครือข่ายและตรวจว่า zrok share ยังทำงานอยู่",
+      'route.zrokPort': "เปิดพอร์ต 43829 ในเครื่องไม่ได้ ตรวจว่ามี ComGu อื่นใช้พอร์ตอยู่หรือไม่",
+      'route.zrokTarget': "ไม่อนุญาตให้ตรวจปลายทางนี้ ตรวจชื่อ HTTPS ที่จองไว้",
+      'route.zrokChanged': "การยืนยันถูกยกเลิกหรือสิทธิ์เปลี่ยน เส้นทางนี้ยังปิดอยู่",
+      'route.zrokRestart': "หยุดการเชื่อมต่อนี้ก่อนเปลี่ยนการยืนยันอัตโนมัติหลังเปิดโปรแกรม",
       'act.noOutput': '(ไม่มีการบันทึกผลลัพธ์)',
-      'act.noCommand': '(ไม่มีคำสั่ง)',
+      'act.noCommand': '(ไม่ได้บันทึกคำสั่ง)',
       'act.queued': 'ในคิว',
       'act.filter': 'ตัวกรอง',
       'tl.title': 'เครื่องมือ',
@@ -973,7 +1005,7 @@
   };
 
   const state = {
-    page: 'connections',
+    page: 'home',
     core: null,
     coreError: null,
     coreFresh: false,
@@ -2163,6 +2195,12 @@
       // Only the known fixed redacted Rust diagnostics may be mapped into
       // user-visible explanations; never echo arbitrary IPC error content.
       const diagnostics = {
+        "The Reserved Name did not return this Core’s challenge. Check that your share forwards to http://127.0.0.1:43829.":'route.zrokChallenge',
+        "Could not reach the Reserved Name. Check network access and whether your zrok share is running.":'route.zrokReach',
+        "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port.":'route.zrokPort',
+        "The public proof target was refused. Check the HTTPS Reserved Name.":'route.zrokTarget',
+        "Verification was cancelled or its approval changed; the route remains closed.":'route.zrokChanged',
+        "Stop this connection before changing its restart preference.":'route.zrokRestart',
         'The zrok provider showed an interstitial; route remains closed.':'route.zrokErrorInterstitial',
         'The zrok proof was refused or redirected; route remains closed.':'route.zrokErrorAccess',
         'The zrok certificate or TLS handshake was refused.':'route.zrokErrorTls',
@@ -2222,7 +2260,11 @@
     verify.className = 'btn btn-solid';
     verify.textContent = t('route.zrokHostedVerify');
     verify.disabled = !canEdit();
-    form.append(root, label, hint(t('route.zrokHostedNote')), verify);
+    const resume = document.createElement('input');
+    resume.type = 'checkbox'; resume.name = 'resumeOnStartup';
+    const resumeLabel = document.createElement('label');
+    resumeLabel.append(resume, ' ', t('route.zrokResume'));
+    form.append(root, label, hint(t('route.zrokHostedNote')), resumeLabel, verify);
     details.append(summary, form);
     details.addEventListener('toggle', () => { if (!details.open) form.reset(); });
     form.addEventListener('submit', event => {
@@ -2236,6 +2278,7 @@
           || currentRoots[0].gemini !== details.dataset.rootGrant
           || !form.reportValidity()) return;
       const args = {issuer:issuer.value, selectedRoot:currentRoots[0].alias};
+      if (resume.checked) args.resumeOnStartup = true;
       form.reset();
       // The native command prompts for this exact issuer/root before any
       // outbound proof. No renderer confirmation can substitute for it.
@@ -2629,6 +2672,9 @@
       },
     ];
 
+    const routingStep = steps.find(step => step.id === 'routing');
+    steps.splice(steps.indexOf(routingStep), 1);
+    steps.splice(2, 0, routingStep);
     let firstOpen = null;
     let doneCount = 0;
     const chosenConnector = routeTarget === 'gpt' ? 'chatgpt' : 'gemini';
@@ -2643,6 +2689,7 @@
     const list = document.createElement('ol');
     list.className = 'wizard';
     for (const step of steps) {
+      if (['gemini', 'chatgpt'].includes(step.id) && step.id !== chosenConnector) continue;
       const item = document.createElement('li');
       const current = !!(firstOpen && firstOpen.id === step.id);
       item.className = 'step' + (step.done ? ' is-done' : '') + (current ? ' is-current' : '');
@@ -2784,11 +2831,14 @@
 
   function jobRow(job, section) {
     const problem = isProblem(job);
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'job' + (job.id === state.selectedId ? ' is-sel' : '');
+    // v3 Chat toolBody: keep the open call keyed by durable ID, not DOM position.
+    const disclosure = document.createElement('details');
+    disclosure.className = 'tool';
+    disclosure.open = job.id === state.selectedId;
+    const row = document.createElement('summary');
+    row.className = 'job' + (disclosure.open ? ' is-sel' : '');
     row.dataset.jobId = job.id;
-    row.setAttribute('aria-pressed', job.id === state.selectedId ? 'true' : 'false');
+    row.setAttribute('aria-expanded', String(disclosure.open));
 
     const dot = document.createElement('span');
     dot.className = 'job-dot'
@@ -2811,8 +2861,13 @@
     if (section === 'running' && state.activityFresh && job.started_at) side.dataset.startedAt = String(job.started_at);
 
     row.append(dot, main, side);
-    row.addEventListener('click', () => { selectJob(job.id); });
-    return row;
+    row.addEventListener('click', event => {
+      event.preventDefault(); // only the selected, owner-bound row may host detail
+      if (state.selectedId === job.id) closeJob();
+      else selectJob(job.id);
+    });
+    disclosure.append(row);
+    return disclosure;
   }
 
   function renderJobList(container, jobs, section, emptyText) {
@@ -2833,11 +2888,15 @@
   }
 
   function updateJobSelection() {
+    let host = document.getElementById('activity-detail-park');
     for (const row of document.querySelectorAll('.job')) {
       const selected = row.dataset.jobId === state.selectedId;
       row.classList.toggle('is-sel', selected);
-      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      row.setAttribute('aria-expanded', String(selected));
+      row.parentElement.open = selected;
+      if (selected) host = row.parentElement;
     }
+    if (elements.detailCard.parentElement !== host) host.append(elements.detailCard);
   }
 
   function renderActivityLists() {
@@ -2942,10 +3001,11 @@
     tagElement.textContent = fresh ? labelState : t('health.lastKnown', {state: labelState});
     tagElement.className = 'tag is-mono' + (fresh ? (problem ? ' is-bad' : (running ? ' is-live' : '')) : '');
 
+    const execution = job.execution;
     const head = document.createElement('div');
     head.className = 'detail-head';
     const command = document.createElement('h3');
-    command.textContent = job.command || t('act.noCommand');
+    command.textContent = execution?.command || t('act.noCommand');
     const meta = document.createElement('div');
     meta.className = 'detail-meta';
     meta.append(metaItem(t('act.state'), jobStateLabel(job.state)));
@@ -2957,9 +3017,38 @@
     if (job.started_at) {
       meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at || (fresh ? null : state.detailAt))));
     }
-    head.append(selectableField(t('act.id'), job.id), command, meta);
+    if (execution?.cwd) meta.append(metaItem(t('act.cwd'), execution.cwd));
+    if (Number.isInteger(execution?.exit_code)) meta.append(metaItem(t('act.exit'), String(execution.exit_code)));
+    head.append(meta, selectableField(t('act.id'), job.id));
+    // Never expose a job's opaque payload, scope fingerprint or raw outcome.
+    // The owner-scoped native projection is the only source of displayable text.
+    if (!execution) {
+      if (!fresh) head.append(hint(t('act.staleDetail')));
+      head.append(hint(t('act.noDetail')));
+      body.append(head);
+      return;
+    }
+    const copy = (field, name, value) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'btn';
+      button.textContent = t(name);
+      button.disabled = !fresh || !canEdit() || !value;
+      button.addEventListener('click', async () => {
+        if (button.disabled || !button.isConnected || !canEdit() || !state.detailFresh || state.selectedId !== job.id) return;
+        button.disabled = true;
+        try {
+          if (await invoke('activity_copy', { id: job.id, field }) !== true) throw new Error();
+          toast(t('ui.copied'));
+        } catch (_) { toast(t('ui.copyFailed')); }
+        finally { button.disabled = !state.detailFresh || !canEdit() || !value; }
+      });
+      return button;
+    };
+    const commandLabel = document.createElement('h4');
+    commandLabel.textContent = t('act.command');
+    head.append(commandLabel, command, copy('command','act.copyCommand',execution.command));
     if (!fresh) head.append(hint(t('act.staleDetail')));
-    if (job.command_truncated) {
+    if (execution.command_truncated || job.command_truncated) {
       const note = document.createElement('p');
       note.className = 'detail-note';
       note.textContent = t('act.commandTruncated');
@@ -2967,14 +3056,18 @@
     }
     const label = document.createElement('div');
     label.className = 'detail-label';
-    label.textContent = t('act.output');
+    label.textContent = t(execution.output_source === 'recorded_summary' ? 'act.captureRecorded'
+      : execution.output_source === 'live_pty' ? 'act.captureLive' : 'act.output');
     head.append(label);
     body.append(head);
 
     const output = document.createElement('pre');
     output.className = 'detail-out';
-    output.textContent = job.output || t('act.noOutput');
+    const text = execution.output_source !== 'unavailable' ? execution.combined_output : null;
+    output.textContent = text || t('act.noOutput');
     body.append(output);
+    if (execution.output_truncated) body.append(hint(t('act.outputTruncated')));
+    if (text) body.append(copy('combined_output','act.copyOutput',text));
     output.scrollTop = previousScroll;
     if (keepIdFocus) {
       const id = body.querySelector('input[readonly]');
@@ -2986,7 +3079,7 @@
   function renderActivity() {
     const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh, state.filter]);
     if (changed('activityLists', listKey)) renderActivityLists();
-    else updateJobSelection();
+    updateJobSelection();
     for (const elapsed of elements.runningList.querySelectorAll('[data-started-at]')) {
       if (state.activityFresh) setText(elapsed, formatDuration(Number(elapsed.dataset.startedAt), null));
     }
@@ -3739,13 +3832,14 @@
     state.detailState = null;
     state.detailLoading = false;
     loadDetail(id);
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      window.setTimeout(() => {
-        if (elements.detailCard && elements.detailCard.scrollIntoView) {
-          elements.detailCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        }
-      }, 0);
-    }
+  }
+
+  function closeJob() {
+    // A pending read from a collapsed or replaced row must not resurrect it.
+    ++detailRequest;
+    state.selectedId = state.detail = state.detailError = state.detailState = null;
+    state.detailFresh = state.detailLoading = false;
+    render();
   }
 
   async function refreshActivity() {
@@ -3759,15 +3853,7 @@
       state.activityFresh = state.coreFresh && coreRunning();
       state.activityAt = Date.now();
       state.activityError = null;
-      if (!state.selectedId) {
-        const first = (data.running && data.running[0]) || (data.history && data.history[0]);
-        if (first) {
-          state.selectedId = first.id;
-          state.detail = null;
-          state.detailError = null;
-          state.detailState = null;
-        }
-      }
+      if (state.selectedId && !findJob(state.selectedId)) closeJob();
     } catch (error) {
       if (epoch !== ownerReadEpoch()) return;
       markActivityStale();
@@ -3942,7 +4028,7 @@
     // Arrow keys belong to the active widget; only the page navigation cycles pages.
     if (!event.target?.closest?.('nav .nav-btn') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    const ids = ['home', 'connections', 'activity', 'status'];
+    const ids = ['home', 'connections', 'activity'];
     const index = ids.indexOf(state.page);
     if (index < 0) return;
     const next = event.key === 'ArrowRight'

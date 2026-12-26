@@ -43,7 +43,7 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
   w.matchMedia = () => ({ matches: false });
   w.eval(asset('activity.js'));
   await settle();
-  if (!firstRun) { d.querySelector('.nav-btn[data-page=home]').click(); await settle(); }
+  if (firstRun) { d.querySelector('.nav-btn[data-page=connections]').click(); await settle(); }
   return { d, w, calls, poll: async () => { poll(); await settle(); },
     revoke: () => { owned = false; }, finishAdd: () => resolveAdd(false) };
 }
@@ -192,11 +192,14 @@ test('activity shows exact Job ID and partial history, updates elapsed clock, an
   let clock = 3000, revision = 1;
   const { d, w, poll } = await setup(t, false, false, { responses: {
     activity_list: () => ({ running: [{ ...job, revision }], history: [], limit: 100, truncated: true }),
-    activity_detail: () => ({ ...job }),
+    activity_detail: () => ({ ...job, execution: {command: job.command, combined_output:job.output, output_source:'live_pty', exit_code:null} }),
   } });
   w.Date.now = () => clock;
   d.querySelector('.nav-btn[data-page=activity]').click(); await settle();
   assert.match(d.querySelector('#history-list').textContent, /Older jobs may not appear/);
+  assert.equal(d.querySelector('#running-list details').open, false);
+  d.querySelector('#running-list .job').click(); await settle();
+  assert.equal(d.querySelector('#detail-card').closest('details').open, true);
   const input = d.querySelector('#detail-body input[readonly]');
   assert.equal(input.value, job.id);
   d.querySelector('#detail-body .field-row button').click();
@@ -1191,13 +1194,13 @@ test('saved Cloudflared remains stopped until an explicit native picker/confirma
 });
 
 
-test('four-tab Home is the single tool inventory and version opens existing Updates', async t => {
+test('v4 three-tab Home is the single tool inventory and version opens existing Updates', async t => {
   const {d, calls} = await setup(t, false, false, {responses:{
     core_status:()=>({owned:true,can_start:false,core:'running',admitted:true,profile:'fixture',version:'5.0.1'}),
     update_status:()=>({state:'idle',current_version:'5.0.1'}),
     desktop_preferences:()=>({autostart_available:false,autostart_enabled:false,tray_available:false,close_to_tray:false}),
   }});
-  assert.deepEqual([...d.querySelectorAll('nav [data-page]')].map(x=>x.dataset.page),['home','connections','activity','status']);
+  assert.deepEqual([...d.querySelectorAll('nav [data-page]')].map(x=>x.dataset.page),['home','connections','activity']);
   assert.equal(d.querySelectorAll('#tools-list').length,1);
   assert.equal(d.querySelector('#tools-list').closest('.panel').dataset.panel,'home');
   assert.equal(d.querySelector('#version').textContent,'v5.0.1');
@@ -1374,11 +1377,12 @@ test('busy and same-profile confirmed Stop retain only labeled last-known runnin
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     core_status:()=>({core,profile,owned:core==='running',can_start:core==='not_connected',owner_busy:core==='busy',admitted:true}),
     activity_list:()=>({running:[running],history:[ended],revision:1}),
-    activity_detail:()=>running,
+    activity_detail:()=>({...running,execution:{command:running.command,combined_output:running.output,output_source:'live_pty',exit_code:null}}),
   }});
   w.Date.now=()=>clock;
   d.querySelector('.nav-btn[data-page=activity]').click();await settle();
   await poll();
+  d.querySelector('#running-list .job').click();await settle();
   assert.equal(d.querySelector('#running-list .job-side').textContent,'2s');
   assert.ok(d.querySelector('#running-list .job-dot.is-running'));
   assert.match(d.querySelector('#detail-body').textContent,/last output/);

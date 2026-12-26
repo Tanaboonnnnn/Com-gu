@@ -390,3 +390,85 @@ button:disabled { cursor: default; }
 .desktop-preferences h3 { font-size: 13px; }
 .desktop-preferences .perm { padding: 8px 0; }
 .desktop-preferences > button { justify-self: start; }
+
+/* The original Home top row and centred Setup sheet, ported from v4.1.7
+   src/renderer/styles.css, retain native grants and projections underneath. */
+[data-panel='home'] .panel-grid { display: flex; flex-direction: column; }
+.top {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1fr;
+  gap: 12px;
+  min-height: 0;
+}
+
+.sheet {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 20px 24px 32px;
+}
+
+
+[data-panel='connections'] .sheet { width: 100%; }
+.tool-inventory h2 { font-size: 12px; padding: 6px 0; }
+[data-panel='activity'].is-active { display: block; overflow: auto; }
+[data-panel='activity'] .panel-grid { display: flex; flex-direction: column; }
+[data-panel='activity'] .scroll { overflow: visible; }
+[data-panel='activity'] .detail-out { max-height: 40vh; }
+header .nav-btn.is-sel { color: var(--ink); background: var(--hover); }
+@media (max-width: 900px) { .top { grid-template-columns: minmax(0, 1fr); } }
+
+/* Ported from the early Chat timeline disclosure, v3.3.12 chat.ts:toolBody. */
+.tool {
+  display: block;
+  border: 0;
+  border-radius: var(--r-md);
+  color: var(--soft);
+}
+
+/* An open call is a surface of its own, so the arguments and the result read as
+   belonging to the row that was clicked rather than to the timeline around it. */
+.tool[open] {
+  background: var(--sunk);
+}
+
+.tool > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: var(--r-md);
+  font-size: 12.5px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.tool > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool > summary:hover {
+  background: var(--hover);
+}
+
+.raw {
+  border-top: 1px solid var(--line);
+  padding: 9px 11px 11px;
+  display: grid;
+  gap: 4px;
+}
+
+.raw h4 {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+
+.tool > summary::after { content: '▸'; font-size: 12px; }
+.tool[open] > summary::after { content: '▾'; }
+.tool > summary:focus-visible { outline-offset: -2px; }
+.raw > h2 { font-size: 11px; color: var(--soft); }
+.raw .detail-head { padding: 0; }
+.raw .detail-out { margin: 0; }
