@@ -1,162 +1,423 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ComGu 5 — Desktop</title>
-  <link rel="stylesheet" href="./styles.css" />
-  <link rel="stylesheet" href="./activity.css" />
-</head>
-<body>
-  <svg class="sprite" aria-hidden="true">
-    <defs>
-      <g id="i-home"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1Z" /></g>
-      <g id="i-out"><path d="M13 5h6v6" /><path d="M19 5 11 13" /><path d="M18 14.5V19H5V6h4.5" /></g>
-      <g id="i-pulse"><path d="M3 12h4l3 8 4-16 3 8h4" /></g>
-      <g id="i-terminal"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9l3 3-3 3M13 15h4" /></g>
-      <g id="i-bolt"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></g>
-      <g id="i-power"><path d="M12 4v8" /><path d="M7.5 7a7 7 0 1 0 9 0" /></g>
-      <g id="i-sun"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" /></g>
-      <g id="i-moon"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></g>
-    </defs>
-  </svg>
-
-  <div class="app">
-    <header>
-      <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
-      <h1 class="title">ComGu <span id="subtitle">Desktop</span></h1>
-      <span class="state">
-        <button class="btn version-btn" id="version" type="button" title="Open Updates" aria-label="Open Updates">v5</button>
-        <button class="btn nav-btn" type="button" data-page="status"><svg class="ico" viewBox="0 0 24 24"><use href="#i-bolt" /></svg><span data-i18n="nav.status">Status</span></button>
-        <label class="locale-picker">
-          <select id="locale-select" aria-label="Language">
-            <option value="en">EN</option>
-            <option value="th">ไทย</option>
-          </select>
-        </label>
-        <button class="btn btn-icon" id="theme-toggle" type="button" title="Switch to light mode" aria-label="Switch theme">
-          <svg class="ico" viewBox="0 0 24 24"><use id="theme-icon" href="#i-moon" /></svg>
-        </button>
-        <span class="live" id="live"><span class="dot"></span><span id="live-state">Checking…</span><em id="live-note"></em></span>
-        <button class="power" id="power" type="button" disabled>
-          <svg class="ico" viewBox="0 0 24 24"><use href="#i-power" /></svg><span id="power-label">Stop Core</span>
-        </button>
-      </span>
-    </header>
-
-    <main>
-      <section class="panel is-active" data-panel="home" aria-label="Home">
-        <div id="home-error" class="activity-error" role="alert" hidden></div>
-        <div class="panel-grid">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ComGu</title>
+    <link rel="stylesheet" href="./activity.css" />
+  </head>
+  <body>
+    <!-- Icon sprite. Inline so there is no request and no font, and every glyph
+         inherits currentColor. Stroke-based on a 24 grid; every <use> carries a
+         viewBox or the browser shows the top-left corner of that grid. -->
+    <svg class="sprite" aria-hidden="true">
+      <defs>
+        <!-- The product mark: the same folder-behind-a-message shape as the app and
+             app icons (scripts/make-icon.mjs), drawn in stroke for this grid. -->
+        <g id="i-mark">
+          <path d="M3.5 8.5V5.5a1 1 0 0 1 1-1h3.1L9 6.4h6.5" />
+          <path
+            d="M5.5 8.5h13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-8L7 20v-3.5H5.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z"
+          />
+        </g>
+        <g id="i-bolt"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></g>
+        <g id="i-home"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1Z" /></g>
+        <g id="i-steps"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" /></g>
+        <g id="i-pulse"><path d="M3 12h4l3 8 4-16 3 8h4" /></g>
+        <g id="i-folder"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" /></g>
+        <g id="i-plus"><path d="M12 5v14M5 12h14" /></g>
+        <g id="i-eye">
+          <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </g>
+        <g id="i-pencil"><path d="M4 20h4L20 8l-4-4L4 16Z" /><path d="M14 6l4 4" /></g>
+        <g id="i-monitor">
+          <rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M9 20h6M12 16v4" />
+        </g>
+        <g id="i-terminal">
+          <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9l3 3-3 3M13 15h4" />
+        </g>
+        <g id="i-power"><path d="M12 4v8" /><path d="M7.5 7a7 7 0 1 0 9 0" /></g>
+        <g id="i-lock">
+          <rect x="4.5" y="10.5" width="15" height="9.5" rx="2" /><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+        </g>
+        <g id="i-copy"><rect x="8.5" y="8.5" width="11" height="11" rx="2" /><path d="M15.5 5.5h-11v11" /></g>
+        <g id="i-check"><path d="M5 12.5 10 17.5 19 7" /></g>
+        <g id="i-chev"><path d="M9.5 5.5 16 12l-6.5 6.5" /></g>
+        <g id="i-out"><path d="M13 5h6v6" /><path d="M19 5 11 13" /><path d="M18 14.5V19H5V6h4.5" /></g>
+        <g id="i-trash">
+          <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9L17.5 7" />
+        </g>
+        <g id="i-x"><path d="M6 6l12 12M18 6 6 18" /></g>
+        <g id="i-key"><circle cx="8" cy="12" r="3.5" /><path d="M11.5 12H20M17 12v3M20 12v2.5" /></g>
+        <g id="i-sun">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" />
+        </g>
+        <g id="i-moon"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></g>
+        <g id="i-chat">
+          <path d="M4 5.5h16a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1h-8.5L7 19.5V16H4a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z" />
+        </g>
+        <g id="i-search"><circle cx="11" cy="11" r="6" /><path d="M15.4 15.4 20 20" /></g>
+        <g id="i-gear">
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M12 3.5h0a1 1 0 0 1 1 1v.9a7 7 0 0 1 1.9.8l.6-.6a1 1 0 0 1 1.4 0l.5.5a1 1 0 0 1 0 1.4l-.6.6a7 7 0 0 1 .8 1.9h.9a1 1 0 0 1 1 1v.7a1 1 0 0 1-1 1h-.9a7 7 0 0 1-.8 1.9l.6.6a1 1 0 0 1 0 1.4l-.5.5a1 1 0 0 1-1.4 0l-.6-.6a7 7 0 0 1-1.9.8v.9a1 1 0 0 1-1 1h-.7a1 1 0 0 1-1-1v-.9a7 7 0 0 1-1.9-.8l-.6.6a1 1 0 0 1-1.4 0l-.5-.5a1 1 0 0 1 0-1.4l.6-.6a7 7 0 0 1-.8-1.9h-.9a1 1 0 0 1-1-1v-.7a1 1 0 0 1 1-1h.9a7 7 0 0 1 .8-1.9l-.6-.6a1 1 0 0 1 0-1.4l.5-.5a1 1 0 0 1 1.4 0l.6.6a7 7 0 0 1 1.9-.8v-.9a1 1 0 0 1 1-1Z"
+          />
+        </g>
+      </defs>
+    </svg>
+    <div class="app">
+      <!-- ------------------------------------------------------------ header -->
+      <header>
+        <span class="mark"><img src="./comgu-logo.jpg" alt="" /></span>
+        <span class="title">
+          ComGu
+          <span id="subtitle" data-i18n="sub.checking">Not set up yet</span>
+        </span>
+        <span class="state">
+          <button class="btn version-btn" id="version" type="button">Version</button>
+          <label class="locale-picker" title="Language">
+            <span class="sr-only" data-i18n="lang.label">Language</span>
+            <select id="locale-select" aria-label="Language">
+              <option value="en">EN</option>
+              <option value="th">ไทย</option>
+            </select>
+          </label>
+          <button class="btn btn-icon" id="theme-toggle" type="button" title="Switch to dark mode">
+            <svg class="ico" viewBox="0 0 24 24"><use href="#i-moon" id="theme-icon" /></svg>
+          </button>
+          <span class="live" id="live">
+            <span class="dot"></span>
+            <span id="live-state"></span>
+            <em id="live-note"></em>
+          </span>
+          <button class="power off" id="power" type="button" disabled>
+            <svg class="ico" viewBox="0 0 24 24"><use href="#i-power" /></svg>
+            <span id="power-label" data-i18n="legacy.connect">Connect</span>
+          </button>
+        </span>
+      </header>
+      <main>
+        <!-- ============================================================ Home -->
+        <section class="panel is-active" data-panel="home" aria-label="Home">
+          <div id="home-error" class="activity-error" role="alert" hidden></div>
           <div class="top">
-          <section class="card perms">
-            <h2><span data-i18n="home.perms">Permissions</span><span class="acts"><span id="read-only-tag" class="tag">not reported</span></span></h2>
-            <div class="scroll">
-              <div id="perms-body"></div>
-              <details class="individual-permissions">
-                <summary><span data-i18n="tl.capabilities">Capabilities</span> <span id="caps-count" class="tag">—</span></summary>
-                <div id="caps-list"></div>
-                <div class="tool-inventory"><h2><span data-i18n="tl.title">Tools</span> <span id="tools-count" class="tag">—</span></h2>
-              <div class="toolbar">
-                <span class="seg" id="surface-seg" role="group" aria-label="Surface">
-                  <button type="button" data-surface="core" class="is-sel" data-i18n="surface.core">Core</button>
-                  <button type="button" data-surface="desktop" data-i18n="surface.desktop">Desktop</button>
-                  <button type="button" data-surface="gemini" data-i18n="surface.gemini">Gemini</button>
+            <!-- ------------------------------------------------- permissions -->
+            <section class="card">
+              <h2>
+                <span data-i18n="home.perms">Permissions</span>
+                <span class="acts">
+                  <button class="btn" id="home-read-only" type="button" aria-pressed="false" disabled>
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-lock" /></svg><span id="read-only-tag" data-i18n="edit.readonly">Read-only</span>
+                  </button>
                 </span>
-                <span class="spacer"></span>
-                <span class="tag" id="server-name">not reported</span>
+              </h2>
+              <div class="scroll" id="perms-body"></div>
+            </section>
+            <!-- ----------------------------------------------------- folders -->
+            <section class="card">
+              <h2>
+                <span data-i18n="home.folders">Folders</span>
+                <span class="acts">
+                  <button class="btn" id="home-add-folder" type="button" disabled>
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-plus" /></svg><span data-i18n="edit.add">Add</span>
+                  </button>
+                  <button class="btn" id="home-add-gemini" type="button" hidden disabled>
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-plus" /></svg>Gemini
+                  </button>
+                  <span id="folders-count" class="tag" hidden></span>
+                </span>
+              </h2>
+              <div class="scroll">
+                <div id="folders-body"></div>
               </div>
-              <div id="tools-list" role="list"></div>
+            </section>
+            <!-- ------------------------------------------------------ health -->
+            <section class="card">
+              <h2>
+                <span data-i18n="home.health">Health</span>
+                <span class="acts">
+                  <button class="btn" id="runChecks" type="button">
+                    <svg class="ico" viewBox="0 0 24 24"><use href="#i-pulse" /></svg>
+                    <span id="runChecksLabel" data-i18n="home.runChecks">Run checks</span>
+                  </button>
+                </span>
+              </h2>
+              <div class="scroll">
+                <div class="big">
+                  <div><b id="bigHandshake">—</b><span data-i18n="home.verifiedLink">verified link</span></div>
+                  <div><b id="bigRequest">—</b><span data-i18n="classic.lastCall">last Core/Desktop tool call</span></div>
                 </div>
-              </details>
-            </div>
-          </section>
-          <section class="card folders">
-            <h2><span data-i18n="home.folders">Folders</span><span class="acts"><span id="folders-count" class="tag">—</span></span></h2>
-            <div class="scroll" id="folders-body"></div>
-          </section>
-          <section class="card health">
-            <h2><span data-i18n="home.health">Health</span></h2>
-            <div class="scroll" id="health-body"></div>
-          </section>
+                <div class="facts" id="health-body"></div>
+                <div class="checks" id="checksBox" hidden>
+                  <div class="checks-head">
+                    <strong id="checksSummary"></strong>
+                    <button class="btn btn-quiet" id="closeChecks" type="button">
+                      <svg class="ico" viewBox="0 0 24 24"><use href="#i-x" /></svg>
+                    </button>
+                  </div>
+                  <ul id="checkList"></ul>
+                </div>
+              </div>
+            </section>
           </div>
-          <section class="card activity">
-            <h2><span data-i18n="home.activity">Activity</span></h2>
+          <!-- ---------------------------------------------------- activity -->
+          <section class="card">
+            <h2>
+              <span data-i18n="home.activity">Activity</span>
+              <span class="acts">
+                <span class="problems" id="homeProblems" hidden></span>
+                <button class="btn" id="home-copy-activity" type="button">
+                  <svg class="ico" viewBox="0 0 24 24"><use href="#i-copy" /></svg><span data-i18n="ui.copy">Copy</span>
+                </button>
+              </span>
+            </h2>
             <div class="scroll feed" id="feed-body"></div>
           </section>
-        </div>
-      </section>
-
-      <section class="panel" data-panel="connections" aria-label="Connections">
-        <div id="connections-error" class="activity-error" role="alert" hidden></div>
-        <div class="sheet panel-grid">
-          <section class="card setup">
-            <h2><span data-i18n="cn.setup">Set up</span><span class="acts"><span id="setup-count" class="tag">—</span><button type="button" class="btn btn-solid" id="connections-refresh" data-i18n="cn.refresh">Check status</button></span></h2>
-            <div class="scroll" id="setup-body"></div>
-          </section>
-          <details class="card channels">
-            <summary class="advanced-heading"><span data-i18n="cn.advanced">Advanced status</span><span class="acts"><span id="channels-count" class="tag">—</span></span></summary>
-            <div class="scroll" id="channels-body" role="list"></div>
-          </details>
-        </div>
-      </section>
-
-      <section class="panel" data-panel="activity" aria-label="Activity">
-        <div id="activity-error" class="activity-error" role="alert" hidden></div>
-        <div class="panel-grid">
-          <section class="card running">
-            <h2><span data-i18n="act.running">Running</span><span class="acts"><span id="running-count" class="tag">—</span></span></h2>
-            <div class="scroll" id="running-list" role="list"></div>
-          </section>
-          <section class="card history">
-            <h2><span data-i18n="act.history">History</span><span class="acts">
-              <span class="seg" id="filter-seg" role="group" aria-label="Filter">
-                <button type="button" data-filter="all" class="is-sel" data-i18n="act.all">All</button>
-                <button type="button" data-filter="problems" data-i18n="act.problems">Problems</button>
-              </span>
-            </span></h2>
-            <div class="scroll" id="history-list" role="list"></div>
-          </section>
-          <div id="activity-detail-park" hidden>
-          <section class="raw detail" id="detail-card">
-            <h2><span data-i18n="act.detail">Job detail</span><span class="acts"><span id="detail-tag" class="tag is-mono"></span></span></h2>
-            <div class="detail-body" id="detail-body"></div>
-          </section>
+        </section>
+        <!-- =========================================================== Setup -->
+        <section class="panel scroll" data-panel="connections" aria-label="Setup">
+          <div class="sheet">
+            <div id="connections-error" class="activity-error" role="alert" hidden></div>
+            <div class="lede">
+              <span id="setup-count" class="tag" hidden></span>
+            </div>
+            <div id="setup-body"><section class="connector gemini-setup" id="geminiCandidateSetup" aria-labelledby="geminiTitle">
+                <div class="connector-head"><h3 id="geminiTitle" data-i18n="setup.geminiConnect">Connect Gemini</h3><span id="geminiScope" class="tag"></span></div>
+                <p id="geminiStatus" role="status"></p>
+                <div class="step-actions">
+                  <button type="button" class="btn btn-solid" id="geminiPair" data-i18n="setup.geminiConnect">Connect Gemini</button>
+                  <button type="button" class="btn" id="geminiDisconnect" hidden data-i18n="common.disconnect">Disconnect</button>
+                  <button type="button" class="btn" id="geminiCheck" data-i18n="setup.geminiCheck">Check again</button>
+                  <button type="button" class="btn" data-open-setup-link="gemini_apps" data-i18n="setup.geminiOpen">Open Gemini</button>
+                </div>
+                <ul id="geminiStages"></ul>
+                <details id="geminiZrokSetup"><summary data-i18n="setup.geminiZrokHeading">Use an existing zrok v2 address</summary><div id="native-zrok"></div></details>
+                <details id="geminiRouteEditor"><summary data-i18n="classic.tailscale">Use Tailscale</summary><div id="native-tailscale"></div></details>
+                <details id="geminiCandidateDetails"><summary data-i18n="cn.details">Details</summary><div id="native-gemini-details"></div></details>
+              </section>
+              <div class="lede"><p data-i18n="classic.gptIntro">Set up ChatGPT / Dotmai</p>
+                <button type="button" class="btn" id="wizExpand" data-i18n="setup.showAllSteps"></button>
+              </div>
+              <div id="native-core-first" class="step-actions"></div>
+              <ol class="wizard" id="wizard">
+              <li class="step" data-step="folder">
+                <div class="step-mark">
+                  <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>
+                </div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.pickFolder">Pick a folder to share</h3>
+                  <p data-i18n="setup.folderIntro">Nothing outside the folders you approve is reachable. Do this first — the tunnel will not start with nothing to serve.</p>
+                  <div class="step-actions">
+                    <button class="btn btn-solid" data-focus="add-connections" id="wizAddFolder" type="button">
+                      <svg class="ico" viewBox="0 0 24 24"><use href="#i-folder" /></svg><span data-i18n="setup.chooseFolder">Choose folder</span>
+                    </button>
+                    <span class="chosen" id="wizFolders">None yet</span>
+                  </div>
+                </div>
+              </li>
+              <li class="step" data-step="tunnel">
+                <div class="step-mark">
+                  <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>
+                </div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.createTunnel">Create a tunnel</h3>
+                  <p data-i18n="setup.createTunnelIntro">Open Tunnels on the OpenAI platform and create one. Pick the same workspace you use in ChatGPT — a tunnel in another workspace will not show up later. Then copy its ID.</p>
+                  <div class="step-actions">
+                    <button
+                      class="btn btn-solid"
+                      type="button"
+                      data-open-setup-link="openai_tunnels"
+                    >
+                      <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.openTunnels">Open Tunnels</span>
+                    </button>
+                  </div>
+                  <div class="field">
+                    <label for="tunnelId" data-i18n="setup.tunnelIdCore">Tunnel ID — Core connector</label>
+                    <input
+                      id="tunnelId" maxlength="39" autocomplete="off" disabled
+                      type="text"
+                      spellcheck="false"
+                      placeholder="tunnel_0123456789abcdef0123456789abcdef"
+                    />
+                  </div>
+                  <div class="field" id="desktopTunnelField">
+                    <label for="desktopTunnelId"><span data-i18n="setup.tunnelIdDesktop">Tunnel ID — Desktop connector</span> <span class="tag" data-i18n="setup.optional">optional</span></label>
+                    <input
+                      id="desktopTunnelId" maxlength="39" autocomplete="off" disabled
+                      type="text"
+                      spellcheck="false"
+                      placeholder="tunnel_0123456789abcdef0123456789abcdef"
+                    />
+                    <p class="hint" data-i18n="setup.desktopTunnelHelp">Screen and mouse/keyboard control are a separate connector, so they need a second tunnel. Create another one and paste its ID here. Leave it empty to keep desktop control off in ChatGPT.</p>
+                  </div>
+                </div>
+              </li>
+              <li class="step" data-step="key">
+                <div class="step-mark">
+                  <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>
+                </div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.createApiKey">Create an API key</h3>
+                  <p data-i18n="setup.createApiKeyIntro">Create a key of type Restricted and give it only Tunnels: Read and Tunnels: Use. Leave everything else on None. Copy it once — the platform will not show it again.</p>
+                  <div class="step-actions">
+                    <button
+                      class="btn btn-solid"
+                      type="button"
+                      data-open-setup-link="openai_api_keys"
+                    >
+                      <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.openApiKeys">Open API keys</span>
+                    </button>
+                  </div>
+                  <div class="field">
+                    <label for="apiKey" data-i18n="setup.tunnelApiKey">Tunnel API key</label>
+                    <input id="apiKey" maxlength="512" disabled type="password" spellcheck="false" placeholder="sk-…" autocomplete="off" />
+                    <p class="hint" id="apiKeyState"></p>
+                    <div class="step-actions">
+                      <button class="btn" id="removeApiKey" type="button" data-i18n="setup.removeStoredApiKey">Remove stored API key</button>
+                    </div>
+                  </div>
+                </div>
+              </li>
+              <li class="step" data-step="connect">
+                <div class="step-mark">
+                  <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>
+                </div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.startTunnel">Start the tunnel</h3>
+                  <p id="backgroundRunningCopy">
+                    Leave it running while you use the connector. It stays available when you close
+                    the window.
+                  </p>
+                  <div class="step-actions">
+                    <button class="btn btn-solid" id="wizConnect" type="button" data-i18n="common.connect">Connect</button>
+                    <button class="btn" id="wizSave" type="button" data-i18n="classic.saveOnly"></button><span class="chosen" id="wizStatus"></span>
+                  </div>
+                </div>
+              </li>
+              <li class="step" data-step="chatgpt">
+                <div class="step-mark">
+                  <svg class="ico tick" viewBox="0 0 24 24"><use href="#i-check" /></svg>
+                </div>
+                <div class="step-body">
+                  <h3 data-i18n="setup.addInChatgpt">Add it in ChatGPT</h3>
+                  <p data-i18n="setup.chatgptIntro">Turn on Developer mode in ChatGPT, then create one app per connector card below. Keep the exact names and settings shown here.</p>
+                  <ul class="ticks">
+                    <li data-i18n="setup.chatgptExactCard">Use the exact name and description from the card — copy them, do not invent your own.</li>
+                    <li id="chatgptConn"></li>
+                    <li data-i18n="classic.nativeAuth"></li>
+                  </ul>
+                  <div class="connectors" id="connectorCards"></div>
+                  <div class="step-actions">
+                    <button class="btn btn-solid" type="button" data-open-setup-link="chatgpt_apps">
+                      <svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="setup.openApps">Open Apps</span>
+                    </button>
+                    <span class="chosen" id="wizChatgpt"></span>
+                  </div>
+                </div>
+              </li>
+            </ol></div>
+            <details class="advanced" id="setup-advanced">
+              <summary>
+                <svg class="ico sum-chev" viewBox="0 0 24 24"><use href="#i-chev" /></svg>
+                <span data-i18n="legacy.advanced">Advanced — method, program, startup</span>
+              </summary>
+              <div id="setup-advanced-routes"></div>
+              <section class="native-status">
+                <div id="status-error" class="activity-error" role="alert" hidden></div>
+                <div class="connector-head"><b data-i18n="st.core">Core</b><span class="tag" id="core-tag">—</span><button type="button" class="btn btn-solid" id="native-core-power" disabled>Start Core</button></div>
+                <div id="core-body"></div>
+                <div class="connector-head"><b data-i18n="st.settings">Settings</b><span id="settings-tag" class="tag">—</span></div>
+                <div id="settings-body"></div>
+              </section>
+              <details class="native-diagnostics">
+                <summary data-i18n="cn.advanced">Advanced status</summary>
+                <span id="channels-count" class="tag">—</span>
+                <button type="button" class="btn" id="connections-refresh" data-i18n="cn.refresh">Check status</button>
+                <div id="channels-body" role="list"></div>
+                <div class="connector-head"><b data-i18n="tl.title">Tools</b><span class="tag" id="tools-count">—</span></div>
+                <div class="toolbar">
+                  <span class="seg" id="surface-seg" role="group" aria-label="Surface">
+                    <button type="button" data-surface="core" class="is-sel" data-i18n="surface.core">Core</button>
+                    <button type="button" data-surface="desktop" data-i18n="surface.desktop">Desktop</button>
+                    <button type="button" data-surface="gemini" data-i18n="surface.gemini">Gemini</button>
+                  </span>
+                  <span id="server-name" class="tag">—</span>
+                </div>
+                <div id="tools-list" role="list"></div>
+                <div class="connector-head"><b data-i18n="tl.capabilities">Capabilities</b><span class="tag" id="caps-count">—</span></div>
+                <div id="caps-list"></div>
+              </details>
+            </details>
           </div>
-        </div>
-      </section>
-
-      <section class="panel" data-panel="status" aria-label="Status">
-        <div id="status-error" class="activity-error" role="alert" hidden></div>
-        <div class="panel-grid">
-          <section class="card core">
-            <h2><span data-i18n="st.core">Core</span><span class="acts"><span id="core-tag" class="tag">—</span></span></h2>
-            <div class="scroll" id="core-body"></div>
+        </section>
+        <!-- ======================================================== Activity -->
+        <section class="panel" data-panel="activity" aria-label="Activity">
+          <section class="card">
+            <div id="activity-error" class="activity-error" role="alert" hidden></div>
+            <h2>
+              <span data-i18n="home.activity">Activity</span>
+              <span class="acts">
+                <span class="seg" id="filter-seg">
+                  <button class="is-sel" data-filter="device" type="button" aria-pressed="true" data-i18n="legacy.device">Device actions</button>
+                  <button data-filter="all" type="button" aria-pressed="false" data-i18n="act.all">All</button>
+                  <button data-filter="problems" type="button" aria-pressed="false" data-i18n="act.problems">Problems</button>
+                </span>
+                <span class="problems" id="logProblems" hidden></span>
+                <button class="btn" id="copy-activity-json" type="button">
+                  <svg class="ico" viewBox="0 0 24 24"><use href="#i-copy" /></svg>JSON
+                </button>
+                <button class="btn" id="copy-activity-text" type="button">
+                  <svg class="ico" viewBox="0 0 24 24"><use href="#i-copy" /></svg>Text
+                </button>
+              </span>
+            </h2>
+            <section class="device-live" id="activityRunning" hidden aria-labelledby="running-count">
+              <p class="foot" id="running-count" role="status"></p>
+              <div class="scroll feed" id="running-list" role="list"></div>
+            </section>
+            <div class="scroll feed only-device" id="history-list" role="list">
+              <span class="device-empty" id="activityDeviceEmpty" data-i18n="legacy.deviceEmpty">No device actions observed since ComGu opened.</span>
+            </div>
+            <p class="foot device-note" id="activityDeviceScope" data-i18n="legacy.deviceScope">Session device receipts are bounded and private. Expand an available command receipt for its screened output.</p>
+            <p class="foot" id="versionLine"></p>
+            <div id="activity-detail-park" hidden>
+              <section class="raw detail" id="detail-card">
+                <h2><span data-i18n="act.detail">Job detail</span><span class="acts"><span id="detail-tag" class="tag is-mono"></span></span></h2>
+                <div class="detail-body" id="detail-body"></div>
+              </section>
+            </div>
           </section>
-          <section class="card settings">
-            <h2><span data-i18n="st.settings">Settings</span><span class="acts"><span id="settings-tag" class="tag">—</span></span></h2>
-            <div class="scroll" id="settings-body"></div>
-          </section>
-          <section class="card updates" id="update-card">
-            <h2><span id="updateTitle" data-i18n="up.title">Updates</span><span class="acts"><span id="update-tag" class="tag">—</span></span></h2>
-            <div class="scroll" id="update-body"></div>
-          </section>
-        </div>
-      </section>
-    </main>
-
-    <nav>
-      <button class="nav-btn is-sel" type="button" data-page="home" aria-current="page"><svg class="ico" viewBox="0 0 24 24"><use href="#i-home" /></svg><span data-i18n="nav.home">Home</span></button>
-      <button class="nav-btn" type="button" data-page="connections"><svg class="ico" viewBox="0 0 24 24"><use href="#i-out" /></svg><span data-i18n="nav.connections">Setup</span></button>
-      <button class="nav-btn" type="button" data-page="activity"><svg class="ico" viewBox="0 0 24 24"><use href="#i-pulse" /></svg><span data-i18n="nav.activity">Activity</span></button>
-    </nav>
-  </div>
-
-  <dialog class="update-panel" id="update-panel" aria-labelledby="updateTitle">
-    <div id="update-dialog-body"></div>
-    <div class="update-actions"><button class="btn" type="button" id="update-close" data-i18n="up.close">Close</button></div>
-  </dialog>
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <script src="./activity.js" defer></script>
-</body>
+        </section>
+      </main>
+      <!-- --------------------------------------------------------------- nav -->
+      <nav id="tabs">
+        <button class="nav-btn is-sel" data-page="home" aria-current="page" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><use href="#i-home" /></svg><span data-i18n="nav.home">Home</span>
+        </button>
+        <button class="nav-btn" data-page="connections" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><use href="#i-steps" /></svg><span data-i18n="nav.connections">Setup</span>
+          <span class="badge" id="setupBadge" hidden></span>
+        </button>
+        <button class="nav-btn" data-page="activity" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><use href="#i-pulse" /></svg><span data-i18n="nav.activity">Activity</span>
+        </button>
+      </nav>
+    </div>
+    <dialog class="update-panel" id="update-panel" aria-labelledby="updateTitle">
+      <div id="update-dialog-body">
+        <section class="update-content" id="update-card">
+          <h2 id="updateTitle" data-i18n="up.title">ComGu update</h2>
+          <span id="update-tag" class="tag">—</span>
+          <div id="update-body"></div>
+        </section>
+      </div>
+      <div class="update-actions">
+        <button class="btn" type="button" id="update-close" data-i18n="up.close">Close</button>
+      </div>
+    </dialog>
+    <div class="toast" id="toast" role="status" hidden></div>
+    <script src="./activity.js" defer></script>
+  </body>
 </html>

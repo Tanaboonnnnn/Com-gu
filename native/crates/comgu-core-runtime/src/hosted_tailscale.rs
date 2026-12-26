@@ -316,7 +316,37 @@ impl HostedTailscaleOwner {
         })
     }
 
+    pub fn pending_pair_ticket(&self) -> Result<Option<crate::PendingPairTicket>, String> {
+        if !self.current() {
+            return Err(REFUSED.into());
+        }
+        let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
+        slot.as_ref()
+            .ok_or(REFUSED)?
+            .pending_pair_ticket()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn pending_pair_view(&self, ticket: &crate::PendingPairTicket) -> crate::PendingPairView {
+        use crate::PendingPairView as View;
+        if !self.current() {
+            return View::Inactive;
+        }
+        View::inspect(&self.0.managed, |slot| {
+            View::remaining(
+                slot.as_ref()
+                    .and_then(|owner| owner.pending_pair_remaining_ms(ticket)),
+            )
+        })
+    }
+
     pub fn arm_pairing(&self) -> Result<crate::HostedZrokPairing, String> {
+        self.owner_pair(None).map(|(pair, _)| pair)
+    }
+    pub fn owner_pair(
+        &self,
+        replace: Option<&crate::PendingPairTicket>,
+    ) -> Result<(crate::HostedZrokPairing, crate::PendingPairTicket), String> {
         if !self.current() {
             return Err(REFUSED.into());
         }
@@ -329,20 +359,25 @@ impl HostedTailscaleOwner {
         if !may_request_pairing(status.listening, status.resumable) {
             return Err(REFUSED.into());
         }
-        let arm = tunnel.arm_pairing().map_err(|error| error.to_string())?;
+        let (arm, ticket) = tunnel
+            .owner_pair(replace)
+            .map_err(|error| error.to_string())?;
         let client = arm.client.ok_or(REFUSED)?;
-        Ok(crate::HostedZrokPairing {
-            mcp_url: (RouteSpec::Tailscale {
-                issuer: tunnel.issuer().to_owned(),
-            })
-            .info()
-            .map_err(|_| REFUSED)?
-            .resource()
-            .to_owned(),
-            client_id: client.client_id,
-            client_secret: client.client_secret,
-            pin: arm.pin,
-        })
+        Ok((
+            crate::HostedZrokPairing {
+                mcp_url: (RouteSpec::Tailscale {
+                    issuer: tunnel.issuer().to_owned(),
+                })
+                .info()
+                .map_err(|_| REFUSED)?
+                .resource()
+                .to_owned(),
+                client_id: client.client_id,
+                client_secret: client.client_secret,
+                pin: arm.pin,
+            },
+            ticket,
+        ))
     }
 
     pub fn stop(&self) -> Result<(), String> {

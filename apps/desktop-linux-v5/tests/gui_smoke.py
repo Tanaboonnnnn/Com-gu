@@ -133,18 +133,18 @@ def core_stopped(cli, profile):
             and "No ComGu Core owns this profile." in result.stderr)
 
 
-def window_id(app):
+def window_id(app, title="ComGu"):
     # Scope to the live PID, exact title and visible window in the unique
     # Xvfb display. Never send keystrokes or clicks to an arbitrary window.
     result = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(app.pid),
-                             "--name", "^ComGu 5$"], capture_output=True, text=True, timeout=5)
+                             "--name", "^" + re.escape(title) + "$"], capture_output=True, text=True, timeout=5)
     ids = result.stdout.split()
     if result.returncode != 0 or len(ids) != 1 or not ids[0].isdigit():
         return None
     window = ids[0]
     if checked_command(["xdotool", "getwindowpid", window], "Window PID unavailable") != str(app.pid):
         return None
-    if checked_command(["xdotool", "getwindowname", window], "Window title unavailable") != "ComGu 5":
+    if checked_command(["xdotool", "getwindowname", window], "Window title unavailable") != title:
         return None
     return window
 
@@ -173,25 +173,37 @@ def button_action(pyatspi, label):
     return matching_button_action(pyatspi, lambda name: name == label)
 
 
-def matching_button_action(pyatspi, matches):
+def matching_button_action(pyatspi, matches, *, disclosure=False, scroll=False):
     try:
         desktop = pyatspi.Registry.getDesktop(0)
         frames = [node for node in descendants(desktop)
-                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu 5"]
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
         if len(frames) != 1:
             return None
         for node in descendants(frames[0]):
-            if node.getRole() != pyatspi.ROLE_PUSH_BUTTON or not matches((node.name or '').strip()):
+            if not matches((node.name or '').strip()):
+                continue
+            if not disclosure and node.getRole() != pyatspi.ROLE_PUSH_BUTTON:
                 continue
             state = node.getState()
             if not all(state.contains(flag) for flag in (
-                pyatspi.STATE_SHOWING, pyatspi.STATE_VISIBLE, pyatspi.STATE_ENABLED,
-                pyatspi.STATE_SENSITIVE,
+                pyatspi.STATE_VISIBLE, pyatspi.STATE_ENABLED, pyatspi.STATE_SENSITIVE,
             )):
                 continue
+            if not state.contains(pyatspi.STATE_SHOWING):
+                if not (disclosure or scroll):
+                    continue
+                # Classic Setup's only Advanced disclosure may be below the
+                # fold. Scroll exactly that accessibility node (no coordinates).
+                try:
+                    node.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+                except Exception:
+                    continue
+                if not node.getState().contains(pyatspi.STATE_SHOWING):
+                    continue
             action = node.queryAction()
             for index in range(action.nActions):
-                if action.getName(index).lower() in ("click", "press", "activate"):
+                if action.getName(index).lower() in ("click", "press", "activate", "expand", "collapse"):
                     return action, index
     except Exception:
         return None
@@ -307,7 +319,7 @@ def review_text_visible(pyatspi, text):
     try:
         desktop = pyatspi.Registry.getDesktop(0)
         frames = [node for node in descendants(desktop)
-                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu 5"]
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
         if len(frames) != 1:
             return False
         for node in descendants(frames[0]):
@@ -332,8 +344,8 @@ def review_text_visible(pyatspi, text):
 
 
 def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
-                   expected_roots, deadline):
-    """Best-effort actual GUI evidence, not a new mandatory release gate."""
+                   expected_roots, deadline, *, required_pages=False):
+    """Real hosted visual evidence; required only for requested UI parity."""
     roots_verified = False
     if expected_roots:
         try:
@@ -351,7 +363,7 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
     def remaining():
         return max(0.0, deadline - time.monotonic())
 
-    def optional_screen(label, navigate, ready, confirm_roots=False):
+    def optional_screen(label, navigate, ready, confirm_roots=False, ready_seconds=6):
         if remaining() < 4:
             print(f"NOT_RUN: optional visual evidence {label} (time budget)", flush=True)
             return
@@ -361,7 +373,7 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
             action = wait_for(app, "Review navigation unavailable", navigate,
                               seconds=min(6, remaining()))
             require(action[0].doAction(action[1]), "Review navigation refused")
-            wait_for(app, "Review target not visible", ready, seconds=min(6, remaining()))
+            wait_for(app, "Review target not visible", ready, seconds=min(ready_seconds, remaining()))
             if confirm_roots:
                 if roots_verified and review_text_visible(pyatspi, "/example01"):
                     print("PASS: real Home exposes a fixture folder in accessibility tree", flush=True)
@@ -372,6 +384,7 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
                 return
             capture(app, owned_window, output, scratch, label,
                     seconds=min(7, remaining()))
+            return True
         except SmokeFailure as exc:
             # Preserve actual screenshot failures honestly without converting
             # them into an extra mandatory release gate.
@@ -381,25 +394,54 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
             # do not promote a review-only capture to a mandatory failure.
             print(f"FAIL: optional visual evidence {label} ({type(exc).__name__})", flush=True)
 
-    optional_screen("linux-home-review",
-                    lambda: button_action(pyatspi, "Home"),
-                    lambda: button_action(pyatspi, "Add folder"),
-                    confirm_roots=True)
-    optional_screen("linux-connections-review",
-                    lambda: button_action(pyatspi, "Connections"),
-                    lambda: button_action(pyatspi, "Check status"))
-    # The filter's selected All control need not expose an enabled AT-SPI
-    # push-button action. Verify the actual visible Activity-only heading
-    # instead; navigation still uses the same owned native window.
-    optional_screen("linux-activity-review",
-                    lambda: button_action(pyatspi, "Activity"),
-                    lambda: review_text_visible(pyatspi, "Job detail"))
-    # The version action opens the existing update view. It reads local
-    # status only; do not invoke the explicit Check or Install buttons.
-    optional_screen("linux-status-updates-review",
-                    lambda: matching_button_action(pyatspi,
-                        lambda name: name.startswith("Open Updates · v5")),
-                    lambda: button_action(pyatspi, "Check for updates"))
+    failures = []
+    def page(label, navigate, ready, **kwargs):
+        if not optional_screen(label, navigate, ready, **kwargs):
+            failures.append(label)
+
+    page("linux-home-review",
+         lambda: button_action(pyatspi, "Home"),
+         lambda: button_action(pyatspi, "Add"),
+         confirm_roots=True)
+    page("linux-connections-review",
+         lambda: button_action(pyatspi, "Setup"),
+         lambda: review_text_visible(pyatspi, "Connect Gemini")
+                 and review_text_visible(pyatspi, "Pick a folder to share"))
+    page("linux-activity-review",
+         lambda: button_action(pyatspi, "Activity"),
+         lambda: review_text_visible(pyatspi, "Device actions")
+                 and review_text_visible(pyatspi, "No device actions observed since ComGu opened."))
+    # Classic Version opens the modal and starts exactly one metadata-only
+    # check itself. Never click a second Check or any Install.
+    version = checked_command([str(cli), "version"], "Native CLI version unavailable") if required_pages else None
+    if required_pages:
+        require(bool(re.fullmatch(r"5\.\d+\.\d+", version)), "Unexpected native CLI version")
+    page("linux-status-updates-review",
+         lambda: matching_button_action(pyatspi, lambda name:
+                    name == "Open Updates · v" + version if version else name.startswith("Open Updates · v5")),
+         lambda: review_text_visible(pyatspi, "Current version")
+                 and review_text_visible(pyatspi, "Check for updates")
+                 and (not version or review_text_visible(pyatspi, version)), ready_seconds=25)
+    if "linux-status-updates-review" not in failures:
+        if review_text_visible(pyatspi, "Update failed"):
+            print("FAIL: GitHub update metadata request; UI terminal error is visible", flush=True)
+        elif review_text_visible(pyatspi, "Up to date") or review_text_visible(pyatspi, "Update available"):
+            print("PASS: explicit Version metadata-only check returned a release result", flush=True)
+        else:
+            print("NOT_RUN: live GitHub metadata outcome could not be classified", flush=True)
+    if required_pages and failures:
+        raise SmokeFailure("Requested visual evidence missing: " + ", ".join(failures))
+    if required_pages:
+        for label in ("linux-home-review", "linux-connections-review",
+                      "linux-activity-review", "linux-status-updates-review"):
+            require(valid_capture(output / (label + ".png")),
+                    "Required prior-page PNG is not valid: " + label)
+    if "linux-status-updates-review" not in failures:
+        # The restored Version panel is a dialog; close only that local panel.
+        close = wait_for(app, "Updates Close action unavailable",
+                         lambda: button_action(pyatspi, "Close"), seconds=5)
+        require(close[0].doAction(close[1]), "Updates Close action refused")
+
     if remaining() < 8:
         print("NOT_RUN: narrow Home visual review (time budget)", flush=True)
         return
@@ -413,7 +455,7 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
         require(500 <= bounds[2] <= 700, "Native window did not reach narrow width")
         optional_screen("linux-home-narrow-review",
                         lambda: button_action(pyatspi, "Home"),
-                        lambda: button_action(pyatspi, "Add folder"))
+                        lambda: button_action(pyatspi, "Add"))
     except SmokeFailure as exc:
         print(f"FAIL: optional narrow visual evidence ({exc})", flush=True)
     except Exception as exc:
@@ -477,17 +519,25 @@ def inner_session(scratch, desktop, cli, output):
         require(settings.get("approved_roots") == [] and
                 settings.get("connections") == {"gemini_gateway": False, "tailscale": False,
                     "zrok2": False, "openai_tunnel": False}, "Expected no live connector or granted folder")
-        wait_for(app, "Visible Stop Core action not present in real accessibility tree",
-                 lambda: button_action(pyatspi, "Stop Core"))
         capture(app, owned_window, output, scratch, "linux-desktop-ready")
+        setup = wait_for(app, "Visible Setup action not present in real accessibility tree",
+                         lambda: button_action(pyatspi, "Setup"))
+        require(setup[0].doAction(setup[1]), "Accessible Setup action refused")
+        advanced = wait_for(app, "Classic Setup Advanced control absent",
+                            lambda: matching_button_action(pyatspi,
+                                lambda name: name.startswith("Advanced — method, program, startup"),
+                                disclosure=True))
+        require(advanced[0].doAction(advanced[1]), "Classic Setup Advanced action refused")
+        wait_for(app, "Visible Stop Core action not present in real accessibility tree",
+                 lambda: matching_button_action(pyatspi, lambda name: name == "Stop Core", scroll=True))
         print("PASS: first-run Desktop, private profile, real authenticated Core readiness", flush=True)
 
         stop = wait_for(app, "Visible Stop Core action unavailable after capture",
-                        lambda: button_action(pyatspi, "Stop Core"))
+                        lambda: matching_button_action(pyatspi, lambda name: name == "Stop Core", scroll=True))
         require(stop[0].doAction(stop[1]), "Accessible Stop Core action refused")
         wait_for(app, "GUI Stop did not remove Core ownership", lambda: core_stopped(cli, profile))
         wait_for(app, "Visible Start Core action did not follow Stop",
-                 lambda: button_action(pyatspi, "Start Core"))
+                 lambda: matching_button_action(pyatspi, lambda name: name == "Start Core", scroll=True))
         capture(app, owned_window, output, scratch, "linux-desktop-stopped")
         print("PASS: GUI Stop action and independent CLI/socket cessation", flush=True)
 
@@ -503,25 +553,20 @@ def inner_session(scratch, desktop, cli, output):
             print("NOT_RUN: optional visual root preparation (time budget)", flush=True)
 
         start = wait_for(app, "Visible Start Core action unavailable after capture",
-                         lambda: button_action(pyatspi, "Start Core"))
+                         lambda: matching_button_action(pyatspi, lambda name: name == "Start Core", scroll=True))
         require(start[0].doAction(start[1]), "Accessible Start Core action refused")
         wait_for(app, "GUI Start did not restore authenticated Core readiness",
                  lambda: status_is_running(cli_status(cli, profile)))
         wait_for(app, "Visible Stop Core action did not follow restart",
-                 lambda: button_action(pyatspi, "Stop Core"))
+                 lambda: matching_button_action(pyatspi, lambda name: name == "Stop Core", scroll=True))
         capture(app, owned_window, output, scratch, "linux-desktop-restarted")
         print("PASS: GUI Start action restored Core without reopening Desktop", flush=True)
 
-        # Bound optional rendering evidence independently, leaving time for
-        # the original mandatory owned-window close and independent CLI check.
-        if time.monotonic() + 8 < session_started + 135:
-            try:
-                review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
-                               expected_roots, session_started + 135)
-            except Exception as exc:
-                print(f"FAIL: optional visual review ({type(exc).__name__})", flush=True)
-        else:
-            print("NOT_RUN: optional visual review (time budget)", flush=True)
+        # The owner requested actual Home/Setup/Activity/Version visual proof.
+        # Retain bounded time and explicit result; do not silently skip a page.
+        review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
+                       expected_roots, session_started + 180, required_pages=True)
+        print("PASS: all four requested native visual pages captured", flush=True)
 
         require(window_id(app) == owned_window, "Owned window unavailable before close")
         # Window-manager close (not a CLI stop) tests actual Desktop shutdown.
@@ -567,7 +612,7 @@ def outer_session(desktop, cli, output):
             "GTK_MODULES": "atk-bridge",
             "NO_COLOR": "1",
         }
-        command = ["timeout", "--signal=TERM", "--kill-after=15s", "180s",
+        command = ["timeout", "--signal=TERM", "--kill-after=15s", "225s",
                    "xvfb-run", "-a", "-s", "-screen 0 1280x900x24",
                    "dbus-run-session", "--", sys.executable, "-B", str(Path(__file__).resolve()),
                    "--session", str(scratch), str(desktop), str(cli), str(output)]

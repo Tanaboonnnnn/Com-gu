@@ -132,7 +132,7 @@ def reopen(scratch, cli, prior=False):
     profile = scratch / "comgu5"
     before = None if prior else json.loads((scratch / "before.json").read_text())
     project = scratch / "proofproject"
-    wm = app = None
+    wm = app = tray = None
     try:
         wm = subprocess.Popen(["openbox"], start_new_session=True,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -148,22 +148,45 @@ def reopen(scratch, cli, prior=False):
             time.sleep(0.25)
         else:
             raise smoke.SmokeFailure("window manager not ready")
+        if not prior:
+            tray_spec = importlib.util.spec_from_file_location("installed_tray",
+                Path(__file__).with_name("linux-installed-tray-proof.py"))
+            tray_module = importlib.util.module_from_spec(tray_spec)
+            tray_spec.loader.exec_module(tray_module)
+            tray = tray_module.Tray(scratch, smoke)
+            tray.start()
         app = subprocess.Popen(["/usr/bin/comgu5-desktop"], start_new_session=True,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        title = "ComGu 5" if prior else "ComGu"
         window = smoke.wait_for(app, "installed upgraded Desktop window unavailable",
-                                lambda: smoke.window_id(app))
+                                lambda: smoke.window_id(app, title))
         smoke.wait_for(app, "upgraded installed Core not authenticated",
                        lambda: smoke.status_is_running(smoke.cli_status(cli, profile)))
         check_settings(cli, profile, project)
+        if tray is not None:
+            tray.observe(app)
         if not prior:
+            # Re-launch exactly the installed binary under this disposable
+            # session bus, not the test binary or a second explicit profile.
+            # Confirm the original process, window id and Core survive.
+            second = subprocess.run(["/usr/bin/comgu5-desktop"], timeout=9,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, check=False)
+            require(second.returncode == 0 and app.poll() is None
+                    and smoke.window_id(app, title) == window
+                    and smoke.status_is_running(smoke.cli_status(cli, profile)),
+                    "second launch did not preserve the owned window/Core")
+            print("LINUX_RELEASE_PROOF installed_second_launch=PASS", flush=True)
             require(file_digest(profile/"settings.json") == before["files"]["settings.json"]
                     and file_digest(profile/"control.token") == before["files"]["control.token"]
                     and route_identity(profile) == before["routes"], "old owner identity/settings lost on reopen")
         smoke.checked_command(["xdotool","windowactivate","--sync",window],"owned window activation failed")
         require(smoke.checked_command(["xdotool","getactivewindow"],"active window missing") == window
-                and smoke.window_id(app) == window, "owned window changed before close")
+                and smoke.window_id(app, title) == window, "owned window changed before close")
         smoke.checked_command(["xdotool","key","--clearmodifiers","alt+F4"],"owned window close failed")
         require(app.wait(timeout=20) == 0 and smoke.core_stopped(cli,profile), "upgraded app stop unconfirmed")
+        if tray is not None:
+            tray.after_app_exit()
         if not prior:
             with sqlite3.connect(f"file:{profile/'v5-jobs.sqlite3'}?mode=ro",uri=True) as db:
                 require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
@@ -172,6 +195,8 @@ def reopen(scratch, cli, prior=False):
             print("LINUX_RELEASE_PROOF upgraded_runtime=PASS state_preserved=PASS", flush=True)
     finally:
         smoke.stop_process(app)
+        if tray is not None:
+            tray.close()
         smoke.stop_process(wm)
 
 

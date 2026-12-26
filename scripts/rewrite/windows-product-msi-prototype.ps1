@@ -193,17 +193,17 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'cf8f295ea486649fb77c87422d345d08549df9548b16db514aff37e75523ab0f'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'bdd9133e8a70f3bd83d1dd9717f7f397b711a45ae36c385d45b6944665976fd7'
         'scripts/rewrite/stage-openai-provider.py' = 'afce5b8463e95f393d6063292f0cbb9462299822075585a49b86cf7721a4916a'
         'scripts/rewrite/openai-provider-v0012.json' = 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '90377675294b27a4370a0cd39f8f5357aceaf873701c11c7a4aa0b977c8c99cb'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '6cc4b1ca13f5547cbfb217dbee2effc0438891cd3ec8c5878945ec214e2e5349'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = 'f5997348e37e462598b9498dcdb6817b0a034d99856ba49f3c5f4d1edf05cc48'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = 'b25e1a6cd85ff14532f7dbec30d88b9af07c70969ea6468c58fa6d178ad4abd3'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = 'eae9955172b245aa7604801ff7006086d1b7b51057c486aa32c411245730949a'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '11e3f5b1818856fcd96590d2270ab4e33fd4d66415a604e9748925adc0349ea9'
-        'apps/desktop-windows-v5/icons/icon.ico' = '7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '8af9929301ec7c2a5a6752217af828bdb061ac7e2e2a786a022cd8f0e7a80c6e'
+        'apps/desktop-windows-v5/icons/icon.ico' = '2a791f66eb377226590d89df175420ef63e5b96e7cdd8caf45ab59692728f718'
         'native/packaging/windows-v5/ComGu5.wxs' = '24f95e066e25ea0f50e12cc5838f487aa45543788ed6db92f63f13e6e3dcf47f'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'ff0a420ac7f775d3f1ce565c2d63822d5c58127e5b010e2b139dccb4f23792f3'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = '2cc7d3cc4aa4fdf220f9bed65bf051b22e4f6beb5327f4470732c08f15fcf486'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -289,7 +289,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.3')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.4')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress

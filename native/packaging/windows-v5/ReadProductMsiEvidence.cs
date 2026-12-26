@@ -22,8 +22,8 @@ public static class ComGuProductMsiReadback
     private static readonly string[] Keys = { "V5DesktopExe", "V5CuaDriverExe", "V5TunnelClientExe", "V5CloudflaredExe", "V5CloudflaredManifest", "V5ProviderNotices" };
     private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5CuaDriver.cab", "ComGu5TunnelClient.cab", "ComGu5Cloudflared.cab", "ComGu5CloudflaredManifest.cab", "ComGu5ProviderNotices.cab" };
     private const string IconName = "V5AppIcon.ico";
-    private const int IconBytes = 53397;
-    private const string IconSha = "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a";
+    private const int IconBytes = 131384;
+    private const string IconSha = "2a791f66eb377226590d89df175420ef63e5b96e7cdd8caf45ab59692728f718";
     private const string SummaryStreamName = "\u0005SummaryInformation";
     private static readonly string[] Required = {
         "Component", "Directory", "Feature", "FeatureComponents", "File", "LaunchCondition",

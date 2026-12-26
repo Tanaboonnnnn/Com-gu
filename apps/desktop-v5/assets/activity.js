@@ -281,7 +281,7 @@
       'route.zrokHostedVerify': 'Verify existing Reserved Name…',
       'route.zrokHostedUnverified': 'The hosted route is not currently proven. Verification is required before OAuth.',
       'route.zrokHostedProven': 'The current public route proof succeeded. Gemini OAuth and actual client access are separate.',
-      'route.zrokHostedPaired': 'A current OAuth pairing is reported by Core.',
+      'route.zrokHostedPaired': 'An OAuth authorization was observed earlier. It is not proof of a current usable token.',
       'route.zrokHostedResumable': 'A retained OAuth pairing is resumable. Use the existing connector; no new credentials are generated.',
       'route.zrokHostedShowUrl': 'Show verified MCP URL…',
       'route.zrokHostedArm': 'Create Gemini OAuth pairing…',
@@ -738,7 +738,7 @@
       'route.zrokHostedVerify': 'ตรวจ Reserved Name ที่มีอยู่แล้ว…',
       'route.zrokHostedUnverified': 'เส้นทาง hosted ยังไม่ได้รับการยืนยันในขณะนี้ ต้องตรวจก่อนเริ่ม OAuth',
       'route.zrokHostedProven': 'ตรวจเส้นทางสาธารณะปัจจุบันสำเร็จแล้ว การจับคู่ OAuth และการใช้ Gemini จริงเป็นคนละขั้นตอน',
-      'route.zrokHostedPaired': 'Core รายงานการจับคู่ OAuth ปัจจุบัน',
+      'route.zrokHostedPaired': 'เคยพบการอนุญาต OAuth แต่ไม่ได้ยืนยันว่าโทเคนยังใช้ได้',
       'route.zrokHostedResumable': 'การจับคู่ OAuth เดิมยังใช้ต่อได้ ใช้คอนเนกเตอร์เดิมโดยไม่สร้างข้อมูลเข้าสู่ระบบใหม่',
       'route.zrokHostedShowUrl': 'แสดง MCP URL ที่ตรวจแล้ว…',
       'route.zrokHostedArm': 'สร้างการจับคู่ Gemini OAuth…',
@@ -926,6 +926,207 @@
     },
   };
 
+  Object.assign(STR.en, {
+    'common.connect': 'Connect',
+    'common.disconnect': 'Disconnect',
+    'setup.geminiCheck': 'Check again',
+    'setup.geminiConnect': 'Connect Gemini',
+    'setup.geminiOpen': 'Open Gemini connected apps',
+    'setup.geminiZrokHeading': 'Use an existing zrok v2 address',
+    'home.runChecks': 'Run checks',
+    'home.notSetUp': 'Not set up yet',
+    'home.verifiedLink': 'verified link',
+    'home.problemCount': '{count} problems',
+    'home.problemOne': '1 problem',
+    'permissions.cap.browse.label': 'Browse folders',
+    'permissions.cap.search.label': 'Search files',
+    'permissions.cap.read.label': 'Read files',
+    'permissions.cap.metadata.label': 'File metadata',
+    'permissions.cap.create.label': 'Create files',
+    'permissions.cap.edit.label': 'Edit files',
+    'permissions.cap.move.label': 'Move / rename',
+    'permissions.cap.deleteFile.label': 'Delete files',
+    'permissions.cap.command.label': 'Run commands',
+    'permissions.cap.screen.label': 'See the screen',
+    'permissions.cap.control.label': 'Control mouse and keyboard',
+    'permissions.cap.clipboardRead.label': 'Read clipboard',
+    'permissions.cap.clipboardWrite.label': 'Write clipboard',
+    'setup.showAllSteps': 'Show all steps',
+    'setup.hideFinishedSteps': 'Hide finished steps',
+    'setup.pickFolder': 'Pick a folder to share',
+    'setup.addInChatgpt': 'Add it in ChatGPT',
+    'setup.folderIntro': 'Nothing outside the folders you approve is reachable. Do this first — the tunnel will not start with nothing to serve.',
+    'setup.chooseFolder': 'Choose folder',
+    'setup.createTunnel': 'Create a tunnel',
+    'setup.createTunnelIntro': 'Open Tunnels on the OpenAI platform and create one. Pick the same workspace you use in ChatGPT — a tunnel in another workspace will not show up later. Then copy its ID.',
+    'setup.openTunnels': 'Open Tunnels',
+    'setup.tunnelIdCore': 'Tunnel ID — Core connector',
+    'setup.tunnelIdDesktop': 'Tunnel ID — Desktop connector',
+    'setup.optional': 'optional',
+    'setup.desktopTunnelHelp': 'Screen and mouse/keyboard control are a separate connector, so they need a second tunnel. Create another one and paste its ID here. Leave it empty to keep desktop control off in ChatGPT.',
+    'setup.createApiKey': 'Create an API key',
+    'setup.createApiKeyIntro': 'Create a key of type Restricted and give it only Tunnels: Read and Tunnels: Use. Leave everything else on None. Copy it once — the platform will not show it again.',
+    'setup.openApiKeys': 'Open API keys',
+    'setup.tunnelApiKey': 'Tunnel API key',
+    'setup.removeStoredApiKey': 'Remove stored API key',
+    'setup.startTunnel': 'Start the tunnel',
+    'setup.chatgptIntro': 'Turn on Developer mode in ChatGPT, then create one app per connector card below. Keep the exact names and settings shown here.',
+    'setup.chatgptExactCard': 'Use the exact name and description from the card — copy them, do not invent your own.',
+    'setup.openApps': 'Open Apps',
+    "legacy.connect": "Connect",
+    "legacy.advanced": "Advanced — method, program, startup",
+    "legacy.device": "Device actions",
+    "legacy.deviceEmpty": "No device actions observed since ComGu opened.",
+    "legacy.deviceScope": "Open a command to see its screened input and output. File contents and secret fields are not recorded in session receipts.",
+    "classic.nativeAuth": "Use the authentication method for the route you approved. Do not share secret addresses.",
+    "classic.saveOnly": "Save without connecting",
+    "classic.gptIntro": "Set up ChatGPT / Dotmai",
+    "classic.tailscale": "Use Tailscale",
+    "classic.lastCall": "last Core/Desktop tool call",
+    "classic.addGeminiFolder": "Add a read-only Gemini folder; GPT stays off",
+    "classic.addGptFolder": "Add a folder for GPT",
+    "classic.selectGeminiRoot": "Choose an approved folder for Gemini in Folders.",
+    "classic.headerScope": "ChatGPT / Dotmai · OpenAI Core tunnel",
+    "classic.transport.unknown": "Not verified",
+    "classic.transport.verified": "Connected",
+    "classic.transport.pending": "Connecting…",
+    "classic.transport.error": "Connection failed",
+    "classic.transport.off": "Not connected",
+    "classic.keyProtected": "Stored in protected OS credential storage. The key is never displayed again.",
+    "classic.keyRecovery": "Existing key needs protected storage. Unlock the OS key store before recovery.",
+    "classic.keyMissing": "No protected key saved.",
+    "classic.reenterKey": "Enter a restricted key for this configuration.",
+    "classic.invalidId": "Enter a valid OpenAI tunnel ID.",
+    "classic.connectRequested": "Connection requested. Waiting for the tunnel to verify.",
+    "classic.choosePairing": "Choose the connection whose pairing details you want to see.",
+    "classic.tokenUnconfirmed": "No usable token has been reported. Token exchange may be pending or a new authorized pairing may be needed.",
+    "classic.chooseDisconnect": "Choose the zrok or Tailscale connection to disconnect.",
+    "classic.pairingView": "View / replace pairing details",
+    "classic.resume": "Resume saved route",
+    "classic.observed": "Observed",
+    "classic.notObserved": "Not yet observed",
+    "classic.local": "Local Core",
+    "classic.https": "Verified HTTPS route",
+    "classic.oauth": "OAuth session resumable",
+    "classic.request": "Authenticated request",
+    "classic.setupRemaining": "Setup needs attention",
+    "classic.uptime": "Uptime",
+    "classic.calls": "Tool calls",
+    "classic.errors": "Tool errors",
+    "classic.checks": "Local diagnostics",
+    "classic.check.ok": "OK",
+    "classic.check.error": "Error",
+    "classic.check.info": "Info",
+    "classic.check.not_run": "Not run",
+    "classic.checksFailed": "Local checks unavailable.",
+    "classic.phase.complete": "Completed",
+    "classic.phase.observed": "Observed",
+    "classic.copyScope": "Copy exports filtered, redacted session events only. Open a job to copy its command or screened output.",
+    "classic.boundedEvents": "Older session events are no longer retained.",
+    "classic.openFailed": "The setup link could not be opened.",
+    "classic.startupUpdates": "Check for updates on startup",
+  });
+  Object.assign(STR.th, {
+    'common.connect': 'เชื่อมต่อ',
+    'common.disconnect': 'ตัดการเชื่อมต่อ',
+    'setup.geminiCheck': 'ตรวจอีกครั้ง',
+    'setup.geminiConnect': 'เชื่อม Gemini',
+    'setup.geminiOpen': 'เปิดหน้าจัดการแอปของ Gemini',
+    'setup.geminiZrokHeading': 'ใช้ที่อยู่ zrok v2 ที่มีอยู่',
+    'home.runChecks': 'ตรวจสอบการเชื่อมต่อ',
+    'home.notSetUp': 'ยังไม่ได้ตั้งค่า',
+    'home.verifiedLink': 'ลิงก์ที่ยืนยันแล้ว',
+    'home.problemCount': 'มีปัญหา {count} รายการ',
+    'home.problemOne': 'มีปัญหา 1 รายการ',
+    'permissions.cap.browse.label': 'ดูโฟลเดอร์',
+    'permissions.cap.search.label': 'ค้นหาไฟล์',
+    'permissions.cap.read.label': 'อ่านไฟล์',
+    'permissions.cap.metadata.label': 'ข้อมูลไฟล์',
+    'permissions.cap.create.label': 'สร้างไฟล์',
+    'permissions.cap.edit.label': 'แก้ไขไฟล์',
+    'permissions.cap.move.label': 'ย้าย / เปลี่ยนชื่อ',
+    'permissions.cap.deleteFile.label': 'ลบไฟล์',
+    'permissions.cap.command.label': 'รันคำสั่ง',
+    'permissions.cap.screen.label': 'ดูหน้าจอ',
+    'permissions.cap.control.label': 'ควบคุมเมาส์และคีย์บอร์ด',
+    'permissions.cap.clipboardRead.label': 'อ่านคลิปบอร์ด',
+    'permissions.cap.clipboardWrite.label': 'เขียนคลิปบอร์ด',
+    'setup.showAllSteps': 'แสดงทุกขั้นตอน',
+    'setup.hideFinishedSteps': 'ซ่อนขั้นตอนที่เสร็จแล้ว',
+    'setup.pickFolder': 'เลือกโฟลเดอร์ที่จะแชร์',
+    'setup.addInChatgpt': 'เพิ่มใน ChatGPT',
+    'setup.folderIntro': 'ChatGPT เข้าถึงได้เฉพาะโฟลเดอร์ที่คุณอนุญาต เริ่มจากขั้นตอนนี้ก่อน เพราะ Tunnel จะยังไม่เริ่มถ้าไม่มีโฟลเดอร์ให้ใช้งาน',
+    'setup.chooseFolder': 'เลือกโฟลเดอร์',
+    'setup.createTunnel': 'สร้าง Tunnel',
+    'setup.createTunnelIntro': 'เปิดหน้า Tunnels บน OpenAI แล้วสร้าง Tunnel ใน workspace เดียวกับที่ใช้ใน ChatGPT จากนั้นคัดลอก ID มาใส่ที่นี่',
+    'setup.openTunnels': 'เปิดหน้า Tunnels',
+    'setup.tunnelIdCore': 'Tunnel ID — Core connector',
+    'setup.tunnelIdDesktop': 'Tunnel ID — Desktop connector',
+    'setup.optional': 'ไม่บังคับ',
+    'setup.desktopTunnelHelp': 'การดูหน้าจอและควบคุมเมาส์/คีย์บอร์ดใช้ connector แยก จึงต้องมี Tunnel อีกตัว สร้างเพิ่มแล้ววาง ID ที่นี่ หรือเว้นว่างไว้ถ้าไม่ต้องการเปิด desktop control ใน ChatGPT',
+    'setup.createApiKey': 'สร้าง API key',
+    'setup.createApiKeyIntro': 'สร้าง API key แบบ Restricted แล้วเปิดเฉพาะ Tunnels: Read และ Tunnels: Use ส่วนสิทธิ์อื่นให้เป็น None จากนั้นคัดลอก key เก็บไว้ เพราะหน้าระบบจะไม่แสดงซ้ำ',
+    'setup.openApiKeys': 'เปิดหน้า API keys',
+    'setup.tunnelApiKey': 'Tunnel API key',
+    'setup.removeStoredApiKey': 'ลบ API key ที่บันทึกไว้',
+    'setup.startTunnel': 'เริ่ม Tunnel',
+    'setup.chatgptIntro': 'เปิด Developer mode ใน ChatGPT แล้วสร้าง app แยกตาม connector card ด้านล่าง โดยใช้ชื่อและการตั้งค่าตามที่แสดงไว้ตรงนี้',
+    'setup.chatgptExactCard': 'ใช้ชื่อและคำอธิบายจาก card ตามเดิม อย่าตั้งชื่อใหม่เอง',
+    'setup.openApps': 'เปิด Apps',
+    "legacy.connect": "เชื่อมต่อ",
+    "legacy.advanced": "ขั้นสูง: วิธีเชื่อมต่อ โปรแกรม และการเริ่มต้น",
+    "legacy.device": "การใช้เครื่องมือ",
+    "legacy.deviceEmpty": "ยังไม่มีการใช้เครื่องมือตั้งแต่เปิด ComGu",
+    "legacy.deviceScope": "กดคำสั่งเพื่อดูคำสั่งและผลลัพธ์ที่ผ่านการคัดกรอง ใบรับกิจกรรมจะไม่เก็บเนื้อหาไฟล์หรือข้อมูลลับ",
+    "classic.nativeAuth": "ใช้วิธียืนยันตัวตนของเส้นทางที่คุณอนุมัติ อย่าเผยแพร่ที่อยู่ลับ",
+    "classic.saveOnly": "บันทึกโดยยังไม่เชื่อมต่อ",
+    "classic.gptIntro": "ตั้งค่า ChatGPT / Dotmai",
+    "classic.tailscale": "ใช้ Tailscale",
+    "classic.lastCall": "การเรียกเครื่องมือ Core/Desktop ล่าสุด",
+    "classic.addGeminiFolder": "เพิ่มโฟลเดอร์สำหรับ Gemini แบบอ่านอย่างเดียว โดยไม่เปิดสิทธิ์ GPT",
+    "classic.addGptFolder": "เพิ่มโฟลเดอร์สำหรับ GPT",
+    "classic.selectGeminiRoot": "เลือกโฟลเดอร์ที่อนุมัติให้ Gemini ในรายการโฟลเดอร์",
+    "classic.headerScope": "ChatGPT / Dotmai · อุโมงค์ OpenAI Core",
+    "classic.transport.unknown": "ยังไม่ยืนยัน",
+    "classic.transport.verified": "เชื่อมต่อแล้ว",
+    "classic.transport.pending": "กำลังเชื่อมต่อ…",
+    "classic.transport.error": "เชื่อมต่อไม่สำเร็จ",
+    "classic.transport.off": "ยังไม่เชื่อมต่อ",
+    "classic.keyProtected": "เก็บคีย์ในที่เก็บข้อมูลลับของระบบแล้ว โดยจะไม่แสดงคีย์ซ้ำ",
+    "classic.keyRecovery": "ต้องย้ายคีย์เดิมเข้าที่เก็บข้อมูลลับ ปลดล็อกที่เก็บข้อมูลลับของระบบก่อนกู้คืน",
+    "classic.keyMissing": "ยังไม่มีคีย์ในที่เก็บข้อมูลลับ",
+    "classic.reenterKey": "กรอกคีย์แบบจำกัดสิทธิ์สำหรับการตั้งค่านี้",
+    "classic.invalidId": "กรอก Tunnel ID ของ OpenAI ให้ถูกต้อง",
+    "classic.connectRequested": "เริ่มเชื่อมต่อแล้ว กำลังรอผลยืนยันจากอุโมงค์",
+    "classic.choosePairing": "เลือกการเชื่อมต่อที่ต้องการดูข้อมูลจับคู่",
+    "classic.tokenUnconfirmed": "ยังไม่พบโทเคนที่ยืนยันว่าใช้ได้ อาจกำลังแลกโทเคนหรือจำเป็นต้องจับคู่ใหม่โดยยืนยันอีกครั้ง",
+    "classic.chooseDisconnect": "เลือกตัดการเชื่อมต่อ zrok หรือ Tailscale ที่ต้องการ",
+    "classic.pairingView": "ดู / เปลี่ยนข้อมูลจับคู่",
+    "classic.resume": "เชื่อมต่อที่อยู่เดิม",
+    "classic.observed": "พบแล้ว",
+    "classic.notObserved": "ยังไม่พบ",
+    "classic.local": "Core ในเครื่อง",
+    "classic.https": "เส้นทาง HTTPS ที่ยืนยันแล้ว",
+    "classic.oauth": "ใช้เซสชัน OAuth เดิมต่อได้",
+    "classic.request": "คำขอที่ยืนยันตัวตนแล้ว",
+    "classic.setupRemaining": "ยังตั้งค่าไม่ครบ",
+    "classic.uptime": "เวลาที่เปิดใช้งาน",
+    "classic.calls": "การเรียกเครื่องมือ",
+    "classic.errors": "ข้อผิดพลาดเครื่องมือ",
+    "classic.checks": "ผลตรวจภายในเครื่อง",
+    "classic.check.ok": "ผ่าน",
+    "classic.check.error": "ผิดพลาด",
+    "classic.check.info": "ข้อมูล",
+    "classic.check.not_run": "ยังไม่ได้ตรวจ",
+    "classic.checksFailed": "ไม่สามารถตรวจสอบภายในเครื่องได้",
+    "classic.phase.complete": "เสร็จแล้ว",
+    "classic.phase.observed": "พบคำขอ",
+    "classic.copyScope": "คัดลอกเฉพาะเหตุการณ์ของรอบนี้ที่กรองข้อมูลลับแล้ว หากต้องการคัดลอกคำสั่งหรือผลลัพธ์ให้เปิดงานนั้น",
+    "classic.boundedEvents": "เหตุการณ์เก่าเกินจำนวนที่เก็บไว้",
+    "classic.openFailed": "ไม่สามารถเปิดลิงก์ตั้งค่าได้",
+    "classic.startupUpdates": "ตรวจหาอัปเดตเมื่อเปิดแอป",
+  });
+
   let lang = 'en';
   function t(key, vars) {
     let text = (STR[lang] && STR[lang][key]) || STR.en[key] || key;
@@ -1089,9 +1290,10 @@
     detailLoading: false,
     detailState: null,
     detailAt: 0,
-    filter: 'all',
+    filter: 'device',
+    receipts: null, health: null, checks: null, checksBusy: false,
+    openGroup: null, showFinished: false,
     surface: 'core',
-    route: 'oai_tunnel',
     stopping: false,
     actionMessage: '',
     actionError: null,
@@ -1333,54 +1535,53 @@
     if (elements.surfaceSeg) elements.surfaceSeg.setAttribute('aria-label', t('tl.surface'));
   }
 
+  const byId = id => document.getElementById(id);
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function icon(name, cls = 'ico') {
+    const svg = document.createElementNS(elements.themeIcon.namespaceURI, 'svg');
+    svg.setAttribute('class', cls); svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');
+    const use = document.createElementNS(svg.namespaceURI,'use');
+    use.setAttribute('href','#i-' + name); svg.append(use); return svg;
+  }
+  function gptTransport() {
+    const route = channelLookup().oai_tunnel;
+    const saved = state.editor?.saved_providers?.oai_tunnel;
+    if (!state.coreFresh || state.core?.owner_busy || !state.connectionsFresh) return 'unknown';
+    if (route?.state === 'running') return 'verified';
+    if (route?.detail === 'awaiting verified openai control-plane poll' || route?.detail === 'openai tunnel reconnect pending') return 'pending';
+    if (route?.state === 'refused') return 'error';
+    if (saved?.enabled && state.editorFresh) return 'pending';
+    return 'off';
+  }
   function renderHeader() {
-    const running = coreRunning();
-    const hasCore = !!state.core;
-    const stale = !state.coreFresh && (hasCore || !!state.coreError);
-    const offline = state.coreFresh && state.core?.core === 'not_connected';
-
-    let subtitle;
-    if (stale) {
-      subtitle = t('sub.stale');
-    } else if (!hasCore && !state.coreError) {
-      subtitle = t('sub.checking');
-    } else if (running) {
-      const roots = state.settings && Array.isArray(state.settings.approved_roots)
-        ? state.settings.approved_roots.length
-        : null;
-      subtitle = roots === null ? t('sub.connected') : t('sub.connectedFolders', { n: roots });
-    } else {
-      subtitle = t('sub.notConnected');
-    }
-    setText(elements.subtitle, subtitle);
-    const installed = state.core?.version || state.update?.current_version;
+    const phase = gptTransport(), saved = state.editor?.saved_providers?.oai_tunnel;
+    const label = t('classic.transport.' + phase), installed = state.core?.version || state.update?.current_version;
     setText(elements.version, installed ? 'v' + installed : 'v5');
-    elements.version.title = t('up.open');
-    elements.version.setAttribute('aria-label', t('up.open') + ' · ' + elements.version.textContent);
-
-    elements.live.classList.toggle('is-connected', running && state.coreFresh);
-    elements.live.classList.toggle('is-stale', stale);
-    elements.live.classList.toggle('is-offline', offline);
-    setText(elements.liveState, stale ? t('live.stale') : running ? t('live.up') : offline ? t('live.off') : hasCore ? coreStateLabel(state.core.core) : t('live.checking'));
-    setText(
-      elements.liveNote,
-      state.lastStatusAt && (running || stale) ? t('live.updated', { time: formatClock(state.lastStatusAt) }) : '',
-    );
-
-    elements.power.classList.toggle('is-running', running);
-    elements.power.disabled = !canChangeCore();
-    setText(
-      elements.powerLabel,
-      state.stopping ? t('st.busy') : (running ? t('header.stop') : t('header.start')),
-    );
-    elements.power.title = state.stopping ? t('st.busy') : running ? t('header.stop') : t('header.start');
-
-    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
-    elements.themeIcon.setAttribute('href', dark ? '#i-moon' : '#i-sun');
-    elements.themeToggle.title = dark ? t('theme.toLight') : t('theme.toDark');
-    elements.themeToggle.setAttribute('aria-label', t('theme.label'));
-    elements.localeSelect.setAttribute('aria-label', t('lang.label'));
-    if (elements.localeSelect.value !== lang) elements.localeSelect.value = lang;
+    elements.version.title=t('up.open'); elements.version.setAttribute('aria-label',t('up.open')+' · '+elements.version.textContent);
+    const roots=state.editorFresh ? state.editor?.roots?.filter(r=>r.chatgpt).length : null;
+    setText(elements.subtitle, phase==='verified' && roots!=null ? t('sub.connectedFolders',{n:roots}) :
+      phase==='off' && !saved?.saved_ready ? t('home.notSetUp') : label);
+    elements.live.className='live '+({verified:'is-connected',error:'is-error',pending:'is-busy',off:'is-offline',unknown:'is-stale'})[phase];
+    setText(elements.liveState,label); setText(elements.liveNote,'');
+    elements.live.title=t('classic.headerScope');
+    setText(elements.powerLabel,t(saved?.enabled?'common.disconnect':'common.connect'));
+    elements.power.classList.toggle('is-running',saved?.enabled===true && state.editorFresh);
+    elements.power.disabled=state.stopping || (!!state.core && (!state.coreFresh || state.core.owner_busy));
+    const coreButton=byId('native-core-power');coreButton.disabled=!canChangeCore();
+    setText(coreButton,t(state.stopping?'st.busy':coreRunning()?'header.stop':'header.start'));
+    elements.power.title=t('classic.headerScope');
+    const dark=document.documentElement.dataset.theme==='dark';
+    elements.themeIcon.setAttribute('href',dark?'#i-sun':'#i-moon');
+    elements.themeToggle.title=t(dark?'theme.toLight':'theme.toDark');
+    elements.themeToggle.setAttribute('aria-label',elements.themeToggle.title);
+    elements.localeSelect.setAttribute('aria-label',t('lang.label'));
+    if(elements.localeSelect.value!==lang) elements.localeSelect.value=lang;
   }
 
   function canEdit() {
@@ -1600,44 +1801,23 @@
       if (currentRoot()?.gemini_equivalent_available !== true) return;
       return saveSetting(() => invoke('folder_share_equivalent', { alias, chatgpt }));
     };
-    const provider = document.createElement('select');
-    provider.className = 'folder-provider';
-    provider.dataset.focus = 'provider-' + alias;
-    provider.setAttribute('aria-label', t('edit.provider') + ' /' + alias);
     const hasGemini = ['read','edit','full'].includes(root.gemini);
-    const providerValue = root.chatgpt ? (hasGemini ? 'both' : 'gpt') : (hasGemini ? 'gemini' : 'off');
-    for (const [value, key] of [['gpt','Gpt'],['gemini','Gemini'],['both','Both'],['off','Off']]) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = t('edit.provider' + key);
-      option.disabled = !hasGemini && ['gemini','both'].includes(value) && root.gemini_equivalent_available !== true;
-      provider.append(option);
+    const providers=el('div','root-providers');
+    providers.setAttribute('role','group'); providers.setAttribute('aria-label','/'+alias);
+    function shareToggle(label, checked, allowed, action, cls) {
+      const wrap=el('label'), box=el('input',cls);
+      box.type='checkbox'; box.checked=checked; box.disabled=!canEdit() || !allowed;
+      box.dataset.focus=cls+'-'+alias; box.setAttribute('aria-label',label+' /'+alias);
+      box.addEventListener('change',()=>{const wanted=box.checked; box.checked=checked;
+        if(currentRoot() && allowed && wanted!==checked) action(wanted);});
+      wrap.append(box,label); providers.append(wrap);
     }
-    provider.value = providerValue;
-    provider.disabled = !canEdit();
-    provider.addEventListener('change', () => {
-      const selected = provider.value;
-      // Report only saved grants, not an optimistic new selection while a
-      // trusted native confirmation dialog is pending or gets cancelled.
-      provider.value = providerValue;
-      if (!currentRoot() || !['gpt','gemini','both','off'].includes(selected) || selected === providerValue) return;
-      const gpt = selected === 'gpt' || selected === 'both';
-      const gemini = selected === 'gemini' || selected === 'both';
-      if (!gemini) return share(gpt, 'off');
-      if (hasGemini) return share(gpt, root.gemini);
-      // No narrower or broader fallback after owner refusal.
-      return equivalent(gpt);
-    });
-    const compact = document.createElement('div');
-    compact.className = 'folder-provider-row';
-    const scope = document.createElement('span');
-    scope.className = 'folder-scope';
-    scope.textContent = root.gemini === 'full'
-      ? t(root.gemini_equivalent_active === true ? 'edit.sameAccessSaved' : 'edit.sameAccessPending')
-      : hasGemini ? t('edit.customAccess', { mode: t('edit.' + root.gemini) })
-        + (root.gemini_command === true ? t('edit.customCommand') : '') : '';
-    compact.append(scope, provider);
-    group.append(compact);
+    shareToggle('GPT',root.chatgpt,true,on=>share(on,root.gemini),'root-enabled-toggle');
+    shareToggle('Gemini',hasGemini,hasGemini || root.gemini_equivalent_available===true,
+      on=>on?equivalent(root.chatgpt):share(root.chatgpt,'off'),'root-gemini-toggle');
+    const scope=el('span','folder-scope');
+    if (hasGemini) scope.textContent=root.gemini==='full'?t(root.gemini_equivalent_active?'edit.sameAccessSaved':'edit.sameAccessPending'):t('edit.customAccess',{mode:t('edit.'+root.gemini)});
+    group.append(providers);
     const advanced = document.createElement('details');
     advanced.className = 'folder-advanced';
     advanced.dataset.folderAdvanced = alias;
@@ -1688,12 +1868,12 @@
     upgrade.disabled ||= root.gemini_equivalent_available !== true;
     const upgradeControls = root.gemini === 'full' && root.gemini_equivalent_active === true ? []
       : hasGemini && root.gemini_equivalent_available === true ? [upgrade] : [];
-    if (!hasGemini && root.gemini_equivalent_available !== true) provider.title = t('edit.sameAccessUnavailable');
+    if (scope.textContent) advanced.append(scope);
     const existingControls = () => [mode, ...upgradeControls, rename, remove, ...commandControls,
       ...(root.gemini === 'full' ? [hint(t('edit.fullRenameNote'))] : [grantNote])];
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
-      input.value = alias;
+      input.type='text'; input.className='root-rename'; input.value = alias;
       input.maxLength = 32;
       input.setAttribute('aria-label', t('edit.rename'));
       const submit = editButton(t('edit.save'), () => {
@@ -1732,7 +1912,7 @@
       row.replaceChildren(confirm, cancel);
       cancel.focus();
     });
-    row.append(...existingControls());
+    remove.dataset.focus='remove-'+alias;row.append(...existingControls());
     return group;
   }
 
@@ -1755,6 +1935,8 @@
 
   function renderHomePerms() {
     elements.permsBody.replaceChildren();
+    byId('home-read-only').disabled=!canEdit() || !state.settings;
+    byId('home-read-only').setAttribute('aria-pressed',String(state.settings?.read_only===true));
     const caps = homePermissionCaps();
     if (state.editorStatus) elements.permsBody.append(hint(t('edit.owner' + state.editorStatus)));
     if (state.tools && !state.toolsFresh) elements.permsBody.append(hint(t('st.lastKnown')));
@@ -1762,64 +1944,67 @@
       elements.permsBody.append(empty(t('perm.none')), geminiDesktopPermission('home'));
       return;
     }
-    elements.permsBody.append(hint(t('edit.note')));
-    const readonly = editButton(t('edit.readonly'), () => saveSetting(() =>
-      invoke('set_read_only', { enabled: !state.settings.read_only })));
-    readonly.dataset.focus = 'readonly';
-    readonly.setAttribute('aria-pressed', String(!!state.settings?.read_only));
-    elements.permsBody.append(readonly);
     for (const group of grantGroups) {
-      const total = group.grants.length;
-      const on = groupEnabledCount(group, caps);
-      const enabled = on === 0;
-      const readonly = state.settings?.read_only === true;
-      const row = document.createElement('div');
-      row.className = 'perm';
-      const main = document.createElement('span');
-      main.className = 'perm-main';
-      const name = document.createElement('span');
-      name.className = 'perm-name';
-      name.textContent = t(group.nameKey);
-      const sub = document.createElement('span');
-      sub.className = 'perm-sub';
-      sub.id = 'perm-count-' + group.id;
-      sub.textContent = t(readonly ? 'perm.liveReadOnly' : 'perm.enabled', { on, total });
-      main.append(name, sub);
-      const toggle = editButton('', () => {
-        const current = homePermissionCaps();
-        if (!current || !canSetPermission(enabled) || (groupEnabledCount(group, current) === 0) !== enabled) return;
-        return saveSetting(() => invoke('set_permission', { name: group.id, enabled }));
+      const on=groupEnabledCount(group,caps), total=group.grants.length, enable=on===0;
+      const row=el('div','perm'+(on?' is-on':'')+(state.openGroup===group.id?' is-open':''));
+      row.dataset.group=group.id;
+      const head=el('div','perm-head'), main=el('button','perm-main'), text=el('span');
+      main.type='button'; main.dataset.focus='expand-'+group.id;
+      main.setAttribute('aria-expanded',String(state.openGroup===group.id));
+      const count=el('em','group-count',t(state.settings?.read_only?'perm.liveReadOnly':'perm.enabled',{on,total}));
+      count.id='perm-count-'+group.id;
+      text.append(el('b','',t(group.nameKey)),count);
+      main.append(icon('chev','ico chev'),icon(({look:'eye',change:'pencil',desktop:'monitor',programs:'terminal'})[group.id]),text);
+      main.addEventListener('click',()=>{
+        state.openGroup=state.openGroup===group.id?null:group.id;
+        for(const item of elements.permsBody.querySelectorAll('[data-group]')) {
+          const open=item.dataset.group===state.openGroup;
+          item.classList.toggle('is-open',open); item.querySelector('.perm-main').setAttribute('aria-expanded',String(open));
+        }
       });
-      toggle.dataset.focus = group.id;
-      toggle.setAttribute('role', 'switch');
-      toggle.setAttribute('aria-label', t(group.nameKey));
-      toggle.setAttribute('aria-checked', String(on > 0));
-      toggle.disabled = !canSetPermission(enabled);
-      const explanation = readonly ? (enabled ? 'perm.enableBlocked' : 'perm.revokeReadOnly')
-        : on > 0 && on < total ? 'perm.revokeGroup' : null;
-      if (explanation) {
-        const note = document.createElement('span');
-        note.className = 'perm-sub';
-        note.id = 'perm-action-' + group.id;
-        note.textContent = t(explanation, { total });
-        main.append(note);
-        toggle.setAttribute('aria-describedby', sub.id + ' ' + note.id);
-        toggle.title = note.textContent;
-      } else toggle.setAttribute('aria-describedby', sub.id);
-      toggle.className = 'switch' + (on > 0 ? ' is-on' : '');
-
-      row.append(main, toggle);
-      elements.permsBody.append(row);
+      const sw=el('label','sw'), toggle=el('input','group-box'); toggle.type='checkbox';
+      toggle.dataset.focus=group.id; toggle.checked=on>0; toggle.indeterminate=on>0&&on<total;
+      toggle.setAttribute('role','switch'); toggle.setAttribute('aria-label',t(group.nameKey));
+      toggle.setAttribute('aria-checked',String(on>0)); toggle.setAttribute('aria-describedby',count.id);
+      const note=state.settings?.read_only?t(enable?'perm.enableBlocked':'perm.revokeReadOnly',{total}):on>0&&on<total?t('perm.revokeGroup',{total}):'';
+      if(note){const help=el('span','sr-only',note);help.id='perm-action-'+group.id;head.append(help);toggle.setAttribute('aria-describedby',count.id+' '+help.id);toggle.title=note;}
+      toggle.disabled=!canSetPermission(enable);
+      toggle.addEventListener('change',()=>{
+        toggle.checked=on>0; toggle.indeterminate=on>0&&on<total;
+        if(canSetPermission(enable)&&(groupEnabledCount(group,homePermissionCaps())===0)===enable)
+          void saveSetting(()=>invoke('set_permission',{name:group.id,enabled:enable}));
+      });
+      sw.append(toggle,el('i')); head.append(main,sw); row.append(head);
+      const list=el('div','tools'); list.id='perm-tools-'+group.id; main.setAttribute('aria-controls',list.id);
+      for(const grant of group.grants){
+        const key=({move_file:'move',delete_file:'deleteFile',clipboard_read:'clipboardRead',clipboard_write:'clipboardWrite'})[grant]||grant;
+        const label=el('label','tool'), input=el('input');input.type='checkbox';input.dataset.cap=grant;
+        const active=caps[grant]===true;input.checked=active;input.disabled=!canSetPermission(!active);
+        input.addEventListener('change',()=>{input.checked=active;
+          if(canSetPermission(!active)&&(homePermissionCaps()?.[grant]===true)===active)
+            void saveSetting(()=>invoke('set_permission',{name:grant,enabled:!active}));});
+        const copy=el('span');copy.append(el('strong','',t('permissions.cap.'+key+'.label')));
+        label.append(input,copy);list.append(label);
+      }
+      row.append(list);elements.permsBody.append(row);
     }
     elements.permsBody.append(geminiDesktopPermission('home'));
   }
 
   function renderHomeFolders() {
     const open = new Set([...elements.foldersBody.querySelectorAll('details[data-folder-advanced][open]')].map(node => node.dataset.folderAdvanced));
-    elements.foldersBody.replaceChildren(addFolderButton('home'), hint(t('edit.commonScope')));
+    elements.foldersBody.replaceChildren();
+    const windows=state.coreFresh&&state.core?.platform==='windows';
+    const normal=byId('home-add-folder'),gemini=byId('home-add-gemini');
+    normal.disabled=!canEdit();
+    normal.querySelector('span').textContent=windows?'GPT':t('edit.add');
+    normal.title=windows?t('classic.addGptFolder'):t('edit.add');
+    gemini.hidden=!windows;gemini.disabled=!windows||!canEdit()||state.editor?.gemini_folder_add_available!==true;
+    gemini.title=t('classic.addGeminiFolder');
     if (state.editorStatus) elements.foldersBody.append(hint(t('edit.owner' + state.editorStatus)));
     const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
+    elements.foldersCount.hidden=!roots?.length;
     if (!roots) {
       elements.foldersBody.append(
         empty(state.settingsError ? t('folders.notReported') : t('folders.waiting')),
@@ -1832,21 +2017,25 @@
     }
     for (const root of roots) {
       const row = document.createElement('div');
-      row.className = 'folder';
-      const head = document.createElement('div');
-      head.className = 'folder-head';
-      const alias = document.createElement('code');
+      row.className = 'root root-multi folder';
+      const alias = document.createElement('b');
       alias.textContent = '/' + root.alias;
       const path = document.createElement('span');
       path.className = 'folder-path';
       path.textContent = root.path;
       path.title = root.path;
-      head.append(alias, path);
-      row.append(head);
+      row.append(icon('folder'),alias,path);
       if (state.editor) {
         const controls = folderControls(root);
         controls.querySelector('details').open = open.has(root.alias);
-        row.append(controls);
+        const advanced=controls.querySelector('details');
+        const ops=advanced.querySelector('.row-actions');
+        const rename=ops.querySelector('[data-focus^=rename-]');
+        const reveal=el('button','btn');reveal.type='button';reveal.disabled=!canEdit();reveal.title=t('edit.rename');reveal.setAttribute('aria-label',t('edit.rename')+' /'+root.alias);reveal.append(icon('pencil'));
+        reveal.addEventListener('click',()=>{advanced.open=true;rename?.click();});
+        const remove=el('button','btn');remove.type='button';remove.disabled=!canEdit();remove.title=t('edit.remove');remove.setAttribute('aria-label',t('edit.remove')+' /'+root.alias);remove.append(icon('trash'));
+        remove.addEventListener('click',()=>{advanced.open=true;ops.querySelector('[data-focus^=remove-]')?.click();});
+        row.append(reveal,remove,...controls.children);
       }
       elements.foldersBody.append(row);
     }
@@ -1854,8 +2043,7 @@
 
   function renderHomeHealth() {
     elements.healthBody.replaceChildren();
-    const facts = document.createElement('div');
-    facts.className = 'facts';
+    const facts = document.createDocumentFragment();
     const addFact = (label, value, bad) => {
       const fact = document.createElement('div');
       fact.className = 'fact';
@@ -1885,49 +2073,65 @@
     addFact(t('health.channels'), state.connections && !state.connectionsFresh
       ? t('health.lastKnown', { state: channelSummary() }) : channelSummary());
     addFact(t('health.profile'), core && core.profile ? core.profile : t('st.notSet'));
+    if(state.health && state.coreFresh && state.core?.owned) {
+      addFact(t('classic.uptime'),ageDuration(state.health.uptime_ms));
+      addFact(t('classic.calls'),String(state.health.calls??'—'));
+      addFact(t('classic.errors'),String(state.health.errors??'—'));
+    }
     elements.healthBody.append(facts);
+    for(const [id,key] of [['bigHandshake','last_verified_link_ms'],['bigRequest','last_chatgpt_call_ms']]){
+      const ms=state.coreFresh&&state.core?.owned ? state.health?.[key] : null;
+      const e=byId(id);setText(e,Number.isFinite(ms)&&ms>0?ageDuration(Math.max(0,Date.now()-ms)):'—');
+      e.title=Number.isFinite(ms)&&ms>0?formatTime(ms):t('st.notReported');
+    }
+    byId('runChecks').disabled=state.checksBusy||!canReadOwner();
+    byId('checksBox').hidden=!state.checks;
+    if(state.checks){
+      const checks=state.checks.checks || [];
+      setText(byId('checksSummary'),t('classic.checks'));
+      byId('checkList').replaceChildren(...checks.map(check=>el('li',check.status==='error'?'is-bad':'',check.label+' · '+t('classic.check.'+check.status))));
+    }
   }
 
+  function ageDuration(ms){
+    if(!Number.isFinite(ms)||ms<0)return '—';
+    const sec=Math.floor(ms/1000);
+    return sec<60?sec+'s':sec<3600?Math.floor(sec/60)+'m':sec<86400?Math.floor(sec/3600)+'h':Math.floor(sec/86400)+'d';
+  }
+  function canReadOwner(){return !!(state.coreFresh&&coreRunning()&&state.core?.owned&&!state.core.owner_busy&&!state.stopping);}
+  function sessionEvents(filter){
+    const all=canReadOwner()&&Array.isArray(state.receipts?.events)?state.receipts.events:[];
+    return all.filter(e=>filter==='all'||(filter==='device'?e.kind==='device':e.status==='error'));
+  }
+  function receiptRow(event){
+    const row=el('p','receipt'+(event.status==='error'?' bad':''));
+    if(event.kind==='device') row.dataset.deviceAction=event.operation;
+    row.append(el('time','',formatTime(event.timestamp_ms)),el('span','what',event.operation),
+      el('span','rest',event.source+' · '+t('classic.phase.'+event.phase)+' · '+t('classic.check.'+event.status)
+        +(Number.isFinite(event.duration_ms)?' · '+event.duration_ms+' ms':'')));
+    return row;
+  }
+  function problemBadge(elm,count){elm.hidden=count===0;setText(elm,t(count===1?'home.problemOne':'home.problemCount',{count}));}
   function renderHomeFeed() {
-    elements.feedBody.replaceChildren();
-    const data = state.activity;
-    if (!data) {
-      elements.feedBody.append(
-        empty(state.activityError ? t('act.unavailable') : t('act.loadingList')),
-      );
-      return;
+    const feed=elements.feedBody,scroll=feed.scrollTop;
+    const jobs=[...(state.activity?.running||[]),...(state.activity?.history||[])];
+    const events=sessionEvents('all');
+    const timeline=[...jobs.map(job=>({job,ms:job.started_at||job.created_at||0})),...events.map(event=>({event,ms:event.timestamp_ms}))].sort((a,b)=>b.ms-a.ms);
+    feed.replaceChildren();
+    if(state.activity&&!state.activityFresh) feed.append(hint(t('act.staleSnapshot')));
+    for(const {job,event} of timeline.slice(0,16)){
+      if(event){feed.append(receiptRow(event));continue;}
+      const row=el('button','feed-row');row.type='button';
+      row.append(el('time','',formatTime(job.started_at||job.created_at)),el('span','what',job.kind||job.state),
+        el('span','rest',job.preview||t('act.noCommand')));
+      row.addEventListener('click',()=>{state.filter='all';showPage('activity');selectJob(job.id);});
+      feed.append(row);
     }
-    if (!state.activityFresh) elements.feedBody.append(hint(t('act.staleSnapshot')));
-    const jobs = (data.running || []).concat(data.history || []);
-    jobs.sort((a, b) => {
-      const left = a.started_at || a.created_at || 0;
-      const right = b.started_at || b.created_at || 0;
-      return right - left;
-    });
-    const recent = jobs.slice(0, 8);
-    if (!recent.length) {
-      elements.feedBody.append(empty(t('feed.empty')));
-      return;
-    }
-    for (const job of recent) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'feed-row';
-      const time = document.createElement('time');
-      time.textContent = formatTime(job.started_at || job.created_at);
-      const what = document.createElement('span');
-      what.className = 'what';
-      what.textContent = job.kind || job.state;
-      const rest = document.createElement('span');
-      rest.className = 'rest';
-      rest.textContent = job.preview || t('act.noCommand');
-      row.append(time, what, rest);
-      row.addEventListener('click', () => {
-        showPage('activity');
-        selectJob(job.id);
-      });
-      elements.feedBody.append(row);
-    }
+    if(!timeline.length) feed.append(empty(t(state.activityError?'act.unavailable':state.activity?'feed.empty':'act.loadingList')));
+    feed.scrollTop=scroll;
+    problemBadge(byId('homeProblems'),jobs.filter(isProblem).length+events.filter(e=>e.status==='error').length);
+    byId('home-copy-activity').disabled=!canReadOwner()||!state.receipts?.revision||!events.length;
+    byId('home-copy-activity').title=t('classic.copyScope');
   }
 
   function renderHome() {
@@ -1936,7 +2140,7 @@
       state.settings, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.core, state.coreError, state.coreFresh,
       state.connections, state.connectionsError, state.connectionsFresh, state.toolsFresh,
-      state.activity, state.activityError, state.activityFresh,
+      state.activity, state.activityError, state.activityFresh,state.health,state.receipts?.revision,state.checks,state.checksBusy,
     ]);
     if (!changed('home', key)) return;
     // Refresh telemetry without replacing focused controls or an unsaved alias.
@@ -1946,16 +2150,14 @@
     if (changed('home-folders', JSON.stringify([
       lang, state.coreFresh, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
       state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
-      !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy,
+      !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy, state.core?.platform,state.editor?.gemini_folder_add_available,
     ]))) {
       renderHomeFolders();
     }
     renderHomeHealth();
     renderHomeFeed();
     if (state.settings) {
-      elements.readOnlyTag.textContent = state.settings.read_only
-        ? t('home.readOnly')
-        : t('home.readWrite');
+      elements.readOnlyTag.textContent = t('edit.readonly');
     } else {
       elements.readOnlyTag.textContent = t('home.notReported');
     }
@@ -2046,88 +2248,64 @@
     return card;
   }
 
-  function openAiSetup(preserved) {
-    if (!state.editor?.openai_setup_available) return hint(t('route.setupUnavailable'));
-    if (preserved) return preserved;
-    const details = document.createElement('details');
-    details.dataset.openaiSetup = '1';
-    details.dataset.profile = state.settings?.profile || '';
-    details.dataset.locale = lang;
-    const summary = document.createElement('summary');
-    summary.textContent = t('route.setupOpenAi');
-    const form = document.createElement('form');
-    form.className = 'route-setup';
-    form.autocomplete = 'off';
-    const field = (name, type, maxLength, required = true) => {
-      const label = document.createElement('label');
-      label.className = 'field';
-      const caption = document.createElement('span');
-      caption.className = 'field-label';
-      caption.textContent = t(name);
-      const input = document.createElement('input');
-      input.type = type;
-      input.maxLength = maxLength;
-      input.required = required;
-      input.autocomplete = 'off';
-      input.spellcheck = false;
-      label.append(caption, input);
-      form.append(label);
-      return input;
-    };
-    const tunnel = field('route.setupId', 'text', 39);
-    tunnel.pattern = 'tunnel_[a-f0-9]{32}';
-    const desktop = field('route.setupDesktopId', 'text', 39, false);
-    desktop.pattern = 'tunnel_[a-f0-9]{32}';
-    const key = field('route.setupKey', 'password', 512);
-    const save = document.createElement('button');
-    save.type = 'submit';
-    save.className = 'btn btn-solid';
-    save.textContent = t('route.setupSave');
-    save.disabled = !canEdit();
-    form.append(hint(t('route.setupNote')), save);
-    details.append(summary, form);
-    details.addEventListener('toggle', () => {
-      if (!details.open) key.value = '';
-    });
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (!canEdit() || !state.editor?.openai_setup_available
-          || state.settings?.profile !== details.dataset.profile
-          || !form.reportValidity()) return;
-      if (desktop.value && desktop.value === tunnel.value) {
-        toast(t('route.desktopDistinct'));
-        desktop.focus();
-        return;
+  let openAiDraftBinding = null;
+  function clearOpenAiDraft() {
+    byId('apiKey').value=''; byId('tunnelId').value=''; byId('desktopTunnelId').value='';
+    openAiDraftBinding=null;
+  }
+  function gptSaved(){return state.editor?.saved_providers?.oai_tunnel;}
+  function gptBinding(){
+    const s=gptSaved();
+    return canEdit() && state.page==='connections' && state.editor.openai_setup_available===true && s && !s.enabled
+      ? JSON.stringify([ownerReadEpoch(),lang,state.settings?.profile,s.core_id,s.desktop_id,s.credential_state]) : null;
+  }
+  function paintOpenAiFields(){
+    const b=gptBinding(), saved=gptSaved();
+    if(b!==openAiDraftBinding){
+      clearOpenAiDraft();openAiDraftBinding=b;
+      byId('tunnelId').value=saved?.core_id||'';byId('desktopTunnelId').value=saved?.desktop_id||'';
+    }
+    for(const id of ['tunnelId','desktopTunnelId','apiKey']) byId(id).disabled=!b;
+    const creds=saved?.credential_state;
+    setText(byId('apiKeyState'),t(creds==='protected'?'classic.keyProtected':creds==='legacy_pending'?'classic.keyRecovery':!b?'route.setupUnavailable':'classic.keyMissing'));
+    const forget=byId('removeApiKey');forget.hidden=creds!=='protected'&&creds!=='legacy_pending';forget.disabled=!canEdit()||!saved?.can_forget_credentials||!!saved.enabled;
+    const save=byId('wizSave');save.disabled=!b;save.hidden=!b;
+  }
+  async function changeOpenAi(connectNow) {
+    if(!canEdit()) return;
+    const saved=gptSaved();
+    if(!saved) return;
+    const binding=gptBinding();
+    if(connectNow && (saved.enabled || (saved.saved_ready && !byId('apiKey').value))) {
+      const desired=!saved.enabled;
+      if(desired && ((byId('tunnelId').value||'')!==(saved.core_id||'') || (byId('desktopTunnelId').value||'')!==(saved.desktop_id||''))) {
+        toast(t('classic.reenterKey'));byId('apiKey').focus();return;
       }
-      if (!window.confirm(t('route.setupConfirm'))) return;
-      // Do not retain or display the credential in state, refresh snapshots,
-      // console output, toast text or a third-party request. Clear it before
-      // entering the native picker/IPC, even if the picker is cancelled.
-      const tunnelId = tunnel.value;
-      const desktopTunnelId = desktop.value || null;
-      const apiKey = key.value;
-      key.value = '';
-      tunnel.value = '';
-      desktop.value = '';
-      state.stopping = true;
-      invalidateOwnerReads(false);
-      render();
+      if(!window.confirm(t(desired?(saved.desktop_saved?'route.enableBothConfirm':'route.enableConfirm'):'route.disableConfirm'))) return;
+      return saveSetting(()=>invoke('set_provider_enabled',{name:'openai_tunnel',enabled:desired}));
+    }
+    if(!binding || openAiDraftBinding!==binding || !state.editor.openai_setup_available) return;
+    const tunnelId=byId('tunnelId').value.trim(),desktopTunnelId=byId('desktopTunnelId').value.trim()||null;
+    const keyInput=byId('apiKey'), validId=v=>/^tunnel_[a-f0-9]{32}$/.test(v);
+    if(!validId(tunnelId) || (desktopTunnelId!==null && !validId(desktopTunnelId))){ toast(t('classic.invalidId'));byId(!validId(tunnelId)?'tunnelId':'desktopTunnelId').focus();return;}
+    if(desktopTunnelId===tunnelId){toast(t('route.desktopDistinct'));byId('desktopTunnelId').focus();return;}
+    if(!keyInput.value.trim()){toast(t('classic.reenterKey'));keyInput.focus();return;}
+    const apiKey=keyInput.value;clearOpenAiDraft();
+    await saveSetting(async()=>{
       try {
-        const saved = await invoke('configure_openai_core', { tunnelId, desktopTunnelId, apiKey });
-        if (saved === true) toast(t('route.setupSaved'));
-      } catch (error) {
-        // Only recognize this exact native public reason; never reflect input.
-        const vault = error === 'secure OS credential storage is unavailable; unlock the desktop keyring (Ubuntu: libsecret-tools and a Secret Service) or sign in as the original Windows owner; no plaintext fallback';
-        toast(t(vault ? 'route.vaultFailed' : 'route.setupFailed'));
-      } finally {
-        if (await reconcileOwnerAction()) {
-          await refreshSettings();
-          await refreshConnections();
-          render();
-        }
-      }
+        const accepted=await invoke('configure_openai_core',{tunnelId,desktopTunnelId,apiKey,connectNow});
+        if(accepted) toast(t(connectNow?'classic.connectRequested':'route.setupSaved'));
+        return false;
+      } catch (_){throw t('route.setupFailed');}
     });
-    return details;
+  }
+  function headerConnect(){
+    if(state.stopping) return;
+    if(canEdit() && gptSaved()?.enabled) return changeOpenAi(true);
+    showPage('connections');
+    if(!coreRunning()) {byId('native-core-first').querySelector('button')?.focus();return;}
+    if(canEdit() && gptSaved()?.saved_ready) return changeOpenAi(true);
+    byId('wizard').scrollIntoView?.({block:'start'}); byId('tunnelId').focus();
   }
 
   function tailscaleObserverSetup(preserved) {
@@ -2338,7 +2516,7 @@
     // New setup: show persistence prominently and let the owner opt out. The
     // native confirmation is still required. Never turn an old manual route
     // into a persistent route just by rendering/reopening this form.
-    resume.defaultChecked = !status.saved_ready;
+    resume.defaultChecked = status.saved_route === true ? status.startup_approved === true : !status.saved_ready;
     resume.checked = resume.defaultChecked;
     const resumeLabel = document.createElement('label');
     resumeLabel.append(resume, ' ', t('route.zrokResume'));
@@ -2393,15 +2571,23 @@
       box.append(url);
       if (status.paired) box.append(hint(ownerRouteText('route.zrokHostedPaired')));
       if (status.resumable) box.append(hint(ownerRouteText('route.zrokHostedResumable')));
-      else {
-        const pair = editButton(t('route.zrokHostedArm'), () => {
+      else if(status.paired)box.append(hint(ownerRouteText('classic.tokenUnconfirmed')));
+      {
+        const pair = editButton(t('classic.pairingView'), () => {
           const live = hostedZrokStatus();
-          if (live?.proof_ready && !live.resumable) return hostedZrokAction('arm_hosted_zrok_pairing');
+          if (live?.proof_ready) return hostedZrokAction('arm_hosted_zrok_pairing');
         });
         pair.dataset.focus = 'hosted-zrok-pair';
         box.append(pair);
       }
     } else if (!status.busy) {
+      if (status.saved_route===true) {
+        const resume=editButton(t('classic.resume'),()=>{
+          const s=hostedZrokStatus();
+          if(s?.saved_route && !s.busy && !s.proof_ready) return hostedZrokAction('connect_hosted_zrok',{issuer:'',selectedRoot:''},'route.zrokHostedVerifyDone');
+        });
+        resume.dataset.focus='hosted-zrok-resume';box.append(resume);
+      }
       box.append(hostedZrokSetup(preserved, status, hostedGeminiRoots()));
     }
     // A retained in-process owner can explicitly Stop even if status
@@ -2558,11 +2744,11 @@
       url.dataset.focus='hosted-tailscale-url';
       box.append(url);
       if (status.resumable) box.append(hint(ownerRouteText('route.zrokHostedResumable')));
-      else {
-        if (status.paired) box.append(hint(ownerRouteText('route.tsRepair')));
-        const pair=editButton(t('route.zrokHostedArm'),()=>{
+      {
+        if (status.paired && !status.resumable) box.append(hint(ownerRouteText('route.tsRepair')));
+        const pair=editButton(t('classic.pairingView'),()=>{
           const current=hostedTailscaleStatus();
-          if (current?.proof_ready && !current.resumable) return managedTailscaleAction('arm_hosted_tailscale_pairing');
+          if (current?.proof_ready) return managedTailscaleAction('arm_hosted_tailscale_pairing');
         });
         pair.dataset.focus='hosted-tailscale-pair';
         box.append(pair);
@@ -2654,7 +2840,7 @@
       if (id === 'oai_tunnel' && saved.desktop_invalid) row.append(hint(t('route.desktopInvalid')));
       if (id === 'oai_tunnel' && !saved.enabled) {
         if (!saved.saved_ready && state.editor?.openai_setup_available) row.append(hint(t('route.setupMissing')));
-        row.append(openAiSetup(preservedDraft));
+        // OpenAI configuration lives in the visible ChatGPT wizard, not a second route picker.
       } else if (id === 'tailscale' && !saved.enabled) {
         row.append(tailscaleObserverSetup(preservedDraft));
       } else if (target && !saved.saved_ready) {
@@ -2662,7 +2848,7 @@
       }
       if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
     }
-    if (id === 'zrok2') row.append(hostedZrokControls(preservedDraft));
+    // A legacy saved fixture has independent controls under Advanced; it is not hosted zrok readiness.
     if (id === 'tailscale') {
       const managed=hostedTailscaleControls(preservedManaged);
       if(managed) row.prepend(managed);
@@ -2671,15 +2857,8 @@
   }
 
   function renderConnectionsSetup() {
-    const priorSteps = new Map([...elements.setupBody.querySelectorAll('details[data-step]')].filter(node => node.dataset.step).map(node => [node.dataset.step, node.open]));
-    const openSteps = new Set([...priorSteps].filter(([,open]) => open).map(([step]) => step));
     const scroll = elements.setupBody.scrollTop;
-    const previousOpenAi = elements.setupBody.querySelector('details[data-openai-setup]');
-    const preservedOpenAi = previousOpenAi?.open && !previousOpenAi.closest('details:not([open])') && canEdit()
-      && state.editor?.openai_setup_available && !state.editor?.saved_providers?.oai_tunnel?.enabled
-      && state.page === 'connections' && previousOpenAi.dataset.profile === state.settings?.profile
-      && previousOpenAi.dataset.locale === lang ? previousOpenAi : null;
-    const previousTailscale = elements.setupBody.querySelector('details[data-tailscale-setup]');
+        const previousTailscale = elements.setupBody.querySelector('details[data-tailscale-setup]');
     const rootAliases = Array.isArray(state.editor?.roots) ? state.editor.roots.map(root => root.alias) : [];
     const preservedTailscale = previousTailscale?.open && !previousTailscale.closest('details:not([open])') && canEdit()
       && state.editor?.tailscale_setup_available && !state.editor?.saved_providers?.tailscale?.enabled
@@ -2702,19 +2881,15 @@
       && state.page==='connections' && previousManaged.dataset.profile===state.settings?.profile
       && previousManaged.dataset.locale===lang && previousManaged.dataset.roots===hostedRootSnapshot(hostedRoots) ? previousManaged : null;
     if(previousManaged && !preservedManaged) previousManaged.querySelector('form').reset();
-    const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok, preservedManaged].some(draft => draft?.contains(document.activeElement))
+    const draftFocus = [preservedTailscale, preservedHostedZrok, preservedManaged].some(draft => draft?.contains(document.activeElement))
       ? document.activeElement : null;
-    if (previousOpenAi && !preservedOpenAi) {
-      previousOpenAi.querySelector('input[type=password]').value = '';
-    }
-    if (previousTailscale && !preservedTailscale) previousTailscale.querySelector('form').reset();
+        if (previousTailscale && !preservedTailscale) previousTailscale.querySelector('form').reset();
     if (previousHostedZrok && !preservedHostedZrok) previousHostedZrok.querySelector('form').reset();
     const focus = elements.setupBody.contains(document.activeElement) ? document.activeElement : null;
     const selection = focus?.tagName === 'INPUT' && focus.readOnly ? {
       key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
     } : null;
-    elements.setupBody.replaceChildren();
-    const roots = (state.core?.owned || state.core?.owner_busy) && Array.isArray(state.editor?.roots)
+        const roots = (state.core?.owned || state.core?.owner_busy) && Array.isArray(state.editor?.roots)
       ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit', 'full'].includes(root.gemini))
       : state.settings && Array.isArray(state.settings.approved_roots)
         ? state.settings.approved_roots
@@ -2725,232 +2900,67 @@
     const coreChannel = channels.chatgpt_core || null;
     const desktopChannel = channels.chatgpt_desktop || null;
     const geminiChannel = channels.gemini_gateway || null;
-    const routingIds = ['oai_tunnel', 'tailscale', 'zrok2'];
-    if (channels.oai_desktop_tunnel) routingIds.push('oai_desktop_tunnel');
-    const routing = routingIds.map((id) => ({
-      id,
-      channel: channels[id] || null,
-    }));
-    const routeTarget = ['tailscale','zrok2'].includes(state.route) ? 'gemini' : 'gpt';
-    const selectedRoute = channels[state.route];
-    const routeFresh = state.coreFresh && state.connectionsFresh;
-    const routingActive = routeFresh && (state.route === 'zrok2'
-      ? state.editorFresh && hostedStatus?.proof_ready === true
-      : state.route === 'tailscale' && managedStatus
-        ? state.editorFresh && managedStatus.proof_ready
-      : state.route === 'manual'
-        ? state.editorFresh && state.editor?.manual_origin?.ready === true
-        : selectedRoute && isActiveState(selectedRoute.state));
-    const selectedRoots = roots?.filter(root => routeTarget === 'gpt'
-      ? root.chatgpt !== false : ['read','edit','full'].includes(root.gemini));
-    const routeChooser = document.createElement('div');
-    routeChooser.className = 'route-chooser';
-    const routeLabel = document.createElement('label');
-    routeLabel.textContent = t('cn.routeChoice');
-    routeLabel.htmlFor = 'setup-route';
-    const selectRoute = document.createElement('select');
-    selectRoute.id = 'setup-route';
-    for (const [value, label] of [
-      ['oai_tunnel', t('cn.gptTarget') + ' · OpenAI'],
-      ['manual', t('cn.gptTarget') + ' · ' + t('route.manualTitle')],
-      ['tailscale', t('cn.geminiTarget') + ' · Tailscale' + (managedStatus ? '' : ' (' + t('cn.observation') + ')')],
-      ['zrok2', t('cn.geminiTarget') + ' · zrok2'],
-    ]) {
-      const option = document.createElement('option');
-      option.value = value; option.textContent = label;
-      selectRoute.append(option);
-    }
-    selectRoute.value = state.route;
-    selectRoute.addEventListener('change', () => {
-      if (!['oai_tunnel','manual','tailscale','zrok2'].includes(selectRoute.value)) return;
-      // Switching setup views clears any write-only provider form drafts.
-      elements.setupBody.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
-      elements.setupBody.querySelectorAll('form.route-setup').forEach(form => {
-        form.reset();
-        const disclosure = form.closest('details');
-        if (disclosure) disclosure.open = false;
-      });
-      state.route = selectRoute.value;
-      const routeDetails = elements.setupBody.querySelector('details[data-step=routing]');
-      if (routeDetails) routeDetails.open = true;
-      delete rendered['connection-setup'];
-      renderConnections();
-      document.getElementById('setup-route')?.focus();
-    });
-    routeChooser.append(routeLabel, selectRoute, hint(t('cn.routeHint')));
-    elements.setupBody.append(routeChooser);
-
-    const steps = [
-      {
-        id: 'core',
-        title: t('step.core'),
-        desc: core
-          ? (core.message || coreStateLabel(core.core))
-          : (state.coreError || t('step.coreWaiting')),
-        done: running && state.coreFresh,
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'step-actions';
-          wrap.append(powerButton());
-          return wrap;
-        },
-      },
-      {
-        id: 'folder',
-        title: t('step.folder'),
-        desc: selectedRoots == null
-          ? t('step.folderWaiting')
-          : (selectedRoots.length ? t('step.folderDescCount', { n: selectedRoots.length }) : t('step.folderDesc')),
-        done: !!(selectedRoots?.length && !state.editorStatus && state.coreFresh),
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'step-actions';
-          wrap.append(addFolderButton('connections'));
-          if (state.editorStatus) wrap.append(hint(t('edit.owner' + state.editorStatus)));
-          if (roots && roots.length) {
-            for (const root of roots) wrap.append(tag('/' + root.alias, 'is-mono'));
-            if (!canEdit()) wrap.append(hint(t('step.folderObserver')));
-          } else if (roots === null) {
-            wrap.append(hint(t('folders.notReported')));
-          } else {
-            wrap.append(hint(t('folders.empty')));
-          }
-          return wrap;
-        },
-      },
-      {
-        id: 'chatgpt',
-        title: t('cn.gptTarget'),
-        desc: t('step.chatgptDesc'),
-        done: !!(running && routeFresh && coreChannel && isActiveState(coreChannel.state) && coreChannel.request_seen),
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'connectors';
-          wrap.append(connectorCard('core', 'ComGu Core', t('cn.required'), surfaceServer('core'), coreChannel));
-          wrap.append(connectorCard('desktop', 'ComGu Desktop', t('cn.optional'), surfaceServer('desktop'), desktopChannel));
-          return wrap;
-        },
-      },
-      {
-        id: 'gemini',
-        title: t('cn.geminiTarget'),
-        desc: geminiDescription() + ' ' + geminiDesktopStatus(),
-        done: !!(running && routeFresh && geminiChannel && isActiveState(geminiChannel.state) && geminiChannel.request_seen),
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'connectors';
-          wrap.append(connectorCard('gemini', 'ComGu Gemini', geminiConnectorTag(), surfaceServer('gemini'), geminiChannel), geminiDesktopPermission('connections'));
-          return wrap;
-        },
-      },
-      {
-        id: 'routing',
-        title: t('cn.routeChoice'),
-        desc: t(routingActive ? 'cn.routeReady' : 'cn.routeUnverified') + ' · ' + t('step.routingDesc'),
-        done: routingActive,
-        body: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'routes';
-          const other = document.createElement('details');
-          other.dataset.step = 'other-routes';
-          other.open = openSteps.has('other-routes');
-          const summary = document.createElement('summary');
-          summary.textContent = t('cn.otherRoutes');
-          other.append(summary);
-          for (const item of routing) {
-            const row = routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
-              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null,
-              item.id === 'tailscale' ? preservedManaged : null);
-            const selected = item.id === state.route || (state.route === 'oai_tunnel' && item.id === 'oai_desktop_tunnel');
-            (selected ? wrap : other).append(row);
-          }
-          (state.route === 'manual' ? wrap : other).append(manualOriginRow());
-          other.addEventListener('toggle', () => {
-            if (!other.open) {
-              other.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
-              other.querySelectorAll('form.route-setup').forEach(form => {
-                form.reset();
-                const disclosure = form.closest('details');
-                if (disclosure && disclosure !== other) disclosure.open = false;
-              });
-            }
-          });
-          wrap.append(other);
-          return wrap;
-        },
-      },
+    const gpt=gptSaved(), z=hostedStatus, ts=managedStatus;
+    const verified=state.coreFresh&&state.editorFresh&&!state.stopping;
+    const ownRoots=state.editorFresh ? state.editor?.roots||[] : [];
+    const shared=ownRoots.filter(r=>r.chatgpt);
+    const actualCall=state.connectionsFresh && !!coreChannel?.request_seen && isActiveState(coreChannel?.state);
+    const stageValue=(known,v)=>t(!known?'st.notReported':v?'classic.observed':'classic.notObserved');
+    setText(byId('geminiScope'),hostedRoots.length?hostedRoots.map(r=>'/'+r.alias).join(', '):t('folders.empty'));
+    setText(byId('geminiStatus'),geminiDescription());
+    const freshGem=verified&&!!(z||ts);
+    const stages=[
+      ['classic.local',state.coreFresh,coreRunning()],
+      ['classic.https',freshGem,!!(z?.proof_ready||ts?.proof_ready)],
+      ['classic.oauth',freshGem,!!((z?.proof_ready&&z.resumable)||(ts?.proof_ready&&ts.resumable))],
+      ['classic.request',state.connectionsFresh&&!!geminiChannel,!!geminiChannel?.request_seen],
     ];
-
-    const routingStep = steps.find(step => step.id === 'routing');
-    steps.splice(steps.indexOf(routingStep), 1);
-    steps.splice(2, 0, routingStep);
-    let firstOpen = null;
-    let doneCount = 0;
-    const chosenConnector = routeTarget === 'gpt' ? 'chatgpt' : 'gemini';
-    for (const step of steps) {
-      if (['chatgpt','gemini'].includes(step.id) && step.id !== chosenConnector) continue;
-      const ready = step.id === 'folder' ? !!(selectedRoots?.length && !state.editorStatus && state.coreFresh) : step.done;
-      if (ready) doneCount += 1;
-      else if (!firstOpen) firstOpen = step;
+    byId('geminiStages').replaceChildren(...stages.map(([k,known,v])=>el('li','',t(k)+': '+stageValue(known,v))));
+    const zp=byId('native-zrok'),tp=byId('native-tailscale');
+    zp.replaceChildren(hostedZrokControls(preservedHostedZrok));
+    tp.replaceChildren(routeRow('tailscale',channels.tailscale,preservedTailscale,preservedManaged));
+    const pair=byId('geminiPair');pair.disabled=!canEdit();
+    setText(pair,t(z?.proof_ready || ts?.proof_ready?'classic.pairingView':'setup.geminiConnect'));
+    const disconnect=byId('geminiDisconnect');const liveGem=[!!(z?.proof_ready||z?.busy),!!(ts?.proof_ready||ts?.busy||ts?.retained)];
+    disconnect.hidden=!liveGem.includes(true);disconnect.disabled=!canEdit();
+    disconnect.title=liveGem.every(Boolean)?t('classic.chooseDisconnect'):t(liveGem[0]?'route.zrokHostedStop':'route.tsManagedStop');
+    byId('native-gemini-details').replaceChildren(connectorCard('gemini','ComGu Gemini',geminiConnectorTag(),surfaceServer('gemini'),geminiChannel),geminiDesktopPermission('connections'));
+    const local=byId('native-core-first');local.replaceChildren();
+    if(!running){local.append(hint(t('step.core')),powerButton());}
+    const other=byId('setup-advanced-routes'); other.replaceChildren(manualOriginRow());
+    const prior=state.editor?.saved_providers?.zrok2;
+    if(prior?.enabled || prior?.saved_ready) other.append(routeRow('zrok2',channels.zrok2));
+    byId('wizAddFolder').disabled=!canEdit();
+    setText(byId('wizFolders'),shared.length?shared.map(r=>'/'+r.alias).join(', '):t('folders.empty'));
+    paintOpenAiFields();
+    const phase=gptTransport();
+    const complete={folder:verified&&shared.length>0,tunnel:verified&&!!gpt?.core_id,key:verified&&gpt?.credential_state==='protected',connect:phase==='verified',chatgpt:actualCall};
+    let first=true;
+    for(const li of byId('wizard').querySelectorAll('li[data-step]')){
+      const done=complete[li.dataset.step]===true;
+      li.classList.toggle('is-done',done);li.classList.toggle('is-current',first&&!done);
+      if(first&&!done) {li.setAttribute('aria-current','step');first=false;} else li.removeAttribute('aria-current');
     }
-    setText(elements.setupCount, t('cn.readySelected', { ready: doneCount, target: t(routeTarget === 'gpt' ? 'cn.gptTarget' : 'cn.geminiTarget') }));
-
-    const list = document.createElement('ol');
-    list.className = 'wizard';
-    for (const step of steps) {
-      if (['gemini', 'chatgpt'].includes(step.id) && step.id !== chosenConnector) continue;
-      const item = document.createElement('li');
-      const current = !!(firstOpen && firstOpen.id === step.id);
-      item.className = 'step' + (step.done ? ' is-done' : '') + (current ? ' is-current' : '');
-      const mark = document.createElement('span');
-      mark.className = 'step-mark';
-      mark.setAttribute('aria-hidden', 'true');
-      const body = document.createElement('div');
-      body.className = 'step-body';
-      const heading = document.createElement('h3');
-      heading.textContent = step.title;
-      if (current) item.setAttribute('aria-current', 'step');
-      const paragraph = document.createElement('p');
-      paragraph.textContent = step.desc;
-      body.append(heading, paragraph);
-      // Users must be able to inspect previously completed connections, not
-      // mistake a historical request for current provider authentication.
-      if (step.id === 'routing' || (step.done && ['chatgpt', 'gemini'].includes(step.id))) {
-        const disclosure = document.createElement('details');
-        disclosure.dataset.step = step.id;
-        disclosure.open = priorSteps.has(step.id) ? priorSteps.get(step.id) : !step.done;
-        const summary = document.createElement('summary');
-        summary.textContent = t('cn.details');
-        disclosure.append(summary, step.body());
-        if (step.id === 'routing') {
-          disclosure.addEventListener('toggle', () => {
-            if (!disclosure.open) {
-              const draft = disclosure.querySelector('details[data-openai-setup]');
-              if (draft) {
-                draft.querySelector('input[type=password]').value = '';
-                draft.open = false;
-              }
-              const observation = disclosure.querySelector('details[data-tailscale-setup]');
-              if (observation) {
-                observation.querySelector('form').reset();
-                observation.open = false;
-              }
-              const hosted = disclosure.querySelector('details[data-zrok-hosted-setup]');
-              if (hosted) {
-                hosted.querySelector('form').reset();
-                hosted.open = false;
-              }
-            }
-          });
-        }
-        body.append(disclosure);
-      } else {
-        body.append(step.body());
-      }
-      item.append(mark, body);
-      list.append(item);
-    }
-    elements.setupBody.append(list, hint(t('cn.endpointNote')));
+    const allDone=Object.values(complete).every(Boolean);
+    byId('wizard').classList.toggle('is-tidy',allDone&&!state.showFinished);
+    byId('wizExpand').hidden=!allDone;
+    byId('wizExpand').setAttribute('aria-expanded',String(state.showFinished));
+    setText(byId('wizExpand'),t(state.showFinished?'setup.hideFinishedSteps':'setup.showAllSteps'));
+    setText(byId('wizConnect'),t(gpt?.enabled?'common.disconnect':'common.connect'));
+    byId('wizConnect').disabled=!canEdit()||!(gpt?.enabled||gpt?.saved_ready||gptBinding());
+    setText(byId('wizStatus'),t('classic.transport.'+phase));
+    const statusNode=byId('wizStatus');statusNode.title=state.connectionsFresh?channels.oai_tunnel?.detail||'':'';
+    const cards=byId('connectorCards');
+    cards.replaceChildren(connectorCard('core','ComGu Core',t('cn.required'),surfaceServer('core'),coreChannel),
+      connectorCard('desktop','ComGu Desktop',t('cn.optional'),surfaceServer('desktop'),desktopChannel));
+    if(gpt?.desktop_invalid) cards.append(hint(t('route.desktopInvalid')));
+    if(gpt?.desktop_saved) cards.append(hint(t('route.desktopSaved')));
+    setText(byId('chatgptConn'),t('classic.headerScope'));
+    setText(byId('wizChatgpt'),stageValue(state.connectionsFresh&&!!coreChannel,actualCall));
+    const badge=byId('setupBadge');badge.hidden=phase==='verified'&&actualCall;
+    badge.title=t('classic.setupRemaining');
+    byId('setup-count').hidden=true;
+    for(const btn of document.querySelectorAll('[data-open-setup-link]')) btn.disabled=!canEdit();
     if (selection) {
       const input = [...elements.setupBody.querySelectorAll('input[readonly]')]
         .find(candidate => candidate.dataset.fieldKey === selection.key && candidate.value === selection.value);
@@ -3005,7 +3015,7 @@
   }
 
   function renderConnections() {
-    const setupKey = lang + '|' + JSON.stringify([state.route,
+    const setupKey = lang + '|' + JSON.stringify([state.page,
       state.core, state.coreError, state.coreFresh, state.toolsFresh, state.connectionsFresh,
       state.settings?.approved_roots, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.connections, state.connectionsError,
@@ -3042,7 +3052,7 @@
     const problem = isProblem(job);
     // v3 Chat toolBody: keep the open call keyed by durable ID, not DOM position.
     const disclosure = document.createElement('details');
-    disclosure.className = 'tool';
+    disclosure.className = 'tool job-receipt';
     disclosure.open = job.id === state.selectedId;
     const row = document.createElement('summary');
     row.className = 'job' + (disclosure.open ? ' is-sel' : '');
@@ -3127,7 +3137,23 @@
     if (!data) historyEmpty = listEmpty;
     else if (state.filter === 'problems') historyEmpty = t('act.emptyProblems');
     else historyEmpty = t('act.emptyHistory');
-    renderJobList(elements.historyList, shown, 'history', historyEmpty);
+    const events=sessionEvents(state.filter), scroll=elements.historyList.scrollTop;
+    elements.historyList.classList.toggle('only-device',state.filter==='device');
+    elements.historyList.replaceChildren();
+    const timeline=[...shown.map(job=>({job,ms:job.started_at||job.created_at||0})),...events.map(event=>({event,ms:event.timestamp_ms}))].sort((a,b)=>b.ms-a.ms);
+    for(const {job,event} of timeline){
+      const item=el('div');item.setAttribute('role','listitem');item.append(job?jobRow(job,'history'):receiptRow(event));elements.historyList.append(item);
+    }
+    if(!timeline.length)elements.historyList.append(empty(state.filter==='device'&&data?t('legacy.deviceEmpty'):historyEmpty));
+    elements.historyList.scrollTop=scroll;
+    byId('activityRunning').hidden=!running.length||state.filter==='problems';
+    setText(byId('versionLine'),t('classic.copyScope'));
+    const problemCount=[...history,...running].filter(isProblem).length+sessionEvents('problems').length;
+    problemBadge(byId('logProblems'),problemCount);
+    for(const id of ['copy-activity-json','copy-activity-text']){
+      const b=byId(id);b.disabled=!canReadOwner()||!state.receipts?.revision||!sessionEvents(state.filter).length;b.title=t('classic.copyScope');
+    }
+    if(state.receipts?.truncated) elements.historyList.prepend(hint(t('classic.boundedEvents')));
     if (data && !state.activityFresh) elements.historyList.prepend(hint(t('act.staleSnapshot')));
     if (data?.truncated) {
       elements.historyList.prepend(hint(t('act.truncated', { n: data.running.length + data.history.length })));
@@ -3298,7 +3324,7 @@
   }
 
   function renderActivity() {
-    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh, state.filter]);
+    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh,state.filter,state.receipts?.revision,canReadOwner()]);
     const timeline = elements.runningList.closest('[data-panel="activity"]');
     const scroll = timeline.scrollTop;
     if (changed('activityLists', listKey)) renderActivityLists();
@@ -3413,6 +3439,7 @@
     for (const [name, available, enabled, key] of [
       ['autostart', prefs.autostart_available, prefs.autostart_enabled, 'prefs.autostart'],
       ['close_to_tray', prefs.tray_available, prefs.close_to_tray, 'prefs.tray'],
+      ['update_check_on_startup', prefs.update_check_available, prefs.update_check_on_startup, 'classic.startupUpdates'],
     ]) {
       const row = document.createElement('div');
       row.className = 'perm';
@@ -3522,7 +3549,7 @@
       pad.append(kv);
       const actions = document.createElement('div');
       actions.className = 'row-actions';
-      actions.append(powerButton());
+      // The stable Start/Stop control lives beside the Core status, not on the OpenAI header.
       if (running && core.owned) {
         const restart = document.createElement('button');
         restart.type = 'button';
@@ -3729,6 +3756,7 @@
 
   function markActivityStale() {
     state.activityFresh = false;
+    state.receipts=state.health=state.checks=null;
     state.detailFresh = false;
     // Pending old-profile/job details must never revive current-looking
     // status after the owner is busy, stopped or taking a lifecycle action.
@@ -4097,6 +4125,30 @@
     }
   }
 
+  function refreshOwnerReport(command,field){
+    return coalescedRead(command,ownerReadEpoch,async epoch=>{
+      if(!canReadOwner()){state[field]=null;return false;}
+      let data=null;
+      try{data=await invoke(command);}catch(_){/* unverified, not a synthetic success */}
+      if(epoch!==ownerReadEpoch()||!canReadOwner()) return false;
+      state[field]=data;render();return data!=null;
+    });
+  }
+  async function runChecks(){
+    if(state.checksBusy||!canReadOwner())return;
+    const epoch=ownerReadEpoch();state.checksBusy=true;render();
+    try{const result=await serializedProjection(()=>epoch===ownerReadEpoch()&&canReadOwner()?invoke('owner_run_checks'):null);
+      if(result && epoch===ownerReadEpoch()&&canReadOwner())state.checks=result;
+    }catch(_){toast(t('classic.checksFailed'));}
+    finally{state.checksBusy=false;render();}
+  }
+  async function copyActivity(format,filter){
+    if(!canReadOwner()||!state.receipts?.revision||!sessionEvents(filter).length)return;
+    const {revision}=state.receipts;
+    try{const ok=await invoke('owner_activity_copy',{format,filter,revision});toast(t(ok===true?'ui.copied':'ui.copyFailed'));}
+    catch(_){toast(t('ui.copyFailed'));void refreshOwnerReport('owner_activity_snapshot','receipts');}
+  }
+
   function canChangeCore() {
     // Native can_start includes the no_profile state after a canceled setup.
     // A fresh native owner response, not a renderer status-name heuristic,
@@ -4164,7 +4216,11 @@
         if (state.stopping || generation !== pageGeneration) continue;
         if (page === 'home' || page === 'connections') await refreshTools();
         if (state.stopping || generation !== pageGeneration) continue;
-        if (page === 'home' || page === 'activity') await refreshActivity();
+        if (page==='home'||page==='activity') {
+          await refreshActivity();
+          if(canReadOwner() && generation===pageGeneration) await refreshOwnerReport('owner_activity_snapshot','receipts');
+          if(page==='home'&&canReadOwner()&&generation===pageGeneration)await refreshOwnerReport('owner_health_snapshot','health');
+        }
         if (page === 'status') await refreshUpdateStatus();
       } while (!state.stopping && generation !== pageGeneration);
       return state.coreFresh;
@@ -4175,6 +4231,7 @@
   function showPage(page) {
     if (state.page !== page) pageGeneration += 1;
     if (page !== 'connections') {
+      clearOpenAiDraft();
       const draft = elements.setupBody.querySelector('details[data-openai-setup]');
       if (draft) {
         draft.querySelector('input[type=password]').value = '';
@@ -4192,7 +4249,7 @@
       }
     }
     state.page = page;
-    if (page === 'status') refreshDesktopPreferences();
+    if (page === 'connections') refreshDesktopPreferences();
     for (const panel of elements.panels) {
       panel.classList.toggle('is-active', panel.dataset.panel === page);
     }
@@ -4211,7 +4268,7 @@
   }
   for (const button of elements.filterButtons) {
     button.addEventListener('click', () => {
-      state.filter = button.dataset.filter === 'problems' ? 'problems' : 'all';
+      state.filter = ['device','all','problems'].includes(button.dataset.filter)?button.dataset.filter:'device';
       render();
     });
   }
@@ -4222,38 +4279,88 @@
       render();
     });
   }
-  elements.themeToggle.addEventListener('click', () => {
-    const root = document.documentElement;
-    const dark = root.getAttribute('data-theme') !== 'light';
-    root.setAttribute('data-theme', dark ? 'light' : 'dark');
-    renderHeader();
+  let displayLoaded=false, displayBusy=false;
+  function applyDisplay(prefs){
+    if(!prefs || !['en','th'].includes(prefs.locale)||!['light','dark'].includes(prefs.theme))return false;
+    lang=prefs.locale;document.documentElement.dataset.theme=prefs.theme;
+    clearRendered();applyLocale();render();return true;
+  }
+  async function saveDisplay(locale,theme){
+    if(!displayLoaded||displayBusy)return;
+    displayBusy=true;elements.themeToggle.disabled=elements.localeSelect.disabled=true;
+    try{applyDisplay(await invoke('set_desktop_display_preferences',{locale,theme}));}
+    catch(_){elements.localeSelect.value=lang;toast(t('edit.failed'));}
+    finally{displayBusy=false;elements.themeToggle.disabled=elements.localeSelect.disabled=false;}
+  }
+  elements.themeToggle.addEventListener('click',()=>saveDisplay(lang,document.documentElement.dataset.theme==='dark'?'light':'dark'));
+  elements.localeSelect.addEventListener('change',()=>saveDisplay(elements.localeSelect.value,document.documentElement.dataset.theme));
+  const updateDialog=byId('update-panel');
+  elements.version.addEventListener('click',()=>{
+    if(updateDialog.open)return;
+    if(typeof updateDialog.showModal!=='function'){toast(t('up.unavailable'));return;}
+    updateDialog.showModal();byId('update-close').focus();void updateCheck();
   });
-  elements.localeSelect.addEventListener('change', () => {
-    lang = elements.localeSelect.value === 'th' ? 'th' : 'en';
-    clearRendered();
-    applyLocale();
-    render();
+  byId('update-close').addEventListener('click',()=>updateDialog.close());
+  updateDialog.addEventListener('close',()=>elements.version.focus({preventScroll:true}));
+  elements.power.addEventListener('click',headerConnect);
+  byId('runChecks').addEventListener('click',runChecks);
+  byId('closeChecks').addEventListener('click',()=>{state.checks=null;render();byId('runChecks').focus();});
+  byId('home-read-only').dataset.focus='readonly';
+  byId('home-read-only').addEventListener('click',()=>{if(canEdit()&&state.settings)void saveSetting(()=>invoke('set_read_only',{enabled:!state.settings.read_only}));});
+  byId('home-add-folder').dataset.focus='add-home';
+  byId('home-add-gemini').dataset.focus='add-gemini-home';
+  byId('home-add-gemini').addEventListener('click',()=>{
+    if(canEdit()&&state.core?.platform==='windows'&&state.editor?.gemini_folder_add_available===true)
+      void saveSetting(()=>invoke('folder_add_gemini'));
   });
-  // Classic header Version dialog: reuse the exact same authenticated updater
-  // surface as Status. Opening only reads local state; checking/downloading
-  // is an explicit action. The native dialog owns focus trapping and Escape.
-  const updateDialog = document.getElementById('update-panel');
-  const updateCard = document.getElementById('update-card');
-  const updateHome = updateCard.parentElement;
-  elements.version.addEventListener('click', () => {
-    if (updateDialog.open) return;
-    if (typeof updateDialog.showModal !== 'function') { showPage('status'); return; }
-    document.getElementById('update-dialog-body').append(updateCard);
-    updateDialog.showModal();
-    document.getElementById('update-close').focus();
-    void refreshUpdateStatus();
+  for(const id of ['home-add-folder','wizAddFolder'])byId(id).addEventListener('click',()=>saveSetting(()=>invoke('folder_add')));
+  byId('wizExpand').addEventListener('click',()=>{state.showFinished=!state.showFinished;delete rendered['connection-setup'];renderConnections();});
+  byId('wizSave').addEventListener('click',()=>changeOpenAi(false));
+  byId('wizConnect').addEventListener('click',()=>changeOpenAi(true));
+  byId('removeApiKey').addEventListener('click',()=>{
+    if(canEdit()&&gptSaved()?.can_forget_credentials&&!gptSaved().enabled)
+      void saveSetting(()=>invoke('forget_openai_credentials'));
   });
-  document.getElementById('update-close').addEventListener('click', () => updateDialog.close());
-  updateDialog.addEventListener('close', () => {
-    updateHome.append(updateCard);
-    elements.version.focus({preventScroll:true});
+  for(const b of document.querySelectorAll('[data-open-setup-link]')){
+    b.addEventListener('click',async()=>{if(!canEdit())return;try{await invoke('open_setup_link',{target:b.dataset.openSetupLink});}catch(_){toast(t('classic.openFailed'));}});
+  }
+  byId('native-core-power').addEventListener('click',toggleCore);
+  byId('geminiDisconnect').addEventListener('click',()=>{
+    if(!canEdit())return;const z=hostedZrokStatus(),s=hostedTailscaleStatus();const a=z?.proof_ready||z?.busy,b=s?.proof_ready||s?.busy||s?.retained;
+    if(a&&b){byId('geminiZrokSetup').open=true;byId('geminiRouteEditor').open=true;byId('geminiZrokSetup').querySelector('summary').focus();toast(t('classic.chooseDisconnect'));}
+    else if(a)return hostedZrokAction('stop_hosted_zrok',undefined,'route.zrokHostedStopDone');
+    else if(b)return managedTailscaleAction('stop_hosted_tailscale',undefined,'route.tsManagedStopped');
   });
-  elements.power.addEventListener('click', toggleCore);
+  byId('geminiPair').addEventListener('click',()=>{
+    if(!canEdit())return;
+    const z=hostedZrokStatus(),ts=hostedTailscaleStatus();
+    if(z?.proof_ready && ts?.proof_ready){byId('geminiZrokSetup').open=byId('geminiRouteEditor').open=true;byId('geminiZrokSetup').querySelector('summary').focus();toast(t('classic.choosePairing'));return;}
+    if(z?.proof_ready)return hostedZrokAction('arm_hosted_zrok_pairing');
+    if(ts?.proof_ready)return managedTailscaleAction('arm_hosted_tailscale_pairing');
+    if(z?.saved_route&&!z.busy)return hostedZrokAction('connect_hosted_zrok',{issuer:'',selectedRoot:''},'route.zrokHostedVerifyDone');
+    if(!hostedGeminiRoots().length){
+      showPage('home');const button=byId('home-add-gemini');
+      if(!button.hidden&&!button.disabled)button.focus();
+      else if(!button.hidden){byId('home-add-folder').closest('section').querySelector('h2')?.scrollIntoView?.({block:'nearest'});toast(t('classic.selectGeminiRoot'));}
+      else byId('home-add-folder').focus();
+      return;
+    }
+    byId('geminiZrokSetup').open=true;
+    const section=byId('native-zrok').querySelector('details');if(section)section.open=true;
+    section?.querySelector('input[name=issuer]')?.focus();
+  });
+  byId('geminiCheck').addEventListener('click',async()=>{const ok=await refreshActive();toast(t(ok&&state.editorFresh&&state.connectionsFresh?'cn.refreshed':'cn.refreshFailed'));});
+  byId('home-copy-activity').addEventListener('click',()=>copyActivity('text','all'));
+  byId('copy-activity-json').addEventListener('click',()=>copyActivity('json',state.filter));
+  byId('copy-activity-text').addEventListener('click',()=>copyActivity('text',state.filter));
+  window.addEventListener('comgu-open-setup',()=>showPage('connections'));
+  for(const id of ['geminiZrokSetup','geminiRouteEditor'])byId(id).addEventListener('toggle',()=>{
+    const p=byId(id);if(!p.open)for(const form of p.querySelectorAll('form')){form.reset();const formBox=form.closest('details');if(formBox!==p)formBox.open=false;}
+  });
+  elements.themeToggle.disabled=elements.localeSelect.disabled=true;
+  void invoke('desktop_display_preferences').then(prefs=>{
+    if(applyDisplay(prefs)){displayLoaded=true;elements.themeToggle.disabled=elements.localeSelect.disabled=false;}
+  }).catch(()=>{/* unavailable native prefs: never claim a persisted change */});
   document.getElementById('connections-refresh').addEventListener('click', async () => {
     const verified = state.coreFresh || await refreshCore();
     const result = verified && coreRunning() && await refreshConnections();

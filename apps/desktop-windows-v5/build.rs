@@ -3,7 +3,7 @@
 use std::{env, fs, path::PathBuf};
 use tauri_build::{Attributes, WindowsAttributes};
 
-// Resized from artwork/app-icon-source.png; the same asset is used by Tauri.
+// Resized from the original artwork/comgu-logo.jpg; the same asset is used by Tauri.
 const ICON: &[u8] = include_bytes!("icons/icon.ico");
 const MANIFEST: &str = include_str!("ComGu5Desktop.exe.manifest");
 
@@ -19,11 +19,11 @@ fn main() {
     );
 
     println!("cargo:rerun-if-changed=icons/icon.ico");
-    assert_eq!(ICON.len(), 53397, "checked-in icon extent");
+    assert_eq!(ICON.len(), 131384, "checked-in icon extent");
     assert_eq!(
         &ICON[..6],
-        &[0, 0, 1, 0, 9, 0],
-        "ICO header and nine image sizes"
+        &[0, 0, 1, 0, 6, 0],
+        "ICO header and six v4 mascot image sizes"
     );
     let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"))
         .join("comgu5-desktop.ico");

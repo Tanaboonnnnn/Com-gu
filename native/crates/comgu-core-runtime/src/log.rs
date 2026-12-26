@@ -20,6 +20,7 @@ const MAX_DETAIL_BYTES: usize = 160;
 
 #[derive(Clone)]
 pub struct BoundedLog {
+    observations: comgu_mcp_server::OwnerObservations,
     path: PathBuf,
     limit: usize,
 }
@@ -28,7 +29,11 @@ impl BoundedLog {
     pub fn open(profile: &Path, limit: usize) -> Self {
         let limit = limit.clamp(MIN_LOG_LIMIT_BYTES, MAX_LOG_LIMIT_BYTES);
         let path = profile.join(LOG_FILE_NAME);
-        let log = Self { path, limit };
+        let log = Self {
+            path,
+            limit,
+            observations: Default::default(),
+        };
         let _ = log.prepare();
         log
     }
@@ -41,7 +46,22 @@ impl BoundedLog {
         self.limit
     }
 
+    pub fn observations(&self) -> &comgu_mcp_server::OwnerObservations {
+        &self.observations
+    }
+
     pub fn event(&self, event: &str, detail: &str) {
+        // Only fixed classifications and allow-listed operation names enter the feed.
+        // Paths, credentials, dialog/log text and untrusted provider lines never do.
+        let failed = matches!(
+            event,
+            "gateway_refused"
+                | "connection_cleanup_unconfirmed"
+                | "zrok_startup_proof_unavailable"
+                | "zrok_owner_observation_unavailable"
+        ) || detail.starts_with("state=refused ")
+            || detail == "state=cleanup_unconfirmed";
+        self.observations.observe_runtime(event, failed);
         let _ = self.try_event(event, detail);
     }
 

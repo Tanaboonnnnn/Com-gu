@@ -107,6 +107,35 @@ fn wait_for_line(process: &OpenAiProcess, predicate: impl Fn(&str) -> bool) -> S
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn supervised_openai_helper_starts_without_a_console() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let probe = "COMGU_MOCK_PROBE_CONSOLE";
+    // Positive control: opening the console device succeeds even when the
+    // standard streams are redirected. This is synthetic hosted Windows QA.
+    let with_console = Command::new(env!("CARGO_BIN_EXE_mock-tunnel-client"))
+        .creation_flags(0x10) // CREATE_NEW_CONSOLE
+        .env(probe, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .status()
+        .unwrap();
+    assert_eq!(with_console.code(), Some(23));
+    let dir = temp_dir("openai-consoleless");
+    let health = dir.join("health.url");
+    let mut supervised = OpenAiProcess::spawn_with_env(
+        &plan(health.to_str().unwrap()),
+        &[(probe.into(), "1".into())],
+    )
+    .unwrap();
+    assert_eq!(supervised.wait().unwrap().code(), Some(0));
+    assert!(!health.exists(), "the probe must not try to connect");
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn unexpected_clean_exit_has_positive_os_pipe_and_listener_evidence() {
     use std::sync::mpsc::RecvTimeoutError;

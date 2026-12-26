@@ -28,6 +28,17 @@ fn main() {
 }
 
 fn run() -> i32 {
+    // A real console device is independent of redirected stdout/stderr.
+    // CI-only child probe: no HTTP requests or private profile required.
+    #[cfg(windows)]
+    if std::env::var_os("COMGU_MOCK_PROBE_CONSOLE").is_some() {
+        let attached = std::fs::OpenOptions::new()
+            .write(true)
+            .open(r"\\.\CONOUT$")
+            .is_ok();
+        return if attached { 23 } else { 0 };
+    }
+
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("run") {
         println!(

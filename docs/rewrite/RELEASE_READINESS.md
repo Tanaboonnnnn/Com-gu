@@ -1,6 +1,25 @@
 # Release readiness
 
-## ComGu 5.0.3 (development candidate; NOT release evidence)
+## ComGu 5.0.4 (development candidate; NOT release evidence)
+
+Installer identity remains ComGu 5; the desktop frame title is ComGu. Fresh install
+and upgrade checks use the byte- and SHA-256-pinned published 5.0.3 MSI and DEB
+as predecessors. Existing 5.0.3 proof does not verify a 5.0.4 build. Candidate
+builds, installed probes and visible tray behavior remain NOT_RUN until evidence
+from this exact integration commit is recorded. No live-account result or
+permission to publish follows from this file.
+
+[Released 5.0.3 and its installer checksums](https://github.com/Tanaboonnnnn/Com-gu/releases/tag/comgu5-5.0.3), source `4e761d7c0603f982e0e09cdae8ddf90974b45a56`.
+
+The optional Ubuntu installed tray check uses the real Xfce status panel on the disposable
+X11 session, never a production dependency. It requires an otherwise empty tray, the installed
+app's D-Bus PID and exact packaged CRT pixels, an actual visible panel change and its removal
+when the app exits. Only a successful bounded panel crop is retained as the separate one-day
+`comgu5-qa-installed-tray` artifact. A missing host or unobservable pixels is NOT_RUN, not
+PASS; a different observed icon is FAIL. Neither result establishes Windows Explorer visibility.
+
+## ComGu 5.0.3 (historical pre-publication record)
+
 Based on the immutable released 5.0.2 commit `4613d6cd0d416c8e005baef2646ceef3b89897eb`.
 The 5.0.3 candidate requires CI against **its own final tree**, the existing Windows and Ubuntu installed-owner probes, and fresh/5.0.2-upgrade package proofs. These checks have **NOT_RUN** against this integration checkpoint. Live third-party accounts are **NOT_RUN**; neither this record nor the following historical evidence approves a release.
 

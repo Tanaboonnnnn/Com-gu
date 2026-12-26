@@ -6,6 +6,8 @@ compile_error!("ComGu 5 Desktop currently targets Windows x64 MSVC.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/desktop_activation.rs"]
+mod desktop_activation;
 #[path = "../../desktop-v5/desktop_os_preferences.rs"]
 mod desktop_os_preferences;
 #[path = "../../desktop-v5/desktop_policy.rs"]
@@ -20,6 +22,8 @@ mod lifecycle;
 #[allow(unsafe_code)] // bounded native clipboard ownership and verification only
 #[path = "../../desktop-v5/native_clipboard.rs"]
 mod native_clipboard;
+#[path = "../../desktop-v5/setup_links.rs"]
+mod setup_links;
 #[path = "../../desktop-windows-home/src/origin.rs"]
 mod origin;
 mod updater;
@@ -55,6 +59,15 @@ fn main() -> std::process::ExitCode {
     };
     let paired = status != home_bootstrap::StatusDisplay::NotConnected;
     let hosted = profile.is_none() && !paired;
+    let activation = desktop_activation::Target::default();
+    let _instance = match desktop_activation::Instance::claim(hosted, activation.clone()) {
+        Ok(desktop_activation::Instance::Presented) => return ExitCode::SUCCESS,
+        Ok(guard) => guard,
+        Err(()) => {
+            eprintln!("COMGU_HOME_ACTIVATION_REFUSED");
+            return ExitCode::FAILURE;
+        }
+    };
     let profile = match profile {
         Some(admitted) => Some(admitted),
         None if hosted => comgu_windows_owner_fs::installed_profile_path()
@@ -71,7 +84,7 @@ fn main() -> std::process::ExitCode {
         core_host::CoreHost::spawn(target.clone(), approval)
     });
     let setup_lifecycle = lifecycle.clone();
-    let title = if hosted { "ComGu 5" } else { status.title() };
+    let title = if hosted { "ComGu" } else { status.title() };
     let result = tauri::Builder::default()
         .manage(state)
         .manage(lifecycle.clone())
@@ -82,6 +95,10 @@ fn main() -> std::process::ExitCode {
             activity::activity_list,
             activity::activity_detail,
             lifecycle::activity_copy,
+            lifecycle::owner_diagnostics::owner_activity_snapshot,
+            lifecycle::owner_diagnostics::owner_activity_copy,
+            lifecycle::owner_diagnostics::owner_health_snapshot,
+            lifecycle::owner_diagnostics::owner_run_checks,
             activity::core_status,
             activity::core_start,
             activity::core_restart,
@@ -103,6 +120,8 @@ fn main() -> std::process::ExitCode {
             lifecycle::show_manual_origin,
             lifecycle::copy_connection_field,
             lifecycle::configure_openai_core,
+            lifecycle::forget_openai_credentials,
+            setup_links::open_setup_link,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,
             lifecycle::connect_hosted_tailscale,
@@ -116,6 +135,8 @@ fn main() -> std::process::ExitCode {
             lifecycle::set_gemini_desktop,
             lifecycle::set_gemini_command,
             desktop_session::desktop_preferences,
+            desktop_session::desktop_display_preferences,
+            desktop_session::set_desktop_display_preferences,
             desktop_session::set_desktop_preference,
             desktop_session::desktop_quit,
             updater::update_status,
@@ -134,6 +155,9 @@ fn main() -> std::process::ExitCode {
                 return Err(io::Error::other("Local Home cache unavailable").into());
             }
 
+            let theme = app
+                .state::<desktop_session::DesktopSession>()
+                .window_theme();
             let home = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .use_https_scheme(true)
@@ -142,8 +166,14 @@ fn main() -> std::process::ExitCode {
                 .browser_extensions_enabled(false)
                 .data_directory(path)
                 .incognito(true)
-                // Match the packaged dark initial page without hiding native setup.
-                .background_color(tauri::webview::Color(9, 9, 11, 255))
+                // Original light/dark first paint and native titlebar, before opening Home.
+                .theme(Some(theme.native()))
+                .background_color(theme.background())
+                .inner_size(1080.0, 700.0)
+                .resizable(true)
+                .decorations(true)
+                .fullscreen(false)
+                .visible(false)
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -155,6 +185,8 @@ fn main() -> std::process::ExitCode {
                     io::Error::other("Local Home window unavailable")
                 })?;
 
+            desktop_session::show_home(&home)?;
+            let _ = activation.set(app.handle().clone());
             desktop_session::install(app.handle());
             if wait_for_first_focus {
                 // The native host independently revalidates its current foreground,

@@ -15,6 +15,75 @@ fn all_on() -> LiveContext {
 }
 
 #[test]
+fn owner_activity_distinguishes_discovery_denial_and_real_dispatch_over_loopback() {
+    let server = TestServer::start_with_desktop(all_on());
+    let feed = &server.observations;
+    assert!(feed.check_local_listener());
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let desktop = server.desktop_path();
+    let gemini = server.gemini_path();
+    assert!(feed.facts().unwrap().last_chatgpt_call_ms.is_none());
+    for path in [&core, &desktop, &gemini] {
+        let _ = post_json(port, &host, path, &list_body(false));
+    }
+    let _ = post_json(
+        port,
+        &host,
+        &core,
+        &call_body(json!(1), "not_a_tool", json!({})),
+    );
+    let _ = post_json(
+        port,
+        &host,
+        "/missing",
+        &call_body(json!(2), "read", json!({})),
+    );
+    assert_eq!(feed.facts().unwrap().calls, 0);
+    assert!(feed.snapshot().unwrap().events.is_empty());
+    for (path, name) in [(&gemini, "read"), (&desktop, "observe"), (&core, "find")] {
+        let response = post_json_headers(
+            port,
+            &host,
+            path,
+            &call_body(
+                json!(3),
+                name,
+                json!({"private":"DO_NOT_EXPORT", "fail":name=="find"}),
+            ),
+            &[("x-request-id", "DO_NOT_EXPORT")],
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.sse_json()["result"]["isError"]
+                .as_bool()
+                .unwrap_or(false),
+            name == "find"
+        );
+    }
+    let snap = feed.snapshot().unwrap();
+    assert_eq!(
+        snap.events
+            .iter()
+            .map(|e| (e.source, e.operation, e.status))
+            .collect::<Vec<_>>(),
+        [
+            ("core", "find", "error"),
+            ("desktop", "observe", "ok"),
+            ("gemini", "read", "ok")
+        ]
+    );
+    let facts = feed.facts().unwrap();
+    assert_eq!((facts.calls, facts.errors), (3, 1));
+    assert!(facts.last_chatgpt_call_ms.is_some());
+    assert!(facts.last_verified_link_ms.is_none());
+    let serialized = serde_json::to_string(&snap).unwrap();
+    assert!(!serialized.contains("DO_NOT_EXPORT"));
+    assert!(!serialized.contains(CORE));
+}
+
+#[test]
 fn legacy_initialize_list_and_call_over_real_loopback() {
     let server = TestServer::start(read_ep());
     let host = server.host();

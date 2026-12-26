@@ -11,7 +11,7 @@ on:
       release_tag:
         description: 'Draft release tag (must not start with v: v* tags trigger the v4 publish workflow)'
         required: false
-        default: 'comgu5-5.0.3'
+        default: 'comgu5-5.0.4'
         type: string
       create_draft_release:
         description: 'Create or update the DRAFT GitHub release with the built artifacts; never publishes'
@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           echo "v5-release.yml is registered from this push (workflow_dispatch requires a prior run when the file is not on the default branch)."
           echo "Dispatch the draft build with:"
-          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.3"
+          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.4"
 
   v5-windows-core-link-only:
     name: Windows x64 — ComGu 5 MSI
@@ -83,7 +83,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f4e13a86e9895a9f31c604dd77a5280f16032f0e6ac8037af305efe2f4746d40') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c55da2a14358e1264dafa74ee2eb86348bbf1e9e19e027fef849ac8cc43fcdea') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -136,7 +136,7 @@ jobs:
           }
           [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.windows-x64'), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
           Write-Output ("WINDOWS_RELEASE_ARTIFACT msi_bytes=" + $bytes + " msi_sha256=" + $sha)
-      - name: Verify exact installed MSI fresh Setup and 5.0.2 upgrade (hosted evidence)
+      - name: Verify exact installed MSI fresh Setup and 5.0.3 upgrade (hosted evidence)
         continue-on-error: true
         timeout-minutes: 16
         shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
@@ -148,7 +148,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'ea4c8fc09d9ea7bec92bae922c7f9776aa27b2a90f4f5c14e55dae44276e5c36') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c65994144c7c316599f971ff8425676528d3bb38bd11c70a55a25f125ea92b93') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -582,31 +582,35 @@ jobs:
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
-          cab049681507347d9e764dc3551e991f3db581e801d3f8a8595269881355ffc8  apps/desktop-linux-v5/Cargo.toml
-          7c68d0bc6b84b05b2b5b712812a9dbbbd2e64bc3c3a79ea719ba0dec2cf64761  apps/desktop-linux-v5/Cargo.lock
+          24145d24e5343a6c5e6237a193634edfa443f53ff864117c63277fecb003978d  apps/desktop-linux-v5/Cargo.toml
+          c6a5c2bd18b3450e3eecb425794fe7829d1a11e935216885b5230a31d9192460  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          0c04dbfafeccf0ef483805ce232ad50fe2aaacdb0468d6c90feb3f32e691911b  apps/desktop-linux-v5/tauri.conf.json
-          06fabf1885244ec020d331e1ec34388f732922c0c735b012f3961f9e3c064860  apps/desktop-linux-v5/src/main.rs
-          2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
+          65425ad93703f5362948c63c8d259ea72cbe6f0ba0657110cde92d74fcdbd148  apps/desktop-linux-v5/tauri.conf.json
+          b4988e4cdc528bd9606a7a4381aeb0f54297ef9144feaee2e108a1326038064d  apps/desktop-linux-v5/src/main.rs
+          2f4567000889e7dafae5a362c8accd352d5d1e29cdf929a7baa109f7c335ee27  apps/desktop-linux-v5/src/status.rs
           1d9e05ca5ad1336d657445731051ec017fd71de7a8398ca702fa14319ae17085  apps/desktop-linux-v5/src/activity.rs
-          23cc0bad04ad47edb90fc92f00a0eb349dd43196db85a1ae5f61d3e5655c4a96  apps/desktop-linux-v5/src/core_host.rs
-          b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          aae3568884e18fd5b7d0a52e3fa645e188990664c9b313a2d696a3ae7a0a13a5  apps/desktop-v5/lifecycle.rs
-          79b1f10f8708c136b7240b1e3278b24e2767fce4af8a3427da5c36ceb604a327  apps/desktop-v5/desktop_os_preferences.rs
-          baafe999482e1416c3cff51661fc034fc3a195a6891230718a0ca5c47a95d6f8  apps/desktop-v5/desktop_policy.rs
-          a71735534a4ea112d2911a9fc14da8acf58522cdb19c00019169b94750878a98  apps/desktop-v5/desktop_session.rs
-          d0621b1d9c2a679530ea7c2646c862f62c94239370a0a958b3eb9bf739c54056  apps/desktop-v5/native_clipboard.rs
-          78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23  apps/desktop-linux-v5/icons/icon.png
-          cbd7148612da5c289a352f865435f17dfe6e28971a07e70b26b66795765cf2bc  apps/desktop-v5/assets/index.html
-          bbbc0dd6a61270fb921b6462181c7f995b5d26529025221c54d5b21a431df89e  apps/desktop-v5/assets/activity.js
-          edc1e43f1b2299a95bd46c2768e8cc8d4b66cb490822f8264aff80ae14234b15  apps/desktop-v5/assets/activity.css
-          b976e83daa404054ca37a0611d3990939a54a4408fdc7fdba66a79207593dd69  apps/desktop-linux-v5/tests/test_source.py
+          870febc6d6c725821c7c9cb7d377b292be76117f92b34bd015bc2cad99171a64  apps/desktop-linux-v5/src/core_host.rs
+          38b70f9e8db5d3241aacee8d63e79b789c7de5cda755e9871c7a95b70b288255  apps/desktop-linux-v5/src/updater.rs
+          9688b6ec929d24a0d4b877020a5f28ce78d2950c71286534c574728f36bb1a12  apps/desktop-v5/lifecycle.rs
+          7730db4d96c9831aeb4571f2b622e580e3e6ebb37f503df4adc1081014bc13ce  apps/desktop-v5/desktop_activation.rs
+          b8b4c7a145b8b05486cb66d539d5bed9b27b57a90b3b6160a4d3883396e74d70  apps/desktop-v5/desktop_os_preferences.rs
+          92010d48cdefb45011ba04598a2eeee3523d2270b0bc153579e2607ba208b442  apps/desktop-v5/desktop_policy.rs
+          7dc8f1e81335d75d5548fa6dec59f91b663657674df6bcb78763d5c189f89a6c  apps/desktop-v5/desktop_session.rs
+          3c82a2a7265fb4b74130242d4c80044e1d94a940bcfd1cba236cde67a10dee2d  apps/desktop-v5/native_clipboard.rs
+          2cdd976cafebbaa1fe2cd63771ef2a4d8fff0bd81e4a6fdddce2a32db3b1ba87  apps/desktop-v5/owner_diagnostics.rs
+          988e2f0aeaeac07187abd4fb46b3105bb649290db8844e02cd2c201801184cc3  apps/desktop-v5/pair_dialog.rs
+          b9241fe5820409309b6aa2cd6bc1ac55d013a6a875a1aa093137afa9d6491626  apps/desktop-v5/setup_links.rs
+          0f83df33d1c0c56b6c5315663b9c931adeb7208f37e442e0d4d6ef542811c391  apps/desktop-linux-v5/icons/icon.png
+          9390f9402aabe99d5e61aee914b20a08c6d14df61442961d5253bc9e4112e9b1  apps/desktop-v5/assets/index.html
+          7779c1a63c415d044480abb771e0b2a66265fc6e6243260e3d1e07ebff2aed37  apps/desktop-v5/assets/activity.js
+          47522df8f29d90c6b6d80bab1d6a1e660f3566671e93f7975c039d631f76ffdf  apps/desktop-v5/assets/activity.css
+          f7e6f5a8c115cf34a739d5bd11ed9a01615b512f4aaff58d89ec993e40617090  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
-          3aa8da1a3e86cdac488426eb3fefad88abe227d6622e2769a002de71612154bc  native/crates/comgu-updater/src/lib.rs
+          a16a2e223c77cd38af143c24a4e8372638d5636059584b8a5871ecbb2e01a25c  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          abfc6c5798e22bcf6b619e6857a7a5baaa10e4888135ec669f628fe179898802  native/Cargo.lock
+          13c3fec3e82760eea1ca25551725d0ccd7200b0a2cf400028b6afe3456211b70  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           06ff8fc7c996877e8f1b85ee01b06f6c16c50aa21340ce0726dbd3fe79bde85a  native/crates/comgu-local-control/src/activity.rs
@@ -709,19 +713,19 @@ jobs:
             --provider-dir "$provider_dir" \
             --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
-            --out "$out/comgu5_5.0.3_amd64.deb" \
+            --out "$out/comgu5_5.0.4_amd64.deb" \
             --maintainer "$DEB_MAINTAINER" \
             --scratch "$scratch" \
-            --receipt "$out/comgu5_5.0.3_amd64.receipt.json" \
+            --receipt "$out/comgu5_5.0.4_amd64.receipt.json" \
             --sbom "$out/comgu5-linux-x64.cdx.json"; then
             fail BUILD_DEB_FAILED
           fi
-          /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.3_amd64.receipt.json" "$out/comgu5_5.0.3_amd64.deb" <<'DEB_RECEIPT_CHECK'
+          /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.4_amd64.receipt.json" "$out/comgu5_5.0.4_amd64.deb" <<'DEB_RECEIPT_CHECK'
           import hashlib, json, sys
           receipt = json.load(open(sys.argv[1], encoding="utf-8"))
           data = open(sys.argv[2], "rb").read()
           assert receipt["format"] == "comgu5-deb-build-receipt-v1"
-          assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.3"
+          assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.4"
           assert receipt["architecture"] == "amd64"
           assert "desktop" in receipt["roles"] and "cua-driver" in receipt["roles"]
           paths = [entry["path"] for entry in receipt["files"]]
@@ -730,12 +734,12 @@ jobs:
           assert receipt["deb"]["sha256"] == hashlib.sha256(data).hexdigest()
           print("DEB_RECEIPT_MATCH bytes=%d sha256=%s" % (len(data), receipt["deb"]["sha256"]))
           DEB_RECEIPT_CHECK
-          (cd "$out" && sha256sum comgu5_5.0.3_amd64.deb > comgu5_5.0.3_amd64.deb.sha256)
+          (cd "$out" && sha256sum comgu5_5.0.4_amd64.deb > comgu5_5.0.4_amd64.deb.sha256)
           /usr/bin/python3.12 -I -B -S scripts/rewrite/package-v5-cli.py linux "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-v5-cli-foundation" "$out"
-          (cd "$out" && sha256sum comgu5_5.0.3_amd64.deb ComGu-CLI-linux-x64.tar.gz comgu5-linux-x64.cdx.json comgu5_5.0.3_amd64.receipt.json > SHA256SUMS.linux-x64)
+          (cd "$out" && sha256sum comgu5_5.0.4_amd64.deb ComGu-CLI-linux-x64.tar.gz comgu5-linux-x64.cdx.json comgu5_5.0.4_amd64.receipt.json > SHA256SUMS.linux-x64)
           (cd "$out" && sha256sum --check --strict SHA256SUMS.linux-x64)
-          printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.3_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.3_amd64.deb" | cut -d' ' -f1)"
-      - name: Verify exact installed DEB fresh start and 5.0.2 upgrade (hosted evidence)
+          printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.4_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.4_amd64.deb" | cut -d' ' -f1)"
+      - name: Verify exact installed DEB fresh start and 5.0.3 upgrade (hosted evidence)
         # Preserve the existing draft packaging gate. An unavailable fixture
         # is reported as NOT_RUN; an exercised failure remains visible in the
         # step log/result and must not be represented as a passing install.
@@ -745,10 +749,19 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --check --strict --status <<'LINUX_RELEASE_INSTALL_PROOF_SHA'
-          824e07d3d74ab896e81f3a5d61ba07360693c10a1216a9b4b7c9c8d77a7b1dd6  scripts/rewrite/linux-release-installed-proof.sh
-          9917147e1a9e154cbd74ffbad3efbca631c45263af371958094c1c76e2f0c28b  scripts/rewrite/linux-release-installed-proof.py
+          de9ca973047ae6cfd9cbba4ceee7b4a7b843a2e1cc3b9ed22d9ddd834f07a236  scripts/rewrite/linux-release-installed-proof.sh
+          3a33e30188eb7b580c654ccdfa61c4db439a3490217b5172c8ae3dc4b59bea2b  scripts/rewrite/linux-release-installed-proof.py
+          29be66792538f7d8b734eda8d876d76d15898efde398960fb2029c86e3464854  scripts/rewrite/linux-installed-tray-proof.py
           LINUX_RELEASE_INSTALL_PROOF_SHA
           bash scripts/rewrite/linux-release-installed-proof.sh
+      - name: Retain observed installed tray crop separately (optional QA, not a release asset)
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: comgu5-qa-installed-tray
+          path: ${{ runner.temp }}/comgu5-installed-tray-qa.png
+          if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: comgu5-linux-x64-deb
@@ -779,6 +792,9 @@ jobs:
           lfs: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          # Fetch only the two named package artifacts. Optional QA pictures
+          # are never inputs to a public release; strict bundle checks stay.
+          pattern: 'comgu5-{windows-x64-msi,linux-x64-deb}'
           path: ${{ runner.temp }}/downloaded
       - name: Assemble release bundle, checksums and notes
         env:
@@ -814,8 +830,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.3_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.3_amd64.receipt.json" "$RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip" "$RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz")
-          title='ComGu 5.0.3 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
+          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.4_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.4_amd64.receipt.json" "$RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip" "$RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz")
+          title='ComGu 5.0.4 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Refusing: tag $RELEASE_TAG already exists on origin; draft releases must not reuse a published tag." >&2
             exit 1
@@ -848,4 +864,4 @@ jobs:
           set -euo pipefail
           echo "DRAFT_RELEASE_SKIPPED: create_draft_release=false; artifacts are in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
           echo "Manual draft step (never publish):"
-          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.3 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.3_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.3_amd64.receipt.json $RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip $RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz"
+          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.4 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.4_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.4_amd64.receipt.json $RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip $RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz"

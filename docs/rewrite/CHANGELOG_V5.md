@@ -1,6 +1,15 @@
 # ComGu 5 (native) changelog
 
-## Unreleased — 5.0.3
+## Unreleased — 5.0.4
+- Restore the v4.1.7 three-tab UI and original CSS, artwork, icons, wizard order, permission disclosures and Activity layout without bringing back Electron or Node in Core. OpenAI and Gemini are visible together. The header controls the OpenAI tunnel, not Core.
+- Distinguish configuration, route proof, usable OAuth and a real tool call. OpenAI credentials use the authorized native protected store. Gemini pairing can copy individual current fields and reopen a usable route without issuing a new PIN. No pairing secret enters the renderer or Activity.
+- Expand a durable Activity job for its bounded command and screened output. Session observations are metadata only; Health reports observed timestamps. [Control-by-control checklist](UI_PARITY_5_0_4.md).
+- Restore the owner's CRT mascot, native Home frame title and work-area-aware sizing. Installed Home presents the existing owner window on supported desktop sessions; close-to-tray and explicit Quit retain their separate meanings.
+- Remember English/Thai and light/dark appearance for the installed user. A localized tray distinguishes a verified request, a locally ready route and an unavailable status. Its setup action opens the existing owner view; it cannot silently start a provider.
+- Optionally check GitHub release metadata once per startup. Off by default; it never downloads or installs the next release. Check and Install remain separate explicit actions.
+- Candidate only. Refer to exact hosted CI and installed probes instead of carrying acceptance from 5.0.3 forward.
+
+## [5.0.3]
 - Restore the familiar desktop layout, per-workspace controls and expandable Activity details with bounded, redacted native execution receipts and non-draining live terminal output where available. No raw replay or fabricated output for old history.
 - Protect saved OpenAI and zrok provider credentials with current-user DPAPI on Windows or the Linux desktop credential store. Refuse insecure fallback; preserve scope and explicit owner grants.
 - Restore owner-verified route convenience and package pinned platform-specific OpenAI tunnel helper files, manifest and upstream notices. A fixture or successful build is not evidence of live account interoperability.

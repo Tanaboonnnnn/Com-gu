@@ -1213,26 +1213,26 @@ function Invoke-ProofStatus {
 function Invoke-PriorReleaseSetup {
     param([string]$Sid, [int]$SessionId, [string]$MsiExec)
     $script:Phase = 'upgrade_prior_artifact'
-    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.2.msi'
+    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.3.msi'
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_download_tool_unavailable' 0
         return $false
     }
-    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 6520832 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.2/ComGu5.msi'
+    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 33402880 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.3/ComGu5.msi'
     if ($LASTEXITCODE -ne 0) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_artifact_unavailable' 0
         return $false
     }
     $priorItem = Get-Item -LiteralPath $priorPath -Force
     if ($priorItem.PSIsContainer -or ($priorItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $priorItem.Length -ne 6520832 -or
+        $priorItem.Length -ne 33402880 -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $priorPath).Hash.ToLowerInvariant() -cne
-            'ae2f377d2cd2eacf60c236197aaa47c72ff85221084f509664b52dd699a28981') {
+            'ddf24dbf1fbf71c436f8a94d71a276694339a149ea9b82a97bc186d9fcc78af8') {
         Set-Outcome 'FAIL' 'prior_artifact_identity_mismatch' 1
         return $false
     }
-    $script:Facts.prior_msi_sha256 = 'ae2f377d2cd2eacf60c236197aaa47c72ff85221084f509664b52dd699a28981'
+    $script:Facts.prior_msi_sha256 = 'ddf24dbf1fbf71c436f8a94d71a276694339a149ea9b82a97bc186d9fcc78af8'
     if ((Test-Path -LiteralPath $script:InstallDirectory) -or (Test-Path -LiteralPath $script:StateDirectory)) {
         Set-Outcome 'NOT_RUN' 'upgrade_disposable_user_not_fresh' 0
         return $false
@@ -1260,12 +1260,33 @@ function Invoke-PriorReleaseSetup {
         return $false
     }
     $script:Phase = 'upgrade_prior_setup'
-    # Published 5.0.2 hosts Core in the installed Desktop executable. It
+    # Published 5.0.3 hosts Core in the installed Desktop executable. It
     # shows a transient native Setup consent window, then the actual Home.
     $priorCore = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $oldDesktop,
         ('"' + $oldDesktop + '"'), $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $priorCore.hProcess
     $script:CorePid = $priorCore.dwProcessId
+    # In the published 5.0.3, native first-owner Setup starts only after
+    # Home receives genuine foreground focus. Do not drive the candidate
+    # instead or start a synthetic Core. Keep the prior frame's own title.
+    if ([ComGu5ProofNative]::GetProcessSid($script:CorePid) -cne $Sid -or
+        [ComGu5ProofNative]::IsProcessElevated($script:CorePid) -or
+        [ComGu5ProofNative]::GetProcessSession($script:CorePid) -ne $SessionId) {
+        Set-Outcome 'FAIL' 'prior_home_owner_unconfirmed' 1
+        return $false
+    }
+    $priorHome = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    if ($priorHome -eq [IntPtr]::Zero) {
+        Set-Outcome 'FAIL' 'prior_hosted_home_window_missing' 1
+        return $false
+    }
+    if (-not [ComGu5ProofNative]::ForceForeground($priorHome)) {
+        Start-Sleep -Milliseconds 500
+        if (-not [ComGu5ProofNative]::ForceForeground($priorHome)) {
+            Set-Outcome 'NOT_RUN' 'prior_home_foreground_unavailable' 0
+            return $false
+        }
+    }
     $h = Wait-TopWindow $script:CorePid $null 'ComGu 5 Native Core' $true 20
     if ($h -eq [IntPtr]::Zero -or [ComGu5ProofNative]::GetProcessSid($script:CorePid) -cne $Sid -or
         [ComGu5ProofNative]::IsProcessElevated($script:CorePid) -or
@@ -1291,7 +1312,7 @@ function Invoke-PriorReleaseSetup {
     [void][ComGu5ProofNative]::ClickDialogYes($dialog)
     $setupHidden = Wait-WindowHidden $h 10
     $priorHomeWindow = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
-    # Verify the same actual 5.0.2 hosted process, authenticated local
+    # Verify the same actual 5.0.3 hosted process, authenticated local
     # status and committed owner state. No new record is seeded.
     if (-not $setupHidden -or $priorHomeWindow -eq [IntPtr]::Zero -or
         -not [ComGu5ProofNative]::IsWindowVisible($priorHomeWindow) -or
@@ -2218,7 +2239,7 @@ class RecordProbe {
     $core = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core.hProcess
     $script:CorePid = $core.dwProcessId
-    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu' $false 20
     if ($hostedHwnd -eq [IntPtr]::Zero) {
         Add-CoreFailureFacts
         Add-HomeFailureFacts
@@ -2316,7 +2337,7 @@ class RecordProbe {
         Set-Outcome 'FAIL' 'setup_window_still_visible' 1
         return
     }
-    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu' $false 20
     if ($hostedHwnd -eq [IntPtr]::Zero) {
         Add-CoreFailureFacts
         Add-HomeFailureFacts
@@ -2374,7 +2395,7 @@ class RecordProbe {
     }
 
     $script:Phase = 'close_hosted'
-    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    $hostedHwnd = Wait-TopWindow $script:CorePid $null 'ComGu' $false 20
     if ($hostedHwnd -eq [IntPtr]::Zero) {
         Set-Outcome 'FAIL' 'hosted_home_window_missing' 1
         return
@@ -2401,7 +2422,7 @@ class RecordProbe {
     $core2 = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $desktopExe, $coreCommand, $null, $false, $script:InstallDirectory)
     $script:CoreProcess = $core2.hProcess
     $script:CorePid = $core2.dwProcessId
-    $hostedHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
+    $hostedHwnd2 = Wait-TopWindow $script:CorePid $null 'ComGu' $false 20
     if ($hostedHwnd2 -eq [IntPtr]::Zero) {
         Add-CoreFailureFacts
         Add-HomeFailureFacts

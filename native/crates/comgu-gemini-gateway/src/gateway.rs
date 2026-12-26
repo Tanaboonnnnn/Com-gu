@@ -1301,6 +1301,7 @@ impl RunningGateway {
 
     fn shutdown_inner(&mut self) {
         self.listener_live.store(false, Ordering::Release);
+        self.store.clear_pair_details();
         if let Some(sender) = self.shutdown.take() {
             let _ = sender.send(());
         }
@@ -1722,7 +1723,7 @@ fn prepare_request(
     }
     if head.method == "GET" && path == "/authorize" {
         return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_authorize_get(context, query.as_deref(), &phase)
+            handle_authorize_get(context, query.as_deref(), &phase, admitted_epoch)
         }));
     }
     if head.method == "POST" && path == "/authorize" && query.is_none() {
@@ -1878,7 +1879,12 @@ fn handle_register(
     }
 }
 
-fn handle_authorize_get(context: &GatewayContext, query: Option<&str>, phase: &str) -> Response {
+fn handle_authorize_get(
+    context: &GatewayContext,
+    query: Option<&str>,
+    phase: &str,
+    admitted_epoch: u64,
+) -> Response {
     let Some(query) = query else {
         log_reject(context, phase, Rejection::AuthorizationInvalid);
         return Response::json_error(400, "invalid_request");
@@ -1942,6 +1948,9 @@ fn handle_authorize_get(context: &GatewayContext, query: Option<&str>, phase: &s
         None
     };
     if let Some(rejection) = rejection {
+        context
+            .store
+            .note_authorize_rejection(admitted_epoch, rejection);
         log_reject(context, phase, rejection);
         return Response::json_error(400, "invalid_request");
     }
@@ -2067,6 +2076,11 @@ fn handle_authorize_post(
             Response::html(200, approved_page(next.as_str()), APPROVED_POLICY)
         }
         Err(failure) => {
+            if let Failure::Rejected(reason) = failure {
+                context
+                    .store
+                    .note_authorize_rejection(admitted_epoch, reason);
+            }
             log_failure(context, phase, failure);
             if context.pin_style == PinStyle::Grouped
                 && matches!(

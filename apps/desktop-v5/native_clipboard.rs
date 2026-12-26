@@ -3,6 +3,32 @@
 //! clipboard read API is introduced. Verification only compares the exact
 //! value just written and returns a boolean/fixed diagnostic.
 const MAX_COPY_BYTES: usize = 4096;
+// The owner feed has at most 160 fixed-metadata rows. Even worst-case u64
+// timestamps/durations and event IDs fit inside this dedicated 64 KiB ceiling.
+// The 4 KiB cap for connector/pairing/job values remains unchanged.
+pub(crate) const MAX_ACTIVITY_COPY_BYTES: usize = 64 * 1024;
+
+pub(crate) enum ClipboardValue {
+    Field(String),
+    Activity(crate::lifecycle::owner_diagnostics::OwnerActivityExport),
+}
+
+impl ClipboardValue {
+    // The Activity variant requires the sealed, native-snapshot-only type.
+    // Ordinary String values cannot opt in to this larger bound.
+    pub(crate) fn into_admissible(self) -> Option<String> {
+        match self {
+            Self::Field(value) => admissible(&value).then_some(value),
+            Self::Activity(export) => {
+                let value = export.into_string();
+                (!value.is_empty()
+                    && value.len() <= MAX_ACTIVITY_COPY_BYTES
+                    && !value.contains('\0'))
+                .then_some(value)
+            }
+        }
+    }
+}
 const FAILED: &str = "Clipboard copy could not be confirmed; the clipboard may have changed.";
 
 fn admissible(value: &str) -> bool {
@@ -14,14 +40,14 @@ fn admissible(value: &str) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn write(
     window: &tauri::WebviewWindow,
-    value: String,
+    value: ClipboardValue,
     complete: impl FnOnce(Result<(), &'static str>) + 'static,
 ) {
     use gtk::prelude::*;
-    if !admissible(&value) {
+    let Some(value) = value.into_admissible() else {
         complete(Err(FAILED));
         return;
-    }
+    };
     let Some(clipboard) = window
         .gtk_window()
         .ok()
@@ -45,7 +71,7 @@ pub(crate) fn write(
 #[cfg(windows)]
 pub(crate) fn write(
     window: &tauri::WebviewWindow,
-    value: String,
+    value: ClipboardValue,
     complete: impl FnOnce(Result<(), &'static str>) + 'static,
 ) {
     use windows_sys::Win32::Foundation::{GlobalFree, HWND};
@@ -56,10 +82,10 @@ pub(crate) fn write(
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-    if !admissible(&value) {
+    let Some(value) = value.into_admissible() else {
         complete(Err(FAILED));
         return;
-    }
+    };
     let Ok(hwnd) = window.hwnd() else {
         complete(Err(FAILED));
         return;
@@ -133,5 +159,20 @@ mod tests {
         assert!(!admissible("private\0suffix"));
         assert!(admissible(&"a".repeat(MAX_COPY_BYTES)));
         assert!(!admissible(&"a".repeat(MAX_COPY_BYTES + 1)));
+        assert!(
+            ClipboardValue::Field("a".repeat(MAX_COPY_BYTES))
+                .into_admissible()
+                .is_some()
+        );
+        assert!(
+            ClipboardValue::Field("a".repeat(MAX_COPY_BYTES + 1))
+                .into_admissible()
+                .is_none()
+        );
+        assert!(
+            ClipboardValue::Field("a".repeat(MAX_ACTIVITY_COPY_BYTES))
+                .into_admissible()
+                .is_none()
+        );
     }
 }

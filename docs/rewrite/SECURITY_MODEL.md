@@ -12,7 +12,10 @@
   internal addresses, screenshots or real profiles in tests, logs or public history.
 - Pin binaries and verify their provenance and notices before use. No automatic
   provider, telemetry or browser egress from the GUI adapter; update egress is
-  limited to GitHub Releases on an explicit check or install action.
+  limited to GitHub Releases on an explicit check or install action. The
+  installed owner may explicitly enable one release-metadata check per startup;
+  the default is off. This permission never downloads or installs an update.
+  Client-only windows, inactive owners and revoked opt-ins never schedule it.
 
 ## v5 profile settings source
 

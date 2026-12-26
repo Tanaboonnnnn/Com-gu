@@ -211,6 +211,8 @@ jobs:
           $exe = Join-Path $env:CARGO_TARGET_DIR 'debug\comgu-v5-desktop.exe'
           $stdout = Join-Path $env:RUNNER_TEMP 'windows-desktop-stdout.txt'
           $stderr = Join-Path $env:RUNNER_TEMP 'windows-desktop-stderr.txt'
+          # Only fresh disposable hosted runner state may be captured publicly.
+          if (Test-Path -LiteralPath (Join-Path $cacheBase 'ComGu5NativeState')) { throw 'Unexpected preexisting ComGu profile; refusing visual capture' }
           $app = Start-Process -PassThru -FilePath $exe -RedirectStandardOutput $stdout -RedirectStandardError $stderr
           try {
             for ($i=0; $i -lt 40; $i++) {
@@ -220,16 +222,16 @@ jobs:
                 $app.WaitForExit()
                 throw ("Desktop exited before capture: exit={0} (0x{0:X8})" -f $app.ExitCode)
               }
-              if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'ComGu 5') { break }
+              if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'ComGu') { break }
             }
-            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu 5') { throw 'Desktop window unavailable' }
+            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu') { throw 'Desktop window unavailable' }
             Start-Sleep -Seconds 3
             $app.Refresh()
             if ($app.HasExited) {
               $app.WaitForExit()
               throw ("Desktop exited while drawing: exit={0} (0x{0:X8})" -f $app.ExitCode)
             }
-            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu 5') { throw 'Desktop window unavailable after draw interval' }
+            if (!$app.MainWindowHandle -or $app.MainWindowTitle -ne 'ComGu') { throw 'Desktop window unavailable after draw interval' }
             Add-Type -ReferencedAssemblies System.Drawing.Primitives -TypeDefinition @'
           using System;
           using System.Runtime.InteropServices;
@@ -262,6 +264,17 @@ jobs:
               $bitmap.Save((Join-Path $env:RUNNER_TEMP 'windows-desktop.png'), [Drawing.Imaging.ImageFormat]::Png)
               Write-Host 'Captured real nonuniform Desktop window; visual review remains required.'
             } finally { $bitmap.Dispose() }
+            $version = (Get-Content -LiteralPath 'apps/desktop-windows-v5/Cargo.toml' |
+              Select-String -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$' | Select-Object -First 1).Matches.Groups[1].Value
+            if ($version -notmatch '^5\.\d+\.\d+$') { throw 'Exact desktop package version unavailable' }
+            # Windows PowerShell loads the stock desktop UIAutomation assembly.
+            # Bound the child; no execution-policy or WebView sandbox changes.
+            $proof = Start-Process -PassThru -NoNewWindow -FilePath powershell.exe -ArgumentList @(
+              '-NoProfile','-NonInteractive','-File',('"' + (Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-classic-visual-review.ps1') + '"'),
+              '-AppPid',$app.Id,'-WindowHandle',$app.MainWindowHandle.ToInt64(),
+              '-Version',$version,'-Output',('"' + (Join-Path $env:RUNNER_TEMP 'windows-classic-review') + '"'))
+            if (!$proof.WaitForExit(120000)) { $proof.Kill(); throw 'Requested Windows visual proof timed out' }
+            if ($proof.ExitCode) { throw 'Requested Windows visual page evidence failed' }
           } finally {
             if (!$app.HasExited) {
               $null = $app.CloseMainWindow()
@@ -290,7 +303,9 @@ jobs:
         if: always() && runner.os == 'Windows'
         with:
           name: windows-desktop-review
-          path: ${{ runner.temp }}/windows-desktop.png
+          path: |
+            ${{ runner.temp }}/windows-desktop.png
+            ${{ runner.temp }}/windows-classic-review/*.png
           if-no-files-found: error
           retention-days: 7
 
@@ -1923,31 +1938,35 @@ jobs:
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
-          cab049681507347d9e764dc3551e991f3db581e801d3f8a8595269881355ffc8  apps/desktop-linux-v5/Cargo.toml
-          7c68d0bc6b84b05b2b5b712812a9dbbbd2e64bc3c3a79ea719ba0dec2cf64761  apps/desktop-linux-v5/Cargo.lock
+          24145d24e5343a6c5e6237a193634edfa443f53ff864117c63277fecb003978d  apps/desktop-linux-v5/Cargo.toml
+          c6a5c2bd18b3450e3eecb425794fe7829d1a11e935216885b5230a31d9192460  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          0c04dbfafeccf0ef483805ce232ad50fe2aaacdb0468d6c90feb3f32e691911b  apps/desktop-linux-v5/tauri.conf.json
-          06fabf1885244ec020d331e1ec34388f732922c0c735b012f3961f9e3c064860  apps/desktop-linux-v5/src/main.rs
-          2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
+          65425ad93703f5362948c63c8d259ea72cbe6f0ba0657110cde92d74fcdbd148  apps/desktop-linux-v5/tauri.conf.json
+          b4988e4cdc528bd9606a7a4381aeb0f54297ef9144feaee2e108a1326038064d  apps/desktop-linux-v5/src/main.rs
+          2f4567000889e7dafae5a362c8accd352d5d1e29cdf929a7baa109f7c335ee27  apps/desktop-linux-v5/src/status.rs
           1d9e05ca5ad1336d657445731051ec017fd71de7a8398ca702fa14319ae17085  apps/desktop-linux-v5/src/activity.rs
-          23cc0bad04ad47edb90fc92f00a0eb349dd43196db85a1ae5f61d3e5655c4a96  apps/desktop-linux-v5/src/core_host.rs
-          b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          aae3568884e18fd5b7d0a52e3fa645e188990664c9b313a2d696a3ae7a0a13a5  apps/desktop-v5/lifecycle.rs
-          79b1f10f8708c136b7240b1e3278b24e2767fce4af8a3427da5c36ceb604a327  apps/desktop-v5/desktop_os_preferences.rs
-          baafe999482e1416c3cff51661fc034fc3a195a6891230718a0ca5c47a95d6f8  apps/desktop-v5/desktop_policy.rs
-          a71735534a4ea112d2911a9fc14da8acf58522cdb19c00019169b94750878a98  apps/desktop-v5/desktop_session.rs
-          d0621b1d9c2a679530ea7c2646c862f62c94239370a0a958b3eb9bf739c54056  apps/desktop-v5/native_clipboard.rs
-          78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23  apps/desktop-linux-v5/icons/icon.png
-          cbd7148612da5c289a352f865435f17dfe6e28971a07e70b26b66795765cf2bc  apps/desktop-v5/assets/index.html
-          bbbc0dd6a61270fb921b6462181c7f995b5d26529025221c54d5b21a431df89e  apps/desktop-v5/assets/activity.js
-          edc1e43f1b2299a95bd46c2768e8cc8d4b66cb490822f8264aff80ae14234b15  apps/desktop-v5/assets/activity.css
-          b976e83daa404054ca37a0611d3990939a54a4408fdc7fdba66a79207593dd69  apps/desktop-linux-v5/tests/test_source.py
+          870febc6d6c725821c7c9cb7d377b292be76117f92b34bd015bc2cad99171a64  apps/desktop-linux-v5/src/core_host.rs
+          38b70f9e8db5d3241aacee8d63e79b789c7de5cda755e9871c7a95b70b288255  apps/desktop-linux-v5/src/updater.rs
+          9688b6ec929d24a0d4b877020a5f28ce78d2950c71286534c574728f36bb1a12  apps/desktop-v5/lifecycle.rs
+          7730db4d96c9831aeb4571f2b622e580e3e6ebb37f503df4adc1081014bc13ce  apps/desktop-v5/desktop_activation.rs
+          b8b4c7a145b8b05486cb66d539d5bed9b27b57a90b3b6160a4d3883396e74d70  apps/desktop-v5/desktop_os_preferences.rs
+          92010d48cdefb45011ba04598a2eeee3523d2270b0bc153579e2607ba208b442  apps/desktop-v5/desktop_policy.rs
+          7dc8f1e81335d75d5548fa6dec59f91b663657674df6bcb78763d5c189f89a6c  apps/desktop-v5/desktop_session.rs
+          3c82a2a7265fb4b74130242d4c80044e1d94a940bcfd1cba236cde67a10dee2d  apps/desktop-v5/native_clipboard.rs
+          2cdd976cafebbaa1fe2cd63771ef2a4d8fff0bd81e4a6fdddce2a32db3b1ba87  apps/desktop-v5/owner_diagnostics.rs
+          988e2f0aeaeac07187abd4fb46b3105bb649290db8844e02cd2c201801184cc3  apps/desktop-v5/pair_dialog.rs
+          b9241fe5820409309b6aa2cd6bc1ac55d013a6a875a1aa093137afa9d6491626  apps/desktop-v5/setup_links.rs
+          0f83df33d1c0c56b6c5315663b9c931adeb7208f37e442e0d4d6ef542811c391  apps/desktop-linux-v5/icons/icon.png
+          9390f9402aabe99d5e61aee914b20a08c6d14df61442961d5253bc9e4112e9b1  apps/desktop-v5/assets/index.html
+          7779c1a63c415d044480abb771e0b2a66265fc6e6243260e3d1e07ebff2aed37  apps/desktop-v5/assets/activity.js
+          47522df8f29d90c6b6d80bab1d6a1e660f3566671e93f7975c039d631f76ffdf  apps/desktop-v5/assets/activity.css
+          f7e6f5a8c115cf34a739d5bd11ed9a01615b512f4aaff58d89ec993e40617090  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
-          3aa8da1a3e86cdac488426eb3fefad88abe227d6622e2769a002de71612154bc  native/crates/comgu-updater/src/lib.rs
+          a16a2e223c77cd38af143c24a4e8372638d5636059584b8a5871ecbb2e01a25c  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          abfc6c5798e22bcf6b619e6857a7a5baaa10e4888135ec669f628fe179898802  native/Cargo.lock
+          13c3fec3e82760eea1ca25551725d0ccd7200b0a2cf400028b6afe3456211b70  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           06ff8fc7c996877e8f1b85ee01b06f6c16c50aa21340ce0726dbd3fe79bde85a  native/crates/comgu-local-control/src/activity.rs
@@ -2599,7 +2618,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'b844dad8671a4d5407e3611269c0de42a00583803e15e5fd75f9dd02e6852d2c') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '52d78648fad7b7885f1d0e721f9b893c0b27054acbc29bcb9884c3bd5f0cf273') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2614,7 +2633,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'cf8f295ea486649fb77c87422d345d08549df9548b16db514aff37e75523ab0f') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'bdd9133e8a70f3bd83d1dd9717f7f397b711a45ae36c385d45b6944665976fd7') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2629,7 +2648,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f4e13a86e9895a9f31c604dd77a5280f16032f0e6ac8037af305efe2f4746d40') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c55da2a14358e1264dafa74ee2eb86348bbf1e9e19e027fef849ac8cc43fcdea') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2645,7 +2664,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'ea4c8fc09d9ea7bec92bae922c7f9776aa27b2a90f4f5c14e55dae44276e5c36') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c65994144c7c316599f971ff8425676528d3bb38bd11c70a55a25f125ea92b93') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path

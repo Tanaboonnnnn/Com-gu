@@ -26,6 +26,7 @@ struct Inner {
     status: Option<UpdateStatus>,
     offer: Option<ReleaseOffer>,
     busy: bool,
+    startup_checked: bool,
 }
 
 impl UpdateState {
@@ -50,16 +51,28 @@ impl UpdateState {
             .unwrap_or_else(|| UpdateStatus::idle(Self::current_version()))
     }
 
+    /// One non-blocking metadata query on an installed owner launch. A manual
+    /// check that already started satisfies the startup query. No downloads,
+    /// staging, installation, or public connector configuration here.
+    pub(crate) fn check_at_startup(&self) {
+        self.check_inner(true);
+    }
+
     fn check(&self) -> UpdateStatus {
+        self.check_inner(false)
+    }
+
+    fn check_inner(&self, startup: bool) -> UpdateStatus {
         let current = Self::current_version();
         {
             let mut inner = self.lock();
-            if inner.busy {
+            if inner.busy || (startup && inner.startup_checked) {
                 return inner
                     .status
                     .clone()
                     .unwrap_or_else(|| UpdateStatus::idle(current));
             }
+            inner.startup_checked = true;
             inner.busy = true;
             inner.offer = None;
             inner.status = Some(UpdateStatus::checking(current));
@@ -112,26 +125,21 @@ impl UpdateState {
         let state = self.clone();
         let progress_offer = offer.clone();
         let mut reported = 0_u64;
-        let staged = download_and_verify(
-            &transport,
-            &offer,
-            &staging,
-            &mut |downloaded, total| {
-                if downloaded == 0
-                    || downloaded.saturating_sub(reported) >= PROGRESS_STEP
-                    || Some(downloaded) == total
-                {
-                    reported = downloaded;
-                    let mut inner = state.lock();
-                    inner.status = Some(UpdateStatus::downloading(
-                        current,
-                        &progress_offer,
-                        downloaded,
-                        total,
-                    ));
-                }
-            },
-        );
+        let staged = download_and_verify(&transport, &offer, &staging, &mut |downloaded, total| {
+            if downloaded == 0
+                || downloaded.saturating_sub(reported) >= PROGRESS_STEP
+                || Some(downloaded) == total
+            {
+                reported = downloaded;
+                let mut inner = state.lock();
+                inner.status = Some(UpdateStatus::downloading(
+                    current,
+                    &progress_offer,
+                    downloaded,
+                    total,
+                ));
+            }
+        });
         let staged = match staged {
             Ok(staged) => staged,
             Err(error) => {
@@ -167,9 +175,7 @@ impl UpdateState {
                 InstallOutcome::Cancelled => {
                     UpdateStatus::error(current, UpdateError::Cancelled.to_string())
                 }
-                InstallOutcome::Busy => {
-                    UpdateStatus::error(current, UpdateError::Busy.to_string())
-                }
+                InstallOutcome::Busy => UpdateStatus::error(current, UpdateError::Busy.to_string()),
                 InstallOutcome::Failed(code) => {
                     UpdateStatus::error(current, UpdateError::InstallFailed(code).to_string())
                 }
@@ -236,7 +242,10 @@ mod tests {
         let state = UpdateState::default();
         let status = state.install();
         assert_eq!(status.state, UpdatePhase::Error);
-        assert_eq!(status.message.as_deref(), Some("Check for an update first."));
+        assert_eq!(
+            status.message.as_deref(),
+            Some("Check for an update first.")
+        );
         assert!(!state.lock().busy);
     }
 

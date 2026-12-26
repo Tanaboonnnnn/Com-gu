@@ -7,6 +7,9 @@
 pub(crate) enum Preference {
     Autostart,
     CloseToTray,
+    ThaiLocale,
+    LightTheme,
+    CheckAtStartup,
 }
 
 // Serialize mutations by this application. The user's own principal and the
@@ -73,6 +76,24 @@ mod os {
                 name: "close-to-tray",
                 staging: ".close-to-tray.stage",
                 bytes: TRAY,
+            },
+            Preference::ThaiLocale => Entry {
+                directory: "comgu5",
+                name: "locale-th",
+                staging: ".locale-th.stage",
+                bytes: b"th\n",
+            },
+            Preference::LightTheme => Entry {
+                directory: "comgu5",
+                name: "theme-light",
+                staging: ".theme-light.stage",
+                bytes: b"light\n",
+            },
+            Preference::CheckAtStartup => Entry {
+                directory: "comgu5",
+                name: "check-updates-on-startup",
+                staging: ".check-updates-on-startup.stage",
+                bytes: b"metadata-only\n",
             },
         }
     }
@@ -796,16 +817,19 @@ mod os {
     fn key_for(pref: Preference, enable: bool, write: bool) -> Result<Option<HeldKeys>, ()> {
         let parts = match pref {
             Preference::Autostart => RUN_KEY,
-            Preference::CloseToTray => PREF_KEY,
+            Preference::CloseToTray
+            | Preference::ThaiLocale
+            | Preference::LightTheme
+            | Preference::CheckAtStartup => PREF_KEY,
         };
         let mut handles: Vec<Key> = Vec::with_capacity(parts.len());
         for (index, name) in parts.iter().enumerate() {
             let last = index + 1 == parts.len();
             // Only known final Run or the application's two own preference
             // components may be created. Reads/disables never create keys.
-            let create = enable && (last || pref == Preference::CloseToTray && index == 1);
-            let child_create = enable
-                && (index + 2 == parts.len() || pref == Preference::CloseToTray && index == 0);
+            let create = enable && (last || pref != Preference::Autostart && index == 1);
+            let child_create =
+                enable && (index + 2 == parts.len() || pref != Preference::Autostart && index == 0);
             let access = KEY_QUERY_VALUE
                 | if last && write { KEY_SET_VALUE } else { 0 }
                 | if child_create { KEY_CREATE_SUB_KEY } else { 0 };
@@ -866,6 +890,20 @@ mod os {
             Preference::CloseToTray => {
                 Ok((wide(TRAY_VALUE), REG_DWORD, 1_u32.to_le_bytes().to_vec()))
             }
+            Preference::CheckAtStartup => Ok((
+                wide("CheckUpdatesOnStartup"),
+                REG_DWORD,
+                1_u32.to_le_bytes().to_vec(),
+            )),
+            Preference::ThaiLocale | Preference::LightTheme => Ok((
+                wide(if pref == Preference::ThaiLocale {
+                    "LocaleThai"
+                } else {
+                    "ThemeLight"
+                }),
+                REG_DWORD,
+                1_u32.to_le_bytes().to_vec(),
+            )),
         }
     }
 

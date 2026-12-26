@@ -54,8 +54,8 @@ pub use issuer::{
 };
 pub use state::{
     ACCESS_TTL_MS, Armed, AuthInspection, AuthRequest, CODE_TTL_MS, ClientCredentials, Clock,
-    ExchangeRequest, Failure, PAIR_TTL_MS, PairingGrant, PairingStatus, PairingStore, PinStyle,
-    REFRESH_TTL_MS, RefreshRequest, RegisteredClient, Rejection, StateError, TokenResponse,
-    VerifyStatus, system_clock,
+    ExchangeRequest, Failure, PAIR_TTL_MS, PairingGrant, PairingStatus, PairingStore,
+    PendingPairTicket, PinStyle, REFRESH_TTL_MS, RefreshRequest, RegisteredClient, Rejection,
+    StateError, TokenResponse, VerifyStatus, system_clock,
 };
 pub use status::HandshakeLog;

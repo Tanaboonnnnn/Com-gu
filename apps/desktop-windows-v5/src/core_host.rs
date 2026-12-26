@@ -67,6 +67,7 @@ struct Finished {
     hosted_tailscale: Mutex<Option<comgu_core_runtime::HostedTailscaleOwner>>,
     manual_origin: Mutex<Option<comgu_core_runtime::SharedOriginAccess>>,
     cloudflared: Mutex<Option<comgu_core_runtime::CloudflaredAccess>>,
+    observations: Mutex<Option<comgu_core_runtime::OwnerObservations>>,
     owner_session: Arc<()>,
     desktop_backend_available: AtomicBool,
 }
@@ -84,6 +85,7 @@ impl Finished {
             hosted_tailscale: Mutex::new(None),
             manual_origin: Mutex::new(None),
             cloudflared: Mutex::new(None),
+            observations: Mutex::new(None),
             owner_session: Arc::new(()),
             desktop_backend_available: AtomicBool::new(false),
         }
@@ -123,6 +125,9 @@ impl Finished {
         self.started.store(false, Ordering::Release);
         // Never retain this runtime's in-process owner authority after its
         // hosted lifetime ends. A replacement gets a fresh session marker.
+        if let Ok(mut feed) = self.observations.lock() {
+            *feed = None;
+        }
         if let Ok(mut owner) = self.hosted_zrok.lock() {
             *owner = None;
         }
@@ -243,6 +248,14 @@ impl CoreHost {
             return None;
         }
         Some((Arc::clone(&self.finished.owner_session), owner))
+    }
+
+    pub(crate) fn owner_observations(&self) -> Option<comgu_core_runtime::OwnerObservations> {
+        if !self.serving() {
+            return None;
+        }
+        let feed = self.finished.observations.lock().ok()?.as_ref()?.clone();
+        self.serving().then_some(feed)
     }
 
     pub(crate) fn manual_origin_access(&self) -> Option<comgu_core_runtime::SharedOriginAccess> {
@@ -408,6 +421,9 @@ fn run(
         }
         if let Ok(mut owner) = finished.hosted_tailscale.lock() {
             *owner = runtime.hosted_tailscale_owner();
+        }
+        if let Ok(mut feed) = finished.observations.lock() {
+            *feed = Some(runtime.log().observations().clone());
         }
         if let Ok(mut origin) = finished.manual_origin.lock() {
             *origin = runtime.manual_origin_access();

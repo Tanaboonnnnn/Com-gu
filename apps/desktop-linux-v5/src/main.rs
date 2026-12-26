@@ -4,6 +4,8 @@ compile_error!("ComGu 5 Desktop targets Linux x86_64 only.");
 
 mod activity;
 mod core_host;
+#[path = "../../desktop-v5/desktop_activation.rs"]
+mod desktop_activation;
 #[path = "../../desktop-v5/desktop_os_preferences.rs"]
 mod desktop_os_preferences;
 #[path = "../../desktop-v5/desktop_policy.rs"]
@@ -14,6 +16,8 @@ mod desktop_session;
 mod lifecycle;
 #[path = "../../desktop-v5/native_clipboard.rs"]
 mod native_clipboard;
+#[path = "../../desktop-v5/setup_links.rs"]
+mod setup_links;
 #[path = "../../desktop-linux-home/src/origin.rs"]
 mod origin;
 mod status;
@@ -21,8 +25,8 @@ use comgu_local_control::status_client as status_reply;
 mod updater;
 
 use std::process::ExitCode;
-use tauri::WebviewUrl;
 use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl};
 
 fn main() -> ExitCode {
     let Ok(location) = comgu_linux_location::admit_data_home() else {
@@ -40,6 +44,15 @@ fn main() -> ExitCode {
         None => None,
     };
     let hosted = profile.is_none();
+    let activation = desktop_activation::Target::default();
+    let _instance = match desktop_activation::Instance::claim(hosted, activation.clone()) {
+        Ok(desktop_activation::Instance::Presented) => return ExitCode::SUCCESS,
+        Ok(guard) => guard,
+        Err(()) => {
+            eprintln!("COMGU_HOME_ACTIVATION_REFUSED");
+            return ExitCode::FAILURE;
+        }
+    };
     let profile = profile.unwrap_or_else(|| location.path().to_path_buf());
     let target = profile.clone();
     let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
@@ -62,6 +75,10 @@ fn main() -> ExitCode {
             activity::activity_list,
             activity::activity_detail,
             lifecycle::activity_copy,
+            lifecycle::owner_diagnostics::owner_activity_snapshot,
+            lifecycle::owner_diagnostics::owner_activity_copy,
+            lifecycle::owner_diagnostics::owner_health_snapshot,
+            lifecycle::owner_diagnostics::owner_run_checks,
             activity::core_status,
             activity::core_start,
             activity::core_restart,
@@ -83,6 +100,8 @@ fn main() -> ExitCode {
             lifecycle::show_manual_origin,
             lifecycle::copy_connection_field,
             lifecycle::configure_openai_core,
+            lifecycle::forget_openai_credentials,
+            setup_links::open_setup_link,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,
             lifecycle::connect_hosted_tailscale,
@@ -96,6 +115,8 @@ fn main() -> ExitCode {
             lifecycle::set_gemini_desktop,
             lifecycle::set_gemini_command,
             desktop_session::desktop_preferences,
+            desktop_session::desktop_display_preferences,
+            desktop_session::set_desktop_display_preferences,
             desktop_session::set_desktop_preference,
             desktop_session::desktop_quit,
             updater::update_status,
@@ -103,11 +124,20 @@ fn main() -> ExitCode {
             updater::update_install
         ])
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
+            let theme = app
+                .state::<desktop_session::DesktopSession>()
+                .window_theme();
+            let home = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title(display.title())
                 .data_directory(data_directory.clone())
-                // Match the packaged dark initial page without hiding native setup.
-                .background_color(tauri::webview::Color(9, 9, 11, 255))
+                // Original light/dark first paint and native titlebar, before opening Home.
+                .theme(Some(theme.native()))
+                .background_color(theme.background())
+                .inner_size(1080.0, 700.0)
+                .resizable(true)
+                .decorations(true)
+                .fullscreen(false)
+                .visible(false)
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -115,6 +145,8 @@ fn main() -> ExitCode {
                 .on_download(|_, _| false)
                 .build()?;
             // Do not start a hosted Core if window construction was refused.
+            desktop_session::show_home(&home)?;
+            let _ = activation.set(app.handle().clone());
             desktop_session::install(app.handle());
             setup_lifecycle.launch_initial();
             Ok(())

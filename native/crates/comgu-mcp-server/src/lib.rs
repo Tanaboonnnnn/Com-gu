@@ -18,6 +18,8 @@
 
 pub mod descriptors;
 pub mod http;
+mod owner_observations;
+pub use owner_observations::{OwnerEvent, OwnerFacts, OwnerObservations, OwnerSnapshot};
 pub mod request_id;
 pub mod server;
 pub mod strict_json;
