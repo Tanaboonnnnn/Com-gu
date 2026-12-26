@@ -472,3 +472,37 @@ header .nav-btn.is-sel { color: var(--ink); background: var(--hover); }
 .raw > h2 { font-size: 11px; color: var(--soft); }
 .raw .detail-head { padding: 0; }
 .raw .detail-out { margin: 0; }
+
+[data-panel='home'] .top { grid-template-areas: "perms folders health"; }
+@media (max-width: 900px) {
+  [data-panel='home'] .top { grid-template-areas: "perms" "folders" "health"; grid-template-columns: minmax(0, 1fr); }
+}
+
+/* v4.1.7 update dialog shell, using the WebView’s native modal focus scope. */
+.update-panel {
+  width: min(560px, 100%);
+  max-height: min(560px, calc(100vh - 48px));
+  overflow: hidden auto;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--lift);
+}
+
+.update-panel h2 {
+  margin-bottom: 6px;
+  font-size: 17px;
+}
+
+.update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+
+dialog.update-panel { color: var(--ink); margin: auto; }
+dialog.update-panel::backdrop { background: rgb(0 0 0 / 42%); }
+#update-dialog-body > .updates { border: 0; box-shadow: none; }

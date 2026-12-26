@@ -48,6 +48,7 @@
       'route.localCopyCore': 'Copy local Core URL…',
       'route.localCopyDesktop': 'Copy local Desktop URL…',
       'up.open': 'Open Updates',
+      'up.close': 'Close',
       'cn.observation': 'observation',
       'prefs.title': 'Desktop preferences',
       'prefs.autostart': 'Start ComGu on login',
@@ -249,9 +250,9 @@
       'route.zrokHostedTitle': 'Hosted zrok2 · Gemini',
       'route.zrokHostedUnavailable': 'Owner-controlled hosted setup is unavailable for this Core, platform, or current grant.',
       'route.zrokHostedSeparate': 'Hosted Reserved Name setup is separate from the legacy loopback adapter. ComGu does not manage a zrok account or create, change or release hosted shares.',
-      'route.zrokHostedRoot': 'Approved Gemini workspace',
+      'route.zrokHostedRoot': 'Primary Gemini workspace',
       'route.zrokHostedIssuer': 'Your existing HTTPS Reserved Name issuer',
-      'route.zrokHostedRootNeeded': 'Exactly one currently approved Gemini workspace is required. Change folder permissions deliberately before setting up this route.',
+      'route.zrokHostedRootNeeded': 'Share at least one folder with Gemini on Home before verifying this connection.',
       'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Native confirmation permits only an anonymous proof of this exact route. No provider credential is required.',
       'route.zrokHostedVerify': 'Verify existing Reserved Name…',
       'route.zrokHostedUnverified': 'The hosted route is not currently proven. Verification is required before OAuth.',
@@ -268,7 +269,7 @@
       'route.zrokErrorAccess': 'The provider denied or redirected the proof. The route remains closed.',
       'route.zrokErrorTls': 'The reserved route TLS certificate or handshake was refused.',
       'route.zrokErrorExisting': 'A different hosted route is already retained. Replacement is not supported; do not overwrite its private files.',
-      'route.zrokErrorRoot': 'Use the exact reserved HTTPS issuer and the single approved Gemini folder.',
+      'route.zrokErrorRoot': 'Use the exact reserved HTTPS issuer and select a shared Gemini folder.',
       'route.zrokErrorScope': 'Workspace or owner approval changed. Verify again only after reviewing the grant.',
       'route.zrokErrorPairing': 'A new OAuth pairing window is unavailable. Check whether an existing pairing is still current.',
       'route.zrokErrorState': 'Private route state or persistence could not be confirmed. Check local Core status.',
@@ -322,6 +323,7 @@
       'act.finished': 'Finished',
       'act.duration': 'Duration',
       'act.output': 'Output',
+      'route.zrokBusy': 'A connection operation is in progress. No new proof has been confirmed.',
       'route.zrokResume': 'Automatically verify this connection when ComGu restarts',
       'act.commandTruncated': 'Command truncated for display.',
       'act.command': "Command",
@@ -476,6 +478,7 @@
       'route.localCopyCore': 'คัดลอก Core URL ในเครื่อง…',
       'route.localCopyDesktop': 'คัดลอก Desktop URL ในเครื่อง…',
       'up.open': 'เปิดหน้าอัปเดต',
+      'up.close': 'ปิด',
       'cn.observation': 'สังเกตสถานะ',
       'prefs.title': 'การทำงานของ Desktop',
       'prefs.autostart': 'เปิด ComGu เมื่อลงชื่อเข้าเครื่อง',
@@ -677,9 +680,9 @@
       'route.zrokHostedTitle': 'Hosted zrok2 · Gemini',
       'route.zrokHostedUnavailable': 'Core นี้ ระบบปฏิบัติการนี้ หรือสิทธิ์ปัจจุบันยังไม่พร้อมสำหรับการตั้งค่า hosted โดยเจ้าของเครื่อง',
       'route.zrokHostedSeparate': 'การตั้งค่า Hosted Reserved Name แยกจากอะแดปเตอร์ loopback เดิม ComGu ไม่จัดการบัญชี zrok ไม่สร้าง ไม่เปลี่ยน และไม่ยกเลิก share ภายนอก',
-      'route.zrokHostedRoot': 'โฟลเดอร์ Gemini ที่อนุมัติแล้ว',
+      'route.zrokHostedRoot': 'โฟลเดอร์หลักของ Gemini',
       'route.zrokHostedIssuer': 'HTTPS Reserved Name ของคุณที่มีอยู่แล้ว',
-      'route.zrokHostedRootNeeded': 'ต้องมีโฟลเดอร์ Gemini ที่อนุมัติอยู่หนึ่งรายการพอดี หากต้องเปลี่ยนสิทธิ์ให้ทำก่อนตั้งค่าเส้นทางนี้',
+      'route.zrokHostedRootNeeded': 'เลือกแชร์อย่างน้อยหนึ่งโฟลเดอร์กับ Gemini ที่หน้าแรกก่อนยืนยันการเชื่อมต่อ',
       'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง การยืนยันในหน้าต่างระบบอนุญาตเฉพาะการตรวจเส้นทางนี้แบบไม่ระบุตัวตน ไม่ต้องใช้ข้อมูลเข้าสู่ระบบผู้ให้บริการ',
       'route.zrokHostedVerify': 'ตรวจ Reserved Name ที่มีอยู่แล้ว…',
       'route.zrokHostedUnverified': 'เส้นทาง hosted ยังไม่ได้รับการยืนยันในขณะนี้ ต้องตรวจก่อนเริ่ม OAuth',
@@ -696,7 +699,7 @@
       'route.zrokErrorAccess': 'ผู้ให้บริการปฏิเสธหรือเปลี่ยนเส้นทางการตรวจ เส้นทางยังปิดอยู่',
       'route.zrokErrorTls': 'ใบรับรอง TLS หรือการเชื่อมต่อ TLS ของเส้นทางถูกปฏิเสธ',
       'route.zrokErrorExisting': 'มีข้อมูลเส้นทาง hosted อื่นอยู่แล้ว ยังไม่รองรับการแทนที่ อย่าเขียนทับไฟล์ส่วนตัว',
-      'route.zrokErrorRoot': 'ใช้ HTTPS Reserved Name ที่ถูกต้องและโฟลเดอร์ Gemini ที่อนุมัติหนึ่งรายการ',
+      'route.zrokErrorRoot': 'ใช้ HTTPS Reserved Name ให้ตรงและเลือกโฟลเดอร์ที่แชร์กับ Gemini แล้ว',
       'route.zrokErrorScope': 'สิทธิ์โฟลเดอร์หรือการอนุมัติของเจ้าของเปลี่ยน ตรวจสอบสิทธิ์ก่อนสั่งตรวจอีกครั้ง',
       'route.zrokErrorPairing': 'ยังสร้างช่วงจับคู่ OAuth ใหม่ไม่ได้ ตรวจสอบว่าการจับคู่เดิมยังใช้ได้หรือไม่',
       'route.zrokErrorState': 'ยังยืนยันการรักษาสถานะเส้นทางส่วนตัวหรือการบันทึกไม่ได้ ตรวจสอบสถานะ Core ในเครื่อง',
@@ -750,6 +753,7 @@
       'act.finished': 'เสร็จ',
       'act.duration': 'ระยะเวลา',
       'act.output': 'ผลลัพธ์',
+      'route.zrokBusy': 'กำลังดำเนินการกับการเชื่อมต่อ ยังไม่ยืนยันผลการตรวจเส้นทางรอบนี้',
       'route.zrokResume': 'ยืนยันการเชื่อมต่อนี้อีกครั้งโดยอัตโนมัติเมื่อเริ่ม ComGu ใหม่',
       'act.commandTruncated': 'คำสั่งถูกตัดเพื่อแสดงผล',
       'act.command': "คำสั่ง",
@@ -2178,7 +2182,14 @@
 
   function hostedGeminiRoots() {
     return Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini)) : [];
+      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini))
+        .sort((a,b) => a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0) : [];
+  }
+
+  // Compare the entire native owner snapshot, not just the primary alias.
+  // Never send roots, grants or paths to this command; native code obtains them independently.
+  function hostedRootSnapshot(roots) {
+    return JSON.stringify(roots.map(root => [root.alias, root.path, root.gemini]));
   }
 
   async function hostedZrokAction(command, args, successKey) {
@@ -2223,15 +2234,15 @@
 
   function hostedZrokSetup(preserved, status, roots) {
     if (!status.available) return hint(t('route.zrokHostedUnavailable'));
-    if (roots.length !== 1) return hint(t('route.zrokHostedRootNeeded'));
+    if (!roots.length) return hint(t('route.zrokHostedRootNeeded'));
     if (preserved) return preserved;
     const details = document.createElement('details');
     details.dataset.zrokHostedSetup = '1';
     details.dataset.profile = state.settings?.profile || '';
     details.dataset.locale = lang;
-    details.dataset.rootAlias = roots[0].alias;
-    details.dataset.rootPath = roots[0].path;
-    details.dataset.rootGrant = roots[0].gemini;
+    const approvedSnapshot = hostedRootSnapshot(roots);
+    // This key is a local draft reconciliation hint only (never authorization).
+    details.dataset.roots = approvedSnapshot;
     const summary = document.createElement('summary');
     summary.textContent = t('route.zrokHostedVerify');
     const form = document.createElement('form');
@@ -2252,9 +2263,19 @@
     // Backend revalidates exact canonical grammar and root identity before
     // native confirmation and again before any outbound hosted proof.
     label.append(caption, issuer);
-    const root = document.createElement('p');
-    root.className = 'hint';
-    root.textContent = t('route.zrokHostedRoot') + ': /' + roots[0].alias;
+    const root = document.createElement('label');
+    root.className = 'field';
+    root.append(t('route.zrokHostedRoot') + ': ');
+    const primary = document.createElement('select');
+    primary.name = 'primary';
+    for (const entry of roots) {
+      const option = document.createElement('option');
+      option.value = entry.alias;
+      option.textContent = '/' + entry.alias;
+      primary.append(option);
+    }
+    if (roots.length === 1) root.append('/' + roots[0].alias);
+    else root.append(primary);
     const verify = document.createElement('button');
     verify.type = 'submit';
     verify.className = 'btn btn-solid';
@@ -2271,13 +2292,12 @@
       event.preventDefault();
       const live = hostedZrokStatus();
       const currentRoots = hostedGeminiRoots();
-      if (!canEdit() || !live?.available || live.proof_ready
+      const alias = primary.value;
+      if (!canEdit() || !form.isConnected || !live?.available || live.busy || live.proof_ready
           || state.settings?.profile !== details.dataset.profile
-          || currentRoots.length !== 1 || currentRoots[0].alias !== details.dataset.rootAlias
-          || currentRoots[0].path !== details.dataset.rootPath
-          || currentRoots[0].gemini !== details.dataset.rootGrant
-          || !form.reportValidity()) return;
-      const args = {issuer:issuer.value, selectedRoot:currentRoots[0].alias};
+          || hostedRootSnapshot(currentRoots) !== approvedSnapshot
+          || !currentRoots.some(root => root.alias === alias) || !form.reportValidity()) return;
+      const args = {issuer:issuer.value, selectedRoot:alias};
       if (resume.checked) args.resumeOnStartup = true;
       form.reset();
       // The native command prompts for this exact issuer/root before any
@@ -2298,7 +2318,7 @@
     if (!status) {
       const box = document.createElement('div');
       box.append(hint(t('route.zrokLimit')));
-      if (state.editor && hostedGeminiRoots().length !== 1) box.append(hint(t('route.zrokHostedRootNeeded')));
+      if (state.editor && !hostedGeminiRoots().length) box.append(hint(t('route.zrokHostedRootNeeded')));
       return box;
     }
     const box = document.createElement('div');
@@ -2306,8 +2326,9 @@
     const title = document.createElement('b');
     title.textContent = t('route.zrokHostedTitle');
     box.append(title, hint(t('route.zrokHostedSeparate')));
-    box.append(hint(ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
-    if (status.proof_ready) {
+    box.append(hint(status.busy === true ? t('route.zrokBusy')
+      : ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
+    if (!status.busy && status.proof_ready) {
       const url = editButton(t('route.zrokHostedShowUrl'), () => {
         if (hostedZrokStatus()?.proof_ready) return hostedZrokAction('show_hosted_zrok_url');
       });
@@ -2323,7 +2344,7 @@
         pair.dataset.focus = 'hosted-zrok-pair';
         box.append(pair);
       }
-    } else {
+    } else if (!status.busy) {
       box.append(hostedZrokSetup(preserved, status, hostedGeminiRoots()));
     }
     // A retained in-process owner can explicitly Stop even if status
@@ -2490,12 +2511,10 @@
     const hostedRoots = hostedGeminiRoots();
     const hostedStatus = hostedZrokStatus();
     const preservedHostedZrok = previousHostedZrok?.open && !previousHostedZrok.closest('details:not([open])') && canEdit()
-      && hostedStatus?.available && !hostedStatus.proof_ready
+      && hostedStatus?.available && !hostedStatus.busy && !hostedStatus.proof_ready
       && state.page === 'connections' && previousHostedZrok.dataset.profile === state.settings?.profile
-      && previousHostedZrok.dataset.locale === lang && hostedRoots.length === 1
-      && previousHostedZrok.dataset.rootAlias === hostedRoots[0].alias
-      && previousHostedZrok.dataset.rootPath === hostedRoots[0].path
-      && previousHostedZrok.dataset.rootGrant === hostedRoots[0].gemini ? previousHostedZrok : null;
+      && previousHostedZrok.dataset.locale === lang && hostedRoots.length > 0
+      && previousHostedZrok.dataset.roots === hostedRootSnapshot(hostedRoots) ? previousHostedZrok : null;
     const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok].some(draft => draft?.contains(document.activeElement))
       ? document.activeElement : null;
     if (previousOpenAi && !preservedOpenAi) {
@@ -3032,15 +3051,22 @@
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'btn';
       button.textContent = t(name);
-      button.disabled = !fresh || !canEdit() || !value;
+      const revision = job.copy_revision;
+      const allowed = typeof revision === 'string' && revision.length > 0 && typeof value === 'string'
+        && value.length > 0 && value.length <= 4096 && new TextEncoder().encode(value).length <= 4096
+        && value !== '[redacted]' && (field === 'command' ? !job.command_truncated
+          : execution.output_source !== 'unavailable' && execution.output_truncated !== true);
+      const current = () => allowed && canEdit() && state.detailFresh && state.activityFresh
+        && state.selectedId === job.id && state.detail?.copy_revision === revision;
+      button.disabled = !fresh || !current();
       button.addEventListener('click', async () => {
-        if (button.disabled || !button.isConnected || !canEdit() || !state.detailFresh || state.selectedId !== job.id) return;
+        if (button.disabled || !button.isConnected || !current()) return;
         button.disabled = true;
         try {
-          if (await invoke('activity_copy', { id: job.id, field }) !== true) throw new Error();
+          if (await invoke('activity_copy', { id: job.id, field, revision }) !== true) throw new Error();
           toast(t('ui.copied'));
         } catch (_) { toast(t('ui.copyFailed')); }
-        finally { button.disabled = !state.detailFresh || !canEdit() || !value; }
+        finally { button.disabled = !current(); }
       });
       return button;
     };
@@ -4010,9 +4036,24 @@
     applyLocale();
     render();
   });
+  // Classic header Version dialog: reuse the exact same authenticated updater
+  // surface as Status. Opening only reads local state; checking/downloading
+  // is an explicit action. The native dialog owns focus trapping and Escape.
+  const updateDialog = document.getElementById('update-panel');
+  const updateCard = document.getElementById('update-card');
+  const updateHome = updateCard.parentElement;
   elements.version.addEventListener('click', () => {
-    showPage('status');
-    elements.updateBody.closest('section')?.scrollIntoView?.({ block: 'nearest' });
+    if (updateDialog.open) return;
+    if (typeof updateDialog.showModal !== 'function') { showPage('status'); return; }
+    document.getElementById('update-dialog-body').append(updateCard);
+    updateDialog.showModal();
+    document.getElementById('update-close').focus();
+    void refreshUpdateStatus();
+  });
+  document.getElementById('update-close').addEventListener('click', () => updateDialog.close());
+  updateDialog.addEventListener('close', () => {
+    updateHome.append(updateCard);
+    elements.version.focus({preventScroll:true});
   });
   elements.power.addEventListener('click', toggleCore);
   document.getElementById('connections-refresh').addEventListener('click', async () => {

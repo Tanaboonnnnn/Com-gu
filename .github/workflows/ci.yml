@@ -1918,10 +1918,10 @@ jobs:
           a71735534a4ea112d2911a9fc14da8acf58522cdb19c00019169b94750878a98  apps/desktop-v5/desktop_session.rs
           d0621b1d9c2a679530ea7c2646c862f62c94239370a0a958b3eb9bf739c54056  apps/desktop-v5/native_clipboard.rs
           78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23  apps/desktop-linux-v5/icons/icon.png
-          48a8bd2bdd3d72e732cc947086084f32ef4b51878dce8a7edaf11a4f2e9b4c89  apps/desktop-v5/assets/index.html
-          c840a117b5a94dd652eea429f79c83cddb39bd7a9843ccde14c4469b27f6c80e  apps/desktop-v5/assets/activity.js
-          ad3dc09162b9c6480b786793ab485b6723545fd59806cd64785f146d872a138e  apps/desktop-v5/assets/activity.css
-          941fc270f7a5216d8c315673c9803a80ae228b6384d72b38afc0afc9daf79ffb  apps/desktop-linux-v5/tests/test_source.py
+          cbd7148612da5c289a352f865435f17dfe6e28971a07e70b26b66795765cf2bc  apps/desktop-v5/assets/index.html
+          f68623b708abd6de0a9f7b0acf84f44392757c6bfcf51124a1244c84af2f5670  apps/desktop-v5/assets/activity.js
+          edc1e43f1b2299a95bd46c2768e8cc8d4b66cb490822f8264aff80ae14234b15  apps/desktop-v5/assets/activity.css
+          92dd8e6427002e155be5b548078787e734147ba1463d36f0ec0b09f3592bb56d  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
@@ -2594,7 +2594,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'a7e89f62fecfba34c05dcb4460c9889e2ebd78064f3a56eb8683a001fa16155d') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '5c44fbd646ffbec412922a413f88c9e62a0c71612a198aaf285e134ce2eb3a2f') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2609,7 +2609,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd289eb9935723932ac1d4779d48f6a3f5b538fc9728c0a4bcc1436e9947aa07e') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '1149119f8aebc69af4e4cf67f9519c735ddb5f84a3317921cd40ee963043d59b') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path

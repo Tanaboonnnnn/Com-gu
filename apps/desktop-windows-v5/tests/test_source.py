@@ -47,6 +47,7 @@ class ActivityPage(HTMLParser):
             "section": {"class", "data-panel", "aria-label", "id"},
             "nav": set(), "em": {"id"},
             "details": {"class"}, "summary": {"class"},
+            "dialog": {"class", "id", "aria-labelledby"},
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
             raise ValueError("unexpected element or attribute")

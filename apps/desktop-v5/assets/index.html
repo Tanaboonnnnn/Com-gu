@@ -137,8 +137,8 @@
             <h2><span data-i18n="st.settings">Settings</span><span class="acts"><span id="settings-tag" class="tag">—</span></span></h2>
             <div class="scroll" id="settings-body"></div>
           </section>
-          <section class="card updates">
-            <h2><span data-i18n="up.title">Updates</span><span class="acts"><span id="update-tag" class="tag">—</span></span></h2>
+          <section class="card updates" id="update-card">
+            <h2><span id="updateTitle" data-i18n="up.title">Updates</span><span class="acts"><span id="update-tag" class="tag">—</span></span></h2>
             <div class="scroll" id="update-body"></div>
           </section>
         </div>
@@ -152,6 +152,10 @@
     </nav>
   </div>
 
+  <dialog class="update-panel" id="update-panel" aria-labelledby="updateTitle">
+    <div id="update-dialog-body"></div>
+    <div class="update-actions"><button class="btn" type="button" id="update-close" data-i18n="up.close">Close</button></div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="./activity.js" defer></script>
 </body>
