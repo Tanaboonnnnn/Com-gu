@@ -1387,7 +1387,10 @@ fn native_gemini_only_add_is_atomic_and_never_shares_the_folder_with_chatgpt() {
     use comgu_core_runtime::SettingsEdit;
     let scratch = Scratch::new("settings-gemini-only-add");
     let profile = scratch.profile();
+    #[cfg(unix)]
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    #[cfg(windows)]
+    let _fixture_lock = windows_settings_fixture_lock(&profile);
     let chatgpt = scratch.dir("gpt-project");
     let gemini = scratch.dir("gemini-project");
     let nested = scratch.dir("gemini-project/nested");

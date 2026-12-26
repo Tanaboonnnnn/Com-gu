@@ -985,6 +985,7 @@
     "classic.lastCall": "last Core/Desktop tool call",
     "classic.addGeminiFolder": "Add a read-only Gemini folder; GPT stays off",
     "classic.addGptFolder": "Add a folder for GPT",
+    "classic.addShort": "Add",
     "classic.selectGeminiRoot": "Choose an approved folder for Gemini in Folders.",
     "classic.headerScope": "ChatGPT / Dotmai · OpenAI Core tunnel",
     "classic.transport.unknown": "Not verified",
@@ -1085,6 +1086,7 @@
     "classic.lastCall": "การเรียกเครื่องมือ Core/Desktop ล่าสุด",
     "classic.addGeminiFolder": "เพิ่มโฟลเดอร์สำหรับ Gemini แบบอ่านอย่างเดียว โดยไม่เปิดสิทธิ์ GPT",
     "classic.addGptFolder": "เพิ่มโฟลเดอร์สำหรับ GPT",
+    "classic.addShort": "เพิ่ม",
     "classic.selectGeminiRoot": "เลือกโฟลเดอร์ที่อนุมัติให้ Gemini ในรายการโฟลเดอร์",
     "classic.headerScope": "ChatGPT / Dotmai · อุโมงค์ OpenAI Core",
     "classic.transport.unknown": "ยังไม่ยืนยัน",
@@ -1528,6 +1530,9 @@
     for (const node of document.querySelectorAll('[data-i18n]')) {
       node.textContent = t(node.getAttribute('data-i18n'));
     }
+    // Give the actionable disclosure its own localized name: native accessibility backends
+    // may expose its visible child span as static text rather than the control's name.
+    document.getElementById('setup-advanced').querySelector('summary').setAttribute('aria-label',t('legacy.advanced'));
     for (const panel of elements.panels) {
       panel.setAttribute('aria-label', t('nav.' + panel.dataset.panel));
     }
@@ -1663,11 +1668,16 @@
     return t(saved === true ? 'geminiDesktop.pending' : saved === false ? 'geminiDesktop.off' : 'geminiDesktop.unknown');
   }
 
+  const expandedGeminiScope=new Set();
   function geminiDesktopPermission(page) {
-    const row = document.createElement('div');
-    row.className = 'perm';
-    const main = document.createElement('span');
-    main.className = 'perm-main';
+    const row = el('div','owner-scope');
+    const details = el('details','owner-scope-details');
+    details.open=expandedGeminiScope.has(page);
+    details.addEventListener('toggle',()=>{
+      if(!details.isConnected)return;
+      if(details.open)expandedGeminiScope.add(page);else expandedGeminiScope.delete(page);
+    });
+    const main=el('summary','owner-scope-summary');
     const name = document.createElement('span');
     name.className = 'perm-name';
     name.textContent = t('geminiDesktop.title');
@@ -1680,8 +1690,9 @@
     note.className = 'perm-sub';
     note.id = 'gemini-desktop-note-' + page;
     note.textContent = t('geminiDesktop.note');
-    main.append(name, status, note);
-    row.append(main);
+    main.append(name, status);
+    details.append(main,note);
+    row.append(details);
     const saved = geminiDesktopGrant() ?? ((state.core?.owned || state.core?.owner_busy)
       && typeof state.editor?.gemini_desktop_enabled === 'boolean' ? state.editor.gemini_desktop_enabled : null);
     if (saved !== null) {
@@ -1691,7 +1702,7 @@
       });
       toggle.disabled = !canEdit() || (!saved && state.editor?.gemini_desktop_available !== true);
       toggle.dataset.focus = 'gemini-desktop-' + page;
-      toggle.className = 'switch' + (saved ? ' is-on' : '');
+      toggle.className = 'owner-scope-switch';
       toggle.setAttribute('role', 'switch');
       toggle.setAttribute('aria-label', t('geminiDesktop.title'));
       toggle.setAttribute('aria-checked', String(saved));
@@ -1997,7 +2008,7 @@
     const windows=state.coreFresh&&state.core?.platform==='windows';
     const normal=byId('home-add-folder'),gemini=byId('home-add-gemini');
     normal.disabled=!canEdit();
-    normal.querySelector('span').textContent=windows?'GPT':t('edit.add');
+    normal.querySelector('span').textContent=windows?'GPT':t('classic.addShort');
     normal.title=windows?t('classic.addGptFolder'):t('edit.add');
     gemini.hidden=!windows;gemini.disabled=!windows||!canEdit()||state.editor?.gemini_folder_add_available!==true;
     gemini.title=t('classic.addGeminiFolder');
@@ -2007,7 +2018,7 @@
     elements.foldersCount.hidden=!roots?.length;
     if (!roots) {
       elements.foldersBody.append(
-        empty(state.settingsError ? t('folders.notReported') : t('folders.waiting')),
+        empty(t(state.coreFresh&&state.core?.core==='no_profile'?'core.no_profile':state.settingsError?'folders.notReported':'folders.waiting')),
       );
       return;
     }
@@ -2127,7 +2138,7 @@
       row.addEventListener('click',()=>{state.filter='all';showPage('activity');selectJob(job.id);});
       feed.append(row);
     }
-    if(!timeline.length) feed.append(empty(t(state.activityError?'act.unavailable':state.activity?'feed.empty':'act.loadingList')));
+    if(!timeline.length) feed.append(empty(t(state.coreFresh&&state.core?.core==='no_profile'?'core.no_profile':state.activityError?'act.unavailable':state.activity?'feed.empty':'act.loadingList')));
     feed.scrollTop=scroll;
     problemBadge(byId('homeProblems'),jobs.filter(isProblem).length+events.filter(e=>e.status==='error').length);
     byId('home-copy-activity').disabled=!canReadOwner()||!state.receipts?.revision||!events.length;
@@ -2148,7 +2159,7 @@
       renderHomePerms();
     }
     if (changed('home-folders', JSON.stringify([
-      lang, state.coreFresh, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
+      lang, state.coreFresh, state.core?.core, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
       state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
       !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy, state.core?.platform,state.editor?.gemini_folder_add_available,
     ]))) {
@@ -3124,7 +3135,7 @@
     const running = data && Array.isArray(data.running) ? data.running : [];
     const history = data && Array.isArray(data.history) ? data.history : [];
     setText(elements.runningCount, data ? (state.activityFresh ? String(running.length) : t('health.lastKnown', {state: String(running.length)})) : '—');
-    const listEmpty = state.activityError ? t('act.unavailable') : t('act.loadingList');
+    const listEmpty = t(state.coreFresh&&state.core?.core==='no_profile'?'core.no_profile':state.activityError?'act.unavailable':'act.loadingList');
     renderJobList(
       elements.runningList,
       running,

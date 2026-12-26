@@ -70,7 +70,7 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
 }
 
 test('telemetry polls preserve rename draft/focus, but loss of ownership revokes editing', async t => {
-  const { d, poll, revoke } = await setup(t);
+  const { d, poll, revoke, calls } = await setup(t);
   const folder = () => d.querySelector('#folders-body .folder');
   Array.from(folder().querySelectorAll('button')).find(b => b.textContent === 'Rename').click();
   const input = folder().querySelector('[data-focus=rename-input-demo]');
@@ -82,7 +82,11 @@ test('telemetry polls preserve rename draft/focus, but loss of ownership revokes
   assert.equal(input.value, 'uncommitted-name');
   revoke(); await poll();
   assert.equal(folder().querySelector('[data-focus=rename-input-demo]'), null);
-  assert.equal(d.querySelector('#folders-body button').disabled, true);
+  // The denied owner projection removes alias edit/rename controls entirely.
+  assert.equal(folder().querySelector('[data-focus^=rename-]'),null);
+  assert.equal(folder().querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)').length,0);
+  const add=d.querySelector('#home-add-folder');assert.equal(add.disabled,true);add.click();await settle();
+  assert.equal(calls.filter(c=>['folder_add','folder_rename','folder_share'].includes(c.command)).length,0);
 });
 
 test('arrow navigation is scoped to the page buttons and leaves Gemini permissions alone', async t => {
@@ -890,6 +894,11 @@ test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools,
   assert.equal(toggle('home').getAttribute('aria-checked'),'false');
   assert.equal(toggle('home').disabled,false);
   assert.match(status('home'), /Off · no saved Gemini Desktop grant/);
+  assert.equal(d.querySelector('#setup-advanced > summary').getAttribute('aria-label'),'Advanced — method, program, startup');
+  const disclosure=d.getElementById('gemini-desktop-note-home').closest('details');
+  assert.ok(disclosure);assert.equal(disclosure.open,false);
+  assert.equal(disclosure.querySelector('summary').contains(d.getElementById('gemini-desktop-note-home')),false);
+  assert.equal(disclosure.querySelector('summary').contains(d.getElementById('gemini-desktop-status-home')),true);
   assert.match(d.getElementById('gemini-desktop-note-home').textContent,/entire desktop.*switching windows.*clipboard.*pairing again.*revoke/i);
   assert.ok(!calls.some(c => c.command === 'set_gemini_desktop'));
   await nav('home');

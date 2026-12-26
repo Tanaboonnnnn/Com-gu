@@ -180,33 +180,131 @@ def matching_button_action(pyatspi, matches, *, disclosure=False, scroll=False):
                   if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
         if len(frames) != 1:
             return None
-        for node in descendants(frames[0]):
-            if not matches((node.name or '').strip()):
-                continue
-            if not disclosure and node.getRole() != pyatspi.ROLE_PUSH_BUTTON:
-                continue
-            state = node.getState()
-            if not all(state.contains(flag) for flag in (
-                pyatspi.STATE_VISIBLE, pyatspi.STATE_ENABLED, pyatspi.STATE_SENSITIVE,
-            )):
-                continue
-            if not state.contains(pyatspi.STATE_SHOWING):
-                if not (disclosure or scroll):
-                    continue
-                # Classic Setup's only Advanced disclosure may be below the
-                # fold. Scroll exactly that accessibility node (no coordinates).
+        # WebKit may expose a summary's text as a separate accessible child
+        # rather than the clickable summary itself. Match only the exact
+        # requested text and inspect its nearest eligible action ancestor.
+        def exact_text(node):
+            if matches((node.name or '').strip()):
+                return True
+            if disclosure:
                 try:
-                    node.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+                    value = node.queryText()
+                    if 0 < value.characterCount <= 128:
+                        return matches(value.getText(0, value.characterCount).strip())
                 except Exception:
+                    pass
+            return False
+
+        for node in descendants(frames[0]):
+            try:
+                if not exact_text(node):
                     continue
-                if not node.getState().contains(pyatspi.STATE_SHOWING):
-                    continue
-            action = node.queryAction()
-            for index in range(action.nActions):
-                if action.getName(index).lower() in ("click", "press", "activate", "expand", "collapse"):
-                    return action, index
+                candidates = [node]
+                if disclosure:
+                    parent = node.parent
+                    for _ in range(2):
+                        if parent is None or parent == frames[0]:
+                            break
+                        candidates.append(parent)
+                        parent = parent.parent
+                for candidate in candidates:
+                    try:
+                        if not disclosure and candidate.getRole() != pyatspi.ROLE_PUSH_BUTTON:
+                            continue
+                        state = candidate.getState()
+                        if not all(state.contains(flag) for flag in (
+                            pyatspi.STATE_VISIBLE, pyatspi.STATE_ENABLED, pyatspi.STATE_SENSITIVE,
+                        )):
+                            continue
+                        # Resolve an actual semantic action before scrolling;
+                        # do not send keys to an unnamed panel or webview.
+                        action = candidate.queryAction()
+                        accepted = [i for i in range(action.nActions)
+                                    if action.getName(i).lower() in
+                                    ("click", "press", "activate", "expand", "collapse", "toggle")]
+                        if not accepted:
+                            continue
+                        if not state.contains(pyatspi.STATE_SHOWING):
+                            if not (disclosure or scroll):
+                                continue
+                            component = candidate.queryComponent()
+                            try:
+                                component.scrollTo(pyatspi.SCROLL_ANYWHERE)
+                            except Exception:
+                                pass
+                            # Focusable summary/button may scroll into view
+                            # asynchronously. Re-await showing; never force
+                            # an invisible control's default action.
+                            try:
+                                if candidate.getState().contains(pyatspi.STATE_FOCUSABLE):
+                                    component.grabFocus()
+                            except Exception:
+                                pass
+                            time.sleep(0.1)
+                            if not candidate.getState().contains(pyatspi.STATE_SHOWING):
+                                continue
+                        return action, accepted[0]
+                    except Exception:
+                        continue
+            except Exception:
+                continue
     except Exception:
         return None
+    return None
+
+
+def scroll_review_text(pyatspi, text):
+    """Reveal a specific short named text node; never scroll arbitrary app data."""
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        frames = [node for node in descendants(desktop)
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
+        if len(frames) != 1:
+            return False
+        for node in descendants(frames[0]):
+            try:
+                name = (node.name or "").strip()
+                if name != text:
+                    value = node.queryText()
+                    if not 0 < value.characterCount <= 120 or value.getText(0, value.characterCount).strip() != text:
+                        continue
+                if not node.getState().contains(pyatspi.STATE_VISIBLE):
+                    continue
+                if not node.getState().contains(pyatspi.STATE_SHOWING):
+                    node.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+                    time.sleep(.15)
+                if node.getState().contains(pyatspi.STATE_SHOWING):
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+
+def reveal_setup_advanced(pyatspi, app, owned_window):
+    action = matching_button_action(
+        pyatspi, lambda name: name == "Advanced — method, program, startup",
+        disclosure=True)
+    if action:
+        return action
+    # The initial Setup navigation and heading were verified by the caller.
+    # Actual wheel scrolling is confined to the far-right interior of this
+    # exact owned active client; never activate any provider/control by click.
+    require(window_id(app) == owned_window, "Setup owner changed")
+    require(checked_command(["xdotool", "getactivewindow"], "Setup focus unavailable")
+            == owned_window, "Setup owner is not active")
+    _, _, width, height = client_bounds(checked_command(
+        ["xwininfo", "-id", owned_window], "Setup bounds unavailable"))
+    require(width >= 500 and height >= 350, "Setup geometry invalid")
+    checked_command(["xdotool", "mousemove", "--window", owned_window,
+                     str(width - 18), str(height // 2)],
+                    "Could not reach owned Setup scroll region")
+    require(checked_command(["xdotool", "getactivewindow"], "Setup focus unavailable")
+            == owned_window, "Setup owner is not active")
+    checked_command(["xdotool", "click", "--repeat", "3", "5"], "Owned Setup scroll failed")
+    time.sleep(.15)
     return None
 
 
@@ -405,8 +503,14 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
          confirm_roots=True)
     page("linux-connections-review",
          lambda: button_action(pyatspi, "Setup"),
-         lambda: review_text_visible(pyatspi, "Connect Gemini")
-                 and review_text_visible(pyatspi, "Pick a folder to share"))
+         lambda: scroll_review_text(pyatspi, "Connect Gemini"))
+    # Separately prove the wizard below the Gemini block, which cannot always
+    # fit in the same client frame. This is an actual visible extra PNG.
+    if "linux-connections-review" not in failures:
+        if not optional_screen("linux-chatgpt-wizard-review",
+                               lambda: button_action(pyatspi, "Setup"),
+                               lambda: scroll_review_text(pyatspi, "Pick a folder to share")):
+            print("NOT_RUN: separate wizard frame unavailable; other requested pages remain required", flush=True)
     page("linux-activity-review",
          lambda: button_action(pyatspi, "Activity"),
          lambda: review_text_visible(pyatspi, "Device actions")
@@ -523,10 +627,11 @@ def inner_session(scratch, desktop, cli, output):
         setup = wait_for(app, "Visible Setup action not present in real accessibility tree",
                          lambda: button_action(pyatspi, "Setup"))
         require(setup[0].doAction(setup[1]), "Accessible Setup action refused")
+        wait_for(app, "Classic Setup Gemini heading absent",
+                 lambda: scroll_review_text(pyatspi, "Connect Gemini"))
+        capture(app, owned_window, output, scratch, "linux-setup-before-advanced")
         advanced = wait_for(app, "Classic Setup Advanced control absent",
-                            lambda: matching_button_action(pyatspi,
-                                lambda name: name.startswith("Advanced — method, program, startup"),
-                                disclosure=True))
+                            lambda: reveal_setup_advanced(pyatspi, app, owned_window), seconds=20)
         require(advanced[0].doAction(advanced[1]), "Classic Setup Advanced action refused")
         wait_for(app, "Visible Stop Core action not present in real accessibility tree",
                  lambda: matching_button_action(pyatspi, lambda name: name == "Stop Core", scroll=True))

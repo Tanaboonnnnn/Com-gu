@@ -8,8 +8,12 @@ publish = false
 [dependencies]
 serde_json = "=1.0.157"
 
+[target.'cfg(windows)'.dependencies]
+# Test-only observation of an existing console HWND, not screen capture or input.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 comgu-tunnel = { path = "../comgu-tunnel" }
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
