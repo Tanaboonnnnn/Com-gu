@@ -602,7 +602,7 @@ jobs:
           b9241fe5820409309b6aa2cd6bc1ac55d013a6a875a1aa093137afa9d6491626  apps/desktop-v5/setup_links.rs
           0f83df33d1c0c56b6c5315663b9c931adeb7208f37e442e0d4d6ef542811c391  apps/desktop-linux-v5/icons/icon.png
           f413376eecda33a8c95559bc5decb93449c8e7bb76861454990bcc2a7c56317f  apps/desktop-v5/assets/index.html
-          27876419b1c1429b7429db30375f5581f21e308df1ea67d0d241848ae034b6a5  apps/desktop-v5/assets/activity.js
+          e3f554263d332c4060e3cda7d33502984f6bfb883788dda50afa170298006e80  apps/desktop-v5/assets/activity.js
           59bdba926b4c38ce9ea89a4ecde2f61ae61cc9bec04bd5947cae6b3387390b9f  apps/desktop-v5/assets/activity.css
           8f6ec8d13802bf7ce818ed7107ecec7f0080b3c879383532b391b12655a7bd19  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml

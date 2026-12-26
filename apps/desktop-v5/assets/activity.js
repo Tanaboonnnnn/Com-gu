@@ -3335,7 +3335,7 @@
   }
 
   function renderActivity() {
-    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh,state.filter,state.receipts?.revision,canReadOwner()]);
+    const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh,state.filter,state.receipts?.revision,canReadOwner(),state.core,state.coreError,state.coreFresh]);
     const timeline = elements.runningList.closest('[data-panel="activity"]');
     const scroll = timeline.scrollTop;
     if (changed('activityLists', listKey)) renderActivityLists();

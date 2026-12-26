@@ -268,6 +268,8 @@ public static class ClassicCapture {
     [void](Wait-Visible 'All')
     $stage='activity-problems'
     [void](Wait-Visible 'Problems')
+    $stage='activity-empty'
+    [void](Wait-Visible 'No profile admitted')
     Capture-Page 'windows-activity-review'
     $stage='version'
     # A new unadmitted profile may initially show v5; the opened modal must
