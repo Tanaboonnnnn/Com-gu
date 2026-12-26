@@ -179,6 +179,7 @@ pub struct LocalApiStatus {
     running: bool,
     dns_name: String,
     online: bool,
+    explicit_owner_online: bool,
     tailscale_ips: Vec<String>,
     magic_dns_suffix: String,
     cert_domains: Vec<String>,
@@ -205,10 +206,17 @@ impl LocalApiStatus {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let online = self_object
+        let reported_online = self_object
             .and_then(|node| node.get("Online"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .and_then(Value::as_bool);
+        // Older observer-only diagnostics tolerate an omitted Self.Online
+        // field. Never inherit that optimistic fallback for owner preflight.
+        let explicit_owner_online = reported_online == Some(true)
+            && backend_state == "Running"
+            && object
+                .get("Running")
+                .is_none_or(|v| v.as_bool() == Some(true));
+        let online = reported_online.unwrap_or(true);
         let mut tailscale_ips = string_array(object.get("TailscaleIPs"));
         if tailscale_ips.is_empty() {
             tailscale_ips = string_array(self_object.and_then(|node| node.get("TailscaleIPs")));
@@ -238,6 +246,7 @@ impl LocalApiStatus {
             running,
             dns_name,
             online,
+            explicit_owner_online,
             tailscale_ips,
             magic_dns_suffix,
             cert_domains,
@@ -311,6 +320,16 @@ impl LocalApiStatus {
         } else {
             SharedPolicy::Disabled
         }
+    }
+
+    /// Stricter source evidence for a conditional reservation proposal.
+    /// Observer compatibility is not a grant to publish a route.
+    #[must_use]
+    pub fn node_for_owner_preflight(&self) -> Node<'_> {
+        if !self.explicit_owner_online {
+            return Node::Unknown;
+        }
+        self.node()
     }
 
     #[must_use]
@@ -1741,6 +1760,23 @@ mod stock_tailscale_contract_tests {
                 LocalApiEndpoint::WindowsStock
             );
         });
+    }
+
+    #[test]
+    fn owner_preflight_does_not_inherit_observer_online_fallback() {
+        let missing = LocalApiStatus::parse(
+            br#"{"BackendState":"Running","Self":{"DNSName":"node.example.ts.net."}}"#,
+        )
+        .unwrap();
+        assert!(matches!(missing.node(), Node::Running { .. }));
+        assert!(matches!(missing.node_for_owner_preflight(), Node::Unknown));
+        let wrong = LocalApiStatus::parse(br#"{"BackendState":"Running","Running":"yes","Self":{"Online":true,"DNSName":"node.example.ts.net."}}"#).unwrap();
+        assert!(matches!(wrong.node_for_owner_preflight(), Node::Unknown));
+        let explicit = LocalApiStatus::parse(br#"{"BackendState":"Running","Self":{"Online":true,"DNSName":"node.example.ts.net."}}"#).unwrap();
+        assert!(matches!(
+            explicit.node_for_owner_preflight(),
+            Node::Running { .. }
+        ));
     }
 
     #[test]

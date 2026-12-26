@@ -60,7 +60,13 @@ pub fn preview_shared_reservation<'a>(
         .status()
         .map_err(|_| PreflightError::StockUnavailable)?;
     let snapshot = read_stock_serve_for_owner().map_err(|_| PreflightError::StockUnavailable)?;
-    prepare(&route, held, node.node(), snapshot.body(), snapshot.etag())
+    prepare(
+        &route,
+        held,
+        node.node_for_owner_preflight(),
+        snapshot.body(),
+        snapshot.etag(),
+    )
 }
 
 fn select_route(
