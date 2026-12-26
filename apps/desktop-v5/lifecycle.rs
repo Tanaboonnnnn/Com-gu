@@ -1011,7 +1011,7 @@ impl PairingCopyContext {
         if Instant::now() >= self.deadline { return false; }
         if self.tailscale {
             self.lifecycle.with_hosted_tailscale(&self.marker, |owner| owner.connection_details()).is_ok_and(|details|
-                details.mcp_url == url && (matches!(field, Some(PairCopyField::Url)) || (!details.paired && !details.resumable)))
+                details.mcp_url == url && (matches!(field, Some(PairCopyField::Url)) || !details.resumable))
         } else {
             self.lifecycle.with_hosted_zrok(&self.marker, |owner| owner.connection_details()).is_ok_and(|details|
                 details.mcp_url == url && (matches!(field, Some(PairCopyField::Url)) || (!details.paired && !details.resumable)))

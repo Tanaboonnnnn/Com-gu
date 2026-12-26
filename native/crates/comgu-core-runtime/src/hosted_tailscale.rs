@@ -126,9 +126,9 @@ impl HostedTailscaleOwner {
         let proxy = Arc::new(CoreMcpProxy::new(self.0.target.clone(),self.0.grant.clone())
             .with_authenticated_desktop(self.0.desktop.clone()));
         let records: Arc<dyn HostedOwnerRecords> = records;
-        let tunnel = ManagedTailscale::open(config,proxy,records,current.clone(),root).map_err(|_| REFUSED.to_owned())?;
+        let tunnel = ManagedTailscale::open(config,proxy,records,current.clone(),root).map_err(|error| error.to_string())?;
         if !current() {
-            tunnel.stop().map_err(|_| "Tailscale cleanup could not be confirmed.".to_owned())?;
+            tunnel.stop().map_err(|error| error.to_string())?;
             return Err(REFUSED.into());
         }
         *slot = Some(tunnel);
@@ -139,7 +139,7 @@ impl HostedTailscaleOwner {
         if !self.current() { return Err(REFUSED.into()); }
         let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         let tunnel = slot.as_ref().ok_or(REFUSED)?;
-        let status = tunnel.status().map_err(|_| REFUSED)?;
+        let status = tunnel.status().map_err(|error| error.to_string())?;
         if !status.listening { return Err(REFUSED.into()); }
         Ok(HostedTailscaleConnection {mcp_url: (RouteSpec::Tailscale {issuer:tunnel.issuer().to_owned()}).info().map_err(|_|REFUSED)?.resource().to_owned(),paired:status.paired,resumable:status.resumable})
     }
@@ -148,9 +148,14 @@ impl HostedTailscaleOwner {
         if !self.current() { return Err(REFUSED.into()); }
         let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         let tunnel = slot.as_ref().ok_or(REFUSED)?;
-        let status = tunnel.status().map_err(|_| REFUSED)?;
-        if !status.listening || status.paired || status.resumable { return Err(REFUSED.into()); }
-        let arm = tunnel.arm_pairing().map_err(|_| REFUSED)?;
+        let status = tunnel.status().map_err(|error| error.to_string())?;
+        // The paired bit is historical, not liveness. An expired refresh
+        // record can remain paired; PairingStore enforces exact expiry
+        // and refuses a still-live or otherwise occupied pairing.
+        if !may_request_pairing(status.listening, status.resumable) {
+            return Err(REFUSED.into());
+        }
+        let arm = tunnel.arm_pairing().map_err(|error| error.to_string())?;
         let client = arm.client.ok_or(REFUSED)?;
         Ok(crate::HostedZrokPairing {
             mcp_url:(RouteSpec::Tailscale {issuer:tunnel.issuer().to_owned()}).info().map_err(|_|REFUSED)?.resource().to_owned(),client_id:client.client_id,client_secret:client.client_secret,pin:arm.pin,
@@ -160,7 +165,7 @@ impl HostedTailscaleOwner {
     pub fn stop(&self) -> Result<(),String> {
         let mut slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         if let Some(tunnel) = slot.take() {
-            tunnel.stop().map_err(|_| "Tailscale cleanup could not be confirmed.".to_owned())?;
+            tunnel.stop().map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -174,5 +179,23 @@ impl HostedTailscaleOwner {
                 let _ = tunnel.stop();
             }
         }
+    }
+}
+
+fn may_request_pairing(listening: bool, resumable: bool) -> bool {
+    listening && !resumable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_previously_paired_tailscale_session_may_request_native_repair() {
+        // Durable paired bit is deliberately not used to decide whether to
+        // show a repair prompt; the underlying provider still checks expiry.
+        assert!(may_request_pairing(true, false));
+        assert!(!may_request_pairing(true, true));
+        assert!(!may_request_pairing(false, false));
     }
 }
